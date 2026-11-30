@@ -4,12 +4,15 @@ import { open } from '@tauri-apps/plugin-dialog';
 import type {
   Asset,
   AssetKind,
+  BundleExportResult,
+  BundleSizeEstimate,
   CreateLessonInput,
   CreateThemeInput,
   FileDropEvent,
   ImportAssetsResult,
   LessonDetail,
   LessonSummary,
+  MissingAssetWarning,
   NavSelection,
   PropItem,
   StartupVaultState,
@@ -94,6 +97,28 @@ interface RawLessonDetail extends RawLessonSummary {
   assets: RawAsset[];
 }
 
+interface RawMissingAssetWarning {
+  lesson_id: string;
+  lesson_title: string;
+  asset_id: string;
+  filename: string;
+}
+
+interface RawBundleSizeEstimate {
+  total_bytes: number;
+  asset_count: number;
+  missing_assets: RawMissingAssetWarning[];
+}
+
+interface RawBundleExportResult {
+  zip_path: string;
+  zip_filename: string;
+  total_bytes: number;
+  lesson_count: number;
+  asset_count: number;
+  missing_assets: RawMissingAssetWarning[];
+}
+
 function mapVaultInfo(raw: RawVaultInfo): VaultInfo {
   return {
     path: raw.path,
@@ -168,6 +193,15 @@ function mapLessonDetail(raw: RawLessonDetail): LessonDetail {
     ...mapLessonSummary(raw),
     props: raw.props.map(mapPropItem),
     assets: raw.assets.map(mapAsset),
+  };
+}
+
+function mapMissingAssetWarning(raw: RawMissingAssetWarning): MissingAssetWarning {
+  return {
+    lessonId: raw.lesson_id,
+    lessonTitle: raw.lesson_title,
+    assetId: raw.asset_id,
+    filename: raw.filename,
   };
 }
 
@@ -426,6 +460,27 @@ export function createTauriVaultAdapter(): VaultAdapter {
 
     async revealAssetInFinder(assetId: string): Promise<void> {
       await invoke<void>('reveal_asset_in_finder', { assetId });
+    },
+
+    async estimateBundleSize(lessonIds: string[]): Promise<BundleSizeEstimate> {
+      const raw = await invoke<RawBundleSizeEstimate>('estimate_bundle_size', { lessonIds });
+      return {
+        totalBytes: raw.total_bytes,
+        assetCount: raw.asset_count,
+        missingAssets: raw.missing_assets.map(mapMissingAssetWarning),
+      };
+    },
+
+    async exportBundleZip(lessonIds: string[]): Promise<BundleExportResult> {
+      const raw = await invoke<RawBundleExportResult>('export_bundle_zip', { lessonIds });
+      return {
+        zipPath: raw.zip_path,
+        zipFilename: raw.zip_filename,
+        totalBytes: raw.total_bytes,
+        lessonCount: raw.lesson_count,
+        assetCount: raw.asset_count,
+        missingAssets: raw.missing_assets.map(mapMissingAssetWarning),
+      };
     },
   };
 }

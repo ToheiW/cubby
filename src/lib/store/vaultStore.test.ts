@@ -825,4 +825,177 @@ describe('VaultStore', () => {
     expect(store.activeLesson?.coverAsset?.id).toBe(pdfAsset.id);
     expect(store.lessons[0]?.coverAsset?.id).toBe(pdfAsset.id);
   });
+
+  it('queues Lessons across Themes into an ephemeral Bundle, reorders, tracks WeChat size tiers, exports with warnings, and clears on Vault switch', async () => {
+    const MB = 1024 * 1024;
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/SpringVault',
+          name: 'SpringVault',
+          themeCount: 2,
+          lessonCount: 3,
+          assetCount: 4,
+        },
+        {
+          path: '/Users/teacher/FallVault',
+          name: 'FallVault',
+          themeCount: 0,
+          lessonCount: 0,
+          assetCount: 0,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/SpringVault',
+      themesByVault: {
+        '/Users/teacher/SpringVault': [
+          {
+            id: 't-senses',
+            name: 'The Senses',
+            icon: 'ear',
+            color: 'amber',
+            sortOrder: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 't-weather',
+            name: 'Weather',
+            icon: 'sun',
+            color: 'sky',
+            sortOrder: 1,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      lessonsByVault: {
+        '/Users/teacher/SpringVault': [
+          {
+            id: 'l-small',
+            title: 'Listening Walk',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: ['t-senses'],
+            tags: [],
+            props: [],
+            assets: [
+              {
+                id: 'a-small',
+                lessonId: 'l-small',
+                filename: 'small.pdf',
+                relativePath: 'assets/l-small/small.pdf',
+                mimeType: 'application/pdf',
+                kind: 'pdf',
+                sizeBytes: 20 * MB,
+                isMissing: false,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 'l-medium',
+            title: 'Rainstorm Video Pack',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: ['t-weather'],
+            tags: [],
+            props: [],
+            assets: [
+              {
+                id: 'a-medium',
+                lessonId: 'l-medium',
+                filename: 'rain.mp3',
+                relativePath: 'assets/l-medium/rain.mp3',
+                mimeType: 'audio/mpeg',
+                kind: 'audio',
+                sizeBytes: 110 * MB,
+                isMissing: false,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 'l-huge',
+            title: 'Full Term Pack',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: ['t-weather'],
+            tags: [],
+            props: [],
+            assets: [
+              {
+                id: 'a-huge',
+                lessonId: 'l-huge',
+                filename: 'huge.zip',
+                relativePath: 'assets/l-huge/huge.zip',
+                mimeType: 'application/octet-stream',
+                kind: 'other',
+                sizeBytes: 100 * MB,
+                isMissing: false,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+              {
+                id: 'a-missing',
+                lessonId: 'l-huge',
+                filename: 'lost_cards.pdf',
+                relativePath: 'assets/l-huge/lost_cards.pdf',
+                mimeType: 'application/pdf',
+                kind: 'pdf',
+                sizeBytes: 5 * MB,
+                isMissing: true,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+
+    const store = createVaultStore(adapter);
+    await store.initialize();
+
+    // Select first Theme and add l-small -> green (< 100 MB)
+    await store.selectNav({ kind: 'theme', themeId: 't-senses' });
+    await store.toggleLessonInBundle(store.lessons[0]);
+    expect(store.bundleItems.map((l) => l.id)).toEqual(['l-small']);
+    expect(store.bundleSizeTier).toBe('green');
+
+    // Switch to second Theme and add l-medium -> amber (130 MB)
+    await store.selectNav({ kind: 'theme', themeId: 't-weather' });
+    const medium = store.lessons.find((l) => l.id === 'l-medium')!;
+    const huge = store.lessons.find((l) => l.id === 'l-huge')!;
+    await store.toggleLessonInBundle(medium);
+    expect(store.bundleItems.map((l) => l.id)).toEqual(['l-small', 'l-medium']);
+    expect(store.bundleSizeTier).toBe('amber');
+
+    // Add l-huge -> red (> 200 MB) and reports missing asset
+    await store.toggleLessonInBundle(huge);
+    expect(store.bundleSizeTier).toBe('red');
+    expect(store.bundleEstimate.missingAssets).toHaveLength(1);
+    expect(store.bundleEstimate.missingAssets[0].filename).toBe('lost_cards.pdf');
+
+    // Reorder queue
+    store.reorderBundle(['l-huge', 'l-small', 'l-medium']);
+    expect(store.bundleItems.map((l) => l.id)).toEqual(['l-huge', 'l-small', 'l-medium']);
+
+    // Export still succeeds even when red (> 200 MB)
+    const exported = await store.exportBundleZip();
+    expect(exported).not.toBeNull();
+    expect(exported?.zipFilename).toBe('Week_Prep_2026-11-30.zip');
+    expect(exported?.missingAssets).toHaveLength(1);
+    expect(adapter.getExportedBundleCalls()).toEqual([['l-huge', 'l-small', 'l-medium']]);
+
+    // Switching Vault clears ephemeral Bundle state
+    adapter.queueFolderResponse('/Users/teacher/FallVault');
+    await store.openExistingVault();
+    expect(store.bundleItems).toEqual([]);
+    expect(store.bundleEstimate.totalBytes).toBe(0);
+    expect(store.lastBundleExport).toBeNull();
+  });
 });

@@ -78,6 +78,24 @@
     onRevealAssetInFinder={(assetId) => vaultStore.revealAssetInFinder(assetId)}
     onSubscribeFileDrop={(handler) => vaultStore.subscribeFileDrop(handler)}
     resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
+    bundleItems={vaultStore.bundleItems}
+    bundleLessonIds={vaultStore.bundleLessonIds}
+    bundleDrawerOpen={vaultStore.bundleDrawerOpen}
+    bundleEstimate={vaultStore.bundleEstimate}
+    bundleSizeTier={vaultStore.bundleSizeTier}
+    isEstimatingBundle={vaultStore.isEstimatingBundle}
+    isExportingBundle={vaultStore.isExportingBundle}
+    lastBundleExport={vaultStore.lastBundleExport}
+    bundleExportError={vaultStore.bundleExportError}
+    onToggleBundleDrawer={() => vaultStore.toggleBundleDrawer()}
+    onCloseBundleDrawer={() => vaultStore.setBundleDrawerOpen(false)}
+    onToggleLessonInBundle={(lesson) => vaultStore.toggleLessonInBundle(lesson)}
+    onRemoveLessonFromBundle={(lessonId) => vaultStore.removeLessonFromBundle(lessonId)}
+    onReorderBundle={(orderedIds) => vaultStore.reorderBundle(orderedIds)}
+    onClearBundle={() => vaultStore.clearBundle()}
+    onExportBundleZip={() => vaultStore.exportBundleZip()}
+    onDismissBundleExportResult={() => vaultStore.dismissBundleExportResult()}
+    onClearBundleExportError={() => vaultStore.clearBundleExportError()}
     onDismissError={() => vaultStore.clearError()}
     onDismissLessonSaveError={() => vaultStore.clearLessonSaveError()}
   />

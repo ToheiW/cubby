@@ -1,6 +1,9 @@
 import type { VaultAdapter } from '$lib/adapter/vaultAdapter';
 import { getPdfRenderer } from '$lib/pdf/pdfRenderer';
 import type {
+  BundleExportResult,
+  BundleSizeEstimate,
+  BundleSizeTier,
   CreateThemeInput,
   FileDropEvent,
   ImportAssetsResult,
@@ -18,6 +21,17 @@ import type {
 } from '$lib/types';
 
 export type VaultStatus = 'loading' | 'picker' | 'ready';
+
+const WECHAT_AMBER_THRESHOLD_BYTES = 100 * 1024 * 1024;
+const WECHAT_RED_THRESHOLD_BYTES = 200 * 1024 * 1024;
+
+function emptyBundleEstimate(): BundleSizeEstimate {
+  return {
+    totalBytes: 0,
+    assetCount: 0,
+    missingAssets: [],
+  };
+}
 
 function formatError(err: unknown): string {
   if (err instanceof Error) {
@@ -48,7 +62,28 @@ export class VaultStore {
   isImportingAssets = $state(false);
   pendingTrashOriginals = $state<PendingTrashOriginals | null>(null);
   isTrashingOriginals = $state(false);
+  bundleItems = $state<LessonSummary[]>([]);
+  bundleDrawerOpen = $state(false);
+  bundleEstimate = $state<BundleSizeEstimate>(emptyBundleEstimate());
+  isEstimatingBundle = $state(false);
+  isExportingBundle = $state(false);
+  lastBundleExport = $state<BundleExportResult | null>(null);
+  bundleExportError = $state<string | null>(null);
   private lessonsRequestId = 0;
+  private bundleEstimateRequestId = 0;
+
+  bundleLessonIds = $derived(this.bundleItems.map((lesson) => lesson.id));
+
+  bundleSizeTier = $derived.by<BundleSizeTier>(() => {
+    const bytes = this.bundleEstimate.totalBytes;
+    if (bytes > WECHAT_RED_THRESHOLD_BYTES) {
+      return 'red';
+    }
+    if (bytes >= WECHAT_AMBER_THRESHOLD_BYTES) {
+      return 'amber';
+    }
+    return 'green';
+  });
 
   activeTheme = $derived.by(() => {
     if (this.navSelection.kind !== 'theme') {
@@ -88,6 +123,36 @@ export class VaultStore {
     }
   }
 
+  private resetBundleState(): void {
+    this.bundleEstimateRequestId += 1;
+    this.bundleItems = [];
+    this.bundleDrawerOpen = false;
+    this.bundleEstimate = emptyBundleEstimate();
+    this.isEstimatingBundle = false;
+    this.isExportingBundle = false;
+    this.lastBundleExport = null;
+    this.bundleExportError = null;
+  }
+
+  private syncBundleItemSummary(updated: LessonSummary): void {
+    if (!this.bundleItems.some((item) => item.id === updated.id)) {
+      return;
+    }
+    this.bundleItems = this.bundleItems.map((item) =>
+      item.id === updated.id
+        ? {
+            ...item,
+            title: updated.title,
+            coverAssetId: updated.coverAssetId,
+            coverAsset: updated.coverAsset,
+            themeIds: [...updated.themeIds],
+            tags: [...updated.tags],
+            updatedAt: updated.updatedAt,
+          }
+        : item
+    );
+  }
+
   async initialize(): Promise<void> {
     this.status = 'loading';
     this.errorMessage = null;
@@ -96,6 +161,7 @@ export class VaultStore {
     this.activeLesson = null;
     this.lessonSaveError = null;
     this.pendingTrashOriginals = null;
+    this.resetBundleState();
 
     try {
       const startup = await this.adapter.getStartupVaultState();
@@ -152,6 +218,7 @@ export class VaultStore {
       this.searchQuery = '';
       this.activeLesson = null;
       this.lessonSaveError = null;
+      this.resetBundleState();
       await this.loadVaultData();
       this.status = 'ready';
       return true;
@@ -184,6 +251,7 @@ export class VaultStore {
       this.searchQuery = '';
       this.activeLesson = null;
       this.lessonSaveError = null;
+      this.resetBundleState();
       await this.loadVaultData();
       this.status = 'ready';
       return true;
@@ -369,6 +437,7 @@ export class VaultStore {
       if (this.activeLesson?.id === updated.id) {
         this.activeLesson = updated;
       }
+      this.syncBundleItemSummary(updated);
       this.lessons = this.lessons.map((lesson) =>
         lesson.id === updated.id
           ? {
@@ -526,6 +595,10 @@ export class VaultStore {
       if (this.pendingTrashOriginals?.lessonId === id) {
         this.pendingTrashOriginals = null;
       }
+      if (this.bundleItems.some((item) => item.id === id)) {
+        this.bundleItems = this.bundleItems.filter((item) => item.id !== id);
+        await this.refreshBundleEstimate();
+      }
       await this.loadVaultData();
       if (this.activeVault) {
         const allLessons = await this.adapter.listLessons({ kind: 'all' });
@@ -678,6 +751,7 @@ export class VaultStore {
       if (this.activeLesson?.id === lessonId) {
         const refreshed = await this.adapter.getLesson(lessonId);
         this.activeLesson = refreshed;
+        this.syncBundleItemSummary(refreshed);
         this.lessons = this.lessons.map((lesson) =>
           lesson.id === refreshed.id
             ? {
@@ -690,6 +764,9 @@ export class VaultStore {
         );
       } else {
         await this.refreshLessons();
+      }
+      if (this.bundleItems.some((item) => item.id === lessonId)) {
+        await this.refreshBundleEstimate();
       }
       if (this.activeVault) {
         this.activeVault = {
@@ -766,6 +843,12 @@ export class VaultStore {
           assetCount: Math.max(0, this.activeVault.assetCount - 1),
         };
       }
+      if (this.bundleItems.length > 0) {
+        if (this.activeLesson) {
+          this.syncBundleItemSummary(this.activeLesson);
+        }
+        await this.refreshBundleEstimate();
+      }
       return true;
     } catch (err) {
       this.errorMessage = formatError(err);
@@ -813,6 +896,118 @@ export class VaultStore {
 
   clearLessonSaveError(): void {
     this.lessonSaveError = null;
+  }
+
+  toggleBundleDrawer(): void {
+    this.bundleDrawerOpen = !this.bundleDrawerOpen;
+  }
+
+  setBundleDrawerOpen(open: boolean): void {
+    this.bundleDrawerOpen = open;
+  }
+
+  async refreshBundleEstimate(): Promise<void> {
+    const requestId = ++this.bundleEstimateRequestId;
+    if (!this.activeVault || this.bundleItems.length === 0) {
+      this.bundleEstimate = emptyBundleEstimate();
+      this.isEstimatingBundle = false;
+      return;
+    }
+
+    this.isEstimatingBundle = true;
+    try {
+      const estimate = await this.adapter.estimateBundleSize(
+        this.bundleItems.map((item) => item.id)
+      );
+      if (requestId === this.bundleEstimateRequestId) {
+        this.bundleEstimate = estimate;
+      }
+    } catch (err) {
+      if (requestId === this.bundleEstimateRequestId) {
+        this.bundleExportError = formatError(err);
+      }
+    } finally {
+      if (requestId === this.bundleEstimateRequestId) {
+        this.isEstimatingBundle = false;
+      }
+    }
+  }
+
+  async toggleLessonInBundle(lesson: LessonSummary): Promise<void> {
+    this.bundleExportError = null;
+    this.lastBundleExport = null;
+    const exists = this.bundleItems.some((item) => item.id === lesson.id);
+    if (exists) {
+      this.bundleItems = this.bundleItems.filter((item) => item.id !== lesson.id);
+    } else {
+      this.bundleItems = [...this.bundleItems, { ...lesson }];
+    }
+    await this.refreshBundleEstimate();
+  }
+
+  async removeLessonFromBundle(lessonId: string): Promise<void> {
+    this.bundleExportError = null;
+    this.lastBundleExport = null;
+    if (!this.bundleItems.some((item) => item.id === lessonId)) {
+      return;
+    }
+    this.bundleItems = this.bundleItems.filter((item) => item.id !== lessonId);
+    await this.refreshBundleEstimate();
+  }
+
+  reorderBundle(orderedIds: string[]): void {
+    const byId = new Map(this.bundleItems.map((item) => [item.id, item]));
+    const next: LessonSummary[] = [];
+    for (const id of orderedIds) {
+      const found = byId.get(id);
+      if (found && !next.includes(found)) {
+        next.push(found);
+      }
+    }
+    for (const item of this.bundleItems) {
+      if (!next.includes(item)) {
+        next.push(item);
+      }
+    }
+    this.bundleItems = next;
+  }
+
+  clearBundle(): void {
+    this.bundleEstimateRequestId += 1;
+    this.bundleItems = [];
+    this.bundleEstimate = emptyBundleEstimate();
+    this.isEstimatingBundle = false;
+    this.lastBundleExport = null;
+    this.bundleExportError = null;
+  }
+
+  async exportBundleZip(): Promise<BundleExportResult | null> {
+    if (this.bundleItems.length === 0 || this.isExportingBundle) {
+      return null;
+    }
+    this.bundleExportError = null;
+    this.lastBundleExport = null;
+    this.isExportingBundle = true;
+    try {
+      const result = await this.adapter.exportBundleZip(
+        this.bundleItems.map((item) => item.id)
+      );
+      this.lastBundleExport = result;
+      return result;
+    } catch (err) {
+      this.bundleExportError = formatError(err);
+      return null;
+    } finally {
+      this.isExportingBundle = false;
+    }
+  }
+
+  dismissBundleExportResult(): void {
+    this.lastBundleExport = null;
+  }
+
+  clearBundleExportError(): void {
+    this.bundleExportError = null;
   }
 }
 
