@@ -1,19 +1,26 @@
+pub mod assets;
+pub mod bundle;
+pub mod lessons;
+pub mod props;
+pub mod tags;
+pub mod themes;
+
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
-use tauri_plugin_opener::OpenerExt;
 
-use crate::db::{
-    CreateLessonInput, CreateThemeInput, LessonDetail, LessonFilter, LessonSummary, PropItem, Tag,
-    Theme, UpdateLessonInput, UpdateThemeInput,
-};
 use crate::vault::config::VaultConfigStore;
-use crate::vault::{
-    BundleExportResult, BundleSizeEstimate, ImportAssetsResult, Vault, VaultError, VaultInfo,
-};
+use crate::vault::{Vault, VaultError, VaultInfo};
+
+pub use assets::*;
+pub use bundle::*;
+pub use lessons::*;
+pub use props::*;
+pub use tags::*;
+pub use themes::*;
 
 pub struct AppState {
     pub vault: Mutex<Option<Vault>>,
@@ -171,256 +178,6 @@ pub fn get_active_vault(state: State<'_, AppState>) -> Result<Option<VaultInfo>,
         Some(vault) => vault.info().map(Some).map_err(|e| e.to_string()),
         None => Ok(None),
     }
-}
-
-#[tauri::command]
-pub fn list_themes(state: State<'_, AppState>) -> Result<Vec<Theme>, String> {
-    state.with_vault(|vault| vault.list_themes())
-}
-
-#[tauri::command]
-pub fn create_theme(
-    state: State<'_, AppState>,
-    name: String,
-    icon: String,
-    color: String,
-) -> Result<Theme, String> {
-    state.with_vault(|vault| vault.create_theme(CreateThemeInput { name, icon, color }))
-}
-
-#[tauri::command]
-pub fn update_theme(
-    state: State<'_, AppState>,
-    id: String,
-    name: String,
-    icon: String,
-    color: String,
-) -> Result<Theme, String> {
-    state.with_vault(|vault| {
-        vault.update_theme(UpdateThemeInput {
-            id,
-            name,
-            icon,
-            color,
-        })
-    })
-}
-
-#[tauri::command]
-pub fn reorder_themes(
-    state: State<'_, AppState>,
-    ordered_ids: Vec<String>,
-) -> Result<Vec<Theme>, String> {
-    state.with_vault_mut(|vault| vault.reorder_themes(&ordered_ids))
-}
-
-#[tauri::command]
-pub fn delete_theme(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    state.with_vault(|vault| vault.delete_theme(&id))
-}
-
-#[tauri::command]
-pub fn list_lessons(
-    state: State<'_, AppState>,
-    filter: LessonFilter,
-    tag_id: Option<String>,
-    search_query: Option<String>,
-) -> Result<Vec<LessonSummary>, String> {
-    state.with_vault(|vault| {
-        vault.list_lessons(filter, tag_id.as_deref(), search_query.as_deref())
-    })
-}
-
-#[tauri::command]
-pub fn get_lesson(state: State<'_, AppState>, id: String) -> Result<LessonDetail, String> {
-    state.with_vault(|vault| vault.get_lesson(&id))
-}
-
-#[tauri::command]
-pub fn create_lesson(
-    state: State<'_, AppState>,
-    title: String,
-    theme_ids: Vec<String>,
-) -> Result<LessonDetail, String> {
-    state.with_vault_mut(|vault| vault.create_lesson(CreateLessonInput { title, theme_ids }))
-}
-
-#[tauri::command]
-pub fn update_lesson(
-    state: State<'_, AppState>,
-    id: String,
-    title: Option<String>,
-    aims_markdown: Option<String>,
-) -> Result<LessonDetail, String> {
-    state.with_vault(|vault| {
-        vault.update_lesson(UpdateLessonInput {
-            id,
-            title,
-            aims_markdown,
-        })
-    })
-}
-
-#[tauri::command]
-pub fn set_lesson_themes(
-    state: State<'_, AppState>,
-    lesson_id: String,
-    theme_ids: Vec<String>,
-) -> Result<LessonDetail, String> {
-    state.with_vault_mut(|vault| vault.set_lesson_themes(&lesson_id, &theme_ids))
-}
-
-#[tauri::command]
-pub fn set_lesson_cover_asset(
-    state: State<'_, AppState>,
-    lesson_id: String,
-    asset_id: Option<String>,
-) -> Result<LessonDetail, String> {
-    state.with_vault(|vault| vault.set_lesson_cover_asset(&lesson_id, asset_id.as_deref()))
-}
-
-#[tauri::command]
-pub fn delete_lesson(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    state.with_vault(|vault| vault.delete_lesson(&id))
-}
-
-#[tauri::command]
-pub fn list_tags(state: State<'_, AppState>) -> Result<Vec<Tag>, String> {
-    state.with_vault(|vault| vault.list_tags())
-}
-
-#[tauri::command]
-pub fn attach_tag_to_lesson(
-    state: State<'_, AppState>,
-    lesson_id: String,
-    name: String,
-) -> Result<LessonDetail, String> {
-    state.with_vault_mut(|vault| vault.attach_tag_to_lesson(&lesson_id, &name))
-}
-
-#[tauri::command]
-pub fn detach_tag_from_lesson(
-    state: State<'_, AppState>,
-    lesson_id: String,
-    tag_id: String,
-) -> Result<LessonDetail, String> {
-    state.with_vault_mut(|vault| vault.detach_tag_from_lesson(&lesson_id, &tag_id))
-}
-
-#[tauri::command]
-pub fn add_prop(
-    state: State<'_, AppState>,
-    lesson_id: String,
-    label: String,
-) -> Result<PropItem, String> {
-    state.with_vault(|vault| vault.add_prop(&lesson_id, &label))
-}
-
-#[tauri::command]
-pub fn update_prop(
-    state: State<'_, AppState>,
-    id: String,
-    label: String,
-) -> Result<PropItem, String> {
-    state.with_vault(|vault| vault.update_prop(&id, &label))
-}
-
-#[tauri::command]
-pub fn reorder_props(
-    state: State<'_, AppState>,
-    lesson_id: String,
-    ordered_ids: Vec<String>,
-) -> Result<Vec<PropItem>, String> {
-    state.with_vault_mut(|vault| vault.reorder_props(&lesson_id, &ordered_ids))
-}
-
-#[tauri::command]
-pub fn delete_prop(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    state.with_vault(|vault| vault.delete_prop(&id))
-}
-
-#[tauri::command]
-pub fn import_assets(
-    state: State<'_, AppState>,
-    lesson_id: String,
-    source_paths: Vec<String>,
-) -> Result<ImportAssetsResult, String> {
-    let paths: Vec<PathBuf> = source_paths.into_iter().map(PathBuf::from).collect();
-    state.with_vault(|vault| vault.import_assets(&lesson_id, &paths))
-}
-
-#[tauri::command]
-pub fn trash_original_files(
-    state: State<'_, AppState>,
-    paths: Vec<String>,
-) -> Result<usize, String> {
-    let path_bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-    state.with_vault(|vault| vault.trash_original_files(&path_bufs))
-}
-
-#[tauri::command]
-pub fn delete_asset(state: State<'_, AppState>, asset_id: String) -> Result<(), String> {
-    state.with_vault(|vault| vault.delete_asset(&asset_id))?;
-    Ok(())
-}
-
-#[tauri::command]
-pub fn open_asset_in_default_app(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    asset_id: String,
-) -> Result<(), String> {
-    let path = state.with_vault(|vault| vault.resolve_asset_path(&asset_id))?;
-    app.opener()
-        .open_path(path.to_string_lossy().into_owned(), None::<&str>)
-        .map_err(|e| format!("Failed to open Asset in default app: {e}"))
-}
-
-#[tauri::command]
-pub fn reveal_asset_in_finder(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    asset_id: String,
-) -> Result<(), String> {
-    let path = state.with_vault(|vault| vault.resolve_asset_path(&asset_id))?;
-    app.opener()
-        .reveal_item_in_dir(&path)
-        .map_err(|e| format!("Failed to reveal Asset in Finder: {e}"))
-}
-
-#[tauri::command]
-pub fn estimate_bundle_size(
-    state: State<'_, AppState>,
-    lesson_ids: Vec<String>,
-) -> Result<BundleSizeEstimate, String> {
-    state.with_vault(|vault| vault.estimate_bundle_size(&lesson_ids))
-}
-
-#[tauri::command]
-pub fn export_bundle_zip(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    lesson_ids: Vec<String>,
-) -> Result<BundleExportResult, String> {
-    let downloads_dir = app
-        .path()
-        .download_dir()
-        .map_err(|e| format!("Failed to resolve Downloads directory: {e}"))?;
-    let date_str = chrono::Local::now().format("%Y-%m-%d").to_string();
-
-    let result = state
-        .with_vault(|vault| vault.export_bundle_to_dir(&lesson_ids, &downloads_dir, &date_str))?;
-
-    app.opener()
-        .reveal_item_in_dir(&result.zip_path)
-        .map_err(|e| {
-            format!(
-                "Exported Bundle to {}, but failed to reveal in Finder: {e}",
-                result.zip_path
-            )
-        })?;
-
-    Ok(result)
 }
 
 #[cfg(test)]
