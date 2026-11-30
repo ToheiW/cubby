@@ -10,6 +10,7 @@ import type {
   CreateThemeInput,
   FileDropEvent,
   ImportAssetsResult,
+  ImportFileAssetsInput,
   LessonDetail,
   LessonSummary,
   ListAssetsOptions,
@@ -85,6 +86,7 @@ interface RawAsset {
 interface RawImportAssetsResult {
   assets: RawAsset[];
   verified_original_paths: string[];
+  trashed_original_count?: number;
 }
 
 interface RawLessonSummary {
@@ -309,6 +311,10 @@ export function createTauriVaultAdapter(): VaultAdapter {
       return unlisten;
     },
 
+    async isCommandKeyPressed(): Promise<boolean> {
+      return invoke<boolean>('is_command_key_pressed');
+    },
+
     convertFileSrc(filePath: string): string {
       return convertFileSrc(filePath);
     },
@@ -464,13 +470,25 @@ export function createTauriVaultAdapter(): VaultAdapter {
     },
 
     async importAssets(lessonId: string, sourcePaths: string[]): Promise<ImportAssetsResult> {
-      const raw = await invoke<RawImportAssetsResult>('import_assets', {
+      return this.importFileAssets({
         lessonId,
         sourcePaths,
+        moveOriginals: false,
+      });
+    },
+
+    async importFileAssets(input: ImportFileAssetsInput): Promise<ImportAssetsResult> {
+      const raw = await invoke<RawImportAssetsResult>('import_file_assets', {
+        sourcePaths: input.sourcePaths,
+        themeIds: input.themeIds ?? [],
+        tagNames: input.tagNames ?? [],
+        lessonId: input.lessonId ?? null,
+        moveOriginals: input.moveOriginals ?? false,
       });
       return {
         assets: raw.assets.map(mapAsset),
         verifiedOriginalPaths: raw.verified_original_paths,
+        trashedOriginalCount: raw.trashed_original_count ?? 0,
       };
     },
 

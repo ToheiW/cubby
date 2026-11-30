@@ -759,6 +759,7 @@ mod tests {
             kind: "audio".to_string(),
             size_bytes: 2048,
             theme_ids: vec![senses.id.clone()],
+            tag_names: vec![],
             lesson_id: Some(l1.summary.id.clone()),
         })
         .expect("insert l1 asset");
@@ -790,6 +791,7 @@ mod tests {
             kind: "pdf".to_string(),
             size_bytes: 4096,
             theme_ids: vec![weather.id.clone()],
+            tag_names: vec![],
             lesson_id: Some(l2.summary.id.clone()),
         })
         .expect("insert l2 asset");
@@ -815,6 +817,7 @@ mod tests {
             kind: "other".to_string(),
             size_bytes: 128,
             theme_ids: vec![],
+            tag_names: vec![],
             lesson_id: Some(l3.summary.id.clone()),
         })
         .expect("insert l3 asset");
@@ -959,6 +962,7 @@ mod tests {
                 kind: "audio".to_string(),
                 size_bytes: 1000,
                 theme_ids: vec![],
+                tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
             })
             .expect("insert audio");
@@ -982,6 +986,7 @@ mod tests {
                 kind: "pdf".to_string(),
                 size_bytes: 2048,
                 theme_ids: vec![],
+                tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
             })
             .expect("insert pdf");
@@ -996,6 +1001,7 @@ mod tests {
                 kind: "image".to_string(),
                 size_bytes: 4096,
                 theme_ids: vec![],
+                tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
             })
             .expect("insert img");
@@ -1010,6 +1016,7 @@ mod tests {
                 kind: "image".to_string(),
                 size_bytes: 512,
                 theme_ids: vec![],
+                tag_names: vec![],
                 lesson_id: Some(other_lesson.summary.id.clone()),
             })
             .expect("insert other img");

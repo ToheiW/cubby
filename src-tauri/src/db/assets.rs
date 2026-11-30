@@ -47,6 +47,7 @@ pub struct CreateAssetInput {
     pub kind: String,
     pub size_bytes: i64,
     pub theme_ids: Vec<String>,
+    pub tag_names: Vec<String>,
     pub lesson_id: Option<String>,
 }
 
@@ -205,6 +206,37 @@ impl Database {
             tx.execute(
                 "INSERT OR IGNORE INTO asset_themes (asset_id, theme_id) VALUES (?1, ?2)",
                 params![id, theme_id],
+            )?;
+        }
+
+        for raw_tag_name in &input.tag_names {
+            let trimmed_tag = raw_tag_name.trim();
+            if trimmed_tag.is_empty() {
+                continue;
+            }
+            let existing_tag_id: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM tags WHERE name = ?1 COLLATE NOCASE",
+                    params![trimmed_tag],
+                    |row| row.get(0),
+                )
+                .optional()?;
+
+            let tag_id = match existing_tag_id {
+                Some(existing_id) => existing_id,
+                None => {
+                    let new_tag_id = Uuid::new_v4().to_string();
+                    tx.execute(
+                        "INSERT INTO tags (id, name, created_at) VALUES (?1, ?2, ?3)",
+                        params![new_tag_id, trimmed_tag, now],
+                    )?;
+                    new_tag_id
+                }
+            };
+
+            tx.execute(
+                "INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) VALUES (?1, ?2)",
+                params![id, tag_id],
             )?;
         }
 
@@ -494,6 +526,7 @@ mod tests {
                 kind: "pdf".to_string(),
                 size_bytes: 2048,
                 theme_ids: vec![],
+                tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
             })
             .expect("insert pdf");
@@ -509,6 +542,7 @@ mod tests {
                 kind: "image".to_string(),
                 size_bytes: 4096,
                 theme_ids: vec![],
+                tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
             })
             .expect("insert img");
@@ -566,6 +600,7 @@ mod tests {
             kind: "pdf".to_string(),
             size_bytes: 10,
             theme_ids: vec![],
+            tag_names: vec![],
             lesson_id: Some(lesson.summary.id.clone()),
         });
         assert!(matches!(blank_name, Err(DbError::Validation(_))));
@@ -580,6 +615,7 @@ mod tests {
             kind: "video".to_string(),
             size_bytes: 10,
             theme_ids: vec![],
+            tag_names: vec![],
             lesson_id: Some(lesson.summary.id),
         });
         assert!(matches!(bad_kind, Err(DbError::Validation(_))));
@@ -594,6 +630,7 @@ mod tests {
             kind: "audio".to_string(),
             size_bytes: 10,
             theme_ids: vec![],
+            tag_names: vec![],
             lesson_id: Some("nonexistent-lesson".to_string()),
         });
         assert!(matches!(missing_lesson, Err(DbError::Sqlite(_))));
@@ -627,6 +664,7 @@ mod tests {
                 kind: "pdf".to_string(),
                 size_bytes: 500,
                 theme_ids: vec![christmas.id.clone()],
+                tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
             })
             .expect("insert pdf");
@@ -641,6 +679,7 @@ mod tests {
                 kind: "image".to_string(),
                 size_bytes: 800,
                 theme_ids: vec![christmas.id.clone()],
+                tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
             })
             .expect("insert img");

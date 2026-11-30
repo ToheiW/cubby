@@ -6,6 +6,7 @@ import type {
   CreateThemeInput,
   FileDropEvent,
   ImportAssetsResult,
+  ImportFileAssetsInput,
   LessonDetail,
   LessonSummary,
   ListAssetsOptions,
@@ -34,6 +35,7 @@ export interface VaultAdapter {
   pickFolder(options?: PickFolderOptions): Promise<string | null>;
   pickFiles(options?: PickFilesOptions): Promise<string[]>;
   onFileDrop(handler: (event: FileDropEvent) => void): Promise<() => void>;
+  isCommandKeyPressed(): Promise<boolean>;
   convertFileSrc(filePath: string): string;
   resolveAssetUrl(relativePath: string): string;
   listThemes(): Promise<Theme[]>;
@@ -61,6 +63,7 @@ export interface VaultAdapter {
   deleteProp(id: string): Promise<void>;
   listAssets(options: ListAssetsOptions): Promise<Asset[]>;
   importAssets(lessonId: string, sourcePaths: string[]): Promise<ImportAssetsResult>;
+  importFileAssets(input: ImportFileAssetsInput): Promise<ImportAssetsResult>;
   unlinkAssetFromLesson(lessonId: string, assetId: string): Promise<LessonDetail>;
   trashOriginalFiles(paths: string[]): Promise<number>;
   deleteAsset(assetId: string): Promise<void>;

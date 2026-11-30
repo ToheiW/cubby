@@ -46,13 +46,21 @@
     onUpdateProp: (id: string, label: string) => Promise<PropItem | null>;
     onReorderProps: (lessonId: string, orderedIds: string[]) => Promise<boolean>;
     onDeleteProp: (id: string) => Promise<boolean>;
-    onPickAndImportAssets: (lessonId: string) => Promise<ImportAssetsResult | null>;
-    onImportAssets: (lessonId: string, sourcePaths: string[]) => Promise<ImportAssetsResult | null>;
+    onPickAndImportAssets: (
+      lessonId: string,
+      moveOriginals?: boolean
+    ) => Promise<ImportAssetsResult | null>;
+    onImportAssets: (
+      lessonId: string,
+      sourcePaths: string[],
+      moveOriginals?: boolean
+    ) => Promise<ImportAssetsResult | null>;
     onSetLessonCoverAsset: (lessonId: string, assetId: string | null) => Promise<LessonDetail | null>;
     onUnlinkAsset: (lessonId: string, assetId: string) => Promise<boolean>;
     onOpenAssetInDefaultApp: (assetId: string) => Promise<void>;
     onRevealAssetInFinder: (assetId: string) => Promise<void>;
     onSubscribeFileDrop: (handler: (event: FileDropEvent) => void) => Promise<() => void>;
+    onIsCommandKeyPressed: () => Promise<boolean>;
     resolveAssetUrl: (relativePath: string) => string;
     isInBundle: boolean;
     onToggleInBundle: () => void | Promise<void>;
@@ -84,6 +92,7 @@
     onOpenAssetInDefaultApp,
     onRevealAssetInFinder,
     onSubscribeFileDrop,
+    onIsCommandKeyPressed,
     resolveAssetUrl,
     isInBundle,
     onToggleInBundle,
@@ -446,6 +455,7 @@
           {onOpenAssetInDefaultApp}
           {onRevealAssetInFinder}
           {onSubscribeFileDrop}
+          {onIsCommandKeyPressed}
         />
       </section>
     </div>
