@@ -61,6 +61,8 @@
     onListAssetsForPicker: (options: ListAssetsOptions) => Promise<Asset[]>;
     onListScopedAssetTagsForPicker: (filter: NavSelection) => Promise<Tag[]>;
     onLinkAssets: (lessonId: string, assetIds: string[]) => Promise<LessonDetail | null>;
+    onOpenNewTextAssetForLesson: () => void;
+    onInspectAsset: (asset: Asset) => void;
     onSetLessonCoverAsset: (lessonId: string, assetId: string | null) => Promise<LessonDetail | null>;
     onUnlinkAsset: (lessonId: string, assetId: string) => Promise<boolean>;
     onOpenAssetInDefaultApp: (assetId: string) => Promise<void>;
@@ -96,6 +98,8 @@
     onListAssetsForPicker,
     onListScopedAssetTagsForPicker,
     onLinkAssets,
+    onOpenNewTextAssetForLesson,
+    onInspectAsset,
     onSetLessonCoverAsset,
     onUnlinkAsset,
     onOpenAssetInDefaultApp,
@@ -464,6 +468,8 @@
           {onListAssetsForPicker}
           {onListScopedAssetTagsForPicker}
           {onLinkAssets}
+          onOpenNewTextAsset={onOpenNewTextAssetForLesson}
+          {onInspectAsset}
           onSetCoverAsset={onSetLessonCoverAsset}
           {onUnlinkAsset}
           {onOpenAssetInDefaultApp}

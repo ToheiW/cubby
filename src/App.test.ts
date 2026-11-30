@@ -2795,6 +2795,269 @@ describe('Lesson-first linking (Link Existing Asset modal inside Lesson Detail)'
   });
 });
 
+describe('Text Assets, Asset Inspector Drawer, live sync & Vault deletion (Ticket 04)', () => {
+  function createTicket04Adapter() {
+    return new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/HolidayVault',
+          name: 'HolidayVault',
+          themeCount: 2,
+          lessonCount: 2,
+          assetCount: 2,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/HolidayVault',
+      themesByVault: {
+        '/Users/teacher/HolidayVault': [
+          {
+            id: 't-christmas',
+            name: 'Christmas',
+            icon: 'sparkles',
+            color: 'rose',
+            sortOrder: 0,
+            lessonCount: 2,
+            assetCount: 2,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 't-music',
+            name: 'Music',
+            icon: 'music',
+            color: 'violet',
+            sortOrder: 1,
+            lessonCount: 0,
+            assetCount: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      lessonsByVault: {
+        '/Users/teacher/HolidayVault': [
+          {
+            id: 'l-jingle',
+            title: 'Jingle Bells Circle',
+            aimsMarkdown: 'Sing together.',
+            coverAssetId: 'a-star',
+            themeIds: ['t-christmas'],
+            tags: [],
+            props: [],
+            assets: [
+              {
+                id: 'a-star',
+                title: 'scan_04_star.png',
+                notesMarkdown: '',
+                filename: 'scan_04_star.png',
+                relativePath: 'assets/a-star/scan_04_star.png',
+                mimeType: 'image/png',
+                kind: 'image',
+                sizeBytes: 32000,
+                isMissing: false,
+                themeIds: ['t-christmas'],
+                tags: [{ id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' }],
+                lessonIds: ['l-jingle', 'l-winter'],
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+              {
+                id: 'a-tree',
+                title: 'Tree Worksheet',
+                notesMarkdown: '',
+                filename: 'tree.pdf',
+                relativePath: 'assets/a-tree/tree.pdf',
+                mimeType: 'application/pdf',
+                kind: 'pdf',
+                sizeBytes: 12000,
+                isMissing: false,
+                themeIds: ['t-christmas'],
+                tags: [],
+                lessonIds: ['l-jingle'],
+                createdAt: '2026-01-01T00:01:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-02T00:00:00Z',
+          },
+          {
+            id: 'l-winter',
+            title: 'Winter Crafts',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: ['t-christmas'],
+            tags: [],
+            props: [],
+            assets: [
+              {
+                id: 'a-star',
+                title: 'scan_04_star.png',
+                notesMarkdown: '',
+                filename: 'scan_04_star.png',
+                relativePath: 'assets/a-star/scan_04_star.png',
+                mimeType: 'image/png',
+                kind: 'image',
+                sizeBytes: 32000,
+                isMissing: false,
+                themeIds: ['t-christmas'],
+                tags: [{ id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' }],
+                lessonIds: ['l-jingle', 'l-winter'],
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+  }
+
+  it('creates Text Assets from Assets tab and Lesson detail, cancels without placeholder, and renders note-preview cards', async () => {
+    const user = userEvent.setup();
+    const adapter = createTicket04Adapter();
+
+    render(App, { props: { adapter } });
+
+    // Select Christmas Theme and switch to Assets tab
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /^Christmas$/i }));
+    await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
+
+    // Open New Text Asset modal and cancel via Escape -> creates no placeholder
+    await user.click(screen.getByRole('button', { name: /new text asset/i }));
+    const cancelDialog = await screen.findByRole('dialog', { name: /new text asset/i });
+    expect(within(cancelDialog).getByText('Christmas')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /new text asset/i })).not.toBeInTheDocument();
+    });
+    expect(await adapter.listAssets({ filter: { kind: 'all' } })).toHaveLength(2);
+
+    // Open New Text Asset modal again and submit a standalone text Asset
+    await user.click(screen.getByRole('button', { name: /new text asset/i }));
+    const createDialog = await screen.findByRole('dialog', { name: /new text asset/i });
+    await user.type(within(createDialog).getByLabelText(/asset title/i), 'Christmas Freeze Dance');
+    await user.type(
+      within(createDialog).getByLabelText(/notes & instructions/i),
+      'Play jingle bells and **freeze** when music stops!'
+    );
+    const tagInput = within(createDialog).getByPlaceholderText(/add tag/i);
+    await user.type(tagInput, 'Game{Enter}');
+    await user.click(within(createDialog).getByRole('button', { name: /create text asset/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /new text asset/i })).not.toBeInTheDocument();
+    });
+
+    // Appears in Assets Grid as a readable note-preview card with excerpt, Theme, Tag, and Unused count
+    const assetGrid = await screen.findByTestId('asset-grid');
+    expect(within(assetGrid).getByText('Christmas Freeze Dance')).toBeInTheDocument();
+    expect(
+      within(assetGrid).getByText(/Play jingle bells and freeze when music stops!/i)
+    ).toBeInTheDocument();
+    expect(within(assetGrid).getByText('Game')).toBeInTheDocument();
+    expect(within(assetGrid).getByText('Unused')).toBeInTheDocument();
+
+    // Switch to Lessons tab, open Jingle Bells Circle, and create a Text Asset inside Lesson detail
+    await user.click(screen.getByRole('tab', { name: /^Lessons$/i }));
+    await user.click(await screen.findByText('Jingle Bells Circle'));
+    await user.click(await screen.findByRole('button', { name: /new text asset/i }));
+    const lessonDialog = await screen.findByRole('dialog', { name: /new text asset/i });
+    expect(within(lessonDialog).getByText('Christmas')).toBeInTheDocument();
+    await user.type(within(lessonDialog).getByLabelText(/asset title/i), 'Sleigh Bell Echo');
+    await user.type(
+      within(lessonDialog).getByLabelText(/notes & instructions/i),
+      'Shake rhythm and let students echo.'
+    );
+    await user.click(within(lessonDialog).getByRole('button', { name: /create text asset/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /new text asset/i })).not.toBeInTheDocument();
+    });
+    expect(await screen.findByText('Sleigh Bell Echo')).toBeInTheDocument();
+    expect(screen.getByText(/Shake rhythm and let students echo/i)).toBeInTheDocument();
+  });
+
+  it('opens slide-over Asset Inspector, live-syncs title/notes/Themes/Tags, jumps to Lessons, and warns on Vault deletion', async () => {
+    const user = userEvent.setup();
+    const adapter = createTicket04Adapter();
+
+    render(App, { props: { adapter } });
+
+    // Switch to Assets tab and click scan_04_star.png -> opens slide-over Asset Inspector over grid
+    await user.click(await screen.findByRole('tab', { name: /^Assets$/i }));
+    const card = await screen.findByTestId('asset-card-a-star');
+    await user.click(within(card).getByRole('button', { name: /inspect scan_04_star\.png/i }));
+
+    const inspector = await screen.findByRole('dialog', { name: /scan_04_star\.png/i });
+    // Grid remains mounted underneath
+    expect(screen.getByTestId('asset-grid')).toBeInTheDocument();
+
+    // Shows file metadata, preview image, Open/Reveal, and Used in Lessons
+    expect(within(inspector).getByRole('img', { name: /scan_04_star\.png/i })).toBeInTheDocument();
+    expect(within(inspector).getByText('scan_04_star.png')).toBeInTheDocument();
+    expect(within(inspector).getByText('Jingle Bells Circle')).toBeInTheDocument();
+    expect(within(inspector).getByText('Winter Crafts')).toBeInTheDocument();
+
+    // Edit display title (autosaves on blur) and add Markdown notes
+    const titleInput = within(inspector).getByLabelText(/asset title/i);
+    await user.clear(titleInput);
+    await user.type(titleInput, 'Gold Star Template');
+    fireEvent.blur(titleInput);
+
+    await waitFor(() => {
+      expect(within(screen.getByTestId('asset-card-a-star')).getByText('Gold Star Template')).toBeInTheDocument();
+    });
+
+    // Add notes in TipTap notes editor -> shows subtle Notes indicator badge on card
+    const notesBox = within(inspector).getByRole('textbox', { name: /asset notes/i });
+    fireEvent.focus(notesBox);
+    notesBox.innerHTML = '<p>Cut along the gold border.</p>';
+    fireEvent.input(notesBox);
+    fireEvent.blur(notesBox);
+
+    await waitFor(() => {
+      expect(
+        within(screen.getByTestId('asset-card-a-star')).getByLabelText(/has notes/i)
+      ).toBeInTheDocument();
+    });
+
+    // Add Music Theme and attach Holiday Tag inside Inspector
+    await user.click(within(inspector).getByRole('button', { name: /add theme/i }));
+    await user.click(within(inspector).getByRole('menuitemcheckbox', { name: /music/i }));
+    await waitFor(() => {
+      expect(within(screen.getByTestId('asset-card-a-star')).getByText('Music')).toBeInTheDocument();
+    });
+
+    // Click Jingle Bells Circle in Used in Lessons -> jumps straight to that Lesson with live-synced title
+    await user.click(within(inspector).getByRole('button', { name: /jingle bells circle/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(await screen.findByLabelText(/lesson title/i)).toHaveValue('Jingle Bells Circle');
+    expect(await screen.findByText('Gold Star Template')).toBeInTheDocument();
+
+    // Click Gold Star Template inside Lesson detail -> opens Inspector -> click Delete Asset
+    const starTile = screen.getByTestId('asset-tile-a-star');
+    await user.click(within(starTile).getByRole('button', { name: /preview gold star template/i }));
+    const inspectorAgain = await screen.findByRole('dialog', { name: /gold star template/i });
+    await user.click(within(inspectorAgain).getByRole('button', { name: /delete asset/i }));
+
+    // Delete confirmation dialog lists both Lessons currently using this Asset
+    const deleteDialog = await screen.findByRole('dialog', { name: /delete asset/i });
+    expect(within(deleteDialog).getByText('Jingle Bells Circle')).toBeInTheDocument();
+    expect(within(deleteDialog).getByText('Winter Crafts')).toBeInTheDocument();
+
+    // Confirm deletion -> trashes file, closes Inspector, removes from Lesson, prunes orphaned Craft tag
+    await user.click(within(deleteDialog).getByRole('button', { name: /^delete asset$/i }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('asset-tile-a-star')).not.toBeInTheDocument();
+    });
+    expect(adapter.getTrashedAssetIds()).toEqual(['a-star']);
+    expect(await adapter.listTags()).toEqual([]);
+  });
+});
+
 describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson & bulk Tag/Theme', () => {
   function createBulkTestAdapter() {
     return new InMemoryVaultAdapter({

@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::db::{Asset, AssetFilter, CreateAssetInput, LessonDetail, Tag};
+use crate::db::{
+    Asset, AssetFilter, CreateAssetInput, CreateTextAssetInput, LessonDetail, LessonSummary, Tag,
+    UpdateAssetInput,
+};
 use crate::vault::{Vault, VaultError, VAULT_ASSETS_DIRNAME};
 
 #[derive(Debug, Clone, Default)]
@@ -210,6 +213,67 @@ impl Vault {
             }
         }
         Ok(detail)
+    }
+
+    pub fn get_asset(&self, asset_id: &str) -> Result<Asset, VaultError> {
+        let mut asset = self.db.get_asset(asset_id)?;
+        self.hydrate_asset(&mut asset);
+        Ok(asset)
+    }
+
+    pub fn create_text_asset(
+        &mut self,
+        input: CreateTextAssetInput,
+    ) -> Result<Asset, VaultError> {
+        let mut asset = self.db.create_text_asset(input)?;
+        self.hydrate_asset(&mut asset);
+        Ok(asset)
+    }
+
+    pub fn update_asset(&self, input: UpdateAssetInput) -> Result<Asset, VaultError> {
+        let mut asset = self.db.update_asset(input)?;
+        self.hydrate_asset(&mut asset);
+        Ok(asset)
+    }
+
+    pub fn set_asset_themes(
+        &mut self,
+        asset_id: &str,
+        theme_ids: &[String],
+    ) -> Result<Asset, VaultError> {
+        let mut asset = self.db.set_asset_themes(asset_id, theme_ids)?;
+        self.hydrate_asset(&mut asset);
+        Ok(asset)
+    }
+
+    pub fn attach_tag_to_asset(
+        &mut self,
+        asset_id: &str,
+        name: &str,
+    ) -> Result<Asset, VaultError> {
+        let mut asset = self.db.attach_tag_to_asset(asset_id, name)?;
+        self.hydrate_asset(&mut asset);
+        Ok(asset)
+    }
+
+    pub fn detach_tag_from_asset(
+        &mut self,
+        asset_id: &str,
+        tag_id: &str,
+    ) -> Result<Asset, VaultError> {
+        let mut asset = self.db.detach_tag_from_asset(asset_id, tag_id)?;
+        self.hydrate_asset(&mut asset);
+        Ok(asset)
+    }
+
+    pub fn list_asset_lessons(&self, asset_id: &str) -> Result<Vec<LessonSummary>, VaultError> {
+        let mut lessons = self.db.list_asset_lessons(asset_id)?;
+        for summary in &mut lessons {
+            if let Some(ref mut cover) = summary.cover_asset {
+                self.hydrate_asset(cover);
+            }
+        }
+        Ok(lessons)
     }
 
     pub fn list_assets(
@@ -1212,6 +1276,408 @@ mod tests {
             .expect("after estimate");
         assert_eq!(after_estimate.asset_count, 1);
         assert!(after_estimate.total_bytes > before_estimate.total_bytes);
+    }
+
+    #[test]
+    fn creates_text_assets_standalone_and_inside_lesson_with_theme_snapshot_and_tags() {
+        use crate::db::CreateTextAssetInput;
+
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("TextAssetVault");
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+
+        let christmas = vault
+            .create_theme(CreateThemeInput {
+                name: "Christmas".to_string(),
+                icon: "sparkles".to_string(),
+                color: "rose".to_string(),
+            })
+            .expect("create christmas");
+        let music = vault
+            .create_theme(CreateThemeInput {
+                name: "Music".to_string(),
+                icon: "music".to_string(),
+                color: "violet".to_string(),
+            })
+            .expect("create music");
+
+        // Blank title rejected
+        let blank_err = vault.create_text_asset(CreateTextAssetInput {
+            title: "   ".to_string(),
+            notes_markdown: "Some notes".to_string(),
+            theme_ids: vec![],
+            tag_names: vec![],
+            lesson_id: None,
+        });
+        assert!(matches!(blank_err, Err(VaultError::Db(crate::db::DbError::Validation(_)))));
+
+        // Standalone text Asset with Theme and Tags
+        let standalone = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Christmas Freeze Dance".to_string(),
+                notes_markdown: "Play jingle bells.\n\n- Freeze when music stops!".to_string(),
+                theme_ids: vec![christmas.id.clone()],
+                tag_names: vec!["Game".to_string(), "  Movement  ".to_string(), "game".to_string()],
+                lesson_id: None,
+            })
+            .expect("create standalone text asset");
+
+        assert_eq!(standalone.kind, "text");
+        assert_eq!(standalone.title, "Christmas Freeze Dance");
+        assert_eq!(
+            standalone.notes_markdown,
+            "Play jingle bells.\n\n- Freeze when music stops!"
+        );
+        assert_eq!(standalone.filename, None);
+        assert_eq!(standalone.relative_path, None);
+        assert_eq!(standalone.mime_type, "text/markdown");
+        assert_eq!(standalone.size_bytes, 0);
+        assert!(!standalone.is_missing);
+        assert_eq!(standalone.theme_ids, vec![christmas.id.clone()]);
+        assert!(standalone.lesson_ids.is_empty());
+        assert_eq!(
+            standalone.tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            vec!["Game", "Movement"]
+        );
+
+        // Text Asset created inside a Lesson snapshots the Lesson's Themes & links to Lesson
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Holiday Rhythm".to_string(),
+                theme_ids: vec![christmas.id.clone()],
+            })
+            .expect("create lesson");
+
+        let linked_text = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Sleigh Bell Echo".to_string(),
+                notes_markdown: "Teacher shakes rhythm; class echoes.".to_string(),
+                theme_ids: vec![],
+                tag_names: vec!["GAME".to_string(), "Warmup".to_string()],
+                lesson_id: Some(lesson.summary.id.clone()),
+            })
+            .expect("create lesson text asset");
+
+        assert_eq!(linked_text.theme_ids, vec![christmas.id.clone()]);
+        assert_eq!(linked_text.lesson_ids, vec![lesson.summary.id.clone()]);
+        assert_eq!(
+            linked_text.tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            vec!["Game", "Warmup"]
+        );
+
+        // Changing Lesson Themes later does NOT change the snapshotted Asset Themes
+        vault
+            .set_lesson_themes(&lesson.summary.id, &[music.id.clone()])
+            .expect("change lesson themes");
+        let refreshed = vault.get_asset(&linked_text.id).expect("get asset");
+        assert_eq!(refreshed.theme_ids, vec![christmas.id]);
+
+        let detail = vault.get_lesson(&lesson.summary.id).expect("get lesson");
+        assert_eq!(detail.assets.len(), 1);
+        assert_eq!(detail.assets[0].id, linked_text.id);
+    }
+
+    #[test]
+    fn updates_asset_title_notes_and_themes_without_renaming_disk_file() {
+        use crate::db::{CreateTextAssetInput, UpdateAssetInput};
+
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("UpdateAssetVault");
+        let source_dir = dir.path().join("Desktop");
+        fs::create_dir_all(&source_dir).expect("source dir");
+        let pdf_src = source_dir.join("scan_04_final_v2.pdf");
+        fs::write(&pdf_src, b"%PDF-1.4 craft template").expect("write pdf");
+
+        let (file_asset_id, text_asset_id, music_id) = {
+            let mut vault = Vault::create(&vault_root).expect("create vault");
+            let christmas = vault
+                .create_theme(CreateThemeInput {
+                    name: "Christmas".to_string(),
+                    icon: "sparkles".to_string(),
+                    color: "rose".to_string(),
+                })
+                .expect("create christmas");
+            let music = vault
+                .create_theme(CreateThemeInput {
+                    name: "Music".to_string(),
+                    icon: "music".to_string(),
+                    color: "violet".to_string(),
+                })
+                .expect("create music");
+            let lesson = vault
+                .create_lesson(CreateLessonInput {
+                    title: "Paper Tree".to_string(),
+                    theme_ids: vec![christmas.id.clone()],
+                })
+                .expect("create lesson");
+
+            let imported = vault
+                .import_assets(&lesson.summary.id, &[pdf_src])
+                .expect("import pdf");
+            let file_asset = &imported.assets[0];
+            let original_disk_path = vault
+                .root()
+                .join(file_asset.relative_path.as_deref().unwrap());
+
+            // Update display title and notes on file Asset
+            let updated_file = vault
+                .update_asset(UpdateAssetInput {
+                    id: file_asset.id.clone(),
+                    title: Some("Folded Paper Tree Template".to_string()),
+                    notes_markdown: Some("Print on **green** cardstock and pre-fold.".to_string()),
+                })
+                .expect("update file asset");
+
+            assert_eq!(updated_file.title, "Folded Paper Tree Template");
+            assert_eq!(
+                updated_file.notes_markdown,
+                "Print on **green** cardstock and pre-fold."
+            );
+            assert_eq!(
+                updated_file.filename.as_deref(),
+                Some("scan_04_final_v2.pdf")
+            );
+            assert_eq!(
+                updated_file.relative_path, file_asset.relative_path,
+                "disk path must never change when editing display title"
+            );
+            assert!(original_disk_path.is_file());
+
+            // Blank title must fail validation
+            let blank_err = vault.update_asset(UpdateAssetInput {
+                id: file_asset.id.clone(),
+                title: Some("   ".to_string()),
+                notes_markdown: None,
+            });
+            assert!(matches!(
+                blank_err,
+                Err(VaultError::Db(crate::db::DbError::Validation(_)))
+            ));
+
+            // Update Themes on file Asset to Music only
+            let rethemed = vault
+                .set_asset_themes(&file_asset.id, &[music.id.clone()])
+                .expect("set asset themes");
+            assert_eq!(rethemed.theme_ids, vec![music.id.clone()]);
+
+            // Create text Asset and clear its Themes -> lands in Unassigned
+            let text_asset = vault
+                .create_text_asset(CreateTextAssetInput {
+                    title: "Snowball Toss".to_string(),
+                    notes_markdown: "Use crumpled paper.".to_string(),
+                    theme_ids: vec![christmas.id.clone()],
+                    tag_names: vec![],
+                    lesson_id: None,
+                })
+                .expect("create text asset");
+            let updated_text = vault
+                .update_asset(UpdateAssetInput {
+                    id: text_asset.id.clone(),
+                    title: Some("Indoor Snowball Toss".to_string()),
+                    notes_markdown: Some("Use soft **cotton balls**.".to_string()),
+                })
+                .expect("update text asset");
+            assert_eq!(updated_text.title, "Indoor Snowball Toss");
+            assert_eq!(updated_text.notes_markdown, "Use soft **cotton balls**.");
+
+            let unassigned_text = vault
+                .set_asset_themes(&text_asset.id, &[])
+                .expect("clear themes");
+            assert!(unassigned_text.theme_ids.is_empty());
+
+            (file_asset.id.clone(), text_asset.id, music.id)
+        };
+
+        let reopened = Vault::open(&vault_root).expect("reopen vault");
+        let fetched_file = reopened.get_asset(&file_asset_id).expect("get file");
+        assert_eq!(fetched_file.title, "Folded Paper Tree Template");
+        assert_eq!(
+            fetched_file.notes_markdown,
+            "Print on **green** cardstock and pre-fold."
+        );
+        assert_eq!(
+            fetched_file.filename.as_deref(),
+            Some("scan_04_final_v2.pdf")
+        );
+        assert_eq!(fetched_file.theme_ids, vec![music_id]);
+
+        let unassigned = reopened
+            .list_assets(AssetFilter::Unassigned, &[], None, false, None)
+            .expect("list unassigned");
+        assert_eq!(unassigned.len(), 1);
+        assert_eq!(unassigned[0].id, text_asset_id);
+    }
+
+    #[test]
+    fn manages_asset_tags_lists_asset_lessons_and_deletes_shared_and_text_assets_cleanly() {
+        use crate::db::CreateTextAssetInput;
+
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("AssetTagsAndDeleteVault");
+        let source_dir = dir.path().join("Desktop");
+        fs::create_dir_all(&source_dir).expect("source dir");
+        let pdf_src = source_dir.join("bingo.pdf");
+        let img_src = source_dir.join("cover.png");
+        fs::write(&pdf_src, b"%PDF-1.4 bingo").expect("write pdf");
+        fs::write(&img_src, b"png-bytes").expect("write png");
+
+        let fake_trash = Arc::new(FakeTrashAdapter::new());
+        let mut vault = Vault::create(&vault_root)
+            .expect("create vault")
+            .with_trash_adapter(fake_trash.clone());
+
+        let lesson_a = vault
+            .create_lesson(CreateLessonInput {
+                title: "Morning Class".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson a");
+        let lesson_b = vault
+            .create_lesson(CreateLessonInput {
+                title: "Afternoon Class".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson b");
+
+        // Attach "SharedTag" to lesson_a
+        vault
+            .attach_tag_to_lesson(&lesson_a.summary.id, "SharedTag")
+            .expect("attach shared tag to lesson");
+
+        // Import pdf and img into lesson_a, and link img to lesson_b as well
+        let imported = vault
+            .import_assets(&lesson_a.summary.id, &[pdf_src, img_src])
+            .expect("import");
+        let pdf_id = imported.assets[0].id.clone();
+        let img_id = imported.assets[1].id.clone();
+        let img_path = vault
+            .root()
+            .join(imported.assets[1].relative_path.as_deref().unwrap());
+        let img_dir = vault.asset_dir(&img_id);
+
+        // Link img to lesson_b directly via lesson_assets
+        vault
+            .db()
+            .conn()
+            .execute(
+                "INSERT INTO lesson_assets (lesson_id, asset_id, sort_order, created_at)
+                 VALUES (?1, ?2, 0, '2026-01-01T00:00:00Z')",
+                rusqlite::params![lesson_b.summary.id, img_id],
+            )
+            .expect("link img to lesson b");
+
+        // Set img as explicit cover on lesson_a
+        vault
+            .set_lesson_cover_asset(&lesson_a.summary.id, Some(&img_id))
+            .expect("set explicit cover");
+
+        // Attach shared tag (case-insensitive) + asset-only tag to img
+        let tagged = vault
+            .attach_tag_to_asset(&img_id, "sharedtag")
+            .expect("attach shared tag");
+        assert_eq!(tagged.tags.len(), 1);
+        assert_eq!(tagged.tags[0].name, "SharedTag");
+
+        let tagged2 = vault
+            .attach_tag_to_asset(&img_id, "AssetOnlyTag")
+            .expect("attach asset only tag");
+        let asset_only_tag_id = tagged2
+            .tags
+            .iter()
+            .find(|t| t.name == "AssetOnlyTag")
+            .expect("asset only tag")
+            .id
+            .clone();
+
+        // Detach AssetOnlyTag -> immediately pruned because zero Lessons and zero Assets use it
+        let after_detach = vault
+            .detach_tag_from_asset(&img_id, &asset_only_tag_id)
+            .expect("detach asset only tag");
+        assert_eq!(after_detach.tags.len(), 1);
+        assert_eq!(
+            vault
+                .list_tags()
+                .expect("tags")
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["SharedTag"]
+        );
+
+        // Re-attach an asset-only tag to verify delete_asset also prunes orphaned tags
+        vault
+            .attach_tag_to_asset(&img_id, "PruneOnDelete")
+            .expect("attach prune tag");
+
+        // list_asset_lessons returns both Morning Class and Afternoon Class
+        let used_in = vault
+            .list_asset_lessons(&img_id)
+            .expect("list asset lessons");
+        assert_eq!(used_in.len(), 2);
+        let used_ids: Vec<&str> = used_in.iter().map(|l| l.id.as_str()).collect();
+        assert!(used_ids.contains(&lesson_a.summary.id.as_str()));
+        assert!(used_ids.contains(&lesson_b.summary.id.as_str()));
+
+        // Delete img -> trashes file, removes empty asset dir, falls back lesson_a cover to pdf,
+        // unlinks from lesson_b, prunes PruneOnDelete while keeping SharedTag
+        vault.delete_asset(&img_id).expect("delete img");
+        assert!(!img_path.exists());
+        assert!(!img_dir.exists());
+        assert_eq!(fake_trash.trashed_paths(), vec![img_path]);
+
+        let refreshed_a = vault.get_lesson(&lesson_a.summary.id).expect("get a");
+        assert_eq!(refreshed_a.summary.cover_asset_id, None);
+        assert_eq!(
+            refreshed_a
+                .summary
+                .cover_asset
+                .as_ref()
+                .map(|a| a.id.as_str()),
+            Some(pdf_id.as_str())
+        );
+        assert_eq!(refreshed_a.assets.len(), 1);
+
+        let refreshed_b = vault.get_lesson(&lesson_b.summary.id).expect("get b");
+        assert!(refreshed_b.assets.is_empty());
+
+        assert_eq!(
+            vault
+                .list_tags()
+                .expect("tags after delete")
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["SharedTag"]
+        );
+
+        // Create and delete a Text Asset -> never calls Trash, unlinks from Lesson, prunes orphan tag
+        let text_asset = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Freeze Game".to_string(),
+                notes_markdown: "Freeze!".to_string(),
+                theme_ids: vec![],
+                tag_names: vec!["TextOnlyTag".to_string()],
+                lesson_id: Some(lesson_b.summary.id.clone()),
+            })
+            .expect("create text asset");
+        let trash_count_before = fake_trash.trashed_paths().len();
+        vault.delete_asset(&text_asset.id).expect("delete text asset");
+        assert_eq!(fake_trash.trashed_paths().len(), trash_count_before);
+        assert!(vault.get_asset(&text_asset.id).is_err());
+        assert!(vault
+            .get_lesson(&lesson_b.summary.id)
+            .expect("get b after text delete")
+            .assets
+            .is_empty());
+        assert_eq!(
+            vault
+                .list_tags()
+                .expect("tags after text delete")
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["SharedTag"]
+        );
     }
 
     #[test]

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { AlertTriangle, FileText, Hash } from 'lucide-svelte';
+  import { AlertTriangle, FileText, Hash, Trash2 } from 'lucide-svelte';
   import type { Asset, Theme } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import AssetThumbnail from './AssetThumbnail.svelte';
@@ -11,6 +11,8 @@
     selectedAssetIds?: string[];
     onToggleAssetSelection?: (assetId: string) => void;
     resolveAssetUrl: (relativePath: string) => string;
+    onInspectAsset: (asset: Asset) => void;
+    onRequestDeleteAsset: (asset: Asset) => void;
   }
 
   let {
@@ -19,6 +21,8 @@
     selectedAssetIds = [],
     onToggleAssetSelection,
     resolveAssetUrl,
+    onInspectAsset,
+    onRequestDeleteAsset,
   }: Props = $props();
 
   const themeById = $derived(new Map(themes.map((t) => [t.id, t])));
@@ -28,6 +32,17 @@
     return asset.themeIds
       .map((id) => themeById.get(id))
       .filter((t): t is Theme => t !== undefined);
+  }
+
+  function notesExcerpt(markdown: string): string {
+    const plain = markdown
+      .replace(/[#*_`>[\]]+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (plain.length <= 100) {
+      return plain;
+    }
+    return `${plain.slice(0, 97)}…`;
   }
 </script>
 
@@ -43,22 +58,27 @@
       {@const isSelected = selectedSet.has(asset.id)}
       <li
         data-testid="asset-row-{asset.id}"
-        class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition {isSelected
+        class="group flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition {isSelected
           ? 'bg-emerald-50/50 hover:bg-emerald-50/70'
           : 'hover:bg-slate-50/80'}"
       >
-        <div class="flex min-w-0 flex-1 items-center gap-3">
-          <label class="flex shrink-0 cursor-pointer items-center justify-center">
-            <input
-              type="checkbox"
-              aria-label="Select {asset.title}"
-              checked={isSelected}
-              onclick={(e) => e.stopPropagation()}
-              onchange={() => onToggleAssetSelection?.(asset.id)}
-              class="h-4 w-4 cursor-pointer rounded border-slate-300 accent-emerald-600"
-            />
-          </label>
+        <label class="flex shrink-0 cursor-pointer items-center justify-center">
+          <input
+            type="checkbox"
+            aria-label="Select {asset.title}"
+            checked={isSelected}
+            onclick={(e) => e.stopPropagation()}
+            onchange={() => onToggleAssetSelection?.(asset.id)}
+            class="h-4 w-4 cursor-pointer rounded border-slate-300 accent-emerald-600"
+          />
+        </label>
 
+        <button
+          type="button"
+          aria-label="Inspect {asset.title}"
+          onclick={() => onInspectAsset(asset)}
+          class="flex min-w-0 flex-1 items-center gap-3 text-left focus:outline-none"
+        >
           <div class="h-10 w-10 shrink-0 overflow-hidden rounded-lg">
             <AssetThumbnail {asset} {resolveAssetUrl} variant="tile" maxWidth={120} />
           </div>
@@ -88,6 +108,12 @@
               {/if}
             </div>
 
+            {#if asset.kind === 'text' && hasNotes}
+              <p class="mt-0.5 truncate text-xs text-slate-500">
+                {notesExcerpt(asset.notesMarkdown)}
+              </p>
+            {/if}
+
             <div class="mt-1 flex flex-wrap items-center gap-1.5">
               {#each assetThemes as theme (theme.id)}
                 {@const colorOption = getThemeColorOption(theme.color)}
@@ -109,9 +135,9 @@
               {/each}
             </div>
           </div>
-        </div>
+        </button>
 
-        <div class="shrink-0">
+        <div class="flex shrink-0 items-center gap-2">
           <span
             class="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium {lessonCount > 0
               ? 'bg-emerald-50 text-emerald-700'
@@ -121,6 +147,16 @@
               ? 'Unused'
               : `${lessonCount} ${lessonCount === 1 ? 'Lesson' : 'Lessons'}`}
           </span>
+
+          <button
+            type="button"
+            aria-label="Delete {asset.title}"
+            title="Delete Asset"
+            onclick={() => onRequestDeleteAsset(asset)}
+            class="rounded-md p-1.5 text-slate-400 opacity-0 transition hover:bg-rose-50 hover:text-rose-600 focus:opacity-100 group-hover:opacity-100"
+          >
+            <Trash2 class="h-3.5 w-3.5" />
+          </button>
         </div>
       </li>
     {/each}

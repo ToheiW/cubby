@@ -10,6 +10,8 @@
     markdown: string;
     debounceMs?: number;
     placeholder?: string;
+    ariaLabel?: string;
+    testId?: string;
     onSave: (lessonId: string, markdown: string) => void | Promise<unknown>;
   }
 
@@ -18,6 +20,8 @@
     markdown,
     debounceMs = 400,
     placeholder = 'Write learning aims, activity steps, and teaching notes… (Markdown shortcuts supported)',
+    ariaLabel = 'Learning Aims & Notes',
+    testId = 'lesson-notes-editor',
     onSave,
   }: Props = $props();
 
@@ -145,7 +149,7 @@
         attributes: {
           role: 'textbox',
           'aria-multiline': 'true',
-          'aria-label': 'Learning Aims & Notes',
+          'aria-label': ariaLabel,
           class:
             'lesson-notes-prose min-h-[140px] px-4 py-3 text-sm leading-relaxed text-slate-800 focus:outline-none',
         },
@@ -330,7 +334,7 @@
   </div>
 
   <!-- Headless TipTap ProseMirror mount point -->
-  <div bind:this={editorHost} data-testid="lesson-notes-editor"></div>
+  <div bind:this={editorHost} data-testid={testId}></div>
 </div>
 
 <style>

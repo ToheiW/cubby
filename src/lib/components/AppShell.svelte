@@ -14,6 +14,7 @@
     Pencil,
     Plus,
     Search,
+    StickyNote,
     Trash2,
     X,
   } from 'lucide-svelte';
@@ -23,6 +24,7 @@
     BundleExportResult,
     BundleSizeEstimate,
     BundleSizeTier,
+    CreateTextAssetInput,
     CreateThemeInput,
     FileDropEvent,
     ImportAssetsResult,
@@ -35,6 +37,7 @@
     PropItem,
     Tag,
     Theme,
+    UpdateAssetInput,
     UpdateLessonInput,
     UpdateThemeInput,
     VaultInfo,
@@ -46,15 +49,18 @@
   import AddToLessonModal from './AddToLessonModal.svelte';
   import AssetFilterBar from './AssetFilterBar.svelte';
   import AssetGrid from './AssetGrid.svelte';
+  import AssetInspectorDrawer from './AssetInspectorDrawer.svelte';
   import AssetList from './AssetList.svelte';
   import AssetSelectionBar from './AssetSelectionBar.svelte';
   import BulkAssetMetaModal from './BulkAssetMetaModal.svelte';
   import BundleDrawer from './BundleDrawer.svelte';
+  import DeleteAssetDialog from './DeleteAssetDialog.svelte';
   import DeleteThemeDialog from './DeleteThemeDialog.svelte';
   import FileDropOverlay from './FileDropOverlay.svelte';
   import LessonDetail from './LessonDetail.svelte';
   import LessonGrid from './LessonGrid.svelte';
   import LessonList from './LessonList.svelte';
+  import NewTextAssetModal from './NewTextAssetModal.svelte';
   import ThemeIcon from './ThemeIcon.svelte';
   import ThemeModal from './ThemeModal.svelte';
   import TrashOriginalsToast from './TrashOriginalsToast.svelte';
@@ -74,6 +80,11 @@
     selectedAssetIds: string[];
     isRunningBulkAction: boolean;
     activeLesson: LessonDetailModel | null;
+    inspectedAsset: Asset | null;
+    inspectedAssetLessons: LessonSummary[];
+    isLoadingInspectedAssetLessons: boolean;
+    assetSaveError: string | null;
+    isSavingAsset: boolean;
     navSelection: NavSelection;
     activeTab: WorkspaceTab;
     viewMode: ViewMode;
@@ -150,6 +161,17 @@
     onDismissTrashOriginalsToast: () => void;
     onDismissImportMoveNotice: () => void;
     onUnlinkAsset: (lessonId: string, assetId: string) => Promise<boolean>;
+    onCreateTextAsset: (input: CreateTextAssetInput) => Promise<Asset | null>;
+    onInspectAsset: (asset: Asset) => Promise<void>;
+    onCloseAssetInspector: () => void;
+    onJumpToLessonFromInspector: (lessonId: string) => Promise<void>;
+    onUpdateAsset: (input: UpdateAssetInput) => Promise<Asset | null>;
+    onSetAssetThemes: (assetId: string, themeIds: string[]) => Promise<Asset | null>;
+    onAttachTagToAsset: (assetId: string, name: string) => Promise<Asset | null>;
+    onDetachTagFromAsset: (assetId: string, tagId: string) => Promise<Asset | null>;
+    onListAssetLessons: (assetId: string) => Promise<LessonSummary[]>;
+    onDeleteAsset: (assetId: string) => Promise<boolean>;
+    onDismissAssetSaveError: () => void;
     onOpenAssetInDefaultApp: (assetId: string) => Promise<void>;
     onRevealAssetInFinder: (assetId: string) => Promise<void>;
     onSubscribeFileDrop: (handler: (event: FileDropEvent) => void) => Promise<() => void>;
@@ -192,6 +214,11 @@
     selectedAssetIds,
     isRunningBulkAction,
     activeLesson,
+    inspectedAsset,
+    inspectedAssetLessons,
+    isLoadingInspectedAssetLessons,
+    assetSaveError,
+    isSavingAsset,
     navSelection,
     activeTab,
     viewMode,
@@ -253,6 +280,17 @@
     onDismissTrashOriginalsToast,
     onDismissImportMoveNotice,
     onUnlinkAsset,
+    onCreateTextAsset,
+    onInspectAsset,
+    onCloseAssetInspector,
+    onJumpToLessonFromInspector,
+    onUpdateAsset,
+    onSetAssetThemes,
+    onAttachTagToAsset,
+    onDetachTagFromAsset,
+    onListAssetLessons,
+    onDeleteAsset,
+    onDismissAssetSaveError,
     onOpenAssetInDefaultApp,
     onRevealAssetInFinder,
     onSubscribeFileDrop,
@@ -289,6 +327,15 @@
   let addToLessonModalOpen = $state(false);
   let pickerLessons = $state<LessonSummary[]>([]);
   let bulkMetaModalOpen = $state(false);
+  let newTextAssetContext = $state<{
+    themeIds: string[];
+    tagNames: string[];
+    lessonId: string | null;
+    lessonTitle: string | null;
+  } | null>(null);
+  let deletingAsset = $state<Asset | null>(null);
+  let deletingAssetLessons = $state<LessonSummary[]>([]);
+  let isLoadingDeletingAssetLessons = $state(false);
 
   async function openAddToLessonModal() {
     pickerLessons = await onListAllLessons();
@@ -306,6 +353,57 @@
     const ok = await onBulkAddAssetMetadata(tagNames, themeIds);
     if (ok) {
       bulkMetaModalOpen = false;
+    }
+  }
+
+  function openNewTextAssetFromAssetsTab() {
+    const initialThemeIds = navSelection.kind === 'theme' ? [navSelection.themeId] : [];
+    const tagNameById = new Map(tags.map((t) => [t.id, t.name]));
+    const initialTagNames = assetFilterTagIds
+      .map((id) => tagNameById.get(id))
+      .filter((name): name is string => Boolean(name));
+    if (activeTag && !initialTagNames.includes(activeTag.name)) {
+      initialTagNames.push(activeTag.name);
+    }
+    newTextAssetContext = {
+      themeIds: initialThemeIds,
+      tagNames: initialTagNames,
+      lessonId: null,
+      lessonTitle: null,
+    };
+  }
+
+  function openNewTextAssetFromLesson() {
+    if (!activeLesson) {
+      return;
+    }
+    newTextAssetContext = {
+      themeIds: [...activeLesson.themeIds],
+      tagNames: [],
+      lessonId: activeLesson.id,
+      lessonTitle: activeLesson.title,
+    };
+  }
+
+  async function requestDeleteAssetFromList(asset: Asset) {
+    deletingAsset = asset;
+    deletingAssetLessons = [];
+    isLoadingDeletingAssetLessons = true;
+    try {
+      deletingAssetLessons = await onListAssetLessons(asset.id);
+    } finally {
+      isLoadingDeletingAssetLessons = false;
+    }
+  }
+
+  async function handleConfirmDeleteAsset() {
+    if (!deletingAsset) {
+      return;
+    }
+    const deleted = await onDeleteAsset(deletingAsset.id);
+    if (deleted) {
+      deletingAsset = null;
+      deletingAssetLessons = [];
     }
   }
 
@@ -805,6 +903,14 @@
             disabled={isImportingAssets}
             onPickFiles={(moveOriginals) => onPickAndImportStandaloneAssets(moveOriginals)}
           />
+          <button
+            type="button"
+            onclick={openNewTextAssetFromAssetsTab}
+            class="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-1.5 text-xs font-semibold text-amber-900 shadow-2xs transition hover:border-amber-300 hover:bg-amber-50"
+          >
+            <StickyNote class="h-3.5 w-3.5 text-amber-600" />
+            <span>New Text Asset</span>
+          </button>
         {:else}
           <button
             type="button"
@@ -928,6 +1034,8 @@
             {onListAssetsForPicker}
             {onListScopedAssetTagsForPicker}
             {onLinkAssets}
+            onOpenNewTextAssetForLesson={openNewTextAssetFromLesson}
+            onInspectAsset={(asset) => void onInspectAsset(asset)}
             {onSetLessonCoverAsset}
             {onUnlinkAsset}
             {onOpenAssetInDefaultApp}
@@ -952,6 +1060,8 @@
                 {selectedAssetIds}
                 {onToggleAssetSelection}
                 {resolveAssetUrl}
+                onInspectAsset={(asset) => void onInspectAsset(asset)}
+                onRequestDeleteAsset={(asset) => void requestDeleteAssetFromList(asset)}
               />
             {:else}
               <AssetList
@@ -960,6 +1070,8 @@
                 {selectedAssetIds}
                 {onToggleAssetSelection}
                 {resolveAssetUrl}
+                onInspectAsset={(asset) => void onInspectAsset(asset)}
+                onRequestDeleteAsset={(asset) => void requestDeleteAssetFromList(asset)}
               />
             {/if}
           {:else}
@@ -1295,5 +1407,65 @@
     isSubmitting={isRunningBulkAction}
     onApply={handleBulkAddMetadata}
     onClose={() => (bulkMetaModalOpen = false)}
+  />
+{/if}
+
+{#if newTextAssetContext}
+  <NewTextAssetModal
+    {themes}
+    allTags={tags}
+    initialThemeIds={newTextAssetContext.themeIds}
+    initialTagNames={newTextAssetContext.tagNames}
+    lessonId={newTextAssetContext.lessonId}
+    lessonTitle={newTextAssetContext.lessonTitle}
+    onSubmit={onCreateTextAsset}
+    onClose={() => (newTextAssetContext = null)}
+  />
+{/if}
+
+{#if inspectedAsset}
+  {@const isLinkedToActiveLesson =
+    activeLesson !== null && activeLesson.assets.some((a) => a.id === inspectedAsset.id)}
+  {@const isCoverInActiveLesson =
+    activeLesson !== null && activeLesson.coverAsset?.id === inspectedAsset.id}
+  <AssetInspectorDrawer
+    asset={inspectedAsset}
+    {themes}
+    allTags={tags}
+    usedInLessons={inspectedAssetLessons}
+    isLoadingLessons={isLoadingInspectedAssetLessons}
+    isSaving={isSavingAsset}
+    saveError={assetSaveError}
+    {isCoverInActiveLesson}
+    canSetAsCoverInActiveLesson={isLinkedToActiveLesson}
+    {resolveAssetUrl}
+    {onUpdateAsset}
+    {onSetAssetThemes}
+    onAttachTag={onAttachTagToAsset}
+    onDetachTag={onDetachTagFromAsset}
+    onSetAsCover={activeLesson
+      ? async (assetId) => {
+          await onSetLessonCoverAsset(activeLesson.id, assetId);
+        }
+      : undefined}
+    onOpenInDefaultApp={onOpenAssetInDefaultApp}
+    onRevealInFinder={onRevealAssetInFinder}
+    onJumpToLesson={onJumpToLessonFromInspector}
+    {onDeleteAsset}
+    onDismissSaveError={onDismissAssetSaveError}
+    onClose={onCloseAssetInspector}
+  />
+{/if}
+
+{#if deletingAsset}
+  <DeleteAssetDialog
+    asset={deletingAsset}
+    affectedLessons={deletingAssetLessons}
+    isLoadingLessons={isLoadingDeletingAssetLessons}
+    onConfirm={handleConfirmDeleteAsset}
+    onClose={() => {
+      deletingAsset = null;
+      deletingAssetLessons = [];
+    }}
   />
 {/if}

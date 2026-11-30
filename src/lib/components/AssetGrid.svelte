@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { AlertTriangle, FileText, Hash, StickyNote } from 'lucide-svelte';
+  import { AlertTriangle, FileText, Hash, StickyNote, Trash2 } from 'lucide-svelte';
   import type { Asset, Theme } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import AssetThumbnail from './AssetThumbnail.svelte';
@@ -11,6 +11,8 @@
     selectedAssetIds?: string[];
     onToggleAssetSelection?: (assetId: string) => void;
     resolveAssetUrl: (relativePath: string) => string;
+    onInspectAsset: (asset: Asset) => void;
+    onRequestDeleteAsset: (asset: Asset) => void;
   }
 
   let {
@@ -19,6 +21,8 @@
     selectedAssetIds = [],
     onToggleAssetSelection,
     resolveAssetUrl,
+    onInspectAsset,
+    onRequestDeleteAsset,
   }: Props = $props();
 
   const themeById = $derived(new Map(themes.map((t) => [t.id, t])));
@@ -68,76 +72,82 @@
     {@const isSelected = selectedSet.has(asset.id)}
     <article
       data-testid="asset-card-{asset.id}"
-      class="group flex flex-col overflow-hidden rounded-2xl border bg-white shadow-2xs transition hover:border-slate-300 hover:shadow-sm {isSelected
+      class="group relative flex flex-col overflow-hidden rounded-2xl border bg-white shadow-2xs transition hover:border-slate-300 hover:shadow-sm {isSelected
         ? 'border-emerald-400 ring-2 ring-emerald-200/70'
         : asset.isMissing
           ? 'border-amber-200'
           : 'border-slate-200/90'}"
     >
-      <!-- Visual preview or text-note card header -->
-      <div class="relative h-36 w-full overflow-hidden border-b border-slate-100 bg-slate-50">
-        {#if asset.kind === 'text'}
-          <div class="flex h-full w-full flex-col justify-between bg-amber-50/50 p-3.5 text-left">
-            <div class="flex items-center gap-1.5 pl-6 text-[11px] font-semibold text-amber-800">
-              <StickyNote class="h-3.5 w-3.5 shrink-0 text-amber-600" />
-              <span>Activity Note</span>
+      <!-- Selection checkbox (sibling of inspect button for valid HTML & a11y) -->
+      <label
+        class="absolute left-2.5 top-2.5 z-10 flex h-5 w-5 cursor-pointer items-center justify-center rounded-md bg-white/95 shadow-2xs ring-1 transition {isSelected
+          ? 'ring-emerald-500'
+          : 'ring-slate-300/90 opacity-90 group-hover:opacity-100'}"
+      >
+        <input
+          type="checkbox"
+          aria-label="Select {asset.title}"
+          checked={isSelected}
+          onclick={(e) => e.stopPropagation()}
+          onchange={() => onToggleAssetSelection?.(asset.id)}
+          class="h-3.5 w-3.5 cursor-pointer rounded border-slate-300 accent-emerald-600"
+        />
+      </label>
+
+      <!-- Clickable main preview + title area -->
+      <button
+        type="button"
+        aria-label="Inspect {asset.title}"
+        onclick={() => onInspectAsset(asset)}
+        class="flex flex-1 flex-col text-left focus:outline-none"
+      >
+        <!-- Visual preview or text-note card header -->
+        <div class="relative h-36 w-full overflow-hidden border-b border-slate-100 bg-slate-50">
+          {#if asset.kind === 'text'}
+            <div class="flex h-full w-full flex-col justify-between bg-amber-50/50 p-3.5 text-left">
+              <div class="flex items-center gap-1.5 pl-6 text-[11px] font-semibold text-amber-800">
+                <StickyNote class="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                <span>Activity Note</span>
+              </div>
+              <p class="line-clamp-4 text-xs leading-relaxed text-slate-700">
+                {hasNotes ? notesExcerpt(asset.notesMarkdown) : 'No instructions written yet.'}
+              </p>
             </div>
-            <p class="line-clamp-4 text-xs leading-relaxed text-slate-700">
-              {hasNotes ? notesExcerpt(asset.notesMarkdown) : 'No instructions written yet.'}
-            </p>
-          </div>
-        {:else}
-          <AssetThumbnail {asset} {resolveAssetUrl} variant="cover" maxWidth={360} />
-        {/if}
+          {:else}
+            <AssetThumbnail {asset} {resolveAssetUrl} variant="cover" maxWidth={360} />
+          {/if}
 
-        <!-- Selection checkbox -->
-        <label
-          class="absolute left-2.5 top-2.5 z-10 flex h-5 w-5 cursor-pointer items-center justify-center rounded-md bg-white/95 shadow-2xs ring-1 transition {isSelected
-            ? 'ring-emerald-500'
-            : 'ring-slate-300/90 opacity-90 group-hover:opacity-100'}"
-        >
-          <input
-            type="checkbox"
-            aria-label="Select {asset.title}"
-            checked={isSelected}
-            onclick={(e) => e.stopPropagation()}
-            onchange={() => onToggleAssetSelection?.(asset.id)}
-            class="h-3.5 w-3.5 cursor-pointer rounded border-slate-300 accent-emerald-600"
-          />
-        </label>
-
-        <!-- Kind badge -->
-        <span
-          class="absolute left-9 top-2.5 rounded-md bg-white/90 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-700 shadow-2xs ring-1 ring-slate-200/80 backdrop-blur-xs"
-        >
-          {kindLabel(asset.kind)}
-        </span>
-
-        <!-- Notes indicator on file Assets -->
-        {#if asset.kind !== 'text' && hasNotes}
+          <!-- Kind badge -->
           <span
-            title="Has notes"
-            aria-label="Has notes"
-            class="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-md bg-amber-50/95 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 shadow-2xs ring-1 ring-amber-200/80"
+            class="absolute left-9 top-2.5 rounded-md bg-white/90 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-700 shadow-2xs ring-1 ring-slate-200/80 backdrop-blur-xs"
           >
-            <FileText class="h-3 w-3" />
-            <span>Notes</span>
+            {kindLabel(asset.kind)}
           </span>
-        {/if}
 
-        {#if asset.isMissing}
-          <span
-            class="absolute bottom-2 left-2.5 inline-flex items-center gap-1 rounded-full bg-amber-100/95 px-2 py-0.5 text-[10px] font-semibold text-amber-900"
-          >
-            <AlertTriangle class="h-3 w-3" />
-            <span>Missing file</span>
-          </span>
-        {/if}
-      </div>
+          <!-- Notes indicator on file Assets -->
+          {#if asset.kind !== 'text' && hasNotes}
+            <span
+              title="Has notes"
+              aria-label="Has notes"
+              class="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-md bg-amber-50/95 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 shadow-2xs ring-1 ring-amber-200/80"
+            >
+              <FileText class="h-3 w-3" />
+              <span>Notes</span>
+            </span>
+          {/if}
 
-      <!-- Card body -->
-      <div class="flex flex-1 flex-col justify-between gap-3 p-3.5">
-        <div>
+          {#if asset.isMissing}
+            <span
+              class="absolute bottom-2 left-2.5 inline-flex items-center gap-1 rounded-full bg-amber-100/95 px-2 py-0.5 text-[10px] font-semibold text-amber-900"
+            >
+              <AlertTriangle class="h-3 w-3" />
+              <span>Missing file</span>
+            </span>
+          {/if}
+        </div>
+
+        <!-- Card body -->
+        <div class="flex flex-1 flex-col p-3.5 pb-2.5">
           <h3 class="truncate text-sm font-semibold text-slate-900" title={asset.title}>
             {asset.title}
           </h3>
@@ -169,18 +179,29 @@
             </div>
           {/if}
         </div>
+      </button>
 
-        <div class="flex items-center justify-between border-t border-slate-100 pt-2 text-[11px]">
-          <span
-            class="inline-flex items-center rounded-full px-2 py-0.5 font-medium {lessonCount > 0
-              ? 'bg-emerald-50 text-emerald-700'
-              : 'bg-slate-100 text-slate-500'}"
-          >
-            {lessonCount === 0
-              ? 'Unused'
-              : `${lessonCount} ${lessonCount === 1 ? 'Lesson' : 'Lessons'}`}
-          </span>
-        </div>
+      <!-- Card footer -->
+      <div class="flex items-center justify-between border-t border-slate-100 px-3.5 py-2 text-[11px]">
+        <span
+          class="inline-flex items-center rounded-full px-2 py-0.5 font-medium {lessonCount > 0
+            ? 'bg-emerald-50 text-emerald-700'
+            : 'bg-slate-100 text-slate-500'}"
+        >
+          {lessonCount === 0
+            ? 'Unused'
+            : `${lessonCount} ${lessonCount === 1 ? 'Lesson' : 'Lessons'}`}
+        </span>
+
+        <button
+          type="button"
+          aria-label="Delete {asset.title}"
+          title="Delete Asset"
+          onclick={() => onRequestDeleteAsset(asset)}
+          class="rounded-md p-1 text-slate-400 opacity-0 transition hover:bg-rose-50 hover:text-rose-600 focus:opacity-100 group-hover:opacity-100"
+        >
+          <Trash2 class="h-3.5 w-3.5" />
+        </button>
       </div>
     </article>
   {/each}

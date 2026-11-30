@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::db::lessons::{dedup_ids, escape_like_pattern};
-use crate::db::tags::prune_orphan_tags;
-use crate::db::{Database, DbError, LessonDetail, Tag};
+use crate::db::tags::{prune_orphan_tags, upsert_tag_in_tx};
+use crate::db::{Database, DbError, LessonDetail, LessonSummary, Tag};
 
 const VALID_KINDS: [&str; 5] = ["image", "pdf", "audio", "text", "other"];
 
@@ -49,6 +49,22 @@ pub struct CreateAssetInput {
     pub theme_ids: Vec<String>,
     pub tag_names: Vec<String>,
     pub lesson_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateTextAssetInput {
+    pub title: String,
+    pub notes_markdown: String,
+    pub theme_ids: Vec<String>,
+    pub tag_names: Vec<String>,
+    pub lesson_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateAssetInput {
+    pub id: String,
+    pub title: Option<String>,
+    pub notes_markdown: Option<String>,
 }
 
 struct AssetBaseRow {
@@ -234,6 +250,75 @@ impl Database {
                 }
             };
 
+            tx.execute(
+                "INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) VALUES (?1, ?2)",
+                params![id, tag_id],
+            )?;
+        }
+
+        if let Some(ref lesson_id) = input.lesson_id {
+            let next_sort: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM lesson_assets WHERE lesson_id = ?1",
+                params![lesson_id],
+                |row| row.get(0),
+            )?;
+            tx.execute(
+                "INSERT INTO lesson_assets (lesson_id, asset_id, sort_order, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![lesson_id, id, next_sort, now],
+            )?;
+            tx.execute(
+                "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
+                params![now, lesson_id],
+            )?;
+        }
+
+        tx.commit()?;
+
+        self.get_asset(&id)
+    }
+
+    pub fn create_text_asset(&mut self, input: CreateTextAssetInput) -> Result<Asset, DbError> {
+        let title = input.title.trim();
+        if title.is_empty() {
+            return Err(DbError::Validation(
+                "Asset title cannot be empty.".to_string(),
+            ));
+        }
+
+        let mut merged_theme_ids = input.theme_ids;
+        if let Some(ref lesson_id) = input.lesson_id {
+            let lesson = self.get_lesson(lesson_id)?;
+            merged_theme_ids.extend(lesson.summary.theme_ids);
+        }
+        let unique_theme_ids = dedup_ids(&merged_theme_ids);
+
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+
+        let tx = self.conn_mut().transaction()?;
+        tx.execute(
+            "INSERT INTO assets (
+                id, title, notes_markdown, filename, relative_path,
+                mime_type, kind, size_bytes, created_at, updated_at
+             )
+             VALUES (?1, ?2, ?3, NULL, NULL, 'text/markdown', 'text', 0, ?4, ?5)",
+            params![id, title, input.notes_markdown, now, now],
+        )?;
+
+        for theme_id in &unique_theme_ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO asset_themes (asset_id, theme_id) VALUES (?1, ?2)",
+                params![id, theme_id],
+            )?;
+        }
+
+        for raw_tag in &input.tag_names {
+            let trimmed = raw_tag.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let tag_id = upsert_tag_in_tx(&tx, trimmed, &now)?;
             tx.execute(
                 "INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) VALUES (?1, ?2)",
                 params![id, tag_id],
@@ -461,6 +546,71 @@ impl Database {
             .ok_or_else(|| DbError::NotFound(format!("Asset not found: {asset_id}")))?;
 
         self.hydrate_asset_row(base)
+    }
+
+    pub fn update_asset(&self, input: UpdateAssetInput) -> Result<Asset, DbError> {
+        let existing = self.get_asset(&input.id)?;
+        let next_title = match input.title {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(DbError::Validation(
+                        "Asset title cannot be empty.".to_string(),
+                    ));
+                }
+                trimmed.to_string()
+            }
+            None => existing.title,
+        };
+        let next_notes = input.notes_markdown.unwrap_or(existing.notes_markdown);
+        let now = Utc::now().to_rfc3339();
+
+        self.conn().execute(
+            "UPDATE assets SET title = ?1, notes_markdown = ?2, updated_at = ?3 WHERE id = ?4",
+            params![next_title, next_notes, now, input.id],
+        )?;
+
+        self.get_asset(&input.id)
+    }
+
+    pub fn set_asset_themes(
+        &mut self,
+        asset_id: &str,
+        theme_ids: &[String],
+    ) -> Result<Asset, DbError> {
+        let _ = self.get_asset(asset_id)?;
+        let unique_theme_ids = dedup_ids(theme_ids);
+        let now = Utc::now().to_rfc3339();
+
+        let tx = self.conn_mut().transaction()?;
+        tx.execute(
+            "DELETE FROM asset_themes WHERE asset_id = ?1",
+            params![asset_id],
+        )?;
+        for theme_id in &unique_theme_ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO asset_themes (asset_id, theme_id) VALUES (?1, ?2)",
+                params![asset_id, theme_id],
+            )?;
+        }
+        tx.execute(
+            "UPDATE assets SET updated_at = ?1 WHERE id = ?2",
+            params![now, asset_id],
+        )?;
+        tx.commit()?;
+
+        self.get_asset(asset_id)
+    }
+
+    pub fn list_asset_lessons(&self, asset_id: &str) -> Result<Vec<LessonSummary>, DbError> {
+        let _ = self.get_asset(asset_id)?;
+        let lesson_ids = self.list_asset_lesson_ids(asset_id)?;
+        let mut lessons = Vec::with_capacity(lesson_ids.len());
+        for lesson_id in lesson_ids {
+            let detail = self.get_lesson(&lesson_id)?;
+            lessons.push(detail.summary);
+        }
+        Ok(lessons)
     }
 
     pub fn update_asset_size(&self, asset_id: &str, size_bytes: i64) -> Result<(), DbError> {
