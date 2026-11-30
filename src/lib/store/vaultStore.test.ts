@@ -356,4 +356,83 @@ describe('VaultStore', () => {
     expect(store.activeVault?.lessonCount).toBe(0);
     expect(adapter.getTrashedLessonIds()).toEqual([created!.id]);
   });
+
+  it('attaches and deduplicates Tags case-insensitively, prunes orphaned Tags, and composes Tag filtering with navSelection', async () => {
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/SpringVault',
+          name: 'SpringVault',
+          themeCount: 1,
+          lessonCount: 0,
+          assetCount: 0,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/SpringVault',
+      themesByVault: {
+        '/Users/teacher/SpringVault': [
+          {
+            id: 't-senses',
+            name: 'The Senses',
+            icon: 'ear',
+            color: 'amber',
+            sortOrder: 0,
+            lessonCount: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+    const store = createVaultStore(adapter);
+    await store.initialize();
+
+    // Create one Lesson in The Senses and one Unassigned Lesson
+    await store.selectNav({ kind: 'theme', themeId: 't-senses' });
+    const sensesLesson = await store.createNewLesson();
+    await store.selectNav({ kind: 'all' });
+    const unassignedLesson = await store.createNewLesson();
+
+    // Attach Tags with case-variant deduplication
+    const afterFirst = await store.attachTagToLesson(sensesLesson!.id, 'Songs/Tambourins');
+    expect(afterFirst?.tags.map((t) => t.name)).toEqual(['Songs/Tambourins']);
+    const songsTagId = afterFirst!.tags[0].id;
+
+    const afterSecond = await store.attachTagToLesson(unassignedLesson!.id, 'songs/tambourins');
+    expect(afterSecond?.tags.map((t) => t.id)).toEqual([songsTagId]);
+    expect(store.tags.map((t) => t.name)).toEqual(['Songs/Tambourins']);
+
+    const afterCraft = await store.attachTagToLesson(sensesLesson!.id, 'Craft');
+    const craftTagId = afterCraft!.tags.find((t) => t.name === 'Craft')!.id;
+    expect(store.tags.map((t) => t.name)).toEqual(['Craft', 'Songs/Tambourins']);
+
+    // Filter by Songs/Tambourins in All Lessons -> both Lessons
+    await store.selectTagFilter(songsTagId);
+    expect(store.activeTag?.name).toBe('Songs/Tambourins');
+    expect(store.lessons.length).toBe(2);
+
+    // Compose with Theme(The Senses) -> only sensesLesson
+    await store.selectNav({ kind: 'theme', themeId: 't-senses' });
+    expect(store.activeTag?.id).toBe(songsTagId);
+    expect(store.lessons.map((l) => l.id)).toEqual([sensesLesson!.id]);
+
+    // Compose with Unassigned -> only unassignedLesson
+    await store.selectNav({ kind: 'unassigned' });
+    expect(store.lessons.map((l) => l.id)).toEqual([unassignedLesson!.id]);
+
+    // Clear Tag filter -> back to all Unassigned
+    await store.clearTagFilter();
+    expect(store.activeTag).toBeNull();
+    expect(store.lessons.map((l) => l.id)).toEqual([unassignedLesson!.id]);
+
+    // Filter by Craft, then detach Craft from its only Lesson -> pruned & activeTag cleared
+    await store.selectNav({ kind: 'all' });
+    await store.selectTagFilter(craftTagId);
+    expect(store.lessons.map((l) => l.id)).toEqual([sensesLesson!.id]);
+
+    await store.detachTagFromLesson(sensesLesson!.id, craftTagId);
+    expect(store.tags.map((t) => t.name)).toEqual(['Songs/Tambourins']);
+    expect(store.activeTag).toBeNull();
+    expect(store.lessons.length).toBe(2);
+  });
 });

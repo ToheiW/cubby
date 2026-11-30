@@ -1,5 +1,6 @@
 mod lessons;
 mod migrations;
+mod tags;
 mod themes;
 
 use std::path::Path;
@@ -8,9 +9,10 @@ use rusqlite::Connection;
 use thiserror::Error;
 
 pub use lessons::{
-    Asset, CreateLessonInput, LessonDetail, LessonFilter, LessonSummary, PropItem, Tag,
+    Asset, CreateLessonInput, LessonDetail, LessonFilter, LessonSummary, PropItem,
     UpdateLessonInput,
 };
+pub use tags::Tag;
 pub use themes::{CreateThemeInput, Theme, UpdateThemeInput};
 
 #[derive(Debug, Error)]

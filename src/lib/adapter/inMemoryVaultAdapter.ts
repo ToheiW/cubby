@@ -5,6 +5,7 @@ import type {
   LessonSummary,
   NavSelection,
   StartupVaultState,
+  Tag,
   Theme,
   UpdateLessonInput,
   UpdateThemeInput,
@@ -18,6 +19,7 @@ export interface InMemoryVaultAdapterOptions {
   folderResponses?: Array<string | null>;
   themesByVault?: Record<string, Theme[]>;
   lessonsByVault?: Record<string, LessonDetail[]>;
+  tagsByVault?: Record<string, Tag[]>;
 }
 
 function basename(filePath: string): string {
@@ -53,6 +55,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
   private vaults = new Map<string, VaultInfo>();
   private themesByVault = new Map<string, Theme[]>();
   private lessonsByVault = new Map<string, LessonDetail[]>();
+  private tagsByVault = new Map<string, Tag[]>();
   private trashedLessonIds: string[] = [];
   private activeVaultPath: string | null = null;
   private lastVaultPath: string | null;
@@ -67,6 +70,20 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       this.themesByVault.set(vault.path, initialThemes);
       const initialLessons = (options.lessonsByVault?.[vault.path] ?? []).map(cloneLessonDetail);
       this.lessonsByVault.set(vault.path, initialLessons);
+
+      // Seed tags from options.tagsByVault plus any tags already attached to seeded lessons
+      const tagMap = new Map<string, Tag>();
+      for (const tag of options.tagsByVault?.[vault.path] ?? []) {
+        tagMap.set(tag.id, { ...tag });
+      }
+      for (const lesson of initialLessons) {
+        for (const tag of lesson.tags) {
+          if (!tagMap.has(tag.id)) {
+            tagMap.set(tag.id, { ...tag });
+          }
+        }
+      }
+      this.tagsByVault.set(vault.path, Array.from(tagMap.values()));
     }
     this.lastVaultPath = options.lastVaultPath ?? null;
     this.folderQueue = [...(options.folderResponses ?? [])];
@@ -113,6 +130,30 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     return list;
   }
 
+  private getVaultTagsRef(vaultPath: string): Tag[] {
+    let list = this.tagsByVault.get(vaultPath);
+    if (!list) {
+      list = [];
+      this.tagsByVault.set(vaultPath, list);
+    }
+    return list;
+  }
+
+  private pruneOrphanedTags(vaultPath: string): void {
+    const lessons = this.getVaultLessonsRef(vaultPath);
+    const usedIds = new Set<string>();
+    for (const lesson of lessons) {
+      for (const tag of lesson.tags) {
+        usedIds.add(tag.id);
+      }
+    }
+    const tags = this.getVaultTagsRef(vaultPath);
+    this.tagsByVault.set(
+      vaultPath,
+      tags.filter((tag) => usedIds.has(tag.id))
+    );
+  }
+
   private sortThemeIds(vaultPath: string, themeIds: string[]): string[] {
     const themes = this.getVaultThemesRef(vaultPath);
     const orderMap = new Map(themes.map((t, idx) => [t.id, t.sortOrder ?? idx]));
@@ -146,6 +187,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     this.vaults.set(path, vault);
     this.themesByVault.set(path, []);
     this.lessonsByVault.set(path, []);
+    this.tagsByVault.set(path, []);
     this.lastVaultPath = path;
     this.activeVaultPath = path;
     return { ...vault };
@@ -282,17 +324,23 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     }
   }
 
-  async listLessons(filter: NavSelection): Promise<LessonSummary[]> {
+  async listLessons(filter: NavSelection, tagId?: string | null): Promise<LessonSummary[]> {
     const vaultPath = this.requireActiveVaultPath();
     const lessons = this.getVaultLessonsRef(vaultPath);
     const filtered = lessons.filter((lesson) => {
-      if (filter.kind === 'all') {
-        return true;
+      const matchesNav =
+        filter.kind === 'all'
+          ? true
+          : filter.kind === 'unassigned'
+            ? lesson.themeIds.length === 0
+            : lesson.themeIds.includes(filter.themeId);
+      if (!matchesNav) {
+        return false;
       }
-      if (filter.kind === 'unassigned') {
-        return lesson.themeIds.length === 0;
+      if (tagId) {
+        return lesson.tags.some((tag) => tag.id === tagId);
       }
-      return lesson.themeIds.includes(filter.themeId);
+      return true;
     });
 
     return [...filtered]
@@ -383,10 +431,62 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     }
     lessons.splice(idx, 1);
     this.trashedLessonIds.push(id);
+    this.pruneOrphanedTags(vaultPath);
 
     const vault = this.vaults.get(vaultPath);
     if (vault) {
       vault.lessonCount = lessons.length;
     }
+  }
+
+  async listTags(): Promise<Tag[]> {
+    const vaultPath = this.requireActiveVaultPath();
+    return [...this.getVaultTagsRef(vaultPath)]
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+      .map((tag) => ({ ...tag }));
+  }
+
+  async attachTagToLesson(lessonId: string, name: string): Promise<LessonDetail> {
+    const vaultPath = this.requireActiveVaultPath();
+    const lesson = this.getVaultLessonsRef(vaultPath).find((l) => l.id === lessonId);
+    if (!lesson) {
+      throw new Error(`Lesson not found: ${lessonId}`);
+    }
+    const trimmed = name.trim();
+    if (!trimmed) {
+      throw new Error('Tag name cannot be empty.');
+    }
+
+    const tags = this.getVaultTagsRef(vaultPath);
+    let tag = tags.find((t) => t.name.toLowerCase() === trimmed.toLowerCase());
+    if (!tag) {
+      tag = {
+        id: `tag-${this.nextId++}`,
+        name: trimmed,
+        createdAt: new Date().toISOString(),
+      };
+      tags.push(tag);
+    }
+
+    if (!lesson.tags.some((t) => t.id === tag.id)) {
+      lesson.tags = [...lesson.tags, { ...tag }].sort((a, b) =>
+        a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+      );
+    }
+    lesson.updatedAt = new Date().toISOString();
+    return cloneLessonDetail(lesson);
+  }
+
+  async detachTagFromLesson(lessonId: string, tagId: string): Promise<LessonDetail> {
+    const vaultPath = this.requireActiveVaultPath();
+    const lesson = this.getVaultLessonsRef(vaultPath).find((l) => l.id === lessonId);
+    if (!lesson) {
+      throw new Error(`Lesson not found: ${lessonId}`);
+    }
+
+    lesson.tags = lesson.tags.filter((t) => t.id !== tagId);
+    lesson.updatedAt = new Date().toISOString();
+    this.pruneOrphanedTags(vaultPath);
+    return cloneLessonDetail(lesson);
   }
 }

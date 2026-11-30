@@ -10,7 +10,7 @@ use thiserror::Error;
 
 use crate::db::{
     CreateLessonInput, CreateThemeInput, Database, DbError, LessonDetail, LessonFilter,
-    LessonSummary, Theme, UpdateLessonInput, UpdateThemeInput,
+    LessonSummary, Tag, Theme, UpdateLessonInput, UpdateThemeInput,
 };
 use crate::vault::trash::{SystemTrashAdapter, TrashAdapter, TrashError};
 
@@ -156,8 +156,12 @@ impl Vault {
         Ok(self.db.delete_theme(id)?)
     }
 
-    pub fn list_lessons(&self, filter: LessonFilter) -> Result<Vec<LessonSummary>, VaultError> {
-        Ok(self.db.list_lessons(filter)?)
+    pub fn list_lessons(
+        &self,
+        filter: LessonFilter,
+        tag_id: Option<&str>,
+    ) -> Result<Vec<LessonSummary>, VaultError> {
+        Ok(self.db.list_lessons(filter, tag_id)?)
     }
 
     pub fn get_lesson(&self, id: &str) -> Result<LessonDetail, VaultError> {
@@ -178,6 +182,26 @@ impl Vault {
         theme_ids: &[String],
     ) -> Result<LessonDetail, VaultError> {
         Ok(self.db.set_lesson_themes(lesson_id, theme_ids)?)
+    }
+
+    pub fn list_tags(&self) -> Result<Vec<Tag>, VaultError> {
+        Ok(self.db.list_tags()?)
+    }
+
+    pub fn attach_tag_to_lesson(
+        &mut self,
+        lesson_id: &str,
+        name: &str,
+    ) -> Result<LessonDetail, VaultError> {
+        Ok(self.db.attach_tag_to_lesson(lesson_id, name)?)
+    }
+
+    pub fn detach_tag_from_lesson(
+        &mut self,
+        lesson_id: &str,
+        tag_id: &str,
+    ) -> Result<LessonDetail, VaultError> {
+        Ok(self.db.detach_tag_from_lesson(lesson_id, tag_id)?)
     }
 
     pub fn delete_lesson(&self, id: &str) -> Result<(), VaultError> {
@@ -522,5 +546,91 @@ mod tests {
         assert!(matches!(err, VaultError::Trash(_)));
         assert!(asset_dir.exists());
         assert!(vault.get_lesson(&lesson.summary.id).is_ok());
+    }
+
+    #[test]
+    fn tags_attach_deduplicate_filter_prune_and_persist_across_vault_reopen() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("TagVault");
+
+        let (lesson_a_id, lesson_b_id, craft_tag_id) = {
+            let mut vault = Vault::create(&vault_root).expect("create vault");
+            let theme = vault
+                .create_theme(CreateThemeInput {
+                    name: "The Senses".to_string(),
+                    icon: "ear".to_string(),
+                    color: "amber".to_string(),
+                })
+                .expect("create theme");
+
+            let lesson_a = vault
+                .create_lesson(CreateLessonInput {
+                    title: "Texture Collage".to_string(),
+                    theme_ids: vec![theme.id.clone()],
+                })
+                .expect("create lesson a");
+            let lesson_b = vault
+                .create_lesson(CreateLessonInput {
+                    title: "Shake & Sing".to_string(),
+                    theme_ids: vec![],
+                })
+                .expect("create lesson b");
+
+            let tagged_a = vault
+                .attach_tag_to_lesson(&lesson_a.summary.id, "Craft")
+                .expect("attach craft to a");
+            let craft_id = tagged_a.summary.tags[0].id.clone();
+
+            vault
+                .attach_tag_to_lesson(&lesson_b.summary.id, "craft")
+                .expect("attach case-variant craft to b");
+            let tagged_b = vault
+                .attach_tag_to_lesson(&lesson_b.summary.id, "Songs/Tambourins")
+                .expect("attach songs to b");
+            let songs_id = tagged_b
+                .summary
+                .tags
+                .iter()
+                .find(|t| t.name == "Songs/Tambourins")
+                .expect("songs tag")
+                .id
+                .clone();
+
+            // Filtered query through Vault
+            let filtered = vault
+                .list_lessons(
+                    LessonFilter::Theme {
+                        theme_id: theme.id.clone(),
+                    },
+                    Some(&craft_id),
+                )
+                .expect("list filtered");
+            assert_eq!(filtered.len(), 1);
+            assert_eq!(filtered[0].id, lesson_a.summary.id);
+
+            // Detach Songs/Tambourins -> pruned immediately
+            vault
+                .detach_tag_from_lesson(&lesson_b.summary.id, &songs_id)
+                .expect("detach songs");
+            let tags_after_prune = vault.list_tags().expect("list tags");
+            assert_eq!(tags_after_prune.len(), 1);
+            assert_eq!(tags_after_prune[0].id, craft_id);
+
+            (lesson_a.summary.id, lesson_b.summary.id, craft_id)
+        };
+
+        let reopened = Vault::open(&vault_root).expect("reopen vault");
+        let persisted_tags = reopened.list_tags().expect("list persisted tags");
+        assert_eq!(persisted_tags.len(), 1);
+        assert_eq!(persisted_tags[0].id, craft_tag_id);
+        assert_eq!(persisted_tags[0].name, "Craft");
+
+        let craft_lessons = reopened
+            .list_lessons(LessonFilter::All, Some(&craft_tag_id))
+            .expect("list craft lessons");
+        assert_eq!(craft_lessons.len(), 2);
+        let ids: Vec<&str> = craft_lessons.iter().map(|l| l.id.as_str()).collect();
+        assert!(ids.contains(&lesson_a_id.as_str()));
+        assert!(ids.contains(&lesson_b_id.as_str()));
     }
 }

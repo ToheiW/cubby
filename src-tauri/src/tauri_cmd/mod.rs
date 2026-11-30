@@ -5,7 +5,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use crate::db::{
-    CreateLessonInput, CreateThemeInput, LessonDetail, LessonFilter, LessonSummary, Theme,
+    CreateLessonInput, CreateThemeInput, LessonDetail, LessonFilter, LessonSummary, Tag, Theme,
     UpdateLessonInput, UpdateThemeInput,
 };
 use crate::vault::config::VaultConfigStore;
@@ -228,6 +228,7 @@ pub fn delete_theme(state: State<'_, AppState>, id: String) -> Result<(), String
 pub fn list_lessons(
     state: State<'_, AppState>,
     filter: LessonFilter,
+    tag_id: Option<String>,
 ) -> Result<Vec<LessonSummary>, String> {
     let guard = state
         .vault
@@ -236,7 +237,9 @@ pub fn list_lessons(
     let vault = guard
         .as_ref()
         .ok_or_else(|| "No active Vault is currently open.".to_string())?;
-    vault.list_lessons(filter).map_err(|e| e.to_string())
+    vault
+        .list_lessons(filter, tag_id.as_deref())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -320,4 +323,52 @@ pub fn delete_lesson(state: State<'_, AppState>, id: String) -> Result<(), Strin
         .as_ref()
         .ok_or_else(|| "No active Vault is currently open.".to_string())?;
     vault.delete_lesson(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_tags(state: State<'_, AppState>) -> Result<Vec<Tag>, String> {
+    let guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_ref()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    vault.list_tags().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn attach_tag_to_lesson(
+    state: State<'_, AppState>,
+    lesson_id: String,
+    name: String,
+) -> Result<LessonDetail, String> {
+    let mut guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_mut()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    vault
+        .attach_tag_to_lesson(&lesson_id, &name)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn detach_tag_from_lesson(
+    state: State<'_, AppState>,
+    lesson_id: String,
+    tag_id: String,
+) -> Result<LessonDetail, String> {
+    let mut guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_mut()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    vault
+        .detach_tag_from_lesson(&lesson_id, &tag_id)
+        .map_err(|e| e.to_string())
 }
