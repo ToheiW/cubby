@@ -489,6 +489,53 @@ impl Database {
         Ok(())
     }
 
+    pub fn link_assets_to_lesson(
+        &mut self,
+        lesson_id: &str,
+        asset_ids: &[String],
+    ) -> Result<LessonDetail, DbError> {
+        let _existing_lesson = self.get_lesson(lesson_id)?;
+        let unique_asset_ids = dedup_ids(asset_ids);
+        if unique_asset_ids.is_empty() {
+            return self.get_lesson(lesson_id);
+        }
+
+        for asset_id in &unique_asset_ids {
+            let _ = self.get_asset(asset_id)?;
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let tx = self.conn_mut().transaction()?;
+        let mut next_sort: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM lesson_assets WHERE lesson_id = ?1",
+            params![lesson_id],
+            |row| row.get(0),
+        )?;
+
+        let mut linked_any = false;
+        for asset_id in &unique_asset_ids {
+            let inserted = tx.execute(
+                "INSERT OR IGNORE INTO lesson_assets (lesson_id, asset_id, sort_order, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![lesson_id, asset_id, next_sort, now],
+            )?;
+            if inserted > 0 {
+                next_sort += 1;
+                linked_any = true;
+            }
+        }
+
+        if linked_any {
+            tx.execute(
+                "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
+                params![now, lesson_id],
+            )?;
+        }
+        tx.commit()?;
+
+        self.get_lesson(lesson_id)
+    }
+
     pub fn unlink_asset_from_lesson(
         &mut self,
         lesson_id: &str,
@@ -1079,5 +1126,109 @@ mod tests {
             .list_assets(AssetFilter::All, &[], None, false, Some("snowX01"))
             .expect("no wildcard match");
         assert!(no_wildcard_match.is_empty());
+    }
+
+    #[test]
+    fn links_existing_assets_to_lesson_without_duplicates_and_auto_selects_cover() {
+        let mut db = Database::open_in_memory().expect("in memory db");
+        let theme = db
+            .create_theme(CreateThemeInput {
+                name: "Christmas".to_string(),
+                icon: "sparkles".to_string(),
+                color: "rose".to_string(),
+            })
+            .expect("create theme");
+        let lesson = db
+            .create_lesson(CreateLessonInput {
+                title: "Holiday Songs".to_string(),
+                theme_ids: vec![theme.id.clone()],
+            })
+            .expect("create lesson");
+
+        let audio = db
+            .insert_asset(CreateAssetInput {
+                id: None,
+                title: "Jingle Bells".to_string(),
+                notes_markdown: String::new(),
+                filename: Some("jingle.mp3".to_string()),
+                relative_path: Some("assets/a1/jingle.mp3".to_string()),
+                mime_type: "audio/mpeg".to_string(),
+                kind: "audio".to_string(),
+                size_bytes: 1024,
+                theme_ids: vec![theme.id.clone()],
+                tag_names: vec![],
+                lesson_id: None,
+            })
+            .expect("insert audio");
+        let pdf = db
+            .insert_asset(CreateAssetInput {
+                id: None,
+                title: "Tree Craft".to_string(),
+                notes_markdown: String::new(),
+                filename: Some("tree.pdf".to_string()),
+                relative_path: Some("assets/a2/tree.pdf".to_string()),
+                mime_type: "application/pdf".to_string(),
+                kind: "pdf".to_string(),
+                size_bytes: 2048,
+                theme_ids: vec![theme.id.clone()],
+                tag_names: vec![],
+                lesson_id: None,
+            })
+            .expect("insert pdf");
+        let text = db
+            .insert_asset(CreateAssetInput {
+                id: None,
+                title: "Freeze Dance".to_string(),
+                notes_markdown: "Pause the music".to_string(),
+                filename: None,
+                relative_path: None,
+                mime_type: "text/markdown".to_string(),
+                kind: "text".to_string(),
+                size_bytes: 0,
+                theme_ids: vec![theme.id.clone()],
+                tag_names: vec![],
+                lesson_id: None,
+            })
+            .expect("insert text");
+
+        assert!(lesson.summary.cover_asset.is_none());
+
+        // Link audio + pdf (with duplicate pdf id in request) -> deduped, auto-picks pdf as cover
+        let linked = db
+            .link_assets_to_lesson(
+                &lesson.summary.id,
+                &[audio.id.clone(), pdf.id.clone(), pdf.id.clone()],
+            )
+            .expect("link audio and pdf");
+        assert_eq!(linked.assets.len(), 2);
+        assert_eq!(linked.assets[0].id, audio.id);
+        assert_eq!(linked.assets[1].id, pdf.id);
+        assert_eq!(
+            linked.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(pdf.id.as_str())
+        );
+
+        // Linking an already-linked asset alongside a new one does not duplicate
+        let linked_again = db
+            .link_assets_to_lesson(&lesson.summary.id, &[pdf.id.clone(), text.id.clone()])
+            .expect("link pdf again and text");
+        assert_eq!(linked_again.assets.len(), 3);
+        assert_eq!(linked_again.assets[0].id, audio.id);
+        assert_eq!(linked_again.assets[1].id, pdf.id);
+        assert_eq!(linked_again.assets[2].id, text.id);
+        assert_eq!(
+            linked_again.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(pdf.id.as_str())
+        );
+
+        // Missing lesson or missing asset returns NotFound
+        assert!(matches!(
+            db.link_assets_to_lesson("missing-lesson", &[audio.id.clone()]),
+            Err(DbError::NotFound(_))
+        ));
+        assert!(matches!(
+            db.link_assets_to_lesson(&lesson.summary.id, &["missing-asset".to_string()]),
+            Err(DbError::NotFound(_))
+        ));
     }
 }

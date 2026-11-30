@@ -1448,6 +1448,116 @@ describe('VaultStore', () => {
     ]);
   });
 
+  it('links existing Assets to a Lesson without duplicates, auto-selects cover thumbnail, refreshes Assets, and updates Bundle estimate', async () => {
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/LinkVault',
+          name: 'LinkVault',
+          themeCount: 1,
+          lessonCount: 1,
+          assetCount: 2,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/LinkVault',
+      themesByVault: {
+        '/Users/teacher/LinkVault': [
+          {
+            id: 't-christmas',
+            name: 'Christmas',
+            icon: 'sparkles',
+            color: 'rose',
+            sortOrder: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      lessonsByVault: {
+        '/Users/teacher/LinkVault': [
+          {
+            id: 'l-holiday',
+            title: 'Holiday Circle',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: ['t-christmas'],
+            tags: [],
+            props: [],
+            assets: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      assetsByVault: {
+        '/Users/teacher/LinkVault': [
+          {
+            id: 'a-tree-pdf',
+            title: 'Origami Tree',
+            notesMarkdown: 'Fold carefully',
+            filename: 'tree.pdf',
+            relativePath: 'assets/a-tree-pdf/tree.pdf',
+            mimeType: 'application/pdf',
+            kind: 'pdf',
+            sizeBytes: 1024 * 1024,
+            themeIds: ['t-christmas'],
+            tags: [{ id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' }],
+            lessonIds: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-02T00:00:00Z',
+          },
+          {
+            id: 'a-freeze-game',
+            title: 'Christmas Freeze Dance',
+            notesMarkdown: 'Freeze when the bells stop.',
+            filename: null,
+            relativePath: null,
+            mimeType: 'text/markdown',
+            kind: 'text',
+            sizeBytes: 0,
+            themeIds: ['t-christmas'],
+            tags: [{ id: 'tag-game', name: 'Game', createdAt: '2026-01-01T00:00:00Z' }],
+            lessonIds: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+
+    const store = createVaultStore(adapter);
+    await store.initialize();
+
+    // Add lesson to Bundle and open it
+    await store.toggleLessonInBundle(store.lessons[0]);
+    const bytesBefore = store.bundleEstimate.totalBytes;
+    expect(store.bundleEstimate.assetCount).toBe(0);
+
+    await store.openLesson('l-holiday');
+    expect(store.activeLesson?.assets).toEqual([]);
+    expect(store.activeLesson?.coverAsset).toBeNull();
+
+    // Link both existing Assets (passing a duplicate ID to verify deduplication)
+    const updated = await store.linkAssetsToLesson('l-holiday', [
+      'a-tree-pdf',
+      'a-freeze-game',
+      'a-tree-pdf',
+    ]);
+    expect(updated).not.toBeNull();
+    expect(store.activeLesson?.assets.map((a) => a.id)).toEqual(['a-tree-pdf', 'a-freeze-game']);
+    expect(store.activeLesson?.coverAsset?.id).toBe('a-tree-pdf');
+    expect(store.lessons[0]?.coverAsset?.id).toBe('a-tree-pdf');
+    expect(store.bundleItems[0]?.coverAsset?.id).toBe('a-tree-pdf');
+
+    // Bundle estimate updated with the newly linked 1 MB PDF
+    expect(store.bundleEstimate.assetCount).toBe(1);
+    expect(store.bundleEstimate.totalBytes).toBeGreaterThan(bytesBefore);
+
+    // Assets list refreshed with updated lessonIds
+    const refreshedPdf = store.assets.find((a) => a.id === 'a-tree-pdf');
+    expect(refreshedPdf?.lessonIds).toEqual(['l-holiday']);
+  });
+
   it('estimates Bundle size with nominal text overhead for text Assets without flagging them as missing', async () => {
     const adapter = new InMemoryVaultAdapter({
       existingVaults: [

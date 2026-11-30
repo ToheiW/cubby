@@ -1073,6 +1073,58 @@ export class VaultStore {
     this.pendingTrashOriginals = null;
   }
 
+  async listAssetsForPicker(options: {
+    filter: NavSelection;
+    tagIds?: string[];
+    kind?: AssetKind | null;
+    unusedOnly?: boolean;
+    searchQuery?: string | null;
+  }): Promise<Asset[]> {
+    if (!this.activeVault) {
+      return [];
+    }
+    return this.adapter.listAssets(options);
+  }
+
+  async listScopedAssetTagsForPicker(filter: NavSelection): Promise<Tag[]> {
+    if (!this.activeVault) {
+      return [];
+    }
+    return this.adapter.listScopedAssetTags(filter);
+  }
+
+  async linkAssetsToLesson(lessonId: string, assetIds: string[]): Promise<LessonDetail | null> {
+    if (assetIds.length === 0) {
+      return this.activeLesson?.id === lessonId ? this.activeLesson : null;
+    }
+    this.errorMessage = null;
+    try {
+      const updated = await this.adapter.linkAssetsToLesson(lessonId, assetIds);
+      if (this.activeLesson?.id === lessonId) {
+        this.activeLesson = updated;
+      }
+      this.syncBundleItemSummary(updated);
+      this.lessons = this.lessons.map((lesson) =>
+        lesson.id === updated.id
+          ? {
+              ...lesson,
+              coverAssetId: updated.coverAssetId,
+              coverAsset: updated.coverAsset,
+              updatedAt: updated.updatedAt,
+            }
+          : lesson
+      );
+      await Promise.all([this.refreshAssets(), this.refreshThemes()]);
+      if (this.bundleItems.some((item) => item.id === lessonId)) {
+        await this.refreshBundleEstimate();
+      }
+      return updated;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return null;
+    }
+  }
+
   async unlinkAssetFromLesson(lessonId: string, assetId: string): Promise<boolean> {
     this.errorMessage = null;
     try {

@@ -2522,3 +2522,275 @@ describe('Assets filter bar (Multi-Tag AND, Kind, Unused) and expanded Search', 
     expect(await screen.findByText('Raindrop Rhythm Track')).toBeInTheDocument();
   });
 });
+
+describe('Lesson-first linking (Link Existing Asset modal inside Lesson Detail)', () => {
+  function createLinkModalAdapter() {
+    const MB = 1024 * 1024;
+    return new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/LinkModalVault',
+          name: 'LinkModalVault',
+          themeCount: 2,
+          lessonCount: 2,
+          assetCount: 4,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/LinkModalVault',
+      themesByVault: {
+        '/Users/teacher/LinkModalVault': [
+          {
+            id: 't-christmas',
+            name: 'Christmas',
+            icon: 'sparkles',
+            color: 'rose',
+            sortOrder: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 't-weather',
+            name: 'Weather',
+            icon: 'sun',
+            color: 'sky',
+            sortOrder: 1,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      lessonsByVault: {
+        '/Users/teacher/LinkModalVault': [
+          {
+            id: 'l-christmas',
+            title: 'Christmas Circle Time',
+            aimsMarkdown: 'Holiday songs and movement.',
+            coverAssetId: null,
+            themeIds: ['t-christmas'],
+            tags: [],
+            props: [],
+            assets: [
+              {
+                id: 'a-jingle-audio',
+                title: 'Jingle Bells Audio',
+                notesMarkdown: 'Play softly during welcome.',
+                filename: 'jingle.mp3',
+                relativePath: 'assets/a-jingle-audio/jingle.mp3',
+                mimeType: 'audio/mpeg',
+                kind: 'audio',
+                sizeBytes: 1 * MB,
+                themeIds: ['t-christmas'],
+                tags: [{ id: 'tag-song', name: 'Song', createdAt: '2026-01-01T00:00:00Z' }],
+                createdAt: '2026-01-01T00:00:00Z',
+                updatedAt: '2026-01-04T00:00:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-04T00:00:00Z',
+          },
+          {
+            id: 'l-unassigned',
+            title: 'Loose Draft Lesson',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: [],
+            tags: [],
+            props: [],
+            assets: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-03T00:00:00Z',
+          },
+        ],
+      },
+      assetsByVault: {
+        '/Users/teacher/LinkModalVault': [
+          {
+            id: 'a-star-img',
+            title: 'Star Flashcard',
+            notesMarkdown: 'Print in color.',
+            filename: 'star.png',
+            relativePath: 'assets/a-star-img/star.png',
+            mimeType: 'image/png',
+            kind: 'image',
+            sizeBytes: 110 * MB,
+            themeIds: ['t-christmas'],
+            tags: [
+              { id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' },
+              { id: 'tag-worksheet', name: 'Worksheet', createdAt: '2026-01-01T00:00:00Z' },
+            ],
+            lessonIds: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-03T00:00:00Z',
+          },
+          {
+            id: 'a-freeze-game',
+            title: 'Christmas Freeze Dance',
+            notesMarkdown: 'Freeze when the music stops.',
+            filename: null,
+            relativePath: null,
+            mimeType: 'text/markdown',
+            kind: 'text',
+            sizeBytes: 0,
+            themeIds: ['t-christmas'],
+            tags: [{ id: 'tag-game', name: 'Game', createdAt: '2026-01-01T00:00:00Z' }],
+            lessonIds: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-02T00:00:00Z',
+          },
+          {
+            id: 'a-rain-pdf',
+            title: 'Raindrop Counting Sheet',
+            notesMarkdown: 'Count the raindrops.',
+            filename: 'raindrop.pdf',
+            relativePath: 'assets/a-rain-pdf/raindrop.pdf',
+            mimeType: 'application/pdf',
+            kind: 'pdf',
+            sizeBytes: 2 * MB,
+            themeIds: ['t-weather'],
+            tags: [{ id: 'tag-worksheet', name: 'Worksheet', createdAt: '2026-01-01T00:00:00Z' }],
+            lessonIds: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 'a-unassigned-note',
+            title: 'Quick Stretches',
+            notesMarkdown: 'Reach for the sky.',
+            filename: null,
+            relativePath: null,
+            mimeType: 'text/markdown',
+            kind: 'text',
+            sizeBytes: 0,
+            themeIds: [],
+            tags: [{ id: 'tag-warmup', name: 'Warmup', createdAt: '2026-01-01T00:00:00Z' }],
+            lessonIds: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+  }
+
+  it('defaults to Lesson first Theme, filters by Theme/Tag/Kind/Search, marks already-linked Assets, links selected Assets, auto-selects cover, and updates Bundle estimate', async () => {
+    const user = userEvent.setup();
+    const adapter = createLinkModalAdapter();
+    render(App, { props: { adapter } });
+
+    // Open Christmas Circle Time and add it to the Bundle (currently 1 MB audio -> green tier, no cover)
+    await user.click(await screen.findByText('Christmas Circle Time'));
+    await screen.findByTestId('asset-tile-a-jingle-audio');
+
+    await user.click(screen.getByRole('button', { name: /add christmas circle time to bundle/i }));
+    await user.click(screen.getByRole('button', { name: /toggle bundle drawer/i }));
+    const drawer = await screen.findByTestId('bundle-drawer');
+    await waitFor(() => {
+      expect(within(drawer).getByTestId('bundle-size-indicator')).toHaveAttribute(
+        'data-tier',
+        'green'
+      );
+    });
+
+    // Link Existing Asset… button appears alongside Add Files…
+    const dropZone = screen.getByTestId('asset-drop-zone');
+    expect(within(dropZone).getByRole('button', { name: /add files/i })).toBeInTheDocument();
+    const linkBtn = within(dropZone).getByRole('button', { name: /link existing asset/i });
+    await user.click(linkBtn);
+
+    // Modal opens defaulting to Lesson's first Theme (Christmas)
+    const dialog = await screen.findByRole('dialog', { name: /link existing asset/i });
+    const scopeSelect = within(dialog).getByRole('combobox', { name: /theme scope/i });
+    expect(scopeSelect).toHaveValue('theme:t-christmas');
+
+    // Shows Christmas Assets, NOT Weather or Unassigned
+    await within(dialog).findByText('Star Flashcard');
+    expect(within(dialog).getByText('Christmas Freeze Dance')).toBeInTheDocument();
+    expect(within(dialog).getByText('Jingle Bells Audio')).toBeInTheDocument();
+    expect(within(dialog).queryByText('Raindrop Counting Sheet')).not.toBeInTheDocument();
+    expect(within(dialog).queryByText('Quick Stretches')).not.toBeInTheDocument();
+
+    // Already-linked Asset (Jingle Bells Audio) is clearly marked and its checkbox is disabled
+    const linkedRow = within(dialog).getByTestId('link-asset-row-a-jingle-audio');
+    expect(within(linkedRow).getByText(/already linked/i)).toBeInTheDocument();
+    const linkedCheckbox = within(linkedRow).getByRole('checkbox');
+    expect(linkedCheckbox).toBeDisabled();
+    expect(linkedCheckbox).toBeChecked();
+
+    // Filter by Tag pill (#Craft) -> narrows to Star Flashcard
+    const tagGroup = within(dialog).getByRole('group', { name: /asset tags/i });
+    await user.click(within(tagGroup).getByRole('button', { name: /craft/i }));
+    await waitFor(() => {
+      expect(within(dialog).queryByText('Christmas Freeze Dance')).not.toBeInTheDocument();
+    });
+    expect(within(dialog).getByText('Star Flashcard')).toBeInTheDocument();
+
+    // Select Star Flashcard (110 MB image)
+    const starRow = within(dialog).getByTestId('link-asset-row-a-star-img');
+    await user.click(within(starRow).getByRole('checkbox'));
+
+    // Clear Tag filter, filter by Kind (Text) -> shows Christmas Freeze Dance, select it too
+    await user.click(within(tagGroup).getByRole('button', { name: /craft/i }));
+    const kindGroup = within(dialog).getByRole('group', { name: /asset kind/i });
+    await user.click(within(kindGroup).getByRole('button', { name: /^Text$/i }));
+    await waitFor(() => {
+      expect(within(dialog).queryByText('Star Flashcard')).not.toBeInTheDocument();
+    });
+    const freezeRow = await within(dialog).findByTestId('link-asset-row-a-freeze-game');
+    await user.click(within(freezeRow).getByRole('checkbox'));
+
+    // Switch scope to Unassigned -> shows Quick Stretches
+    await user.click(within(kindGroup).getByRole('button', { name: /^All$/i }));
+    await user.selectOptions(scopeSelect, 'unassigned');
+    expect(await within(dialog).findByText('Quick Stretches')).toBeInTheDocument();
+    expect(within(dialog).queryByText('Raindrop Counting Sheet')).not.toBeInTheDocument();
+
+    // Switch scope to All and search for "raindrop" -> finds Raindrop Counting Sheet
+    await user.selectOptions(scopeSelect, 'all');
+    const modalSearch = within(dialog).getByRole('searchbox', { name: /search assets/i });
+    await user.type(modalSearch, 'raindrop');
+    await waitFor(() => {
+      expect(within(dialog).queryByText('Quick Stretches')).not.toBeInTheDocument();
+    });
+    expect(within(dialog).getByText('Raindrop Counting Sheet')).toBeInTheDocument();
+
+    // Confirm linking the 2 selected Assets (Star Flashcard + Christmas Freeze Dance)
+    const confirmBtn = within(dialog).getByRole('button', { name: /link 2 assets/i });
+    await user.click(confirmBtn);
+
+    // Modal closes, Lesson Assets list updates immediately, Star Flashcard auto-selected as Cover
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /link existing asset/i })).not.toBeInTheDocument();
+    });
+    const starTile = await screen.findByTestId('asset-tile-a-star-img');
+    expect(within(starTile).getByText(/^cover$/i)).toBeInTheDocument();
+    expect(screen.getByTestId('asset-tile-a-freeze-game')).toBeInTheDocument();
+    expect(screen.getByTestId('asset-tile-a-jingle-audio')).toBeInTheDocument();
+
+    // Bundle size estimate updated from green (<100 MB) to amber (111 MB)
+    await waitFor(() => {
+      expect(within(drawer).getByTestId('bundle-size-indicator')).toHaveAttribute(
+        'data-tier',
+        'amber'
+      );
+    });
+  });
+
+  it('defaults Link Existing Asset modal scope to All when the open Lesson is Unassigned', async () => {
+    const user = userEvent.setup();
+    const adapter = createLinkModalAdapter();
+    render(App, { props: { adapter } });
+
+    await user.click(await screen.findByText('Loose Draft Lesson'));
+    const dropZone = await screen.findByTestId('asset-drop-zone');
+    await user.click(within(dropZone).getByRole('button', { name: /link existing asset/i }));
+
+    const dialog = await screen.findByRole('dialog', { name: /link existing asset/i });
+    const scopeSelect = within(dialog).getByRole('combobox', { name: /theme scope/i });
+    expect(scopeSelect).toHaveValue('all');
+
+    // Shows Assets across all Themes + Unassigned
+    expect(await within(dialog).findByText('Star Flashcard')).toBeInTheDocument();
+    expect(within(dialog).getByText('Raindrop Counting Sheet')).toBeInTheDocument();
+    expect(within(dialog).getByText('Quick Stretches')).toBeInTheDocument();
+  });
+});

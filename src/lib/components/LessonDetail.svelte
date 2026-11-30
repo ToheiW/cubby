@@ -12,9 +12,12 @@
     X,
   } from 'lucide-svelte';
   import type {
+    Asset,
     FileDropEvent,
     ImportAssetsResult,
     LessonDetail,
+    ListAssetsOptions,
+    NavSelection,
     PropItem,
     Tag,
     Theme,
@@ -55,6 +58,9 @@
       sourcePaths: string[],
       moveOriginals?: boolean
     ) => Promise<ImportAssetsResult | null>;
+    onListAssetsForPicker: (options: ListAssetsOptions) => Promise<Asset[]>;
+    onListScopedAssetTagsForPicker: (filter: NavSelection) => Promise<Tag[]>;
+    onLinkAssets: (lessonId: string, assetIds: string[]) => Promise<LessonDetail | null>;
     onSetLessonCoverAsset: (lessonId: string, assetId: string | null) => Promise<LessonDetail | null>;
     onUnlinkAsset: (lessonId: string, assetId: string) => Promise<boolean>;
     onOpenAssetInDefaultApp: (assetId: string) => Promise<void>;
@@ -87,6 +93,9 @@
     onDeleteProp,
     onPickAndImportAssets,
     onImportAssets,
+    onListAssetsForPicker,
+    onListScopedAssetTagsForPicker,
+    onLinkAssets,
     onSetLessonCoverAsset,
     onUnlinkAsset,
     onOpenAssetInDefaultApp,
@@ -444,12 +453,17 @@
         </div>
         <LessonAssetsZone
           lessonId={lesson.id}
+          lessonThemeIds={lesson.themeIds}
+          {themes}
           assets={lesson.assets}
           coverAssetId={lesson.coverAsset?.id ?? null}
           isImporting={isImportingAssets}
           {resolveAssetUrl}
           {onPickAndImportAssets}
           {onImportAssets}
+          {onListAssetsForPicker}
+          {onListScopedAssetTagsForPicker}
+          {onLinkAssets}
           onSetCoverAsset={onSetLessonCoverAsset}
           {onUnlinkAsset}
           {onOpenAssetInDefaultApp}

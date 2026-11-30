@@ -48,6 +48,7 @@ pub fn run() {
             tauri_cmd::list_scoped_asset_tags,
             tauri_cmd::import_assets,
             tauri_cmd::import_file_assets,
+            tauri_cmd::link_assets_to_lesson,
             tauri_cmd::unlink_asset_from_lesson,
             tauri_cmd::trash_original_files,
             tauri_cmd::delete_asset,

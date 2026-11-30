@@ -29,6 +29,7 @@
     ImportMoveNotice,
     LessonDetail as LessonDetailModel,
     LessonSummary,
+    ListAssetsOptions,
     NavSelection,
     PendingTrashOriginals,
     PropItem,
@@ -127,6 +128,9 @@
       sourcePaths: string[],
       moveOriginals?: boolean
     ) => Promise<ImportAssetsResult | null>;
+    onListAssetsForPicker: (options: ListAssetsOptions) => Promise<Asset[]>;
+    onListScopedAssetTagsForPicker: (filter: NavSelection) => Promise<Tag[]>;
+    onLinkAssets: (lessonId: string, assetIds: string[]) => Promise<LessonDetailModel | null>;
     onSetLessonCoverAsset: (
       lessonId: string,
       assetId: string | null
@@ -222,6 +226,9 @@
     onImportAssets,
     onPickAndImportStandaloneAssets,
     onImportStandaloneAssets,
+    onListAssetsForPicker,
+    onListScopedAssetTagsForPicker,
+    onLinkAssets,
     onSetLessonCoverAsset,
     onTrashPendingOriginals,
     onDismissTrashOriginalsToast,
@@ -877,6 +884,9 @@
             {onDeleteProp}
             {onPickAndImportAssets}
             {onImportAssets}
+            {onListAssetsForPicker}
+            {onListScopedAssetTagsForPicker}
+            {onLinkAssets}
             {onSetLessonCoverAsset}
             {onUnlinkAsset}
             {onOpenAssetInDefaultApp}

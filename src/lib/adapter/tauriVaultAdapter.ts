@@ -499,6 +499,14 @@ export function createTauriVaultAdapter(): VaultAdapter {
       };
     },
 
+    async linkAssetsToLesson(lessonId: string, assetIds: string[]): Promise<LessonDetail> {
+      const raw = await invoke<RawLessonDetail>('link_assets_to_lesson', {
+        lessonId,
+        assetIds,
+      });
+      return mapLessonDetail(raw);
+    },
+
     async unlinkAssetFromLesson(lessonId: string, assetId: string): Promise<LessonDetail> {
       const raw = await invoke<RawLessonDetail>('unlink_asset_from_lesson', {
         lessonId,
