@@ -1367,4 +1367,96 @@ describe('VaultStore', () => {
       'Worksheet',
     ]);
   });
+
+  it('estimates Bundle size with nominal text overhead for text Assets without flagging them as missing', async () => {
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/TextBundleVault',
+          name: 'TextBundleVault',
+          themeCount: 0,
+          lessonCount: 2,
+          assetCount: 3,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/TextBundleVault',
+      lessonsByVault: {
+        '/Users/teacher/TextBundleVault': [
+          {
+            id: 'l-empty',
+            title: 'Baseline Lesson',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: [],
+            tags: [],
+            props: [],
+            assets: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 'l-with-text',
+            title: 'Text & File Lesson',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: [],
+            tags: [],
+            props: [],
+            assets: [
+              {
+                id: 'a-text',
+                title: 'Christmas Freeze Dance',
+                notesMarkdown: 'Play holiday music and freeze when paused.',
+                filename: null,
+                relativePath: null,
+                mimeType: 'text/markdown',
+                kind: 'text',
+                sizeBytes: 0,
+                isMissing: false,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+              {
+                id: 'a-pdf',
+                title: 'Craft Template',
+                notesMarkdown: 'Print on A4 cardstock.',
+                filename: 'craft.pdf',
+                relativePath: 'assets/a-pdf/craft.pdf',
+                mimeType: 'application/pdf',
+                kind: 'pdf',
+                sizeBytes: 4096,
+                isMissing: false,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+              {
+                id: 'a-missing',
+                title: 'Missing Audio',
+                notesMarkdown: '',
+                filename: 'missing.mp3',
+                relativePath: 'assets/a-missing/missing.mp3',
+                mimeType: 'audio/mpeg',
+                kind: 'audio',
+                sizeBytes: 2048,
+                isMissing: true,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+
+    const store = createVaultStore(adapter);
+    await store.initialize();
+
+    const baselineEstimate = await adapter.estimateBundleSize(['l-empty']);
+    const withTextEstimate = await adapter.estimateBundleSize(['l-with-text']);
+
+    expect(withTextEstimate.assetCount).toBe(1);
+    expect(withTextEstimate.missingAssets).toHaveLength(1);
+    expect(withTextEstimate.missingAssets[0].filename).toBe('missing.mp3');
+    // Must exceed baseline + binary file size (4096) due to text Asset nominal overhead + file notes
+    expect(withTextEstimate.totalBytes).toBeGreaterThan(baselineEstimate.totalBytes + 4096);
+  });
 });
