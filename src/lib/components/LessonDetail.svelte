@@ -14,12 +14,14 @@
     FileDropEvent,
     ImportAssetsResult,
     LessonDetail,
+    PropItem,
     Theme,
     UpdateLessonInput,
   } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import DeleteLessonDialog from './DeleteLessonDialog.svelte';
   import LessonAssetsZone from './LessonAssetsZone.svelte';
+  import LessonPropsList from './LessonPropsList.svelte';
   import ThemeIcon from './ThemeIcon.svelte';
 
   interface Props {
@@ -33,6 +35,10 @@
     onUpdateLesson: (input: UpdateLessonInput) => Promise<LessonDetail | null>;
     onSetLessonThemes: (lessonId: string, themeIds: string[]) => Promise<LessonDetail | null>;
     onDeleteLesson: (id: string) => Promise<boolean>;
+    onAddProp: (lessonId: string, label: string) => Promise<PropItem | null>;
+    onUpdateProp: (id: string, label: string) => Promise<PropItem | null>;
+    onReorderProps: (lessonId: string, orderedIds: string[]) => Promise<boolean>;
+    onDeleteProp: (id: string) => Promise<boolean>;
     onPickAndImportAssets: (lessonId: string) => Promise<ImportAssetsResult | null>;
     onImportAssets: (lessonId: string, sourcePaths: string[]) => Promise<ImportAssetsResult | null>;
     onDeleteAsset: (assetId: string) => Promise<boolean>;
@@ -53,6 +59,10 @@
     onUpdateLesson,
     onSetLessonThemes,
     onDeleteLesson,
+    onAddProp,
+    onUpdateProp,
+    onReorderProps,
+    onDeleteProp,
     onPickAndImportAssets,
     onImportAssets,
     onDeleteAsset,
@@ -305,7 +315,7 @@
         </div>
       </section>
 
-      <!-- Physical Props (Ticket 04: stateless Props list — no persistent checkboxes) -->
+      <!-- Physical Props (Ticket 05: stateless Props list — no persistent checkboxes) -->
       <section aria-labelledby="section-props-heading" data-slot="lesson-props">
         <div class="mb-2.5 flex items-center gap-2">
           <Package class="h-4 w-4 text-slate-400" />
@@ -313,11 +323,14 @@
             Physical Props
           </h2>
         </div>
-        <div
-          class="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-4 text-sm text-slate-400"
-        >
-          Required classroom Props (stateless list) will appear here.
-        </div>
+        <LessonPropsList
+          lessonId={lesson.id}
+          propsList={lesson.props}
+          {onAddProp}
+          {onUpdateProp}
+          {onReorderProps}
+          {onDeleteProp}
+        />
       </section>
 
       <!-- Assets (Ticket 07: Drag & Drop Asset Zone + tiles) -->

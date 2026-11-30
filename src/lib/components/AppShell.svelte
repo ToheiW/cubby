@@ -20,6 +20,7 @@
     LessonSummary,
     NavSelection,
     PendingTrashOriginals,
+    PropItem,
     Theme,
     UpdateLessonInput,
     UpdateThemeInput,
@@ -64,6 +65,10 @@
     onUpdateLesson: (input: UpdateLessonInput) => Promise<LessonDetailModel | null>;
     onSetLessonThemes: (lessonId: string, themeIds: string[]) => Promise<LessonDetailModel | null>;
     onDeleteLesson: (id: string) => Promise<boolean>;
+    onAddProp: (lessonId: string, label: string) => Promise<PropItem | null>;
+    onUpdateProp: (id: string, label: string) => Promise<PropItem | null>;
+    onReorderProps: (lessonId: string, orderedIds: string[]) => Promise<boolean>;
+    onDeleteProp: (id: string) => Promise<boolean>;
     onPickAndImportAssets: (lessonId: string) => Promise<ImportAssetsResult | null>;
     onImportAssets: (lessonId: string, sourcePaths: string[]) => Promise<ImportAssetsResult | null>;
     onTrashPendingOriginals: () => Promise<boolean>;
@@ -105,6 +110,10 @@
     onUpdateLesson,
     onSetLessonThemes,
     onDeleteLesson,
+    onAddProp,
+    onUpdateProp,
+    onReorderProps,
+    onDeleteProp,
     onPickAndImportAssets,
     onImportAssets,
     onTrashPendingOriginals,
@@ -504,6 +513,10 @@
           {onUpdateLesson}
           {onSetLessonThemes}
           {onDeleteLesson}
+          {onAddProp}
+          {onUpdateProp}
+          {onReorderProps}
+          {onDeleteProp}
           {onPickAndImportAssets}
           {onImportAssets}
           {onDeleteAsset}

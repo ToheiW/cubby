@@ -6,6 +6,7 @@ import type {
   LessonDetail,
   LessonSummary,
   NavSelection,
+  PropItem,
   StartupVaultState,
   Theme,
   UpdateLessonInput,
@@ -40,6 +41,10 @@ export interface VaultAdapter {
   updateLesson(input: UpdateLessonInput): Promise<LessonDetail>;
   setLessonThemes(lessonId: string, themeIds: string[]): Promise<LessonDetail>;
   deleteLesson(id: string): Promise<void>;
+  addProp(lessonId: string, label: string): Promise<PropItem>;
+  updateProp(id: string, label: string): Promise<PropItem>;
+  reorderProps(lessonId: string, orderedIds: string[]): Promise<PropItem[]>;
+  deleteProp(id: string): Promise<void>;
   importAssets(lessonId: string, sourcePaths: string[]): Promise<ImportAssetsResult>;
   trashOriginalFiles(paths: string[]): Promise<number>;
   deleteAsset(assetId: string): Promise<void>;

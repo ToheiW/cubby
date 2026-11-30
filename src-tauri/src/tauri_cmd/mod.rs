@@ -6,8 +6,8 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::db::{
-    CreateLessonInput, CreateThemeInput, LessonDetail, LessonFilter, LessonSummary, Theme,
-    UpdateLessonInput, UpdateThemeInput,
+    CreateLessonInput, CreateThemeInput, LessonDetail, LessonFilter, LessonSummary, PropItem,
+    Theme, UpdateLessonInput, UpdateThemeInput,
 };
 use crate::vault::config::VaultConfigStore;
 use crate::vault::{ImportAssetsResult, Vault, VaultInfo};
@@ -321,6 +321,68 @@ pub fn delete_lesson(state: State<'_, AppState>, id: String) -> Result<(), Strin
         .as_ref()
         .ok_or_else(|| "No active Vault is currently open.".to_string())?;
     vault.delete_lesson(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn add_prop(
+    state: State<'_, AppState>,
+    lesson_id: String,
+    label: String,
+) -> Result<PropItem, String> {
+    let guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_ref()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    vault.add_prop(&lesson_id, &label).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn update_prop(
+    state: State<'_, AppState>,
+    id: String,
+    label: String,
+) -> Result<PropItem, String> {
+    let guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_ref()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    vault.update_prop(&id, &label).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn reorder_props(
+    state: State<'_, AppState>,
+    lesson_id: String,
+    ordered_ids: Vec<String>,
+) -> Result<Vec<PropItem>, String> {
+    let mut guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_mut()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    vault
+        .reorder_props(&lesson_id, &ordered_ids)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_prop(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_ref()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    vault.delete_prop(&id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

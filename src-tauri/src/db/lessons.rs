@@ -3,7 +3,7 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::db::{Database, DbError};
+use crate::db::{Database, DbError, PropItem};
 
 const DEFAULT_LESSON_TITLE: &str = "Untitled Lesson";
 
@@ -11,15 +11,6 @@ const DEFAULT_LESSON_TITLE: &str = "Untitled Lesson";
 pub struct Tag {
     pub id: String,
     pub name: String,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PropItem {
-    pub id: String,
-    pub lesson_id: String,
-    pub label: String,
-    pub sort_order: i64,
     pub created_at: String,
 }
 
@@ -171,6 +162,7 @@ impl Database {
         };
 
         let theme_ids = self.list_lesson_theme_ids(&id)?;
+        let props = self.list_props(&id)?;
         let assets = self.list_lesson_assets(&id)?;
 
         Ok(LessonDetail {
@@ -184,7 +176,7 @@ impl Database {
                 created_at,
                 updated_at,
             },
-            props: Vec::new(),
+            props,
             assets,
         })
     }

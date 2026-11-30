@@ -54,6 +54,10 @@
     onUpdateLesson={(input) => vaultStore.updateLesson(input)}
     onSetLessonThemes={(lessonId, themeIds) => vaultStore.setLessonThemes(lessonId, themeIds)}
     onDeleteLesson={(id) => vaultStore.deleteLesson(id)}
+    onAddProp={(lessonId, label) => vaultStore.addProp(lessonId, label)}
+    onUpdateProp={(id, label) => vaultStore.updateProp(id, label)}
+    onReorderProps={(lessonId, orderedIds) => vaultStore.reorderProps(lessonId, orderedIds)}
+    onDeleteProp={(id) => vaultStore.deleteProp(id)}
     onPickAndImportAssets={(lessonId) => vaultStore.pickAndImportAssets(lessonId)}
     onImportAssets={(lessonId, sourcePaths) => vaultStore.importAssets(lessonId, sourcePaths)}
     onTrashPendingOriginals={() => vaultStore.trashPendingOriginals()}

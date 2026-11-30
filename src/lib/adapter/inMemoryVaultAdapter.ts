@@ -8,6 +8,7 @@ import type {
   LessonDetail,
   LessonSummary,
   NavSelection,
+  PropItem,
   StartupVaultState,
   Theme,
   UpdateLessonInput,
@@ -516,6 +517,95 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     if (vault) {
       vault.lessonCount = lessons.length;
     }
+  }
+
+  async addProp(lessonId: string, label: string): Promise<PropItem> {
+    const vaultPath = this.requireActiveVaultPath();
+    const trimmed = label.trim();
+    if (!trimmed) {
+      throw new Error('Prop label cannot be empty.');
+    }
+
+    const lesson = this.getVaultLessonsRef(vaultPath).find((l) => l.id === lessonId);
+    if (!lesson) {
+      throw new Error(`Lesson not found: ${lessonId}`);
+    }
+
+    const maxOrder = lesson.props.reduce((max, item) => Math.max(max, item.sortOrder), -1);
+    const now = new Date().toISOString();
+    const prop: PropItem = {
+      id: `prop-${this.nextId++}`,
+      lessonId,
+      label: trimmed,
+      sortOrder: maxOrder + 1,
+      createdAt: now,
+    };
+    lesson.props.push(prop);
+    lesson.updatedAt = now;
+    return { ...prop };
+  }
+
+  async updateProp(id: string, label: string): Promise<PropItem> {
+    const vaultPath = this.requireActiveVaultPath();
+    const trimmed = label.trim();
+    if (!trimmed) {
+      throw new Error('Prop label cannot be empty.');
+    }
+
+    for (const lesson of this.getVaultLessonsRef(vaultPath)) {
+      const prop = lesson.props.find((p) => p.id === id);
+      if (prop) {
+        prop.label = trimmed;
+        lesson.updatedAt = new Date().toISOString();
+        return { ...prop };
+      }
+    }
+
+    throw new Error(`Prop not found: ${id}`);
+  }
+
+  async reorderProps(lessonId: string, orderedIds: string[]): Promise<PropItem[]> {
+    const vaultPath = this.requireActiveVaultPath();
+    const lesson = this.getVaultLessonsRef(vaultPath).find((l) => l.id === lessonId);
+    if (!lesson) {
+      throw new Error(`Lesson not found: ${lessonId}`);
+    }
+
+    const byId = new Map(lesson.props.map((p) => [p.id, p]));
+    const finalList: PropItem[] = [];
+    for (const id of orderedIds) {
+      const found = byId.get(id);
+      if (found && !finalList.includes(found)) {
+        finalList.push(found);
+      }
+    }
+    for (const prop of lesson.props) {
+      if (!finalList.includes(prop)) {
+        finalList.push(prop);
+      }
+    }
+
+    finalList.forEach((item, idx) => {
+      item.sortOrder = idx;
+    });
+    lesson.props = finalList;
+    lesson.updatedAt = new Date().toISOString();
+
+    return finalList.map((prop) => ({ ...prop }));
+  }
+
+  async deleteProp(id: string): Promise<void> {
+    const vaultPath = this.requireActiveVaultPath();
+    for (const lesson of this.getVaultLessonsRef(vaultPath)) {
+      const idx = lesson.props.findIndex((p) => p.id === id);
+      if (idx !== -1) {
+        lesson.props.splice(idx, 1);
+        lesson.updatedAt = new Date().toISOString();
+        return;
+      }
+    }
+
+    throw new Error(`Prop not found: ${id}`);
   }
 
   async importAssets(lessonId: string, sourcePaths: string[]): Promise<ImportAssetsResult> {
