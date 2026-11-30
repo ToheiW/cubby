@@ -39,6 +39,7 @@ export class VaultStore {
   themes = $state<Theme[]>([]);
   tags = $state<Tag[]>([]);
   activeTagId = $state<string | null>(null);
+  searchQuery = $state('');
   lessons = $state<LessonSummary[]>([]);
   activeLesson = $state<LessonDetail | null>(null);
   lessonSaveError = $state<string | null>(null);
@@ -46,6 +47,7 @@ export class VaultStore {
   isImportingAssets = $state(false);
   pendingTrashOriginals = $state<PendingTrashOriginals | null>(null);
   isTrashingOriginals = $state(false);
+  private lessonsRequestId = 0;
 
   activeTheme = $derived.by(() => {
     if (this.navSelection.kind !== 'theme') {
@@ -74,13 +76,22 @@ export class VaultStore {
     if (this.activeTagId && !tags.some((t) => t.id === this.activeTagId)) {
       this.activeTagId = null;
     }
-    this.lessons = await this.adapter.listLessons(this.navSelection, this.activeTagId);
+    const requestId = ++this.lessonsRequestId;
+    const fetched = await this.adapter.listLessons(
+      this.navSelection,
+      this.activeTagId,
+      this.searchQuery
+    );
+    if (requestId === this.lessonsRequestId) {
+      this.lessons = fetched;
+    }
   }
 
   async initialize(): Promise<void> {
     this.status = 'loading';
     this.errorMessage = null;
     this.missingVaultPath = null;
+    this.searchQuery = '';
     this.activeLesson = null;
     this.lessonSaveError = null;
     this.pendingTrashOriginals = null;
@@ -136,6 +147,7 @@ export class VaultStore {
       this.missingVaultPath = null;
       this.navSelection = { kind: 'all' };
       this.activeTagId = null;
+      this.searchQuery = '';
       this.activeLesson = null;
       this.lessonSaveError = null;
       await this.loadVaultData();
@@ -166,6 +178,7 @@ export class VaultStore {
       this.missingVaultPath = null;
       this.navSelection = { kind: 'all' };
       this.activeTagId = null;
+      this.searchQuery = '';
       this.activeLesson = null;
       this.lessonSaveError = null;
       await this.loadVaultData();
@@ -196,10 +209,20 @@ export class VaultStore {
       this.lessons = [];
       return;
     }
+    const requestId = ++this.lessonsRequestId;
     try {
-      this.lessons = await this.adapter.listLessons(this.navSelection, this.activeTagId);
+      const fetched = await this.adapter.listLessons(
+        this.navSelection,
+        this.activeTagId,
+        this.searchQuery
+      );
+      if (requestId === this.lessonsRequestId) {
+        this.lessons = fetched;
+      }
     } catch (err) {
-      this.errorMessage = formatError(err);
+      if (requestId === this.lessonsRequestId) {
+        this.errorMessage = formatError(err);
+      }
     }
   }
 
@@ -428,6 +451,33 @@ export class VaultStore {
 
   async clearTagFilter(): Promise<void> {
     await this.selectTagFilter(null);
+  }
+
+  async setSearchQuery(query: string): Promise<void> {
+    this.searchQuery = query;
+    if (this.activeLesson) {
+      this.activeLesson = null;
+      this.lessonSaveError = null;
+      this.pendingTrashOriginals = null;
+    }
+    await this.refreshLessons();
+  }
+
+  async clearSearch(): Promise<void> {
+    if (!this.searchQuery) {
+      return;
+    }
+    this.searchQuery = '';
+    await this.refreshLessons();
+  }
+
+  async searchAllLessons(): Promise<void> {
+    this.navSelection = { kind: 'all' };
+    this.activeTagId = null;
+    this.activeLesson = null;
+    this.lessonSaveError = null;
+    this.pendingTrashOriginals = null;
+    await this.refreshLessons();
   }
 
   async deleteLesson(id: string): Promise<boolean> {

@@ -11,6 +11,7 @@
     List,
     Pencil,
     Plus,
+    Search,
     Trash2,
     X,
   } from 'lucide-svelte';
@@ -49,6 +50,7 @@
     activeLesson: LessonDetailModel | null;
     navSelection: NavSelection;
     viewMode: ViewMode;
+    searchQuery: string;
     errorMessage: string | null;
     lessonSaveError: string | null;
     isSavingLesson: boolean;
@@ -59,6 +61,9 @@
     onSelectNav: (selection: NavSelection) => void | Promise<void>;
     onSelectTag: (tagId: string) => void | Promise<void>;
     onClearTagFilter: () => void | Promise<void>;
+    onSearchChange: (query: string) => void | Promise<void>;
+    onClearSearch: () => void | Promise<void>;
+    onSearchAllLessons: () => void | Promise<void>;
     onSetViewMode: (mode: ViewMode) => void;
     onOpenVault: () => Promise<boolean>;
     onCreateVault: () => Promise<boolean>;
@@ -100,6 +105,7 @@
     activeLesson,
     navSelection,
     viewMode,
+    searchQuery,
     errorMessage,
     lessonSaveError,
     isSavingLesson,
@@ -110,6 +116,9 @@
     onSelectNav,
     onSelectTag,
     onClearTagFilter,
+    onSearchChange,
+    onClearSearch,
+    onSearchAllLessons,
     onSetViewMode,
     onOpenVault,
     onCreateVault,
@@ -155,6 +164,31 @@
         ? 'Unassigned'
         : (activeTheme?.name ?? 'Theme')
   );
+
+  const trimmedSearch = $derived(searchQuery.trim());
+  const hasActiveSearch = $derived(trimmedSearch.length > 0);
+  const isScopedFilter = $derived(navSelection.kind !== 'all' || activeTag !== null);
+  const activeScopeLabel = $derived.by(() => {
+    if (navSelection.kind !== 'all' && activeTag) {
+      return `${sectionHeading} · #${activeTag.name}`;
+    }
+    if (activeTag) {
+      return `#${activeTag.name}`;
+    }
+    return sectionHeading;
+  });
+
+  function handleSearchInput(event: Event) {
+    const value = (event.currentTarget as HTMLInputElement).value;
+    void onSearchChange(value);
+  }
+
+  function handleSearchKeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape' && searchQuery.length > 0) {
+      event.preventDefault();
+      void onClearSearch();
+    }
+  }
 
   async function handleOpenVault() {
     switcherOpen = false;
@@ -473,6 +507,34 @@
       </div>
 
       <div class="flex shrink-0 items-center gap-2.5">
+        <!-- Instant search input -->
+        <div class="relative flex w-56 items-center sm:w-72">
+          <Search
+            class="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            aria-label="Search Lessons"
+            placeholder="Search Lessons, notes, Props, Tags, Assets…"
+            value={searchQuery}
+            oninput={handleSearchInput}
+            onkeydown={handleSearchKeydown}
+            class="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-7 text-xs text-slate-900 placeholder:text-slate-400 transition focus:border-slate-400 focus:bg-white focus:outline-none"
+          />
+          {#if searchQuery.length > 0}
+            <button
+              type="button"
+              aria-label="Clear search"
+              title="Clear search"
+              onclick={() => void onClearSearch()}
+              class="absolute right-1.5 rounded p-0.5 text-slate-400 transition hover:bg-slate-200/70 hover:text-slate-700"
+            >
+              <X class="h-3.5 w-3.5" />
+            </button>
+          {/if}
+        </div>
+
         {#if !activeLesson}
           <!-- Grid / List view toggle -->
           <div
@@ -515,6 +577,25 @@
         </button>
       </div>
     </header>
+
+    {#if !activeLesson && hasActiveSearch && isScopedFilter}
+      <div
+        data-testid="search-scope-banner"
+        class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/90 px-6 py-2 text-xs text-slate-600"
+      >
+        <span>
+          Searching for <span class="font-semibold text-slate-900">"{trimmedSearch}"</span> in
+          <span class="font-semibold text-slate-900">{activeScopeLabel}</span>
+        </span>
+        <button
+          type="button"
+          onclick={() => void onSearchAllLessons()}
+          class="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 shadow-2xs transition hover:bg-slate-100"
+        >
+          Search All Lessons
+        </button>
+      </div>
+    {/if}
 
     {#if errorMessage}
       <div
@@ -586,9 +667,29 @@
             <div
               class="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-white text-slate-400 shadow-sm ring-1 ring-slate-200"
             >
-              <BookOpen class="h-7 w-7" />
+              {#if hasActiveSearch}
+                <Search class="h-7 w-7" />
+              {:else}
+                <BookOpen class="h-7 w-7" />
+              {/if}
             </div>
-            {#if activeTag}
+            {#if hasActiveSearch && isScopedFilter}
+              <h2 class="text-lg font-semibold text-slate-900">
+                No matching Lessons in {activeScopeLabel}
+              </h2>
+              <p class="mt-1.5 text-sm text-slate-500">
+                No Lessons matching "{trimmedSearch}" were found in {activeScopeLabel}. Try
+                broadening your search across All Lessons.
+              </p>
+            {:else if hasActiveSearch}
+              <h2 class="text-lg font-semibold text-slate-900">
+                No matching Lessons in your Vault
+              </h2>
+              <p class="mt-1.5 text-sm text-slate-500">
+                No Lessons matching "{trimmedSearch}" were found across titles, notes, Props, Tags,
+                or Assets.
+              </p>
+            {:else if activeTag}
               <h2 class="text-lg font-semibold text-slate-900">
                 No Lessons tagged with #{activeTag.name}
               </h2>
@@ -619,7 +720,26 @@
             {/if}
 
             <div class="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-              {#if activeTag}
+              {#if hasActiveSearch}
+                {#if isScopedFilter}
+                  <button
+                    type="button"
+                    onclick={() => void onSearchAllLessons()}
+                    class="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-slate-800"
+                  >
+                    <Layers class="h-3.5 w-3.5" />
+                    Search All Lessons
+                  </button>
+                {/if}
+                <button
+                  type="button"
+                  onclick={() => void onClearSearch()}
+                  class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50"
+                >
+                  <X class="h-3.5 w-3.5" />
+                  Clear Search
+                </button>
+              {:else if activeTag}
                 <button
                   type="button"
                   onclick={() => void onClearTagFilter()}

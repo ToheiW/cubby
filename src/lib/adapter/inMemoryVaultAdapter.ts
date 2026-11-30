@@ -453,9 +453,14 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     }
   }
 
-  async listLessons(filter: NavSelection, tagId?: string | null): Promise<LessonSummary[]> {
+  async listLessons(
+    filter: NavSelection,
+    tagId?: string | null,
+    searchQuery?: string | null
+  ): Promise<LessonSummary[]> {
     const vaultPath = this.requireActiveVaultPath();
     const lessons = this.getVaultLessonsRef(vaultPath);
+    const normalizedSearch = searchQuery?.trim().toLowerCase() ?? '';
     const filtered = lessons.filter((lesson) => {
       const matchesNav =
         filter.kind === 'all'
@@ -466,8 +471,22 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       if (!matchesNav) {
         return false;
       }
-      if (tagId) {
-        return lesson.tags.some((tag) => tag.id === tagId);
+      if (tagId && !lesson.tags.some((tag) => tag.id === tagId)) {
+        return false;
+      }
+      if (normalizedSearch.length > 0) {
+        const matchesTitle = lesson.title.toLowerCase().includes(normalizedSearch);
+        const matchesAims = lesson.aimsMarkdown.toLowerCase().includes(normalizedSearch);
+        const matchesProp = lesson.props.some((prop) =>
+          prop.label.toLowerCase().includes(normalizedSearch)
+        );
+        const matchesTag = lesson.tags.some((tag) =>
+          tag.name.toLowerCase().includes(normalizedSearch)
+        );
+        const matchesAsset = lesson.assets.some((asset) =>
+          asset.filename.toLowerCase().includes(normalizedSearch)
+        );
+        return matchesTitle || matchesAims || matchesProp || matchesTag || matchesAsset;
       }
       return true;
     });

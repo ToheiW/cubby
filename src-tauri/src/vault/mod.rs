@@ -176,8 +176,9 @@ impl Vault {
         &self,
         filter: LessonFilter,
         tag_id: Option<&str>,
+        search_query: Option<&str>,
     ) -> Result<Vec<LessonSummary>, VaultError> {
-        Ok(self.db.list_lessons(filter, tag_id)?)
+        Ok(self.db.list_lessons(filter, tag_id, search_query)?)
     }
 
     pub fn get_lesson(&self, id: &str) -> Result<LessonDetail, VaultError> {
@@ -643,6 +644,7 @@ mod tests {
                         theme_id: theme.id.clone(),
                     },
                     Some(&craft_id),
+                    None,
                 )
                 .expect("list filtered");
             assert_eq!(filtered.len(), 1);
@@ -666,7 +668,7 @@ mod tests {
         assert_eq!(persisted_tags[0].name, "Craft");
 
         let craft_lessons = reopened
-            .list_lessons(LessonFilter::All, Some(&craft_tag_id))
+            .list_lessons(LessonFilter::All, Some(&craft_tag_id), None)
             .expect("list craft lessons");
         assert_eq!(craft_lessons.len(), 2);
         let ids: Vec<&str> = craft_lessons.iter().map(|l| l.id.as_str()).collect();
@@ -715,7 +717,7 @@ mod tests {
         assert_eq!(fetched.summary.aims_markdown, markdown);
 
         let listed = reopened
-            .list_lessons(LessonFilter::All, None)
+            .list_lessons(LessonFilter::All, None, None)
             .expect("list lessons");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].aims_markdown, markdown);
@@ -797,5 +799,138 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM props", [], |row| row.get(0))
             .expect("count remaining props");
         assert_eq!(remaining_props, 0);
+    }
+
+    #[test]
+    fn searches_across_all_five_fields_and_composes_theme_and_tag_filters_after_vault_reopen() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("SearchVault");
+        let import_dir = dir.path().join("imports");
+        std::fs::create_dir_all(&import_dir).expect("create import dir");
+
+        let worksheet_src = import_dir.join("Weather_Flashcards.pdf");
+        std::fs::write(&worksheet_src, b"%PDF-1.4 flashcards").expect("write worksheet");
+        let audio_src = import_dir.join("Tambourine_Beat.mp3");
+        std::fs::write(&audio_src, b"ID3 audio").expect("write audio");
+
+        let (senses_id, weather_id, songs_tag_id, l1_id, l2_id) = {
+            let mut vault = Vault::create(&vault_root).expect("create vault");
+            let senses = vault
+                .create_theme(CreateThemeInput {
+                    name: "The Senses".to_string(),
+                    icon: "ear".to_string(),
+                    color: "amber".to_string(),
+                })
+                .expect("create senses");
+            let weather = vault
+                .create_theme(CreateThemeInput {
+                    name: "Weather".to_string(),
+                    icon: "sun".to_string(),
+                    color: "sky".to_string(),
+                })
+                .expect("create weather");
+
+            let l1 = vault
+                .create_lesson(CreateLessonInput {
+                    title: "Rhythm Circle".to_string(),
+                    theme_ids: vec![senses.id.clone()],
+                })
+                .expect("create l1");
+            vault
+                .update_lesson(UpdateLessonInput {
+                    id: l1.summary.id.clone(),
+                    title: None,
+                    aims_markdown: Some("Build **listening** awareness with steady beats.".to_string()),
+                })
+                .expect("update l1 aims");
+            vault
+                .add_prop(&l1.summary.id, "Wooden Tambourine")
+                .expect("add l1 prop");
+            let tagged_l1 = vault
+                .attach_tag_to_lesson(&l1.summary.id, "Songs/Tambourins")
+                .expect("tag l1");
+            let songs_id = tagged_l1.summary.tags[0].id.clone();
+            vault
+                .import_assets(&l1.summary.id, &[audio_src.clone()])
+                .expect("import l1 audio");
+
+            let l2 = vault
+                .create_lesson(CreateLessonInput {
+                    title: "Sunny Sky Craft".to_string(),
+                    theme_ids: vec![weather.id.clone()],
+                })
+                .expect("create l2");
+            vault
+                .update_lesson(UpdateLessonInput {
+                    id: l2.summary.id.clone(),
+                    title: None,
+                    aims_markdown: Some("Cut yellow paper suns and glue onto blue card.".to_string()),
+                })
+                .expect("update l2 aims");
+            vault
+                .add_prop(&l2.summary.id, "Safety Scissors")
+                .expect("add l2 prop");
+            vault
+                .attach_tag_to_lesson(&l2.summary.id, "Craft")
+                .expect("tag l2");
+            vault
+                .import_assets(&l2.summary.id, &[worksheet_src.clone()])
+                .expect("import l2 pdf");
+
+            (senses.id, weather.id, songs_id, l1.summary.id, l2.summary.id)
+        };
+
+        let reopened = Vault::open(&vault_root).expect("reopen vault");
+
+        // Match by imported Asset filename
+        let by_asset = reopened
+            .list_lessons(LessonFilter::All, None, Some("flashcards.pdf"))
+            .expect("search asset");
+        assert_eq!(by_asset.len(), 1);
+        assert_eq!(by_asset[0].id, l2_id);
+
+        // Match across multiple fields (prop + tag + asset filename all contain "tambourin") without duplicates
+        let by_tambourin = reopened
+            .list_lessons(LessonFilter::All, None, Some("TAMBOURIN"))
+            .expect("search tambourin");
+        assert_eq!(by_tambourin.len(), 1);
+        assert_eq!(by_tambourin[0].id, l1_id);
+
+        // Match by aims_markdown scoped to Theme
+        let scoped_aims = reopened
+            .list_lessons(
+                LessonFilter::Theme {
+                    theme_id: weather_id.clone(),
+                },
+                None,
+                Some("yellow paper"),
+            )
+            .expect("search weather aims");
+        assert_eq!(scoped_aims.len(), 1);
+        assert_eq!(scoped_aims[0].id, l2_id);
+
+        // Scoped to wrong Theme returns empty, while Theme + Tag + search returns exact match
+        assert!(reopened
+            .list_lessons(
+                LessonFilter::Theme {
+                    theme_id: weather_id,
+                },
+                Some(&songs_tag_id),
+                Some("rhythm"),
+            )
+            .expect("wrong theme")
+            .is_empty());
+
+        let exact = reopened
+            .list_lessons(
+                LessonFilter::Theme {
+                    theme_id: senses_id,
+                },
+                Some(&songs_tag_id),
+                Some("rhythm"),
+            )
+            .expect("exact theme + tag + search");
+        assert_eq!(exact.len(), 1);
+        assert_eq!(exact[0].id, l1_id);
     }
 }

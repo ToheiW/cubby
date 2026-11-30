@@ -281,10 +281,16 @@ export function createTauriVaultAdapter(): VaultAdapter {
       await invoke<void>('delete_theme', { id });
     },
 
-    async listLessons(filter: NavSelection, tagId?: string | null): Promise<LessonSummary[]> {
+    async listLessons(
+      filter: NavSelection,
+      tagId?: string | null,
+      searchQuery?: string | null
+    ): Promise<LessonSummary[]> {
+      const trimmedSearch = searchQuery?.trim() ?? '';
       const raw = await invoke<RawLessonSummary[]>('list_lessons', {
         filter: mapLessonFilter(filter),
         tagId: tagId ?? null,
+        searchQuery: trimmedSearch.length > 0 ? trimmedSearch : null,
       });
       return raw.map(mapLessonSummary);
     },
