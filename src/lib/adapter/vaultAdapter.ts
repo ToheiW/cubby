@@ -8,6 +8,7 @@ import type {
   NavSelection,
   PropItem,
   StartupVaultState,
+  Tag,
   Theme,
   UpdateLessonInput,
   UpdateThemeInput,
@@ -35,12 +36,15 @@ export interface VaultAdapter {
   updateTheme(input: UpdateThemeInput): Promise<Theme>;
   reorderThemes(orderedIds: string[]): Promise<Theme[]>;
   deleteTheme(id: string): Promise<void>;
-  listLessons(filter: NavSelection): Promise<LessonSummary[]>;
+  listLessons(filter: NavSelection, tagId?: string | null): Promise<LessonSummary[]>;
   getLesson(id: string): Promise<LessonDetail>;
   createLesson(input: CreateLessonInput): Promise<LessonDetail>;
   updateLesson(input: UpdateLessonInput): Promise<LessonDetail>;
   setLessonThemes(lessonId: string, themeIds: string[]): Promise<LessonDetail>;
   deleteLesson(id: string): Promise<void>;
+  listTags(): Promise<Tag[]>;
+  attachTagToLesson(lessonId: string, name: string): Promise<LessonDetail>;
+  detachTagFromLesson(lessonId: string, tagId: string): Promise<LessonDetail>;
   addProp(lessonId: string, label: string): Promise<PropItem>;
   updateProp(id: string, label: string): Promise<PropItem>;
   reorderProps(lessonId: string, orderedIds: string[]): Promise<PropItem[]>;

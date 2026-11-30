@@ -15,6 +15,7 @@
     ImportAssetsResult,
     LessonDetail,
     PropItem,
+    Tag,
     Theme,
     UpdateLessonInput,
   } from '$lib/types';
@@ -23,11 +24,13 @@
   import LessonAssetsZone from './LessonAssetsZone.svelte';
   import LessonNotesEditor from './LessonNotesEditor.svelte';
   import LessonPropsList from './LessonPropsList.svelte';
+  import LessonTagPicker from './LessonTagPicker.svelte';
   import ThemeIcon from './ThemeIcon.svelte';
 
   interface Props {
     lesson: LessonDetail;
     themes: Theme[];
+    tags: Tag[];
     backLabel: string;
     isSaving: boolean;
     isImportingAssets: boolean;
@@ -35,6 +38,8 @@
     onBack: () => void;
     onUpdateLesson: (input: UpdateLessonInput) => Promise<LessonDetail | null>;
     onSetLessonThemes: (lessonId: string, themeIds: string[]) => Promise<LessonDetail | null>;
+    onAttachTag: (lessonId: string, name: string) => Promise<LessonDetail | null>;
+    onDetachTag: (lessonId: string, tagId: string) => Promise<LessonDetail | null>;
     onDeleteLesson: (id: string) => Promise<boolean>;
     onAddProp: (lessonId: string, label: string) => Promise<PropItem | null>;
     onUpdateProp: (id: string, label: string) => Promise<PropItem | null>;
@@ -52,6 +57,7 @@
   let {
     lesson,
     themes,
+    tags,
     backLabel,
     isSaving,
     isImportingAssets,
@@ -59,6 +65,8 @@
     onBack,
     onUpdateLesson,
     onSetLessonThemes,
+    onAttachTag,
+    onDetachTag,
     onDeleteLesson,
     onAddProp,
     onUpdateProp,
@@ -243,75 +251,88 @@
       />
     </div>
 
-    <!-- M:N Theme assignment chips + picker -->
-    <div class="mt-4 flex flex-wrap items-center gap-2 border-b border-slate-100 pb-5">
-      <span class="text-xs font-medium text-slate-400">Themes:</span>
+    <!-- M:N Theme assignment chips + picker & freeform Tags picker -->
+    <div class="mt-4 space-y-3 border-b border-slate-100 pb-5">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="text-xs font-medium text-slate-400">Themes:</span>
 
-      {#each assignedThemes as theme (theme.id)}
-        {@const colorOption = getThemeColorOption(theme.color)}
-        <span
-          class="inline-flex items-center gap-1.5 rounded-full py-1 pl-2.5 pr-1.5 text-xs font-medium {colorOption.badgeBgClass} {colorOption.badgeTextClass}"
-        >
-          <ThemeIcon icon={theme.icon} class="h-3.5 w-3.5 shrink-0" />
-          <span>{theme.name}</span>
+        {#each assignedThemes as theme (theme.id)}
+          {@const colorOption = getThemeColorOption(theme.color)}
+          <span
+            class="inline-flex items-center gap-1.5 rounded-full py-1 pl-2.5 pr-1.5 text-xs font-medium {colorOption.badgeBgClass} {colorOption.badgeTextClass}"
+          >
+            <ThemeIcon icon={theme.icon} class="h-3.5 w-3.5 shrink-0" />
+            <span>{theme.name}</span>
+            <button
+              type="button"
+              aria-label="Remove Theme {theme.name}"
+              onclick={() => void removeTheme(theme.id)}
+              class="rounded-full p-0.5 transition hover:bg-black/10"
+            >
+              <X class="h-3 w-3" />
+            </button>
+          </span>
+        {/each}
+
+        <!-- Add Theme dropdown -->
+        <div class="relative">
           <button
             type="button"
-            aria-label="Remove Theme {theme.name}"
-            onclick={() => void removeTheme(theme.id)}
-            class="rounded-full p-0.5 transition hover:bg-black/10"
+            aria-haspopup="menu"
+            aria-expanded={themePickerOpen}
+            onclick={() => (themePickerOpen = !themePickerOpen)}
+            class="inline-flex items-center gap-1 rounded-full border border-dashed border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-slate-400 hover:bg-slate-50 hover:text-slate-900"
           >
-            <X class="h-3 w-3" />
+            <Plus class="h-3 w-3" />
+            <span>Add Theme</span>
           </button>
-        </span>
-      {/each}
 
-      <!-- Add Theme dropdown -->
-      <div class="relative">
-        <button
-          type="button"
-          aria-haspopup="menu"
-          aria-expanded={themePickerOpen}
-          onclick={() => (themePickerOpen = !themePickerOpen)}
-          class="inline-flex items-center gap-1 rounded-full border border-dashed border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-slate-400 hover:bg-slate-50 hover:text-slate-900"
-        >
-          <Plus class="h-3 w-3" />
-          <span>Add Theme</span>
-        </button>
-
-        {#if themePickerOpen}
-          <div
-            role="menu"
-            aria-label="Assign Themes"
-            class="absolute left-0 top-full z-20 mt-1.5 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
-          >
-            {#if themes.length === 0}
-              <p class="px-2.5 py-2 text-xs text-slate-400">
-                No Themes yet. Create one in the sidebar.
-              </p>
-            {:else}
-              {#each themes as theme (theme.id)}
-                {@const isSelected = lesson.themeIds.includes(theme.id)}
-                {@const colorOption = getThemeColorOption(theme.color)}
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={isSelected}
-                  onclick={() => void toggleTheme(theme.id)}
-                  class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition hover:bg-slate-100"
-                >
-                  <span class="flex min-w-0 items-center gap-2">
-                    <ThemeIcon icon={theme.icon} class="h-3.5 w-3.5 shrink-0 {colorOption.iconClass}" />
-                    <span class="truncate text-slate-800">{theme.name}</span>
-                  </span>
-                  {#if isSelected}
-                    <Check class="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                  {/if}
-                </button>
-              {/each}
-            {/if}
-          </div>
-        {/if}
+          {#if themePickerOpen}
+            <div
+              role="menu"
+              aria-label="Assign Themes"
+              class="absolute left-0 top-full z-20 mt-1.5 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
+            >
+              {#if themes.length === 0}
+                <p class="px-2.5 py-2 text-xs text-slate-400">
+                  No Themes yet. Create one in the sidebar.
+                </p>
+              {:else}
+                {#each themes as theme (theme.id)}
+                  {@const isSelected = lesson.themeIds.includes(theme.id)}
+                  {@const colorOption = getThemeColorOption(theme.color)}
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={isSelected}
+                    onclick={() => void toggleTheme(theme.id)}
+                    class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition hover:bg-slate-100"
+                  >
+                    <span class="flex min-w-0 items-center gap-2">
+                      <ThemeIcon icon={theme.icon} class="h-3.5 w-3.5 shrink-0 {colorOption.iconClass}" />
+                      <span class="truncate text-slate-800">{theme.name}</span>
+                    </span>
+                    {#if isSelected}
+                      <Check class="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                    {/if}
+                  </button>
+                {/each}
+              {/if}
+            </div>
+          {/if}
+        </div>
       </div>
+
+      <LessonTagPicker
+        attachedTags={lesson.tags}
+        allTags={tags}
+        onAttachTag={async (name) => {
+          await onAttachTag(lesson.id, name);
+        }}
+        onDetachTag={async (tagId) => {
+          await onDetachTag(lesson.id, tagId);
+        }}
+      />
     </div>
 
     <!-- Placeholder regions cleanly structured for Tickets 04, 05, 06, 07 -->

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { BookOpen } from 'lucide-svelte';
+  import { BookOpen, Hash } from 'lucide-svelte';
   import type { LessonSummary, Theme } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import ThemeIcon from './ThemeIcon.svelte';
@@ -7,10 +7,12 @@
   interface Props {
     lessons: LessonSummary[];
     themes: Theme[];
+    activeTagId: string | null;
     onOpenLesson: (id: string) => void;
+    onSelectTag: (tagId: string) => void;
   }
 
-  let { lessons, themes, onOpenLesson }: Props = $props();
+  let { lessons, themes, activeTagId, onOpenLesson, onSelectTag }: Props = $props();
 
   const themeById = $derived(new Map(themes.map((theme) => [theme.id, theme])));
 
@@ -24,6 +26,16 @@
     }
     return resolved;
   }
+
+  function handleCardKeydown(event: KeyboardEvent, lessonId: string) {
+    if (event.target !== event.currentTarget) {
+      return;
+    }
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      onOpenLesson(lessonId);
+    }
+  }
 </script>
 
 <div
@@ -32,10 +44,12 @@
 >
   {#each lessons as lesson (lesson.id)}
     {@const assignedThemes = resolveThemes(lesson.themeIds)}
-    <button
-      type="button"
+    <div
+      role="button"
+      tabindex="0"
       onclick={() => onOpenLesson(lesson.id)}
-      class="group flex flex-col overflow-hidden rounded-xl border border-slate-200/90 bg-white text-left shadow-xs transition duration-150 hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+      onkeydown={(e) => handleCardKeydown(e, lesson.id)}
+      class="group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-slate-200/90 bg-white text-left shadow-xs transition duration-150 hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
     >
       <!-- 16:10 placeholder cover area (Ticket 05/06 will render image/PDF cover thumbnails here) -->
       <div
@@ -54,26 +68,53 @@
           {lesson.title}
         </h3>
 
-        <div class="flex flex-wrap items-center gap-1.5">
-          {#if assignedThemes.length === 0}
-            <span
-              class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500"
-            >
-              Unassigned
-            </span>
-          {:else}
-            {#each assignedThemes as theme (theme.id)}
-              {@const colorOption = getThemeColorOption(theme.color)}
+        <div class="space-y-2">
+          <!-- Theme badges -->
+          <div class="flex flex-wrap items-center gap-1.5">
+            {#if assignedThemes.length === 0}
               <span
-                class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium {colorOption.badgeBgClass} {colorOption.badgeTextClass}"
+                class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500"
               >
-                <ThemeIcon icon={theme.icon} class="h-3 w-3 shrink-0" />
-                <span class="max-w-[120px] truncate">{theme.name}</span>
+                Unassigned
               </span>
-            {/each}
+            {:else}
+              {#each assignedThemes as theme (theme.id)}
+                {@const colorOption = getThemeColorOption(theme.color)}
+                <span
+                  class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium {colorOption.badgeBgClass} {colorOption.badgeTextClass}"
+                >
+                  <ThemeIcon icon={theme.icon} class="h-3 w-3 shrink-0" />
+                  <span class="max-w-[120px] truncate">{theme.name}</span>
+                </span>
+              {/each}
+            {/if}
+          </div>
+
+          <!-- Tag pills (distinct bordered amber pills, clickable to filter) -->
+          {#if lesson.tags.length > 0}
+            <div class="flex flex-wrap items-center gap-1.5">
+              {#each lesson.tags as tag (tag.id)}
+                {@const isActive = activeTagId === tag.id}
+                <button
+                  type="button"
+                  aria-label="Filter by Tag {tag.name}"
+                  aria-pressed={isActive}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    onSelectTag(tag.id);
+                  }}
+                  class="inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[11px] font-medium transition {isActive
+                    ? 'border-amber-400 bg-amber-100 text-amber-900 ring-1 ring-amber-400/50'
+                    : 'border-amber-200/90 bg-amber-50/80 text-amber-800 hover:border-amber-300 hover:bg-amber-100'}"
+                >
+                  <Hash class="h-2.5 w-2.5 shrink-0 text-amber-500" />
+                  <span class="max-w-[130px] truncate">{tag.name}</span>
+                </button>
+              {/each}
+            </div>
           {/if}
         </div>
       </div>
-    </button>
+    </div>
   {/each}
 </div>

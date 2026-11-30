@@ -4,6 +4,7 @@
     ChevronDown,
     FolderOpen,
     FolderPlus,
+    Hash,
     Inbox,
     Layers,
     LayoutGrid,
@@ -11,6 +12,7 @@
     Pencil,
     Plus,
     Trash2,
+    X,
   } from 'lucide-svelte';
   import type {
     CreateThemeInput,
@@ -21,6 +23,7 @@
     NavSelection,
     PendingTrashOriginals,
     PropItem,
+    Tag,
     Theme,
     UpdateLessonInput,
     UpdateThemeInput,
@@ -39,8 +42,10 @@
   interface Props {
     vault: VaultInfo;
     themes: Theme[];
+    tags: Tag[];
     lessons: LessonSummary[];
     activeTheme: Theme | null;
+    activeTag: Tag | null;
     activeLesson: LessonDetailModel | null;
     navSelection: NavSelection;
     viewMode: ViewMode;
@@ -52,6 +57,8 @@
     isTrashingOriginals: boolean;
     isBusy: boolean;
     onSelectNav: (selection: NavSelection) => void | Promise<void>;
+    onSelectTag: (tagId: string) => void | Promise<void>;
+    onClearTagFilter: () => void | Promise<void>;
     onSetViewMode: (mode: ViewMode) => void;
     onOpenVault: () => Promise<boolean>;
     onCreateVault: () => Promise<boolean>;
@@ -64,6 +71,8 @@
     onCloseLesson: () => void;
     onUpdateLesson: (input: UpdateLessonInput) => Promise<LessonDetailModel | null>;
     onSetLessonThemes: (lessonId: string, themeIds: string[]) => Promise<LessonDetailModel | null>;
+    onAttachTag: (lessonId: string, name: string) => Promise<LessonDetailModel | null>;
+    onDetachTag: (lessonId: string, tagId: string) => Promise<LessonDetailModel | null>;
     onDeleteLesson: (id: string) => Promise<boolean>;
     onAddProp: (lessonId: string, label: string) => Promise<PropItem | null>;
     onUpdateProp: (id: string, label: string) => Promise<PropItem | null>;
@@ -84,8 +93,10 @@
   let {
     vault,
     themes,
+    tags,
     lessons,
     activeTheme,
+    activeTag,
     activeLesson,
     navSelection,
     viewMode,
@@ -97,6 +108,8 @@
     isTrashingOriginals,
     isBusy,
     onSelectNav,
+    onSelectTag,
+    onClearTagFilter,
     onSetViewMode,
     onOpenVault,
     onCreateVault,
@@ -109,6 +122,8 @@
     onCloseLesson,
     onUpdateLesson,
     onSetLessonThemes,
+    onAttachTag,
+    onDetachTag,
     onDeleteLesson,
     onAddProp,
     onUpdateProp,
@@ -437,6 +452,24 @@
         <span class="hidden text-xs text-slate-400 sm:inline">
           ({lessons.length} {lessons.length === 1 ? 'Lesson' : 'Lessons'})
         </span>
+
+        {#if activeTag}
+          <span
+            data-testid="active-tag-filter"
+            class="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 py-0.5 pl-2 pr-1 text-xs font-medium text-amber-900"
+          >
+            <Hash class="h-3 w-3 shrink-0 text-amber-500" />
+            <span class="max-w-[160px] truncate">{activeTag.name}</span>
+            <button
+              type="button"
+              aria-label="Clear Tag filter"
+              onclick={() => void onClearTagFilter()}
+              class="rounded p-0.5 text-amber-700 transition hover:bg-amber-200/70 hover:text-amber-950"
+            >
+              <X class="h-3 w-3" />
+            </button>
+          </span>
+        {/if}
       </div>
 
       <div class="flex shrink-0 items-center gap-2.5">
@@ -505,6 +538,7 @@
         <LessonDetail
           lesson={activeLesson}
           {themes}
+          {tags}
           backLabel={sectionHeading}
           isSaving={isSavingLesson}
           {isImportingAssets}
@@ -512,6 +546,8 @@
           onBack={onCloseLesson}
           {onUpdateLesson}
           {onSetLessonThemes}
+          {onAttachTag}
+          {onDetachTag}
           {onDeleteLesson}
           {onAddProp}
           {onUpdateProp}
@@ -530,13 +566,17 @@
           <LessonGrid
             {lessons}
             {themes}
+            activeTagId={activeTag?.id ?? null}
             onOpenLesson={(id) => void onOpenLesson(id)}
+            onSelectTag={(tagId) => void onSelectTag(tagId)}
           />
         {:else}
           <LessonList
             {lessons}
             {themes}
+            activeTagId={activeTag?.id ?? null}
             onOpenLesson={(id) => void onOpenLesson(id)}
+            onSelectTag={(tagId) => void onSelectTag(tagId)}
           />
         {/if}
       {:else}
@@ -548,7 +588,14 @@
             >
               <BookOpen class="h-7 w-7" />
             </div>
-            {#if vault.lessonCount === 0 && navSelection.kind === 'all'}
+            {#if activeTag}
+              <h2 class="text-lg font-semibold text-slate-900">
+                No Lessons tagged with #{activeTag.name}
+              </h2>
+              <p class="mt-1.5 text-sm text-slate-500">
+                There are no matching Lessons in {sectionHeading} with this Tag.
+              </p>
+            {:else if vault.lessonCount === 0 && navSelection.kind === 'all'}
               <h2 class="text-lg font-semibold text-slate-900">Your Vault is empty</h2>
               <p class="mt-1.5 text-sm text-slate-500">
                 This Vault is stored locally in <span class="font-medium text-slate-700"
@@ -572,24 +619,35 @@
             {/if}
 
             <div class="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-              {#if themes.length === 0}
+              {#if activeTag}
                 <button
                   type="button"
-                  onclick={openCreateThemeModal}
+                  onclick={() => void onClearTagFilter()}
                   class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50"
                 >
+                  <X class="h-3.5 w-3.5" />
+                  Clear Tag Filter
+                </button>
+              {:else}
+                {#if themes.length === 0}
+                  <button
+                    type="button"
+                    onclick={openCreateThemeModal}
+                    class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50"
+                  >
+                    <Plus class="h-3.5 w-3.5" />
+                    Create First Theme
+                  </button>
+                {/if}
+                <button
+                  type="button"
+                  onclick={() => void onCreateLesson()}
+                  class="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-slate-800"
+                >
                   <Plus class="h-3.5 w-3.5" />
-                  Create First Theme
+                  Create First Lesson
                 </button>
               {/if}
-              <button
-                type="button"
-                onclick={() => void onCreateLesson()}
-                class="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-slate-800"
-              >
-                <Plus class="h-3.5 w-3.5" />
-                Create First Lesson
-              </button>
             </div>
           </div>
         </div>

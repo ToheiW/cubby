@@ -8,6 +8,7 @@ import type {
   NavSelection,
   PendingTrashOriginals,
   PropItem,
+  Tag,
   Theme,
   UpdateLessonInput,
   UpdateThemeInput,
@@ -36,6 +37,8 @@ export class VaultStore {
   navSelection = $state<NavSelection>({ kind: 'all' });
   viewMode = $state<ViewMode>('grid');
   themes = $state<Theme[]>([]);
+  tags = $state<Tag[]>([]);
+  activeTagId = $state<string | null>(null);
   lessons = $state<LessonSummary[]>([]);
   activeLesson = $state<LessonDetail | null>(null);
   lessonSaveError = $state<string | null>(null);
@@ -52,15 +55,26 @@ export class VaultStore {
     return this.themes.find((theme) => theme.id === themeId) ?? null;
   });
 
+  activeTag = $derived.by(() => {
+    if (!this.activeTagId) {
+      return null;
+    }
+    return this.tags.find((tag) => tag.id === this.activeTagId) ?? null;
+  });
+
   constructor(private readonly adapter: VaultAdapter) {}
 
   private async loadVaultData(): Promise<void> {
-    const [themes, lessons] = await Promise.all([
+    const [themes, tags] = await Promise.all([
       this.adapter.listThemes(),
-      this.adapter.listLessons(this.navSelection),
+      this.adapter.listTags(),
     ]);
     this.themes = themes;
-    this.lessons = lessons;
+    this.tags = tags;
+    if (this.activeTagId && !tags.some((t) => t.id === this.activeTagId)) {
+      this.activeTagId = null;
+    }
+    this.lessons = await this.adapter.listLessons(this.navSelection, this.activeTagId);
   }
 
   async initialize(): Promise<void> {
@@ -75,23 +89,30 @@ export class VaultStore {
       const startup = await this.adapter.getStartupVaultState();
       if (startup.status === 'opened') {
         this.activeVault = startup.vault;
+        this.activeTagId = null;
         await this.loadVaultData();
         this.status = 'ready';
       } else if (startup.status === 'missing') {
         this.activeVault = null;
         this.themes = [];
+        this.tags = [];
+        this.activeTagId = null;
         this.lessons = [];
         this.missingVaultPath = startup.missingPath;
         this.status = 'picker';
       } else {
         this.activeVault = null;
         this.themes = [];
+        this.tags = [];
+        this.activeTagId = null;
         this.lessons = [];
         this.status = 'picker';
       }
     } catch (err) {
       this.activeVault = null;
       this.themes = [];
+      this.tags = [];
+      this.activeTagId = null;
       this.lessons = [];
       this.errorMessage = formatError(err);
       this.status = 'picker';
@@ -114,6 +135,7 @@ export class VaultStore {
       this.activeVault = vault;
       this.missingVaultPath = null;
       this.navSelection = { kind: 'all' };
+      this.activeTagId = null;
       this.activeLesson = null;
       this.lessonSaveError = null;
       await this.loadVaultData();
@@ -143,6 +165,7 @@ export class VaultStore {
       this.activeVault = vault;
       this.missingVaultPath = null;
       this.navSelection = { kind: 'all' };
+      this.activeTagId = null;
       this.activeLesson = null;
       this.lessonSaveError = null;
       await this.loadVaultData();
@@ -174,7 +197,7 @@ export class VaultStore {
       return;
     }
     try {
-      this.lessons = await this.adapter.listLessons(this.navSelection);
+      this.lessons = await this.adapter.listLessons(this.navSelection, this.activeTagId);
     } catch (err) {
       this.errorMessage = formatError(err);
     }
@@ -358,6 +381,53 @@ export class VaultStore {
     } finally {
       this.isSavingLesson = false;
     }
+  }
+
+  async attachTagToLesson(lessonId: string, name: string): Promise<LessonDetail | null> {
+    this.lessonSaveError = null;
+    this.isSavingLesson = true;
+    try {
+      const updated = await this.adapter.attachTagToLesson(lessonId, name);
+      if (this.activeLesson?.id === updated.id) {
+        this.activeLesson = updated;
+      }
+      await this.loadVaultData();
+      return updated;
+    } catch (err) {
+      this.lessonSaveError = formatError(err);
+      return null;
+    } finally {
+      this.isSavingLesson = false;
+    }
+  }
+
+  async detachTagFromLesson(lessonId: string, tagId: string): Promise<LessonDetail | null> {
+    this.lessonSaveError = null;
+    this.isSavingLesson = true;
+    try {
+      const updated = await this.adapter.detachTagFromLesson(lessonId, tagId);
+      if (this.activeLesson?.id === updated.id) {
+        this.activeLesson = updated;
+      }
+      await this.loadVaultData();
+      return updated;
+    } catch (err) {
+      this.lessonSaveError = formatError(err);
+      return null;
+    } finally {
+      this.isSavingLesson = false;
+    }
+  }
+
+  async selectTagFilter(tagId: string | null): Promise<void> {
+    this.activeTagId = tagId;
+    this.activeLesson = null;
+    this.lessonSaveError = null;
+    await this.refreshLessons();
+  }
+
+  async clearTagFilter(): Promise<void> {
+    await this.selectTagFilter(null);
   }
 
   async deleteLesson(id: string): Promise<boolean> {

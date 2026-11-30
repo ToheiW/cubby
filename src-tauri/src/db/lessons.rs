@@ -3,16 +3,9 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::db::{Database, DbError, PropItem};
+use crate::db::{Database, DbError, PropItem, Tag};
 
 const DEFAULT_LESSON_TITLE: &str = "Untitled Lesson";
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Tag {
-    pub id: String,
-    pub name: String,
-    pub created_at: String,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Asset {
@@ -162,6 +155,7 @@ impl Database {
         };
 
         let theme_ids = self.list_lesson_theme_ids(&id)?;
+        let tags = self.list_lesson_tags(&id)?;
         let props = self.list_props(&id)?;
         let assets = self.list_lesson_assets(&id)?;
 
@@ -172,7 +166,7 @@ impl Database {
                 aims_markdown,
                 cover_asset_id,
                 theme_ids,
-                tags: Vec::new(),
+                tags,
                 created_at,
                 updated_at,
             },
@@ -181,9 +175,13 @@ impl Database {
         })
     }
 
-    pub fn list_lessons(&self, filter: LessonFilter) -> Result<Vec<LessonSummary>, DbError> {
-        let base_rows: Vec<(String, String, String, Option<String>, String, String)> = match filter {
-            LessonFilter::All => {
+    pub fn list_lessons(
+        &self,
+        filter: LessonFilter,
+        tag_id: Option<&str>,
+    ) -> Result<Vec<LessonSummary>, DbError> {
+        let base_rows: Vec<(String, String, String, Option<String>, String, String)> = match (filter, tag_id) {
+            (LessonFilter::All, None) => {
                 let mut stmt = self.conn().prepare(
                     "SELECT id, title, aims_markdown, cover_asset_id, created_at, updated_at
                      FROM lessons
@@ -201,7 +199,27 @@ impl Database {
                 })?;
                 rows.collect::<Result<Vec<_>, _>>()?
             }
-            LessonFilter::Unassigned => {
+            (LessonFilter::All, Some(tid)) => {
+                let mut stmt = self.conn().prepare(
+                    "SELECT l.id, l.title, l.aims_markdown, l.cover_asset_id, l.created_at, l.updated_at
+                     FROM lessons l
+                     INNER JOIN lesson_tags ltag ON ltag.lesson_id = l.id
+                     WHERE ltag.tag_id = ?1
+                     ORDER BY l.updated_at DESC, l.created_at DESC",
+                )?;
+                let rows = stmt.query_map(params![tid], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                })?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            }
+            (LessonFilter::Unassigned, None) => {
                 let mut stmt = self.conn().prepare(
                     "SELECT l.id, l.title, l.aims_markdown, l.cover_asset_id, l.created_at, l.updated_at
                      FROM lessons l
@@ -222,7 +240,30 @@ impl Database {
                 })?;
                 rows.collect::<Result<Vec<_>, _>>()?
             }
-            LessonFilter::Theme { theme_id } => {
+            (LessonFilter::Unassigned, Some(tid)) => {
+                let mut stmt = self.conn().prepare(
+                    "SELECT l.id, l.title, l.aims_markdown, l.cover_asset_id, l.created_at, l.updated_at
+                     FROM lessons l
+                     INNER JOIN lesson_tags ltag ON ltag.lesson_id = l.id
+                     WHERE ltag.tag_id = ?1
+                       AND NOT EXISTS (
+                           SELECT 1 FROM lesson_themes lt WHERE lt.lesson_id = l.id
+                       )
+                     ORDER BY l.updated_at DESC, l.created_at DESC",
+                )?;
+                let rows = stmt.query_map(params![tid], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                })?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            }
+            (LessonFilter::Theme { theme_id }, None) => {
                 let mut stmt = self.conn().prepare(
                     "SELECT l.id, l.title, l.aims_markdown, l.cover_asset_id, l.created_at, l.updated_at
                      FROM lessons l
@@ -242,18 +283,40 @@ impl Database {
                 })?;
                 rows.collect::<Result<Vec<_>, _>>()?
             }
+            (LessonFilter::Theme { theme_id }, Some(tid)) => {
+                let mut stmt = self.conn().prepare(
+                    "SELECT l.id, l.title, l.aims_markdown, l.cover_asset_id, l.created_at, l.updated_at
+                     FROM lessons l
+                     INNER JOIN lesson_themes lt ON lt.lesson_id = l.id
+                     INNER JOIN lesson_tags ltag ON ltag.lesson_id = l.id
+                     WHERE lt.theme_id = ?1 AND ltag.tag_id = ?2
+                     ORDER BY l.updated_at DESC, l.created_at DESC",
+                )?;
+                let rows = stmt.query_map(params![theme_id, tid], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                })?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            }
         };
 
         let mut summaries = Vec::with_capacity(base_rows.len());
         for (id, title, aims_markdown, cover_asset_id, created_at, updated_at) in base_rows {
             let theme_ids = self.list_lesson_theme_ids(&id)?;
+            let tags = self.list_lesson_tags(&id)?;
             summaries.push(LessonSummary {
                 id,
                 title,
                 aims_markdown,
                 cover_asset_id,
                 theme_ids,
-                tags: Vec::new(),
+                tags,
                 created_at,
                 updated_at,
             });
@@ -319,6 +382,13 @@ impl Database {
             return Err(DbError::NotFound(format!("Lesson not found: {id}")));
         }
 
+        // Automatically prune any Tags orphaned by removing this Lesson
+        self.conn().execute(
+            "DELETE FROM tags
+             WHERE NOT EXISTS (SELECT 1 FROM lesson_tags WHERE tag_id = tags.id)",
+            [],
+        )?;
+
         Ok(())
     }
 }
@@ -368,27 +438,33 @@ mod tests {
         assert_eq!(draft.summary.title, DEFAULT_LESSON_TITLE);
         assert!(draft.summary.theme_ids.is_empty());
 
-        let all = db.list_lessons(LessonFilter::All).expect("list all");
+        let all = db.list_lessons(LessonFilter::All, None).expect("list all");
         assert_eq!(all.len(), 2);
 
         let unassigned = db
-            .list_lessons(LessonFilter::Unassigned)
+            .list_lessons(LessonFilter::Unassigned, None)
             .expect("list unassigned");
         assert_eq!(unassigned.len(), 1);
         assert_eq!(unassigned[0].id, draft.summary.id);
 
         let in_senses = db
-            .list_lessons(LessonFilter::Theme {
-                theme_id: senses.id.clone(),
-            })
+            .list_lessons(
+                LessonFilter::Theme {
+                    theme_id: senses.id.clone(),
+                },
+                None,
+            )
             .expect("list senses");
         assert_eq!(in_senses.len(), 1);
         assert_eq!(in_senses[0].id, listening.summary.id);
 
         let in_music = db
-            .list_lessons(LessonFilter::Theme {
-                theme_id: music.id.clone(),
-            })
+            .list_lessons(
+                LessonFilter::Theme {
+                    theme_id: music.id.clone(),
+                },
+                None,
+            )
             .expect("list music");
         assert_eq!(in_music.len(), 1);
         assert_eq!(in_music[0].id, listening.summary.id);
@@ -542,13 +618,13 @@ mod tests {
         // Delete Weather -> Lesson remains intact and appears under All Lessons & Unassigned
         db.delete_theme(&weather.id).expect("delete weather");
 
-        let all = db.list_lessons(LessonFilter::All).expect("list all");
+        let all = db.list_lessons(LessonFilter::All, None).expect("list all");
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].id, lesson.summary.id);
         assert!(all[0].theme_ids.is_empty());
 
         let unassigned = db
-            .list_lessons(LessonFilter::Unassigned)
+            .list_lessons(LessonFilter::Unassigned, None)
             .expect("list unassigned");
         assert_eq!(unassigned.len(), 1);
         assert_eq!(unassigned[0].id, lesson.summary.id);
@@ -568,7 +644,10 @@ mod tests {
         db.delete_lesson(&lesson.summary.id)
             .expect("delete lesson");
 
-        assert!(db.list_lessons(LessonFilter::All).expect("list all").is_empty());
+        assert!(db
+            .list_lessons(LessonFilter::All, None)
+            .expect("list all")
+            .is_empty());
         assert!(matches!(
             db.get_lesson(&lesson.summary.id),
             Err(DbError::NotFound(_))

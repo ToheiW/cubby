@@ -2,6 +2,7 @@ mod assets;
 mod lessons;
 mod migrations;
 mod props;
+mod tags;
 mod themes;
 
 use std::path::Path;
@@ -11,9 +12,10 @@ use thiserror::Error;
 
 pub use assets::CreateAssetInput;
 pub use lessons::{
-    Asset, CreateLessonInput, LessonDetail, LessonFilter, LessonSummary, Tag, UpdateLessonInput,
+    Asset, CreateLessonInput, LessonDetail, LessonFilter, LessonSummary, UpdateLessonInput,
 };
 pub use props::PropItem;
+pub use tags::Tag;
 pub use themes::{CreateThemeInput, Theme, UpdateThemeInput};
 
 #[derive(Debug, Error)]

@@ -28,8 +28,10 @@
   <AppShell
     vault={vaultStore.activeVault}
     themes={vaultStore.themes}
+    tags={vaultStore.tags}
     lessons={vaultStore.lessons}
     activeTheme={vaultStore.activeTheme}
+    activeTag={vaultStore.activeTag}
     activeLesson={vaultStore.activeLesson}
     navSelection={vaultStore.navSelection}
     viewMode={vaultStore.viewMode}
@@ -41,6 +43,8 @@
     isTrashingOriginals={vaultStore.isTrashingOriginals}
     isBusy={vaultStore.isBusy}
     onSelectNav={(selection) => vaultStore.selectNav(selection)}
+    onSelectTag={(tagId) => vaultStore.selectTagFilter(tagId)}
+    onClearTagFilter={() => vaultStore.clearTagFilter()}
     onSetViewMode={(mode) => vaultStore.setViewMode(mode)}
     onOpenVault={() => vaultStore.openExistingVault()}
     onCreateVault={() => vaultStore.createNewVault()}
@@ -53,6 +57,8 @@
     onCloseLesson={() => vaultStore.closeLesson()}
     onUpdateLesson={(input) => vaultStore.updateLesson(input)}
     onSetLessonThemes={(lessonId, themeIds) => vaultStore.setLessonThemes(lessonId, themeIds)}
+    onAttachTag={(lessonId, name) => vaultStore.attachTagToLesson(lessonId, name)}
+    onDetachTag={(lessonId, tagId) => vaultStore.detachTagFromLesson(lessonId, tagId)}
     onDeleteLesson={(id) => vaultStore.deleteLesson(id)}
     onAddProp={(lessonId, label) => vaultStore.addProp(lessonId, label)}
     onUpdateProp={(id, label) => vaultStore.updateProp(id, label)}
