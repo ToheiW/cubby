@@ -523,4 +523,51 @@ mod tests {
         assert!(asset_dir.exists());
         assert!(vault.get_lesson(&lesson.summary.id).is_ok());
     }
+
+    #[test]
+    fn aims_markdown_round_trips_faithfully_across_vault_reopen() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("MarkdownRoundTripVault");
+
+        let markdown = concat!(
+            "# Exploring Weather\n\n",
+            "Focus on **rain** and *wind* vocabulary.\n\n",
+            "- Sing the rain song\n",
+            "- Tap fingers on desks\n\n",
+            "1. Listen to storm audio\n",
+            "2. Draw cloud shapes\n"
+        );
+
+        let lesson_id = {
+            let mut vault = Vault::create(&vault_root).expect("create vault");
+            let created = vault
+                .create_lesson(CreateLessonInput {
+                    title: "Rainstorm Sounds".to_string(),
+                    theme_ids: vec![],
+                })
+                .expect("create lesson");
+
+            let updated = vault
+                .update_lesson(UpdateLessonInput {
+                    id: created.summary.id.clone(),
+                    title: None,
+                    aims_markdown: Some(markdown.to_string()),
+                })
+                .expect("save aims_markdown");
+            assert_eq!(updated.summary.aims_markdown, markdown);
+
+            created.summary.id
+        };
+
+        let reopened = Vault::open(&vault_root).expect("reopen vault");
+        let fetched = reopened.get_lesson(&lesson_id).expect("get lesson");
+        assert_eq!(fetched.summary.title, "Rainstorm Sounds");
+        assert_eq!(fetched.summary.aims_markdown, markdown);
+
+        let listed = reopened
+            .list_lessons(LessonFilter::All)
+            .expect("list lessons");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].aims_markdown, markdown);
+    }
 }

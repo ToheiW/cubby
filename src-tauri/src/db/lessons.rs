@@ -441,6 +441,66 @@ mod tests {
     }
 
     #[test]
+    fn round_trips_rich_aims_markdown_without_altering_title_or_formatting() {
+        let mut db = Database::open_in_memory().expect("in memory db");
+
+        let created = db
+            .create_lesson(CreateLessonInput {
+                title: "Rhythm Circle".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson");
+        assert_eq!(created.summary.aims_markdown, "");
+
+        let rich_markdown = concat!(
+            "## Learning Aims\n\n",
+            "Students will practice **steady beat** and *dynamic contrast*.\n\n",
+            "### Warm-up\n\n",
+            "- Clap on counts 1 and 3\n",
+            "- Whisper on counts 2 and 4\n\n",
+            "### Activity Steps\n\n",
+            "1. Pass the tambourine around the circle\n",
+            "2. Freeze when the music stops\n"
+        );
+
+        let updated = db
+            .update_lesson(UpdateLessonInput {
+                id: created.summary.id.clone(),
+                title: None,
+                aims_markdown: Some(rich_markdown.to_string()),
+            })
+            .expect("update aims_markdown");
+
+        assert_eq!(updated.summary.title, "Rhythm Circle");
+        assert_eq!(updated.summary.aims_markdown, rich_markdown);
+
+        let fetched = db.get_lesson(&created.summary.id).expect("get lesson");
+        assert_eq!(fetched.summary.title, "Rhythm Circle");
+        assert_eq!(fetched.summary.aims_markdown, rich_markdown);
+
+        // Updating title only should preserve existing aims_markdown
+        let renamed = db
+            .update_lesson(UpdateLessonInput {
+                id: created.summary.id.clone(),
+                title: Some("Rhythm & Freeze Circle".to_string()),
+                aims_markdown: None,
+            })
+            .expect("update title only");
+        assert_eq!(renamed.summary.title, "Rhythm & Freeze Circle");
+        assert_eq!(renamed.summary.aims_markdown, rich_markdown);
+
+        // Clearing aims_markdown back to empty string should round-trip cleanly
+        let cleared = db
+            .update_lesson(UpdateLessonInput {
+                id: created.summary.id.clone(),
+                title: None,
+                aims_markdown: Some(String::new()),
+            })
+            .expect("clear aims_markdown");
+        assert_eq!(cleared.summary.aims_markdown, "");
+    }
+
+    #[test]
     fn sets_many_to_many_themes_and_keeps_lesson_unassigned_after_deleting_only_theme() {
         let mut db = Database::open_in_memory().expect("in memory db");
 
