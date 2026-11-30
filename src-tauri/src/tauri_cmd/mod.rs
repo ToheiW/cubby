@@ -4,7 +4,10 @@ use std::sync::Mutex;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
-use crate::db::{CreateThemeInput, Theme, UpdateThemeInput};
+use crate::db::{
+    CreateLessonInput, CreateThemeInput, LessonDetail, LessonFilter, LessonSummary, Theme,
+    UpdateLessonInput, UpdateThemeInput,
+};
 use crate::vault::config::VaultConfigStore;
 use crate::vault::{Vault, VaultInfo};
 
@@ -219,4 +222,102 @@ pub fn delete_theme(state: State<'_, AppState>, id: String) -> Result<(), String
         .as_ref()
         .ok_or_else(|| "No active Vault is currently open.".to_string())?;
     vault.delete_theme(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_lessons(
+    state: State<'_, AppState>,
+    filter: LessonFilter,
+) -> Result<Vec<LessonSummary>, String> {
+    let guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_ref()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    vault.list_lessons(filter).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_lesson(state: State<'_, AppState>, id: String) -> Result<LessonDetail, String> {
+    let guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_ref()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    vault.get_lesson(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn create_lesson(
+    state: State<'_, AppState>,
+    title: String,
+    theme_ids: Vec<String>,
+) -> Result<LessonDetail, String> {
+    let mut guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_mut()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    vault
+        .create_lesson(CreateLessonInput { title, theme_ids })
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn update_lesson(
+    state: State<'_, AppState>,
+    id: String,
+    title: Option<String>,
+    aims_markdown: Option<String>,
+) -> Result<LessonDetail, String> {
+    let guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_ref()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    vault
+        .update_lesson(UpdateLessonInput {
+            id,
+            title,
+            aims_markdown,
+        })
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn set_lesson_themes(
+    state: State<'_, AppState>,
+    lesson_id: String,
+    theme_ids: Vec<String>,
+) -> Result<LessonDetail, String> {
+    let mut guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_mut()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    vault
+        .set_lesson_themes(&lesson_id, &theme_ids)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_lesson(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_ref()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    vault.delete_lesson(&id).map_err(|e| e.to_string())
 }

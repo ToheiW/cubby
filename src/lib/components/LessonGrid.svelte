@@ -1,0 +1,79 @@
+<script lang="ts">
+  import { BookOpen } from 'lucide-svelte';
+  import type { LessonSummary, Theme } from '$lib/types';
+  import { getThemeColorOption } from '$lib/types/themeCatalog';
+  import ThemeIcon from './ThemeIcon.svelte';
+
+  interface Props {
+    lessons: LessonSummary[];
+    themes: Theme[];
+    onOpenLesson: (id: string) => void;
+  }
+
+  let { lessons, themes, onOpenLesson }: Props = $props();
+
+  const themeById = $derived(new Map(themes.map((theme) => [theme.id, theme])));
+
+  function resolveThemes(themeIds: string[]): Theme[] {
+    const resolved: Theme[] = [];
+    for (const id of themeIds) {
+      const theme = themeById.get(id);
+      if (theme) {
+        resolved.push(theme);
+      }
+    }
+    return resolved;
+  }
+</script>
+
+<div
+  data-testid="lesson-grid"
+  class="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+>
+  {#each lessons as lesson (lesson.id)}
+    {@const assignedThemes = resolveThemes(lesson.themeIds)}
+    <button
+      type="button"
+      onclick={() => onOpenLesson(lesson.id)}
+      class="group flex flex-col overflow-hidden rounded-xl border border-slate-200/90 bg-white text-left shadow-xs transition duration-150 hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+    >
+      <!-- 16:10 placeholder cover area (Ticket 05/06 will render image/PDF cover thumbnails here) -->
+      <div
+        class="relative flex aspect-[16/10] w-full items-center justify-center bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100/80 border-b border-slate-100"
+      >
+        <div
+          class="flex h-11 w-11 items-center justify-center rounded-xl bg-white/80 text-slate-300 shadow-xs ring-1 ring-slate-200/70 transition group-hover:scale-105 group-hover:text-slate-400"
+        >
+          <BookOpen class="h-5 w-5" />
+        </div>
+      </div>
+
+      <!-- Card body -->
+      <div class="flex flex-1 flex-col justify-between gap-3 p-4">
+        <h3 class="line-clamp-2 text-sm font-semibold leading-snug text-slate-900 group-hover:text-slate-950">
+          {lesson.title}
+        </h3>
+
+        <div class="flex flex-wrap items-center gap-1.5">
+          {#if assignedThemes.length === 0}
+            <span
+              class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500"
+            >
+              Unassigned
+            </span>
+          {:else}
+            {#each assignedThemes as theme (theme.id)}
+              {@const colorOption = getThemeColorOption(theme.color)}
+              <span
+                class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium {colorOption.badgeBgClass} {colorOption.badgeTextClass}"
+              >
+                <ThemeIcon icon={theme.icon} class="h-3 w-3 shrink-0" />
+                <span class="max-w-[120px] truncate">{theme.name}</span>
+              </span>
+            {/each}
+          {/if}
+        </div>
+      </div>
+    </button>
+  {/each}
+</div>

@@ -1,7 +1,12 @@
 import type {
+  CreateLessonInput,
   CreateThemeInput,
+  LessonDetail,
+  LessonSummary,
+  NavSelection,
   StartupVaultState,
   Theme,
+  UpdateLessonInput,
   UpdateThemeInput,
   VaultInfo,
 } from '$lib/types';
@@ -12,6 +17,7 @@ export interface InMemoryVaultAdapterOptions {
   lastVaultPath?: string | null;
   folderResponses?: Array<string | null>;
   themesByVault?: Record<string, Theme[]>;
+  lessonsByVault?: Record<string, LessonDetail[]>;
 }
 
 function basename(filePath: string): string {
@@ -20,19 +26,47 @@ function basename(filePath: string): string {
   return parts[parts.length - 1] || 'Vault';
 }
 
+function cloneLessonDetail(lesson: LessonDetail): LessonDetail {
+  return {
+    ...lesson,
+    themeIds: [...lesson.themeIds],
+    tags: lesson.tags.map((tag) => ({ ...tag })),
+    props: lesson.props.map((prop) => ({ ...prop })),
+    assets: lesson.assets.map((asset) => ({ ...asset })),
+  };
+}
+
+function toLessonSummary(lesson: LessonDetail): LessonSummary {
+  return {
+    id: lesson.id,
+    title: lesson.title,
+    aimsMarkdown: lesson.aimsMarkdown,
+    coverAssetId: lesson.coverAssetId,
+    themeIds: [...lesson.themeIds],
+    tags: lesson.tags.map((tag) => ({ ...tag })),
+    createdAt: lesson.createdAt,
+    updatedAt: lesson.updatedAt,
+  };
+}
+
 export class InMemoryVaultAdapter implements VaultAdapter {
   private vaults = new Map<string, VaultInfo>();
   private themesByVault = new Map<string, Theme[]>();
+  private lessonsByVault = new Map<string, LessonDetail[]>();
+  private trashedLessonIds: string[] = [];
   private activeVaultPath: string | null = null;
   private lastVaultPath: string | null;
   private folderQueue: Array<string | null>;
   private nextId = 1;
+  private updateLessonError: string | null = null;
 
   constructor(options: InMemoryVaultAdapterOptions = {}) {
     for (const vault of options.existingVaults ?? []) {
       this.vaults.set(vault.path, { ...vault });
       const initialThemes = (options.themesByVault?.[vault.path] ?? []).map((t) => ({ ...t }));
       this.themesByVault.set(vault.path, initialThemes);
+      const initialLessons = (options.lessonsByVault?.[vault.path] ?? []).map(cloneLessonDetail);
+      this.lessonsByVault.set(vault.path, initialLessons);
     }
     this.lastVaultPath = options.lastVaultPath ?? null;
     this.folderQueue = [...(options.folderResponses ?? [])];
@@ -44,6 +78,14 @@ export class InMemoryVaultAdapter implements VaultAdapter {
 
   getLastVaultPath(): string | null {
     return this.lastVaultPath;
+  }
+
+  getTrashedLessonIds(): string[] {
+    return [...this.trashedLessonIds];
+  }
+
+  setUpdateLessonError(message: string | null): void {
+    this.updateLessonError = message;
   }
 
   private requireActiveVaultPath(): string {
@@ -60,6 +102,22 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       this.themesByVault.set(vaultPath, list);
     }
     return list;
+  }
+
+  private getVaultLessonsRef(vaultPath: string): LessonDetail[] {
+    let list = this.lessonsByVault.get(vaultPath);
+    if (!list) {
+      list = [];
+      this.lessonsByVault.set(vaultPath, list);
+    }
+    return list;
+  }
+
+  private sortThemeIds(vaultPath: string, themeIds: string[]): string[] {
+    const themes = this.getVaultThemesRef(vaultPath);
+    const orderMap = new Map(themes.map((t, idx) => [t.id, t.sortOrder ?? idx]));
+    const unique = Array.from(new Set(themeIds)).filter((id) => orderMap.has(id));
+    return unique.sort((a, b) => (orderMap.get(a) ?? 0) - (orderMap.get(b) ?? 0));
   }
 
   async getStartupVaultState(): Promise<StartupVaultState> {
@@ -87,6 +145,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     };
     this.vaults.set(path, vault);
     this.themesByVault.set(path, []);
+    this.lessonsByVault.set(path, []);
     this.lastVaultPath = path;
     this.activeVaultPath = path;
     return { ...vault };
@@ -115,9 +174,13 @@ export class InMemoryVaultAdapter implements VaultAdapter {
 
   async listThemes(): Promise<Theme[]> {
     const vaultPath = this.requireActiveVaultPath();
+    const lessons = this.getVaultLessonsRef(vaultPath);
     return [...this.getVaultThemesRef(vaultPath)]
       .sort((a, b) => a.sortOrder - b.sortOrder)
-      .map((theme) => ({ ...theme }));
+      .map((theme) => ({
+        ...theme,
+        lessonCount: lessons.filter((l) => l.themeIds.includes(theme.id)).length,
+      }));
   }
 
   async createTheme(input: CreateThemeInput): Promise<Theme> {
@@ -196,7 +259,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     });
     this.themesByVault.set(vaultPath, finalList);
 
-    return finalList.map((t) => ({ ...t }));
+    return this.listThemes();
   }
 
   async deleteTheme(id: string): Promise<void> {
@@ -208,9 +271,122 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     }
     list.splice(idx, 1);
 
+    // Preserve all Lessons, removing only the link to the deleted Theme
+    for (const lesson of this.getVaultLessonsRef(vaultPath)) {
+      lesson.themeIds = lesson.themeIds.filter((themeId) => themeId !== id);
+    }
+
     const vault = this.vaults.get(vaultPath);
     if (vault) {
       vault.themeCount = list.length;
+    }
+  }
+
+  async listLessons(filter: NavSelection): Promise<LessonSummary[]> {
+    const vaultPath = this.requireActiveVaultPath();
+    const lessons = this.getVaultLessonsRef(vaultPath);
+    const filtered = lessons.filter((lesson) => {
+      if (filter.kind === 'all') {
+        return true;
+      }
+      if (filter.kind === 'unassigned') {
+        return lesson.themeIds.length === 0;
+      }
+      return lesson.themeIds.includes(filter.themeId);
+    });
+
+    return [...filtered]
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map(toLessonSummary);
+  }
+
+  async getLesson(id: string): Promise<LessonDetail> {
+    const vaultPath = this.requireActiveVaultPath();
+    const found = this.getVaultLessonsRef(vaultPath).find((l) => l.id === id);
+    if (!found) {
+      throw new Error(`Lesson not found: ${id}`);
+    }
+    return cloneLessonDetail(found);
+  }
+
+  async createLesson(input: CreateLessonInput): Promise<LessonDetail> {
+    const vaultPath = this.requireActiveVaultPath();
+    const lessons = this.getVaultLessonsRef(vaultPath);
+    const title = input.title.trim() || 'Untitled Lesson';
+    const now = new Date().toISOString();
+    const lesson: LessonDetail = {
+      id: `lesson-${this.nextId++}`,
+      title,
+      aimsMarkdown: '',
+      coverAssetId: null,
+      themeIds: this.sortThemeIds(vaultPath, input.themeIds),
+      tags: [],
+      props: [],
+      assets: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    lessons.push(lesson);
+
+    const vault = this.vaults.get(vaultPath);
+    if (vault) {
+      vault.lessonCount = lessons.length;
+    }
+
+    return cloneLessonDetail(lesson);
+  }
+
+  async updateLesson(input: UpdateLessonInput): Promise<LessonDetail> {
+    const vaultPath = this.requireActiveVaultPath();
+    if (this.updateLessonError) {
+      throw new Error(this.updateLessonError);
+    }
+
+    const lesson = this.getVaultLessonsRef(vaultPath).find((l) => l.id === input.id);
+    if (!lesson) {
+      throw new Error(`Lesson not found: ${input.id}`);
+    }
+
+    if (input.title !== undefined) {
+      const trimmed = input.title.trim();
+      if (!trimmed) {
+        throw new Error('Lesson title cannot be empty.');
+      }
+      lesson.title = trimmed;
+    }
+    if (input.aimsMarkdown !== undefined) {
+      lesson.aimsMarkdown = input.aimsMarkdown;
+    }
+    lesson.updatedAt = new Date().toISOString();
+
+    return cloneLessonDetail(lesson);
+  }
+
+  async setLessonThemes(lessonId: string, themeIds: string[]): Promise<LessonDetail> {
+    const vaultPath = this.requireActiveVaultPath();
+    const lesson = this.getVaultLessonsRef(vaultPath).find((l) => l.id === lessonId);
+    if (!lesson) {
+      throw new Error(`Lesson not found: ${lessonId}`);
+    }
+
+    lesson.themeIds = this.sortThemeIds(vaultPath, themeIds);
+    lesson.updatedAt = new Date().toISOString();
+    return cloneLessonDetail(lesson);
+  }
+
+  async deleteLesson(id: string): Promise<void> {
+    const vaultPath = this.requireActiveVaultPath();
+    const lessons = this.getVaultLessonsRef(vaultPath);
+    const idx = lessons.findIndex((l) => l.id === id);
+    if (idx === -1) {
+      throw new Error(`Lesson not found: ${id}`);
+    }
+    lessons.splice(idx, 1);
+    this.trashedLessonIds.push(id);
+
+    const vault = this.vaults.get(vaultPath);
+    if (vault) {
+      vault.lessonCount = lessons.length;
     }
   }
 }

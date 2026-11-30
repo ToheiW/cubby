@@ -1,12 +1,18 @@
 pub mod config;
+pub mod trash;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::db::{CreateThemeInput, Database, DbError, Theme, UpdateThemeInput};
+use crate::db::{
+    CreateLessonInput, CreateThemeInput, Database, DbError, LessonDetail, LessonFilter,
+    LessonSummary, Theme, UpdateLessonInput, UpdateThemeInput,
+};
+use crate::vault::trash::{SystemTrashAdapter, TrashAdapter, TrashError};
 
 pub const VAULT_DB_FILENAME: &str = "vault.db";
 pub const VAULT_ASSETS_DIRNAME: &str = "assets";
@@ -30,6 +36,9 @@ pub enum VaultError {
 
     #[error("Config serialization error: {0}")]
     Config(#[from] serde_json::Error),
+
+    #[error("Trash error: {0}")]
+    Trash(#[from] TrashError),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -44,6 +53,7 @@ pub struct VaultInfo {
 pub struct Vault {
     root: PathBuf,
     db: Database,
+    trash: Arc<dyn TrashAdapter>,
 }
 
 impl Vault {
@@ -62,6 +72,7 @@ impl Vault {
         Ok(Self {
             root: canonical_root,
             db,
+            trash: Arc::new(SystemTrashAdapter),
         })
     }
 
@@ -82,7 +93,17 @@ impl Vault {
         Ok(Self {
             root: canonical_root,
             db,
+            trash: Arc::new(SystemTrashAdapter),
         })
+    }
+
+    pub fn with_trash_adapter(mut self, trash: Arc<dyn TrashAdapter>) -> Self {
+        self.trash = trash;
+        self
+    }
+
+    pub fn lesson_assets_dir(&self, lesson_id: &str) -> PathBuf {
+        self.root.join(VAULT_ASSETS_DIRNAME).join(lesson_id)
     }
 
     pub fn root(&self) -> &Path {
@@ -133,6 +154,43 @@ impl Vault {
 
     pub fn delete_theme(&self, id: &str) -> Result<(), VaultError> {
         Ok(self.db.delete_theme(id)?)
+    }
+
+    pub fn list_lessons(&self, filter: LessonFilter) -> Result<Vec<LessonSummary>, VaultError> {
+        Ok(self.db.list_lessons(filter)?)
+    }
+
+    pub fn get_lesson(&self, id: &str) -> Result<LessonDetail, VaultError> {
+        Ok(self.db.get_lesson(id)?)
+    }
+
+    pub fn create_lesson(&mut self, input: CreateLessonInput) -> Result<LessonDetail, VaultError> {
+        Ok(self.db.create_lesson(input)?)
+    }
+
+    pub fn update_lesson(&self, input: UpdateLessonInput) -> Result<LessonDetail, VaultError> {
+        Ok(self.db.update_lesson(input)?)
+    }
+
+    pub fn set_lesson_themes(
+        &mut self,
+        lesson_id: &str,
+        theme_ids: &[String],
+    ) -> Result<LessonDetail, VaultError> {
+        Ok(self.db.set_lesson_themes(lesson_id, theme_ids)?)
+    }
+
+    pub fn delete_lesson(&self, id: &str) -> Result<(), VaultError> {
+        // Ensure lesson exists before touching disk
+        let _ = self.db.get_lesson(id)?;
+
+        let asset_dir = self.lesson_assets_dir(id);
+        if asset_dir.exists() {
+            self.trash.trash_path(&asset_dir)?;
+        }
+
+        self.db.delete_lesson(id)?;
+        Ok(())
     }
 }
 
@@ -329,5 +387,140 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM lesson_themes", [], |row| row.get(0))
             .expect("count links");
         assert_eq!(remaining_links, 0);
+    }
+
+    #[test]
+    fn lesson_crud_and_theme_assignment_persist_across_vault_reopen() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("LessonVault");
+
+        let (lesson_id, senses_id, music_id) = {
+            let mut vault = Vault::create(&vault_root).expect("create vault");
+            let senses = vault
+                .create_theme(CreateThemeInput {
+                    name: "The Senses".to_string(),
+                    icon: "ear".to_string(),
+                    color: "amber".to_string(),
+                })
+                .expect("create senses");
+            let music = vault
+                .create_theme(CreateThemeInput {
+                    name: "Music".to_string(),
+                    icon: "music".to_string(),
+                    color: "violet".to_string(),
+                })
+                .expect("create music");
+
+            let created = vault
+                .create_lesson(CreateLessonInput {
+                    title: "Untitled Lesson".to_string(),
+                    theme_ids: vec![senses.id.clone()],
+                })
+                .expect("create lesson");
+            assert_eq!(created.summary.theme_ids, vec![senses.id.clone()]);
+
+            let updated = vault
+                .update_lesson(UpdateLessonInput {
+                    id: created.summary.id.clone(),
+                    title: Some("Sound Matching".to_string()),
+                    aims_markdown: Some("Match sounds to pictures.".to_string()),
+                })
+                .expect("update lesson");
+            assert_eq!(updated.summary.title, "Sound Matching");
+
+            let relinked = vault
+                .set_lesson_themes(
+                    &created.summary.id,
+                    &[senses.id.clone(), music.id.clone()],
+                )
+                .expect("set lesson themes");
+            assert_eq!(
+                relinked.summary.theme_ids,
+                vec![senses.id.clone(), music.id.clone()]
+            );
+
+            (created.summary.id, senses.id, music.id)
+        };
+
+        let reopened = Vault::open(&vault_root).expect("reopen vault");
+        let detail = reopened.get_lesson(&lesson_id).expect("get lesson");
+        assert_eq!(detail.summary.title, "Sound Matching");
+        assert_eq!(detail.summary.theme_ids, vec![senses_id, music_id]);
+        assert_eq!(reopened.info().expect("info").lesson_count, 1);
+    }
+
+    #[test]
+    fn deleting_lesson_removes_db_row_and_moves_asset_folder_to_trash_when_present() {
+        use crate::vault::trash::FakeTrashAdapter;
+
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("TrashLessonVault");
+        let fake_trash = Arc::new(FakeTrashAdapter::new());
+        let mut vault = Vault::create(&vault_root)
+            .expect("create vault")
+            .with_trash_adapter(fake_trash.clone());
+
+        let with_assets = vault
+            .create_lesson(CreateLessonInput {
+                title: "Craft Collage".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create with_assets");
+        let without_assets = vault
+            .create_lesson(CreateLessonInput {
+                title: "Circle Song".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create without_assets");
+
+        let asset_dir = vault.lesson_assets_dir(&with_assets.summary.id);
+        std::fs::create_dir_all(&asset_dir).expect("create lesson asset dir");
+        std::fs::write(asset_dir.join("worksheet.pdf"), b"pdf-bytes").expect("write asset file");
+        assert!(asset_dir.exists());
+
+        // Delete lesson WITH assets -> moves asset_dir to Trash and removes DB row
+        vault
+            .delete_lesson(&with_assets.summary.id)
+            .expect("delete lesson with assets");
+        assert!(!asset_dir.exists());
+        assert_eq!(fake_trash.trashed_paths(), vec![asset_dir]);
+        assert!(vault.get_lesson(&with_assets.summary.id).is_err());
+
+        // Delete lesson WITHOUT assets -> removes DB row without invoking Trash
+        vault
+            .delete_lesson(&without_assets.summary.id)
+            .expect("delete lesson without assets");
+        assert_eq!(fake_trash.trashed_paths().len(), 1);
+        assert_eq!(vault.info().expect("info").lesson_count, 0);
+    }
+
+    #[test]
+    fn deleting_lesson_preserves_db_row_if_trash_adapter_fails() {
+        use crate::vault::trash::FakeTrashAdapter;
+
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("TrashFailVault");
+        let fake_trash = Arc::new(FakeTrashAdapter::new());
+        fake_trash.set_failure(Some("Permission denied".to_string()));
+        let mut vault = Vault::create(&vault_root)
+            .expect("create vault")
+            .with_trash_adapter(fake_trash);
+
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Protected Lesson".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson");
+        let asset_dir = vault.lesson_assets_dir(&lesson.summary.id);
+        std::fs::create_dir_all(&asset_dir).expect("create asset dir");
+
+        let err = vault
+            .delete_lesson(&lesson.summary.id)
+            .err()
+            .expect("expected trash error");
+        assert!(matches!(err, VaultError::Trash(_)));
+        assert!(asset_dir.exists());
+        assert!(vault.get_lesson(&lesson.summary.id).is_ok());
     }
 }

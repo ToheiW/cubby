@@ -1,7 +1,12 @@
 import type {
+  CreateLessonInput,
   CreateThemeInput,
+  LessonDetail,
+  LessonSummary,
+  NavSelection,
   StartupVaultState,
   Theme,
+  UpdateLessonInput,
   UpdateThemeInput,
   VaultInfo,
 } from '$lib/types';
@@ -21,4 +26,10 @@ export interface VaultAdapter {
   updateTheme(input: UpdateThemeInput): Promise<Theme>;
   reorderThemes(orderedIds: string[]): Promise<Theme[]>;
   deleteTheme(id: string): Promise<void>;
+  listLessons(filter: NavSelection): Promise<LessonSummary[]>;
+  getLesson(id: string): Promise<LessonDetail>;
+  createLesson(input: CreateLessonInput): Promise<LessonDetail>;
+  updateLesson(input: UpdateLessonInput): Promise<LessonDetail>;
+  setLessonThemes(lessonId: string, themeIds: string[]): Promise<LessonDetail>;
+  deleteLesson(id: string): Promise<void>;
 }

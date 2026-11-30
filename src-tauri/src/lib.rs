@@ -29,6 +29,12 @@ pub fn run() {
             tauri_cmd::update_theme,
             tauri_cmd::reorder_themes,
             tauri_cmd::delete_theme,
+            tauri_cmd::list_lessons,
+            tauri_cmd::get_lesson,
+            tauri_cmd::create_lesson,
+            tauri_cmd::update_lesson,
+            tauri_cmd::set_lesson_themes,
+            tauri_cmd::delete_lesson,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Lesson Asset & Prep Vault");

@@ -85,3 +85,14 @@ export interface LessonDetail extends LessonSummary {
   props: PropItem[];
   assets: Asset[];
 }
+
+export interface CreateLessonInput {
+  title: string;
+  themeIds: string[];
+}
+
+export interface UpdateLessonInput {
+  id: string;
+  title?: string;
+  aimsMarkdown?: string;
+}

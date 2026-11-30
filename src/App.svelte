@@ -28,18 +28,31 @@
   <AppShell
     vault={vaultStore.activeVault}
     themes={vaultStore.themes}
+    lessons={vaultStore.lessons}
     activeTheme={vaultStore.activeTheme}
+    activeLesson={vaultStore.activeLesson}
     navSelection={vaultStore.navSelection}
+    viewMode={vaultStore.viewMode}
     errorMessage={vaultStore.errorMessage}
+    lessonSaveError={vaultStore.lessonSaveError}
+    isSavingLesson={vaultStore.isSavingLesson}
     isBusy={vaultStore.isBusy}
     onSelectNav={(selection) => vaultStore.selectNav(selection)}
+    onSetViewMode={(mode) => vaultStore.setViewMode(mode)}
     onOpenVault={() => vaultStore.openExistingVault()}
     onCreateVault={() => vaultStore.createNewVault()}
     onCreateTheme={(input) => vaultStore.createTheme(input)}
     onUpdateTheme={(input) => vaultStore.updateTheme(input)}
     onReorderThemes={(orderedIds) => vaultStore.reorderThemes(orderedIds)}
     onDeleteTheme={(id) => vaultStore.deleteTheme(id)}
+    onCreateLesson={() => vaultStore.createNewLesson()}
+    onOpenLesson={(id) => vaultStore.openLesson(id)}
+    onCloseLesson={() => vaultStore.closeLesson()}
+    onUpdateLesson={(input) => vaultStore.updateLesson(input)}
+    onSetLessonThemes={(lessonId, themeIds) => vaultStore.setLessonThemes(lessonId, themeIds)}
+    onDeleteLesson={(id) => vaultStore.deleteLesson(id)}
     onDismissError={() => vaultStore.clearError()}
+    onDismissLessonSaveError={() => vaultStore.clearLessonSaveError()}
   />
 {:else}
   <VaultPicker
