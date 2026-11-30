@@ -17,6 +17,7 @@
     LessonDetail as LessonDetailModel,
     LessonSummary,
     NavSelection,
+    PropItem,
     Theme,
     UpdateLessonInput,
     UpdateThemeInput,
@@ -57,6 +58,10 @@
     onUpdateLesson: (input: UpdateLessonInput) => Promise<LessonDetailModel | null>;
     onSetLessonThemes: (lessonId: string, themeIds: string[]) => Promise<LessonDetailModel | null>;
     onDeleteLesson: (id: string) => Promise<boolean>;
+    onAddProp: (lessonId: string, label: string) => Promise<PropItem | null>;
+    onUpdateProp: (id: string, label: string) => Promise<PropItem | null>;
+    onReorderProps: (lessonId: string, orderedIds: string[]) => Promise<boolean>;
+    onDeleteProp: (id: string) => Promise<boolean>;
     onDismissError: () => void;
     onDismissLessonSaveError: () => void;
   }
@@ -87,6 +92,10 @@
     onUpdateLesson,
     onSetLessonThemes,
     onDeleteLesson,
+    onAddProp,
+    onUpdateProp,
+    onReorderProps,
+    onDeleteProp,
     onDismissError,
     onDismissLessonSaveError,
   }: Props = $props();
@@ -477,6 +486,10 @@
           {onUpdateLesson}
           {onSetLessonThemes}
           {onDeleteLesson}
+          {onAddProp}
+          {onUpdateProp}
+          {onReorderProps}
+          {onDeleteProp}
           onDismissSaveError={onDismissLessonSaveError}
         />
       {:else if lessons.length > 0}
