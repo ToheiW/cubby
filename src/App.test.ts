@@ -664,3 +664,162 @@ describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });
+
+describe('Stateless Props list on Lessons', () => {
+  function createAdapterWithPropsLesson() {
+    return new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/SpringVault',
+          name: 'SpringVault',
+          themeCount: 0,
+          lessonCount: 1,
+          assetCount: 0,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/SpringVault',
+      lessonsByVault: {
+        '/Users/teacher/SpringVault': [
+          {
+            id: 'l-rhythm',
+            title: 'Rhythm Circle',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: [],
+            tags: [],
+            props: [
+              {
+                id: 'p-1',
+                lessonId: 'l-rhythm',
+                label: 'Tambourine',
+                sortOrder: 0,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+              {
+                id: 'p-2',
+                lessonId: 'l-rhythm',
+                label: 'Bongo Drums',
+                sortOrder: 1,
+                createdAt: '2026-01-01T00:00:01Z',
+              },
+            ],
+            assets: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+  }
+
+  it('displays stateless Props without checkboxes, quick-adds on Enter, edits inline, and deletes with one click', async () => {
+    const user = userEvent.setup();
+    const adapter = createAdapterWithPropsLesson();
+
+    render(App, { adapter });
+
+    await user.click(await screen.findByText('Rhythm Circle'));
+    await screen.findByLabelText(/lesson title/i);
+
+    const propsSection = screen.getByRole('region', { name: /physical props/i });
+    expect(within(propsSection).queryByRole('checkbox')).not.toBeInTheDocument();
+
+    const initialItems = within(propsSection).getAllByTestId('lesson-prop-item');
+    expect(initialItems.map((el) => el.textContent?.trim())).toEqual(['Tambourine', 'Bongo Drums']);
+
+    // Quick-add a new Prop on Enter
+    const addInput = within(propsSection).getByLabelText(/add prop/i);
+    await user.type(addInput, 'Blindfolds{Enter}');
+
+    await waitFor(() => {
+      const items = within(propsSection).getAllByTestId('lesson-prop-item');
+      expect(items.map((el) => el.textContent?.trim())).toEqual([
+        'Tambourine',
+        'Bongo Drums',
+        'Blindfolds',
+      ]);
+    });
+    expect(addInput).toHaveValue('');
+    expect(within(propsSection).queryByRole('checkbox')).not.toBeInTheDocument();
+
+    // Edit an existing Prop inline
+    await user.click(within(propsSection).getByRole('button', { name: 'Bongo Drums' }));
+    const editInput = within(propsSection).getByLabelText(/edit prop/i);
+    await user.clear(editInput);
+    await user.type(editInput, 'Hand Bongo Drums{Enter}');
+
+    await waitFor(async () => {
+      const persisted = await adapter.getLesson('l-rhythm');
+      expect(persisted.props.map((p) => p.label)).toEqual([
+        'Tambourine',
+        'Hand Bongo Drums',
+        'Blindfolds',
+      ]);
+    });
+
+    // Delete a Prop with one click
+    await user.click(
+      within(propsSection).getByRole('button', { name: /delete prop tambourine/i })
+    );
+
+    await waitFor(async () => {
+      const items = within(propsSection).getAllByTestId('lesson-prop-item');
+      expect(items.map((el) => el.textContent?.trim())).toEqual([
+        'Hand Bongo Drums',
+        'Blindfolds',
+      ]);
+      const persisted = await adapter.getLesson('l-rhythm');
+      expect(persisted.props.map((p) => p.label)).toEqual(['Hand Bongo Drums', 'Blindfolds']);
+    });
+  });
+
+  it('drags to reorder Props on a Lesson and persists the updated order across reloads', async () => {
+    const user = userEvent.setup();
+    const adapter = createAdapterWithPropsLesson();
+
+    const { unmount } = render(App, { adapter });
+
+    await user.click(await screen.findByText('Rhythm Circle'));
+    await screen.findByLabelText(/lesson title/i);
+
+    const propsSection = screen.getByRole('region', { name: /physical props/i });
+    const items = within(propsSection).getAllByTestId('lesson-prop-item');
+    expect(items.map((el) => el.textContent?.trim())).toEqual(['Tambourine', 'Bongo Drums']);
+
+    const dataTransfer = {
+      effectAllowed: 'move',
+      dropEffect: 'move',
+      setData: () => {},
+      getData: () => 'p-2',
+    };
+
+    await fireEvent.dragStart(items[1], { dataTransfer });
+    await fireEvent.dragOver(items[0], { dataTransfer });
+    await fireEvent.drop(items[0], { dataTransfer });
+    await fireEvent.dragEnd(items[1], { dataTransfer });
+
+    await waitFor(async () => {
+      const reorderedItems = within(propsSection).getAllByTestId('lesson-prop-item');
+      expect(reorderedItems.map((el) => el.textContent?.trim())).toEqual([
+        'Bongo Drums',
+        'Tambourine',
+      ]);
+      const persisted = await adapter.getLesson('l-rhythm');
+      expect(persisted.props.map((p) => p.label)).toEqual(['Bongo Drums', 'Tambourine']);
+    });
+
+    // Unmount and remount App against the same adapter to verify persistence across reloads
+    unmount();
+    render(App, { adapter });
+
+    await user.click(await screen.findByText('Rhythm Circle'));
+    await screen.findByLabelText(/lesson title/i);
+
+    const reloadedSection = screen.getByRole('region', { name: /physical props/i });
+    const reloadedItems = within(reloadedSection).getAllByTestId('lesson-prop-item');
+    expect(reloadedItems.map((el) => el.textContent?.trim())).toEqual([
+      'Bongo Drums',
+      'Tambourine',
+    ]);
+  });
+});
