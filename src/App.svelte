@@ -60,12 +60,14 @@
     onDeleteProp={(id) => vaultStore.deleteProp(id)}
     onPickAndImportAssets={(lessonId) => vaultStore.pickAndImportAssets(lessonId)}
     onImportAssets={(lessonId, sourcePaths) => vaultStore.importAssets(lessonId, sourcePaths)}
+    onSetLessonCoverAsset={(lessonId, assetId) => vaultStore.setLessonCoverAsset(lessonId, assetId)}
     onTrashPendingOriginals={() => vaultStore.trashPendingOriginals()}
     onDismissTrashOriginalsToast={() => vaultStore.dismissTrashOriginalsToast()}
     onDeleteAsset={(assetId) => vaultStore.deleteAsset(assetId)}
     onOpenAssetInDefaultApp={(assetId) => vaultStore.openAssetInDefaultApp(assetId)}
     onRevealAssetInFinder={(assetId) => vaultStore.revealAssetInFinder(assetId)}
     onSubscribeFileDrop={(handler) => vaultStore.subscribeFileDrop(handler)}
+    resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
     onDismissError={() => vaultStore.clearError()}
     onDismissLessonSaveError={() => vaultStore.clearLessonSaveError()}
   />

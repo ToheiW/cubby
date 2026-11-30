@@ -34,6 +34,7 @@ pub struct LessonSummary {
     pub title: String,
     pub aims_markdown: String,
     pub cover_asset_id: Option<String>,
+    pub cover_asset: Option<Asset>,
     pub theme_ids: Vec<String>,
     pub tags: Vec<Tag>,
     pub created_at: String,
@@ -86,6 +87,25 @@ fn normalize_update_title(title: &str) -> Result<String, DbError> {
         ));
     }
     Ok(trimmed.to_string())
+}
+
+fn is_visual_kind(kind: &str) -> bool {
+    matches!(kind, "image" | "pdf")
+}
+
+pub(crate) fn pick_cover_asset(assets: &[Asset], cover_asset_id: Option<&str>) -> Option<Asset> {
+    if let Some(explicit_id) = cover_asset_id {
+        if let Some(found) = assets
+            .iter()
+            .find(|asset| asset.id == explicit_id && is_visual_kind(&asset.kind))
+        {
+            return Some(found.clone());
+        }
+    }
+    assets
+        .iter()
+        .find(|asset| is_visual_kind(&asset.kind))
+        .cloned()
 }
 
 fn dedup_ids(ids: &[String]) -> Vec<String> {
@@ -164,6 +184,7 @@ impl Database {
         let theme_ids = self.list_lesson_theme_ids(&id)?;
         let props = self.list_props(&id)?;
         let assets = self.list_lesson_assets(&id)?;
+        let cover_asset = pick_cover_asset(&assets, cover_asset_id.as_deref());
 
         Ok(LessonDetail {
             summary: LessonSummary {
@@ -171,6 +192,7 @@ impl Database {
                 title,
                 aims_markdown,
                 cover_asset_id,
+                cover_asset,
                 theme_ids,
                 tags: Vec::new(),
                 created_at,
@@ -179,6 +201,47 @@ impl Database {
             props,
             assets,
         })
+    }
+
+    fn resolve_lesson_cover_asset(
+        &self,
+        lesson_id: &str,
+        cover_asset_id: Option<&str>,
+    ) -> Result<Option<Asset>, DbError> {
+        if let Some(explicit_id) = cover_asset_id {
+            if let Ok(asset) = self.get_asset(explicit_id) {
+                if asset.lesson_id == lesson_id && is_visual_kind(&asset.kind) {
+                    return Ok(Some(asset));
+                }
+            }
+        }
+
+        let fallback = self
+            .conn()
+            .query_row(
+                "SELECT id, lesson_id, filename, relative_path, mime_type, kind, size_bytes, created_at
+                 FROM assets
+                 WHERE lesson_id = ?1 AND kind IN ('image', 'pdf')
+                 ORDER BY created_at ASC, rowid ASC
+                 LIMIT 1",
+                params![lesson_id],
+                |row| {
+                    Ok(Asset {
+                        id: row.get(0)?,
+                        lesson_id: row.get(1)?,
+                        filename: row.get(2)?,
+                        relative_path: row.get(3)?,
+                        mime_type: row.get(4)?,
+                        kind: row.get(5)?,
+                        size_bytes: row.get(6)?,
+                        is_missing: false,
+                        created_at: row.get(7)?,
+                    })
+                },
+            )
+            .optional()?;
+
+        Ok(fallback)
     }
 
     pub fn list_lessons(&self, filter: LessonFilter) -> Result<Vec<LessonSummary>, DbError> {
@@ -247,11 +310,13 @@ impl Database {
         let mut summaries = Vec::with_capacity(base_rows.len());
         for (id, title, aims_markdown, cover_asset_id, created_at, updated_at) in base_rows {
             let theme_ids = self.list_lesson_theme_ids(&id)?;
+            let cover_asset = self.resolve_lesson_cover_asset(&id, cover_asset_id.as_deref())?;
             summaries.push(LessonSummary {
                 id,
                 title,
                 aims_markdown,
                 cover_asset_id,
+                cover_asset,
                 theme_ids,
                 tags: Vec::new(),
                 created_at,
@@ -306,6 +371,36 @@ impl Database {
             params![now, lesson_id],
         )?;
         tx.commit()?;
+
+        self.get_lesson(lesson_id)
+    }
+
+    pub fn set_lesson_cover_asset(
+        &self,
+        lesson_id: &str,
+        asset_id: Option<&str>,
+    ) -> Result<LessonDetail, DbError> {
+        let _ = self.get_lesson(lesson_id)?;
+
+        if let Some(target_asset_id) = asset_id {
+            let asset = self.get_asset(target_asset_id)?;
+            if asset.lesson_id != lesson_id {
+                return Err(DbError::Validation(
+                    "Cover Asset must belong to the same Lesson.".to_string(),
+                ));
+            }
+            if !is_visual_kind(&asset.kind) {
+                return Err(DbError::Validation(
+                    "Only image and PDF Assets can be set as a Lesson cover.".to_string(),
+                ));
+            }
+        }
+
+        let now = Utc::now().to_rfc3339();
+        self.conn().execute(
+            "UPDATE lessons SET cover_asset_id = ?1, updated_at = ?2 WHERE id = ?3",
+            params![asset_id, now, lesson_id],
+        )?;
 
         self.get_lesson(lesson_id)
     }
@@ -577,5 +672,147 @@ mod tests {
             db.delete_lesson(&lesson.summary.id),
             Err(DbError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn resolves_lesson_cover_auto_fallback_explicit_override_and_delete_fallback() {
+        use crate::db::CreateAssetInput;
+
+        let mut db = Database::open_in_memory().expect("in memory db");
+        let lesson = db
+            .create_lesson(CreateLessonInput {
+                title: "Senses Collage".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson");
+        let other_lesson = db
+            .create_lesson(CreateLessonInput {
+                title: "Other Lesson".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create other lesson");
+
+        // No assets -> no cover
+        assert_eq!(lesson.summary.cover_asset_id, None);
+        assert_eq!(lesson.summary.cover_asset, None);
+
+        // Non-visual assets do not become cover
+        let audio = db
+            .insert_asset(CreateAssetInput {
+                lesson_id: lesson.summary.id.clone(),
+                filename: "song.mp3".to_string(),
+                relative_path: format!("assets/{}/song.mp3", lesson.summary.id),
+                mime_type: "audio/mpeg".to_string(),
+                kind: "audio".to_string(),
+                size_bytes: 1000,
+            })
+            .expect("insert audio");
+        assert_eq!(
+            db.get_lesson(&lesson.summary.id)
+                .expect("get lesson")
+                .summary
+                .cover_asset,
+            None
+        );
+
+        // First visual asset (pdf) auto-selected as cover
+        let pdf = db
+            .insert_asset(CreateAssetInput {
+                lesson_id: lesson.summary.id.clone(),
+                filename: "worksheet.pdf".to_string(),
+                relative_path: format!("assets/{}/worksheet.pdf", lesson.summary.id),
+                mime_type: "application/pdf".to_string(),
+                kind: "pdf".to_string(),
+                size_bytes: 2048,
+            })
+            .expect("insert pdf");
+        let img = db
+            .insert_asset(CreateAssetInput {
+                lesson_id: lesson.summary.id.clone(),
+                filename: "flashcard.png".to_string(),
+                relative_path: format!("assets/{}/flashcard.png", lesson.summary.id),
+                mime_type: "image/png".to_string(),
+                kind: "image".to_string(),
+                size_bytes: 4096,
+            })
+            .expect("insert img");
+        let other_img = db
+            .insert_asset(CreateAssetInput {
+                lesson_id: other_lesson.summary.id.clone(),
+                filename: "other.png".to_string(),
+                relative_path: format!("assets/{}/other.png", other_lesson.summary.id),
+                mime_type: "image/png".to_string(),
+                kind: "image".to_string(),
+                size_bytes: 512,
+            })
+            .expect("insert other img");
+
+        let detail = db.get_lesson(&lesson.summary.id).expect("get lesson");
+        assert_eq!(detail.summary.cover_asset_id, None);
+        assert_eq!(detail.summary.cover_asset.as_ref().map(|a| a.id.as_str()), Some(pdf.id.as_str()));
+
+        let listed = db.list_lessons(LessonFilter::All).expect("list all");
+        let listed_lesson = listed.iter().find(|l| l.id == lesson.summary.id).expect("found");
+        assert_eq!(listed_lesson.cover_asset.as_ref().map(|a| a.id.as_str()), Some(pdf.id.as_str()));
+
+        // Validation: reject non-visual asset, foreign asset, missing lesson/asset
+        assert!(matches!(
+            db.set_lesson_cover_asset(&lesson.summary.id, Some(&audio.id)),
+            Err(DbError::Validation(_))
+        ));
+        assert!(matches!(
+            db.set_lesson_cover_asset(&lesson.summary.id, Some(&other_img.id)),
+            Err(DbError::Validation(_))
+        ));
+        assert!(matches!(
+            db.set_lesson_cover_asset(&lesson.summary.id, Some("missing-asset")),
+            Err(DbError::NotFound(_))
+        ));
+        assert!(matches!(
+            db.set_lesson_cover_asset("missing-lesson", Some(&img.id)),
+            Err(DbError::NotFound(_))
+        ));
+
+        // Explicit cover override to image
+        let overridden = db
+            .set_lesson_cover_asset(&lesson.summary.id, Some(&img.id))
+            .expect("set cover to img");
+        assert_eq!(overridden.summary.cover_asset_id.as_deref(), Some(img.id.as_str()));
+        assert_eq!(
+            overridden.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(img.id.as_str())
+        );
+
+        let listed_after = db.list_lessons(LessonFilter::All).expect("list all");
+        let listed_lesson = listed_after.iter().find(|l| l.id == lesson.summary.id).expect("found");
+        assert_eq!(listed_lesson.cover_asset_id.as_deref(), Some(img.id.as_str()));
+        assert_eq!(listed_lesson.cover_asset.as_ref().map(|a| a.id.as_str()), Some(img.id.as_str()));
+
+        // Clearing explicit cover falls back to earliest visual asset (pdf)
+        let cleared = db
+            .set_lesson_cover_asset(&lesson.summary.id, None)
+            .expect("clear cover");
+        assert_eq!(cleared.summary.cover_asset_id, None);
+        assert_eq!(
+            cleared.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(pdf.id.as_str())
+        );
+
+        // Set explicit cover to img again, then delete img -> falls back to pdf
+        db.set_lesson_cover_asset(&lesson.summary.id, Some(&img.id))
+            .expect("set cover to img again");
+        db.delete_asset(&img.id).expect("delete cover img");
+
+        let after_delete = db.get_lesson(&lesson.summary.id).expect("get after delete");
+        assert_eq!(after_delete.summary.cover_asset_id, None);
+        assert_eq!(
+            after_delete.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(pdf.id.as_str())
+        );
+
+        // Delete remaining visual asset (pdf) -> cover becomes None
+        db.delete_asset(&pdf.id).expect("delete pdf");
+        let no_visual = db.get_lesson(&lesson.summary.id).expect("get no visual");
+        assert_eq!(no_visual.summary.cover_asset, None);
     }
 }

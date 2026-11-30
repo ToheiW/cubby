@@ -34,6 +34,7 @@ pub fn run() {
             tauri_cmd::create_lesson,
             tauri_cmd::update_lesson,
             tauri_cmd::set_lesson_themes,
+            tauri_cmd::set_lesson_cover_asset,
             tauri_cmd::delete_lesson,
             tauri_cmd::add_prop,
             tauri_cmd::update_prop,

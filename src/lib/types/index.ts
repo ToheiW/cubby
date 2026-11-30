@@ -92,6 +92,7 @@ export interface LessonSummary {
   title: string;
   aimsMarkdown: string;
   coverAssetId: string | null;
+  coverAsset: Asset | null;
   themeIds: string[];
   tags: Tag[];
   createdAt: string;

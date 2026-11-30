@@ -2,15 +2,17 @@
   import { BookOpen } from 'lucide-svelte';
   import type { LessonSummary, Theme } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
+  import AssetThumbnail from './AssetThumbnail.svelte';
   import ThemeIcon from './ThemeIcon.svelte';
 
   interface Props {
     lessons: LessonSummary[];
     themes: Theme[];
+    resolveAssetUrl: (relativePath: string) => string;
     onOpenLesson: (id: string) => void;
   }
 
-  let { lessons, themes, onOpenLesson }: Props = $props();
+  let { lessons, themes, resolveAssetUrl, onOpenLesson }: Props = $props();
 
   const themeById = $derived(new Map(themes.map((theme) => [theme.id, theme])));
 
@@ -37,15 +39,24 @@
       onclick={() => onOpenLesson(lesson.id)}
       class="group flex flex-col overflow-hidden rounded-xl border border-slate-200/90 bg-white text-left shadow-xs transition duration-150 hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
     >
-      <!-- 16:10 placeholder cover area (Ticket 05/06 will render image/PDF cover thumbnails here) -->
+      <!-- 16:10 cover thumbnail or clean empty placeholder -->
       <div
-        class="relative flex aspect-[16/10] w-full items-center justify-center bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100/80 border-b border-slate-100"
+        class="relative flex aspect-[16/10] w-full items-center justify-center overflow-hidden border-b border-slate-100 bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100/80"
       >
-        <div
-          class="flex h-11 w-11 items-center justify-center rounded-xl bg-white/80 text-slate-300 shadow-xs ring-1 ring-slate-200/70 transition group-hover:scale-105 group-hover:text-slate-400"
-        >
-          <BookOpen class="h-5 w-5" />
-        </div>
+        {#if lesson.coverAsset && !lesson.coverAsset.isMissing}
+          <AssetThumbnail
+            asset={lesson.coverAsset}
+            {resolveAssetUrl}
+            variant="cover"
+            maxWidth={480}
+          />
+        {:else}
+          <div
+            class="flex h-11 w-11 items-center justify-center rounded-xl bg-white/80 text-slate-300 shadow-xs ring-1 ring-slate-200/70 transition group-hover:scale-105 group-hover:text-slate-400"
+          >
+            <BookOpen class="h-5 w-5" />
+          </div>
+        {/if}
       </div>
 
       <!-- Card body -->

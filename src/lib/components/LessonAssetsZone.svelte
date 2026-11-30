@@ -2,22 +2,24 @@
   import {
     AlertTriangle,
     ExternalLink,
-    File,
-    FileAudio,
-    FileImage,
-    FileText,
     FolderOpen,
+    Image,
     Trash2,
     Upload,
   } from 'lucide-svelte';
-  import type { Asset, FileDropEvent, ImportAssetsResult } from '$lib/types';
+  import type { Asset, FileDropEvent, ImportAssetsResult, LessonDetail } from '$lib/types';
+  import AssetQuickPreviewModal from './AssetQuickPreviewModal.svelte';
+  import AssetThumbnail from './AssetThumbnail.svelte';
 
   interface Props {
     lessonId: string;
     assets: Asset[];
+    coverAssetId: string | null;
     isImporting: boolean;
+    resolveAssetUrl: (relativePath: string) => string;
     onPickAndImportAssets: (lessonId: string) => Promise<ImportAssetsResult | null>;
     onImportAssets: (lessonId: string, sourcePaths: string[]) => Promise<ImportAssetsResult | null>;
+    onSetCoverAsset: (lessonId: string, assetId: string | null) => Promise<LessonDetail | null>;
     onDeleteAsset: (assetId: string) => Promise<boolean>;
     onOpenAssetInDefaultApp: (assetId: string) => Promise<void>;
     onRevealAssetInFinder: (assetId: string) => Promise<void>;
@@ -27,9 +29,12 @@
   let {
     lessonId,
     assets,
+    coverAssetId,
     isImporting,
+    resolveAssetUrl,
     onPickAndImportAssets,
     onImportAssets,
+    onSetCoverAsset,
     onDeleteAsset,
     onOpenAssetInDefaultApp,
     onRevealAssetInFinder,
@@ -38,6 +43,21 @@
 
   let isDragOver = $state(false);
   let deletingAssetId = $state<string | null>(null);
+  let settingCoverAssetId = $state<string | null>(null);
+  let previewAssetId = $state<string | null>(null);
+  let lastLessonId = $state<string | null>(null);
+
+  const previewAsset = $derived(
+    previewAssetId ? (assets.find((asset) => asset.id === previewAssetId) ?? null) : null
+  );
+
+  // Close preview only when navigating to a different Lesson
+  $effect(() => {
+    if (lessonId !== lastLessonId) {
+      lastLessonId = lessonId;
+      previewAssetId = null;
+    }
+  });
 
   $effect(() => {
     const activeLessonId = lessonId;
@@ -75,6 +95,10 @@
     };
   });
 
+  function isVisualAsset(asset: Asset): boolean {
+    return asset.kind === 'image' || asset.kind === 'pdf';
+  }
+
   function formatBytes(bytes: number): string {
     if (bytes < 1024) {
       return `${bytes} B`;
@@ -91,23 +115,22 @@
     return `${gb.toFixed(2)} GB`;
   }
 
-  function kindBadgeClasses(kind: Asset['kind']): string {
-    switch (kind) {
-      case 'image':
-        return 'bg-sky-50 text-sky-600 ring-sky-200/70';
-      case 'pdf':
-        return 'bg-rose-50 text-rose-600 ring-rose-200/70';
-      case 'audio':
-        return 'bg-violet-50 text-violet-600 ring-violet-200/70';
-      default:
-        return 'bg-slate-100 text-slate-600 ring-slate-200/80';
+  async function handleSetCover(assetId: string) {
+    settingCoverAssetId = assetId;
+    try {
+      await onSetCoverAsset(lessonId, assetId);
+    } finally {
+      settingCoverAssetId = null;
     }
   }
 
   async function handleDelete(assetId: string) {
     deletingAssetId = assetId;
     try {
-      await onDeleteAsset(assetId);
+      const deleted = await onDeleteAsset(assetId);
+      if (deleted && previewAssetId === assetId) {
+        previewAssetId = null;
+      }
     } finally {
       deletingAssetId = null;
     }
@@ -161,35 +184,37 @@
   {#if assets.length > 0}
     <ul class="grid grid-cols-1 gap-3 sm:grid-cols-2">
       {#each assets as asset (asset.id)}
+        {@const isCurrentCover = coverAssetId === asset.id}
+        {@const canSetAsCover = isVisualAsset(asset) && !asset.isMissing && !isCurrentCover}
         <li
           data-testid="asset-tile-{asset.id}"
           class="flex items-start justify-between gap-3 rounded-xl border bg-white p-3.5 shadow-2xs transition {asset.isMissing
             ? 'border-amber-200 bg-amber-50/30'
             : 'border-slate-200/90 hover:border-slate-300'}"
         >
-          <div class="flex min-w-0 items-start gap-3">
-            <div
-              class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ring-1 {kindBadgeClasses(
-                asset.kind
-              )}"
-            >
-              {#if asset.kind === 'image'}
-                <FileImage class="h-5 w-5" />
-              {:else if asset.kind === 'pdf'}
-                <FileText class="h-5 w-5" />
-              {:else if asset.kind === 'audio'}
-                <FileAudio class="h-5 w-5" />
-              {:else}
-                <File class="h-5 w-5" />
-              {/if}
+          <button
+            type="button"
+            aria-label="Preview {asset.filename}"
+            onclick={() => (previewAssetId = asset.id)}
+            class="flex min-w-0 flex-1 items-start gap-3 text-left focus:outline-none"
+          >
+            <div class="h-12 w-12 shrink-0 overflow-hidden rounded-lg">
+              <AssetThumbnail {asset} {resolveAssetUrl} variant="tile" maxWidth={200} />
             </div>
 
-            <div class="min-w-0">
+            <div class="min-w-0 flex-1">
               <p class="truncate text-sm font-medium text-slate-900" title={asset.filename}>
                 {asset.filename}
               </p>
-              <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+              <div class="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
                 <span>{formatBytes(asset.sizeBytes)}</span>
+                {#if isCurrentCover && !asset.isMissing}
+                  <span
+                    class="inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200/70"
+                  >
+                    Cover
+                  </span>
+                {/if}
                 {#if asset.isMissing}
                   <span
                     class="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800"
@@ -200,9 +225,21 @@
                 {/if}
               </div>
             </div>
-          </div>
+          </button>
 
           <div class="flex shrink-0 items-center gap-1">
+            {#if canSetAsCover}
+              <button
+                type="button"
+                disabled={settingCoverAssetId === asset.id}
+                aria-label="Set {asset.filename} as Cover"
+                title="Set as Cover"
+                onclick={() => void handleSetCover(asset.id)}
+                class="rounded-lg p-1.5 text-slate-500 transition hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-40"
+              >
+                <Image class="h-4 w-4" />
+              </button>
+            {/if}
             <button
               type="button"
               disabled={asset.isMissing}
@@ -239,3 +276,15 @@
     </ul>
   {/if}
 </div>
+
+{#if previewAsset}
+  <AssetQuickPreviewModal
+    asset={previewAsset}
+    isCover={coverAssetId === previewAsset.id}
+    {resolveAssetUrl}
+    onSetAsCover={handleSetCover}
+    onOpenInDefaultApp={onOpenAssetInDefaultApp}
+    onRevealInFinder={onRevealAssetInFinder}
+    onClose={() => (previewAssetId = null)}
+  />
+{/if}

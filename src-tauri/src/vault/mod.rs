@@ -173,7 +173,13 @@ impl Vault {
     }
 
     pub fn list_lessons(&self, filter: LessonFilter) -> Result<Vec<LessonSummary>, VaultError> {
-        Ok(self.db.list_lessons(filter)?)
+        let mut summaries = self.db.list_lessons(filter)?;
+        for summary in &mut summaries {
+            if let Some(ref mut cover) = summary.cover_asset {
+                self.hydrate_asset(cover);
+            }
+        }
+        Ok(summaries)
     }
 
     pub fn get_lesson(&self, id: &str) -> Result<LessonDetail, VaultError> {
@@ -197,6 +203,15 @@ impl Vault {
         theme_ids: &[String],
     ) -> Result<LessonDetail, VaultError> {
         let detail = self.db.set_lesson_themes(lesson_id, theme_ids)?;
+        self.hydrate_lesson_assets(detail)
+    }
+
+    pub fn set_lesson_cover_asset(
+        &self,
+        lesson_id: &str,
+        asset_id: Option<&str>,
+    ) -> Result<LessonDetail, VaultError> {
+        let detail = self.db.set_lesson_cover_asset(lesson_id, asset_id)?;
         self.hydrate_lesson_assets(detail)
     }
 

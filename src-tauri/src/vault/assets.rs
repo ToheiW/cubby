@@ -103,24 +103,35 @@ fn normalize_path(path: &Path) -> PathBuf {
 }
 
 impl Vault {
+    pub(crate) fn hydrate_asset(&self, asset: &mut Asset) {
+        let full_path = self.root.join(&asset.relative_path);
+        match fs::metadata(&full_path) {
+            Ok(meta) if meta.is_file() => {
+                asset.is_missing = false;
+                let disk_size = meta.len() as i64;
+                if disk_size != asset.size_bytes {
+                    asset.size_bytes = disk_size;
+                    let _ = self.db.update_asset_size(&asset.id, disk_size);
+                }
+            }
+            _ => {
+                asset.is_missing = true;
+            }
+        }
+    }
+
     pub(crate) fn hydrate_lesson_assets(
         &self,
         mut detail: LessonDetail,
     ) -> Result<LessonDetail, VaultError> {
         for asset in &mut detail.assets {
-            let full_path = self.root.join(&asset.relative_path);
-            match fs::metadata(&full_path) {
-                Ok(meta) if meta.is_file() => {
-                    asset.is_missing = false;
-                    let disk_size = meta.len() as i64;
-                    if disk_size != asset.size_bytes {
-                        asset.size_bytes = disk_size;
-                        let _ = self.db.update_asset_size(&asset.id, disk_size);
-                    }
-                }
-                _ => {
-                    asset.is_missing = true;
-                }
+            self.hydrate_asset(asset);
+        }
+        if let Some(ref mut cover) = detail.summary.cover_asset {
+            if let Some(hydrated) = detail.assets.iter().find(|a| a.id == cover.id) {
+                *cover = hydrated.clone();
+            } else {
+                self.hydrate_asset(cover);
             }
         }
         Ok(detail)
@@ -537,5 +548,99 @@ mod tests {
             .expect("get lesson")
             .assets
             .is_empty());
+    }
+
+    #[test]
+    fn sets_clears_and_falls_back_lesson_cover_and_hydrates_missing_cover_state() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("CoverVault");
+        let source_dir = dir.path().join("Desktop");
+        fs::create_dir_all(&source_dir).expect("source dir");
+
+        let audio_src = source_dir.join("song.mp3");
+        let pdf_src = source_dir.join("worksheet.pdf");
+        let img_src = source_dir.join("flashcard.png");
+        fs::write(&audio_src, b"audio-bytes").expect("write audio");
+        fs::write(&pdf_src, b"%PDF-1.4").expect("write pdf");
+        fs::write(&img_src, b"png-bytes").expect("write img");
+
+        let fake_trash = Arc::new(FakeTrashAdapter::new());
+        let (lesson_id, pdf_id, img_id) = {
+            let mut vault = Vault::create(&vault_root)
+                .expect("create vault")
+                .with_trash_adapter(fake_trash.clone());
+            let lesson = vault
+                .create_lesson(CreateLessonInput {
+                    title: "Cover Lesson".to_string(),
+                    theme_ids: vec![],
+                })
+                .expect("create lesson");
+
+            let imported = vault
+                .import_assets(&lesson.summary.id, &[audio_src, pdf_src, img_src])
+                .expect("import");
+            let pdf = &imported.assets[1];
+            let img = &imported.assets[2];
+
+            // Auto-selected cover should be earliest visual asset (pdf)
+            let listed = vault
+                .list_lessons(crate::db::LessonFilter::All)
+                .expect("list lessons");
+            assert_eq!(
+                listed[0].cover_asset.as_ref().map(|a| a.id.as_str()),
+                Some(pdf.id.as_str())
+            );
+            assert_eq!(listed[0].cover_asset.as_ref().map(|a| a.is_missing), Some(false));
+
+            // Explicitly set cover to image
+            let updated = vault
+                .set_lesson_cover_asset(&lesson.summary.id, Some(&img.id))
+                .expect("set cover to img");
+            assert_eq!(
+                updated.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+                Some(img.id.as_str())
+            );
+
+            (lesson.summary.id, pdf.id.clone(), img.id.clone())
+        };
+
+        // Reopen vault: explicit cover persists
+        let reopened = Vault::open(&vault_root)
+            .expect("reopen")
+            .with_trash_adapter(fake_trash.clone());
+        let detail = reopened.get_lesson(&lesson_id).expect("get lesson");
+        assert_eq!(detail.summary.cover_asset_id.as_deref(), Some(img_id.as_str()));
+        assert_eq!(
+            detail.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(img_id.as_str())
+        );
+
+        // Delete explicit cover -> falls back to pdf
+        reopened.delete_asset(&img_id).expect("delete cover img");
+        let after_delete = reopened.get_lesson(&lesson_id).expect("get after delete");
+        assert_eq!(after_delete.summary.cover_asset_id, None);
+        assert_eq!(
+            after_delete.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(pdf_id.as_str())
+        );
+
+        // Externally remove pdf from disk -> cover_asset.is_missing is hydrated to true on both get & list
+        let pdf_path = reopened
+            .root()
+            .join(&after_delete.summary.cover_asset.as_ref().unwrap().relative_path);
+        fs::remove_file(&pdf_path).expect("remove pdf externally");
+
+        let detail_missing = reopened.get_lesson(&lesson_id).expect("get missing");
+        assert_eq!(
+            detail_missing.summary.cover_asset.as_ref().map(|a| a.is_missing),
+            Some(true)
+        );
+        let listed_missing = reopened
+            .list_lessons(crate::db::LessonFilter::All)
+            .expect("list missing");
+        assert_eq!(
+            listed_missing[0].cover_asset.as_ref().map(|a| a.is_missing),
+            Some(true)
+        );
     }
 }
