@@ -1176,4 +1176,195 @@ describe('VaultStore', () => {
     await store.selectNav({ kind: 'unassigned' });
     expect(store.assets.length).toBe(2);
   });
+
+  it('filters Assets by scoped Tags (AND), kind, Unused, and synchronized search with Search All Assets', async () => {
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/FilterVault',
+          name: 'FilterVault',
+          themeCount: 2,
+          lessonCount: 1,
+          assetCount: 4,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/FilterVault',
+      themesByVault: {
+        '/Users/teacher/FilterVault': [
+          {
+            id: 't-christmas',
+            name: 'Christmas',
+            icon: 'sparkles',
+            color: 'rose',
+            sortOrder: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 't-weather',
+            name: 'Weather',
+            icon: 'sun',
+            color: 'sky',
+            sortOrder: 1,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      lessonsByVault: {
+        '/Users/teacher/FilterVault': [
+          {
+            id: 'l-holiday',
+            title: 'Holiday Circle',
+            aimsMarkdown: 'Warm-up songs.',
+            coverAssetId: null,
+            themeIds: ['t-christmas'],
+            tags: [{ id: 'tag-lesson-only', name: 'LessonOnly', createdAt: '2026-01-01T00:00:00Z' }],
+            props: [],
+            assets: [
+              {
+                id: 'a-tree-pdf',
+                title: 'Origami Paper Tree',
+                notesMarkdown: 'Fold along the gold dotted line.',
+                filename: 'scan_04.pdf',
+                relativePath: 'assets/a-tree-pdf/scan_04.pdf',
+                mimeType: 'application/pdf',
+                kind: 'pdf',
+                sizeBytes: 2048,
+                themeIds: ['t-christmas'],
+                tags: [
+                  { id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' },
+                  { id: 'tag-worksheet', name: 'Worksheet', createdAt: '2026-01-01T00:00:00Z' },
+                ],
+                createdAt: '2026-01-01T00:00:00Z',
+                updatedAt: '2026-01-04T00:00:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-04T00:00:00Z',
+          },
+        ],
+      },
+      assetsByVault: {
+        '/Users/teacher/FilterVault': [
+          {
+            id: 'a-freeze-game',
+            title: 'Christmas Freeze Dance',
+            notesMarkdown: 'Freeze when jingle bells stop.',
+            filename: null,
+            relativePath: null,
+            mimeType: 'text/markdown',
+            kind: 'text',
+            sizeBytes: 0,
+            themeIds: ['t-christmas'],
+            tags: [
+              { id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' },
+              { id: 'tag-game', name: 'Game', createdAt: '2026-01-01T00:00:00Z' },
+            ],
+            lessonIds: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-03T00:00:00Z',
+          },
+          {
+            id: 'a-rain-song',
+            title: 'Raindrop Song',
+            notesMarkdown: 'Clap along slowly.',
+            filename: 'raindrop.mp3',
+            relativePath: 'assets/a-rain-song/raindrop.mp3',
+            mimeType: 'audio/mpeg',
+            kind: 'audio',
+            sizeBytes: 4096,
+            themeIds: ['t-weather'],
+            tags: [{ id: 'tag-song', name: 'Song', createdAt: '2026-01-01T00:00:00Z' }],
+            lessonIds: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-02T00:00:00Z',
+          },
+          {
+            id: 'a-loose-note',
+            title: 'Quick Icebreaker',
+            notesMarkdown: 'Stand in a circle and wave.',
+            filename: null,
+            relativePath: null,
+            mimeType: 'text/markdown',
+            kind: 'text',
+            sizeBytes: 0,
+            themeIds: [],
+            tags: [{ id: 'tag-draft', name: 'Draft', createdAt: '2026-01-01T00:00:00Z' }],
+            lessonIds: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+
+    const store = createVaultStore(adapter);
+    await store.initialize();
+
+    // Expanded Lesson search matches linked Asset display title and notes
+    await store.setSearchQuery('Origami Paper Tree');
+    expect(store.lessons.map((l) => l.id)).toEqual(['l-holiday']);
+    await store.setSearchQuery('gold dotted line');
+    expect(store.lessons.map((l) => l.id)).toEqual(['l-holiday']);
+    await store.clearSearch();
+
+    // Switch to Assets tab under Christmas -> scopedAssetTags lists only Christmas Asset tags
+    await store.selectNav({ kind: 'theme', themeId: 't-christmas' });
+    await store.setActiveTab('assets');
+    expect(store.scopedAssetTags.map((t) => t.name)).toEqual(['Craft', 'Game', 'Worksheet']);
+    expect(store.assets.map((a) => a.id)).toEqual(['a-tree-pdf', 'a-freeze-game']);
+
+    // Toggle #Craft -> matches both Christmas assets, and scopedAssetTags stays intact
+    await store.toggleAssetFilterTag('tag-craft');
+    expect(store.assetFilterTagIds).toEqual(['tag-craft']);
+    expect(store.assets.map((a) => a.id)).toEqual(['a-tree-pdf', 'a-freeze-game']);
+    expect(store.scopedAssetTags.map((t) => t.name)).toEqual(['Craft', 'Game', 'Worksheet']);
+
+    // Add #Game -> AND matching narrows to only a-freeze-game, scopedAssetTags still shows all 3
+    await store.toggleAssetFilterTag('tag-game');
+    expect(store.assetFilterTagIds).toEqual(['tag-craft', 'tag-game']);
+    expect(store.assets.map((a) => a.id)).toEqual(['a-freeze-game']);
+    expect(store.scopedAssetTags.map((t) => t.name)).toEqual(['Craft', 'Game', 'Worksheet']);
+
+    // Clear filters -> restores all Christmas assets
+    await store.clearAssetFilters();
+    expect(store.assetFilterTagIds).toEqual([]);
+    expect(store.assetFilterKind).toBeNull();
+    expect(store.assetUnusedOnly).toBe(false);
+    expect(store.assets.map((a) => a.id)).toEqual(['a-tree-pdf', 'a-freeze-game']);
+
+    // Kind filter: pdf -> only a-tree-pdf
+    await store.setAssetFilterKind('pdf');
+    expect(store.assets.map((a) => a.id)).toEqual(['a-tree-pdf']);
+
+    // Combine with Unused -> 0 matches because a-tree-pdf is linked to l-holiday
+    await store.toggleAssetUnusedOnly();
+    expect(store.assetUnusedOnly).toBe(true);
+    expect(store.assets).toEqual([]);
+
+    // Switch kind to All (null) with Unused still active -> only a-freeze-game
+    await store.setAssetFilterKind(null);
+    expect(store.assets.map((a) => a.id)).toEqual(['a-freeze-game']);
+
+    // Search for "raindrop" while scoped to Christmas + Unused -> 0 matches
+    await store.setSearchQuery('raindrop');
+    expect(store.assets).toEqual([]);
+
+    // searchAllAssets resets Theme + Asset filters while keeping searchQuery
+    await store.searchAllAssets();
+    expect(store.navSelection).toEqual({ kind: 'all' });
+    expect(store.assetFilterTagIds).toEqual([]);
+    expect(store.assetFilterKind).toBeNull();
+    expect(store.assetUnusedOnly).toBe(false);
+    expect(store.searchQuery).toBe('raindrop');
+    expect(store.assets.map((a) => a.id)).toEqual(['a-rain-song']);
+    expect(store.scopedAssetTags.map((t) => t.name)).toEqual([
+      'Craft',
+      'Draft',
+      'Game',
+      'Song',
+      'Worksheet',
+    ]);
+  });
 });

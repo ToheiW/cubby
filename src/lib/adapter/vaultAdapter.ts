@@ -60,6 +60,7 @@ export interface VaultAdapter {
   reorderProps(lessonId: string, orderedIds: string[]): Promise<PropItem[]>;
   deleteProp(id: string): Promise<void>;
   listAssets(options: ListAssetsOptions): Promise<Asset[]>;
+  listScopedAssetTags(filter: NavSelection): Promise<Tag[]>;
   importAssets(lessonId: string, sourcePaths: string[]): Promise<ImportAssetsResult>;
   unlinkAssetFromLesson(lessonId: string, assetId: string): Promise<LessonDetail>;
   trashOriginalFiles(paths: string[]): Promise<number>;

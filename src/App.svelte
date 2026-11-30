@@ -29,10 +29,14 @@
     vault={vaultStore.activeVault}
     themes={vaultStore.themes}
     tags={vaultStore.tags}
+    scopedAssetTags={vaultStore.scopedAssetTags}
     lessons={vaultStore.lessons}
     assets={vaultStore.assets}
     activeTheme={vaultStore.activeTheme}
     activeTag={vaultStore.activeTag}
+    assetFilterTagIds={vaultStore.assetFilterTagIds}
+    assetFilterKind={vaultStore.assetFilterKind}
+    assetUnusedOnly={vaultStore.assetUnusedOnly}
     activeLesson={vaultStore.activeLesson}
     navSelection={vaultStore.navSelection}
     activeTab={vaultStore.activeTab}
@@ -49,9 +53,14 @@
     onSelectTab={(tab) => vaultStore.setActiveTab(tab)}
     onSelectTag={(tagId) => vaultStore.selectTagFilter(tagId)}
     onClearTagFilter={() => vaultStore.clearTagFilter()}
+    onToggleAssetFilterTag={(tagId) => vaultStore.toggleAssetFilterTag(tagId)}
+    onSelectAssetFilterKind={(kind) => vaultStore.setAssetFilterKind(kind)}
+    onToggleAssetUnusedOnly={() => vaultStore.toggleAssetUnusedOnly()}
+    onClearAssetFilters={() => vaultStore.clearAssetFilters()}
     onSearchChange={(query) => vaultStore.setSearchQuery(query)}
     onClearSearch={() => vaultStore.clearSearch()}
     onSearchAllLessons={() => vaultStore.searchAllLessons()}
+    onSearchAllAssets={() => vaultStore.searchAllAssets()}
     onSetViewMode={(mode) => vaultStore.setViewMode(mode)}
     onOpenVault={() => vaultStore.openExistingVault()}
     onCreateVault={() => vaultStore.createNewVault()}

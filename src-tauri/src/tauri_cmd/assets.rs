@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::db::{Asset, AssetFilter, LessonDetail};
+use crate::db::{Asset, AssetFilter, LessonDetail, Tag};
 use crate::tauri_cmd::AppState;
 use crate::vault::ImportAssetsResult;
 
@@ -26,6 +26,14 @@ pub fn list_assets(
             search_query.as_deref(),
         )
     })
+}
+
+#[tauri::command]
+pub fn list_scoped_asset_tags(
+    state: State<'_, AppState>,
+    filter: AssetFilter,
+) -> Result<Vec<Tag>, String> {
+    state.with_vault(|vault| vault.list_scoped_asset_tags(filter))
 }
 
 #[tauri::command]

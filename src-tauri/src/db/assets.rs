@@ -331,6 +331,43 @@ impl Database {
         Ok(assets)
     }
 
+    pub fn list_scoped_asset_tags(&self, filter: AssetFilter) -> Result<Vec<Tag>, DbError> {
+        let mut sql = String::from(
+            "SELECT DISTINCT t.id, t.name, t.created_at
+             FROM tags t
+             INNER JOIN asset_tags atag ON atag.tag_id = t.id
+             INNER JOIN assets a ON a.id = atag.asset_id",
+        );
+        let mut bind_values: Vec<Value> = Vec::new();
+
+        match filter {
+            AssetFilter::All => {}
+            AssetFilter::Unassigned => {
+                sql.push_str(
+                    " WHERE NOT EXISTS (SELECT 1 FROM asset_themes at WHERE at.asset_id = a.id)",
+                );
+            }
+            AssetFilter::Theme { theme_id } => {
+                bind_values.push(Value::Text(theme_id));
+                sql.push_str(
+                    " WHERE EXISTS (SELECT 1 FROM asset_themes at WHERE at.asset_id = a.id AND at.theme_id = ?1)",
+                );
+            }
+        }
+
+        sql.push_str(" ORDER BY t.name COLLATE NOCASE ASC, t.created_at ASC");
+
+        let mut stmt = self.conn().prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(bind_values), |row| {
+            Ok(Tag {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                created_at: row.get(2)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<Tag>, _>>().map_err(DbError::from)
+    }
+
     pub fn list_lesson_assets(&self, lesson_id: &str) -> Result<Vec<Asset>, DbError> {
         let mut stmt = self.conn().prepare(
             "SELECT a.id, a.title, a.notes_markdown, a.filename, a.relative_path,
@@ -662,5 +699,339 @@ mod tests {
         let still_in_vault = db.get_asset(&img.id).expect("img still exists");
         assert!(still_in_vault.lesson_ids.is_empty());
         assert_eq!(still_in_vault.theme_ids, vec![christmas.id]);
+    }
+
+    #[test]
+    fn lists_scoped_asset_tags_for_all_unassigned_and_theme_scopes() {
+        let mut db = Database::open_in_memory().expect("in memory db");
+        let christmas = db
+            .create_theme(CreateThemeInput {
+                name: "Christmas".to_string(),
+                icon: "sparkles".to_string(),
+                color: "rose".to_string(),
+            })
+            .expect("create christmas");
+        let weather = db
+            .create_theme(CreateThemeInput {
+                name: "Weather".to_string(),
+                icon: "sun".to_string(),
+                color: "sky".to_string(),
+            })
+            .expect("create weather");
+
+        // Lesson-only tag should NOT appear in scoped asset tags
+        let lesson = db
+            .create_lesson(CreateLessonInput {
+                title: "Holiday Circle".to_string(),
+                theme_ids: vec![christmas.id.clone()],
+            })
+            .expect("create lesson");
+        db.attach_tag_to_lesson(&lesson.summary.id, "LessonOnly")
+            .expect("attach lesson-only tag");
+
+        // Seed tags via SQL / tags table (or attach to lesson + asset)
+        db.conn()
+            .execute_batch(
+                "INSERT INTO tags (id, name, created_at) VALUES
+                    ('tag-worksheet', 'Worksheet', '2026-01-01T00:00:00Z'),
+                    ('tag-craft', 'craft', '2026-01-01T00:00:01Z'),
+                    ('tag-game', 'Game', '2026-01-01T00:00:02Z'),
+                    ('tag-song', 'Song', '2026-01-01T00:00:03Z'),
+                    ('tag-draft', 'Draft', '2026-01-01T00:00:04Z');",
+            )
+            .expect("seed tags");
+
+        let a_xmas_1 = db
+            .insert_asset(CreateAssetInput {
+                id: None,
+                title: "Tree Craft".to_string(),
+                notes_markdown: String::new(),
+                filename: Some("tree.pdf".to_string()),
+                relative_path: Some("assets/a1/tree.pdf".to_string()),
+                mime_type: "application/pdf".to_string(),
+                kind: "pdf".to_string(),
+                size_bytes: 100,
+                theme_ids: vec![christmas.id.clone()],
+                lesson_id: None,
+            })
+            .expect("insert xmas 1");
+        let a_xmas_2 = db
+            .insert_asset(CreateAssetInput {
+                id: None,
+                title: "Freeze Dance".to_string(),
+                notes_markdown: "Freeze when music stops".to_string(),
+                filename: None,
+                relative_path: None,
+                mime_type: "text/markdown".to_string(),
+                kind: "text".to_string(),
+                size_bytes: 0,
+                theme_ids: vec![christmas.id.clone()],
+                lesson_id: None,
+            })
+            .expect("insert xmas 2");
+        let a_weather = db
+            .insert_asset(CreateAssetInput {
+                id: None,
+                title: "Rain Song".to_string(),
+                notes_markdown: String::new(),
+                filename: Some("rain.mp3".to_string()),
+                relative_path: Some("assets/a3/rain.mp3".to_string()),
+                mime_type: "audio/mpeg".to_string(),
+                kind: "audio".to_string(),
+                size_bytes: 200,
+                theme_ids: vec![weather.id.clone()],
+                lesson_id: None,
+            })
+            .expect("insert weather");
+        let a_unassigned = db
+            .insert_asset(CreateAssetInput {
+                id: None,
+                title: "Loose Idea".to_string(),
+                notes_markdown: "Quick warm-up".to_string(),
+                filename: None,
+                relative_path: None,
+                mime_type: "text/markdown".to_string(),
+                kind: "text".to_string(),
+                size_bytes: 0,
+                theme_ids: vec![],
+                lesson_id: None,
+            })
+            .expect("insert unassigned");
+
+        db.conn()
+            .execute(
+                "INSERT INTO asset_tags (asset_id, tag_id) VALUES (?1, 'tag-worksheet'), (?1, 'tag-craft')",
+                params![a_xmas_1.id],
+            )
+            .expect("tag xmas 1");
+        db.conn()
+            .execute(
+                "INSERT INTO asset_tags (asset_id, tag_id) VALUES (?1, 'tag-game'), (?1, 'tag-craft')",
+                params![a_xmas_2.id],
+            )
+            .expect("tag xmas 2");
+        db.conn()
+            .execute(
+                "INSERT INTO asset_tags (asset_id, tag_id) VALUES (?1, 'tag-song')",
+                params![a_weather.id],
+            )
+            .expect("tag weather");
+        db.conn()
+            .execute(
+                "INSERT INTO asset_tags (asset_id, tag_id) VALUES (?1, 'tag-draft')",
+                params![a_unassigned.id],
+            )
+            .expect("tag unassigned");
+
+        // All scope: all 5 asset tags, deduplicated, sorted case-insensitively, excluding LessonOnly
+        let all_tags = db
+            .list_scoped_asset_tags(AssetFilter::All)
+            .expect("scoped all tags");
+        assert_eq!(
+            all_tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            vec!["craft", "Draft", "Game", "Song", "Worksheet"]
+        );
+
+        // Theme(Christmas): only craft, Game, Worksheet (deduplicated)
+        let xmas_tags = db
+            .list_scoped_asset_tags(AssetFilter::Theme {
+                theme_id: christmas.id.clone(),
+            })
+            .expect("scoped xmas tags");
+        assert_eq!(
+            xmas_tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            vec!["craft", "Game", "Worksheet"]
+        );
+
+        // Unassigned scope: only Draft
+        let unassigned_tags = db
+            .list_scoped_asset_tags(AssetFilter::Unassigned)
+            .expect("scoped unassigned tags");
+        assert_eq!(
+            unassigned_tags
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Draft"]
+        );
+    }
+
+    #[test]
+    fn filters_assets_by_multi_tag_and_kind_unused_scope_and_escaped_like_search() {
+        let mut db = Database::open_in_memory().expect("in memory db");
+        let christmas = db
+            .create_theme(CreateThemeInput {
+                name: "Christmas".to_string(),
+                icon: "sparkles".to_string(),
+                color: "rose".to_string(),
+            })
+            .expect("create christmas");
+        let weather = db
+            .create_theme(CreateThemeInput {
+                name: "Weather".to_string(),
+                icon: "sun".to_string(),
+                color: "sky".to_string(),
+            })
+            .expect("create weather");
+        let lesson = db
+            .create_lesson(CreateLessonInput {
+                title: "Christmas Week".to_string(),
+                theme_ids: vec![christmas.id.clone()],
+            })
+            .expect("create lesson");
+
+        db.conn()
+            .execute_batch(
+                "INSERT INTO tags (id, name, created_at) VALUES
+                    ('tag-craft', 'Craft', '2026-01-01T00:00:00Z'),
+                    ('tag-preschool', 'Preschool', '2026-01-01T00:00:01Z'),
+                    ('tag-game', 'Game_Indoor', '2026-01-01T00:00:02Z');",
+            )
+            .expect("seed tags");
+
+        // Linked PDF in Christmas with Craft + Preschool
+        let pdf_linked = db
+            .insert_asset(CreateAssetInput {
+                id: None,
+                title: "100% Paper Tree".to_string(),
+                notes_markdown: "Fold along the dotted line.".to_string(),
+                filename: Some("scan_04_final.pdf".to_string()),
+                relative_path: Some("assets/a1/scan_04_final.pdf".to_string()),
+                mime_type: "application/pdf".to_string(),
+                kind: "pdf".to_string(),
+                size_bytes: 1024,
+                theme_ids: vec![christmas.id.clone()],
+                lesson_id: Some(lesson.summary.id.clone()),
+            })
+            .expect("insert pdf_linked");
+
+        // Standalone (unused) text Asset in Christmas with Craft + Game_Indoor
+        let text_unused = db
+            .insert_asset(CreateAssetInput {
+                id: None,
+                title: "Christmas Freeze Dance".to_string(),
+                notes_markdown: "Play jingle bells; kids freeze on pause\\stop.".to_string(),
+                filename: None,
+                relative_path: None,
+                mime_type: "text/markdown".to_string(),
+                kind: "text".to_string(),
+                size_bytes: 0,
+                theme_ids: vec![christmas.id.clone()],
+                lesson_id: None,
+            })
+            .expect("insert text_unused");
+
+        // Standalone (unused) image in Weather with Preschool only
+        let img_weather = db
+            .insert_asset(CreateAssetInput {
+                id: None,
+                title: "Snowflake Photo".to_string(),
+                notes_markdown: "Print on glossy cardstock.".to_string(),
+                filename: Some("snow_01.png".to_string()),
+                relative_path: Some("assets/a3/snow_01.png".to_string()),
+                mime_type: "image/png".to_string(),
+                kind: "image".to_string(),
+                size_bytes: 2048,
+                theme_ids: vec![weather.id.clone()],
+                lesson_id: None,
+            })
+            .expect("insert img_weather");
+
+        db.conn()
+            .execute(
+                "INSERT INTO asset_tags (asset_id, tag_id) VALUES (?1, 'tag-craft'), (?1, 'tag-preschool')",
+                params![pdf_linked.id],
+            )
+            .expect("tag pdf_linked");
+        db.conn()
+            .execute(
+                "INSERT INTO asset_tags (asset_id, tag_id) VALUES (?1, 'tag-craft'), (?1, 'tag-game')",
+                params![text_unused.id],
+            )
+            .expect("tag text_unused");
+        db.conn()
+            .execute(
+                "INSERT INTO asset_tags (asset_id, tag_id) VALUES (?1, 'tag-preschool')",
+                params![img_weather.id],
+            )
+            .expect("tag img_weather");
+
+        // Single tag Craft -> pdf_linked and text_unused
+        let craft_assets = db
+            .list_assets(
+                AssetFilter::All,
+                &["tag-craft".to_string()],
+                None,
+                false,
+                None,
+            )
+            .expect("craft assets");
+        assert_eq!(craft_assets.len(), 2);
+
+        // Multi-tag AND: Craft + Preschool -> ONLY pdf_linked
+        let craft_and_preschool = db
+            .list_assets(
+                AssetFilter::All,
+                &["tag-craft".to_string(), "tag-preschool".to_string()],
+                None,
+                false,
+                None,
+            )
+            .expect("craft and preschool");
+        assert_eq!(craft_and_preschool.len(), 1);
+        assert_eq!(craft_and_preschool[0].id, pdf_linked.id);
+
+        // Kind filter: text -> ONLY text_unused
+        let text_only = db
+            .list_assets(AssetFilter::All, &[], Some("text"), false, None)
+            .expect("text only");
+        assert_eq!(text_only.len(), 1);
+        assert_eq!(text_only[0].id, text_unused.id);
+
+        // Unused only in Christmas -> ONLY text_unused (excludes pdf_linked)
+        let xmas_unused = db
+            .list_assets(
+                AssetFilter::Theme {
+                    theme_id: christmas.id.clone(),
+                },
+                &[],
+                None,
+                true,
+                None,
+            )
+            .expect("xmas unused");
+        assert_eq!(xmas_unused.len(), 1);
+        assert_eq!(xmas_unused[0].id, text_unused.id);
+
+        // Escaped LIKE search across title (literal '%'), filename (literal '_'), notes (literal '\'), and Tag name
+        let by_title_percent = db
+            .list_assets(AssetFilter::All, &[], None, false, Some("100%"))
+            .expect("search 100%");
+        assert_eq!(by_title_percent.len(), 1);
+        assert_eq!(by_title_percent[0].id, pdf_linked.id);
+
+        let by_filename_underscore = db
+            .list_assets(AssetFilter::All, &[], None, false, Some("scan_04"))
+            .expect("search scan_04");
+        assert_eq!(by_filename_underscore.len(), 1);
+        assert_eq!(by_filename_underscore[0].id, pdf_linked.id);
+
+        let by_notes_backslash = db
+            .list_assets(AssetFilter::All, &[], None, false, Some("pause\\stop"))
+            .expect("search pause\\stop");
+        assert_eq!(by_notes_backslash.len(), 1);
+        assert_eq!(by_notes_backslash[0].id, text_unused.id);
+
+        let by_tag_name = db
+            .list_assets(AssetFilter::All, &[], None, false, Some("game_indoor"))
+            .expect("search tag game_indoor");
+        assert_eq!(by_tag_name.len(), 1);
+        assert_eq!(by_tag_name[0].id, text_unused.id);
+
+        // Literal '_' should NOT act as a wildcard matching 'snowX01'
+        let no_wildcard_match = db
+            .list_assets(AssetFilter::All, &[], None, false, Some("snowX01"))
+            .expect("no wildcard match");
+        assert!(no_wildcard_match.is_empty());
     }
 }
