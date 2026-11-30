@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { InMemoryVaultAdapter } from '$lib/adapter/inMemoryVaultAdapter';
@@ -256,5 +256,270 @@ describe('Theme management & sidebar navigation', () => {
     expect(screen.queryByRole('button', { name: 'Weather & Seasons' })).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1, name: 'All Lessons' })).toBeInTheDocument();
     expect((await adapter.listThemes()).map((t) => t.name)).toEqual(['The Senses']);
+  });
+});
+
+describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
+  function createAdapterWithThemesAndLessons() {
+    return new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/SpringVault',
+          name: 'SpringVault',
+          themeCount: 2,
+          lessonCount: 2,
+          assetCount: 0,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/SpringVault',
+      themesByVault: {
+        '/Users/teacher/SpringVault': [
+          {
+            id: 't-senses',
+            name: 'The Senses',
+            icon: 'ear',
+            color: 'amber',
+            sortOrder: 0,
+            lessonCount: 1,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 't-music',
+            name: 'Music',
+            icon: 'music',
+            color: 'violet',
+            sortOrder: 1,
+            lessonCount: 1,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      lessonsByVault: {
+        '/Users/teacher/SpringVault': [
+          {
+            id: 'l-1',
+            title: 'Listening Walk',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: ['t-senses', 't-music'],
+            tags: [],
+            props: [],
+            assets: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-02T00:00:00Z',
+          },
+          {
+            id: 'l-2',
+            title: 'Loose Draft Idea',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: [],
+            tags: [],
+            props: [],
+            assets: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+  }
+
+  it('creates a Lesson pre-linked to the active Theme (or unassigned in All Lessons) and opens its detail view', async () => {
+    const user = userEvent.setup();
+    const adapter = createAdapterWithThemesAndLessons();
+
+    render(App, { adapter });
+
+    // Select The Senses first, then click "+ New Lesson"
+    await user.click(await screen.findByRole('button', { name: 'The Senses' }));
+    await user.click(screen.getByRole('button', { name: /new lesson/i }));
+
+    const titleInput = await screen.findByLabelText(/lesson title/i);
+    expect(titleInput).toHaveValue('Untitled Lesson');
+    // Should be pre-linked to The Senses
+    expect(screen.getByRole('button', { name: /remove theme the senses/i })).toBeInTheDocument();
+
+    // Go back to All Lessons and create an unassigned Lesson
+    await user.click(screen.getByRole('button', { name: /all lessons/i }));
+    await user.click(screen.getByRole('button', { name: /new lesson/i }));
+
+    await screen.findByLabelText(/lesson title/i);
+    expect(screen.queryByRole('button', { name: /remove theme/i })).not.toBeInTheDocument();
+  });
+
+  it('renders Lessons in visual grid and compact list views with Theme pills and filters by All, Unassigned, and Theme', async () => {
+    const user = userEvent.setup();
+    const adapter = createAdapterWithThemesAndLessons();
+
+    render(App, { adapter });
+
+    // Grid view by default in All Lessons
+    const grid = await screen.findByTestId('lesson-grid');
+    expect(within(grid).getByText('Listening Walk')).toBeInTheDocument();
+    expect(within(grid).getByText('Loose Draft Idea')).toBeInTheDocument();
+    expect(within(grid).getByText('The Senses')).toBeInTheDocument();
+    expect(within(grid).getByText('Music')).toBeInTheDocument();
+    // No bookmark buttons or user avatar images
+    expect(within(grid).queryByRole('button', { name: /bookmark/i })).not.toBeInTheDocument();
+
+    // Toggle to compact list view
+    await user.click(screen.getByRole('button', { name: /list view/i }));
+    const list = await screen.findByTestId('lesson-list');
+    expect(within(list).getByText('Listening Walk')).toBeInTheDocument();
+    expect(within(list).getByText('Loose Draft Idea')).toBeInTheDocument();
+
+    // Toggle back to grid view
+    await user.click(screen.getByRole('button', { name: /grid view/i }));
+    expect(await screen.findByTestId('lesson-grid')).toBeInTheDocument();
+
+    // Filter Unassigned -> only Loose Draft Idea
+    const nav = screen.getByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /unassigned/i }));
+    const unassignedGrid = await screen.findByTestId('lesson-grid');
+    expect(within(unassignedGrid).getByText('Loose Draft Idea')).toBeInTheDocument();
+    expect(within(unassignedGrid).queryByText('Listening Walk')).not.toBeInTheDocument();
+
+    // Filter specific Theme -> only Listening Walk
+    await user.click(within(nav).getByRole('button', { name: 'Music' }));
+    const musicGrid = await screen.findByTestId('lesson-grid');
+    expect(within(musicGrid).getByText('Listening Walk')).toBeInTheDocument();
+    expect(within(musicGrid).queryByText('Loose Draft Idea')).not.toBeInTheDocument();
+  });
+
+  it('auto-saves inline title edits after a short debounce, shows save errors, and edits M:N Themes', async () => {
+    const user = userEvent.setup();
+    const adapter = createAdapterWithThemesAndLessons();
+
+    render(App, { adapter });
+
+    // Open Loose Draft Idea
+    await user.click(await screen.findByText('Loose Draft Idea'));
+
+    const titleInput = await screen.findByLabelText(/lesson title/i);
+    expect(titleInput).toHaveValue('Loose Draft Idea');
+    // No explicit Save button in the Lesson detail view
+    expect(screen.queryByRole('button', { name: /^save$/i })).not.toBeInTheDocument();
+
+    // Edit title inline and wait for debounced auto-save
+    await user.clear(titleInput);
+    await user.type(titleInput, 'Rainstick Craft');
+
+    await waitFor(
+      async () => {
+        const persisted = await adapter.getLesson('l-2');
+        expect(persisted.title).toBe('Rainstick Craft');
+      },
+      { timeout: 2000 }
+    );
+
+    // Add two Themes (M:N)
+    await user.click(screen.getByRole('button', { name: /add theme/i }));
+    await user.click(screen.getByRole('menuitemcheckbox', { name: /the senses/i }));
+    await user.click(screen.getByRole('menuitemcheckbox', { name: /music/i }));
+
+    await waitFor(async () => {
+      const persisted = await adapter.getLesson('l-2');
+      expect(persisted.themeIds).toEqual(['t-senses', 't-music']);
+    });
+
+    // Remove one Theme chip
+    await user.click(screen.getByRole('button', { name: /remove theme music/i }));
+    await waitFor(async () => {
+      const persisted = await adapter.getLesson('l-2');
+      expect(persisted.themeIds).toEqual(['t-senses']);
+    });
+
+    // Trigger a save error and verify subtle feedback
+    adapter.setUpdateLessonError('Unable to save changes');
+    await user.type(titleInput, ' v2');
+    expect(await screen.findByText(/unable to save changes/i, {}, { timeout: 2000 })).toBeInTheDocument();
+  });
+
+  it('keeps Lessons intact and visible under All Lessons and Unassigned after deleting their only Theme', async () => {
+    const user = userEvent.setup();
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/SpringVault',
+          name: 'SpringVault',
+          themeCount: 1,
+          lessonCount: 1,
+          assetCount: 0,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/SpringVault',
+      themesByVault: {
+        '/Users/teacher/SpringVault': [
+          {
+            id: 't-only',
+            name: 'Autumn Leaves',
+            icon: 'leaf',
+            color: 'orange',
+            sortOrder: 0,
+            lessonCount: 1,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      lessonsByVault: {
+        '/Users/teacher/SpringVault': [
+          {
+            id: 'l-leaf',
+            title: 'Leaf Rubbing Art',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: ['t-only'],
+            tags: [],
+            props: [],
+            assets: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+
+    render(App, { adapter });
+
+    await screen.findByText('Leaf Rubbing Art');
+
+    await user.click(screen.getByRole('button', { name: /delete theme autumn leaves/i }));
+    const dialog = screen.getByRole('dialog', { name: /delete theme/i });
+    await user.click(within(dialog).getByRole('button', { name: /^delete theme$/i }));
+
+    // Still visible under All Lessons
+    expect(await screen.findByText('Leaf Rubbing Art')).toBeInTheDocument();
+
+    // Now visible under Unassigned as well
+    const nav = screen.getByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /unassigned/i }));
+    expect(await screen.findByText('Leaf Rubbing Art')).toBeInTheDocument();
+  });
+
+  it('prompts for confirmation before deleting a Lesson and moves it to Trash', async () => {
+    const user = userEvent.setup();
+    const adapter = createAdapterWithThemesAndLessons();
+
+    render(App, { adapter });
+
+    await user.click(await screen.findByText('Listening Walk'));
+    await screen.findByLabelText(/lesson title/i);
+
+    await user.click(screen.getByRole('button', { name: /delete lesson/i }));
+    const dialog = screen.getByRole('dialog', { name: /delete lesson/i });
+    expect(within(dialog).getByText(/trash/i)).toBeInTheDocument();
+
+    // Confirm deletion
+    await user.click(within(dialog).getByRole('button', { name: /^delete lesson$/i }));
+
+    // Returned to browse view and Listening Walk is gone
+    const grid = await screen.findByTestId('lesson-grid');
+    expect(within(grid).queryByText('Listening Walk')).not.toBeInTheDocument();
+    expect(within(grid).getByText('Loose Draft Idea')).toBeInTheDocument();
+    expect(adapter.getTrashedLessonIds()).toEqual(['l-1']);
   });
 });

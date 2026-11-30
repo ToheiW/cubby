@@ -207,4 +207,153 @@ describe('VaultStore', () => {
     expect(store.activeTheme).toBeNull();
     expect(store.activeVault?.themeCount).toBe(2);
   });
+
+  it('creates Lessons pre-linked to active Theme or unassigned, filters by navSelection, and toggles grid/list view', async () => {
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/SpringVault',
+          name: 'SpringVault',
+          themeCount: 2,
+          lessonCount: 0,
+          assetCount: 0,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/SpringVault',
+      themesByVault: {
+        '/Users/teacher/SpringVault': [
+          {
+            id: 't-senses',
+            name: 'The Senses',
+            icon: 'ear',
+            color: 'amber',
+            sortOrder: 0,
+            lessonCount: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 't-music',
+            name: 'Music',
+            icon: 'music',
+            color: 'violet',
+            sortOrder: 1,
+            lessonCount: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+    const store = createVaultStore(adapter);
+    await store.initialize();
+
+    expect(store.viewMode).toBe('grid');
+    store.setViewMode('list');
+    expect(store.viewMode).toBe('list');
+
+    // Create in All Lessons -> unassigned and opened
+    const unassignedLesson = await store.createNewLesson();
+    expect(unassignedLesson).not.toBeNull();
+    expect(unassignedLesson?.themeIds).toEqual([]);
+    expect(store.activeLesson?.id).toBe(unassignedLesson?.id);
+
+    // Switch to The Senses -> closes activeLesson, create pre-links to The Senses
+    await store.selectNav({ kind: 'theme', themeId: 't-senses' });
+    expect(store.activeLesson).toBeNull();
+    expect(store.lessons).toEqual([]);
+
+    const sensesLesson = await store.createNewLesson();
+    expect(sensesLesson?.themeIds).toEqual(['t-senses']);
+    expect(store.activeLesson?.id).toBe(sensesLesson?.id);
+    expect(store.lessons.map((l) => l.id)).toEqual([sensesLesson!.id]);
+
+    // Filter Unassigned -> only unassignedLesson
+    await store.selectNav({ kind: 'unassigned' });
+    expect(store.lessons.map((l) => l.id)).toEqual([unassignedLesson!.id]);
+
+    // Filter All -> both lessons
+    await store.selectNav({ kind: 'all' });
+    expect(store.lessons.length).toBe(2);
+    expect(store.activeVault?.lessonCount).toBe(2);
+  });
+
+  it('updates Lesson title, manages M:N Themes, surfaces save errors, preserves Lessons on Theme delete, and deletes Lessons', async () => {
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/SpringVault',
+          name: 'SpringVault',
+          themeCount: 2,
+          lessonCount: 0,
+          assetCount: 0,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/SpringVault',
+      themesByVault: {
+        '/Users/teacher/SpringVault': [
+          {
+            id: 't-senses',
+            name: 'The Senses',
+            icon: 'ear',
+            color: 'amber',
+            sortOrder: 0,
+            lessonCount: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 't-music',
+            name: 'Music',
+            icon: 'music',
+            color: 'violet',
+            sortOrder: 1,
+            lessonCount: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+    const store = createVaultStore(adapter);
+    await store.initialize();
+
+    const created = await store.createNewLesson();
+    expect(created).not.toBeNull();
+
+    // Update title
+    const updated = await store.updateLesson({ id: created!.id, title: 'Listening Walk' });
+    expect(updated?.title).toBe('Listening Walk');
+    expect(store.activeLesson?.title).toBe('Listening Walk');
+    expect(store.lessonSaveError).toBeNull();
+
+    // Surface save error without wiping activeLesson
+    adapter.setUpdateLessonError('Disk is read-only');
+    const failed = await store.updateLesson({ id: created!.id, title: 'Will Fail' });
+    expect(failed).toBeNull();
+    expect(store.lessonSaveError).toBe('Disk is read-only');
+    expect(store.activeLesson?.title).toBe('Listening Walk');
+    adapter.setUpdateLessonError(null);
+
+    // Assign to two Themes (M:N)
+    const assigned = await store.setLessonThemes(created!.id, ['t-senses', 't-music']);
+    expect(assigned?.themeIds).toEqual(['t-senses', 't-music']);
+
+    // Narrow to only t-senses, then delete t-senses -> Lesson remains in All & Unassigned
+    await store.setLessonThemes(created!.id, ['t-senses']);
+    await store.deleteTheme('t-senses');
+    expect(store.activeLesson?.themeIds).toEqual([]);
+
+    await store.selectNav({ kind: 'unassigned' });
+    expect(store.lessons.map((l) => l.id)).toEqual([created!.id]);
+
+    // Delete Lesson
+    await store.openLesson(created!.id);
+    const deleted = await store.deleteLesson(created!.id);
+    expect(deleted).toBe(true);
+    expect(store.activeLesson).toBeNull();
+    expect(store.lessons).toEqual([]);
+    expect(store.activeVault?.lessonCount).toBe(0);
+    expect(adapter.getTrashedLessonIds()).toEqual([created!.id]);
+  });
 });

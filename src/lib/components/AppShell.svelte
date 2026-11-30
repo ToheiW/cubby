@@ -6,54 +6,89 @@
     FolderPlus,
     Inbox,
     Layers,
+    LayoutGrid,
+    List,
     Pencil,
     Plus,
     Trash2,
   } from 'lucide-svelte';
   import type {
     CreateThemeInput,
+    LessonDetail as LessonDetailModel,
+    LessonSummary,
     NavSelection,
     Theme,
+    UpdateLessonInput,
     UpdateThemeInput,
     VaultInfo,
+    ViewMode,
   } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import DeleteThemeDialog from './DeleteThemeDialog.svelte';
+  import LessonDetail from './LessonDetail.svelte';
+  import LessonGrid from './LessonGrid.svelte';
+  import LessonList from './LessonList.svelte';
   import ThemeIcon from './ThemeIcon.svelte';
   import ThemeModal from './ThemeModal.svelte';
 
   interface Props {
     vault: VaultInfo;
     themes: Theme[];
+    lessons: LessonSummary[];
     activeTheme: Theme | null;
+    activeLesson: LessonDetailModel | null;
     navSelection: NavSelection;
+    viewMode: ViewMode;
     errorMessage: string | null;
+    lessonSaveError: string | null;
+    isSavingLesson: boolean;
     isBusy: boolean;
-    onSelectNav: (selection: NavSelection) => void;
+    onSelectNav: (selection: NavSelection) => void | Promise<void>;
+    onSetViewMode: (mode: ViewMode) => void;
     onOpenVault: () => Promise<boolean>;
     onCreateVault: () => Promise<boolean>;
     onCreateTheme: (input: CreateThemeInput) => Promise<Theme | null>;
     onUpdateTheme: (input: UpdateThemeInput) => Promise<Theme | null>;
     onReorderThemes: (orderedIds: string[]) => Promise<boolean>;
     onDeleteTheme: (id: string) => Promise<boolean>;
+    onCreateLesson: () => Promise<LessonDetailModel | null>;
+    onOpenLesson: (id: string) => Promise<LessonDetailModel | null>;
+    onCloseLesson: () => void;
+    onUpdateLesson: (input: UpdateLessonInput) => Promise<LessonDetailModel | null>;
+    onSetLessonThemes: (lessonId: string, themeIds: string[]) => Promise<LessonDetailModel | null>;
+    onDeleteLesson: (id: string) => Promise<boolean>;
     onDismissError: () => void;
+    onDismissLessonSaveError: () => void;
   }
 
   let {
     vault,
     themes,
+    lessons,
     activeTheme,
+    activeLesson,
     navSelection,
+    viewMode,
     errorMessage,
+    lessonSaveError,
+    isSavingLesson,
     isBusy,
     onSelectNav,
+    onSetViewMode,
     onOpenVault,
     onCreateVault,
     onCreateTheme,
     onUpdateTheme,
     onReorderThemes,
     onDeleteTheme,
+    onCreateLesson,
+    onOpenLesson,
+    onCloseLesson,
+    onUpdateLesson,
+    onSetLessonThemes,
+    onDeleteLesson,
     onDismissError,
+    onDismissLessonSaveError,
   }: Props = $props();
 
   let switcherOpen = $state(false);
@@ -350,7 +385,7 @@
   <div class="flex min-w-0 flex-1 flex-col">
     <!-- Top bar -->
     <header
-      class="flex h-14 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-6"
+      class="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-6"
     >
       <div class="flex min-w-0 items-center gap-2.5">
         {#if activeTheme}
@@ -364,9 +399,52 @@
         <h1 class="truncate text-base font-semibold tracking-tight text-slate-900">
           {sectionHeading}
         </h1>
+        <span class="hidden text-xs text-slate-400 sm:inline">
+          ({lessons.length} {lessons.length === 1 ? 'Lesson' : 'Lessons'})
+        </span>
       </div>
-      <div class="text-xs text-slate-400">
-        {vault.lessonCount} {vault.lessonCount === 1 ? 'Lesson' : 'Lessons'}
+
+      <div class="flex shrink-0 items-center gap-2.5">
+        {#if !activeLesson}
+          <!-- Grid / List view toggle -->
+          <div
+            role="group"
+            aria-label="View mode"
+            class="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5"
+          >
+            <button
+              type="button"
+              aria-label="Grid view"
+              aria-pressed={viewMode === 'grid'}
+              onclick={() => onSetViewMode('grid')}
+              class="rounded-md p-1.5 transition {viewMode === 'grid'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-400 hover:text-slate-700'}"
+            >
+              <LayoutGrid class="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              aria-label="List view"
+              aria-pressed={viewMode === 'list'}
+              onclick={() => onSetViewMode('list')}
+              class="rounded-md p-1.5 transition {viewMode === 'list'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-400 hover:text-slate-700'}"
+            >
+              <List class="h-4 w-4" />
+            </button>
+          </div>
+        {/if}
+
+        <button
+          type="button"
+          onclick={() => void onCreateLesson()}
+          class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
+        >
+          <Plus class="h-3.5 w-3.5" />
+          <span>New Lesson</span>
+        </button>
       </div>
     </header>
 
@@ -386,32 +464,90 @@
       </div>
     {/if}
 
-    <!-- Clean empty state canvas -->
-    <main class="flex flex-1 flex-col items-center justify-center p-8">
-      <div class="max-w-md text-center">
-        <div
-          class="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-white text-slate-400 shadow-sm ring-1 ring-slate-200"
-        >
-          <BookOpen class="h-7 w-7" />
-        </div>
-        <h2 class="text-lg font-semibold text-slate-900">Your Vault is empty</h2>
-        <p class="mt-1.5 text-sm text-slate-500">
-          This Vault is stored locally in <span class="font-medium text-slate-700"
-            >{vault.name}</span
-          >. Create your first Theme and Lesson to start organizing teaching notes, Props, and
-          Assets.
-        </p>
-        {#if themes.length === 0}
-          <button
-            type="button"
-            onclick={openCreateThemeModal}
-            class="mt-5 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-slate-800"
-          >
-            <Plus class="h-3.5 w-3.5" />
-            Create First Theme
-          </button>
+    <!-- Main scrollable canvas -->
+    <main class="flex-1 overflow-y-auto p-6">
+      {#if activeLesson}
+        <LessonDetail
+          lesson={activeLesson}
+          {themes}
+          backLabel={sectionHeading}
+          isSaving={isSavingLesson}
+          saveError={lessonSaveError}
+          onBack={onCloseLesson}
+          {onUpdateLesson}
+          {onSetLessonThemes}
+          {onDeleteLesson}
+          onDismissSaveError={onDismissLessonSaveError}
+        />
+      {:else if lessons.length > 0}
+        {#if viewMode === 'grid'}
+          <LessonGrid
+            {lessons}
+            {themes}
+            onOpenLesson={(id) => void onOpenLesson(id)}
+          />
+        {:else}
+          <LessonList
+            {lessons}
+            {themes}
+            onOpenLesson={(id) => void onOpenLesson(id)}
+          />
         {/if}
-      </div>
+      {:else}
+        <!-- Clean empty state canvas -->
+        <div class="flex h-full min-h-[360px] flex-col items-center justify-center p-4">
+          <div class="max-w-md text-center">
+            <div
+              class="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-white text-slate-400 shadow-sm ring-1 ring-slate-200"
+            >
+              <BookOpen class="h-7 w-7" />
+            </div>
+            {#if vault.lessonCount === 0 && navSelection.kind === 'all'}
+              <h2 class="text-lg font-semibold text-slate-900">Your Vault is empty</h2>
+              <p class="mt-1.5 text-sm text-slate-500">
+                This Vault is stored locally in <span class="font-medium text-slate-700"
+                  >{vault.name}</span
+                >. Create your first Theme and Lesson to start organizing teaching notes, Props, and
+                Assets.
+              </p>
+            {:else if navSelection.kind === 'unassigned'}
+              <h2 class="text-lg font-semibold text-slate-900">Nothing here yet</h2>
+              <p class="mt-1.5 text-sm text-slate-500">
+                Every Lesson is currently organized under a Theme, or create a quick draft Lesson
+                here.
+              </p>
+            {:else}
+              <h2 class="text-lg font-semibold text-slate-900">
+                No Lessons in {sectionHeading} yet
+              </h2>
+              <p class="mt-1.5 text-sm text-slate-500">
+                Create a new Lesson to automatically link it to {sectionHeading}.
+              </p>
+            {/if}
+
+            <div class="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+              {#if themes.length === 0}
+                <button
+                  type="button"
+                  onclick={openCreateThemeModal}
+                  class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50"
+                >
+                  <Plus class="h-3.5 w-3.5" />
+                  Create First Theme
+                </button>
+              {/if}
+              <button
+                type="button"
+                onclick={() => void onCreateLesson()}
+                class="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-slate-800"
+              >
+                <Plus class="h-3.5 w-3.5" />
+                Create First Lesson
+              </button>
+            </div>
+          </div>
+        </div>
+      {/if}
     </main>
   </div>
 </div>

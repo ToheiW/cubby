@@ -1,0 +1,326 @@
+<script lang="ts">
+  import {
+    AlertCircle,
+    ArrowLeft,
+    Check,
+    FileText,
+    Package,
+    Paperclip,
+    Plus,
+    Trash2,
+    X,
+  } from 'lucide-svelte';
+  import type { LessonDetail, Theme, UpdateLessonInput } from '$lib/types';
+  import { getThemeColorOption } from '$lib/types/themeCatalog';
+  import DeleteLessonDialog from './DeleteLessonDialog.svelte';
+  import ThemeIcon from './ThemeIcon.svelte';
+
+  interface Props {
+    lesson: LessonDetail;
+    themes: Theme[];
+    backLabel: string;
+    isSaving: boolean;
+    saveError: string | null;
+    onBack: () => void;
+    onUpdateLesson: (input: UpdateLessonInput) => Promise<LessonDetail | null>;
+    onSetLessonThemes: (lessonId: string, themeIds: string[]) => Promise<LessonDetail | null>;
+    onDeleteLesson: (id: string) => Promise<boolean>;
+    onDismissSaveError: () => void;
+  }
+
+  let {
+    lesson,
+    themes,
+    backLabel,
+    isSaving,
+    saveError,
+    onBack,
+    onUpdateLesson,
+    onSetLessonThemes,
+    onDeleteLesson,
+    onDismissSaveError,
+  }: Props = $props();
+
+  const TITLE_DEBOUNCE_MS = 350;
+
+  let draftTitle = $state('');
+  let lastSyncedLessonId = $state<string | null>(null);
+  let lastPersistedTitle = $state('');
+  let themePickerOpen = $state(false);
+  let deleteDialogOpen = $state(false);
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Keep draftTitle synced whenever the user opens a different Lesson
+  $effect(() => {
+    if (lesson.id !== lastSyncedLessonId) {
+      clearPendingTimer();
+      lastSyncedLessonId = lesson.id;
+      draftTitle = lesson.title;
+      lastPersistedTitle = lesson.title;
+      themePickerOpen = false;
+    } else if (lesson.title !== lastPersistedTitle && !debounceTimer) {
+      draftTitle = lesson.title;
+      lastPersistedTitle = lesson.title;
+    }
+  });
+
+  // Cleanup debounce timer on unmount
+  $effect(() => {
+    return () => {
+      clearPendingTimer();
+    };
+  });
+
+  const assignedThemes = $derived.by(() => {
+    const byId = new Map(themes.map((t) => [t.id, t]));
+    return lesson.themeIds
+      .map((id) => byId.get(id))
+      .filter((t): t is Theme => t !== undefined);
+  });
+
+  function clearPendingTimer() {
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+  }
+
+  async function persistTitle(lessonId: string, nextTitle: string) {
+    if (nextTitle.trim() === lastPersistedTitle.trim() && nextTitle.trim().length > 0) {
+      return;
+    }
+    const updated = await onUpdateLesson({ id: lessonId, title: nextTitle });
+    if (updated) {
+      lastPersistedTitle = updated.title;
+    }
+  }
+
+  function handleTitleInput(event: Event) {
+    const value = (event.currentTarget as HTMLInputElement).value;
+    draftTitle = value;
+    clearPendingTimer();
+    const currentLessonId = lesson.id;
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      void persistTitle(currentLessonId, draftTitle);
+    }, TITLE_DEBOUNCE_MS);
+  }
+
+  function handleTitleBlur() {
+    if (debounceTimer) {
+      clearPendingTimer();
+      void persistTitle(lesson.id, draftTitle);
+    }
+  }
+
+  async function toggleTheme(themeId: string) {
+    const exists = lesson.themeIds.includes(themeId);
+    const nextIds = exists
+      ? lesson.themeIds.filter((id) => id !== themeId)
+      : [...lesson.themeIds, themeId];
+    await onSetLessonThemes(lesson.id, nextIds);
+  }
+
+  async function removeTheme(themeId: string) {
+    const nextIds = lesson.themeIds.filter((id) => id !== themeId);
+    await onSetLessonThemes(lesson.id, nextIds);
+  }
+
+  async function handleConfirmDelete() {
+    clearPendingTimer();
+    const deleted = await onDeleteLesson(lesson.id);
+    if (deleted) {
+      deleteDialogOpen = false;
+    }
+  }
+</script>
+
+<div class="mx-auto flex w-full max-w-4xl flex-col gap-6">
+  <!-- Detail toolbar -->
+  <div class="flex items-center justify-between gap-3">
+    <button
+      type="button"
+      onclick={onBack}
+      class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-200/70 hover:text-slate-900"
+    >
+      <ArrowLeft class="h-3.5 w-3.5" />
+      <span>Back to {backLabel}</span>
+    </button>
+
+    <div class="flex items-center gap-3">
+      {#if isSaving}
+        <span role="status" class="text-xs text-slate-400">Saving…</span>
+      {/if}
+      <button
+        type="button"
+        onclick={() => (deleteDialogOpen = true)}
+        class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-500 transition hover:bg-rose-50 hover:text-rose-600"
+      >
+        <Trash2 class="h-3.5 w-3.5" />
+        <span>Delete Lesson</span>
+      </button>
+    </div>
+  </div>
+
+  {#if saveError}
+    <div
+      role="alert"
+      class="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800"
+    >
+      <div class="flex items-center gap-2">
+        <AlertCircle class="h-4 w-4 shrink-0 text-amber-600" />
+        <span>Save failed: {saveError}</span>
+      </div>
+      <button
+        type="button"
+        onclick={onDismissSaveError}
+        class="font-medium text-amber-700 hover:text-amber-900"
+      >
+        Dismiss
+      </button>
+    </div>
+  {/if}
+
+  <!-- Main Lesson sheet -->
+  <div class="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-xs sm:p-8">
+    <!-- Inline editable title -->
+    <div>
+      <input
+        type="text"
+        aria-label="Lesson title"
+        value={draftTitle}
+        oninput={handleTitleInput}
+        onblur={handleTitleBlur}
+        placeholder="Untitled Lesson"
+        class="w-full border-0 bg-transparent p-0 text-2xl font-bold tracking-tight text-slate-900 placeholder:text-slate-300 focus:outline-none focus:ring-0"
+      />
+    </div>
+
+    <!-- M:N Theme assignment chips + picker -->
+    <div class="mt-4 flex flex-wrap items-center gap-2 border-b border-slate-100 pb-5">
+      <span class="text-xs font-medium text-slate-400">Themes:</span>
+
+      {#each assignedThemes as theme (theme.id)}
+        {@const colorOption = getThemeColorOption(theme.color)}
+        <span
+          class="inline-flex items-center gap-1.5 rounded-full py-1 pl-2.5 pr-1.5 text-xs font-medium {colorOption.badgeBgClass} {colorOption.badgeTextClass}"
+        >
+          <ThemeIcon icon={theme.icon} class="h-3.5 w-3.5 shrink-0" />
+          <span>{theme.name}</span>
+          <button
+            type="button"
+            aria-label="Remove Theme {theme.name}"
+            onclick={() => void removeTheme(theme.id)}
+            class="rounded-full p-0.5 transition hover:bg-black/10"
+          >
+            <X class="h-3 w-3" />
+          </button>
+        </span>
+      {/each}
+
+      <!-- Add Theme dropdown -->
+      <div class="relative">
+        <button
+          type="button"
+          aria-haspopup="menu"
+          aria-expanded={themePickerOpen}
+          onclick={() => (themePickerOpen = !themePickerOpen)}
+          class="inline-flex items-center gap-1 rounded-full border border-dashed border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-slate-400 hover:bg-slate-50 hover:text-slate-900"
+        >
+          <Plus class="h-3 w-3" />
+          <span>Add Theme</span>
+        </button>
+
+        {#if themePickerOpen}
+          <div
+            role="menu"
+            aria-label="Assign Themes"
+            class="absolute left-0 top-full z-20 mt-1.5 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
+          >
+            {#if themes.length === 0}
+              <p class="px-2.5 py-2 text-xs text-slate-400">
+                No Themes yet. Create one in the sidebar.
+              </p>
+            {:else}
+              {#each themes as theme (theme.id)}
+                {@const isSelected = lesson.themeIds.includes(theme.id)}
+                {@const colorOption = getThemeColorOption(theme.color)}
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={isSelected}
+                  onclick={() => void toggleTheme(theme.id)}
+                  class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition hover:bg-slate-100"
+                >
+                  <span class="flex min-w-0 items-center gap-2">
+                    <ThemeIcon icon={theme.icon} class="h-3.5 w-3.5 shrink-0 {colorOption.iconClass}" />
+                    <span class="truncate text-slate-800">{theme.name}</span>
+                  </span>
+                  {#if isSelected}
+                    <Check class="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                  {/if}
+                </button>
+              {/each}
+            {/if}
+          </div>
+        {/if}
+      </div>
+    </div>
+
+    <!-- Placeholder regions cleanly structured for Tickets 04, 05, 06, 07 -->
+    <div class="mt-6 space-y-8">
+      <!-- Learning Aims & Notes (Ticket 04: TipTap WYSIWYG Markdown editor) -->
+      <section aria-labelledby="section-aims-heading" data-slot="lesson-aims">
+        <div class="mb-2.5 flex items-center gap-2">
+          <FileText class="h-4 w-4 text-slate-400" />
+          <h2 id="section-aims-heading" class="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            Learning Aims &amp; Notes
+          </h2>
+        </div>
+        <div
+          class="min-h-[110px] rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-4 text-sm text-slate-400"
+        >
+          Learning aims, activity steps, and teaching notes will appear here.
+        </div>
+      </section>
+
+      <!-- Physical Props (Ticket 04: stateless Props list — no persistent checkboxes) -->
+      <section aria-labelledby="section-props-heading" data-slot="lesson-props">
+        <div class="mb-2.5 flex items-center gap-2">
+          <Package class="h-4 w-4 text-slate-400" />
+          <h2 id="section-props-heading" class="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            Physical Props
+          </h2>
+        </div>
+        <div
+          class="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-4 text-sm text-slate-400"
+        >
+          Required classroom Props (stateless list) will appear here.
+        </div>
+      </section>
+
+      <!-- Assets (Ticket 05/06: Drag & Drop Asset Zone + tiles + Quick Preview) -->
+      <section aria-labelledby="section-assets-heading" data-slot="lesson-assets">
+        <div class="mb-2.5 flex items-center gap-2">
+          <Paperclip class="h-4 w-4 text-slate-400" />
+          <h2 id="section-assets-heading" class="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            Assets
+          </h2>
+        </div>
+        <div
+          class="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-6 text-center text-sm text-slate-400"
+        >
+          Drop worksheets, images, PDFs, or audio clips here.
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+{#if deleteDialogOpen}
+  <DeleteLessonDialog
+    lessonTitle={lesson.title}
+    onConfirm={handleConfirmDelete}
+    onClose={() => (deleteDialogOpen = false)}
+  />
+{/if}

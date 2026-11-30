@@ -1,9 +1,18 @@
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import type {
+  Asset,
+  AssetKind,
+  CreateLessonInput,
   CreateThemeInput,
+  LessonDetail,
+  LessonSummary,
+  NavSelection,
+  PropItem,
   StartupVaultState,
+  Tag,
   Theme,
+  UpdateLessonInput,
   UpdateThemeInput,
   VaultInfo,
 } from '$lib/types';
@@ -34,6 +43,47 @@ interface RawTheme {
   updated_at: string;
 }
 
+interface RawTag {
+  id: string;
+  name: string;
+  created_at: string;
+}
+
+interface RawPropItem {
+  id: string;
+  lesson_id: string;
+  label: string;
+  sort_order: number;
+  created_at: string;
+}
+
+interface RawAsset {
+  id: string;
+  lesson_id: string;
+  filename: string;
+  relative_path: string;
+  mime_type: string;
+  kind: AssetKind;
+  size_bytes: number;
+  created_at: string;
+}
+
+interface RawLessonSummary {
+  id: string;
+  title: string;
+  aims_markdown: string;
+  cover_asset_id: string | null;
+  theme_ids: string[];
+  tags: RawTag[];
+  created_at: string;
+  updated_at: string;
+}
+
+interface RawLessonDetail extends RawLessonSummary {
+  props: RawPropItem[];
+  assets: RawAsset[];
+}
+
 function mapVaultInfo(raw: RawVaultInfo): VaultInfo {
   return {
     path: raw.path,
@@ -55,6 +105,65 @@ function mapTheme(raw: RawTheme): Theme {
     createdAt: raw.created_at,
     updatedAt: raw.updated_at,
   };
+}
+
+function mapTag(raw: RawTag): Tag {
+  return {
+    id: raw.id,
+    name: raw.name,
+    createdAt: raw.created_at,
+  };
+}
+
+function mapPropItem(raw: RawPropItem): PropItem {
+  return {
+    id: raw.id,
+    lessonId: raw.lesson_id,
+    label: raw.label,
+    sortOrder: raw.sort_order,
+    createdAt: raw.created_at,
+  };
+}
+
+function mapAsset(raw: RawAsset): Asset {
+  return {
+    id: raw.id,
+    lessonId: raw.lesson_id,
+    filename: raw.filename,
+    relativePath: raw.relative_path,
+    mimeType: raw.mime_type,
+    kind: raw.kind,
+    sizeBytes: raw.size_bytes,
+    createdAt: raw.created_at,
+  };
+}
+
+function mapLessonSummary(raw: RawLessonSummary): LessonSummary {
+  return {
+    id: raw.id,
+    title: raw.title,
+    aimsMarkdown: raw.aims_markdown,
+    coverAssetId: raw.cover_asset_id,
+    themeIds: raw.theme_ids,
+    tags: raw.tags.map(mapTag),
+    createdAt: raw.created_at,
+    updatedAt: raw.updated_at,
+  };
+}
+
+function mapLessonDetail(raw: RawLessonDetail): LessonDetail {
+  return {
+    ...mapLessonSummary(raw),
+    props: raw.props.map(mapPropItem),
+    assets: raw.assets.map(mapAsset),
+  };
+}
+
+function mapLessonFilter(filter: NavSelection) {
+  if (filter.kind === 'theme') {
+    return { kind: 'theme', theme_id: filter.themeId };
+  }
+  return { kind: filter.kind };
 }
 
 export function createTauriVaultAdapter(): VaultAdapter {
@@ -129,6 +238,47 @@ export function createTauriVaultAdapter(): VaultAdapter {
 
     async deleteTheme(id: string): Promise<void> {
       await invoke<void>('delete_theme', { id });
+    },
+
+    async listLessons(filter: NavSelection): Promise<LessonSummary[]> {
+      const raw = await invoke<RawLessonSummary[]>('list_lessons', {
+        filter: mapLessonFilter(filter),
+      });
+      return raw.map(mapLessonSummary);
+    },
+
+    async getLesson(id: string): Promise<LessonDetail> {
+      const raw = await invoke<RawLessonDetail>('get_lesson', { id });
+      return mapLessonDetail(raw);
+    },
+
+    async createLesson(input: CreateLessonInput): Promise<LessonDetail> {
+      const raw = await invoke<RawLessonDetail>('create_lesson', {
+        title: input.title,
+        themeIds: input.themeIds,
+      });
+      return mapLessonDetail(raw);
+    },
+
+    async updateLesson(input: UpdateLessonInput): Promise<LessonDetail> {
+      const raw = await invoke<RawLessonDetail>('update_lesson', {
+        id: input.id,
+        title: input.title ?? null,
+        aimsMarkdown: input.aimsMarkdown ?? null,
+      });
+      return mapLessonDetail(raw);
+    },
+
+    async setLessonThemes(lessonId: string, themeIds: string[]): Promise<LessonDetail> {
+      const raw = await invoke<RawLessonDetail>('set_lesson_themes', {
+        lessonId,
+        themeIds,
+      });
+      return mapLessonDetail(raw);
+    },
+
+    async deleteLesson(id: string): Promise<void> {
+      await invoke<void>('delete_lesson', { id });
     },
   };
 }
