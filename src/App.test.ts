@@ -2064,10 +2064,11 @@ describe('Reusable Assets, Lessons | Assets Theme switcher & Unlink workflow', (
     // Switch to Assets tab under All -> shows both Star Craft Template (1 Lesson, Craft, notes) and Freeze Dance Game (0 Lessons, Game)
     await user.click(assetsTab);
     expect(assetsTab).toHaveAttribute('aria-selected', 'true');
-    expect(await screen.findByText('Star Craft Template')).toBeInTheDocument();
-    expect(screen.getByText('Freeze Dance Game')).toBeInTheDocument();
-    expect(screen.getByText(/1 Lesson/i)).toBeInTheDocument();
-    expect(screen.getByText(/Unused/i)).toBeInTheDocument();
+    const assetGrid = await screen.findByTestId('asset-grid');
+    expect(within(assetGrid).getByText('Star Craft Template')).toBeInTheDocument();
+    expect(within(assetGrid).getByText('Freeze Dance Game')).toBeInTheDocument();
+    expect(within(assetGrid).getByText(/1 Lesson/i)).toBeInTheDocument();
+    expect(within(assetGrid).getByText(/Unused/i)).toBeInTheDocument();
 
     // Toggle List view on Assets tab
     await user.click(screen.getByRole('button', { name: /list view/i }));
@@ -2106,5 +2107,239 @@ describe('Reusable Assets, Lessons | Assets Theme switcher & Unlink workflow', (
     await user.click(screen.getByRole('button', { name: /delete theme christmas/i }));
     const deleteDialog = await screen.findByRole('dialog');
     expect(within(deleteDialog).getByText(/lessons and assets/i)).toBeInTheDocument();
+  });
+});
+
+describe('Assets filter bar (Multi-Tag AND, Kind, Unused) and expanded Search', () => {
+  function createFilterTestAdapter() {
+    return new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/InspirationVault',
+          name: 'InspirationVault',
+          themeCount: 2,
+          lessonCount: 1,
+          assetCount: 4,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/InspirationVault',
+      themesByVault: {
+        '/Users/teacher/InspirationVault': [
+          {
+            id: 't-christmas',
+            name: 'Christmas',
+            icon: 'sparkles',
+            color: 'rose',
+            sortOrder: 0,
+            lessonCount: 1,
+            assetCount: 3,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 't-weather',
+            name: 'Weather',
+            icon: 'sun',
+            color: 'sky',
+            sortOrder: 1,
+            lessonCount: 0,
+            assetCount: 1,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      lessonsByVault: {
+        '/Users/teacher/InspirationVault': [
+          {
+            id: 'l-christmas-party',
+            title: 'Christmas Party Lesson',
+            aimsMarkdown: 'Celebrate together.',
+            coverAssetId: null,
+            themeIds: ['t-christmas'],
+            tags: [{ id: 'tag-lesson-only', name: 'LessonOnly', createdAt: '2026-01-01T00:00:00Z' }],
+            props: [],
+            assets: [
+              {
+                id: 'a-tree-pdf',
+                title: 'Origami Paper Tree',
+                notesMarkdown: 'Fold along the gold dotted line.',
+                filename: 'scan_04_final.pdf',
+                relativePath: 'assets/a-tree-pdf/scan_04_final.pdf',
+                mimeType: 'application/pdf',
+                kind: 'pdf',
+                sizeBytes: 2048,
+                themeIds: ['t-christmas'],
+                tags: [
+                  { id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' },
+                  { id: 'tag-worksheet', name: 'Worksheet', createdAt: '2026-01-01T00:00:00Z' },
+                ],
+                createdAt: '2026-01-01T00:00:00Z',
+                updatedAt: '2026-01-04T00:00:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-04T00:00:00Z',
+          },
+        ],
+      },
+      assetsByVault: {
+        '/Users/teacher/InspirationVault': [
+          {
+            id: 'a-freeze-game',
+            title: 'Christmas Freeze Dance',
+            notesMarkdown: 'Freeze whenever sleigh bells stop.',
+            filename: null,
+            relativePath: null,
+            mimeType: 'text/markdown',
+            kind: 'text',
+            sizeBytes: 0,
+            themeIds: ['t-christmas'],
+            tags: [
+              { id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' },
+              { id: 'tag-game', name: 'Game', createdAt: '2026-01-01T00:00:00Z' },
+            ],
+            lessonIds: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-03T00:00:00Z',
+          },
+          {
+            id: 'a-santa-img',
+            title: 'Santa Hat Flashcard',
+            notesMarkdown: 'Laminate for circle time.',
+            filename: 'santa_hat.png',
+            relativePath: 'assets/a-santa-img/santa_hat.png',
+            mimeType: 'image/png',
+            kind: 'image',
+            sizeBytes: 1024,
+            themeIds: ['t-christmas'],
+            tags: [{ id: 'tag-worksheet', name: 'Worksheet', createdAt: '2026-01-01T00:00:00Z' }],
+            lessonIds: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-02T00:00:00Z',
+          },
+          {
+            id: 'a-rain-audio',
+            title: 'Raindrop Rhythm Track',
+            notesMarkdown: 'Play softly during rest.',
+            filename: 'raindrop_loop.mp3',
+            relativePath: 'assets/a-rain-audio/raindrop_loop.mp3',
+            mimeType: 'audio/mpeg',
+            kind: 'audio',
+            sizeBytes: 4096,
+            themeIds: ['t-weather'],
+            tags: [{ id: 'tag-song', name: 'Song', createdAt: '2026-01-01T00:00:00Z' }],
+            lessonIds: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+  }
+
+  it('filters Assets with scope-retained multi-Tag AND pills, kind selector, Unused toggle, and Clear filters', async () => {
+    const user = userEvent.setup();
+    const adapter = createFilterTestAdapter();
+    render(App, { props: { adapter } });
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /^Christmas$/i }));
+    await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
+
+    const filterBar = await screen.findByTestId('asset-filter-bar');
+
+    // Scoped Tag pills show only Tags used by Assets in Christmas (Craft, Game, Worksheet), NOT Song or LessonOnly
+    expect(within(filterBar).getByRole('button', { name: /craft/i })).toBeInTheDocument();
+    expect(within(filterBar).getByRole('button', { name: /game/i })).toBeInTheDocument();
+    expect(within(filterBar).getByRole('button', { name: /worksheet/i })).toBeInTheDocument();
+    expect(within(filterBar).queryByRole('button', { name: /song/i })).not.toBeInTheDocument();
+    expect(within(filterBar).queryByRole('button', { name: /lessononly/i })).not.toBeInTheDocument();
+
+    // Click Craft -> matches Origami Paper Tree & Christmas Freeze Dance, while Game & Worksheet pills stay visible
+    await user.click(within(filterBar).getByRole('button', { name: /craft/i }));
+    await waitFor(() => {
+      expect(screen.queryByText('Santa Hat Flashcard')).not.toBeInTheDocument();
+    });
+    expect(screen.getByText('Origami Paper Tree')).toBeInTheDocument();
+    expect(screen.getByText('Christmas Freeze Dance')).toBeInTheDocument();
+    expect(within(filterBar).getByRole('button', { name: /game/i })).toBeInTheDocument();
+    expect(within(filterBar).getByRole('button', { name: /worksheet/i })).toBeInTheDocument();
+
+    // Add Game -> AND semantics narrow to ONLY Christmas Freeze Dance; Worksheet pill still visible!
+    await user.click(within(filterBar).getByRole('button', { name: /game/i }));
+    await waitFor(() => {
+      expect(screen.queryByText('Origami Paper Tree')).not.toBeInTheDocument();
+    });
+    expect(screen.getByText('Christmas Freeze Dance')).toBeInTheDocument();
+    expect(within(filterBar).getByRole('button', { name: /worksheet/i })).toBeInTheDocument();
+
+    // One-click Clear filters restores all 3 Christmas Assets
+    await user.click(within(filterBar).getByRole('button', { name: /clear filters/i }));
+    expect(await screen.findByText('Santa Hat Flashcard')).toBeInTheDocument();
+    expect(screen.getByText('Origami Paper Tree')).toBeInTheDocument();
+    expect(screen.getByText('Christmas Freeze Dance')).toBeInTheDocument();
+
+    // Kind selector: Text -> only Christmas Freeze Dance
+    const kindGroup = within(filterBar).getByRole('group', { name: /asset kind/i });
+    await user.click(within(kindGroup).getByRole('button', { name: /^Text$/i }));
+    await waitFor(() => {
+      expect(screen.queryByText('Origami Paper Tree')).not.toBeInTheDocument();
+    });
+    expect(screen.getByText('Christmas Freeze Dance')).toBeInTheDocument();
+
+    // Kind All + Unused toggle -> excludes linked Origami Paper Tree, keeps Christmas Freeze Dance & Santa Hat Flashcard
+    await user.click(within(kindGroup).getByRole('button', { name: /^All$/i }));
+    await user.click(within(filterBar).getByRole('button', { name: /^Unused$/i }));
+    await waitFor(() => {
+      expect(screen.queryByText('Origami Paper Tree')).not.toBeInTheDocument();
+    });
+    expect(screen.getByText('Christmas Freeze Dance')).toBeInTheDocument();
+    expect(screen.getByText('Santa Hat Flashcard')).toBeInTheDocument();
+  });
+
+  it('searches Assets across title, filename, notes, and Tags with Search All Assets scope banner, and searches Lessons by linked Asset title and notes', async () => {
+    const user = userEvent.setup();
+    const adapter = createFilterTestAdapter();
+    render(App, { props: { adapter } });
+
+    // In Lessons tab: search matches linked Asset display title & notes_markdown
+    const lessonSearch = await screen.findByRole('searchbox', { name: /search lessons/i });
+    await user.type(lessonSearch, 'gold dotted line');
+    expect(await screen.findByText('Christmas Party Lesson')).toBeInTheDocument();
+
+    await user.clear(lessonSearch);
+    await user.type(lessonSearch, 'Origami Paper Tree');
+    expect(await screen.findByText('Christmas Party Lesson')).toBeInTheDocument();
+    await user.clear(lessonSearch);
+
+    // Switch to Christmas -> Assets tab
+    const nav = screen.getByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /^Christmas$/i }));
+    await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
+
+    const assetSearch = await screen.findByRole('searchbox', { name: /search assets/i });
+
+    // Search by original filename within Christmas
+    await user.type(assetSearch, 'scan_04_final');
+    await waitFor(() => {
+      expect(screen.queryByText('Christmas Freeze Dance')).not.toBeInTheDocument();
+    });
+    expect(screen.getByText('Origami Paper Tree')).toBeInTheDocument();
+
+    // Scope banner appears when searching inside a Theme, with Search All Assets action
+    const scopeBanner = screen.getByTestId('search-scope-banner');
+    expect(within(scopeBanner).getByText(/Christmas/i)).toBeInTheDocument();
+
+    // Search for an item in Weather ("raindrop_loop") -> 0 matches in Christmas, click Search All Assets
+    await user.clear(assetSearch);
+    await user.type(assetSearch, 'raindrop_loop');
+    await waitFor(() => {
+      expect(screen.queryByText('Origami Paper Tree')).not.toBeInTheDocument();
+    });
+    await user.click(within(screen.getByTestId('search-scope-banner')).getByRole('button', { name: /search all assets/i }));
+
+    // Broadens to All Assets and displays Raindrop Rhythm Track
+    expect(await screen.findByText('Raindrop Rhythm Track')).toBeInTheDocument();
   });
 });

@@ -44,6 +44,7 @@ pub fn run() {
             tauri_cmd::reorder_props,
             tauri_cmd::delete_prop,
             tauri_cmd::list_assets,
+            tauri_cmd::list_scoped_asset_tags,
             tauri_cmd::import_assets,
             tauri_cmd::unlink_asset_from_lesson,
             tauri_cmd::trash_original_files,
