@@ -469,6 +469,13 @@ export function createTauriVaultAdapter(): VaultAdapter {
       return raw.map(mapAsset);
     },
 
+    async listScopedAssetTags(filter: NavSelection): Promise<Tag[]> {
+      const raw = await invoke<RawTag[]>('list_scoped_asset_tags', {
+        filter: mapLessonFilter(filter),
+      });
+      return raw.map(mapTag);
+    },
+
     async importAssets(lessonId: string, sourcePaths: string[]): Promise<ImportAssetsResult> {
       return this.importFileAssets({
         lessonId,

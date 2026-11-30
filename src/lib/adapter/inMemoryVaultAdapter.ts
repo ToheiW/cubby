@@ -1031,6 +1031,33 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     return filtered.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
+  async listScopedAssetTags(filter: NavSelection): Promise<Tag[]> {
+    const vaultPath = this.requireActiveVaultPath();
+    const assets = this.getVaultAssetsRef(vaultPath);
+    const tagMap = new Map<string, Tag>();
+
+    for (const asset of assets) {
+      const matchesNav =
+        filter.kind === 'all'
+          ? true
+          : filter.kind === 'unassigned'
+            ? asset.themeIds.length === 0
+            : asset.themeIds.includes(filter.themeId);
+      if (!matchesNav) {
+        continue;
+      }
+      for (const tag of asset.tags) {
+        if (!tagMap.has(tag.id)) {
+          tagMap.set(tag.id, { ...tag });
+        }
+      }
+    }
+
+    return Array.from(tagMap.values()).sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+    );
+  }
+
   async importAssets(lessonId: string, sourcePaths: string[]): Promise<ImportAssetsResult> {
     return this.importFileAssets({
       lessonId,

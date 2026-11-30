@@ -1089,4 +1089,84 @@ mod tests {
         let no_visual = db.get_lesson(&lesson.summary.id).expect("get no visual");
         assert_eq!(no_visual.summary.cover_asset, None);
     }
+
+    #[test]
+    fn searches_lessons_by_linked_asset_display_title_and_notes_markdown() {
+        use crate::db::CreateAssetInput;
+
+        let mut db = Database::open_in_memory().expect("in memory db");
+
+        let l_file = db
+            .create_lesson(CreateLessonInput {
+                title: "Winter Workshop".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create l_file");
+        let l_text = db
+            .create_lesson(CreateLessonInput {
+                title: "Movement Circle".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create l_text");
+
+        // Renamed file Asset with display title distinct from filename + usage notes
+        db.insert_asset(CreateAssetInput {
+            id: None,
+            title: "Origami Star 100% Template".to_string(),
+            notes_markdown: "Pre-cut gold_foil squares before class.".to_string(),
+            filename: Some("scan_99.pdf".to_string()),
+            relative_path: Some("assets/a-file/scan_99.pdf".to_string()),
+            mime_type: "application/pdf".to_string(),
+            kind: "pdf".to_string(),
+            size_bytes: 512,
+            theme_ids: vec![],
+            tag_names: vec![],
+            lesson_id: Some(l_file.summary.id.clone()),
+        })
+        .expect("insert file asset");
+
+        // Text-only Asset (filename = None) linked to l_text
+        db.insert_asset(CreateAssetInput {
+            id: None,
+            title: "Christmas Freeze Dance".to_string(),
+            notes_markdown: "Kids pose like snowmen when sleigh bells stop.".to_string(),
+            filename: None,
+            relative_path: None,
+            mime_type: "text/markdown".to_string(),
+            kind: "text".to_string(),
+            size_bytes: 0,
+            theme_ids: vec![],
+            tag_names: vec![],
+            lesson_id: Some(l_text.summary.id.clone()),
+        })
+        .expect("insert text asset");
+
+        // Match by renamed file Asset display title (with literal %)
+        let by_file_title = db
+            .list_lessons(LessonFilter::All, None, Some("origami star 100%"))
+            .expect("search by file asset title");
+        assert_eq!(by_file_title.len(), 1);
+        assert_eq!(by_file_title[0].id, l_file.summary.id);
+
+        // Match by file Asset notes_markdown (with literal _)
+        let by_file_notes = db
+            .list_lessons(LessonFilter::All, None, Some("gold_foil"))
+            .expect("search by file asset notes");
+        assert_eq!(by_file_notes.len(), 1);
+        assert_eq!(by_file_notes[0].id, l_file.summary.id);
+
+        // Match by text-only Asset title
+        let by_text_title = db
+            .list_lessons(LessonFilter::All, None, Some("freeze dance"))
+            .expect("search by text asset title");
+        assert_eq!(by_text_title.len(), 1);
+        assert_eq!(by_text_title[0].id, l_text.summary.id);
+
+        // Match by text-only Asset notes_markdown
+        let by_text_notes = db
+            .list_lessons(LessonFilter::All, None, Some("sleigh bells"))
+            .expect("search by text asset notes");
+        assert_eq!(by_text_notes.len(), 1);
+        assert_eq!(by_text_notes[0].id, l_text.summary.id);
+    }
 }

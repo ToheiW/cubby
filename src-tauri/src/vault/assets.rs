@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::db::{Asset, AssetFilter, CreateAssetInput, LessonDetail};
+use crate::db::{Asset, AssetFilter, CreateAssetInput, LessonDetail, Tag};
 use crate::vault::{Vault, VaultError, VAULT_ASSETS_DIRNAME};
 
 #[derive(Debug, Clone, Default)]
@@ -227,6 +227,10 @@ impl Vault {
             self.hydrate_asset(asset);
         }
         Ok(assets)
+    }
+
+    pub fn list_scoped_asset_tags(&self, filter: AssetFilter) -> Result<Vec<Tag>, VaultError> {
+        Ok(self.db.list_scoped_asset_tags(filter)?)
     }
 
     pub fn import_assets(

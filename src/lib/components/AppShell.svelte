@@ -19,6 +19,7 @@
   } from 'lucide-svelte';
   import type {
     Asset,
+    AssetKind,
     BundleExportResult,
     BundleSizeEstimate,
     BundleSizeTier,
@@ -41,6 +42,7 @@
   } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import AddFilesSplitButton from './AddFilesSplitButton.svelte';
+  import AssetFilterBar from './AssetFilterBar.svelte';
   import AssetGrid from './AssetGrid.svelte';
   import AssetList from './AssetList.svelte';
   import BundleDrawer from './BundleDrawer.svelte';
@@ -57,10 +59,14 @@
     vault: VaultInfo;
     themes: Theme[];
     tags: Tag[];
+    scopedAssetTags: Tag[];
     lessons: LessonSummary[];
     assets: Asset[];
     activeTheme: Theme | null;
     activeTag: Tag | null;
+    assetFilterTagIds: string[];
+    assetFilterKind: AssetKind | null;
+    assetUnusedOnly: boolean;
     activeLesson: LessonDetailModel | null;
     navSelection: NavSelection;
     activeTab: WorkspaceTab;
@@ -78,9 +84,14 @@
     onSelectTab: (tab: WorkspaceTab) => void | Promise<void>;
     onSelectTag: (tagId: string) => void | Promise<void>;
     onClearTagFilter: () => void | Promise<void>;
+    onToggleAssetFilterTag: (tagId: string) => void | Promise<void>;
+    onSelectAssetFilterKind: (kind: AssetKind | null) => void | Promise<void>;
+    onToggleAssetUnusedOnly: () => void | Promise<void>;
+    onClearAssetFilters: () => void | Promise<void>;
     onSearchChange: (query: string) => void | Promise<void>;
     onClearSearch: () => void | Promise<void>;
     onSearchAllLessons: () => void | Promise<void>;
+    onSearchAllAssets: () => void | Promise<void>;
     onSetViewMode: (mode: ViewMode) => void;
     onOpenVault: () => Promise<boolean>;
     onCreateVault: () => Promise<boolean>;
@@ -155,10 +166,14 @@
     vault,
     themes,
     tags,
+    scopedAssetTags,
     lessons,
     assets,
     activeTheme,
     activeTag,
+    assetFilterTagIds,
+    assetFilterKind,
+    assetUnusedOnly,
     activeLesson,
     navSelection,
     activeTab,
@@ -176,9 +191,14 @@
     onSelectTab,
     onSelectTag,
     onClearTagFilter,
+    onToggleAssetFilterTag,
+    onSelectAssetFilterKind,
+    onToggleAssetUnusedOnly,
+    onClearAssetFilters,
     onSearchChange,
     onClearSearch,
     onSearchAllLessons,
+    onSearchAllAssets,
     onSetViewMode,
     onOpenVault,
     onCreateVault,
@@ -251,8 +271,51 @@
 
   const trimmedSearch = $derived(searchQuery.trim());
   const hasActiveSearch = $derived(trimmedSearch.length > 0);
-  const isScopedFilter = $derived(navSelection.kind !== 'all' || activeTag !== null);
+  const hasActiveAssetFilters = $derived(
+    assetFilterTagIds.length > 0 || assetFilterKind !== null || assetUnusedOnly
+  );
+  const isLessonScopedFilter = $derived(navSelection.kind !== 'all' || activeTag !== null);
+  const isAssetScopedFilter = $derived(navSelection.kind !== 'all' || hasActiveAssetFilters);
+  const isScopedFilter = $derived(
+    activeTab === 'assets' ? isAssetScopedFilter : isLessonScopedFilter
+  );
+
+  function formatAssetKindLabel(kind: AssetKind): string {
+    switch (kind) {
+      case 'pdf':
+        return 'PDF';
+      case 'image':
+        return 'Image';
+      case 'audio':
+        return 'Audio';
+      case 'text':
+        return 'Text';
+      case 'other':
+        return 'Other';
+    }
+  }
+
   const activeScopeLabel = $derived.by(() => {
+    if (activeTab === 'assets') {
+      const parts: string[] = [];
+      if (navSelection.kind !== 'all') {
+        parts.push(sectionHeading);
+      }
+      for (const tagId of assetFilterTagIds) {
+        const tag =
+          scopedAssetTags.find((t) => t.id === tagId) ?? tags.find((t) => t.id === tagId);
+        if (tag) {
+          parts.push(`#${tag.name}`);
+        }
+      }
+      if (assetFilterKind) {
+        parts.push(formatAssetKindLabel(assetFilterKind));
+      }
+      if (assetUnusedOnly) {
+        parts.push('Unused');
+      }
+      return parts.length > 0 ? parts.join(' · ') : sectionHeading;
+    }
     if (navSelection.kind !== 'all' && activeTag) {
       return `${sectionHeading} · #${activeTag.name}`;
     }
@@ -606,7 +669,7 @@
           {/if}
         </span>
 
-        {#if activeTag}
+        {#if activeTab === 'lessons' && activeTag}
           <span
             data-testid="active-tag-filter"
             class="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 py-0.5 pl-2 pr-1 text-xs font-medium text-amber-900"
@@ -634,8 +697,10 @@
           />
           <input
             type="search"
-            aria-label="Search Lessons"
-            placeholder="Search Lessons, notes, Props, Tags, Assets…"
+            aria-label={activeTab === 'assets' ? 'Search Assets' : 'Search Lessons'}
+            placeholder={activeTab === 'assets'
+              ? 'Search Assets, filenames, notes, Tags…'
+              : 'Search Lessons, notes, Props, Tags, Assets…'}
             value={searchQuery}
             oninput={handleSearchInput}
             onkeydown={handleSearchKeydown}
@@ -737,14 +802,37 @@
           Searching for <span class="font-semibold text-slate-900">"{trimmedSearch}"</span> in
           <span class="font-semibold text-slate-900">{activeScopeLabel}</span>
         </span>
-        <button
-          type="button"
-          onclick={() => void onSearchAllLessons()}
-          class="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 shadow-2xs transition hover:bg-slate-100"
-        >
-          Search All Lessons
-        </button>
+        {#if activeTab === 'assets'}
+          <button
+            type="button"
+            onclick={() => void onSearchAllAssets()}
+            class="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 shadow-2xs transition hover:bg-slate-100"
+          >
+            Search All Assets
+          </button>
+        {:else}
+          <button
+            type="button"
+            onclick={() => void onSearchAllLessons()}
+            class="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 shadow-2xs transition hover:bg-slate-100"
+          >
+            Search All Lessons
+          </button>
+        {/if}
       </div>
+    {/if}
+
+    {#if !activeLesson && activeTab === 'assets'}
+      <AssetFilterBar
+        scopedTags={scopedAssetTags}
+        selectedTagIds={assetFilterTagIds}
+        selectedKind={assetFilterKind}
+        unusedOnly={assetUnusedOnly}
+        onToggleTag={onToggleAssetFilterTag}
+        onSelectKind={onSelectAssetFilterKind}
+        onToggleUnused={onToggleAssetUnusedOnly}
+        onClearFilters={onClearAssetFilters}
+      />
     {/if}
 
     {#if errorMessage}
@@ -823,12 +911,28 @@
                     <Layers class="h-7 w-7" />
                   {/if}
                 </div>
-                {#if hasActiveSearch}
+                {#if hasActiveSearch && isAssetScopedFilter}
+                  <h2 class="text-lg font-semibold text-slate-900">
+                    No matching Assets in {activeScopeLabel}
+                  </h2>
+                  <p class="mt-1.5 text-sm text-slate-500">
+                    No Assets matching "{trimmedSearch}" were found in {activeScopeLabel}. Try
+                    broadening your search across All Assets.
+                  </p>
+                {:else if hasActiveSearch}
+                  <h2 class="text-lg font-semibold text-slate-900">
+                    No matching Assets in your Vault
+                  </h2>
+                  <p class="mt-1.5 text-sm text-slate-500">
+                    No Assets matching "{trimmedSearch}" were found across titles, filenames, notes,
+                    or Tags.
+                  </p>
+                {:else if hasActiveAssetFilters}
                   <h2 class="text-lg font-semibold text-slate-900">
                     No matching Assets in {sectionHeading}
                   </h2>
                   <p class="mt-1.5 text-sm text-slate-500">
-                    No Assets matching "{trimmedSearch}" were found in {sectionHeading}.
+                    No Assets match the active filters in {sectionHeading}.
                   </p>
                 {:else if navSelection.kind === 'unassigned'}
                   <h2 class="text-lg font-semibold text-slate-900">No unassigned Assets</h2>
@@ -843,6 +947,40 @@
                     Import files inside a Lesson or add standalone Assets to build your reusable
                     teaching library.
                   </p>
+                {/if}
+
+                {#if hasActiveSearch || hasActiveAssetFilters}
+                  <div class="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                    {#if hasActiveSearch && isAssetScopedFilter}
+                      <button
+                        type="button"
+                        onclick={() => void onSearchAllAssets()}
+                        class="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-slate-800"
+                      >
+                        <Layers class="h-3.5 w-3.5" />
+                        Search All Assets
+                      </button>
+                    {/if}
+                    {#if hasActiveSearch}
+                      <button
+                        type="button"
+                        onclick={() => void onClearSearch()}
+                        class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50"
+                      >
+                        <X class="h-3.5 w-3.5" />
+                        Clear Search
+                      </button>
+                    {:else if hasActiveAssetFilters}
+                      <button
+                        type="button"
+                        onclick={() => void onClearAssetFilters()}
+                        class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50"
+                      >
+                        <X class="h-3.5 w-3.5" />
+                        Clear Filters
+                      </button>
+                    {/if}
+                  </div>
                 {/if}
               </div>
             </div>
