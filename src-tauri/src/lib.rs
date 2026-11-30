@@ -48,6 +48,8 @@ pub fn run() {
             tauri_cmd::delete_asset,
             tauri_cmd::open_asset_in_default_app,
             tauri_cmd::reveal_asset_in_finder,
+            tauri_cmd::estimate_bundle_size,
+            tauri_cmd::export_bundle_zip,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Lesson Asset & Prep Vault");

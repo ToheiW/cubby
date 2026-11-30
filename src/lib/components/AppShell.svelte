@@ -9,6 +9,7 @@
     Layers,
     LayoutGrid,
     List,
+    Package,
     Pencil,
     Plus,
     Search,
@@ -16,6 +17,9 @@
     X,
   } from 'lucide-svelte';
   import type {
+    BundleExportResult,
+    BundleSizeEstimate,
+    BundleSizeTier,
     CreateThemeInput,
     FileDropEvent,
     ImportAssetsResult,
@@ -32,6 +36,7 @@
     ViewMode,
   } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
+  import BundleDrawer from './BundleDrawer.svelte';
   import DeleteThemeDialog from './DeleteThemeDialog.svelte';
   import LessonDetail from './LessonDetail.svelte';
   import LessonGrid from './LessonGrid.svelte';
@@ -96,6 +101,24 @@
     onRevealAssetInFinder: (assetId: string) => Promise<void>;
     onSubscribeFileDrop: (handler: (event: FileDropEvent) => void) => Promise<() => void>;
     resolveAssetUrl: (relativePath: string) => string;
+    bundleItems: LessonSummary[];
+    bundleLessonIds: string[];
+    bundleDrawerOpen: boolean;
+    bundleEstimate: BundleSizeEstimate;
+    bundleSizeTier: BundleSizeTier;
+    isEstimatingBundle: boolean;
+    isExportingBundle: boolean;
+    lastBundleExport: BundleExportResult | null;
+    bundleExportError: string | null;
+    onToggleBundleDrawer: () => void;
+    onCloseBundleDrawer: () => void;
+    onToggleLessonInBundle: (lesson: LessonSummary) => void | Promise<void>;
+    onRemoveLessonFromBundle: (lessonId: string) => void | Promise<void>;
+    onReorderBundle: (orderedIds: string[]) => void;
+    onClearBundle: () => void;
+    onExportBundleZip: () => Promise<BundleExportResult | null>;
+    onDismissBundleExportResult: () => void;
+    onClearBundleExportError: () => void;
     onDismissError: () => void;
     onDismissLessonSaveError: () => void;
   }
@@ -153,6 +176,24 @@
     onRevealAssetInFinder,
     onSubscribeFileDrop,
     resolveAssetUrl,
+    bundleItems,
+    bundleLessonIds,
+    bundleDrawerOpen,
+    bundleEstimate,
+    bundleSizeTier,
+    isEstimatingBundle,
+    isExportingBundle,
+    lastBundleExport,
+    bundleExportError,
+    onToggleBundleDrawer,
+    onCloseBundleDrawer,
+    onToggleLessonInBundle,
+    onRemoveLessonFromBundle,
+    onReorderBundle,
+    onClearBundle,
+    onExportBundleZip,
+    onDismissBundleExportResult,
+    onClearBundleExportError,
     onDismissError,
     onDismissLessonSaveError,
   }: Props = $props();
@@ -582,6 +623,29 @@
           <Plus class="h-3.5 w-3.5" />
           <span>New Lesson</span>
         </button>
+
+        <!-- Collapsible Weekly Bundle toggle with live count badge -->
+        <button
+          type="button"
+          aria-label="Toggle Bundle drawer"
+          aria-expanded={bundleDrawerOpen}
+          onclick={onToggleBundleDrawer}
+          class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition {bundleDrawerOpen
+            ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+            : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'}"
+        >
+          <Package class="h-3.5 w-3.5 {bundleItems.length > 0 ? 'text-emerald-600' : 'text-slate-400'}" />
+          <span>Bundle</span>
+          <span
+            data-testid="bundle-count-badge"
+            class="inline-flex min-w-[18px] items-center justify-center rounded-full px-1.5 py-0.2 text-[10px] font-bold {bundleItems.length >
+            0
+              ? 'bg-emerald-500 text-white'
+              : 'bg-slate-100 text-slate-500'}"
+          >
+            {bundleItems.length}
+          </span>
+        </button>
       </div>
     </header>
 
@@ -620,57 +684,64 @@
       </div>
     {/if}
 
-    <!-- Main scrollable canvas -->
-    <main class="flex-1 overflow-y-auto p-6">
-      {#if activeLesson}
-        <LessonDetail
-          lesson={activeLesson}
-          {themes}
-          {tags}
-          backLabel={sectionHeading}
-          isSaving={isSavingLesson}
-          {isImportingAssets}
-          saveError={lessonSaveError}
-          onBack={onCloseLesson}
-          {onUpdateLesson}
-          {onSetLessonThemes}
-          {onAttachTag}
-          {onDetachTag}
-          {onDeleteLesson}
-          {onAddProp}
-          {onUpdateProp}
-          {onReorderProps}
-          {onDeleteProp}
-          {onPickAndImportAssets}
-          {onImportAssets}
-          {onSetLessonCoverAsset}
-          {onDeleteAsset}
-          {onOpenAssetInDefaultApp}
-          {onRevealAssetInFinder}
-          {onSubscribeFileDrop}
-          {resolveAssetUrl}
-          onDismissSaveError={onDismissLessonSaveError}
-        />
-      {:else if lessons.length > 0}
-        {#if viewMode === 'grid'}
-          <LessonGrid
-            {lessons}
+    <!-- Main scrollable canvas + collapsible right-side Bundle drawer -->
+    <div class="flex min-h-0 flex-1 overflow-hidden">
+      <main class="min-w-0 flex-1 overflow-y-auto p-6">
+        {#if activeLesson}
+          <LessonDetail
+            lesson={activeLesson}
             {themes}
+            {tags}
+            backLabel={sectionHeading}
+            isSaving={isSavingLesson}
+            {isImportingAssets}
+            saveError={lessonSaveError}
+            isInBundle={bundleLessonIds.includes(activeLesson.id)}
+            onToggleInBundle={() => onToggleLessonInBundle(activeLesson)}
+            onBack={onCloseLesson}
+            {onUpdateLesson}
+            {onSetLessonThemes}
+            {onAttachTag}
+            {onDetachTag}
+            {onDeleteLesson}
+            {onAddProp}
+            {onUpdateProp}
+            {onReorderProps}
+            {onDeleteProp}
+            {onPickAndImportAssets}
+            {onImportAssets}
+            {onSetLessonCoverAsset}
+            {onDeleteAsset}
+            {onOpenAssetInDefaultApp}
+            {onRevealAssetInFinder}
+            {onSubscribeFileDrop}
             {resolveAssetUrl}
-            activeTagId={activeTag?.id ?? null}
-            onOpenLesson={(id) => void onOpenLesson(id)}
-            onSelectTag={(tagId) => void onSelectTag(tagId)}
+            onDismissSaveError={onDismissLessonSaveError}
           />
+        {:else if lessons.length > 0}
+          {#if viewMode === 'grid'}
+            <LessonGrid
+              {lessons}
+              {themes}
+              {resolveAssetUrl}
+              {bundleLessonIds}
+              activeTagId={activeTag?.id ?? null}
+              onOpenLesson={(id) => void onOpenLesson(id)}
+              onSelectTag={(tagId) => void onSelectTag(tagId)}
+              {onToggleLessonInBundle}
+            />
+          {:else}
+            <LessonList
+              {lessons}
+              {themes}
+              {bundleLessonIds}
+              activeTagId={activeTag?.id ?? null}
+              onOpenLesson={(id) => void onOpenLesson(id)}
+              onSelectTag={(tagId) => void onSelectTag(tagId)}
+              {onToggleLessonInBundle}
+            />
+          {/if}
         {:else}
-          <LessonList
-            {lessons}
-            {themes}
-            activeTagId={activeTag?.id ?? null}
-            onOpenLesson={(id) => void onOpenLesson(id)}
-            onSelectTag={(tagId) => void onSelectTag(tagId)}
-          />
-        {/if}
-      {:else}
         <!-- Clean empty state canvas -->
         <div class="flex h-full min-h-[360px] flex-col items-center justify-center p-4">
           <div class="max-w-md text-center">
@@ -782,7 +853,28 @@
           </div>
         </div>
       {/if}
-    </main>
+      </main>
+
+      {#if bundleDrawerOpen}
+        <BundleDrawer
+          items={bundleItems}
+          estimate={bundleEstimate}
+          sizeTier={bundleSizeTier}
+          isEstimating={isEstimatingBundle}
+          isExporting={isExportingBundle}
+          lastExport={lastBundleExport}
+          exportError={bundleExportError}
+          {resolveAssetUrl}
+          onReorder={onReorderBundle}
+          onRemove={onRemoveLessonFromBundle}
+          onClearAll={onClearBundle}
+          onExport={onExportBundleZip}
+          onClose={onCloseBundleDrawer}
+          onDismissExportResult={onDismissBundleExportResult}
+          onClearExportError={onClearBundleExportError}
+        />
+      {/if}
+    </div>
   </div>
 </div>
 

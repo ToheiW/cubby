@@ -1,4 +1,6 @@
 import type {
+  BundleExportResult,
+  BundleSizeEstimate,
   CreateLessonInput,
   CreateThemeInput,
   FileDropEvent,
@@ -60,4 +62,6 @@ export interface VaultAdapter {
   deleteAsset(assetId: string): Promise<void>;
   openAssetInDefaultApp(assetId: string): Promise<void>;
   revealAssetInFinder(assetId: string): Promise<void>;
+  estimateBundleSize(lessonIds: string[]): Promise<BundleSizeEstimate>;
+  exportBundleZip(lessonIds: string[]): Promise<BundleExportResult>;
 }

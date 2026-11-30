@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { BookOpen, Hash } from 'lucide-svelte';
+  import { BookOpen, Check, Hash, PackagePlus } from 'lucide-svelte';
   import type { LessonSummary, Theme } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import AssetThumbnail from './AssetThumbnail.svelte';
@@ -10,13 +10,25 @@
     themes: Theme[];
     resolveAssetUrl: (relativePath: string) => string;
     activeTagId: string | null;
+    bundleLessonIds: string[];
     onOpenLesson: (id: string) => void;
     onSelectTag: (tagId: string) => void;
+    onToggleLessonInBundle: (lesson: LessonSummary) => void | Promise<void>;
   }
 
-  let { lessons, themes, resolveAssetUrl, activeTagId, onOpenLesson, onSelectTag }: Props = $props();
+  let {
+    lessons,
+    themes,
+    resolveAssetUrl,
+    activeTagId,
+    bundleLessonIds,
+    onOpenLesson,
+    onSelectTag,
+    onToggleLessonInBundle,
+  }: Props = $props();
 
   const themeById = $derived(new Map(themes.map((theme) => [theme.id, theme])));
+  const bundleIdSet = $derived(new Set(bundleLessonIds));
 
   function resolveThemes(themeIds: string[]): Theme[] {
     const resolved: Theme[] = [];
@@ -46,6 +58,7 @@
 >
   {#each lessons as lesson (lesson.id)}
     {@const assignedThemes = resolveThemes(lesson.themeIds)}
+    {@const inBundle = bundleIdSet.has(lesson.id)}
     <div
       role="button"
       tabindex="0"
@@ -71,6 +84,31 @@
             <BookOpen class="h-5 w-5" />
           </div>
         {/if}
+
+        <!-- Quick one-click Bundle toggle -->
+        <button
+          type="button"
+          aria-label={inBundle
+            ? `Remove ${lesson.title} from Bundle`
+            : `Add ${lesson.title} to Bundle`}
+          aria-pressed={inBundle}
+          title={inBundle ? 'In Weekly Bundle (click to remove)' : 'Add to Weekly Bundle'}
+          onclick={(e) => {
+            e.stopPropagation();
+            void onToggleLessonInBundle(lesson);
+          }}
+          class="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold shadow-sm backdrop-blur-xs transition {inBundle
+            ? 'bg-emerald-500 text-white hover:bg-emerald-600'
+            : 'bg-white/90 text-slate-700 ring-1 ring-slate-200/80 hover:bg-white hover:text-emerald-700'}"
+        >
+          {#if inBundle}
+            <Check class="h-3.5 w-3.5" />
+            <span>In Bundle</span>
+          {:else}
+            <PackagePlus class="h-3.5 w-3.5" />
+            <span>Bundle</span>
+          {/if}
+        </button>
       </div>
 
       <!-- Card body -->

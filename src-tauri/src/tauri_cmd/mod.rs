@@ -10,7 +10,9 @@ use crate::db::{
     Theme, UpdateLessonInput, UpdateThemeInput,
 };
 use crate::vault::config::VaultConfigStore;
-use crate::vault::{ImportAssetsResult, Vault, VaultInfo};
+use crate::vault::{
+    BundleExportResult, BundleSizeEstimate, ImportAssetsResult, Vault, VaultInfo,
+};
 
 pub struct AppState {
     pub vault: Mutex<Option<Vault>>,
@@ -551,4 +553,53 @@ pub fn reveal_asset_in_finder(
     app.opener()
         .reveal_item_in_dir(&path)
         .map_err(|e| format!("Failed to reveal Asset in Finder: {e}"))
+}
+
+#[tauri::command]
+pub fn estimate_bundle_size(
+    state: State<'_, AppState>,
+    lesson_ids: Vec<String>,
+) -> Result<BundleSizeEstimate, String> {
+    let guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_ref()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    vault
+        .estimate_bundle_size(&lesson_ids)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn export_bundle_zip(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    lesson_ids: Vec<String>,
+) -> Result<BundleExportResult, String> {
+    let downloads_dir = app
+        .path()
+        .download_dir()
+        .map_err(|e| format!("Failed to resolve Downloads directory: {e}"))?;
+    let date_str = chrono::Local::now().format("%Y-%m-%d").to_string();
+
+    let result = {
+        let guard = state
+            .vault
+            .lock()
+            .map_err(|_| "Application state lock poisoned".to_string())?;
+        let vault = guard
+            .as_ref()
+            .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+        vault
+            .export_bundle_to_dir(&lesson_ids, &downloads_dir, &date_str)
+            .map_err(|e| e.to_string())?
+    };
+
+    app.opener()
+        .reveal_item_in_dir(&result.zip_path)
+        .map_err(|e| format!("Exported Bundle to {}, but failed to reveal in Finder: {e}", result.zip_path))?;
+
+    Ok(result)
 }

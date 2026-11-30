@@ -1688,3 +1688,223 @@ describe('Thumbnails, Cover selection & Quick Preview modal', () => {
     expect(within(otherModal).getByRole('button', { name: /reveal in finder/i })).toBeInTheDocument();
   });
 });
+
+describe('Weekly Bundle drawer & WeChat ZIP export', () => {
+  it('queues Lessons across Themes from Grid, List, and Detail views into the collapsible Bundle drawer, reorders, shows green/amber/red WeChat tiers, and exports with missing-file warnings', async () => {
+    const user = userEvent.setup();
+    const MB = 1024 * 1024;
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/BundleVault',
+          name: 'BundleVault',
+          themeCount: 2,
+          lessonCount: 3,
+          assetCount: 4,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/BundleVault',
+      themesByVault: {
+        '/Users/teacher/BundleVault': [
+          {
+            id: 't-senses',
+            name: 'The Senses',
+            icon: 'ear',
+            color: 'amber',
+            sortOrder: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 't-weather',
+            name: 'Weather',
+            icon: 'sun',
+            color: 'sky',
+            sortOrder: 1,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      lessonsByVault: {
+        '/Users/teacher/BundleVault': [
+          {
+            id: 'l-senses',
+            title: 'Sound Matching',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: ['t-senses'],
+            tags: [],
+            props: [],
+            assets: [
+              {
+                id: 'a-1',
+                lessonId: 'l-senses',
+                filename: 'poster.png',
+                relativePath: 'assets/l-senses/poster.png',
+                mimeType: 'image/png',
+                kind: 'image',
+                sizeBytes: 30 * MB,
+                isMissing: false,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 'l-rain',
+            title: 'Rainstorm Pack',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: ['t-weather'],
+            tags: [],
+            props: [],
+            assets: [
+              {
+                id: 'a-2',
+                lessonId: 'l-rain',
+                filename: 'storm.mp3',
+                relativePath: 'assets/l-rain/storm.mp3',
+                mimeType: 'audio/mpeg',
+                kind: 'audio',
+                sizeBytes: 90 * MB,
+                isMissing: false,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 'l-season',
+            title: 'Seasons Giant Pack',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: ['t-weather'],
+            tags: [],
+            props: [],
+            assets: [
+              {
+                id: 'a-3',
+                lessonId: 'l-season',
+                filename: 'giant.zip',
+                relativePath: 'assets/l-season/giant.zip',
+                mimeType: 'application/octet-stream',
+                kind: 'other',
+                sizeBytes: 100 * MB,
+                isMissing: false,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+              {
+                id: 'a-missing',
+                lessonId: 'l-season',
+                filename: 'missing_cutouts.pdf',
+                relativePath: 'assets/l-season/missing_cutouts.pdf',
+                mimeType: 'application/pdf',
+                kind: 'pdf',
+                sizeBytes: 2 * MB,
+                isMissing: true,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+
+    render(App, { adapter });
+
+    // Top-bar Bundle toggle button shows 0 initially and drawer is closed
+    const bundleToggle = await screen.findByRole('button', { name: /toggle bundle drawer/i });
+    expect(within(bundleToggle).getByText('0')).toBeInTheDocument();
+    expect(screen.queryByTestId('bundle-drawer')).not.toBeInTheDocument();
+
+    // 1. Add Sound Matching from Grid view (under The Senses Theme) -> green tier
+    await user.click(screen.getByRole('button', { name: 'The Senses' }));
+    await screen.findByText('Sound Matching');
+    await user.click(screen.getByRole('button', { name: /add sound matching to bundle/i }));
+    expect(within(bundleToggle).getByText('1')).toBeInTheDocument();
+
+    // Open Bundle drawer -> verify green WeChat size badge
+    await user.click(bundleToggle);
+    const drawer = await screen.findByTestId('bundle-drawer');
+    await waitFor(() => {
+      expect(within(drawer).getByTestId('bundle-size-indicator')).toHaveAttribute(
+        'data-tier',
+        'green'
+      );
+    });
+
+    // 2. Switch to Weather Theme & List view, add Rainstorm Pack -> amber tier (120 MB)
+    await user.click(screen.getByRole('button', { name: 'Weather' }));
+    await user.click(screen.getByRole('button', { name: /list view/i }));
+    await screen.findByTestId('lesson-list');
+    await user.click(screen.getByRole('button', { name: /add rainstorm pack to bundle/i }));
+    expect(within(bundleToggle).getByText('2')).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(within(drawer).getByTestId('bundle-size-indicator')).toHaveAttribute(
+        'data-tier',
+        'amber'
+      );
+    });
+
+    // 3. Open Seasons Giant Pack detail view -> Bundle drawer remains accessible; add from detail header -> red tier (> 200 MB)
+    await user.click(screen.getByText('Seasons Giant Pack'));
+    await screen.findByLabelText(/lesson title/i);
+    expect(screen.getByTestId('bundle-drawer')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /add seasons giant pack to bundle/i }));
+    expect(within(bundleToggle).getByText('3')).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(within(drawer).getByTestId('bundle-size-indicator')).toHaveAttribute(
+        'data-tier',
+        'red'
+      );
+    });
+
+    // Drag to reorder inside Bundle drawer: move Seasons Giant Pack (index 2) before Sound Matching (index 0)
+    const itemsBefore = within(drawer).getAllByTestId('bundle-queue-item');
+    expect(itemsBefore.map((el) => el.getAttribute('data-lesson-id'))).toEqual([
+      'l-senses',
+      'l-rain',
+      'l-season',
+    ]);
+    await fireEvent.dragStart(itemsBefore[2]);
+    await fireEvent.dragOver(itemsBefore[0]);
+    await fireEvent.drop(itemsBefore[0]);
+    await fireEvent.dragEnd(itemsBefore[2]);
+
+    const itemsAfter = within(drawer).getAllByTestId('bundle-queue-item');
+    expect(itemsAfter.map((el) => el.getAttribute('data-lesson-id'))).toEqual([
+      'l-season',
+      'l-senses',
+      'l-rain',
+    ]);
+
+    // Export button is NOT disabled even in red > 200 MB state
+    const exportBtn = within(drawer).getByRole('button', { name: /export \.zip for wechat/i });
+    expect(exportBtn).not.toBeDisabled();
+    await user.click(exportBtn);
+
+    await waitFor(() => {
+      expect(adapter.getExportedBundleCalls()).toEqual([['l-season', 'l-senses', 'l-rain']]);
+    });
+
+    // Export success + missing-file warning are clearly surfaced in the drawer
+    expect(await within(drawer).findByText(/Week_Prep_2026-11-30\.zip/)).toBeInTheDocument();
+    expect(within(drawer).getByText(/missing_cutouts\.pdf/)).toBeInTheDocument();
+
+    // Remove individual item & Clear All
+    await user.click(
+      within(drawer).getByRole('button', { name: /remove rainstorm pack from bundle/i })
+    );
+    expect(within(bundleToggle).getByText('2')).toBeInTheDocument();
+
+    await user.click(within(drawer).getByRole('button', { name: /clear all/i }));
+    expect(within(bundleToggle).getByText('0')).toBeInTheDocument();
+  });
+});

@@ -114,3 +114,27 @@ export interface UpdateLessonInput {
   title?: string;
   aimsMarkdown?: string;
 }
+
+export interface MissingAssetWarning {
+  lessonId: string;
+  lessonTitle: string;
+  assetId: string;
+  filename: string;
+}
+
+export interface BundleSizeEstimate {
+  totalBytes: number;
+  assetCount: number;
+  missingAssets: MissingAssetWarning[];
+}
+
+export interface BundleExportResult {
+  zipPath: string;
+  zipFilename: string;
+  totalBytes: number;
+  lessonCount: number;
+  assetCount: number;
+  missingAssets: MissingAssetWarning[];
+}
+
+export type BundleSizeTier = 'green' | 'amber' | 'red';

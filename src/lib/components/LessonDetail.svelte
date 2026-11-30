@@ -5,6 +5,7 @@
     Check,
     FileText,
     Package,
+    PackagePlus,
     Paperclip,
     Plus,
     Trash2,
@@ -53,6 +54,8 @@
     onRevealAssetInFinder: (assetId: string) => Promise<void>;
     onSubscribeFileDrop: (handler: (event: FileDropEvent) => void) => Promise<() => void>;
     resolveAssetUrl: (relativePath: string) => string;
+    isInBundle: boolean;
+    onToggleInBundle: () => void | Promise<void>;
     onDismissSaveError: () => void;
   }
 
@@ -82,6 +85,8 @@
     onRevealAssetInFinder,
     onSubscribeFileDrop,
     resolveAssetUrl,
+    isInBundle,
+    onToggleInBundle,
     onDismissSaveError,
   }: Props = $props();
 
@@ -206,10 +211,29 @@
       <span>Back to {backLabel}</span>
     </button>
 
-    <div class="flex items-center gap-3">
+    <div class="flex items-center gap-2.5">
       {#if isSaving}
         <span role="status" class="text-xs text-slate-400">Saving…</span>
       {/if}
+      <button
+        type="button"
+        aria-label={isInBundle
+          ? `Remove ${lesson.title} from Bundle`
+          : `Add ${lesson.title} to Bundle`}
+        aria-pressed={isInBundle}
+        onclick={() => void onToggleInBundle()}
+        class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition {isInBundle
+          ? 'bg-emerald-500 text-white shadow-xs hover:bg-emerald-600'
+          : 'border border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700'}"
+      >
+        {#if isInBundle}
+          <Check class="h-3.5 w-3.5" />
+          <span>In Bundle</span>
+        {:else}
+          <PackagePlus class="h-3.5 w-3.5" />
+          <span>Add to Bundle</span>
+        {/if}
+      </button>
       <button
         type="button"
         onclick={() => (deleteDialogOpen = true)}

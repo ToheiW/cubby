@@ -1,12 +1,15 @@
 import type {
   Asset,
   AssetKind,
+  BundleExportResult,
+  BundleSizeEstimate,
   CreateLessonInput,
   CreateThemeInput,
   FileDropEvent,
   ImportAssetsResult,
   LessonDetail,
   LessonSummary,
+  MissingAssetWarning,
   NavSelection,
   PropItem,
   StartupVaultState,
@@ -154,6 +157,9 @@ export class InMemoryVaultAdapter implements VaultAdapter {
   private nextId = 1;
   private updateLessonError: string | null = null;
   private importAssetsError: string | null = null;
+  private bundleExportError: string | null = null;
+  private exportedBundleCalls: string[][] = [];
+  private exportSequence = 0;
 
   constructor(options: InMemoryVaultAdapterOptions = {}) {
     for (const vault of options.existingVaults ?? []) {
@@ -229,6 +235,14 @@ export class InMemoryVaultAdapter implements VaultAdapter {
 
   setImportAssetsError(message: string | null): void {
     this.importAssetsError = message;
+  }
+
+  setBundleExportError(message: string | null): void {
+    this.bundleExportError = message;
+  }
+
+  getExportedBundleCalls(): string[][] {
+    return this.exportedBundleCalls.map((ids) => [...ids]);
   }
 
   markAssetMissing(assetId: string, missing = true): void {
@@ -906,5 +920,80 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       throw new Error(`Asset file is missing from disk: ${asset.relativePath}`);
     }
     this.revealedAssetIds.push(assetId);
+  }
+
+  async estimateBundleSize(lessonIds: string[]): Promise<BundleSizeEstimate> {
+    const vaultPath = this.requireActiveVaultPath();
+    const lessons = this.getVaultLessonsRef(vaultPath);
+    const seen = new Set<string>();
+    let totalBytes = 0;
+    let assetCount = 0;
+    const missingAssets: MissingAssetWarning[] = [];
+    let includedLessons = 0;
+
+    for (const lessonId of lessonIds) {
+      if (seen.has(lessonId)) {
+        continue;
+      }
+      seen.add(lessonId);
+      const lesson = lessons.find((l) => l.id === lessonId);
+      if (!lesson) {
+        throw new Error(`Lesson not found: ${lessonId}`);
+      }
+      includedLessons += 1;
+      totalBytes += 1024;
+      for (const asset of lesson.assets) {
+        if (asset.isMissing) {
+          missingAssets.push({
+            lessonId: lesson.id,
+            lessonTitle: lesson.title,
+            assetId: asset.id,
+            filename: asset.filename,
+          });
+        } else {
+          totalBytes += Math.max(0, asset.sizeBytes);
+          assetCount += 1;
+        }
+      }
+    }
+
+    if (includedLessons > 0) {
+      totalBytes += 512;
+    }
+
+    return {
+      totalBytes,
+      assetCount,
+      missingAssets,
+    };
+  }
+
+  async exportBundleZip(lessonIds: string[]): Promise<BundleExportResult> {
+    if (this.bundleExportError) {
+      throw new Error(this.bundleExportError);
+    }
+    if (lessonIds.length === 0) {
+      throw new Error('Cannot export an empty Bundle');
+    }
+
+    const estimate = await this.estimateBundleSize(lessonIds);
+    const uniqueIds = Array.from(new Set(lessonIds));
+    this.exportedBundleCalls.push(uniqueIds);
+    this.exportSequence += 1;
+
+    const dateStr = '2026-11-30';
+    const zipFilename =
+      this.exportSequence === 1
+        ? `Week_Prep_${dateStr}.zip`
+        : `Week_Prep_${dateStr}-${this.exportSequence}.zip`;
+
+    return {
+      zipPath: `/Users/teacher/Downloads/${zipFilename}`,
+      zipFilename,
+      totalBytes: estimate.totalBytes,
+      lessonCount: uniqueIds.length,
+      assetCount: estimate.assetCount,
+      missingAssets: estimate.missingAssets,
+    };
   }
 }
