@@ -8,14 +8,25 @@
   interface Props {
     assets: Asset[];
     themes: Theme[];
+    selectedAssetIds?: string[];
+    onToggleAssetSelection?: (assetId: string) => void;
     resolveAssetUrl: (relativePath: string) => string;
     onInspectAsset: (asset: Asset) => void;
     onRequestDeleteAsset: (asset: Asset) => void;
   }
 
-  let { assets, themes, resolveAssetUrl, onInspectAsset, onRequestDeleteAsset }: Props = $props();
+  let {
+    assets,
+    themes,
+    selectedAssetIds = [],
+    onToggleAssetSelection,
+    resolveAssetUrl,
+    onInspectAsset,
+    onRequestDeleteAsset,
+  }: Props = $props();
 
   const themeById = $derived(new Map(themes.map((t) => [t.id, t])));
+  const selectedSet = $derived(new Set(selectedAssetIds));
 
   function getThemesForAsset(asset: Asset): Theme[] {
     return asset.themeIds
@@ -44,10 +55,24 @@
       {@const assetThemes = getThemesForAsset(asset)}
       {@const hasNotes = asset.notesMarkdown.trim().length > 0}
       {@const lessonCount = asset.lessonIds.length}
+      {@const isSelected = selectedSet.has(asset.id)}
       <li
         data-testid="asset-row-{asset.id}"
-        class="group flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition hover:bg-slate-50/80"
+        class="group flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition {isSelected
+          ? 'bg-emerald-50/50 hover:bg-emerald-50/70'
+          : 'hover:bg-slate-50/80'}"
       >
+        <label class="flex shrink-0 cursor-pointer items-center justify-center">
+          <input
+            type="checkbox"
+            aria-label="Select {asset.title}"
+            checked={isSelected}
+            onclick={(e) => e.stopPropagation()}
+            onchange={() => onToggleAssetSelection?.(asset.id)}
+            class="h-4 w-4 cursor-pointer rounded border-slate-300 accent-emerald-600"
+          />
+        </label>
+
         <button
           type="button"
           aria-label="Inspect {asset.title}"

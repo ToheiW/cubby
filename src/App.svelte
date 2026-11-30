@@ -37,6 +37,8 @@
     assetFilterTagIds={vaultStore.assetFilterTagIds}
     assetFilterKind={vaultStore.assetFilterKind}
     assetUnusedOnly={vaultStore.assetUnusedOnly}
+    selectedAssetIds={vaultStore.selectedAssetIds}
+    isRunningBulkAction={vaultStore.isRunningBulkAction}
     activeLesson={vaultStore.activeLesson}
     inspectedAsset={vaultStore.inspectedAsset}
     inspectedAssetLessons={vaultStore.inspectedAssetLessons}
@@ -63,6 +65,13 @@
     onSelectAssetFilterKind={(kind) => vaultStore.setAssetFilterKind(kind)}
     onToggleAssetUnusedOnly={() => vaultStore.toggleAssetUnusedOnly()}
     onClearAssetFilters={() => vaultStore.clearAssetFilters()}
+    onToggleAssetSelection={(assetId) => vaultStore.toggleAssetSelection(assetId)}
+    onClearAssetSelection={() => vaultStore.clearSelectedAssets()}
+    onCreateLessonFromSelectedAssets={() => vaultStore.createLessonFromSelectedAssets()}
+    onLinkSelectedAssetsToLesson={(lessonId) => vaultStore.linkSelectedAssetsToLesson(lessonId)}
+    onBulkAddAssetMetadata={(tagNames, themeIds) =>
+      vaultStore.bulkAddAssetMetadata(tagNames, themeIds)}
+    onListAllLessons={() => vaultStore.listAllLessons()}
     onSearchChange={(query) => vaultStore.setSearchQuery(query)}
     onClearSearch={() => vaultStore.clearSearch()}
     onSearchAllLessons={() => vaultStore.searchAllLessons()}

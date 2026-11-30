@@ -3057,3 +3057,242 @@ describe('Text Assets, Asset Inspector Drawer, live sync & Vault deletion (Ticke
     expect(await adapter.listTags()).toEqual([]);
   });
 });
+
+describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson & bulk Tag/Theme', () => {
+  function createBulkTestAdapter() {
+    return new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/InspirationVault',
+          name: 'InspirationVault',
+          themeCount: 2,
+          lessonCount: 1,
+          assetCount: 3,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/InspirationVault',
+      themesByVault: {
+        '/Users/teacher/InspirationVault': [
+          {
+            id: 't-christmas',
+            name: 'Christmas',
+            icon: 'sparkles',
+            color: 'rose',
+            sortOrder: 0,
+            lessonCount: 1,
+            assetCount: 2,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 't-weather',
+            name: 'Weather',
+            icon: 'sun',
+            color: 'sky',
+            sortOrder: 1,
+            lessonCount: 0,
+            assetCount: 1,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      lessonsByVault: {
+        '/Users/teacher/InspirationVault': [
+          {
+            id: 'l-christmas-party',
+            title: 'Christmas Party Lesson',
+            aimsMarkdown: 'Celebrate together.',
+            coverAssetId: null,
+            themeIds: ['t-christmas'],
+            tags: [],
+            props: [],
+            assets: [
+              {
+                id: 'a-tree-pdf',
+                title: 'Origami Paper Tree',
+                notesMarkdown: 'Fold along the gold dotted line.',
+                filename: 'scan_04_final.pdf',
+                relativePath: 'assets/a-tree-pdf/scan_04_final.pdf',
+                mimeType: 'application/pdf',
+                kind: 'pdf',
+                sizeBytes: 2048,
+                themeIds: ['t-christmas'],
+                tags: [
+                  { id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' },
+                  { id: 'tag-preschool', name: 'Preschool', createdAt: '2026-01-01T00:00:01Z' },
+                ],
+                createdAt: '2026-01-01T00:00:00Z',
+                updatedAt: '2026-01-04T00:00:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-04T00:00:00Z',
+          },
+        ],
+      },
+      assetsByVault: {
+        '/Users/teacher/InspirationVault': [
+          {
+            id: 'a-freeze-game',
+            title: 'Christmas Freeze Dance',
+            notesMarkdown: 'Freeze whenever sleigh bells stop.',
+            filename: null,
+            relativePath: null,
+            mimeType: 'text/markdown',
+            kind: 'text',
+            sizeBytes: 0,
+            themeIds: ['t-christmas'],
+            tags: [{ id: 'tag-game', name: 'Game', createdAt: '2026-01-01T00:00:02Z' }],
+            lessonIds: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-03T00:00:00Z',
+          },
+          {
+            id: 'a-rain-audio',
+            title: 'Raindrop Rhythm Track',
+            notesMarkdown: 'Soft rainfall loop.',
+            filename: 'raindrop_loop.mp3',
+            relativePath: 'assets/a-rain-audio/raindrop_loop.mp3',
+            mimeType: 'audio/mpeg',
+            kind: 'audio',
+            sizeBytes: 4096,
+            themeIds: ['t-weather'],
+            tags: [{ id: 'tag-song', name: 'Song', createdAt: '2026-01-01T00:00:03Z' }],
+            lessonIds: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-02T00:00:00Z',
+          },
+        ],
+      },
+    });
+  }
+
+  it('persists selection across Tag, kind, Unused, search, and view-mode changes and creates a Lesson with inherited Theme, ordered Assets, and union of Tags', async () => {
+    const user = userEvent.setup();
+    const adapter = createBulkTestAdapter();
+    render(App, { props: { adapter } });
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /^Christmas$/i }));
+    await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
+
+    // Filter to #Craft and check Origami Paper Tree
+    const filterBar = await screen.findByTestId('asset-filter-bar');
+    await user.click(within(filterBar).getByRole('button', { name: /#?Craft/i }));
+    const treeCheckbox = await screen.findByRole('checkbox', {
+      name: /select origami paper tree/i,
+    });
+    await user.click(treeCheckbox);
+    expect(treeCheckbox).toBeChecked();
+
+    // Floating action bar appears with 1 Asset selected
+    const selectionBar = await screen.findByTestId('asset-selection-bar');
+    expect(within(selectionBar).getByText(/1 Asset selected/i)).toBeInTheDocument();
+
+    // Switch filter to #Game -> Origami Paper Tree is hidden, selection persists, check Christmas Freeze Dance
+    await user.click(within(filterBar).getByRole('button', { name: /#?Craft/i }));
+    await user.click(within(filterBar).getByRole('button', { name: /#?Game/i }));
+    const freezeCheckbox = await screen.findByRole('checkbox', {
+      name: /select christmas freeze dance/i,
+    });
+    await user.click(freezeCheckbox);
+    expect(within(selectionBar).getByText(/2 Assets selected/i)).toBeInTheDocument();
+
+    // Switch to List view and clear filters -> both checkboxes remain checked
+    await user.click(within(filterBar).getByRole('button', { name: /clear/i }));
+    await user.click(screen.getByRole('button', { name: /list view/i }));
+    expect(
+      await screen.findByRole('checkbox', { name: /select origami paper tree/i })
+    ).toBeChecked();
+    expect(
+      screen.getByRole('checkbox', { name: /select christmas freeze dance/i })
+    ).toBeChecked();
+
+    // Click Create Lesson -> creates Lesson in Christmas, links both Assets, copies union of Tags, clears selection, opens Lesson detail
+    await user.click(within(selectionBar).getByRole('button', { name: /^Create Lesson$/i }));
+
+    const titleInput = await screen.findByLabelText(/lesson title/i);
+    expect(titleInput).toHaveValue('Untitled Lesson');
+
+    // Lesson detail shows Christmas Theme active, both linked Assets, and union of Tags (#Craft, #Game, #Preschool)
+    expect(screen.getByRole('button', { name: /remove theme christmas/i })).toBeInTheDocument();
+    expect(screen.getByText('Origami Paper Tree')).toBeInTheDocument();
+    expect(screen.getByText('Christmas Freeze Dance')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /remove tag craft/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /remove tag game/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /remove tag preschool/i })).toBeInTheDocument();
+
+    // Selection bar is gone because selection was cleared
+    expect(screen.queryByTestId('asset-selection-bar')).not.toBeInTheDocument();
+  });
+
+  it('links selected Assets idempotently via Add to Existing Lesson searchable picker and supports bulk Add Tags / Themes and Clear', async () => {
+    const user = userEvent.setup();
+    const adapter = createBulkTestAdapter();
+    render(App, { props: { adapter } });
+
+    // Switch to All -> Assets tab
+    await screen.findByText('Christmas Party Lesson');
+    await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
+
+    // Select already-linked Origami Paper Tree + unused Christmas Freeze Dance
+    await user.click(
+      await screen.findByRole('checkbox', { name: /select origami paper tree/i })
+    );
+    await user.click(
+      screen.getByRole('checkbox', { name: /select christmas freeze dance/i })
+    );
+
+    const selectionBar = await screen.findByTestId('asset-selection-bar');
+    expect(within(selectionBar).getByText(/2 Assets selected/i)).toBeInTheDocument();
+
+    // Bulk Add Tags / Themes: add #Holiday tag and Weather theme
+    await user.click(within(selectionBar).getByRole('button', { name: /add tags \/ themes/i }));
+    const bulkModal = await screen.findByRole('dialog', { name: /add tags & themes/i });
+    const tagInput = within(bulkModal).getByLabelText(/add tags/i);
+    await user.type(tagInput, 'Holiday{Enter}');
+    await user.click(within(bulkModal).getByRole('button', { name: /^Weather$/i }));
+    await user.click(within(bulkModal).getByRole('button', { name: /apply to 2 assets/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /add tags & themes/i })).not.toBeInTheDocument();
+    });
+
+    // Both cards now display #Holiday and Weather, and selection is preserved
+    const freezeCard = screen.getByTestId('asset-card-a-freeze-game');
+    expect(within(freezeCard).getByText('Holiday')).toBeInTheDocument();
+    expect(within(freezeCard).getByText('Weather')).toBeInTheDocument();
+    expect(within(screen.getByTestId('asset-selection-bar')).getByText(/2 Assets selected/i)).toBeInTheDocument();
+
+    // Add to Existing Lesson… searchable picker
+    await user.click(
+      within(screen.getByTestId('asset-selection-bar')).getByRole('button', {
+        name: /add to existing lesson/i,
+      })
+    );
+    const pickerDialog = await screen.findByRole('dialog', { name: /add to existing lesson/i });
+    const searchInput = within(pickerDialog).getByRole('searchbox', { name: /search lessons/i });
+    await user.type(searchInput, 'Christmas Party');
+    await user.click(
+      within(pickerDialog).getByRole('button', { name: /christmas party lesson/i })
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('dialog', { name: /add to existing lesson/i })
+      ).not.toBeInTheDocument();
+    });
+
+    // Selection cleared and Freeze Dance now shows 1 Lesson (Origami Paper Tree remains 1 Lesson, not 2!)
+    expect(screen.queryByTestId('asset-selection-bar')).not.toBeInTheDocument();
+    expect(within(screen.getByTestId('asset-card-a-freeze-game')).getByText('1 Lesson')).toBeInTheDocument();
+    expect(within(screen.getByTestId('asset-card-a-tree-pdf')).getByText('1 Lesson')).toBeInTheDocument();
+
+    // Select an Asset again and click Clear
+    await user.click(screen.getByRole('checkbox', { name: /select christmas freeze dance/i }));
+    const barAgain = await screen.findByTestId('asset-selection-bar');
+    await user.click(within(barAgain).getByRole('button', { name: /^Clear$/i }));
+    expect(screen.queryByTestId('asset-selection-bar')).not.toBeInTheDocument();
+  });
+});

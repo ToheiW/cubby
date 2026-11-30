@@ -151,6 +151,92 @@ impl Database {
         self.get_lesson(&id)
     }
 
+    pub fn create_lesson_from_assets(
+        &mut self,
+        asset_ids: &[String],
+        theme_ids: Option<&[String]>,
+    ) -> Result<LessonDetail, DbError> {
+        let unique_asset_ids = dedup_ids(asset_ids);
+        if unique_asset_ids.is_empty() {
+            return Err(DbError::Validation(
+                "Select at least one Asset to create a Lesson.".to_string(),
+            ));
+        }
+
+        let mut selected_assets = Vec::with_capacity(unique_asset_ids.len());
+        for asset_id in &unique_asset_ids {
+            selected_assets.push(self.get_asset(asset_id)?);
+        }
+
+        let resolved_theme_ids = match theme_ids {
+            Some(explicit) => dedup_ids(explicit),
+            None => {
+                // Compute shared Themes (intersection) across all selected Assets,
+                // preserving the first Asset's Theme sort order.
+                let first_themes = &selected_assets[0].theme_ids;
+                first_themes
+                    .iter()
+                    .filter(|tid| {
+                        selected_assets[1..]
+                            .iter()
+                            .all(|asset| asset.theme_ids.iter().any(|other| other == *tid))
+                    })
+                    .cloned()
+                    .collect()
+            }
+        };
+
+        let cover_asset_id = selected_assets
+            .iter()
+            .find(|asset| is_visual_kind(&asset.kind))
+            .map(|asset| asset.id.clone());
+
+        let mut union_tag_ids: Vec<String> = Vec::new();
+        for asset in &selected_assets {
+            for tag in &asset.tags {
+                if !union_tag_ids.contains(&tag.id) {
+                    union_tag_ids.push(tag.id.clone());
+                }
+            }
+        }
+
+        let lesson_id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+
+        let tx = self.conn_mut().transaction()?;
+        tx.execute(
+            "INSERT INTO lessons (id, title, aims_markdown, cover_asset_id, created_at, updated_at)
+             VALUES (?1, ?2, '', ?3, ?4, ?5)",
+            params![lesson_id, DEFAULT_LESSON_TITLE, cover_asset_id, now, now],
+        )?;
+
+        for theme_id in &resolved_theme_ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO lesson_themes (lesson_id, theme_id) VALUES (?1, ?2)",
+                params![lesson_id, theme_id],
+            )?;
+        }
+
+        for (idx, asset_id) in unique_asset_ids.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO lesson_assets (lesson_id, asset_id, sort_order, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![lesson_id, asset_id, idx as i64, now],
+            )?;
+        }
+
+        for tag_id in &union_tag_ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO lesson_tags (lesson_id, tag_id) VALUES (?1, ?2)",
+                params![lesson_id, tag_id],
+            )?;
+        }
+
+        tx.commit()?;
+
+        self.get_lesson(&lesson_id)
+    }
+
     pub fn get_lesson(&self, id: &str) -> Result<LessonDetail, DbError> {
         let row = self
             .conn()
@@ -1168,5 +1254,186 @@ mod tests {
             .expect("search by text asset notes");
         assert_eq!(by_text_notes.len(), 1);
         assert_eq!(by_text_notes[0].id, l_text.summary.id);
+    }
+
+    #[test]
+    fn creates_lesson_from_assets_with_explicit_or_shared_themes_order_cover_and_tag_union() {
+        use crate::db::CreateAssetInput;
+
+        let mut db = Database::open_in_memory().expect("in memory db");
+        let christmas = db
+            .create_theme(CreateThemeInput {
+                name: "Christmas".to_string(),
+                icon: "sparkles".to_string(),
+                color: "rose".to_string(),
+            })
+            .expect("create christmas");
+        let winter = db
+            .create_theme(CreateThemeInput {
+                name: "Winter".to_string(),
+                icon: "snowflake".to_string(),
+                color: "sky".to_string(),
+            })
+            .expect("create winter");
+        let music = db
+            .create_theme(CreateThemeInput {
+                name: "Music".to_string(),
+                icon: "music".to_string(),
+                color: "violet".to_string(),
+            })
+            .expect("create music");
+
+        // Seed tags
+        db.conn()
+            .execute_batch(
+                "INSERT INTO tags (id, name, created_at) VALUES
+                    ('tag-game', 'Game', '2026-01-01T00:00:00Z'),
+                    ('tag-worksheet', 'Worksheet', '2026-01-01T00:00:01Z'),
+                    ('tag-craft', 'Craft', '2026-01-01T00:00:02Z');",
+            )
+            .expect("seed tags");
+
+        let text_game = db
+            .insert_asset(CreateAssetInput {
+                id: None,
+                title: "Freeze Dance".to_string(),
+                notes_markdown: "Freeze when music stops".to_string(),
+                filename: None,
+                relative_path: None,
+                mime_type: "text/markdown".to_string(),
+                kind: "text".to_string(),
+                size_bytes: 0,
+                theme_ids: vec![christmas.id.clone(), winter.id.clone()],
+                tag_names: vec![],
+                lesson_id: None,
+            })
+            .expect("insert text game");
+        let pdf_sheet = db
+            .insert_asset(CreateAssetInput {
+                id: None,
+                title: "Tree Worksheet".to_string(),
+                notes_markdown: String::new(),
+                filename: Some("tree.pdf".to_string()),
+                relative_path: Some("assets/a-pdf/tree.pdf".to_string()),
+                mime_type: "application/pdf".to_string(),
+                kind: "pdf".to_string(),
+                size_bytes: 500,
+                theme_ids: vec![christmas.id.clone(), winter.id.clone(), music.id.clone()],
+                tag_names: vec![],
+                lesson_id: None,
+            })
+            .expect("insert pdf sheet");
+        let img_craft = db
+            .insert_asset(CreateAssetInput {
+                id: None,
+                title: "Star Craft".to_string(),
+                notes_markdown: String::new(),
+                filename: Some("star.png".to_string()),
+                relative_path: Some("assets/a-img/star.png".to_string()),
+                mime_type: "image/png".to_string(),
+                kind: "image".to_string(),
+                size_bytes: 800,
+                theme_ids: vec![christmas.id.clone()],
+                tag_names: vec![],
+                lesson_id: None,
+            })
+            .expect("insert img craft");
+
+        db.conn()
+            .execute(
+                "INSERT INTO asset_tags (asset_id, tag_id) VALUES (?1, 'tag-game')",
+                params![text_game.id],
+            )
+            .expect("tag text game");
+        db.conn()
+            .execute(
+                "INSERT INTO asset_tags (asset_id, tag_id) VALUES (?1, 'tag-worksheet'), (?1, 'tag-game')",
+                params![pdf_sheet.id],
+            )
+            .expect("tag pdf sheet");
+        db.conn()
+            .execute(
+                "INSERT INTO asset_tags (asset_id, tag_id) VALUES (?1, 'tag-craft')",
+                params![img_craft.id],
+            )
+            .expect("tag img craft");
+
+        // Rejects empty asset_ids
+        assert!(matches!(
+            db.create_lesson_from_assets(&[], None),
+            Err(DbError::Validation(_))
+        ));
+
+        // Rejects missing asset_id
+        assert!(matches!(
+            db.create_lesson_from_assets(&["nonexistent".to_string()], None),
+            Err(DbError::NotFound(_))
+        ));
+
+        // 1. Explicit theme_ids: preserves selection order, auto-selects first visual Asset as cover, copies union of tags
+        let explicit_lesson = db
+            .create_lesson_from_assets(
+                &[text_game.id.clone(), img_craft.id.clone(), pdf_sheet.id.clone()],
+                Some(&[winter.id.clone()]),
+            )
+            .expect("create with explicit theme");
+
+        assert_eq!(explicit_lesson.summary.title, DEFAULT_LESSON_TITLE);
+        assert_eq!(explicit_lesson.summary.theme_ids, vec![winter.id.clone()]);
+        assert_eq!(
+            explicit_lesson
+                .assets
+                .iter()
+                .map(|a| a.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                text_game.id.as_str(),
+                img_craft.id.as_str(),
+                pdf_sheet.id.as_str()
+            ]
+        );
+        // First visual asset in selection order is img_craft
+        assert_eq!(
+            explicit_lesson.summary.cover_asset_id.as_deref(),
+            Some(img_craft.id.as_str())
+        );
+        assert_eq!(
+            explicit_lesson
+                .summary
+                .cover_asset
+                .as_ref()
+                .map(|a| a.id.as_str()),
+            Some(img_craft.id.as_str())
+        );
+        assert_eq!(
+            explicit_lesson
+                .summary
+                .tags
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Craft", "Game", "Worksheet"]
+        );
+
+        // 2. Unspecified theme_ids (None -> "All" scope): computes intersection of Themes across selected Assets
+        let shared_lesson = db
+            .create_lesson_from_assets(&[text_game.id.clone(), pdf_sheet.id.clone()], None)
+            .expect("create with shared themes");
+        assert_eq!(
+            shared_lesson.summary.theme_ids,
+            vec![christmas.id.clone(), winter.id.clone()]
+        );
+        assert_eq!(
+            shared_lesson.summary.cover_asset_id.as_deref(),
+            Some(pdf_sheet.id.as_str())
+        );
+
+        // 3. Explicit empty theme_ids (Some(&[]) -> "Unassigned" scope): stays Unassigned
+        let unassigned_lesson = db
+            .create_lesson_from_assets(&[text_game.id.clone()], Some(&[]))
+            .expect("create unassigned");
+        assert!(unassigned_lesson.summary.theme_ids.is_empty());
+        assert_eq!(unassigned_lesson.summary.cover_asset_id, None);
+        assert_eq!(unassigned_lesson.summary.cover_asset, None);
     }
 }

@@ -297,6 +297,39 @@ impl Vault {
         Ok(self.db.list_scoped_asset_tags(filter)?)
     }
 
+    pub fn link_assets_to_lesson(
+        &mut self,
+        lesson_id: &str,
+        asset_ids: &[String],
+    ) -> Result<LessonDetail, VaultError> {
+        let detail = self.db.link_assets_to_lesson(lesson_id, asset_ids)?;
+        self.hydrate_lesson_assets(detail)
+    }
+
+    pub fn bulk_add_asset_tags(
+        &mut self,
+        asset_ids: &[String],
+        tag_names: &[String],
+    ) -> Result<Vec<Asset>, VaultError> {
+        let mut assets = self.db.bulk_add_asset_tags(asset_ids, tag_names)?;
+        for asset in &mut assets {
+            self.hydrate_asset(asset);
+        }
+        Ok(assets)
+    }
+
+    pub fn bulk_add_asset_themes(
+        &mut self,
+        asset_ids: &[String],
+        theme_ids: &[String],
+    ) -> Result<Vec<Asset>, VaultError> {
+        let mut assets = self.db.bulk_add_asset_themes(asset_ids, theme_ids)?;
+        for asset in &mut assets {
+            self.hydrate_asset(asset);
+        }
+        Ok(assets)
+    }
+
     pub fn import_assets(
         &mut self,
         lesson_id: &str,
@@ -456,15 +489,6 @@ impl Vault {
                 trashed_original_count: 0,
             })
         }
-    }
-
-    pub fn link_assets_to_lesson(
-        &mut self,
-        lesson_id: &str,
-        asset_ids: &[String],
-    ) -> Result<LessonDetail, VaultError> {
-        let detail = self.db.link_assets_to_lesson(lesson_id, asset_ids)?;
-        self.hydrate_lesson_assets(detail)
     }
 
     pub fn unlink_asset_from_lesson(
@@ -1075,6 +1099,131 @@ mod tests {
                 .map(|a| a.is_missing),
             Some(true)
         );
+    }
+
+    #[test]
+    fn vault_bulk_tags_themes_create_lesson_from_assets_and_link_persist_across_reopen() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("BulkWorkflowVault");
+        let src_dir = dir.path().join("Downloads");
+        fs::create_dir_all(&src_dir).expect("src dir");
+        let pdf_src = src_dir.join("bingo.pdf");
+        fs::write(&pdf_src, b"%PDF-1.4 bingo").expect("write pdf");
+
+        let (created_lesson_id, existing_lesson_id, pdf_id, text_id, christmas_id) = {
+            let mut vault = Vault::create(&vault_root).expect("create vault");
+            let christmas = vault
+                .create_theme(CreateThemeInput {
+                    name: "Christmas".to_string(),
+                    icon: "sparkles".to_string(),
+                    color: "rose".to_string(),
+                })
+                .expect("create christmas");
+            let seed_lesson = vault
+                .create_lesson(CreateLessonInput {
+                    title: "Existing Holiday Plan".to_string(),
+                    theme_ids: vec![christmas.id.clone()],
+                })
+                .expect("create seed lesson");
+
+            let imported = vault
+                .import_assets(&seed_lesson.summary.id, &[pdf_src])
+                .expect("import pdf");
+            let pdf_asset = imported.assets[0].clone();
+
+            let text_asset = vault
+                .db_mut()
+                .insert_asset(CreateAssetInput {
+                    id: None,
+                    title: "Freeze Dance".to_string(),
+                    notes_markdown: "Freeze when bells stop.".to_string(),
+                    filename: None,
+                    relative_path: None,
+                    mime_type: "text/markdown".to_string(),
+                    kind: "text".to_string(),
+                    size_bytes: 0,
+                    theme_ids: vec![],
+                    tag_names: vec![],
+                    lesson_id: None,
+                })
+                .expect("insert text asset");
+
+            // Bulk add Tags and Themes to both Assets
+            let tagged = vault
+                .bulk_add_asset_tags(
+                    &[pdf_asset.id.clone(), text_asset.id.clone()],
+                    &["Worksheet".to_string(), "Game".to_string()],
+                )
+                .expect("bulk tags");
+            assert_eq!(tagged.len(), 2);
+            assert!(!tagged[0].is_missing);
+
+            let themed = vault
+                .bulk_add_asset_themes(
+                    &[pdf_asset.id.clone(), text_asset.id.clone()],
+                    &[christmas.id.clone()],
+                )
+                .expect("bulk themes");
+            assert_eq!(themed[1].theme_ids, vec![christmas.id.clone()]);
+
+            // Create new Lesson from both Assets in [text, pdf] order with shared themes (None)
+            let created = vault
+                .create_lesson_from_assets(&[text_asset.id.clone(), pdf_asset.id.clone()], None)
+                .expect("create lesson from assets");
+            assert_eq!(created.summary.theme_ids, vec![christmas.id.clone()]);
+            assert_eq!(
+                created.assets.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+                vec![text_asset.id.as_str(), pdf_asset.id.as_str()]
+            );
+            assert_eq!(
+                created.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+                Some(pdf_asset.id.as_str())
+            );
+            assert!(!created.summary.cover_asset.as_ref().unwrap().is_missing);
+
+            // Link both Assets to seed_lesson idempotently (pdf_asset is already linked!)
+            let linked = vault
+                .link_assets_to_lesson(
+                    &seed_lesson.summary.id,
+                    &[pdf_asset.id.clone(), text_asset.id.clone()],
+                )
+                .expect("link to existing lesson");
+            assert_eq!(linked.assets.len(), 2);
+
+            (
+                created.summary.id,
+                seed_lesson.summary.id,
+                pdf_asset.id,
+                text_asset.id,
+                christmas.id,
+            )
+        };
+
+        let reopened = Vault::open(&vault_root).expect("reopen vault");
+        let created_detail = reopened.get_lesson(&created_lesson_id).expect("get created");
+        assert_eq!(created_detail.summary.theme_ids, vec![christmas_id]);
+        assert_eq!(
+            created_detail
+                .assets
+                .iter()
+                .map(|a| a.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![text_id.as_str(), pdf_id.as_str()]
+        );
+        assert_eq!(
+            created_detail
+                .summary
+                .tags
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Game", "Worksheet"]
+        );
+
+        let existing_detail = reopened
+            .get_lesson(&existing_lesson_id)
+            .expect("get existing");
+        assert_eq!(existing_detail.assets.len(), 2);
     }
 
     #[test]

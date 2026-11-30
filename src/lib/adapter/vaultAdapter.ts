@@ -52,6 +52,7 @@ export interface VaultAdapter {
   ): Promise<LessonSummary[]>;
   getLesson(id: string): Promise<LessonDetail>;
   createLesson(input: CreateLessonInput): Promise<LessonDetail>;
+  createLessonFromAssets(assetIds: string[], themeIds?: string[] | null): Promise<LessonDetail>;
   updateLesson(input: UpdateLessonInput): Promise<LessonDetail>;
   setLessonThemes(lessonId: string, themeIds: string[]): Promise<LessonDetail>;
   setLessonCoverAsset(lessonId: string, assetId: string | null): Promise<LessonDetail>;
@@ -74,6 +75,8 @@ export interface VaultAdapter {
   importAssets(lessonId: string, sourcePaths: string[]): Promise<ImportAssetsResult>;
   importFileAssets(input: ImportFileAssetsInput): Promise<ImportAssetsResult>;
   linkAssetsToLesson(lessonId: string, assetIds: string[]): Promise<LessonDetail>;
+  bulkAddAssetTags(assetIds: string[], tagNames: string[]): Promise<Asset[]>;
+  bulkAddAssetThemes(assetIds: string[], themeIds: string[]): Promise<Asset[]>;
   unlinkAssetFromLesson(lessonId: string, assetId: string): Promise<LessonDetail>;
   trashOriginalFiles(paths: string[]): Promise<number>;
   deleteAsset(assetId: string): Promise<void>;

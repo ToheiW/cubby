@@ -390,6 +390,17 @@ export function createTauriVaultAdapter(): VaultAdapter {
       return mapLessonDetail(raw);
     },
 
+    async createLessonFromAssets(
+      assetIds: string[],
+      themeIds?: string[] | null
+    ): Promise<LessonDetail> {
+      const raw = await invoke<RawLessonDetail>('create_lesson_from_assets', {
+        assetIds,
+        themeIds: themeIds ?? null,
+      });
+      return mapLessonDetail(raw);
+    },
+
     async updateLesson(input: UpdateLessonInput): Promise<LessonDetail> {
       const raw = await invoke<RawLessonDetail>('update_lesson', {
         id: input.id,
@@ -556,6 +567,22 @@ export function createTauriVaultAdapter(): VaultAdapter {
         assetIds,
       });
       return mapLessonDetail(raw);
+    },
+
+    async bulkAddAssetTags(assetIds: string[], tagNames: string[]): Promise<Asset[]> {
+      const raw = await invoke<RawAsset[]>('bulk_add_asset_tags', {
+        assetIds,
+        tagNames,
+      });
+      return raw.map(mapAsset);
+    },
+
+    async bulkAddAssetThemes(assetIds: string[], themeIds: string[]): Promise<Asset[]> {
+      const raw = await invoke<RawAsset[]>('bulk_add_asset_themes', {
+        assetIds,
+        themeIds,
+      });
+      return raw.map(mapAsset);
     },
 
     async unlinkAssetFromLesson(lessonId: string, assetId: string): Promise<LessonDetail> {
