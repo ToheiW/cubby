@@ -3,8 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
-use crate::db::{Asset, CreateAssetInput, LessonDetail};
+use crate::db::{Asset, AssetFilter, CreateAssetInput, LessonDetail};
 use crate::vault::{Vault, VaultError, VAULT_ASSETS_DIRNAME};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -20,33 +21,6 @@ pub(crate) fn split_filename(filename: &str) -> (&str, Option<&str>) {
         }
     }
     (filename, None)
-}
-
-fn resolve_unique_filename(
-    target_dir: &Path,
-    original_filename: &str,
-    used_lower: &mut HashSet<String>,
-) -> String {
-    let (stem, ext) = split_filename(original_filename);
-
-    let mut attempt: usize = 1;
-    loop {
-        let candidate = if attempt == 1 {
-            original_filename.to_string()
-        } else {
-            match ext {
-                Some(extension) => format!("{stem} ({attempt}).{extension}"),
-                None => format!("{stem} ({attempt})"),
-            }
-        };
-
-        let lower = candidate.to_lowercase();
-        if !used_lower.contains(&lower) && !target_dir.join(&candidate).exists() {
-            used_lower.insert(lower);
-            return candidate;
-        }
-        attempt += 1;
-    }
 }
 
 fn detect_mime_and_kind(filename: &str) -> (&'static str, &'static str) {
@@ -102,9 +76,100 @@ fn normalize_path(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+fn move_file_across_dirs(from: &Path, to: &Path) -> Result<(), std::io::Error> {
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    fs::copy(from, to)?;
+    fs::remove_file(from)?;
+    Ok(())
+}
+
 impl Vault {
+    /// Idempotent disk migration on Vault open: relocates legacy `assets/<lesson_id>/<filename>`
+    /// files into asset-scoped `assets/<asset_id>/<filename>` folders, updates `relative_path`,
+    /// cleans up empty legacy folders, and tolerates externally missing files cleanly.
+    pub(crate) fn migrate_legacy_asset_paths(&self) -> Result<(), VaultError> {
+        let rows: Vec<(String, String, String)> = {
+            let mut stmt = self
+                .db
+                .conn()
+                .prepare(
+                    "SELECT id, filename, relative_path
+                     FROM assets
+                     WHERE kind != 'text' AND filename IS NOT NULL AND relative_path IS NOT NULL",
+                )
+                .map_err(crate::db::DbError::from)?;
+            let mapped = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })
+                .map_err(crate::db::DbError::from)?;
+            mapped
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(crate::db::DbError::from)?
+        };
+
+        let assets_root = self.root.join(VAULT_ASSETS_DIRNAME);
+        let mut legacy_dirs_to_check: HashSet<PathBuf> = HashSet::new();
+
+        for (asset_id, filename, relative_path) in rows {
+            let expected_prefix = format!("{VAULT_ASSETS_DIRNAME}/{asset_id}/");
+            if relative_path.starts_with(&expected_prefix) {
+                continue;
+            }
+
+            let old_full = self.root.join(&relative_path);
+            let new_dir = self.asset_dir(&asset_id);
+            let new_relative = format!("{VAULT_ASSETS_DIRNAME}/{asset_id}/{filename}");
+            let new_full = new_dir.join(&filename);
+
+            if let Some(parent) = old_full.parent() {
+                if parent != assets_root && parent.starts_with(&assets_root) {
+                    legacy_dirs_to_check.insert(parent.to_path_buf());
+                }
+            }
+
+            if old_full.is_file() {
+                fs::create_dir_all(&new_dir)?;
+                if !new_full.exists() {
+                    move_file_across_dirs(&old_full, &new_full)?;
+                } else {
+                    let _ = fs::remove_file(&old_full);
+                }
+            }
+
+            self.db
+                .update_asset_relative_path(&asset_id, &new_relative)?;
+        }
+
+        for legacy_dir in legacy_dirs_to_check {
+            if legacy_dir.is_dir() {
+                if let Ok(mut entries) = fs::read_dir(&legacy_dir) {
+                    if entries.next().is_none() {
+                        let _ = fs::remove_dir(&legacy_dir);
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+
     pub(crate) fn hydrate_asset(&self, asset: &mut Asset) {
-        let full_path = self.root.join(&asset.relative_path);
+        if asset.kind == "text" {
+            asset.is_missing = false;
+            return;
+        }
+        let Some(ref relative_path) = asset.relative_path else {
+            asset.is_missing = false;
+            return;
+        };
+        let full_path = self.root.join(relative_path);
         match fs::metadata(&full_path) {
             Ok(meta) if meta.is_file() => {
                 asset.is_missing = false;
@@ -137,13 +202,31 @@ impl Vault {
         Ok(detail)
     }
 
-    pub fn import_assets(
+    pub fn list_assets(
         &self,
+        filter: AssetFilter,
+        tag_ids: &[String],
+        kind: Option<&str>,
+        unused_only: bool,
+        search_query: Option<&str>,
+    ) -> Result<Vec<Asset>, VaultError> {
+        let mut assets =
+            self.db
+                .list_assets(filter, tag_ids, kind, unused_only, search_query)?;
+        for asset in &mut assets {
+            self.hydrate_asset(asset);
+        }
+        Ok(assets)
+    }
+
+    pub fn import_assets(
+        &mut self,
         lesson_id: &str,
         source_paths: &[PathBuf],
     ) -> Result<ImportAssetsResult, VaultError> {
-        // Verify Lesson exists before touching disk
-        let _ = self.db.get_lesson(lesson_id)?;
+        // Verify Lesson exists and snapshot its current Themes before touching disk
+        let lesson = self.db.get_lesson(lesson_id)?;
+        let snapshot_theme_ids = lesson.summary.theme_ids.clone();
 
         if source_paths.is_empty() {
             return Ok(ImportAssetsResult {
@@ -159,16 +242,6 @@ impl Vault {
             }
         }
 
-        let lesson_dir = self.lesson_assets_dir(lesson_id);
-        fs::create_dir_all(&lesson_dir)?;
-
-        let mut used_lower: HashSet<String> = self
-            .db
-            .list_lesson_assets(lesson_id)?
-            .into_iter()
-            .map(|a| a.filename.to_lowercase())
-            .collect();
-
         let mut created_assets = Vec::with_capacity(source_paths.len());
         let mut verified_originals = Vec::with_capacity(source_paths.len());
 
@@ -177,37 +250,46 @@ impl Vault {
                 .file_name()
                 .and_then(|n| n.to_str())
                 .filter(|n| !n.trim().is_empty())
-                .ok_or_else(|| VaultError::InvalidSourceFile(source_path.clone()))?;
+                .ok_or_else(|| VaultError::InvalidSourceFile(source_path.clone()))?
+                .to_string();
 
-            let final_filename =
-                resolve_unique_filename(&lesson_dir, original_filename, &mut used_lower);
-            let target_path = lesson_dir.join(&final_filename);
+            let asset_id = Uuid::new_v4().to_string();
+            let target_dir = self.asset_dir(&asset_id);
+            fs::create_dir_all(&target_dir)?;
 
+            let target_path = target_dir.join(&original_filename);
             fs::copy(source_path, &target_path)?;
 
             let size_bytes = match fs::metadata(&target_path) {
                 Ok(meta) => meta.len() as i64,
                 Err(err) => {
                     let _ = fs::remove_file(&target_path);
+                    let _ = fs::remove_dir(&target_dir);
                     return Err(VaultError::Io(err));
                 }
             };
 
-            let (mime_type, kind) = detect_mime_and_kind(&final_filename);
-            let relative_path = format!("{VAULT_ASSETS_DIRNAME}/{lesson_id}/{final_filename}");
+            let (mime_type, kind) = detect_mime_and_kind(&original_filename);
+            let relative_path =
+                format!("{VAULT_ASSETS_DIRNAME}/{asset_id}/{original_filename}");
 
             let asset = match self.db.insert_asset(CreateAssetInput {
-                lesson_id: lesson_id.to_string(),
-                filename: final_filename,
-                relative_path,
+                id: Some(asset_id),
+                title: original_filename.clone(),
+                notes_markdown: String::new(),
+                filename: Some(original_filename),
+                relative_path: Some(relative_path),
                 mime_type: mime_type.to_string(),
                 kind: kind.to_string(),
                 size_bytes,
+                theme_ids: snapshot_theme_ids.clone(),
+                lesson_id: Some(lesson_id.to_string()),
             }) {
                 Ok(asset) => asset,
                 Err(err) => {
-                    // Roll back the copied file if DB write fails
+                    // Roll back copied file & empty asset folder if DB write fails
                     let _ = fs::remove_file(&target_path);
+                    let _ = fs::remove_dir(&target_dir);
                     return Err(VaultError::Db(err));
                 }
             };
@@ -227,6 +309,15 @@ impl Vault {
             assets: created_assets,
             verified_original_paths: verified_originals,
         })
+    }
+
+    pub fn unlink_asset_from_lesson(
+        &mut self,
+        lesson_id: &str,
+        asset_id: &str,
+    ) -> Result<LessonDetail, VaultError> {
+        let detail = self.db.unlink_asset_from_lesson(lesson_id, asset_id)?;
+        self.hydrate_lesson_assets(detail)
     }
 
     pub fn trash_original_files(&self, paths: &[PathBuf]) -> Result<usize, VaultError> {
@@ -266,12 +357,21 @@ impl Vault {
         Ok(trashed_count)
     }
 
-    pub fn delete_asset(&self, asset_id: &str) -> Result<Asset, VaultError> {
+    pub fn delete_asset(&mut self, asset_id: &str) -> Result<Asset, VaultError> {
         let existing = self.db.get_asset(asset_id)?;
-        let full_path = self.root.join(&existing.relative_path);
-
-        if full_path.exists() {
-            self.trash.trash_path(&full_path)?;
+        if let Some(ref relative_path) = existing.relative_path {
+            let full_path = self.root.join(relative_path);
+            if full_path.exists() {
+                self.trash.trash_path(&full_path)?;
+            }
+            let asset_dir = self.asset_dir(&existing.id);
+            if asset_dir.is_dir() {
+                if let Ok(mut entries) = fs::read_dir(&asset_dir) {
+                    if entries.next().is_none() {
+                        let _ = fs::remove_dir(&asset_dir);
+                    }
+                }
+            }
         }
 
         let deleted = self.db.delete_asset(asset_id)?;
@@ -280,7 +380,10 @@ impl Vault {
 
     pub fn resolve_asset_path(&self, asset_id: &str) -> Result<PathBuf, VaultError> {
         let existing = self.db.get_asset(asset_id)?;
-        let full_path = self.root.join(&existing.relative_path);
+        let Some(ref relative_path) = existing.relative_path else {
+            return Err(VaultError::AssetFileMissing(PathBuf::from(&existing.title)));
+        };
+        let full_path = self.root.join(relative_path);
         if !full_path.is_file() {
             return Err(VaultError::AssetFileMissing(full_path));
         }
@@ -292,14 +395,121 @@ impl Vault {
 mod tests {
     use std::sync::Arc;
 
+    use rusqlite::Connection;
     use tempfile::TempDir;
 
     use super::*;
-    use crate::db::CreateLessonInput;
+    use crate::db::{CreateLessonInput, CreateThemeInput};
     use crate::vault::trash::FakeTrashAdapter;
+    use crate::vault::VAULT_DB_FILENAME;
 
     #[test]
-    fn imports_files_into_lesson_folder_detects_kind_and_size_and_renames_collisions() {
+    fn migrates_legacy_v1_vault_files_into_asset_scoped_folders_idempotently_and_tolerates_missing_files()
+    {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("LegacyV1Vault");
+        fs::create_dir_all(vault_root.join("assets").join("l1")).expect("create legacy lesson dir");
+
+        // Write one existing file and leave another externally missing
+        let legacy_present = vault_root.join("assets").join("l1").join("bells.pdf");
+        fs::write(&legacy_present, b"%PDF-1.4 bells").expect("write legacy pdf");
+
+        // Build a v1 SQLite database
+        {
+            let db_path = vault_root.join(VAULT_DB_FILENAME);
+            let conn = Connection::open(&db_path).expect("open raw v1 db");
+            conn.pragma_update(None, "foreign_keys", "ON")
+                .expect("fk on");
+            conn.execute_batch(
+                "CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    applied_at TEXT NOT NULL
+                );",
+            )
+            .expect("schema_migrations");
+            conn.execute_batch(include_str!("../db/migrations/0001_initial.sql"))
+                .expect("v1 sql");
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .expect("record v1");
+
+            conn.execute(
+                "INSERT INTO themes (id, name, icon, color, sort_order, created_at, updated_at)
+                 VALUES ('t1', 'Christmas', 'sparkles', 'rose', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .expect("insert theme");
+            conn.execute(
+                "INSERT INTO lessons (id, title, aims_markdown, cover_asset_id, created_at, updated_at)
+                 VALUES ('l1', 'Holiday Lesson', 'Sing', NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .expect("insert lesson");
+            conn.execute(
+                "INSERT INTO lesson_themes (lesson_id, theme_id) VALUES ('l1', 't1')",
+                [],
+            )
+            .expect("link theme");
+            conn.execute(
+                "INSERT INTO assets (id, lesson_id, filename, relative_path, mime_type, kind, size_bytes, created_at)
+                 VALUES ('a1', 'l1', 'bells.pdf', 'assets/l1/bells.pdf', 'application/pdf', 'pdf', 14, '2026-01-01T01:00:00Z'),
+                        ('a2', 'l1', 'missing.png', 'assets/l1/missing.png', 'image/png', 'image', 99, '2026-01-01T02:00:00Z')",
+                [],
+            )
+            .expect("insert legacy assets");
+        }
+
+        // First open migrates schema + disk paths
+        let vault = Vault::open(&vault_root).expect("open and migrate v1 vault");
+        let new_present = vault.root().join("assets").join("a1").join("bells.pdf");
+        assert!(new_present.is_file(), "present file relocated to assets/<asset_id>/");
+        assert_eq!(fs::read(&new_present).expect("read migrated"), b"%PDF-1.4 bells");
+        assert!(
+            !vault.root().join("assets").join("l1").exists(),
+            "empty legacy assets/<lesson_id> folder cleaned up"
+        );
+
+        let assets = vault
+            .list_assets(
+                AssetFilter::Theme {
+                    theme_id: "t1".to_string(),
+                },
+                &[],
+                None,
+                false,
+                None,
+            )
+            .expect("list migrated theme assets");
+        assert_eq!(assets.len(), 2);
+
+        let a1 = assets.iter().find(|a| a.id == "a1").expect("a1");
+        assert_eq!(a1.title, "bells.pdf");
+        assert_eq!(a1.relative_path.as_deref(), Some("assets/a1/bells.pdf"));
+        assert!(!a1.is_missing);
+        assert_eq!(a1.theme_ids, vec!["t1"]);
+        assert_eq!(a1.lesson_ids, vec!["l1"]);
+
+        let a2 = assets.iter().find(|a| a.id == "a2").expect("a2");
+        assert_eq!(a2.relative_path.as_deref(), Some("assets/a2/missing.png"));
+        assert!(a2.is_missing);
+
+        // Second open is completely idempotent
+        drop(vault);
+        let reopened = Vault::open(&vault_root).expect("reopen migrated vault");
+        assert!(reopened.root().join("assets").join("a1").join("bells.pdf").is_file());
+        assert_eq!(
+            reopened
+                .list_assets(AssetFilter::All, &[], None, false, None)
+                .expect("list all")
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn imports_files_into_asset_scoped_folders_and_snapshots_lesson_themes_independently() {
         let dir = TempDir::new().expect("temp dir");
         let vault_root = dir.path().join("AssetVault");
         let source_dir = dir.path().join("Desktop");
@@ -315,10 +525,25 @@ mod tests {
         fs::write(&doc_src, b"docx-bytes").expect("write doc");
 
         let mut vault = Vault::create(&vault_root).expect("create vault");
+        let senses = vault
+            .create_theme(CreateThemeInput {
+                name: "The Senses".to_string(),
+                icon: "ear".to_string(),
+                color: "amber".to_string(),
+            })
+            .expect("create senses");
+        let music = vault
+            .create_theme(CreateThemeInput {
+                name: "Music".to_string(),
+                icon: "music".to_string(),
+                color: "violet".to_string(),
+            })
+            .expect("create music");
+
         let lesson = vault
             .create_lesson(CreateLessonInput {
                 title: "Listening Walk".to_string(),
-                theme_ids: vec![],
+                theme_ids: vec![senses.id.clone()],
             })
             .expect("create lesson");
 
@@ -337,47 +562,65 @@ mod tests {
         assert_eq!(first.assets.len(), 4);
         assert_eq!(first.verified_original_paths.len(), 4);
 
-        assert_eq!(first.assets[0].filename, "worksheet.pdf");
+        assert_eq!(first.assets[0].title, "worksheet.pdf");
+        assert_eq!(first.assets[0].filename.as_deref(), Some("worksheet.pdf"));
+        assert_eq!(
+            first.assets[0].relative_path.as_deref(),
+            Some(format!("assets/{}/worksheet.pdf", first.assets[0].id).as_str())
+        );
         assert_eq!(first.assets[0].kind, "pdf");
         assert_eq!(first.assets[0].mime_type, "application/pdf");
         assert_eq!(first.assets[0].size_bytes, 11);
+        assert_eq!(first.assets[0].theme_ids, vec![senses.id.clone()]);
 
-        assert_eq!(first.assets[1].filename, "flashcard.PNG");
+        assert_eq!(first.assets[1].filename.as_deref(), Some("flashcard.PNG"));
         assert_eq!(first.assets[1].kind, "image");
         assert_eq!(first.assets[1].mime_type, "image/png");
 
-        assert_eq!(first.assets[2].filename, "song.mp3");
+        assert_eq!(first.assets[2].filename.as_deref(), Some("song.mp3"));
         assert_eq!(first.assets[2].kind, "audio");
         assert_eq!(first.assets[2].mime_type, "audio/mpeg");
 
-        assert_eq!(first.assets[3].filename, "template.docx");
+        assert_eq!(first.assets[3].filename.as_deref(), Some("template.docx"));
         assert_eq!(first.assets[3].kind, "other");
+
+        // Changing Lesson's Themes later does NOT mutate the snapshotted Asset Themes
+        vault
+            .set_lesson_themes(&lesson.summary.id, &[music.id.clone()])
+            .expect("change lesson theme");
+        let senses_assets = vault
+            .list_assets(
+                AssetFilter::Theme {
+                    theme_id: senses.id.clone(),
+                },
+                &[],
+                None,
+                false,
+                None,
+            )
+            .expect("list senses assets");
+        assert_eq!(senses_assets.len(), 4);
 
         // Verify original files are untouched (copy-on-import)
         assert!(pdf_src.exists());
 
-        // Import same worksheet.pdf twice more -> automatic (2) and (3) renaming without overwriting v1
+        // Import same worksheet.pdf again with new contents -> stored in its own asset_id folder without overwriting v1
         fs::write(&pdf_src, b"%PDF-1.4 v2-longer").expect("update source pdf");
         let second = vault
             .import_assets(&lesson.summary.id, &[pdf_src.clone()])
-            .expect("import collision 2");
-        assert_eq!(second.assets[0].filename, "worksheet (2).pdf");
+            .expect("import second copy");
+        assert_ne!(second.assets[0].id, first.assets[0].id);
         assert_eq!(second.assets[0].size_bytes, 18);
-
-        fs::write(&pdf_src, b"%PDF-1.4 v3").expect("update source pdf again");
-        let third = vault
-            .import_assets(&lesson.summary.id, &[pdf_src.clone()])
-            .expect("import collision 3");
-        assert_eq!(third.assets[0].filename, "worksheet (3).pdf");
+        assert_eq!(second.assets[0].theme_ids, vec![music.id.clone()]);
 
         // Original copied v1 inside Vault must still have v1 bytes
         let v1_path = vault
-            .lesson_assets_dir(&lesson.summary.id)
-            .join("worksheet.pdf");
+            .root()
+            .join(first.assets[0].relative_path.as_deref().unwrap());
         assert_eq!(fs::read(&v1_path).expect("read v1"), b"%PDF-1.4 v1");
 
         let detail = vault.get_lesson(&lesson.summary.id).expect("get lesson");
-        assert_eq!(detail.assets.len(), 6);
+        assert_eq!(detail.assets.len(), 5);
     }
 
     #[test]
@@ -415,11 +658,11 @@ mod tests {
             .expect("expected db error");
         assert!(matches!(err, VaultError::Db(_)));
 
-        // Copied file must be cleaned up on disk, and source must remain intact
-        let target_path = vault
-            .lesson_assets_dir(&lesson.summary.id)
-            .join("broken.pdf");
-        assert!(!target_path.exists());
+        // Assets directory must have zero leftover folders/files, and source must remain intact
+        let entries: Vec<_> = fs::read_dir(vault.root().join(VAULT_ASSETS_DIRNAME))
+            .expect("read assets dir")
+            .collect();
+        assert!(entries.is_empty());
         assert!(src.exists());
         assert!(vault
             .get_lesson(&lesson.summary.id)
@@ -480,7 +723,9 @@ mod tests {
         assert_eq!(fake_trash.trashed_paths().len(), 1);
 
         // Vault copy must still exist
-        let vault_copy = vault.root().join(&result.assets[0].relative_path);
+        let vault_copy = vault
+            .root()
+            .join(result.assets[0].relative_path.as_deref().unwrap());
         assert!(vault_copy.exists());
     }
 
@@ -515,8 +760,8 @@ mod tests {
         let asset_b = &imported.assets[1];
 
         // Externally remove asset_a from disk and edit asset_b size on disk
-        let path_a = vault.root().join(&asset_a.relative_path);
-        let path_b = vault.root().join(&asset_b.relative_path);
+        let path_a = vault.root().join(asset_a.relative_path.as_deref().unwrap());
+        let path_b = vault.root().join(asset_b.relative_path.as_deref().unwrap());
         fs::remove_file(&path_a).expect("remove a externally");
         fs::write(&path_b, b"bbbb-edited-size").expect("edit b externally");
 
@@ -536,9 +781,11 @@ mod tests {
             path_b
         );
 
-        // Deleting existing asset_b moves Vault file to Trash and removes DB row
+        // Deleting existing asset_b moves Vault file to Trash, cleans empty folder, and removes DB row
+        let b_dir = vault.asset_dir(&asset_b.id);
         vault.delete_asset(&asset_b.id).expect("delete asset b");
         assert!(!path_b.exists());
+        assert!(!b_dir.exists());
         assert_eq!(fake_trash.trashed_paths(), vec![path_b]);
 
         // Deleting already-missing asset_a removes DB row cleanly without crashing
@@ -590,7 +837,10 @@ mod tests {
                 listed[0].cover_asset.as_ref().map(|a| a.id.as_str()),
                 Some(pdf.id.as_str())
             );
-            assert_eq!(listed[0].cover_asset.as_ref().map(|a| a.is_missing), Some(false));
+            assert_eq!(
+                listed[0].cover_asset.as_ref().map(|a| a.is_missing),
+                Some(false)
+            );
 
             // Explicitly set cover to image
             let updated = vault
@@ -605,41 +855,68 @@ mod tests {
         };
 
         // Reopen vault: explicit cover persists
-        let reopened = Vault::open(&vault_root)
+        let mut reopened = Vault::open(&vault_root)
             .expect("reopen")
             .with_trash_adapter(fake_trash.clone());
         let detail = reopened.get_lesson(&lesson_id).expect("get lesson");
-        assert_eq!(detail.summary.cover_asset_id.as_deref(), Some(img_id.as_str()));
+        assert_eq!(
+            detail.summary.cover_asset_id.as_deref(),
+            Some(img_id.as_str())
+        );
         assert_eq!(
             detail.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
             Some(img_id.as_str())
         );
 
-        // Delete explicit cover -> falls back to pdf
-        reopened.delete_asset(&img_id).expect("delete cover img");
-        let after_delete = reopened.get_lesson(&lesson_id).expect("get after delete");
-        assert_eq!(after_delete.summary.cover_asset_id, None);
+        // Unlinking explicit cover falls back to pdf AND keeps img file intact on disk
+        let img_path = reopened
+            .root()
+            .join(reopened.db().get_asset(&img_id).unwrap().relative_path.unwrap());
+        let after_unlink = reopened
+            .unlink_asset_from_lesson(&lesson_id, &img_id)
+            .expect("unlink cover img");
+        assert_eq!(after_unlink.summary.cover_asset_id, None);
         assert_eq!(
-            after_delete.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+            after_unlink
+                .summary
+                .cover_asset
+                .as_ref()
+                .map(|a| a.id.as_str()),
             Some(pdf_id.as_str())
         );
+        assert!(img_path.is_file(), "unlinking must not touch file on disk");
+        assert!(fake_trash.trashed_paths().is_empty());
 
         // Externally remove pdf from disk -> cover_asset.is_missing is hydrated to true on both get & list
-        let pdf_path = reopened
-            .root()
-            .join(&after_delete.summary.cover_asset.as_ref().unwrap().relative_path);
+        let pdf_path = reopened.root().join(
+            after_unlink
+                .summary
+                .cover_asset
+                .as_ref()
+                .unwrap()
+                .relative_path
+                .as_deref()
+                .unwrap(),
+        );
         fs::remove_file(&pdf_path).expect("remove pdf externally");
 
         let detail_missing = reopened.get_lesson(&lesson_id).expect("get missing");
         assert_eq!(
-            detail_missing.summary.cover_asset.as_ref().map(|a| a.is_missing),
+            detail_missing
+                .summary
+                .cover_asset
+                .as_ref()
+                .map(|a| a.is_missing),
             Some(true)
         );
         let listed_missing = reopened
             .list_lessons(crate::db::LessonFilter::All, None, None)
             .expect("list missing");
         assert_eq!(
-            listed_missing[0].cover_asset.as_ref().map(|a| a.is_missing),
+            listed_missing[0]
+                .cover_asset
+                .as_ref()
+                .map(|a| a.is_missing),
             Some(true)
         );
     }

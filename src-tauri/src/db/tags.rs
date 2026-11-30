@@ -20,6 +20,16 @@ fn normalize_tag_name(name: &str) -> Result<String, DbError> {
     Ok(trimmed.to_string())
 }
 
+pub(crate) fn prune_orphan_tags(conn: &rusqlite::Connection) -> Result<(), DbError> {
+    conn.execute(
+        "DELETE FROM tags
+         WHERE NOT EXISTS (SELECT 1 FROM lesson_tags WHERE tag_id = tags.id)
+           AND NOT EXISTS (SELECT 1 FROM asset_tags WHERE tag_id = tags.id)",
+        [],
+    )?;
+    Ok(())
+}
+
 impl Database {
     pub(crate) fn list_lesson_tags(&self, lesson_id: &str) -> Result<Vec<Tag>, DbError> {
         let mut stmt = self.conn().prepare(
@@ -30,6 +40,24 @@ impl Database {
              ORDER BY t.name COLLATE NOCASE ASC, t.created_at ASC",
         )?;
         let rows = stmt.query_map(params![lesson_id], |row| {
+            Ok(Tag {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                created_at: row.get(2)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<Tag>, _>>().map_err(DbError::from)
+    }
+
+    pub(crate) fn list_asset_tags(&self, asset_id: &str) -> Result<Vec<Tag>, DbError> {
+        let mut stmt = self.conn().prepare(
+            "SELECT t.id, t.name, t.created_at
+             FROM asset_tags at
+             INNER JOIN tags t ON t.id = at.tag_id
+             WHERE at.asset_id = ?1
+             ORDER BY t.name COLLATE NOCASE ASC, t.created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![asset_id], |row| {
             Ok(Tag {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -111,12 +139,7 @@ impl Database {
             "DELETE FROM lesson_tags WHERE lesson_id = ?1 AND tag_id = ?2",
             params![lesson_id, tag_id],
         )?;
-        tx.execute(
-            "DELETE FROM tags
-             WHERE id = ?1
-               AND NOT EXISTS (SELECT 1 FROM lesson_tags WHERE tag_id = ?1)",
-            params![tag_id],
-        )?;
+        prune_orphan_tags(&tx)?;
         tx.execute(
             "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
             params![now, lesson_id],
@@ -356,5 +379,57 @@ mod tests {
             .list_lessons(LessonFilter::Unassigned, Some(&songs_id), None)
             .expect("unassigned songs");
         assert!(unassigned_songs.is_empty());
+    }
+
+    #[test]
+    fn shared_tag_orphan_pruning_checks_both_lesson_tags_and_asset_tags() {
+        use crate::db::CreateAssetInput;
+
+        let mut db = Database::open_in_memory().expect("in memory db");
+        let lesson = db
+            .create_lesson(CreateLessonInput {
+                title: "Holiday Game".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson");
+        let asset = db
+            .insert_asset(CreateAssetInput {
+                id: None,
+                title: "Freeze Dance".to_string(),
+                notes_markdown: "Freeze when music stops".to_string(),
+                filename: None,
+                relative_path: None,
+                mime_type: "text/markdown".to_string(),
+                kind: "text".to_string(),
+                size_bytes: 0,
+                theme_ids: vec![],
+                lesson_id: None,
+            })
+            .expect("create text asset");
+
+        // Attach "Game" to lesson and also link it to asset in asset_tags
+        let tagged = db
+            .attach_tag_to_lesson(&lesson.summary.id, "Game")
+            .expect("attach game");
+        let game_tag_id = tagged.summary.tags[0].id.clone();
+        db.conn()
+            .execute(
+                "INSERT INTO asset_tags (asset_id, tag_id) VALUES (?1, ?2)",
+                params![asset.id, game_tag_id],
+            )
+            .expect("attach tag to asset");
+
+        // Detaching from Lesson must NOT prune "Game" because Asset still references it
+        db.detach_tag_from_lesson(&lesson.summary.id, &game_tag_id)
+            .expect("detach from lesson");
+        assert_eq!(db.list_tags().expect("tags").len(), 1);
+
+        // Deleting Lesson must still NOT prune "Game"
+        db.delete_lesson(&lesson.summary.id).expect("delete lesson");
+        assert_eq!(db.list_tags().expect("tags").len(), 1);
+
+        // Deleting the Asset (last reference) MUST prune "Game"
+        db.delete_asset(&asset.id).expect("delete asset");
+        assert!(db.list_tags().expect("tags after asset delete").is_empty());
     }
 }

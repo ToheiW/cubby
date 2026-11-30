@@ -12,6 +12,7 @@ import type {
   ImportAssetsResult,
   LessonDetail,
   LessonSummary,
+  ListAssetsOptions,
   MissingAssetWarning,
   NavSelection,
   PropItem,
@@ -45,6 +46,7 @@ interface RawTheme {
   color: string;
   sort_order: number;
   lesson_count: number;
+  asset_count: number;
   created_at: string;
   updated_at: string;
 }
@@ -65,14 +67,19 @@ interface RawPropItem {
 
 interface RawAsset {
   id: string;
-  lesson_id: string;
-  filename: string;
-  relative_path: string;
+  title: string;
+  notes_markdown: string;
+  filename: string | null;
+  relative_path: string | null;
   mime_type: string;
   kind: AssetKind;
   size_bytes: number;
   is_missing?: boolean;
+  theme_ids: string[];
+  tags: RawTag[];
+  lesson_ids: string[];
   created_at: string;
+  updated_at: string;
 }
 
 interface RawImportAssetsResult {
@@ -137,6 +144,7 @@ function mapTheme(raw: RawTheme): Theme {
     color: raw.color,
     sortOrder: raw.sort_order,
     lessonCount: raw.lesson_count,
+    assetCount: raw.asset_count,
     createdAt: raw.created_at,
     updatedAt: raw.updated_at,
   };
@@ -163,14 +171,19 @@ function mapPropItem(raw: RawPropItem): PropItem {
 function mapAsset(raw: RawAsset): Asset {
   return {
     id: raw.id,
-    lessonId: raw.lesson_id,
+    title: raw.title,
+    notesMarkdown: raw.notes_markdown,
     filename: raw.filename,
     relativePath: raw.relative_path,
     mimeType: raw.mime_type,
     kind: raw.kind,
     sizeBytes: raw.size_bytes,
     isMissing: raw.is_missing ?? false,
+    themeIds: raw.theme_ids,
+    tags: raw.tags.map(mapTag),
+    lessonIds: raw.lesson_ids,
     createdAt: raw.created_at,
+    updatedAt: raw.updated_at,
   };
 }
 
@@ -438,6 +451,18 @@ export function createTauriVaultAdapter(): VaultAdapter {
       await invoke<void>('delete_prop', { id });
     },
 
+    async listAssets(options: ListAssetsOptions): Promise<Asset[]> {
+      const trimmedSearch = options.searchQuery?.trim() ?? '';
+      const raw = await invoke<RawAsset[]>('list_assets', {
+        filter: mapLessonFilter(options.filter),
+        tagIds: options.tagIds ?? [],
+        kind: options.kind ?? null,
+        unusedOnly: options.unusedOnly ?? false,
+        searchQuery: trimmedSearch.length > 0 ? trimmedSearch : null,
+      });
+      return raw.map(mapAsset);
+    },
+
     async importAssets(lessonId: string, sourcePaths: string[]): Promise<ImportAssetsResult> {
       const raw = await invoke<RawImportAssetsResult>('import_assets', {
         lessonId,
@@ -447,6 +472,14 @@ export function createTauriVaultAdapter(): VaultAdapter {
         assets: raw.assets.map(mapAsset),
         verifiedOriginalPaths: raw.verified_original_paths,
       };
+    },
+
+    async unlinkAssetFromLesson(lessonId: string, assetId: string): Promise<LessonDetail> {
+      const raw = await invoke<RawLessonDetail>('unlink_asset_from_lesson', {
+        lessonId,
+        assetId,
+      });
+      return mapLessonDetail(raw);
     },
 
     async trashOriginalFiles(paths: string[]): Promise<number> {

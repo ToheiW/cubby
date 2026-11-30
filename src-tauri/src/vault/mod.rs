@@ -113,17 +113,23 @@ impl Vault {
         let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let db = Database::open(&canonical_root.join(VAULT_DB_FILENAME))?;
 
-        Ok(Self {
+        let vault = Self {
             root: canonical_root,
             db,
             trash: Arc::new(SystemTrashAdapter),
             verified_import_originals: Mutex::new(HashSet::new()),
-        })
+        };
+        vault.migrate_legacy_asset_paths()?;
+        Ok(vault)
     }
 
     pub fn with_trash_adapter(mut self, trash: Arc<dyn TrashAdapter>) -> Self {
         self.trash = trash;
         self
+    }
+
+    pub fn asset_dir(&self, asset_id: &str) -> PathBuf {
+        self.root.join(VAULT_ASSETS_DIRNAME).join(asset_id)
     }
 
     pub fn lesson_assets_dir(&self, lesson_id: &str) -> PathBuf {
@@ -251,14 +257,7 @@ impl Vault {
     }
 
     pub fn delete_lesson(&self, id: &str) -> Result<(), VaultError> {
-        // Ensure lesson exists before touching disk
-        let _ = self.db.get_lesson(id)?;
-
-        let asset_dir = self.lesson_assets_dir(id);
-        if asset_dir.exists() {
-            self.trash.trash_path(&asset_dir)?;
-        }
-
+        // Per ADR-0003, deleting a Lesson NEVER touches Asset files on disk.
         self.db.delete_lesson(id)?;
         Ok(())
     }
@@ -540,78 +539,57 @@ mod tests {
     }
 
     #[test]
-    fn deleting_lesson_removes_db_row_and_moves_asset_folder_to_trash_when_present() {
+    fn deleting_lesson_never_touches_disk_files_and_keeps_assets_in_vault() {
         use crate::vault::trash::FakeTrashAdapter;
 
         let dir = TempDir::new().expect("temp dir");
-        let vault_root = dir.path().join("TrashLessonVault");
+        let vault_root = dir.path().join("PreserveAssetVault");
+        let source_dir = dir.path().join("Desktop");
+        fs::create_dir_all(&source_dir).expect("source dir");
+        let pdf_src = source_dir.join("worksheet.pdf");
+        fs::write(&pdf_src, b"%PDF-1.4 reusable").expect("write pdf");
+
         let fake_trash = Arc::new(FakeTrashAdapter::new());
         let mut vault = Vault::create(&vault_root)
             .expect("create vault")
             .with_trash_adapter(fake_trash.clone());
 
-        let with_assets = vault
-            .create_lesson(CreateLessonInput {
-                title: "Craft Collage".to_string(),
-                theme_ids: vec![],
+        let theme = vault
+            .create_theme(CreateThemeInput {
+                name: "Christmas".to_string(),
+                icon: "sparkles".to_string(),
+                color: "rose".to_string(),
             })
-            .expect("create with_assets");
-        let without_assets = vault
-            .create_lesson(CreateLessonInput {
-                title: "Circle Song".to_string(),
-                theme_ids: vec![],
-            })
-            .expect("create without_assets");
-
-        let asset_dir = vault.lesson_assets_dir(&with_assets.summary.id);
-        std::fs::create_dir_all(&asset_dir).expect("create lesson asset dir");
-        std::fs::write(asset_dir.join("worksheet.pdf"), b"pdf-bytes").expect("write asset file");
-        assert!(asset_dir.exists());
-
-        // Delete lesson WITH assets -> moves asset_dir to Trash and removes DB row
-        vault
-            .delete_lesson(&with_assets.summary.id)
-            .expect("delete lesson with assets");
-        assert!(!asset_dir.exists());
-        assert_eq!(fake_trash.trashed_paths(), vec![asset_dir]);
-        assert!(vault.get_lesson(&with_assets.summary.id).is_err());
-
-        // Delete lesson WITHOUT assets -> removes DB row without invoking Trash
-        vault
-            .delete_lesson(&without_assets.summary.id)
-            .expect("delete lesson without assets");
-        assert_eq!(fake_trash.trashed_paths().len(), 1);
-        assert_eq!(vault.info().expect("info").lesson_count, 0);
-    }
-
-    #[test]
-    fn deleting_lesson_preserves_db_row_if_trash_adapter_fails() {
-        use crate::vault::trash::FakeTrashAdapter;
-
-        let dir = TempDir::new().expect("temp dir");
-        let vault_root = dir.path().join("TrashFailVault");
-        let fake_trash = Arc::new(FakeTrashAdapter::new());
-        fake_trash.set_failure(Some("Permission denied".to_string()));
-        let mut vault = Vault::create(&vault_root)
-            .expect("create vault")
-            .with_trash_adapter(fake_trash);
-
+            .expect("create theme");
         let lesson = vault
             .create_lesson(CreateLessonInput {
-                title: "Protected Lesson".to_string(),
-                theme_ids: vec![],
+                title: "Craft Collage".to_string(),
+                theme_ids: vec![theme.id.clone()],
             })
             .expect("create lesson");
-        let asset_dir = vault.lesson_assets_dir(&lesson.summary.id);
-        std::fs::create_dir_all(&asset_dir).expect("create asset dir");
 
-        let err = vault
+        let imported = vault
+            .import_assets(&lesson.summary.id, &[pdf_src])
+            .expect("import asset");
+        let asset = &imported.assets[0];
+        let asset_disk_path = vault
+            .root()
+            .join(asset.relative_path.as_deref().unwrap());
+        assert!(asset_disk_path.is_file());
+
+        // Delete Lesson -> DB lesson row is removed, but Trash is never called and Asset stays intact on disk & in Vault
+        vault
             .delete_lesson(&lesson.summary.id)
-            .err()
-            .expect("expected trash error");
-        assert!(matches!(err, VaultError::Trash(_)));
-        assert!(asset_dir.exists());
-        assert!(vault.get_lesson(&lesson.summary.id).is_ok());
+            .expect("delete lesson");
+        assert!(fake_trash.trashed_paths().is_empty());
+        assert!(asset_disk_path.is_file());
+        assert!(vault.get_lesson(&lesson.summary.id).is_err());
+
+        let remaining_asset = vault.db().get_asset(&asset.id).expect("asset still in vault");
+        assert!(remaining_asset.lesson_ids.is_empty());
+        assert_eq!(remaining_asset.theme_ids, vec![theme.id]);
+        assert_eq!(vault.info().expect("info").lesson_count, 0);
+        assert_eq!(vault.info().expect("info").asset_count, 1);
     }
 
     #[test]

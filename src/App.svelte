@@ -30,10 +30,12 @@
     themes={vaultStore.themes}
     tags={vaultStore.tags}
     lessons={vaultStore.lessons}
+    assets={vaultStore.assets}
     activeTheme={vaultStore.activeTheme}
     activeTag={vaultStore.activeTag}
     activeLesson={vaultStore.activeLesson}
     navSelection={vaultStore.navSelection}
+    activeTab={vaultStore.activeTab}
     viewMode={vaultStore.viewMode}
     searchQuery={vaultStore.searchQuery}
     errorMessage={vaultStore.errorMessage}
@@ -44,6 +46,7 @@
     isTrashingOriginals={vaultStore.isTrashingOriginals}
     isBusy={vaultStore.isBusy}
     onSelectNav={(selection) => vaultStore.selectNav(selection)}
+    onSelectTab={(tab) => vaultStore.setActiveTab(tab)}
     onSelectTag={(tagId) => vaultStore.selectTagFilter(tagId)}
     onClearTagFilter={() => vaultStore.clearTagFilter()}
     onSearchChange={(query) => vaultStore.setSearchQuery(query)}
@@ -73,7 +76,7 @@
     onSetLessonCoverAsset={(lessonId, assetId) => vaultStore.setLessonCoverAsset(lessonId, assetId)}
     onTrashPendingOriginals={() => vaultStore.trashPendingOriginals()}
     onDismissTrashOriginalsToast={() => vaultStore.dismissTrashOriginalsToast()}
-    onDeleteAsset={(assetId) => vaultStore.deleteAsset(assetId)}
+    onUnlinkAsset={(lessonId, assetId) => vaultStore.unlinkAssetFromLesson(lessonId, assetId)}
     onOpenAssetInDefaultApp={(assetId) => vaultStore.openAssetInDefaultApp(assetId)}
     onRevealAssetInFinder={(assetId) => vaultStore.revealAssetInFinder(assetId)}
     onSubscribeFileDrop={(handler) => vaultStore.subscribeFileDrop(handler)}

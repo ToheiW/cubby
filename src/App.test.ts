@@ -21,7 +21,7 @@ describe('App walking skeleton & Vault picker flows', () => {
 
     const switcher = await screen.findByRole('button', { name: /switch vault/i });
     expect(switcher).toHaveTextContent('MyTeachingVault');
-    expect(screen.getByRole('button', { name: /all lessons/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^All$/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /unassigned/i })).toBeInTheDocument();
     expect(screen.getByText(/your vault is empty/i)).toBeInTheDocument();
   });
@@ -184,12 +184,12 @@ describe('Theme management & sidebar navigation', () => {
     expect(musicBtn).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('heading', { level: 1, name: 'Music & Rhythm' })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /all lessons/i }));
-    expect(screen.getByRole('button', { name: /all lessons/i })).toHaveAttribute(
+    await user.click(screen.getByRole('button', { name: /^All$/i }));
+    expect(screen.getByRole('button', { name: /^All$/i })).toHaveAttribute(
       'aria-current',
       'page'
     );
-    expect(screen.getByRole('heading', { level: 1, name: 'All Lessons' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'All' })).toBeInTheDocument();
   });
 
   it('edits an existing Theme name, icon, and color accent', async () => {
@@ -273,7 +273,7 @@ describe('Theme management & sidebar navigation', () => {
     await user.click(within(dialog).getByRole('button', { name: /^delete theme$/i }));
 
     expect(screen.queryByRole('button', { name: 'Weather & Seasons' })).not.toBeInTheDocument();
-    expect(screen.getByRole('heading', { level: 1, name: 'All Lessons' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'All' })).toBeInTheDocument();
     expect((await adapter.listThemes()).map((t) => t.name)).toEqual(['The Senses']);
   });
 });
@@ -361,8 +361,8 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
     // Should be pre-linked to The Senses
     expect(screen.getByRole('button', { name: /remove theme the senses/i })).toBeInTheDocument();
 
-    // Go back to All Lessons and create an unassigned Lesson
-    await user.click(screen.getByRole('button', { name: /all lessons/i }));
+    // Go back to All and create an unassigned Lesson
+    await user.click(screen.getByRole('button', { name: /^All$/i }));
     await user.click(screen.getByRole('button', { name: /new lesson/i }));
 
     await screen.findByLabelText(/lesson title/i);
@@ -471,7 +471,7 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
     // Edit title without firing blur, then immediately click a sidebar view within the 350ms debounce window
     fireEvent.input(titleInput, { target: { value: 'Flushed On Sidebar Nav' } });
     const sidebarNav = screen.getByRole('navigation', { name: /vault navigation/i });
-    fireEvent.click(within(sidebarNav).getByRole('button', { name: /^all lessons$/i }));
+    fireEvent.click(within(sidebarNav).getByRole('button', { name: /^all$/i }));
 
     await waitFor(async () => {
       const persisted = await adapter.getLesson('l-2');
@@ -769,8 +769,8 @@ describe('Freeform Tags, inline autocomplete & pill filtering', () => {
       expect(within(unassignedGrid).queryByText('Texture Collage')).not.toBeInTheDocument();
     });
 
-    // Clear active Tag filter chip -> returns to unfiltered All Lessons when we switch to All
-    await user.click(within(nav).getByRole('button', { name: /all lessons/i }));
+    // Clear active Tag filter chip -> returns to unfiltered All when we switch to All
+    await user.click(within(nav).getByRole('button', { name: /^All$/i }));
     await user.click(screen.getByRole('button', { name: /clear tag filter/i }));
     expect(screen.queryByTestId('active-tag-filter')).not.toBeInTheDocument();
 
@@ -880,7 +880,7 @@ describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
 
     // Edit via toolbar (convert first heading to Heading 3) and immediately click Back to verify flush
     await user.click(within(aimsSlot).getByRole('button', { name: /heading 3/i }));
-    await user.click(screen.getByRole('button', { name: /back to all lessons/i }));
+    await user.click(screen.getByRole('button', { name: /back to all/i }));
 
     await waitFor(
       async () => {
@@ -914,7 +914,7 @@ describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
     expect(newEditor).not.toHaveTextContent('Aims');
 
     // Go back and open Lesson 2
-    await user.click(screen.getByRole('button', { name: /back to all lessons/i }));
+    await user.click(screen.getByRole('button', { name: /back to all/i }));
     await user.click(await screen.findByText('Texture Mystery Box'));
 
     const aimsSlot2 = container.querySelector('[data-slot="lesson-aims"]') as HTMLElement;
@@ -1237,16 +1237,20 @@ describe('Copy-on-import Assets, duplicate renaming & post-import Trash toast', 
     expect(adapter.getOpenedAssetIds()).toEqual(['a-existing']);
     expect(adapter.getRevealedAssetIds()).toEqual(['a-existing']);
 
-    // Delete healthy Asset -> moves Vault file to Trash and removes tile
-    await user.click(within(healthyTile).getByRole('button', { name: /delete poster\.png/i }));
+    // Unlink healthy Asset -> removes tile from Lesson without trashing the Vault file
+    await user.click(
+      within(healthyTile).getByRole('button', { name: /unlink poster\.png from lesson/i })
+    );
     await waitFor(() => {
       expect(screen.queryByText('poster.png')).not.toBeInTheDocument();
     });
-    expect(adapter.getTrashedAssetIds()).toEqual(['a-existing']);
+    expect(adapter.getTrashedAssetIds()).toEqual([]);
 
-    // Missing Asset can still be deleted cleanly
+    // Missing Asset can still be unlinked cleanly
     await user.click(
-      within(missingTile).getByRole('button', { name: /delete moved-worksheet\.pdf/i })
+      within(missingTile).getByRole('button', {
+        name: /unlink moved-worksheet\.pdf from lesson/i,
+      })
     );
     await waitFor(() => {
       expect(screen.queryByText('moved-worksheet.pdf')).not.toBeInTheDocument();
@@ -1463,7 +1467,7 @@ describe('Multi-field instant search across the Vault', () => {
     await user.click(searchAllButtons[0]);
 
     await waitFor(() => {
-      expect(screen.getByRole('heading', { name: 'All Lessons' })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'All' })).toBeInTheDocument();
       expect(screen.getByText('Listening Walk')).toBeInTheDocument();
     });
     expect(searchInput).toHaveValue('Tambourine');
@@ -1629,20 +1633,22 @@ describe('Thumbnails, Cover selection & Quick Preview modal', () => {
     });
 
     // Return to grid -> Lesson card cover now displays flashcard.png
-    await user.click(screen.getByRole('button', { name: /back to all lessons/i }));
+    await user.click(screen.getByRole('button', { name: /back to all/i }));
     const updatedGrid = await screen.findByTestId('lesson-grid');
     const newCoverImg = await within(updatedGrid).findByRole('img', { name: /flashcard\.png/i });
     expect(newCoverImg.getAttribute('src')).toContain('asset://');
 
-    // Reopen Lesson and delete flashcard.png -> cover falls back to worksheet.pdf
+    // Reopen Lesson and unlink flashcard.png -> cover falls back to worksheet.pdf
     await user.click(screen.getByText('Visual Senses Pack'));
     const imgTileAgain = await screen.findByTestId('asset-tile-a-img');
-    await user.click(within(imgTileAgain).getByRole('button', { name: /delete flashcard\.png/i }));
+    await user.click(
+      within(imgTileAgain).getByRole('button', { name: /unlink flashcard\.png from lesson/i })
+    );
     await waitFor(() => {
       expect(screen.queryByTestId('asset-tile-a-img')).not.toBeInTheDocument();
     });
 
-    await user.click(screen.getByRole('button', { name: /back to all lessons/i }));
+    await user.click(screen.getByRole('button', { name: /back to all/i }));
     const fallbackGrid = await screen.findByTestId('lesson-grid');
     expect(await within(fallbackGrid).findByRole('img', { name: /worksheet\.pdf/i })).toBeInTheDocument();
   });
@@ -1957,5 +1963,148 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
 
     await user.click(within(drawer).getByRole('button', { name: /clear all/i }));
     expect(within(bundleToggle).getByText('0')).toBeInTheDocument();
+  });
+});
+
+describe('Reusable Assets, Lessons | Assets Theme switcher & Unlink workflow', () => {
+  it('switches between Lessons and Assets across All, Unassigned, and Themes in Grid/List views, unlinks Assets inside Lesson detail, and confirms safe Theme deletion', async () => {
+    const user = userEvent.setup();
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/HolidayVault',
+          name: 'HolidayVault',
+          themeCount: 1,
+          lessonCount: 1,
+          assetCount: 2,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/HolidayVault',
+      themesByVault: {
+        '/Users/teacher/HolidayVault': [
+          {
+            id: 't-christmas',
+            name: 'Christmas',
+            icon: 'sparkles',
+            color: 'rose',
+            sortOrder: 0,
+            lessonCount: 1,
+            assetCount: 1,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      lessonsByVault: {
+        '/Users/teacher/HolidayVault': [
+          {
+            id: 'l-jingle',
+            title: 'Jingle Bells Circle',
+            aimsMarkdown: '',
+            coverAssetId: 'a-star',
+            themeIds: ['t-christmas'],
+            tags: [],
+            props: [],
+            assets: [
+              {
+                id: 'a-star',
+                title: 'Star Craft Template',
+                notesMarkdown: 'Fold along the dotted line.',
+                filename: 'star.png',
+                relativePath: 'assets/a-star/star.png',
+                mimeType: 'image/png',
+                kind: 'image',
+                sizeBytes: 2048,
+                isMissing: false,
+                themeIds: ['t-christmas'],
+                tags: [{ id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' }],
+                lessonIds: ['l-jingle'],
+                createdAt: '2026-01-01T00:00:00Z',
+                updatedAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      assetsByVault: {
+        '/Users/teacher/HolidayVault': [
+          {
+            id: 'a-game',
+            title: 'Freeze Dance Game',
+            notesMarkdown: 'Stop moving whenever the bells pause.',
+            filename: null,
+            relativePath: null,
+            mimeType: 'text/markdown',
+            kind: 'text',
+            sizeBytes: 0,
+            isMissing: false,
+            themeIds: [],
+            tags: [{ id: 'tag-game', name: 'Game', createdAt: '2026-01-01T00:00:00Z' }],
+            lessonIds: [],
+            createdAt: '2026-01-01T00:01:00Z',
+            updatedAt: '2026-01-01T00:01:00Z',
+          },
+        ],
+      },
+    });
+
+    render(App, { props: { adapter } });
+
+    // Sidebar has "All" (renamed from "All Lessons") and header has Lessons | Assets tabs
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    expect(within(nav).getByRole('button', { name: /^All$/i })).toBeInTheDocument();
+
+    const tablist = screen.getByRole('tablist', { name: /workspace view/i });
+    const lessonsTab = within(tablist).getByRole('tab', { name: /^Lessons$/i });
+    const assetsTab = within(tablist).getByRole('tab', { name: /^Assets$/i });
+    expect(lessonsTab).toHaveAttribute('aria-selected', 'true');
+
+    // Switch to Assets tab under All -> shows both Star Craft Template (1 Lesson, Craft, notes) and Freeze Dance Game (0 Lessons, Game)
+    await user.click(assetsTab);
+    expect(assetsTab).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByText('Star Craft Template')).toBeInTheDocument();
+    expect(screen.getByText('Freeze Dance Game')).toBeInTheDocument();
+    expect(screen.getByText(/1 Lesson/i)).toBeInTheDocument();
+    expect(screen.getByText(/Unused/i)).toBeInTheDocument();
+
+    // Toggle List view on Assets tab
+    await user.click(screen.getByRole('button', { name: /list view/i }));
+    expect(screen.getByTestId('asset-list')).toBeInTheDocument();
+    expect(screen.getByText('Star Craft Template')).toBeInTheDocument();
+
+    // Switch to Unassigned -> only Freeze Dance Game appears
+    await user.click(within(nav).getByRole('button', { name: /unassigned/i }));
+    await waitFor(() => {
+      expect(screen.queryByText('Star Craft Template')).not.toBeInTheDocument();
+    });
+    expect(screen.getByText('Freeze Dance Game')).toBeInTheDocument();
+
+    // Switch to Christmas -> only Star Craft Template appears
+    await user.click(within(nav).getByRole('button', { name: /^Christmas$/i }));
+    expect(await screen.findByText('Star Craft Template')).toBeInTheDocument();
+    expect(screen.queryByText('Freeze Dance Game')).not.toBeInTheDocument();
+
+    // Switch back to Lessons, open Jingle Bells Circle, unlink Star Craft Template -> stays in Assets tab!
+    await user.click(lessonsTab);
+    await user.click(await screen.findByText('Jingle Bells Circle'));
+    await user.click(
+      await screen.findByRole('button', { name: /unlink star craft template from lesson/i })
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('asset-tile-a-star')).not.toBeInTheDocument();
+    });
+    expect(adapter.getTrashedAssetIds()).toEqual([]);
+
+    // Switch to Assets tab -> Star Craft Template is still in Christmas with Unused badge
+    await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
+    expect(await screen.findByText('Star Craft Template')).toBeInTheDocument();
+
+    // Open Delete Theme dialog -> copy mentions both Lessons and Assets remain safe
+    await user.click(screen.getByRole('button', { name: /delete theme christmas/i }));
+    const deleteDialog = await screen.findByRole('dialog');
+    expect(within(deleteDialog).getByText(/lessons and assets/i)).toBeInTheDocument();
   });
 });

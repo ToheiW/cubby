@@ -4,7 +4,7 @@
     ExternalLink,
     FolderOpen,
     Image,
-    Trash2,
+    Unlink,
     Upload,
   } from 'lucide-svelte';
   import type { Asset, FileDropEvent, ImportAssetsResult, LessonDetail } from '$lib/types';
@@ -21,7 +21,7 @@
     onPickAndImportAssets: (lessonId: string) => Promise<ImportAssetsResult | null>;
     onImportAssets: (lessonId: string, sourcePaths: string[]) => Promise<ImportAssetsResult | null>;
     onSetCoverAsset: (lessonId: string, assetId: string | null) => Promise<LessonDetail | null>;
-    onDeleteAsset: (assetId: string) => Promise<boolean>;
+    onUnlinkAsset: (lessonId: string, assetId: string) => Promise<boolean>;
     onOpenAssetInDefaultApp: (assetId: string) => Promise<void>;
     onRevealAssetInFinder: (assetId: string) => Promise<void>;
     onSubscribeFileDrop: (handler: (event: FileDropEvent) => void) => Promise<() => void>;
@@ -36,14 +36,14 @@
     onPickAndImportAssets,
     onImportAssets,
     onSetCoverAsset,
-    onDeleteAsset,
+    onUnlinkAsset,
     onOpenAssetInDefaultApp,
     onRevealAssetInFinder,
     onSubscribeFileDrop,
   }: Props = $props();
 
   let isDragOver = $state(false);
-  let deletingAssetId = $state<string | null>(null);
+  let unlinkingAssetId = $state<string | null>(null);
   let settingCoverAssetId = $state<string | null>(null);
   let previewAssetId = $state<string | null>(null);
   let lastLessonId = $state<string | null>(null);
@@ -109,15 +109,15 @@
     }
   }
 
-  async function handleDelete(assetId: string) {
-    deletingAssetId = assetId;
+  async function handleUnlink(assetId: string) {
+    unlinkingAssetId = assetId;
     try {
-      const deleted = await onDeleteAsset(assetId);
-      if (deleted && previewAssetId === assetId) {
+      const unlinked = await onUnlinkAsset(lessonId, assetId);
+      if (unlinked && previewAssetId === assetId) {
         previewAssetId = null;
       }
     } finally {
-      deletingAssetId = null;
+      unlinkingAssetId = null;
     }
   }
 </script>
@@ -169,6 +169,7 @@
   {#if assets.length > 0}
     <ul class="grid grid-cols-1 gap-3 sm:grid-cols-2">
       {#each assets as asset (asset.id)}
+        {@const displayName = asset.title || asset.filename || 'Asset'}
         {@const isCurrentCover = coverAssetId === asset.id}
         {@const canSetAsCover = isVisualAsset(asset) && !asset.isMissing && !isCurrentCover}
         <li
@@ -179,7 +180,7 @@
         >
           <button
             type="button"
-            aria-label="Preview {asset.filename}"
+            aria-label="Preview {displayName}"
             onclick={() => (previewAssetId = asset.id)}
             class="flex min-w-0 flex-1 items-start gap-3 text-left focus:outline-none"
           >
@@ -188,11 +189,15 @@
             </div>
 
             <div class="min-w-0 flex-1">
-              <p class="truncate text-sm font-medium text-slate-900" title={asset.filename}>
-                {asset.filename}
+              <p class="truncate text-sm font-medium text-slate-900" title={displayName}>
+                {displayName}
               </p>
               <div class="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-                <span>{formatBytes(asset.sizeBytes)}</span>
+                {#if asset.kind === 'text'}
+                  <span>Activity note</span>
+                {:else}
+                  <span>{formatBytes(asset.sizeBytes)}</span>
+                {/if}
                 {#if isCurrentCover && !asset.isMissing}
                   <span
                     class="inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200/70"
@@ -217,7 +222,7 @@
               <button
                 type="button"
                 disabled={settingCoverAssetId === asset.id}
-                aria-label="Set {asset.filename} as Cover"
+                aria-label="Set {displayName} as Cover"
                 title="Set as Cover"
                 onclick={() => void handleSetCover(asset.id)}
                 class="rounded-lg p-1.5 text-slate-500 transition hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-40"
@@ -227,8 +232,8 @@
             {/if}
             <button
               type="button"
-              disabled={asset.isMissing}
-              aria-label="Open {asset.filename} in Default App"
+              disabled={asset.isMissing || !asset.relativePath}
+              aria-label="Open {displayName} in Default App"
               title={asset.isMissing ? 'File is missing from disk' : 'Open in Default App'}
               onclick={() => void onOpenAssetInDefaultApp(asset.id)}
               class="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
@@ -237,8 +242,8 @@
             </button>
             <button
               type="button"
-              disabled={asset.isMissing}
-              aria-label="Reveal {asset.filename} in Finder"
+              disabled={asset.isMissing || !asset.relativePath}
+              aria-label="Reveal {displayName} in Finder"
               title={asset.isMissing ? 'File is missing from disk' : 'Reveal in Finder'}
               onclick={() => void onRevealAssetInFinder(asset.id)}
               class="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
@@ -247,13 +252,13 @@
             </button>
             <button
               type="button"
-              disabled={deletingAssetId === asset.id}
-              aria-label="Delete {asset.filename}"
-              title="Move Asset to Trash"
-              onclick={() => void handleDelete(asset.id)}
-              class="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40"
+              disabled={unlinkingAssetId === asset.id}
+              aria-label="Unlink {displayName} from Lesson"
+              title="Unlink from Lesson"
+              onclick={() => void handleUnlink(asset.id)}
+              class="rounded-lg p-1.5 text-slate-400 transition hover:bg-amber-50 hover:text-amber-700 disabled:opacity-40"
             >
-              <Trash2 class="h-4 w-4" />
+              <Unlink class="h-4 w-4" />
             </button>
           </div>
         </li>

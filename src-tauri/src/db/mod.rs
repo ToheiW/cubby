@@ -10,9 +10,9 @@ use std::path::Path;
 use rusqlite::Connection;
 use thiserror::Error;
 
-pub use assets::CreateAssetInput;
+pub use assets::{Asset, AssetFilter, CreateAssetInput};
 pub use lessons::{
-    Asset, CreateLessonInput, LessonDetail, LessonFilter, LessonSummary, UpdateLessonInput,
+    CreateLessonInput, LessonDetail, LessonFilter, LessonSummary, UpdateLessonInput,
 };
 pub use props::PropItem;
 pub use tags::Tag;
@@ -186,5 +186,129 @@ mod tests {
             .collect::<Result<_, _>>()
             .expect("collect columns");
         assert!(!columns.iter().any(|c| c == "is_checked"));
+    }
+
+    #[test]
+    fn migrates_v1_database_to_v2_reusable_assets_preserving_covers_links_and_themes() {
+        let dir = TempDir::new().expect("temp dir");
+        let db_path = dir.path().join("legacy_v1.db");
+
+        // Build a genuine v1 database using only 0001_initial.sql
+        {
+            let conn = Connection::open(&db_path).expect("open raw v1");
+            conn.pragma_update(None, "foreign_keys", "ON").expect("fk on");
+            conn.execute_batch(
+                "CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    applied_at TEXT NOT NULL
+                );",
+            )
+            .expect("create schema_migrations");
+            conn.execute_batch(include_str!("migrations/0001_initial.sql"))
+                .expect("apply v1 sql");
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .expect("record v1");
+
+            conn.execute(
+                "INSERT INTO themes (id, name, icon, color, sort_order, created_at, updated_at)
+                 VALUES ('t1', 'Christmas', 'sparkles', 'rose', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+                        ('t2', 'Music', 'music', 'violet', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .expect("insert themes");
+
+            conn.execute(
+                "INSERT INTO lessons (id, title, aims_markdown, cover_asset_id, created_at, updated_at)
+                 VALUES ('l1', 'Jingle Bells', 'Sing loud', NULL, '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z')",
+                [],
+            )
+            .expect("insert lesson");
+
+            conn.execute(
+                "INSERT INTO lesson_themes (lesson_id, theme_id) VALUES ('l1', 't1'), ('l1', 't2')",
+                [],
+            )
+            .expect("link lesson themes");
+
+            conn.execute(
+                "INSERT INTO assets (id, lesson_id, filename, relative_path, mime_type, kind, size_bytes, created_at)
+                 VALUES ('a1', 'l1', 'bells.pdf', 'assets/l1/bells.pdf', 'application/pdf', 'pdf', 1024, '2026-01-02T01:00:00Z'),
+                        ('a2', 'l1', 'cover.png', 'assets/l1/cover.png', 'image/png', 'image', 2048, '2026-01-02T02:00:00Z')",
+                [],
+            )
+            .expect("insert v1 assets");
+
+            conn.execute(
+                "UPDATE lessons SET cover_asset_id = 'a2' WHERE id = 'l1'",
+                [],
+            )
+            .expect("set explicit cover");
+        }
+
+        // Opening via Database::open must run v2 migration cleanly with FK intact
+        let db = Database::open(&db_path).expect("open and migrate to v2");
+        assert_eq!(db.migration_version().expect("version"), 2);
+        assert!(db.foreign_keys_enabled().expect("fk enabled after migration"));
+
+        let detail = db.get_lesson("l1").expect("get migrated lesson");
+        assert_eq!(detail.summary.cover_asset_id.as_deref(), Some("a2"));
+        assert_eq!(detail.assets.len(), 2);
+        assert_eq!(detail.assets[0].id, "a1");
+        assert_eq!(detail.assets[1].id, "a2");
+
+        // Verify v2 columns and backfilled asset_themes / lesson_assets
+        let (title, notes): (String, String) = db
+            .conn()
+            .query_row(
+                "SELECT title, notes_markdown FROM assets WHERE id = 'a1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("query migrated asset v2 cols");
+        assert_eq!(title, "bells.pdf");
+        assert_eq!(notes, "");
+
+        let asset_theme_count: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM asset_themes WHERE asset_id = 'a1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count backfilled asset_themes");
+        assert_eq!(asset_theme_count, 2);
+    }
+
+    #[test]
+    fn enforces_v2_asset_file_vs_text_check_constraints() {
+        let db = Database::open_in_memory().expect("in memory db");
+
+        // Text asset with NULL filename & relative_path succeeds
+        db.conn()
+            .execute(
+                "INSERT INTO assets (id, title, notes_markdown, filename, relative_path, mime_type, kind, size_bytes, created_at, updated_at)
+                 VALUES ('txt1', 'Freeze Dance', 'Stop when music stops', NULL, NULL, 'text/markdown', 'text', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .expect("insert valid text asset");
+
+        // Text asset with non-null filename must fail CHECK
+        let bad_text = db.conn().execute(
+            "INSERT INTO assets (id, title, notes_markdown, filename, relative_path, mime_type, kind, size_bytes, created_at, updated_at)
+             VALUES ('txt2', 'Bad Text', '', 'bad.txt', NULL, 'text/markdown', 'text', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        );
+        assert!(bad_text.is_err(), "text asset with filename must fail CHECK");
+
+        // File asset with NULL relative_path must fail CHECK
+        let bad_file = db.conn().execute(
+            "INSERT INTO assets (id, title, notes_markdown, filename, relative_path, mime_type, kind, size_bytes, created_at, updated_at)
+             VALUES ('pdf1', 'Bad PDF', '', 'sheet.pdf', NULL, 'application/pdf', 'pdf', 100, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        );
+        assert!(bad_file.is_err(), "file asset without relative_path must fail CHECK");
     }
 }

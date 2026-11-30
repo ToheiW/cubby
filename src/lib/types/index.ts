@@ -19,6 +19,8 @@ export type NavSelection =
 
 export type ViewMode = 'grid' | 'list';
 
+export type WorkspaceTab = 'lessons' | 'assets';
+
 export interface Theme {
   id: string;
   name: string;
@@ -26,6 +28,7 @@ export interface Theme {
   color: string;
   sortOrder: number;
   lessonCount?: number;
+  assetCount?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -57,18 +60,31 @@ export interface PropItem {
   createdAt: string;
 }
 
-export type AssetKind = 'image' | 'pdf' | 'audio' | 'other';
+export type AssetKind = 'image' | 'pdf' | 'audio' | 'text' | 'other';
 
 export interface Asset {
   id: string;
-  lessonId: string;
-  filename: string;
-  relativePath: string;
+  title: string;
+  notesMarkdown: string;
+  filename: string | null;
+  relativePath: string | null;
   mimeType: string;
   kind: AssetKind;
   sizeBytes: number;
   isMissing: boolean;
+  themeIds: string[];
+  tags: Tag[];
+  lessonIds: string[];
   createdAt: string;
+  updatedAt: string;
+}
+
+export interface ListAssetsOptions {
+  filter: NavSelection;
+  tagIds?: string[];
+  kind?: AssetKind | null;
+  unusedOnly?: boolean;
+  searchQuery?: string | null;
 }
 
 export interface ImportAssetsResult {

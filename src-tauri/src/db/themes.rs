@@ -16,6 +16,7 @@ pub struct Theme {
     pub color: String,
     pub sort_order: i64,
     pub lesson_count: usize,
+    pub asset_count: usize,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -56,16 +57,16 @@ impl Database {
     pub fn list_themes(&self) -> Result<Vec<Theme>, DbError> {
         let mut stmt = self.conn().prepare(
             "SELECT t.id, t.name, t.icon, t.color, t.sort_order,
-                    COUNT(lt.lesson_id) AS lesson_count,
+                    (SELECT COUNT(*) FROM lesson_themes lt WHERE lt.theme_id = t.id) AS lesson_count,
+                    (SELECT COUNT(*) FROM asset_themes at WHERE at.theme_id = t.id) AS asset_count,
                     t.created_at, t.updated_at
              FROM themes t
-             LEFT JOIN lesson_themes lt ON lt.theme_id = t.id
-             GROUP BY t.id
              ORDER BY t.sort_order ASC, t.created_at ASC",
         )?;
 
         let rows = stmt.query_map([], |row| {
             let lesson_count: i64 = row.get(5)?;
+            let asset_count: i64 = row.get(6)?;
             Ok(Theme {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -73,8 +74,9 @@ impl Database {
                 color: row.get(3)?,
                 sort_order: row.get(4)?,
                 lesson_count: lesson_count as usize,
-                created_at: row.get(6)?,
-                updated_at: row.get(7)?,
+                asset_count: asset_count as usize,
+                created_at: row.get(7)?,
+                updated_at: row.get(8)?,
             })
         })?;
 
@@ -89,15 +91,15 @@ impl Database {
         self.conn()
             .query_row(
                 "SELECT t.id, t.name, t.icon, t.color, t.sort_order,
-                        COUNT(lt.lesson_id) AS lesson_count,
+                        (SELECT COUNT(*) FROM lesson_themes lt WHERE lt.theme_id = t.id) AS lesson_count,
+                        (SELECT COUNT(*) FROM asset_themes at WHERE at.theme_id = t.id) AS asset_count,
                         t.created_at, t.updated_at
                  FROM themes t
-                 LEFT JOIN lesson_themes lt ON lt.theme_id = t.id
-                 WHERE t.id = ?1
-                 GROUP BY t.id",
+                 WHERE t.id = ?1",
                 params![id],
                 |row| {
                     let lesson_count: i64 = row.get(5)?;
+                    let asset_count: i64 = row.get(6)?;
                     Ok(Theme {
                         id: row.get(0)?,
                         name: row.get(1)?,
@@ -105,8 +107,9 @@ impl Database {
                         color: row.get(3)?,
                         sort_order: row.get(4)?,
                         lesson_count: lesson_count as usize,
-                        created_at: row.get(6)?,
-                        updated_at: row.get(7)?,
+                        asset_count: asset_count as usize,
+                        created_at: row.get(7)?,
+                        updated_at: row.get(8)?,
                     })
                 },
             )
@@ -140,6 +143,7 @@ impl Database {
             color,
             sort_order: next_order,
             lesson_count: 0,
+            asset_count: 0,
             created_at: now.clone(),
             updated_at: now,
         })
@@ -402,5 +406,62 @@ mod tests {
         // Deleting a nonexistent theme returns NotFound
         let missing = db.delete_theme("nonexistent");
         assert!(matches!(missing, Err(DbError::NotFound(_))));
+    }
+
+    #[test]
+    fn theme_counts_expose_accurate_lesson_and_asset_counts_without_cartesian_duplication() {
+        use crate::db::{AssetFilter, CreateAssetInput, CreateLessonInput};
+
+        let mut db = Database::open_in_memory().expect("in memory db");
+        let christmas = db
+            .create_theme(CreateThemeInput {
+                name: "Christmas".to_string(),
+                icon: "sparkles".to_string(),
+                color: "rose".to_string(),
+            })
+            .expect("create christmas");
+
+        // 2 Lessons and 3 Assets in Christmas -> must report 2 and 3 (not 6!)
+        db.create_lesson(CreateLessonInput {
+            title: "L1".to_string(),
+            theme_ids: vec![christmas.id.clone()],
+        })
+        .expect("l1");
+        db.create_lesson(CreateLessonInput {
+            title: "L2".to_string(),
+            theme_ids: vec![christmas.id.clone()],
+        })
+        .expect("l2");
+
+        for i in 1..=3 {
+            db.insert_asset(CreateAssetInput {
+                id: None,
+                title: format!("Idea {i}"),
+                notes_markdown: "Fun activity".to_string(),
+                filename: None,
+                relative_path: None,
+                mime_type: "text/markdown".to_string(),
+                kind: "text".to_string(),
+                size_bytes: 0,
+                theme_ids: vec![christmas.id.clone()],
+                lesson_id: None,
+            })
+            .expect("insert asset");
+        }
+
+        let listed = db.list_themes().expect("list themes");
+        assert_eq!(listed[0].lesson_count, 2);
+        assert_eq!(listed[0].asset_count, 3);
+
+        let fetched = db.get_theme(&christmas.id).expect("get").expect("found");
+        assert_eq!(fetched.lesson_count, 2);
+        assert_eq!(fetched.asset_count, 3);
+
+        // Deleting Theme preserves all 3 Assets and moves them to Unassigned
+        db.delete_theme(&christmas.id).expect("delete christmas");
+        let unassigned_assets = db
+            .list_assets(AssetFilter::Unassigned, &[], None, false, None)
+            .expect("unassigned assets");
+        assert_eq!(unassigned_assets.len(), 3);
     }
 }

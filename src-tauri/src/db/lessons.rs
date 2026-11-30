@@ -3,23 +3,10 @@ use rusqlite::{params, params_from_iter, types::Value, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::db::{Database, DbError, PropItem, Tag};
+use crate::db::tags::prune_orphan_tags;
+use crate::db::{Asset, Database, DbError, PropItem, Tag};
 
 const DEFAULT_LESSON_TITLE: &str = "Untitled Lesson";
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Asset {
-    pub id: String,
-    pub lesson_id: String,
-    pub filename: String,
-    pub relative_path: String,
-    pub mime_type: String,
-    pub kind: String,
-    pub size_bytes: i64,
-    #[serde(default)]
-    pub is_missing: bool,
-    pub created_at: String,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LessonSummary {
@@ -101,7 +88,7 @@ pub(crate) fn pick_cover_asset(assets: &[Asset], cover_asset_id: Option<&str>) -
         .cloned()
 }
 
-fn dedup_ids(ids: &[String]) -> Vec<String> {
+pub(crate) fn dedup_ids(ids: &[String]) -> Vec<String> {
     let mut unique = Vec::with_capacity(ids.len());
     for id in ids {
         if !unique.contains(id) {
@@ -111,7 +98,7 @@ fn dedup_ids(ids: &[String]) -> Vec<String> {
     unique
 }
 
-fn escape_like_pattern(raw: &str) -> String {
+pub(crate) fn escape_like_pattern(raw: &str) -> String {
     let mut escaped = String::with_capacity(raw.len() + 2);
     escaped.push('%');
     for ch in raw.chars() {
@@ -219,38 +206,31 @@ impl Database {
     ) -> Result<Option<Asset>, DbError> {
         if let Some(explicit_id) = cover_asset_id {
             if let Ok(asset) = self.get_asset(explicit_id) {
-                if asset.lesson_id == lesson_id && is_visual_kind(&asset.kind) {
+                if asset.lesson_ids.iter().any(|id| id == lesson_id) && is_visual_kind(&asset.kind)
+                {
                     return Ok(Some(asset));
                 }
             }
         }
 
-        let fallback = self
+        let fallback_id: Option<String> = self
             .conn()
             .query_row(
-                "SELECT id, lesson_id, filename, relative_path, mime_type, kind, size_bytes, created_at
-                 FROM assets
-                 WHERE lesson_id = ?1 AND kind IN ('image', 'pdf')
-                 ORDER BY created_at ASC, rowid ASC
+                "SELECT a.id
+                 FROM lesson_assets la
+                 INNER JOIN assets a ON a.id = la.asset_id
+                 WHERE la.lesson_id = ?1 AND a.kind IN ('image', 'pdf')
+                 ORDER BY la.sort_order ASC, la.created_at ASC, la.rowid ASC
                  LIMIT 1",
                 params![lesson_id],
-                |row| {
-                    Ok(Asset {
-                        id: row.get(0)?,
-                        lesson_id: row.get(1)?,
-                        filename: row.get(2)?,
-                        relative_path: row.get(3)?,
-                        mime_type: row.get(4)?,
-                        kind: row.get(5)?,
-                        size_bytes: row.get(6)?,
-                        is_missing: false,
-                        created_at: row.get(7)?,
-                    })
-                },
+                |row| row.get(0),
             )
             .optional()?;
 
-        Ok(fallback)
+        match fallback_id {
+            Some(id) => Ok(Some(self.get_asset(&id)?)),
+            None => Ok(None),
+        }
     }
 
     pub fn list_lessons(
@@ -309,8 +289,14 @@ impl Database {
                         WHERE st.lesson_id = l.id AND LOWER(t.name) LIKE ?{idx} ESCAPE '\\'
                     )
                     OR EXISTS (
-                        SELECT 1 FROM assets a
-                        WHERE a.lesson_id = l.id AND LOWER(a.filename) LIKE ?{idx} ESCAPE '\\'
+                        SELECT 1 FROM lesson_assets la
+                        INNER JOIN assets a ON a.id = la.asset_id
+                        WHERE la.lesson_id = l.id
+                          AND (
+                              LOWER(a.title) LIKE ?{idx} ESCAPE '\\'
+                              OR LOWER(COALESCE(a.filename, '')) LIKE ?{idx} ESCAPE '\\'
+                              OR LOWER(a.notes_markdown) LIKE ?{idx} ESCAPE '\\'
+                          )
                     )
                 )"
             ));
@@ -413,9 +399,9 @@ impl Database {
 
         if let Some(target_asset_id) = asset_id {
             let asset = self.get_asset(target_asset_id)?;
-            if asset.lesson_id != lesson_id {
+            if !asset.lesson_ids.iter().any(|id| id == lesson_id) {
                 return Err(DbError::Validation(
-                    "Cover Asset must belong to the same Lesson.".to_string(),
+                    "Cover Asset must be linked to the same Lesson.".to_string(),
                 ));
             }
             if !is_visual_kind(&asset.kind) {
@@ -443,12 +429,8 @@ impl Database {
             return Err(DbError::NotFound(format!("Lesson not found: {id}")));
         }
 
-        // Automatically prune any Tags orphaned by removing this Lesson
-        self.conn().execute(
-            "DELETE FROM tags
-             WHERE NOT EXISTS (SELECT 1 FROM lesson_tags WHERE tag_id = tags.id)",
-            [],
-        )?;
+        // Automatically prune any Tags orphaned across both Lessons and Assets
+        prune_orphan_tags(self.conn())?;
 
         Ok(())
     }
@@ -768,12 +750,16 @@ mod tests {
             .expect("tag l1");
         let songs_tag_id = l1_tagged.summary.tags[0].id.clone();
         db.insert_asset(CreateAssetInput {
-            lesson_id: l1.summary.id.clone(),
-            filename: "nature_sounds_track.mp3".to_string(),
-            relative_path: format!("assets/{}/nature_sounds_track.mp3", l1.summary.id),
+            id: None,
+            title: "nature_sounds_track.mp3".to_string(),
+            notes_markdown: String::new(),
+            filename: Some("nature_sounds_track.mp3".to_string()),
+            relative_path: Some("assets/a-l1/nature_sounds_track.mp3".to_string()),
             mime_type: "audio/mpeg".to_string(),
             kind: "audio".to_string(),
             size_bytes: 2048,
+            theme_ids: vec![senses.id.clone()],
+            lesson_id: Some(l1.summary.id.clone()),
         })
         .expect("insert l1 asset");
 
@@ -795,12 +781,16 @@ mod tests {
         db.attach_tag_to_lesson(&l2.summary.id, "Craft")
             .expect("tag l2");
         db.insert_asset(CreateAssetInput {
-            lesson_id: l2.summary.id.clone(),
-            filename: "cloud_template_a4.pdf".to_string(),
-            relative_path: format!("assets/{}/cloud_template_a4.pdf", l2.summary.id),
+            id: None,
+            title: "cloud_template_a4.pdf".to_string(),
+            notes_markdown: String::new(),
+            filename: Some("cloud_template_a4.pdf".to_string()),
+            relative_path: Some("assets/a-l2/cloud_template_a4.pdf".to_string()),
             mime_type: "application/pdf".to_string(),
             kind: "pdf".to_string(),
             size_bytes: 4096,
+            theme_ids: vec![weather.id.clone()],
+            lesson_id: Some(l2.summary.id.clone()),
         })
         .expect("insert l2 asset");
 
@@ -816,12 +806,16 @@ mod tests {
         db.attach_tag_to_lesson(&l3.summary.id, "Songs/Tambourins")
             .expect("tag l3");
         db.insert_asset(CreateAssetInput {
-            lesson_id: l3.summary.id.clone(),
-            filename: "notes\\guide.txt".to_string(),
-            relative_path: format!("assets/{}/notes_guide.txt", l3.summary.id),
+            id: None,
+            title: "notes\\guide.txt".to_string(),
+            notes_markdown: String::new(),
+            filename: Some("notes\\guide.txt".to_string()),
+            relative_path: Some("assets/a-l3/notes_guide.txt".to_string()),
             mime_type: "text/plain".to_string(),
             kind: "other".to_string(),
             size_bytes: 128,
+            theme_ids: vec![],
+            lesson_id: Some(l3.summary.id.clone()),
         })
         .expect("insert l3 asset");
 
@@ -956,12 +950,16 @@ mod tests {
         // Non-visual assets do not become cover
         let audio = db
             .insert_asset(CreateAssetInput {
-                lesson_id: lesson.summary.id.clone(),
-                filename: "song.mp3".to_string(),
-                relative_path: format!("assets/{}/song.mp3", lesson.summary.id),
+                id: None,
+                title: "song.mp3".to_string(),
+                notes_markdown: String::new(),
+                filename: Some("song.mp3".to_string()),
+                relative_path: Some("assets/a-audio/song.mp3".to_string()),
                 mime_type: "audio/mpeg".to_string(),
                 kind: "audio".to_string(),
                 size_bytes: 1000,
+                theme_ids: vec![],
+                lesson_id: Some(lesson.summary.id.clone()),
             })
             .expect("insert audio");
         assert_eq!(
@@ -975,32 +973,44 @@ mod tests {
         // First visual asset (pdf) auto-selected as cover
         let pdf = db
             .insert_asset(CreateAssetInput {
-                lesson_id: lesson.summary.id.clone(),
-                filename: "worksheet.pdf".to_string(),
-                relative_path: format!("assets/{}/worksheet.pdf", lesson.summary.id),
+                id: None,
+                title: "worksheet.pdf".to_string(),
+                notes_markdown: String::new(),
+                filename: Some("worksheet.pdf".to_string()),
+                relative_path: Some("assets/a-pdf/worksheet.pdf".to_string()),
                 mime_type: "application/pdf".to_string(),
                 kind: "pdf".to_string(),
                 size_bytes: 2048,
+                theme_ids: vec![],
+                lesson_id: Some(lesson.summary.id.clone()),
             })
             .expect("insert pdf");
         let img = db
             .insert_asset(CreateAssetInput {
-                lesson_id: lesson.summary.id.clone(),
-                filename: "flashcard.png".to_string(),
-                relative_path: format!("assets/{}/flashcard.png", lesson.summary.id),
+                id: None,
+                title: "flashcard.png".to_string(),
+                notes_markdown: String::new(),
+                filename: Some("flashcard.png".to_string()),
+                relative_path: Some("assets/a-img/flashcard.png".to_string()),
                 mime_type: "image/png".to_string(),
                 kind: "image".to_string(),
                 size_bytes: 4096,
+                theme_ids: vec![],
+                lesson_id: Some(lesson.summary.id.clone()),
             })
             .expect("insert img");
         let other_img = db
             .insert_asset(CreateAssetInput {
-                lesson_id: other_lesson.summary.id.clone(),
-                filename: "other.png".to_string(),
-                relative_path: format!("assets/{}/other.png", other_lesson.summary.id),
+                id: None,
+                title: "other.png".to_string(),
+                notes_markdown: String::new(),
+                filename: Some("other.png".to_string()),
+                relative_path: Some("assets/a-other/other.png".to_string()),
                 mime_type: "image/png".to_string(),
                 kind: "image".to_string(),
                 size_bytes: 512,
+                theme_ids: vec![],
+                lesson_id: Some(other_lesson.summary.id.clone()),
             })
             .expect("insert other img");
 

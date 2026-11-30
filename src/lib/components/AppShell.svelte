@@ -17,6 +17,7 @@
     X,
   } from 'lucide-svelte';
   import type {
+    Asset,
     BundleExportResult,
     BundleSizeEstimate,
     BundleSizeTier,
@@ -34,8 +35,11 @@
     UpdateThemeInput,
     VaultInfo,
     ViewMode,
+    WorkspaceTab,
   } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
+  import AssetGrid from './AssetGrid.svelte';
+  import AssetList from './AssetList.svelte';
   import BundleDrawer from './BundleDrawer.svelte';
   import DeleteThemeDialog from './DeleteThemeDialog.svelte';
   import LessonDetail from './LessonDetail.svelte';
@@ -50,10 +54,12 @@
     themes: Theme[];
     tags: Tag[];
     lessons: LessonSummary[];
+    assets: Asset[];
     activeTheme: Theme | null;
     activeTag: Tag | null;
     activeLesson: LessonDetailModel | null;
     navSelection: NavSelection;
+    activeTab: WorkspaceTab;
     viewMode: ViewMode;
     searchQuery: string;
     errorMessage: string | null;
@@ -64,6 +70,7 @@
     isTrashingOriginals: boolean;
     isBusy: boolean;
     onSelectNav: (selection: NavSelection) => void | Promise<void>;
+    onSelectTab: (tab: WorkspaceTab) => void | Promise<void>;
     onSelectTag: (tagId: string) => void | Promise<void>;
     onClearTagFilter: () => void | Promise<void>;
     onSearchChange: (query: string) => void | Promise<void>;
@@ -96,7 +103,7 @@
     ) => Promise<LessonDetailModel | null>;
     onTrashPendingOriginals: () => Promise<boolean>;
     onDismissTrashOriginalsToast: () => void;
-    onDeleteAsset: (assetId: string) => Promise<boolean>;
+    onUnlinkAsset: (lessonId: string, assetId: string) => Promise<boolean>;
     onOpenAssetInDefaultApp: (assetId: string) => Promise<void>;
     onRevealAssetInFinder: (assetId: string) => Promise<void>;
     onSubscribeFileDrop: (handler: (event: FileDropEvent) => void) => Promise<() => void>;
@@ -128,10 +135,12 @@
     themes,
     tags,
     lessons,
+    assets,
     activeTheme,
     activeTag,
     activeLesson,
     navSelection,
+    activeTab,
     viewMode,
     searchQuery,
     errorMessage,
@@ -142,6 +151,7 @@
     isTrashingOriginals,
     isBusy,
     onSelectNav,
+    onSelectTab,
     onSelectTag,
     onClearTagFilter,
     onSearchChange,
@@ -171,7 +181,7 @@
     onSetLessonCoverAsset,
     onTrashPendingOriginals,
     onDismissTrashOriginalsToast,
-    onDeleteAsset,
+    onUnlinkAsset,
     onOpenAssetInDefaultApp,
     onRevealAssetInFinder,
     onSubscribeFileDrop,
@@ -207,7 +217,7 @@
 
   const sectionHeading = $derived(
     navSelection.kind === 'all'
-      ? 'All Lessons'
+      ? 'All'
       : navSelection.kind === 'unassigned'
         ? 'Unassigned'
         : (activeTheme?.name ?? 'Theme')
@@ -417,7 +427,7 @@
             : 'text-slate-300 hover:bg-white/5 hover:text-white'}"
         >
           <Layers class="h-4 w-4 text-slate-400" />
-          <span>All Lessons</span>
+          <span>All</span>
         </button>
 
         <button
@@ -531,8 +541,43 @@
         <h1 class="truncate text-base font-semibold tracking-tight text-slate-900">
           {sectionHeading}
         </h1>
+
+        <!-- Lessons | Assets segmented tab switcher -->
+        <div
+          role="tablist"
+          aria-label="Workspace view"
+          class="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-slate-100/80 p-0.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'lessons'}
+            onclick={() => void onSelectTab('lessons')}
+            class="rounded-md px-2.5 py-1 text-xs font-semibold transition {activeTab === 'lessons'
+              ? 'bg-white text-slate-900 shadow-2xs'
+              : 'text-slate-500 hover:text-slate-800'}"
+          >
+            Lessons
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'assets'}
+            onclick={() => void onSelectTab('assets')}
+            class="rounded-md px-2.5 py-1 text-xs font-semibold transition {activeTab === 'assets'
+              ? 'bg-white text-slate-900 shadow-2xs'
+              : 'text-slate-500 hover:text-slate-800'}"
+          >
+            Assets
+          </button>
+        </div>
+
         <span class="hidden text-xs text-slate-400 sm:inline">
-          ({lessons.length} {lessons.length === 1 ? 'Lesson' : 'Lessons'})
+          {#if activeTab === 'assets'}
+            ({assets.length} {assets.length === 1 ? 'Asset' : 'Assets'})
+          {:else}
+            ({lessons.length} {lessons.length === 1 ? 'Lesson' : 'Lessons'})
+          {/if}
         </span>
 
         {#if activeTag}
@@ -711,13 +756,56 @@
             {onPickAndImportAssets}
             {onImportAssets}
             {onSetLessonCoverAsset}
-            {onDeleteAsset}
+            {onUnlinkAsset}
             {onOpenAssetInDefaultApp}
             {onRevealAssetInFinder}
             {onSubscribeFileDrop}
             {resolveAssetUrl}
             onDismissSaveError={onDismissLessonSaveError}
           />
+        {:else if activeTab === 'assets'}
+          {#if assets.length > 0}
+            {#if viewMode === 'grid'}
+              <AssetGrid {assets} {themes} {resolveAssetUrl} />
+            {:else}
+              <AssetList {assets} {themes} {resolveAssetUrl} />
+            {/if}
+          {:else}
+            <div class="flex h-full min-h-[360px] flex-col items-center justify-center p-4">
+              <div class="max-w-md text-center">
+                <div
+                  class="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-white text-slate-400 shadow-sm ring-1 ring-slate-200"
+                >
+                  {#if hasActiveSearch}
+                    <Search class="h-7 w-7" />
+                  {:else}
+                    <Layers class="h-7 w-7" />
+                  {/if}
+                </div>
+                {#if hasActiveSearch}
+                  <h2 class="text-lg font-semibold text-slate-900">
+                    No matching Assets in {sectionHeading}
+                  </h2>
+                  <p class="mt-1.5 text-sm text-slate-500">
+                    No Assets matching "{trimmedSearch}" were found in {sectionHeading}.
+                  </p>
+                {:else if navSelection.kind === 'unassigned'}
+                  <h2 class="text-lg font-semibold text-slate-900">No unassigned Assets</h2>
+                  <p class="mt-1.5 text-sm text-slate-500">
+                    Every Asset in your Vault is currently organized under a Theme.
+                  </p>
+                {:else}
+                  <h2 class="text-lg font-semibold text-slate-900">
+                    No Assets in {sectionHeading} yet
+                  </h2>
+                  <p class="mt-1.5 text-sm text-slate-500">
+                    Import files inside a Lesson or add standalone Assets to build your reusable
+                    teaching library.
+                  </p>
+                {/if}
+              </div>
+            </div>
+          {/if}
         {:else if lessons.length > 0}
           {#if viewMode === 'grid'}
             <LessonGrid

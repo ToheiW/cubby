@@ -1,6 +1,7 @@
 import type { VaultAdapter } from '$lib/adapter/vaultAdapter';
 import { getPdfRenderer } from '$lib/pdf/pdfRenderer';
 import type {
+  Asset,
   BundleExportResult,
   BundleSizeEstimate,
   BundleSizeTier,
@@ -18,6 +19,7 @@ import type {
   UpdateThemeInput,
   VaultInfo,
   ViewMode,
+  WorkspaceTab,
 } from '$lib/types';
 
 export type VaultStatus = 'loading' | 'picker' | 'ready';
@@ -50,12 +52,14 @@ export class VaultStore {
   errorMessage = $state<string | null>(null);
   isBusy = $state(false);
   navSelection = $state<NavSelection>({ kind: 'all' });
+  activeTab = $state<WorkspaceTab>('lessons');
   viewMode = $state<ViewMode>('grid');
   themes = $state<Theme[]>([]);
   tags = $state<Tag[]>([]);
   activeTagId = $state<string | null>(null);
   searchQuery = $state('');
   lessons = $state<LessonSummary[]>([]);
+  assets = $state<Asset[]>([]);
   activeLesson = $state<LessonDetail | null>(null);
   lessonSaveError = $state<string | null>(null);
   isSavingLesson = $state(false);
@@ -70,6 +74,7 @@ export class VaultStore {
   lastBundleExport = $state<BundleExportResult | null>(null);
   bundleExportError = $state<string | null>(null);
   private lessonsRequestId = 0;
+  private assetsRequestId = 0;
   private bundleEstimateRequestId = 0;
 
   bundleLessonIds = $derived(this.bundleItems.map((lesson) => lesson.id));
@@ -112,14 +117,20 @@ export class VaultStore {
     if (this.activeTagId && !tags.some((t) => t.id === this.activeTagId)) {
       this.activeTagId = null;
     }
-    const requestId = ++this.lessonsRequestId;
-    const fetched = await this.adapter.listLessons(
-      this.navSelection,
-      this.activeTagId,
-      this.searchQuery
-    );
-    if (requestId === this.lessonsRequestId) {
-      this.lessons = fetched;
+    const lessonsReqId = ++this.lessonsRequestId;
+    const assetsReqId = ++this.assetsRequestId;
+    const [fetchedLessons, fetchedAssets] = await Promise.all([
+      this.adapter.listLessons(this.navSelection, this.activeTagId, this.searchQuery),
+      this.adapter.listAssets({
+        filter: this.navSelection,
+        searchQuery: this.searchQuery,
+      }),
+    ]);
+    if (lessonsReqId === this.lessonsRequestId) {
+      this.lessons = fetchedLessons;
+    }
+    if (assetsReqId === this.assetsRequestId) {
+      this.assets = fetchedAssets;
     }
   }
 
@@ -211,9 +222,11 @@ export class VaultStore {
     this.activeVault = vault;
     this.missingVaultPath = null;
     this.navSelection = { kind: 'all' };
+    this.activeTab = 'lessons';
     this.activeTagId = null;
     this.searchQuery = '';
     this.activeLesson = null;
+    this.assets = [];
     this.lessonSaveError = null;
     this.pendingTrashOriginals = null;
     this.resetBundleState();
@@ -301,6 +314,41 @@ export class VaultStore {
     }
   }
 
+  async refreshAssets(): Promise<void> {
+    if (!this.activeVault) {
+      this.assets = [];
+      return;
+    }
+    const requestId = ++this.assetsRequestId;
+    try {
+      const fetched = await this.adapter.listAssets({
+        filter: this.navSelection,
+        searchQuery: this.searchQuery,
+      });
+      if (requestId === this.assetsRequestId) {
+        this.assets = fetched;
+      }
+    } catch (err) {
+      if (requestId === this.assetsRequestId) {
+        this.errorMessage = formatError(err);
+      }
+    }
+  }
+
+  async setActiveTab(tab: WorkspaceTab): Promise<void> {
+    this.activeTab = tab;
+    if (tab === 'assets' && this.activeLesson) {
+      this.activeLesson = null;
+      this.lessonSaveError = null;
+      this.pendingTrashOriginals = null;
+    }
+    if (tab === 'assets') {
+      await this.refreshAssets();
+    } else {
+      await this.refreshLessons();
+    }
+  }
+
   async createTheme(input: CreateThemeInput): Promise<Theme | null> {
     this.errorMessage = null;
     try {
@@ -380,7 +428,7 @@ export class VaultStore {
           themeIds: this.activeLesson.themeIds.filter((themeId) => themeId !== id),
         };
       }
-      await this.refreshLessons();
+      await Promise.all([this.refreshLessons(), this.refreshAssets()]);
       return true;
     } catch (err) {
       this.errorMessage = formatError(err);
@@ -569,7 +617,7 @@ export class VaultStore {
       this.lessonSaveError = null;
       this.pendingTrashOriginals = null;
     }
-    await this.refreshLessons();
+    await Promise.all([this.refreshLessons(), this.refreshAssets()]);
   }
 
   async clearSearch(): Promise<void> {
@@ -577,7 +625,7 @@ export class VaultStore {
       return;
     }
     this.searchQuery = '';
-    await this.refreshLessons();
+    await Promise.all([this.refreshLessons(), this.refreshAssets()]);
   }
 
   async searchAllLessons(): Promise<void> {
@@ -586,7 +634,7 @@ export class VaultStore {
     this.activeLesson = null;
     this.lessonSaveError = null;
     this.pendingTrashOriginals = null;
-    await this.refreshLessons();
+    await Promise.all([this.refreshLessons(), this.refreshAssets()]);
   }
 
   async deleteLesson(id: string): Promise<boolean> {
@@ -779,6 +827,7 @@ export class VaultStore {
           assetCount: this.activeVault.assetCount + result.assets.length,
         };
       }
+      await Promise.all([this.refreshAssets(), this.refreshThemes()]);
       if (result.verifiedOriginalPaths.length > 0) {
         this.pendingTrashOriginals = {
           lessonId,
@@ -819,6 +868,35 @@ export class VaultStore {
     this.pendingTrashOriginals = null;
   }
 
+  async unlinkAssetFromLesson(lessonId: string, assetId: string): Promise<boolean> {
+    this.errorMessage = null;
+    try {
+      const updated = await this.adapter.unlinkAssetFromLesson(lessonId, assetId);
+      if (this.activeLesson?.id === lessonId) {
+        this.activeLesson = updated;
+      }
+      this.syncBundleItemSummary(updated);
+      this.lessons = this.lessons.map((lesson) =>
+        lesson.id === updated.id
+          ? {
+              ...lesson,
+              coverAssetId: updated.coverAssetId,
+              coverAsset: updated.coverAsset,
+              updatedAt: updated.updatedAt,
+            }
+          : lesson
+      );
+      await this.refreshAssets();
+      if (this.bundleItems.some((item) => item.id === lessonId)) {
+        await this.refreshBundleEstimate();
+      }
+      return true;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return false;
+    }
+  }
+
   async deleteAsset(assetId: string): Promise<boolean> {
     this.errorMessage = null;
     try {
@@ -854,6 +932,7 @@ export class VaultStore {
         }
         await this.refreshBundleEstimate();
       }
+      await Promise.all([this.refreshAssets(), this.refreshThemes()]);
       return true;
     } catch (err) {
       this.errorMessage = formatError(err);
@@ -888,7 +967,7 @@ export class VaultStore {
     this.activeLesson = null;
     this.lessonSaveError = null;
     this.pendingTrashOriginals = null;
-    await this.refreshLessons();
+    await Promise.all([this.refreshLessons(), this.refreshAssets()]);
   }
 
   setViewMode(mode: ViewMode): void {

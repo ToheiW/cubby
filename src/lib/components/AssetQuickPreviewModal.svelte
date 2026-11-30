@@ -43,7 +43,10 @@
   let pdfCanvas = $state<HTMLCanvasElement | null>(null);
 
   const isVisual = $derived(asset.kind === 'image' || asset.kind === 'pdf');
-  const assetUrl = $derived(asset.isMissing ? '' : resolveAssetUrl(asset.relativePath));
+  const assetUrl = $derived(
+    asset.isMissing || !asset.relativePath ? '' : resolveAssetUrl(asset.relativePath)
+  );
+  const displayName = $derived(asset.title || asset.filename || 'Asset');
 
   // Load PDF page count when previewing a PDF
   $effect(() => {
@@ -149,14 +152,14 @@
   <div
     role="dialog"
     aria-modal="true"
-    aria-label={asset.filename}
+    aria-label={displayName}
     class="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
   >
     <!-- Header -->
     <header class="flex items-center justify-between gap-4 border-b border-slate-200 px-5 py-3.5">
       <div class="min-w-0">
-        <h2 class="truncate text-sm font-semibold text-slate-900" title={asset.filename}>
-          {asset.filename}
+        <h2 class="truncate text-sm font-semibold text-slate-900" title={displayName}>
+          {displayName}
         </h2>
         <p class="mt-0.5 text-xs text-slate-500">
           {formatBytes(asset.sizeBytes)} · {asset.mimeType}
@@ -193,7 +196,7 @@
       {:else if asset.kind === 'image'}
         <img
           src={assetUrl}
-          alt={asset.filename}
+          alt={displayName}
           class="max-h-[62vh] max-w-full rounded-xl bg-white object-contain shadow-sm ring-1 ring-slate-200/80"
         />
       {:else if asset.kind === 'pdf'}
@@ -246,7 +249,7 @@
             <FileAudio class="h-7 w-7" />
           </div>
           <div class="w-full">
-            <p class="truncate text-sm font-semibold text-slate-900">{asset.filename}</p>
+            <p class="truncate text-sm font-semibold text-slate-900">{displayName}</p>
             <p class="mt-0.5 text-xs text-slate-500">{formatBytes(asset.sizeBytes)}</p>
           </div>
           <audio controls src={assetUrl} class="w-full"></audio>
@@ -259,7 +262,7 @@
             <File class="h-7 w-7" />
           </div>
           <div>
-            <p class="text-sm font-semibold text-slate-900">{asset.filename}</p>
+            <p class="text-sm font-semibold text-slate-900">{displayName}</p>
             <p class="mt-1 text-xs text-slate-500">
               Preview not available in-app for this file type ({asset.mimeType}). Use Open in
               Default App to view or edit it.

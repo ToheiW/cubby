@@ -822,7 +822,7 @@ describe('VaultStore', () => {
     expect(store.lessons[0]?.coverAsset?.id).toBe(pdfAsset.id);
 
     // resolveAssetUrl builds an asset URL for relativePath under active Vault
-    const imgUrl = store.resolveAssetUrl(imgAsset.relativePath);
+    const imgUrl = store.resolveAssetUrl(imgAsset.relativePath!);
     expect(imgUrl).toContain('asset://');
     expect(imgUrl).toContain(encodeURIComponent(`/Users/teacher/SpringVault/${imgAsset.relativePath}`));
 
@@ -1081,5 +1081,99 @@ describe('VaultStore', () => {
     expect(store.bundleItems[0].coverAssetId).toBe('a-2');
     expect(store.bundleItems[0].coverAsset?.id).toBe('a-2');
     expect(store.bundleItems[0].coverAsset?.filename).toBe('leaf2.png');
+  });
+
+  it('snapshots Lesson Themes on import, unlinks Assets with cover fallback, preserves Assets on Lesson/Theme deletion, and browses Assets across scopes', async () => {
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/ReusableVault',
+          name: 'ReusableVault',
+          themeCount: 2,
+          lessonCount: 0,
+          assetCount: 0,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/ReusableVault',
+      themesByVault: {
+        '/Users/teacher/ReusableVault': [
+          {
+            id: 't-christmas',
+            name: 'Christmas',
+            icon: 'sparkles',
+            color: 'rose',
+            sortOrder: 0,
+            lessonCount: 0,
+            assetCount: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 't-music',
+            name: 'Music',
+            icon: 'music',
+            color: 'violet',
+            sortOrder: 1,
+            lessonCount: 0,
+            assetCount: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+
+    const store = createVaultStore(adapter);
+    await store.initialize();
+
+    // Create a Lesson inside Christmas and import two visual files
+    await store.selectNav({ kind: 'theme', themeId: 't-christmas' });
+    const lesson = await store.createNewLesson();
+    expect(lesson).not.toBeNull();
+
+    const imported = await store.importAssets(lesson!.id, [
+      '/Users/teacher/Desktop/tree.pdf',
+      '/Users/teacher/Desktop/star.png',
+    ]);
+    expect(imported?.assets.length).toBe(2);
+    const [pdfAsset, imgAsset] = imported!.assets;
+
+    // Newly imported Assets snapshotted Christmas Theme
+    expect(pdfAsset.themeIds).toEqual(['t-christmas']);
+    expect(imgAsset.themeIds).toEqual(['t-christmas']);
+
+    // Editing Lesson Themes later does NOT alter already-snapshotted Asset Themes
+    await store.setLessonThemes(lesson!.id, ['t-music']);
+
+    // Explicitly set star.png as cover, then unlink it -> falls back to tree.pdf without trashing
+    await store.setLessonCoverAsset(lesson!.id, imgAsset.id);
+    expect(store.activeLesson?.coverAsset?.id).toBe(imgAsset.id);
+
+    const unlinked = await store.unlinkAssetFromLesson(lesson!.id, imgAsset.id);
+    expect(unlinked).toBe(true);
+    expect(store.activeLesson?.assets.map((a) => a.id)).toEqual([pdfAsset.id]);
+    expect(store.activeLesson?.coverAssetId).toBeNull();
+    expect(store.activeLesson?.coverAsset?.id).toBe(pdfAsset.id);
+    expect(adapter.getTrashedAssetIds()).toEqual([]);
+
+    // Switch to Assets tab under Christmas -> both snapshotted Assets are present
+    await store.selectNav({ kind: 'theme', themeId: 't-christmas' });
+    await store.setActiveTab('assets');
+    expect(store.activeTab).toBe('assets');
+    expect(store.assets.map((a) => a.id).sort()).toEqual([pdfAsset.id, imgAsset.id].sort());
+
+    const christmasTheme = store.themes.find((t) => t.id === 't-christmas');
+    expect(christmasTheme?.assetCount).toBe(2);
+
+    // Deleting the Lesson keeps pdfAsset intact in the Vault (with 0 linked Lessons)
+    await store.deleteLesson(lesson!.id);
+    await store.setActiveTab('assets');
+    expect(store.assets.length).toBe(2);
+    expect(store.assets.every((a) => a.lessonIds.length === 0)).toBe(true);
+
+    // Deleting Christmas Theme preserves both Assets and moves them to Unassigned
+    await store.deleteTheme('t-christmas');
+    await store.selectNav({ kind: 'unassigned' });
+    expect(store.assets.length).toBe(2);
   });
 });
