@@ -1177,6 +1177,86 @@ describe('VaultStore', () => {
     expect(store.assets.length).toBe(2);
   });
 
+  it('imports standalone file Assets inheriting active Theme and active Tag filters in both Copy and Move modes', async () => {
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/ImportVault',
+          name: 'ImportVault',
+          themeCount: 1,
+          lessonCount: 0,
+          assetCount: 0,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/ImportVault',
+      themesByVault: {
+        '/Users/teacher/ImportVault': [
+          {
+            id: 't-christmas',
+            name: 'Christmas',
+            icon: 'sparkles',
+            color: 'rose',
+            sortOrder: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      tagsByVault: {
+        '/Users/teacher/ImportVault': [
+          { id: 'tag-worksheet', name: 'Worksheet', createdAt: '2026-01-01T00:00:00Z' },
+          { id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' },
+        ],
+      },
+    });
+
+    const store = createVaultStore(adapter);
+    await store.initialize();
+    await store.selectNav({ kind: 'theme', themeId: 't-christmas' });
+    await store.setActiveTab('assets');
+    await store.setAssetFilterTagIds(['tag-worksheet']);
+
+    // Copy mode: inherits Christmas + Worksheet, stages opt-in trash toast, does NOT trash yet
+    const copyResult = await store.importFileAssets({
+      lessonId: null,
+      sourcePaths: ['/Users/teacher/Downloads/snowman.pdf'],
+      moveOriginals: false,
+    });
+    expect(copyResult?.assets.length).toBe(1);
+    expect(copyResult?.assets[0].themeIds).toEqual(['t-christmas']);
+    expect(copyResult?.assets[0].tags.map((t) => t.name)).toEqual(['Worksheet']);
+    expect(copyResult?.assets[0].lessonIds).toEqual([]);
+    expect(store.pendingTrashOriginals).toEqual({
+      lessonId: null,
+      importedCount: 1,
+      originalPaths: ['/Users/teacher/Downloads/snowman.pdf'],
+    });
+    expect(store.importMoveNotice).toBeNull();
+    expect(adapter.getTrashedOriginalPaths()).toEqual([]);
+
+    // Opt-in trash works for standalone imports too
+    const trashed = await store.trashPendingOriginals();
+    expect(trashed).toBe(true);
+    expect(adapter.getTrashedOriginalPaths()).toEqual(['/Users/teacher/Downloads/snowman.pdf']);
+    expect(store.pendingTrashOriginals).toBeNull();
+
+    // Move mode: trashes immediately, suppresses opt-in toast, sets clean move confirmation notice
+    const moveResult = await store.importFileAssets({
+      lessonId: null,
+      sourcePaths: ['/Users/teacher/Downloads/reindeer.png'],
+      moveOriginals: true,
+    });
+    expect(moveResult?.assets.length).toBe(1);
+    expect(moveResult?.trashedOriginalCount).toBe(1);
+    expect(moveResult?.verifiedOriginalPaths).toEqual([]);
+    expect(store.pendingTrashOriginals).toBeNull();
+    expect(store.importMoveNotice).toEqual({ importedCount: 1, trashedCount: 1 });
+    expect(adapter.getTrashedOriginalPaths()).toEqual([
+      '/Users/teacher/Downloads/snowman.pdf',
+      '/Users/teacher/Downloads/reindeer.png',
+    ]);
+  });
+
   it('filters Assets by scoped Tags (AND), kind, Unused, and synchronized search with Search All Assets', async () => {
     const adapter = new InMemoryVaultAdapter({
       existingVaults: [
@@ -1476,5 +1556,97 @@ describe('VaultStore', () => {
     // Assets list refreshed with updated lessonIds
     const refreshedPdf = store.assets.find((a) => a.id === 'a-tree-pdf');
     expect(refreshedPdf?.lessonIds).toEqual(['l-holiday']);
+  });
+
+  it('estimates Bundle size with nominal text overhead for text Assets without flagging them as missing', async () => {
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/TextBundleVault',
+          name: 'TextBundleVault',
+          themeCount: 0,
+          lessonCount: 2,
+          assetCount: 3,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/TextBundleVault',
+      lessonsByVault: {
+        '/Users/teacher/TextBundleVault': [
+          {
+            id: 'l-empty',
+            title: 'Baseline Lesson',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: [],
+            tags: [],
+            props: [],
+            assets: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 'l-with-text',
+            title: 'Text & File Lesson',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: [],
+            tags: [],
+            props: [],
+            assets: [
+              {
+                id: 'a-text',
+                title: 'Christmas Freeze Dance',
+                notesMarkdown: 'Play holiday music and freeze when paused.',
+                filename: null,
+                relativePath: null,
+                mimeType: 'text/markdown',
+                kind: 'text',
+                sizeBytes: 0,
+                isMissing: false,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+              {
+                id: 'a-pdf',
+                title: 'Craft Template',
+                notesMarkdown: 'Print on A4 cardstock.',
+                filename: 'craft.pdf',
+                relativePath: 'assets/a-pdf/craft.pdf',
+                mimeType: 'application/pdf',
+                kind: 'pdf',
+                sizeBytes: 4096,
+                isMissing: false,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+              {
+                id: 'a-missing',
+                title: 'Missing Audio',
+                notesMarkdown: '',
+                filename: 'missing.mp3',
+                relativePath: 'assets/a-missing/missing.mp3',
+                mimeType: 'audio/mpeg',
+                kind: 'audio',
+                sizeBytes: 2048,
+                isMissing: true,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+
+    const store = createVaultStore(adapter);
+    await store.initialize();
+
+    const baselineEstimate = await adapter.estimateBundleSize(['l-empty']);
+    const withTextEstimate = await adapter.estimateBundleSize(['l-with-text']);
+
+    expect(withTextEstimate.assetCount).toBe(1);
+    expect(withTextEstimate.missingAssets).toHaveLength(1);
+    expect(withTextEstimate.missingAssets[0].filename).toBe('missing.mp3');
+    // Must exceed baseline + binary file size (4096) due to text Asset nominal overhead + file notes
+    expect(withTextEstimate.totalBytes).toBeGreaterThan(baselineEstimate.totalBytes + 4096);
   });
 });

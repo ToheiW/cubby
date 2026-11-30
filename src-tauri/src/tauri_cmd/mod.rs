@@ -1,6 +1,7 @@
 pub mod assets;
 pub mod bundle;
 pub mod lessons;
+pub mod modifiers;
 pub mod props;
 pub mod tags;
 pub mod themes;
@@ -18,6 +19,7 @@ use crate::vault::{Vault, VaultError, VaultInfo};
 pub use assets::*;
 pub use bundle::*;
 pub use lessons::*;
+pub use modifiers::*;
 pub use props::*;
 pub use tags::*;
 pub use themes::*;
