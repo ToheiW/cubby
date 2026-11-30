@@ -230,6 +230,7 @@ pub fn list_lessons(
     state: State<'_, AppState>,
     filter: LessonFilter,
     tag_id: Option<String>,
+    search_query: Option<String>,
 ) -> Result<Vec<LessonSummary>, String> {
     let guard = state
         .vault
@@ -239,7 +240,7 @@ pub fn list_lessons(
         .as_ref()
         .ok_or_else(|| "No active Vault is currently open.".to_string())?;
     vault
-        .list_lessons(filter, tag_id.as_deref())
+        .list_lessons(filter, tag_id.as_deref(), search_query.as_deref())
         .map_err(|e| e.to_string())
 }
 

@@ -320,7 +320,7 @@ mod tests {
 
         // All Lessons + Craft -> l1, l2, l3 (each summary includes its tags)
         let all_craft = db
-            .list_lessons(LessonFilter::All, Some(&craft_id))
+            .list_lessons(LessonFilter::All, Some(&craft_id), None)
             .expect("all craft");
         let all_craft_ids: Vec<&str> = all_craft.iter().map(|l| l.id.as_str()).collect();
         assert_eq!(all_craft.len(), 3);
@@ -338,6 +338,7 @@ mod tests {
                     theme_id: senses.id.clone(),
                 },
                 Some(&craft_id),
+                None,
             )
             .expect("senses craft");
         assert_eq!(senses_craft.len(), 1);
@@ -345,14 +346,14 @@ mod tests {
 
         // Unassigned + Craft -> only l3
         let unassigned_craft = db
-            .list_lessons(LessonFilter::Unassigned, Some(&craft_id))
+            .list_lessons(LessonFilter::Unassigned, Some(&craft_id), None)
             .expect("unassigned craft");
         assert_eq!(unassigned_craft.len(), 1);
         assert_eq!(unassigned_craft[0].id, l3.summary.id);
 
         // Unassigned + Songs -> empty
         let unassigned_songs = db
-            .list_lessons(LessonFilter::Unassigned, Some(&songs_id))
+            .list_lessons(LessonFilter::Unassigned, Some(&songs_id), None)
             .expect("unassigned songs");
         assert!(unassigned_songs.is_empty());
     }

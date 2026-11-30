@@ -1201,3 +1201,227 @@ describe('Copy-on-import Assets, duplicate renaming & post-import Trash toast', 
     });
   });
 });
+
+describe('Multi-field instant search across the Vault', () => {
+  function createAdapterForSearch() {
+    return new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/SearchVault',
+          name: 'SearchVault',
+          themeCount: 2,
+          lessonCount: 3,
+          assetCount: 2,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/SearchVault',
+      themesByVault: {
+        '/Users/teacher/SearchVault': [
+          {
+            id: 'theme-senses',
+            name: 'The Senses',
+            icon: 'ear',
+            color: 'amber',
+            sortOrder: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 'theme-weather',
+            name: 'Weather',
+            icon: 'sun',
+            color: 'sky',
+            sortOrder: 1,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      lessonsByVault: {
+        '/Users/teacher/SearchVault': [
+          {
+            id: 'lesson-1',
+            title: 'Listening Walk',
+            aimsMarkdown: 'Practice auditory focus outdoors.',
+            coverAssetId: null,
+            themeIds: ['theme-senses'],
+            tags: [{ id: 'tag-songs', name: 'Songs/Tambourins', createdAt: '2026-01-01T00:00:00Z' }],
+            props: [
+              {
+                id: 'prop-1',
+                lessonId: 'lesson-1',
+                label: 'Wooden Tambourine',
+                sortOrder: 0,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            assets: [
+              {
+                id: 'asset-1',
+                lessonId: 'lesson-1',
+                filename: 'forest_chimes.mp3',
+                relativePath: 'assets/lesson-1/forest_chimes.mp3',
+                mimeType: 'audio/mpeg',
+                kind: 'audio',
+                sizeBytes: 2048,
+                isMissing: false,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-03T00:00:00Z',
+          },
+          {
+            id: 'lesson-2',
+            title: 'Cloud Collage',
+            aimsMarkdown: 'Glue fluffy cotton balls onto blue cardstock.',
+            coverAssetId: null,
+            themeIds: ['theme-weather'],
+            tags: [{ id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' }],
+            props: [
+              {
+                id: 'prop-2',
+                lessonId: 'lesson-2',
+                label: 'Safety Scissors',
+                sortOrder: 0,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            assets: [
+              {
+                id: 'asset-2',
+                lessonId: 'lesson-2',
+                filename: 'cumulus_worksheet.pdf',
+                relativePath: 'assets/lesson-2/cumulus_worksheet.pdf',
+                mimeType: 'application/pdf',
+                kind: 'pdf',
+                sizeBytes: 4096,
+                isMissing: false,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-02T00:00:00Z',
+          },
+          {
+            id: 'lesson-3',
+            title: 'Circle Warm-Up',
+            aimsMarkdown: 'Quick rhythm greeting.',
+            coverAssetId: null,
+            themeIds: [],
+            tags: [],
+            props: [
+              {
+                id: 'prop-3',
+                lessonId: 'lesson-3',
+                label: 'Silk Scarves',
+                sortOrder: 0,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            assets: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+  }
+
+  it('filters Lessons immediately across title, aims, Props, Tags, and Asset filenames and clears search', async () => {
+    const user = userEvent.setup();
+    const adapter = createAdapterForSearch();
+
+    render(App, { adapter });
+
+    await screen.findByText('Listening Walk');
+    expect(screen.getByText('Cloud Collage')).toBeInTheDocument();
+    expect(screen.getByText('Circle Warm-Up')).toBeInTheDocument();
+
+    const searchInput = screen.getByRole('searchbox', { name: /search lessons/i });
+    expect(screen.queryByRole('button', { name: /clear search/i })).not.toBeInTheDocument();
+
+    // Match by Prop label
+    await user.type(searchInput, 'Wooden Tambourine');
+    await waitFor(() => {
+      expect(screen.getByText('Listening Walk')).toBeInTheDocument();
+      expect(screen.queryByText('Cloud Collage')).not.toBeInTheDocument();
+      expect(screen.queryByText('Circle Warm-Up')).not.toBeInTheDocument();
+    });
+
+    // Clear button appears and resets search
+    const clearBtn = screen.getByRole('button', { name: /clear search/i });
+    await user.click(clearBtn);
+    await waitFor(() => {
+      expect(screen.getByText('Cloud Collage')).toBeInTheDocument();
+      expect(screen.getByText('Circle Warm-Up')).toBeInTheDocument();
+    });
+
+    // Match by Asset filename
+    await user.type(searchInput, 'cumulus_worksheet');
+    await waitFor(() => {
+      expect(screen.getByText('Cloud Collage')).toBeInTheDocument();
+      expect(screen.queryByText('Listening Walk')).not.toBeInTheDocument();
+    });
+
+    // Match by aimsMarkdown
+    await user.clear(searchInput);
+    await user.type(searchInput, 'rhythm greeting');
+    await waitFor(() => {
+      expect(screen.getByText('Circle Warm-Up')).toBeInTheDocument();
+      expect(screen.queryByText('Cloud Collage')).not.toBeInTheDocument();
+    });
+  });
+
+  it('shows active filter scope with Search All Lessons and distinguishes scoped vs Vault-wide empty states', async () => {
+    const user = userEvent.setup();
+    const adapter = createAdapterForSearch();
+
+    render(App, { adapter });
+
+    await screen.findByText('Listening Walk');
+
+    // Select Weather Theme
+    const sidebarNav = screen.getByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(sidebarNav).getByRole('button', { name: 'Weather' }));
+    await waitFor(() => {
+      expect(screen.getByText('Cloud Collage')).toBeInTheDocument();
+      expect(screen.queryByText('Listening Walk')).not.toBeInTheDocument();
+    });
+
+    const searchInput = screen.getByRole('searchbox', { name: /search lessons/i });
+
+    // Search for something that DOES match in Weather -> scope banner offers broadening to All Lessons
+    await user.type(searchInput, 'Cloud');
+    const scopeBanner = await screen.findByTestId('search-scope-banner');
+    expect(scopeBanner).toHaveTextContent(/Weather/i);
+    expect(
+      within(scopeBanner).getByRole('button', { name: /search all lessons/i })
+    ).toBeInTheDocument();
+
+    // Search for "Tambourine" while scoped to Weather -> scoped empty state with "Search All Lessons"
+    await user.clear(searchInput);
+    await user.type(searchInput, 'Tambourine');
+    await waitFor(() => {
+      expect(screen.getByText(/no matching lessons in weather/i)).toBeInTheDocument();
+    });
+
+    // Click "Search All Lessons" -> keeps query, switches to All Lessons, shows Listening Walk
+    const searchAllButtons = screen.getAllByRole('button', { name: /search all lessons/i });
+    await user.click(searchAllButtons[0]);
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'All Lessons' })).toBeInTheDocument();
+      expect(screen.getByText('Listening Walk')).toBeInTheDocument();
+    });
+    expect(searchInput).toHaveValue('Tambourine');
+
+    // Search for something absent from the entire Vault -> Vault-wide empty state (no "Search All Lessons")
+    await user.clear(searchInput);
+    await user.type(searchInput, 'nonexistent-xylophone');
+    await waitFor(() => {
+      expect(screen.getByText(/no matching lessons in your vault/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('button', { name: /search all lessons/i })).not.toBeInTheDocument();
+  });
+});

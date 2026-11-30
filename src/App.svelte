@@ -35,6 +35,7 @@
     activeLesson={vaultStore.activeLesson}
     navSelection={vaultStore.navSelection}
     viewMode={vaultStore.viewMode}
+    searchQuery={vaultStore.searchQuery}
     errorMessage={vaultStore.errorMessage}
     lessonSaveError={vaultStore.lessonSaveError}
     isSavingLesson={vaultStore.isSavingLesson}
@@ -45,6 +46,9 @@
     onSelectNav={(selection) => vaultStore.selectNav(selection)}
     onSelectTag={(tagId) => vaultStore.selectTagFilter(tagId)}
     onClearTagFilter={() => vaultStore.clearTagFilter()}
+    onSearchChange={(query) => vaultStore.setSearchQuery(query)}
+    onClearSearch={() => vaultStore.clearSearch()}
+    onSearchAllLessons={() => vaultStore.searchAllLessons()}
     onSetViewMode={(mode) => vaultStore.setViewMode(mode)}
     onOpenVault={() => vaultStore.openExistingVault()}
     onCreateVault={() => vaultStore.createNewVault()}

@@ -36,7 +36,11 @@ export interface VaultAdapter {
   updateTheme(input: UpdateThemeInput): Promise<Theme>;
   reorderThemes(orderedIds: string[]): Promise<Theme[]>;
   deleteTheme(id: string): Promise<void>;
-  listLessons(filter: NavSelection, tagId?: string | null): Promise<LessonSummary[]>;
+  listLessons(
+    filter: NavSelection,
+    tagId?: string | null,
+    searchQuery?: string | null
+  ): Promise<LessonSummary[]>;
   getLesson(id: string): Promise<LessonDetail>;
   createLesson(input: CreateLessonInput): Promise<LessonDetail>;
   updateLesson(input: UpdateLessonInput): Promise<LessonDetail>;

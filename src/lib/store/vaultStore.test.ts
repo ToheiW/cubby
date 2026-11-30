@@ -596,4 +596,172 @@ describe('VaultStore', () => {
     ]);
     expect(store.activeVault?.assetCount).toBe(2);
   });
+
+  it('searches across title, aims, Props, Tags, and Assets, composes filters, and broadens via searchAllLessons', async () => {
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/SearchVault',
+          name: 'SearchVault',
+          themeCount: 2,
+          lessonCount: 3,
+          assetCount: 2,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/SearchVault',
+      themesByVault: {
+        '/Users/teacher/SearchVault': [
+          {
+            id: 'theme-senses',
+            name: 'The Senses',
+            icon: 'ear',
+            color: 'amber',
+            sortOrder: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 'theme-weather',
+            name: 'Weather',
+            icon: 'sun',
+            color: 'sky',
+            sortOrder: 1,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      lessonsByVault: {
+        '/Users/teacher/SearchVault': [
+          {
+            id: 'lesson-1',
+            title: 'Listening Walk',
+            aimsMarkdown: 'Explore **auditory** cues outdoors.',
+            coverAssetId: null,
+            themeIds: ['theme-senses'],
+            tags: [{ id: 'tag-songs', name: 'Songs/Tambourins', createdAt: '2026-01-01T00:00:00Z' }],
+            props: [
+              {
+                id: 'prop-1',
+                lessonId: 'lesson-1',
+                label: 'Wooden Tambourine',
+                sortOrder: 0,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            assets: [
+              {
+                id: 'asset-1',
+                lessonId: 'lesson-1',
+                filename: 'forest_audio_clip.mp3',
+                relativePath: 'assets/lesson-1/forest_audio_clip.mp3',
+                mimeType: 'audio/mpeg',
+                kind: 'audio',
+                sizeBytes: 2048,
+                isMissing: false,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-03T00:00:00Z',
+          },
+          {
+            id: 'lesson-2',
+            title: 'Cloud Collage',
+            aimsMarkdown: 'Glue fluffy cotton balls onto blue cardstock.',
+            coverAssetId: null,
+            themeIds: ['theme-weather'],
+            tags: [{ id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' }],
+            props: [
+              {
+                id: 'prop-2',
+                lessonId: 'lesson-2',
+                label: 'Safety Scissors',
+                sortOrder: 0,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            assets: [
+              {
+                id: 'asset-2',
+                lessonId: 'lesson-2',
+                filename: 'cumulus_worksheet.pdf',
+                relativePath: 'assets/lesson-2/cumulus_worksheet.pdf',
+                mimeType: 'application/pdf',
+                kind: 'pdf',
+                sizeBytes: 4096,
+                isMissing: false,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-02T00:00:00Z',
+          },
+          {
+            id: 'lesson-3',
+            title: 'Unassigned Draft',
+            aimsMarkdown: 'Quick circle warm-up.',
+            coverAssetId: null,
+            themeIds: [],
+            tags: [],
+            props: [
+              {
+                id: 'prop-3',
+                lessonId: 'lesson-3',
+                label: 'Silk Scarves',
+                sortOrder: 0,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            assets: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+
+    const store = createVaultStore(adapter);
+    await store.initialize();
+    expect(store.lessons).toHaveLength(3);
+
+    // Search by title
+    await store.setSearchQuery('listening');
+    expect(store.searchQuery).toBe('listening');
+    expect(store.lessons.map((l) => l.id)).toEqual(['lesson-1']);
+
+    // Search by aimsMarkdown
+    await store.setSearchQuery('CARDSTOCK');
+    expect(store.lessons.map((l) => l.id)).toEqual(['lesson-2']);
+
+    // Search by Prop label
+    await store.setSearchQuery('silk scarves');
+    expect(store.lessons.map((l) => l.id)).toEqual(['lesson-3']);
+
+    // Search by Tag name
+    await store.setSearchQuery('tambourins');
+    expect(store.lessons.map((l) => l.id)).toEqual(['lesson-1']);
+
+    // Search by Asset filename
+    await store.setSearchQuery('cumulus_worksheet.pdf');
+    expect(store.lessons.map((l) => l.id)).toEqual(['lesson-2']);
+
+    // Scope to Weather + Craft tag while searching for "tambourine" -> 0 matches
+    await store.selectNav({ kind: 'theme', themeId: 'theme-weather' });
+    await store.selectTagFilter('tag-craft');
+    await store.setSearchQuery('tambourine');
+    expect(store.lessons).toHaveLength(0);
+
+    // searchAllLessons keeps searchQuery, switches nav to 'all', and clears activeTagId
+    await store.searchAllLessons();
+    expect(store.navSelection).toEqual({ kind: 'all' });
+    expect(store.activeTagId).toBeNull();
+    expect(store.searchQuery).toBe('tambourine');
+    expect(store.lessons.map((l) => l.id)).toEqual(['lesson-1']);
+
+    // clearSearch resets query and restores all lessons
+    await store.clearSearch();
+    expect(store.searchQuery).toBe('');
+    expect(store.lessons).toHaveLength(3);
+  });
 });
