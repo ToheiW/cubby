@@ -5,11 +5,11 @@ A local-first desktop workspace for organizing reusable teaching plans, classroo
 ## Language
 
 **Theme**:
-A top-level curriculum grouping used to organize **Lessons** (such as *The Senses* or *Weather & Seasons*). A **Theme** can contain many **Lessons**, and a **Lesson** can belong to multiple **Themes**.
+A top-level curriculum grouping used to organize **Lessons** and **Assets** (such as *The Senses*, *Weather & Seasons*, or *Christmas*). A **Theme** can contain many **Lessons** and **Assets**, and each can belong to zero, one, or multiple **Themes**.
 _Avoid_: Unit, category
 
 **Tag**:
-A lightweight freeform label attached to a **Lesson** to describe its activity type or material focus (such as *Songs/Tambourins* or *Craft*), distinct from curriculum **Themes**.
+A lightweight freeform label attached to **Lessons** and **Assets** to describe activity type or material focus (such as *Worksheet*, *Game*, *Craft*, or *Songs*), distinct from curriculum **Themes**.
 _Avoid_: Label, keyword
 
 **Lesson**:
@@ -21,11 +21,11 @@ A physical classroom item required to teach a **Lesson** (such as a tambourine o
 _Avoid_: Supply, classroom item, physical material
 
 **Asset**:
-A digital teaching file (such as a PDF, image, audio clip, or craft template) copied into the **Vault** and attached to a **Lesson**.
+A reusable teaching item stored in the **Vault**—either a digital file (PDF, image, audio clip, craft template) with optional notes, or a text-only note/activity idea—organized under **Themes** and **Tags**, that can exist standalone or be linked to one or more **Lessons**.
 _Avoid_: Attachment, resource, file, material
 
 **Vault**:
-The single self-contained local folder on disk that holds all **Lessons**, **Themes**, **Tags**, **Props**, and copied **Assets** for the application.
+The single self-contained local folder on disk that holds all **Lessons**, **Themes**, **Tags**, **Props**, and **Assets** for the application.
 _Avoid_: Workspace, library, repository
 
 **Bundle**:

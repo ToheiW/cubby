@@ -11,3 +11,13 @@ Uses the default five canonical triage labels (`needs-triage`, `needs-info`, `re
 ### Domain docs
 
 Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+
+### Design interviews
+
+When grilling or asking multi-question design clarifications, ask questions **one by one** and wait for the answer before moving to the next question.
+
+## Code organization
+
+### Rust backend modules
+
+Strongly prefer splitting Rust backend modules (such as `src-tauri/src/tauri_cmd/`, `src-tauri/src/db/`, and `src-tauri/src/vault/`) into separate domain/task-focused submodules (e.g., `themes.rs`, `lessons.rs`, `tags.rs`, `props.rs`, `assets.rs`, `bundle.rs`) rather than accumulating handlers or logic in `mod.rs`. Keep `mod.rs` focused on shared state/types, top-level lifecycle helpers, and submodule exports.
