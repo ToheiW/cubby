@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+dist/
+build/
+
+# Rust / Tauri
+src-tauri/target/
+.cargo-target/
+*.rs.bk
+
+# Worktrees
+.worktrees/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

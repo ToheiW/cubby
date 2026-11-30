@@ -1,0 +1,3 @@
+# Store assets and metadata in a single self-contained Vault folder
+
+Rather than referencing original files in Finder or splitting SQLite into `~/Library/Application Support/`, the user chooses or creates a single self-contained **Vault** folder on first launch (Obsidian-style), and the app copies imported **Assets** into it alongside `vault.db`, with an opt-in option to remove the original file after import. This prevents broken links when originals move in Finder, keeps every asset directly inspectable outside the app, guarantees reliable `.zip` bundling, and makes backing up, syncing via iCloud Drive, or opening an existing vault on a new Mac a single folder choice.
