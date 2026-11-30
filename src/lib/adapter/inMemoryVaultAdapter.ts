@@ -1116,6 +1116,40 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     };
   }
 
+  async linkAssetsToLesson(lessonId: string, assetIds: string[]): Promise<LessonDetail> {
+    const vaultPath = this.requireActiveVaultPath();
+    const lesson = this.getVaultLessonsRef(vaultPath).find((l) => l.id === lessonId);
+    if (!lesson) {
+      throw new Error(`Lesson not found: ${lessonId}`);
+    }
+
+    const uniqueIds = Array.from(new Set(assetIds));
+    if (uniqueIds.length === 0) {
+      return this.toLessonDetail(vaultPath, lesson);
+    }
+
+    const vaultAssets = this.getVaultAssetsRef(vaultPath);
+    for (const assetId of uniqueIds) {
+      if (!vaultAssets.some((a) => a.id === assetId)) {
+        throw new Error(`Asset not found: ${assetId}`);
+      }
+    }
+
+    let linkedAny = false;
+    for (const assetId of uniqueIds) {
+      if (!lesson.assetIds.includes(assetId)) {
+        lesson.assetIds.push(assetId);
+        linkedAny = true;
+      }
+    }
+
+    if (linkedAny) {
+      lesson.updatedAt = new Date().toISOString();
+    }
+
+    return this.toLessonDetail(vaultPath, lesson);
+  }
+
   async unlinkAssetFromLesson(lessonId: string, assetId: string): Promise<LessonDetail> {
     const vaultPath = this.requireActiveVaultPath();
     const lesson = this.getVaultLessonsRef(vaultPath).find((l) => l.id === lessonId);

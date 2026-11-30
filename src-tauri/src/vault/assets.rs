@@ -315,6 +315,15 @@ impl Vault {
         })
     }
 
+    pub fn link_assets_to_lesson(
+        &mut self,
+        lesson_id: &str,
+        asset_ids: &[String],
+    ) -> Result<LessonDetail, VaultError> {
+        let detail = self.db.link_assets_to_lesson(lesson_id, asset_ids)?;
+        self.hydrate_lesson_assets(detail)
+    }
+
     pub fn unlink_asset_from_lesson(
         &mut self,
         lesson_id: &str,
@@ -923,5 +932,57 @@ mod tests {
                 .map(|a| a.is_missing),
             Some(true)
         );
+    }
+
+    #[test]
+    fn links_existing_assets_to_another_lesson_hydrates_disk_state_and_updates_bundle_estimate() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("LinkVault");
+        let source_dir = dir.path().join("Downloads");
+        fs::create_dir_all(&source_dir).expect("source dir");
+
+        let pdf_src = source_dir.join("bingo.pdf");
+        fs::write(&pdf_src, b"%PDF-1.4 bingo-bytes-1234567890").expect("write pdf");
+
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+        let lesson_a = vault
+            .create_lesson(CreateLessonInput {
+                title: "Lesson A".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson a");
+        let lesson_b = vault
+            .create_lesson(CreateLessonInput {
+                title: "Lesson B".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson b");
+
+        let imported = vault
+            .import_assets(&lesson_a.summary.id, &[pdf_src])
+            .expect("import to lesson a");
+        let pdf = &imported.assets[0];
+
+        let before_estimate = vault
+            .estimate_bundle_size(&[lesson_b.summary.id.clone()])
+            .expect("before estimate");
+        assert_eq!(before_estimate.asset_count, 0);
+
+        let updated_b = vault
+            .link_assets_to_lesson(&lesson_b.summary.id, &[pdf.id.clone()])
+            .expect("link existing pdf to lesson b");
+        assert_eq!(updated_b.assets.len(), 1);
+        assert_eq!(updated_b.assets[0].id, pdf.id);
+        assert!(!updated_b.assets[0].is_missing);
+        assert_eq!(
+            updated_b.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(pdf.id.as_str())
+        );
+
+        let after_estimate = vault
+            .estimate_bundle_size(&[lesson_b.summary.id.clone()])
+            .expect("after estimate");
+        assert_eq!(after_estimate.asset_count, 1);
+        assert!(after_estimate.total_bytes > before_estimate.total_bytes);
     }
 }

@@ -82,6 +82,9 @@
     onDeleteProp={(id) => vaultStore.deleteProp(id)}
     onPickAndImportAssets={(lessonId) => vaultStore.pickAndImportAssets(lessonId)}
     onImportAssets={(lessonId, sourcePaths) => vaultStore.importAssets(lessonId, sourcePaths)}
+    onListAssetsForPicker={(options) => vaultStore.listAssetsForPicker(options)}
+    onListScopedAssetTagsForPicker={(filter) => vaultStore.listScopedAssetTagsForPicker(filter)}
+    onLinkAssets={(lessonId, assetIds) => vaultStore.linkAssetsToLesson(lessonId, assetIds)}
     onSetLessonCoverAsset={(lessonId, assetId) => vaultStore.setLessonCoverAsset(lessonId, assetId)}
     onTrashPendingOriginals={() => vaultStore.trashPendingOriginals()}
     onDismissTrashOriginalsToast={() => vaultStore.dismissTrashOriginalsToast()}

@@ -62,6 +62,7 @@ export interface VaultAdapter {
   listAssets(options: ListAssetsOptions): Promise<Asset[]>;
   listScopedAssetTags(filter: NavSelection): Promise<Tag[]>;
   importAssets(lessonId: string, sourcePaths: string[]): Promise<ImportAssetsResult>;
+  linkAssetsToLesson(lessonId: string, assetIds: string[]): Promise<LessonDetail>;
   unlinkAssetFromLesson(lessonId: string, assetId: string): Promise<LessonDetail>;
   trashOriginalFiles(paths: string[]): Promise<number>;
   deleteAsset(assetId: string): Promise<void>;

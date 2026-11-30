@@ -4,22 +4,38 @@
     ExternalLink,
     FolderOpen,
     Image,
+    Link2,
     Unlink,
     Upload,
   } from 'lucide-svelte';
-  import type { Asset, FileDropEvent, ImportAssetsResult, LessonDetail } from '$lib/types';
+  import type {
+    Asset,
+    FileDropEvent,
+    ImportAssetsResult,
+    LessonDetail,
+    ListAssetsOptions,
+    NavSelection,
+    Tag,
+    Theme,
+  } from '$lib/types';
   import { formatBytes } from '$lib/utils/format';
   import AssetQuickPreviewModal from './AssetQuickPreviewModal.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
+  import LinkExistingAssetModal from './LinkExistingAssetModal.svelte';
 
   interface Props {
     lessonId: string;
+    lessonThemeIds: string[];
+    themes: Theme[];
     assets: Asset[];
     coverAssetId: string | null;
     isImporting: boolean;
     resolveAssetUrl: (relativePath: string) => string;
     onPickAndImportAssets: (lessonId: string) => Promise<ImportAssetsResult | null>;
     onImportAssets: (lessonId: string, sourcePaths: string[]) => Promise<ImportAssetsResult | null>;
+    onListAssetsForPicker: (options: ListAssetsOptions) => Promise<Asset[]>;
+    onListScopedAssetTagsForPicker: (filter: NavSelection) => Promise<Tag[]>;
+    onLinkAssets: (lessonId: string, assetIds: string[]) => Promise<LessonDetail | null>;
     onSetCoverAsset: (lessonId: string, assetId: string | null) => Promise<LessonDetail | null>;
     onUnlinkAsset: (lessonId: string, assetId: string) => Promise<boolean>;
     onOpenAssetInDefaultApp: (assetId: string) => Promise<void>;
@@ -29,12 +45,17 @@
 
   let {
     lessonId,
+    lessonThemeIds,
+    themes,
     assets,
     coverAssetId,
     isImporting,
     resolveAssetUrl,
     onPickAndImportAssets,
     onImportAssets,
+    onListAssetsForPicker,
+    onListScopedAssetTagsForPicker,
+    onLinkAssets,
     onSetCoverAsset,
     onUnlinkAsset,
     onOpenAssetInDefaultApp,
@@ -46,17 +67,19 @@
   let unlinkingAssetId = $state<string | null>(null);
   let settingCoverAssetId = $state<string | null>(null);
   let previewAssetId = $state<string | null>(null);
+  let linkModalOpen = $state(false);
   let lastLessonId = $state<string | null>(null);
 
   const previewAsset = $derived(
     previewAssetId ? (assets.find((asset) => asset.id === previewAssetId) ?? null) : null
   );
 
-  // Close preview only when navigating to a different Lesson
+  // Close preview & link modal when navigating to a different Lesson
   $effect(() => {
     if (lessonId !== lastLessonId) {
       lastLessonId = lessonId;
       previewAssetId = null;
+      linkModalOpen = false;
     }
   });
 
@@ -154,15 +177,27 @@
       </div>
     </div>
 
-    <button
-      type="button"
-      disabled={isImporting}
-      onclick={() => void onPickAndImportAssets(lessonId)}
-      class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-60"
-    >
-      <Upload class="h-3.5 w-3.5" />
-      <span>Add Files…</span>
-    </button>
+    <div class="flex shrink-0 flex-wrap items-center gap-2">
+      <button
+        type="button"
+        disabled={isImporting}
+        onclick={() => (linkModalOpen = true)}
+        class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-60"
+      >
+        <Link2 class="h-3.5 w-3.5" />
+        <span>Link Existing Asset…</span>
+      </button>
+
+      <button
+        type="button"
+        disabled={isImporting}
+        onclick={() => void onPickAndImportAssets(lessonId)}
+        class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-60"
+      >
+        <Upload class="h-3.5 w-3.5" />
+        <span>Add Files…</span>
+      </button>
+    </div>
   </div>
 
   <!-- Asset tiles grid -->
@@ -276,5 +311,21 @@
     onOpenInDefaultApp={onOpenAssetInDefaultApp}
     onRevealInFinder={onRevealAssetInFinder}
     onClose={() => (previewAssetId = null)}
+  />
+{/if}
+
+{#if linkModalOpen}
+  <LinkExistingAssetModal
+    {themes}
+    defaultThemeId={lessonThemeIds[0] ?? null}
+    linkedAssetIds={assets.map((asset) => asset.id)}
+    {resolveAssetUrl}
+    onListAssets={onListAssetsForPicker}
+    onListScopedAssetTags={onListScopedAssetTagsForPicker}
+    onConfirm={async (assetIds) => {
+      const updated = await onLinkAssets(lessonId, assetIds);
+      return updated !== null;
+    }}
+    onClose={() => (linkModalOpen = false)}
   />
 {/if}

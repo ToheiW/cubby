@@ -27,6 +27,7 @@
     ImportAssetsResult,
     LessonDetail as LessonDetailModel,
     LessonSummary,
+    ListAssetsOptions,
     NavSelection,
     PendingTrashOriginals,
     PropItem,
@@ -108,6 +109,9 @@
     onDeleteProp: (id: string) => Promise<boolean>;
     onPickAndImportAssets: (lessonId: string) => Promise<ImportAssetsResult | null>;
     onImportAssets: (lessonId: string, sourcePaths: string[]) => Promise<ImportAssetsResult | null>;
+    onListAssetsForPicker: (options: ListAssetsOptions) => Promise<Asset[]>;
+    onListScopedAssetTagsForPicker: (filter: NavSelection) => Promise<Tag[]>;
+    onLinkAssets: (lessonId: string, assetIds: string[]) => Promise<LessonDetailModel | null>;
     onSetLessonCoverAsset: (
       lessonId: string,
       assetId: string | null
@@ -198,6 +202,9 @@
     onDeleteProp,
     onPickAndImportAssets,
     onImportAssets,
+    onListAssetsForPicker,
+    onListScopedAssetTagsForPicker,
+    onLinkAssets,
     onSetLessonCoverAsset,
     onTrashPendingOriginals,
     onDismissTrashOriginalsToast,
@@ -843,6 +850,9 @@
             {onDeleteProp}
             {onPickAndImportAssets}
             {onImportAssets}
+            {onListAssetsForPicker}
+            {onListScopedAssetTagsForPicker}
+            {onLinkAssets}
             {onSetLessonCoverAsset}
             {onUnlinkAsset}
             {onOpenAssetInDefaultApp}

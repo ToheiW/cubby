@@ -47,6 +47,15 @@ pub fn import_assets(
 }
 
 #[tauri::command]
+pub fn link_assets_to_lesson(
+    state: State<'_, AppState>,
+    lesson_id: String,
+    asset_ids: Vec<String>,
+) -> Result<LessonDetail, String> {
+    state.with_vault_mut(|vault| vault.link_assets_to_lesson(&lesson_id, &asset_ids))
+}
+
+#[tauri::command]
 pub fn unlink_asset_from_lesson(
     state: State<'_, AppState>,
     lesson_id: String,
