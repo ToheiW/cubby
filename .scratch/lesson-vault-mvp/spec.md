@@ -1,6 +1,6 @@
 # Lesson Asset & Prep Vault — MVP Specification
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
@@ -172,3 +172,7 @@ This is a greenfield repository with no pre-existing application code or test su
 - **Domain glossary & ADRs**: All terminology strictly follows `GLOSSARY.md` (**Theme**, **Tag**, **Lesson**, **Prop**, **Asset**, **Vault**, **Bundle**) and honors ADR-0001 (Tauri v2 desktop shell) and ADR-0002 (self-contained managed **Vault**).
 - **Visual design target**: Modern native macOS aesthetic matching the project UI mockup — dark charcoal left sidebar with iconed **Themes**, crisp light-gray/white main content area, rounded tactile **Lesson** cards with prominent worksheet/photo thumbnails, pill **Tag** badges, and a green primary **"Export .ZIP for WeChat"** action button in the **Bundle** drawer (omitting the mockup's user avatars and bookmark icons).
 - **Future v2 readiness**: Keeping **Lessons**, aims/notes, **Props**, **Themes**, **Tags**, and **Assets** in normalized SQLite tables inside the self-contained **Vault** preserves a clean foundation for future AI-assisted tagging, activity suggestions, or saved **Bundles** without storage refactoring.
+
+## Comments
+
+- All 10 tickets and code review fixes implemented and verified on integration branch `feat/lesson-vault-mvp`.
