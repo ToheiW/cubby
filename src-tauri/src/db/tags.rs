@@ -3,7 +3,7 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::db::{Database, DbError, LessonDetail};
+use crate::db::{Asset, Database, DbError, LessonDetail};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Tag {
@@ -12,12 +12,39 @@ pub struct Tag {
     pub created_at: String,
 }
 
-fn normalize_tag_name(name: &str) -> Result<String, DbError> {
+pub(crate) fn normalize_tag_name(name: &str) -> Result<String, DbError> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err(DbError::Validation("Tag name cannot be empty.".to_string()));
     }
     Ok(trimmed.to_string())
+}
+
+pub(crate) fn upsert_tag_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    name: &str,
+    now: &str,
+) -> Result<String, DbError> {
+    let normalized = normalize_tag_name(name)?;
+    let existing_tag_id: Option<String> = tx
+        .query_row(
+            "SELECT id FROM tags WHERE name = ?1 COLLATE NOCASE",
+            params![normalized],
+            |row| row.get(0),
+        )
+        .optional()?;
+
+    match existing_tag_id {
+        Some(id) => Ok(id),
+        None => {
+            let new_id = Uuid::new_v4().to_string();
+            tx.execute(
+                "INSERT INTO tags (id, name, created_at) VALUES (?1, ?2, ?3)",
+                params![new_id, normalized, now],
+            )?;
+            Ok(new_id)
+        }
+    }
 }
 
 pub(crate) fn prune_orphan_tags(conn: &rusqlite::Connection) -> Result<(), DbError> {
@@ -147,6 +174,48 @@ impl Database {
         tx.commit()?;
 
         self.get_lesson(lesson_id)
+    }
+
+    pub fn attach_tag_to_asset(&mut self, asset_id: &str, name: &str) -> Result<Asset, DbError> {
+        let _ = self.get_asset(asset_id)?;
+        let now = Utc::now().to_rfc3339();
+
+        let tx = self.conn_mut().transaction()?;
+        let tag_id = upsert_tag_in_tx(&tx, name, &now)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) VALUES (?1, ?2)",
+            params![asset_id, tag_id],
+        )?;
+        tx.execute(
+            "UPDATE assets SET updated_at = ?1 WHERE id = ?2",
+            params![now, asset_id],
+        )?;
+        tx.commit()?;
+
+        self.get_asset(asset_id)
+    }
+
+    pub fn detach_tag_from_asset(
+        &mut self,
+        asset_id: &str,
+        tag_id: &str,
+    ) -> Result<Asset, DbError> {
+        let _ = self.get_asset(asset_id)?;
+        let now = Utc::now().to_rfc3339();
+
+        let tx = self.conn_mut().transaction()?;
+        tx.execute(
+            "DELETE FROM asset_tags WHERE asset_id = ?1 AND tag_id = ?2",
+            params![asset_id, tag_id],
+        )?;
+        prune_orphan_tags(&tx)?;
+        tx.execute(
+            "UPDATE assets SET updated_at = ?1 WHERE id = ?2",
+            params![now, asset_id],
+        )?;
+        tx.commit()?;
+
+        self.get_asset(asset_id)
     }
 }
 

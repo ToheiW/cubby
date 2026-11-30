@@ -13,6 +13,7 @@
     Pencil,
     Plus,
     Search,
+    StickyNote,
     Trash2,
     X,
   } from 'lucide-svelte';
@@ -21,6 +22,7 @@
     BundleExportResult,
     BundleSizeEstimate,
     BundleSizeTier,
+    CreateTextAssetInput,
     CreateThemeInput,
     FileDropEvent,
     ImportAssetsResult,
@@ -31,6 +33,7 @@
     PropItem,
     Tag,
     Theme,
+    UpdateAssetInput,
     UpdateLessonInput,
     UpdateThemeInput,
     VaultInfo,
@@ -39,12 +42,15 @@
   } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import AssetGrid from './AssetGrid.svelte';
+  import AssetInspectorDrawer from './AssetInspectorDrawer.svelte';
   import AssetList from './AssetList.svelte';
   import BundleDrawer from './BundleDrawer.svelte';
+  import DeleteAssetDialog from './DeleteAssetDialog.svelte';
   import DeleteThemeDialog from './DeleteThemeDialog.svelte';
   import LessonDetail from './LessonDetail.svelte';
   import LessonGrid from './LessonGrid.svelte';
   import LessonList from './LessonList.svelte';
+  import NewTextAssetModal from './NewTextAssetModal.svelte';
   import ThemeIcon from './ThemeIcon.svelte';
   import ThemeModal from './ThemeModal.svelte';
   import TrashOriginalsToast from './TrashOriginalsToast.svelte';
@@ -58,6 +64,11 @@
     activeTheme: Theme | null;
     activeTag: Tag | null;
     activeLesson: LessonDetailModel | null;
+    inspectedAsset: Asset | null;
+    inspectedAssetLessons: LessonSummary[];
+    isLoadingInspectedAssetLessons: boolean;
+    assetSaveError: string | null;
+    isSavingAsset: boolean;
     navSelection: NavSelection;
     activeTab: WorkspaceTab;
     viewMode: ViewMode;
@@ -104,6 +115,17 @@
     onTrashPendingOriginals: () => Promise<boolean>;
     onDismissTrashOriginalsToast: () => void;
     onUnlinkAsset: (lessonId: string, assetId: string) => Promise<boolean>;
+    onCreateTextAsset: (input: CreateTextAssetInput) => Promise<Asset | null>;
+    onInspectAsset: (asset: Asset) => Promise<void>;
+    onCloseAssetInspector: () => void;
+    onJumpToLessonFromInspector: (lessonId: string) => Promise<void>;
+    onUpdateAsset: (input: UpdateAssetInput) => Promise<Asset | null>;
+    onSetAssetThemes: (assetId: string, themeIds: string[]) => Promise<Asset | null>;
+    onAttachTagToAsset: (assetId: string, name: string) => Promise<Asset | null>;
+    onDetachTagFromAsset: (assetId: string, tagId: string) => Promise<Asset | null>;
+    onListAssetLessons: (assetId: string) => Promise<LessonSummary[]>;
+    onDeleteAsset: (assetId: string) => Promise<boolean>;
+    onDismissAssetSaveError: () => void;
     onOpenAssetInDefaultApp: (assetId: string) => Promise<void>;
     onRevealAssetInFinder: (assetId: string) => Promise<void>;
     onSubscribeFileDrop: (handler: (event: FileDropEvent) => void) => Promise<() => void>;
@@ -139,6 +161,11 @@
     activeTheme,
     activeTag,
     activeLesson,
+    inspectedAsset,
+    inspectedAssetLessons,
+    isLoadingInspectedAssetLessons,
+    assetSaveError,
+    isSavingAsset,
     navSelection,
     activeTab,
     viewMode,
@@ -182,6 +209,17 @@
     onTrashPendingOriginals,
     onDismissTrashOriginalsToast,
     onUnlinkAsset,
+    onCreateTextAsset,
+    onInspectAsset,
+    onCloseAssetInspector,
+    onJumpToLessonFromInspector,
+    onUpdateAsset,
+    onSetAssetThemes,
+    onAttachTagToAsset,
+    onDetachTagFromAsset,
+    onListAssetLessons,
+    onDeleteAsset,
+    onDismissAssetSaveError,
     onOpenAssetInDefaultApp,
     onRevealAssetInFinder,
     onSubscribeFileDrop,
@@ -214,6 +252,60 @@
   let deletingTheme = $state<Theme | null>(null);
   let draggedThemeId = $state<string | null>(null);
   let dragOverThemeId = $state<string | null>(null);
+  let newTextAssetContext = $state<{
+    themeIds: string[];
+    tagNames: string[];
+    lessonId: string | null;
+    lessonTitle: string | null;
+  } | null>(null);
+  let deletingAsset = $state<Asset | null>(null);
+  let deletingAssetLessons = $state<LessonSummary[]>([]);
+  let isLoadingDeletingAssetLessons = $state(false);
+
+  function openNewTextAssetFromAssetsTab() {
+    const initialThemeIds = navSelection.kind === 'theme' ? [navSelection.themeId] : [];
+    const initialTagNames = activeTag ? [activeTag.name] : [];
+    newTextAssetContext = {
+      themeIds: initialThemeIds,
+      tagNames: initialTagNames,
+      lessonId: null,
+      lessonTitle: null,
+    };
+  }
+
+  function openNewTextAssetFromLesson() {
+    if (!activeLesson) {
+      return;
+    }
+    newTextAssetContext = {
+      themeIds: [...activeLesson.themeIds],
+      tagNames: [],
+      lessonId: activeLesson.id,
+      lessonTitle: activeLesson.title,
+    };
+  }
+
+  async function requestDeleteAssetFromList(asset: Asset) {
+    deletingAsset = asset;
+    deletingAssetLessons = [];
+    isLoadingDeletingAssetLessons = true;
+    try {
+      deletingAssetLessons = await onListAssetLessons(asset.id);
+    } finally {
+      isLoadingDeletingAssetLessons = false;
+    }
+  }
+
+  async function handleConfirmDeleteAsset() {
+    if (!deletingAsset) {
+      return;
+    }
+    const deleted = await onDeleteAsset(deletingAsset.id);
+    if (deleted) {
+      deletingAsset = null;
+      deletingAssetLessons = [];
+    }
+  }
 
   const sectionHeading = $derived(
     navSelection.kind === 'all'
@@ -660,14 +752,25 @@
           </div>
         {/if}
 
-        <button
-          type="button"
-          onclick={() => void onCreateLesson()}
-          class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
-        >
-          <Plus class="h-3.5 w-3.5" />
-          <span>New Lesson</span>
-        </button>
+        {#if !activeLesson && activeTab === 'assets'}
+          <button
+            type="button"
+            onclick={openNewTextAssetFromAssetsTab}
+            class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
+          >
+            <StickyNote class="h-3.5 w-3.5" />
+            <span>New Text Asset</span>
+          </button>
+        {:else}
+          <button
+            type="button"
+            onclick={() => void onCreateLesson()}
+            class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
+          >
+            <Plus class="h-3.5 w-3.5" />
+            <span>New Lesson</span>
+          </button>
+        {/if}
 
         <!-- Collapsible Weekly Bundle toggle with live count badge -->
         <button
@@ -755,6 +858,8 @@
             {onDeleteProp}
             {onPickAndImportAssets}
             {onImportAssets}
+            onOpenNewTextAssetForLesson={openNewTextAssetFromLesson}
+            onInspectAsset={(asset) => void onInspectAsset(asset)}
             {onSetLessonCoverAsset}
             {onUnlinkAsset}
             {onOpenAssetInDefaultApp}
@@ -766,9 +871,21 @@
         {:else if activeTab === 'assets'}
           {#if assets.length > 0}
             {#if viewMode === 'grid'}
-              <AssetGrid {assets} {themes} {resolveAssetUrl} />
+              <AssetGrid
+                {assets}
+                {themes}
+                {resolveAssetUrl}
+                onInspectAsset={(asset) => void onInspectAsset(asset)}
+                onRequestDeleteAsset={(asset) => void requestDeleteAssetFromList(asset)}
+              />
             {:else}
-              <AssetList {assets} {themes} {resolveAssetUrl} />
+              <AssetList
+                {assets}
+                {themes}
+                {resolveAssetUrl}
+                onInspectAsset={(asset) => void onInspectAsset(asset)}
+                onRequestDeleteAsset={(asset) => void requestDeleteAssetFromList(asset)}
+              />
             {/if}
           {:else}
             <div class="flex h-full min-h-[360px] flex-col items-center justify-center p-4">
@@ -989,5 +1106,65 @@
     isTrashing={isTrashingOriginals}
     onTrashOriginals={onTrashPendingOriginals}
     onDismiss={onDismissTrashOriginalsToast}
+  />
+{/if}
+
+{#if newTextAssetContext}
+  <NewTextAssetModal
+    {themes}
+    allTags={tags}
+    initialThemeIds={newTextAssetContext.themeIds}
+    initialTagNames={newTextAssetContext.tagNames}
+    lessonId={newTextAssetContext.lessonId}
+    lessonTitle={newTextAssetContext.lessonTitle}
+    onSubmit={onCreateTextAsset}
+    onClose={() => (newTextAssetContext = null)}
+  />
+{/if}
+
+{#if inspectedAsset}
+  {@const isLinkedToActiveLesson =
+    activeLesson !== null && activeLesson.assets.some((a) => a.id === inspectedAsset.id)}
+  {@const isCoverInActiveLesson =
+    activeLesson !== null && activeLesson.coverAsset?.id === inspectedAsset.id}
+  <AssetInspectorDrawer
+    asset={inspectedAsset}
+    {themes}
+    allTags={tags}
+    usedInLessons={inspectedAssetLessons}
+    isLoadingLessons={isLoadingInspectedAssetLessons}
+    isSaving={isSavingAsset}
+    saveError={assetSaveError}
+    {isCoverInActiveLesson}
+    canSetAsCoverInActiveLesson={isLinkedToActiveLesson}
+    {resolveAssetUrl}
+    {onUpdateAsset}
+    {onSetAssetThemes}
+    onAttachTag={onAttachTagToAsset}
+    onDetachTag={onDetachTagFromAsset}
+    onSetAsCover={activeLesson
+      ? async (assetId) => {
+          await onSetLessonCoverAsset(activeLesson.id, assetId);
+        }
+      : undefined}
+    onOpenInDefaultApp={onOpenAssetInDefaultApp}
+    onRevealInFinder={onRevealAssetInFinder}
+    onJumpToLesson={onJumpToLessonFromInspector}
+    {onDeleteAsset}
+    onDismissSaveError={onDismissAssetSaveError}
+    onClose={onCloseAssetInspector}
+  />
+{/if}
+
+{#if deletingAsset}
+  <DeleteAssetDialog
+    asset={deletingAsset}
+    affectedLessons={deletingAssetLessons}
+    isLoadingLessons={isLoadingDeletingAssetLessons}
+    onConfirm={handleConfirmDeleteAsset}
+    onClose={() => {
+      deletingAsset = null;
+      deletingAssetLessons = [];
+    }}
   />
 {/if}

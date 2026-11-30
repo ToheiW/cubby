@@ -7,6 +7,7 @@ import type {
   BundleExportResult,
   BundleSizeEstimate,
   CreateLessonInput,
+  CreateTextAssetInput,
   CreateThemeInput,
   FileDropEvent,
   ImportAssetsResult,
@@ -19,6 +20,7 @@ import type {
   StartupVaultState,
   Tag,
   Theme,
+  UpdateAssetInput,
   UpdateLessonInput,
   UpdateThemeInput,
   VaultInfo,
@@ -461,6 +463,55 @@ export function createTauriVaultAdapter(): VaultAdapter {
         searchQuery: trimmedSearch.length > 0 ? trimmedSearch : null,
       });
       return raw.map(mapAsset);
+    },
+
+    async createTextAsset(input: CreateTextAssetInput): Promise<Asset> {
+      const raw = await invoke<RawAsset>('create_text_asset', {
+        title: input.title,
+        notesMarkdown: input.notesMarkdown,
+        themeIds: input.themeIds,
+        tagNames: input.tagNames,
+        lessonId: input.lessonId ?? null,
+      });
+      return mapAsset(raw);
+    },
+
+    async updateAsset(input: UpdateAssetInput): Promise<Asset> {
+      const raw = await invoke<RawAsset>('update_asset', {
+        id: input.id,
+        title: input.title ?? null,
+        notesMarkdown: input.notesMarkdown ?? null,
+      });
+      return mapAsset(raw);
+    },
+
+    async setAssetThemes(assetId: string, themeIds: string[]): Promise<Asset> {
+      const raw = await invoke<RawAsset>('set_asset_themes', {
+        assetId,
+        themeIds,
+      });
+      return mapAsset(raw);
+    },
+
+    async attachTagToAsset(assetId: string, name: string): Promise<Asset> {
+      const raw = await invoke<RawAsset>('attach_tag_to_asset', {
+        assetId,
+        name,
+      });
+      return mapAsset(raw);
+    },
+
+    async detachTagFromAsset(assetId: string, tagId: string): Promise<Asset> {
+      const raw = await invoke<RawAsset>('detach_tag_from_asset', {
+        assetId,
+        tagId,
+      });
+      return mapAsset(raw);
+    },
+
+    async listAssetLessons(assetId: string): Promise<LessonSummary[]> {
+      const raw = await invoke<RawLessonSummary[]>('list_asset_lessons', { assetId });
+      return raw.map(mapLessonSummary);
     },
 
     async importAssets(lessonId: string, sourcePaths: string[]): Promise<ImportAssetsResult> {

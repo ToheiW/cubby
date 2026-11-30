@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::db::{Asset, AssetFilter, LessonDetail};
+use crate::db::{
+    Asset, AssetFilter, CreateTextAssetInput, LessonDetail, LessonSummary, UpdateAssetInput,
+};
 use crate::tauri_cmd::AppState;
 use crate::vault::ImportAssetsResult;
 
@@ -26,6 +28,59 @@ pub fn list_assets(
             search_query.as_deref(),
         )
     })
+}
+
+#[tauri::command]
+pub fn create_text_asset(
+    state: State<'_, AppState>,
+    title: String,
+    notes_markdown: String,
+    theme_ids: Vec<String>,
+    tag_names: Vec<String>,
+    lesson_id: Option<String>,
+) -> Result<Asset, String> {
+    state.with_vault_mut(|vault| {
+        vault.create_text_asset(CreateTextAssetInput {
+            title,
+            notes_markdown,
+            theme_ids,
+            tag_names,
+            lesson_id,
+        })
+    })
+}
+
+#[tauri::command]
+pub fn update_asset(
+    state: State<'_, AppState>,
+    id: String,
+    title: Option<String>,
+    notes_markdown: Option<String>,
+) -> Result<Asset, String> {
+    state.with_vault(|vault| {
+        vault.update_asset(UpdateAssetInput {
+            id,
+            title,
+            notes_markdown,
+        })
+    })
+}
+
+#[tauri::command]
+pub fn set_asset_themes(
+    state: State<'_, AppState>,
+    asset_id: String,
+    theme_ids: Vec<String>,
+) -> Result<Asset, String> {
+    state.with_vault_mut(|vault| vault.set_asset_themes(&asset_id, &theme_ids))
+}
+
+#[tauri::command]
+pub fn list_asset_lessons(
+    state: State<'_, AppState>,
+    asset_id: String,
+) -> Result<Vec<LessonSummary>, String> {
+    state.with_vault(|vault| vault.list_asset_lessons(&asset_id))
 }
 
 #[tauri::command]

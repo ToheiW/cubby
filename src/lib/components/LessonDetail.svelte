@@ -12,6 +12,7 @@
     X,
   } from 'lucide-svelte';
   import type {
+    Asset,
     FileDropEvent,
     ImportAssetsResult,
     LessonDetail,
@@ -48,6 +49,8 @@
     onDeleteProp: (id: string) => Promise<boolean>;
     onPickAndImportAssets: (lessonId: string) => Promise<ImportAssetsResult | null>;
     onImportAssets: (lessonId: string, sourcePaths: string[]) => Promise<ImportAssetsResult | null>;
+    onOpenNewTextAssetForLesson: () => void;
+    onInspectAsset: (asset: Asset) => void;
     onSetLessonCoverAsset: (lessonId: string, assetId: string | null) => Promise<LessonDetail | null>;
     onUnlinkAsset: (lessonId: string, assetId: string) => Promise<boolean>;
     onOpenAssetInDefaultApp: (assetId: string) => Promise<void>;
@@ -79,6 +82,8 @@
     onDeleteProp,
     onPickAndImportAssets,
     onImportAssets,
+    onOpenNewTextAssetForLesson,
+    onInspectAsset,
     onSetLessonCoverAsset,
     onUnlinkAsset,
     onOpenAssetInDefaultApp,
@@ -441,6 +446,8 @@
           {resolveAssetUrl}
           {onPickAndImportAssets}
           {onImportAssets}
+          onOpenNewTextAsset={onOpenNewTextAssetForLesson}
+          {onInspectAsset}
           onSetCoverAsset={onSetLessonCoverAsset}
           {onUnlinkAsset}
           {onOpenAssetInDefaultApp}

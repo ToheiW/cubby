@@ -1176,4 +1176,153 @@ describe('VaultStore', () => {
     await store.selectNav({ kind: 'unassigned' });
     expect(store.assets.length).toBe(2);
   });
+
+  it('creates text Assets, inspects and live-syncs edits across Lessons, manages Themes/Tags, and deletes Assets with cleanup', async () => {
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/InspectorVault',
+          name: 'InspectorVault',
+          themeCount: 2,
+          lessonCount: 1,
+          assetCount: 1,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/InspectorVault',
+      themesByVault: {
+        '/Users/teacher/InspectorVault': [
+          {
+            id: 't-christmas',
+            name: 'Christmas',
+            icon: 'sparkles',
+            color: 'rose',
+            sortOrder: 0,
+            lessonCount: 1,
+            assetCount: 1,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 't-music',
+            name: 'Music',
+            icon: 'music',
+            color: 'violet',
+            sortOrder: 1,
+            lessonCount: 0,
+            assetCount: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      lessonsByVault: {
+        '/Users/teacher/InspectorVault': [
+          {
+            id: 'l-holiday',
+            title: 'Holiday Circle',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: ['t-christmas'],
+            tags: [],
+            props: [],
+            assets: [
+              {
+                id: 'a-pdf',
+                lessonId: 'l-holiday',
+                filename: 'scan_04.pdf',
+                relativePath: 'assets/a-pdf/scan_04.pdf',
+                mimeType: 'application/pdf',
+                kind: 'pdf',
+                sizeBytes: 2048,
+                isMissing: false,
+                themeIds: ['t-christmas'],
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+
+    const store = createVaultStore(adapter);
+    await store.initialize();
+
+    // 1. Create a standalone text Asset under Christmas with tags
+    const standalone = await store.createTextAsset({
+      title: 'Christmas Freeze Dance',
+      notesMarkdown: 'Freeze when the music stops!',
+      themeIds: ['t-christmas'],
+      tagNames: ['Game', 'Movement'],
+      lessonId: null,
+    });
+    expect(standalone).not.toBeNull();
+    expect(standalone?.kind).toBe('text');
+    expect(standalone?.themeIds).toEqual(['t-christmas']);
+    expect(standalone?.tags.map((t) => t.name)).toEqual(['Game', 'Movement']);
+    expect(store.assets.some((a) => a.id === standalone!.id)).toBe(true);
+    expect(store.tags.map((t) => t.name)).toEqual(['Game', 'Movement']);
+
+    // 2. Open Lesson and create a text Asset inside it -> snapshots Lesson's Themes & links
+    await store.openLesson('l-holiday');
+    const inLessonText = await store.createTextAsset({
+      title: 'Sleigh Bell Echo',
+      notesMarkdown: 'Shake bells in rhythm.',
+      themeIds: [],
+      tagNames: ['game'],
+      lessonId: 'l-holiday',
+    });
+    expect(inLessonText).not.toBeNull();
+    expect(inLessonText?.themeIds).toEqual(['t-christmas']);
+    expect(inLessonText?.lessonIds).toEqual(['l-holiday']);
+    expect(store.activeLesson?.assets.some((a) => a.id === inLessonText!.id)).toBe(true);
+
+    // 3. Inspect a-pdf while l-holiday is open -> edit title, notes, Themes, Tags -> live sync everywhere
+    const pdfAsset = store.activeLesson!.assets.find((a) => a.id === 'a-pdf')!;
+    await store.inspectAsset(pdfAsset);
+    expect(store.inspectedAsset?.id).toBe('a-pdf');
+    expect(store.inspectedAssetLessons.map((l) => l.id)).toEqual(['l-holiday']);
+
+    await store.updateAsset({
+      id: 'a-pdf',
+      title: 'Paper Tree Template',
+      notesMarkdown: 'Fold along **dotted** lines.',
+    });
+    expect(store.inspectedAsset?.title).toBe('Paper Tree Template');
+    expect(store.inspectedAsset?.filename).toBe('scan_04.pdf');
+    expect(store.activeLesson?.assets.find((a) => a.id === 'a-pdf')?.title).toBe('Paper Tree Template');
+    expect(store.activeLesson?.assets.find((a) => a.id === 'a-pdf')?.notesMarkdown).toBe(
+      'Fold along **dotted** lines.'
+    );
+    expect(store.assets.find((a) => a.id === 'a-pdf')?.title).toBe('Paper Tree Template');
+
+    await store.setAssetThemes('a-pdf', ['t-christmas', 't-music']);
+    expect(store.inspectedAsset?.themeIds).toEqual(['t-christmas', 't-music']);
+    expect(store.activeLesson?.assets.find((a) => a.id === 'a-pdf')?.themeIds).toEqual([
+      't-christmas',
+      't-music',
+    ]);
+
+    const tagged = await store.attachTagToAsset('a-pdf', 'Craft');
+    expect(tagged?.tags.map((t) => t.name)).toEqual(['Craft']);
+    expect(store.tags.some((t) => t.name === 'Craft')).toBe(true);
+
+    // 4. Jump to Lesson from Inspector closes Inspector and opens the Lesson
+    await store.setActiveTab('assets');
+    await store.inspectAsset(store.assets.find((a) => a.id === 'a-pdf')!);
+    await store.jumpToLessonFromInspector('l-holiday');
+    expect(store.inspectedAsset).toBeNull();
+    expect(store.activeTab).toBe('lessons');
+    expect(store.activeLesson?.id).toBe('l-holiday');
+
+    // 5. Deleting a-pdf closes Inspector, unlinks from Lesson, and prunes orphaned Craft tag
+    await store.inspectAsset(store.assets.find((a) => a.id === 'a-pdf')!);
+    const deleted = await store.deleteAsset('a-pdf');
+    expect(deleted).toBe(true);
+    expect(store.inspectedAsset).toBeNull();
+    expect(store.activeLesson?.assets.some((a) => a.id === 'a-pdf')).toBe(false);
+    expect(store.tags.some((t) => t.name === 'Craft')).toBe(false);
+    expect(adapter.getTrashedAssetIds()).toEqual(['a-pdf']);
+  });
 });

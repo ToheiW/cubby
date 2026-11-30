@@ -34,6 +34,11 @@
     activeTheme={vaultStore.activeTheme}
     activeTag={vaultStore.activeTag}
     activeLesson={vaultStore.activeLesson}
+    inspectedAsset={vaultStore.inspectedAsset}
+    inspectedAssetLessons={vaultStore.inspectedAssetLessons}
+    isLoadingInspectedAssetLessons={vaultStore.isLoadingInspectedAssetLessons}
+    assetSaveError={vaultStore.assetSaveError}
+    isSavingAsset={vaultStore.isSavingAsset}
     navSelection={vaultStore.navSelection}
     activeTab={vaultStore.activeTab}
     viewMode={vaultStore.viewMode}
@@ -77,6 +82,17 @@
     onTrashPendingOriginals={() => vaultStore.trashPendingOriginals()}
     onDismissTrashOriginalsToast={() => vaultStore.dismissTrashOriginalsToast()}
     onUnlinkAsset={(lessonId, assetId) => vaultStore.unlinkAssetFromLesson(lessonId, assetId)}
+    onCreateTextAsset={(input) => vaultStore.createTextAsset(input)}
+    onInspectAsset={(asset) => vaultStore.inspectAsset(asset)}
+    onCloseAssetInspector={() => vaultStore.closeAssetInspector()}
+    onJumpToLessonFromInspector={(lessonId) => vaultStore.jumpToLessonFromInspector(lessonId)}
+    onUpdateAsset={(input) => vaultStore.updateAsset(input)}
+    onSetAssetThemes={(assetId, themeIds) => vaultStore.setAssetThemes(assetId, themeIds)}
+    onAttachTagToAsset={(assetId, name) => vaultStore.attachTagToAsset(assetId, name)}
+    onDetachTagFromAsset={(assetId, tagId) => vaultStore.detachTagFromAsset(assetId, tagId)}
+    onListAssetLessons={(assetId) => vaultStore.listAssetLessons(assetId)}
+    onDeleteAsset={(assetId) => vaultStore.deleteAsset(assetId)}
+    onDismissAssetSaveError={() => vaultStore.clearAssetSaveError()}
     onOpenAssetInDefaultApp={(assetId) => vaultStore.openAssetInDefaultApp(assetId)}
     onRevealAssetInFinder={(assetId) => vaultStore.revealAssetInFinder(assetId)}
     onSubscribeFileDrop={(handler) => vaultStore.subscribeFileDrop(handler)}

@@ -2,14 +2,15 @@
   import {
     AlertTriangle,
     ExternalLink,
+    FileText,
     FolderOpen,
     Image,
+    StickyNote,
     Unlink,
     Upload,
   } from 'lucide-svelte';
   import type { Asset, FileDropEvent, ImportAssetsResult, LessonDetail } from '$lib/types';
   import { formatBytes } from '$lib/utils/format';
-  import AssetQuickPreviewModal from './AssetQuickPreviewModal.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
 
   interface Props {
@@ -20,6 +21,8 @@
     resolveAssetUrl: (relativePath: string) => string;
     onPickAndImportAssets: (lessonId: string) => Promise<ImportAssetsResult | null>;
     onImportAssets: (lessonId: string, sourcePaths: string[]) => Promise<ImportAssetsResult | null>;
+    onOpenNewTextAsset: () => void;
+    onInspectAsset: (asset: Asset) => void;
     onSetCoverAsset: (lessonId: string, assetId: string | null) => Promise<LessonDetail | null>;
     onUnlinkAsset: (lessonId: string, assetId: string) => Promise<boolean>;
     onOpenAssetInDefaultApp: (assetId: string) => Promise<void>;
@@ -35,6 +38,8 @@
     resolveAssetUrl,
     onPickAndImportAssets,
     onImportAssets,
+    onOpenNewTextAsset,
+    onInspectAsset,
     onSetCoverAsset,
     onUnlinkAsset,
     onOpenAssetInDefaultApp,
@@ -45,20 +50,6 @@
   let isDragOver = $state(false);
   let unlinkingAssetId = $state<string | null>(null);
   let settingCoverAssetId = $state<string | null>(null);
-  let previewAssetId = $state<string | null>(null);
-  let lastLessonId = $state<string | null>(null);
-
-  const previewAsset = $derived(
-    previewAssetId ? (assets.find((asset) => asset.id === previewAssetId) ?? null) : null
-  );
-
-  // Close preview only when navigating to a different Lesson
-  $effect(() => {
-    if (lessonId !== lastLessonId) {
-      lastLessonId = lessonId;
-      previewAssetId = null;
-    }
-  });
 
   $effect(() => {
     const activeLessonId = lessonId;
@@ -100,6 +91,17 @@
     return asset.kind === 'image' || asset.kind === 'pdf';
   }
 
+  function notesExcerpt(markdown: string): string {
+    const plain = markdown
+      .replace(/[#*_`>[\]]+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (plain.length <= 90) {
+      return plain;
+    }
+    return `${plain.slice(0, 87)}…`;
+  }
+
   async function handleSetCover(assetId: string) {
     settingCoverAssetId = assetId;
     try {
@@ -112,10 +114,7 @@
   async function handleUnlink(assetId: string) {
     unlinkingAssetId = assetId;
     try {
-      const unlinked = await onUnlinkAsset(lessonId, assetId);
-      if (unlinked && previewAssetId === assetId) {
-        previewAssetId = null;
-      }
+      await onUnlinkAsset(lessonId, assetId);
     } finally {
       unlinkingAssetId = null;
     }
@@ -154,15 +153,26 @@
       </div>
     </div>
 
-    <button
-      type="button"
-      disabled={isImporting}
-      onclick={() => void onPickAndImportAssets(lessonId)}
-      class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-60"
-    >
-      <Upload class="h-3.5 w-3.5" />
-      <span>Add Files…</span>
-    </button>
+    <div class="flex shrink-0 items-center gap-2">
+      <button
+        type="button"
+        onclick={onOpenNewTextAsset}
+        class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs font-semibold text-amber-900 shadow-2xs transition hover:border-amber-300 hover:bg-amber-50"
+      >
+        <StickyNote class="h-3.5 w-3.5 text-amber-600" />
+        <span>New Text Asset</span>
+      </button>
+
+      <button
+        type="button"
+        disabled={isImporting}
+        onclick={() => void onPickAndImportAssets(lessonId)}
+        class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-60"
+      >
+        <Upload class="h-3.5 w-3.5" />
+        <span>Add Files…</span>
+      </button>
+    </div>
   </div>
 
   <!-- Asset tiles grid -->
@@ -170,18 +180,21 @@
     <ul class="grid grid-cols-1 gap-3 sm:grid-cols-2">
       {#each assets as asset (asset.id)}
         {@const displayName = asset.title || asset.filename || 'Asset'}
+        {@const hasNotes = asset.notesMarkdown.trim().length > 0}
         {@const isCurrentCover = coverAssetId === asset.id}
         {@const canSetAsCover = isVisualAsset(asset) && !asset.isMissing && !isCurrentCover}
         <li
           data-testid="asset-tile-{asset.id}"
           class="flex items-start justify-between gap-3 rounded-xl border bg-white p-3.5 shadow-2xs transition {asset.isMissing
             ? 'border-amber-200 bg-amber-50/30'
-            : 'border-slate-200/90 hover:border-slate-300'}"
+            : asset.kind === 'text'
+              ? 'border-amber-200/70 bg-amber-50/20 hover:border-amber-300'
+              : 'border-slate-200/90 hover:border-slate-300'}"
         >
           <button
             type="button"
             aria-label="Preview {displayName}"
-            onclick={() => (previewAssetId = asset.id)}
+            onclick={() => onInspectAsset(asset)}
             class="flex min-w-0 flex-1 items-start gap-3 text-left focus:outline-none"
           >
             <div class="h-12 w-12 shrink-0 overflow-hidden rounded-lg">
@@ -192,11 +205,26 @@
               <p class="truncate text-sm font-medium text-slate-900" title={displayName}>
                 {displayName}
               </p>
+              {#if asset.kind === 'text' && hasNotes}
+                <p class="mt-0.5 line-clamp-2 text-xs text-slate-600">
+                  {notesExcerpt(asset.notesMarkdown)}
+                </p>
+              {/if}
               <div class="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
                 {#if asset.kind === 'text'}
-                  <span>Activity note</span>
+                  <span class="font-medium text-amber-800">Activity note</span>
                 {:else}
                   <span>{formatBytes(asset.sizeBytes)}</span>
+                {/if}
+                {#if asset.kind !== 'text' && hasNotes}
+                  <span
+                    title="Has notes"
+                    aria-label="Has notes"
+                    class="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-amber-200/70"
+                  >
+                    <FileText class="h-2.5 w-2.5" />
+                    <span>Notes</span>
+                  </span>
                 {/if}
                 {#if isCurrentCover && !asset.isMissing}
                   <span
@@ -230,26 +258,28 @@
                 <Image class="h-4 w-4" />
               </button>
             {/if}
-            <button
-              type="button"
-              disabled={asset.isMissing || !asset.relativePath}
-              aria-label="Open {displayName} in Default App"
-              title={asset.isMissing ? 'File is missing from disk' : 'Open in Default App'}
-              onclick={() => void onOpenAssetInDefaultApp(asset.id)}
-              class="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <ExternalLink class="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              disabled={asset.isMissing || !asset.relativePath}
-              aria-label="Reveal {displayName} in Finder"
-              title={asset.isMissing ? 'File is missing from disk' : 'Reveal in Finder'}
-              onclick={() => void onRevealAssetInFinder(asset.id)}
-              class="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <FolderOpen class="h-4 w-4" />
-            </button>
+            {#if asset.kind !== 'text'}
+              <button
+                type="button"
+                disabled={asset.isMissing || !asset.relativePath}
+                aria-label="Open {displayName} in Default App"
+                title={asset.isMissing ? 'File is missing from disk' : 'Open in Default App'}
+                onclick={() => void onOpenAssetInDefaultApp(asset.id)}
+                class="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ExternalLink class="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                disabled={asset.isMissing || !asset.relativePath}
+                aria-label="Reveal {displayName} in Finder"
+                title={asset.isMissing ? 'File is missing from disk' : 'Reveal in Finder'}
+                onclick={() => void onRevealAssetInFinder(asset.id)}
+                class="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <FolderOpen class="h-4 w-4" />
+              </button>
+            {/if}
             <button
               type="button"
               disabled={unlinkingAssetId === asset.id}
@@ -266,15 +296,3 @@
     </ul>
   {/if}
 </div>
-
-{#if previewAsset}
-  <AssetQuickPreviewModal
-    asset={previewAsset}
-    isCover={coverAssetId === previewAsset.id}
-    {resolveAssetUrl}
-    onSetAsCover={handleSetCover}
-    onOpenInDefaultApp={onOpenAssetInDefaultApp}
-    onRevealInFinder={onRevealAssetInFinder}
-    onClose={() => (previewAssetId = null)}
-  />
-{/if}

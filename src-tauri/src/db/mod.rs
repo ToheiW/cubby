@@ -10,7 +10,7 @@ use std::path::Path;
 use rusqlite::Connection;
 use thiserror::Error;
 
-pub use assets::{Asset, AssetFilter, CreateAssetInput};
+pub use assets::{Asset, AssetFilter, CreateAssetInput, CreateTextAssetInput, UpdateAssetInput};
 pub use lessons::{
     CreateLessonInput, LessonDetail, LessonFilter, LessonSummary, UpdateLessonInput,
 };
