@@ -178,7 +178,13 @@ impl Vault {
         tag_id: Option<&str>,
         search_query: Option<&str>,
     ) -> Result<Vec<LessonSummary>, VaultError> {
-        Ok(self.db.list_lessons(filter, tag_id, search_query)?)
+        let mut summaries = self.db.list_lessons(filter, tag_id, search_query)?;
+        for summary in &mut summaries {
+            if let Some(ref mut cover) = summary.cover_asset {
+                self.hydrate_asset(cover);
+            }
+        }
+        Ok(summaries)
     }
 
     pub fn get_lesson(&self, id: &str) -> Result<LessonDetail, VaultError> {
@@ -205,6 +211,15 @@ impl Vault {
         self.hydrate_lesson_assets(detail)
     }
 
+    pub fn set_lesson_cover_asset(
+        &self,
+        lesson_id: &str,
+        asset_id: Option<&str>,
+    ) -> Result<LessonDetail, VaultError> {
+        let detail = self.db.set_lesson_cover_asset(lesson_id, asset_id)?;
+        self.hydrate_lesson_assets(detail)
+    }
+
     pub fn list_tags(&self) -> Result<Vec<Tag>, VaultError> {
         Ok(self.db.list_tags()?)
     }
@@ -214,7 +229,8 @@ impl Vault {
         lesson_id: &str,
         name: &str,
     ) -> Result<LessonDetail, VaultError> {
-        Ok(self.db.attach_tag_to_lesson(lesson_id, name)?)
+        let detail = self.db.attach_tag_to_lesson(lesson_id, name)?;
+        self.hydrate_lesson_assets(detail)
     }
 
     pub fn detach_tag_from_lesson(
@@ -222,7 +238,8 @@ impl Vault {
         lesson_id: &str,
         tag_id: &str,
     ) -> Result<LessonDetail, VaultError> {
-        Ok(self.db.detach_tag_from_lesson(lesson_id, tag_id)?)
+        let detail = self.db.detach_tag_from_lesson(lesson_id, tag_id)?;
+        self.hydrate_lesson_assets(detail)
     }
 
     pub fn delete_lesson(&self, id: &str) -> Result<(), VaultError> {

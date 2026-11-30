@@ -21,7 +21,8 @@
     "@tiptap/markdown": "^3.35.1",
     "@tiptap/pm": "^3.35.1",
     "@tiptap/starter-kit": "^3.35.1",
-    "lucide-svelte": "^0.511.0"
+    "lucide-svelte": "^0.511.0",
+    "pdfjs-dist": "^6.5.438"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^5.0.3",

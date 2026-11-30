@@ -764,4 +764,65 @@ describe('VaultStore', () => {
     expect(store.searchQuery).toBe('');
     expect(store.lessons).toHaveLength(3);
   });
+
+  it('auto-selects cover Asset, supports explicit Set as Cover, resolves asset URLs, and falls back on delete', async () => {
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/SpringVault',
+          name: 'SpringVault',
+          themeCount: 0,
+          lessonCount: 0,
+          assetCount: 0,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/SpringVault',
+    });
+    const store = createVaultStore(adapter);
+    await store.initialize();
+
+    const lesson = await store.createNewLesson();
+    expect(lesson).not.toBeNull();
+    expect(store.activeLesson?.coverAsset).toBeNull();
+
+    // Import audio first -> still no visual cover
+    await store.importAssets(lesson!.id, ['/Users/teacher/Desktop/song.mp3']);
+    expect(store.activeLesson?.coverAsset).toBeNull();
+    expect(store.lessons[0]?.coverAsset).toBeNull();
+
+    // Import PDF then PNG -> earliest visual (PDF) auto-selected as cover
+    await store.importAssets(lesson!.id, [
+      '/Users/teacher/Desktop/worksheet.pdf',
+      '/Users/teacher/Desktop/flashcard.png',
+    ]);
+    const pdfAsset = store.activeLesson!.assets.find((a) => a.kind === 'pdf')!;
+    const imgAsset = store.activeLesson!.assets.find((a) => a.kind === 'image')!;
+    const audioAsset = store.activeLesson!.assets.find((a) => a.kind === 'audio')!;
+
+    expect(store.activeLesson?.coverAsset?.id).toBe(pdfAsset.id);
+    expect(store.lessons[0]?.coverAsset?.id).toBe(pdfAsset.id);
+
+    // resolveAssetUrl builds an asset URL for relativePath under active Vault
+    const imgUrl = store.resolveAssetUrl(imgAsset.relativePath);
+    expect(imgUrl).toContain('asset://');
+    expect(imgUrl).toContain(encodeURIComponent(`/Users/teacher/SpringVault/${imgAsset.relativePath}`));
+
+    // Explicitly Set as Cover to image -> updates activeLesson and lessons list immediately
+    const updated = await store.setLessonCoverAsset(lesson!.id, imgAsset.id);
+    expect(updated?.coverAssetId).toBe(imgAsset.id);
+    expect(store.activeLesson?.coverAsset?.id).toBe(imgAsset.id);
+    expect(store.lessons[0]?.coverAsset?.id).toBe(imgAsset.id);
+
+    // Rejects setting non-visual audio asset as cover
+    const rejected = await store.setLessonCoverAsset(lesson!.id, audioAsset.id);
+    expect(rejected).toBeNull();
+    expect(store.errorMessage).toMatch(/image and pdf/i);
+    store.clearError();
+
+    // Deleting current cover image falls back to PDF immediately in both detail & grid summary
+    await store.deleteAsset(imgAsset.id);
+    expect(store.activeLesson?.coverAssetId).toBeNull();
+    expect(store.activeLesson?.coverAsset?.id).toBe(pdfAsset.id);
+    expect(store.lessons[0]?.coverAsset?.id).toBe(pdfAsset.id);
+  });
 });

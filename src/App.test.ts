@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InMemoryVaultAdapter } from '$lib/adapter/inMemoryVaultAdapter';
+import { resetPdfRenderer, setPdfRenderer, type PdfRenderer } from '$lib/pdf/pdfRenderer';
 import App from './App.svelte';
 
 describe('App walking skeleton & Vault picker flows', () => {
@@ -1423,5 +1424,267 @@ describe('Multi-field instant search across the Vault', () => {
       expect(screen.getByText(/no matching lessons in your vault/i)).toBeInTheDocument();
     });
     expect(screen.queryByRole('button', { name: /search all lessons/i })).not.toBeInTheDocument();
+  });
+});
+
+describe('Thumbnails, Cover selection & Quick Preview modal', () => {
+  afterEach(() => {
+    resetPdfRenderer();
+  });
+
+  function createStubPdfRenderer(pageCount = 3) {
+    const renderThumbnail = vi.fn(
+      async (url: string) => `data:image/png;base64,pdf-thumb-${encodeURIComponent(url)}`
+    );
+    const getPageCount = vi.fn(async () => pageCount);
+    const renderPageToCanvas = vi.fn(async (_url: string, pageNumber: number, canvas: HTMLCanvasElement) => {
+      canvas.dataset.renderedPage = String(pageNumber);
+      return { width: 640, height: 820 };
+    });
+    const clearCache = vi.fn();
+
+    const renderer: PdfRenderer = {
+      renderThumbnail,
+      getPageCount,
+      renderPageToCanvas,
+      clearCache,
+    };
+    setPdfRenderer(renderer);
+    return { renderer, renderThumbnail, getPageCount, renderPageToCanvas, clearCache };
+  }
+
+  function createAdapterForVisualPreview() {
+    return new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/SpringVault',
+          name: 'SpringVault',
+          themeCount: 1,
+          lessonCount: 1,
+          assetCount: 4,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/SpringVault',
+      themesByVault: {
+        '/Users/teacher/SpringVault': [
+          {
+            id: 't-senses',
+            name: 'The Senses',
+            icon: 'ear',
+            color: 'amber',
+            sortOrder: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      lessonsByVault: {
+        '/Users/teacher/SpringVault': [
+          {
+            id: 'l-preview',
+            title: 'Visual Senses Pack',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: ['t-senses'],
+            tags: [],
+            props: [],
+            assets: [
+              {
+                id: 'a-audio',
+                lessonId: 'l-preview',
+                filename: 'rain-song.mp3',
+                relativePath: 'assets/l-preview/rain-song.mp3',
+                mimeType: 'audio/mpeg',
+                kind: 'audio',
+                sizeBytes: 120000,
+                isMissing: false,
+                createdAt: '2026-01-01T00:00:01Z',
+              },
+              {
+                id: 'a-pdf',
+                lessonId: 'l-preview',
+                filename: 'worksheet.pdf',
+                relativePath: 'assets/l-preview/worksheet.pdf',
+                mimeType: 'application/pdf',
+                kind: 'pdf',
+                sizeBytes: 240000,
+                isMissing: false,
+                createdAt: '2026-01-01T00:00:02Z',
+              },
+              {
+                id: 'a-img',
+                lessonId: 'l-preview',
+                filename: 'flashcard.png',
+                relativePath: 'assets/l-preview/flashcard.png',
+                mimeType: 'image/png',
+                kind: 'image',
+                sizeBytes: 64000,
+                isMissing: false,
+                createdAt: '2026-01-01T00:00:03Z',
+              },
+              {
+                id: 'a-other',
+                lessonId: 'l-preview',
+                filename: 'template.docx',
+                relativePath: 'assets/l-preview/template.docx',
+                mimeType:
+                  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                kind: 'other',
+                sizeBytes: 18000,
+                isMissing: false,
+                createdAt: '2026-01-01T00:00:04Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+  }
+
+  it('auto-selects earliest visual Asset as Lesson grid cover, supports Set as Cover, and falls back on delete', async () => {
+    const user = userEvent.setup();
+    const pdfStub = createStubPdfRenderer(3);
+    const adapter = createAdapterForVisualPreview();
+
+    render(App, { adapter });
+
+    // Grid card should auto-select the earliest visual Asset (worksheet.pdf) and render its PDF thumbnail
+    const grid = await screen.findByTestId('lesson-grid');
+    const coverImg = await within(grid).findByRole('img', { name: /worksheet\.pdf/i });
+    expect(coverImg.getAttribute('src')).toContain('data:image/png;base64,pdf-thumb-');
+    expect(pdfStub.renderThumbnail).toHaveBeenCalled();
+
+    // Open Lesson detail -> PDF and image tiles render real thumbnails, audio/other show icons
+    await user.click(screen.getByText('Visual Senses Pack'));
+
+    const pdfTile = await screen.findByTestId('asset-tile-a-pdf');
+    expect(await within(pdfTile).findByRole('img', { name: /worksheet\.pdf/i })).toBeInTheDocument();
+    expect(within(pdfTile).getByText(/^cover$/i)).toBeInTheDocument();
+
+    const imgTile = screen.getByTestId('asset-tile-a-img');
+    const imgThumb = within(imgTile).getByRole('img', { name: /flashcard\.png/i });
+    expect(imgThumb.getAttribute('src')).toContain('asset://');
+
+    const audioTile = screen.getByTestId('asset-tile-a-audio');
+    expect(within(audioTile).queryByRole('img')).not.toBeInTheDocument();
+    expect(within(audioTile).queryByRole('button', { name: /set .* as cover/i })).not.toBeInTheDocument();
+
+    // Click "Set as Cover" on flashcard.png -> updates cover immediately
+    await user.click(within(imgTile).getByRole('button', { name: /set flashcard\.png as cover/i }));
+    await waitFor(() => {
+      expect(within(imgTile).getByText(/^cover$/i)).toBeInTheDocument();
+    });
+
+    // Return to grid -> Lesson card cover now displays flashcard.png
+    await user.click(screen.getByRole('button', { name: /back to all lessons/i }));
+    const updatedGrid = await screen.findByTestId('lesson-grid');
+    const newCoverImg = await within(updatedGrid).findByRole('img', { name: /flashcard\.png/i });
+    expect(newCoverImg.getAttribute('src')).toContain('asset://');
+
+    // Reopen Lesson and delete flashcard.png -> cover falls back to worksheet.pdf
+    await user.click(screen.getByText('Visual Senses Pack'));
+    const imgTileAgain = await screen.findByTestId('asset-tile-a-img');
+    await user.click(within(imgTileAgain).getByRole('button', { name: /delete flashcard\.png/i }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('asset-tile-a-img')).not.toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /back to all lessons/i }));
+    const fallbackGrid = await screen.findByTestId('lesson-grid');
+    expect(await within(fallbackGrid).findByRole('img', { name: /worksheet\.pdf/i })).toBeInTheDocument();
+  });
+
+  it('opens Quick Preview modal for image, page-navigable PDF, inline audio, and generic Assets with actions', async () => {
+    const user = userEvent.setup();
+    const pdfStub = createStubPdfRenderer(3);
+    const adapter = createAdapterForVisualPreview();
+
+    render(App, { adapter });
+
+    await user.click(await screen.findByText('Visual Senses Pack'));
+    await screen.findByTestId('asset-tile-a-img');
+
+    // 1. Image Quick Preview lightbox + Set as Cover + Open/Reveal
+    await user.click(
+      within(screen.getByTestId('asset-tile-a-img')).getByRole('button', {
+        name: /preview flashcard\.png/i,
+      })
+    );
+    const imgModal = await screen.findByRole('dialog', { name: /flashcard\.png/i });
+    const lightboxImg = within(imgModal).getByRole('img', { name: /flashcard\.png/i });
+    expect(lightboxImg.getAttribute('src')).toContain('asset://');
+
+    await user.click(within(imgModal).getByRole('button', { name: /set as cover/i }));
+    await waitFor(() => {
+      expect(within(imgModal).getByText(/current cover/i)).toBeInTheDocument();
+    });
+
+    await user.click(within(imgModal).getByRole('button', { name: /open in default app/i }));
+    await user.click(within(imgModal).getByRole('button', { name: /reveal in finder/i }));
+    expect(adapter.getOpenedAssetIds()).toEqual(['a-img']);
+    expect(adapter.getRevealedAssetIds()).toEqual(['a-img']);
+
+    await user.click(within(imgModal).getByRole('button', { name: /close preview/i }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // 2. PDF Quick Preview with page navigation (Page 1 of 3 -> Next -> Page 2 of 3 -> Previous -> Page 1 of 3)
+    await user.click(
+      within(screen.getByTestId('asset-tile-a-pdf')).getByRole('button', {
+        name: /preview worksheet\.pdf/i,
+      })
+    );
+    const pdfModal = await screen.findByRole('dialog', { name: /worksheet\.pdf/i });
+    expect(await within(pdfModal).findByText(/page 1 of 3/i)).toBeInTheDocument();
+    expect(pdfStub.getPageCount).toHaveBeenCalled();
+    expect(pdfStub.renderPageToCanvas).toHaveBeenCalledWith(
+      expect.stringContaining('worksheet.pdf'),
+      1,
+      expect.any(HTMLCanvasElement)
+    );
+
+    await user.click(within(pdfModal).getByRole('button', { name: /next page/i }));
+    expect(await within(pdfModal).findByText(/page 2 of 3/i)).toBeInTheDocument();
+    expect(pdfStub.renderPageToCanvas).toHaveBeenCalledWith(
+      expect.stringContaining('worksheet.pdf'),
+      2,
+      expect.any(HTMLCanvasElement)
+    );
+
+    await user.click(within(pdfModal).getByRole('button', { name: /previous page/i }));
+    expect(await within(pdfModal).findByText(/page 1 of 3/i)).toBeInTheDocument();
+    expect(within(pdfModal).getByRole('button', { name: /set as cover/i })).toBeInTheDocument();
+
+    await user.click(within(pdfModal).getByRole('button', { name: /close preview/i }));
+
+    // 3. Audio Quick Preview with inline HTML5 audio player (no Set as Cover)
+    await user.click(
+      within(screen.getByTestId('asset-tile-a-audio')).getByRole('button', {
+        name: /preview rain-song\.mp3/i,
+      })
+    );
+    const audioModal = await screen.findByRole('dialog', { name: /rain-song\.mp3/i });
+    const audioEl = audioModal.querySelector('audio');
+    expect(audioEl).not.toBeNull();
+    expect(audioEl?.hasAttribute('controls')).toBe(true);
+    expect(audioEl?.getAttribute('src')).toContain('asset://');
+    expect(within(audioModal).queryByRole('button', { name: /set as cover/i })).not.toBeInTheDocument();
+    expect(within(audioModal).getByRole('button', { name: /open in default app/i })).toBeInTheDocument();
+    expect(within(audioModal).getByRole('button', { name: /reveal in finder/i })).toBeInTheDocument();
+
+    await user.click(within(audioModal).getByRole('button', { name: /close preview/i }));
+
+    // 4. Generic file Quick Preview summary card (no Set as Cover)
+    await user.click(
+      within(screen.getByTestId('asset-tile-a-other')).getByRole('button', {
+        name: /preview template\.docx/i,
+      })
+    );
+    const otherModal = await screen.findByRole('dialog', { name: /template\.docx/i });
+    expect(within(otherModal).getByText(/preview not available/i)).toBeInTheDocument();
+    expect(within(otherModal).queryByRole('button', { name: /set as cover/i })).not.toBeInTheDocument();
+    expect(within(otherModal).getByRole('button', { name: /open in default app/i })).toBeInTheDocument();
+    expect(within(otherModal).getByRole('button', { name: /reveal in finder/i })).toBeInTheDocument();
   });
 });

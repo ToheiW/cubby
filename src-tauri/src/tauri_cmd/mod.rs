@@ -316,6 +316,24 @@ pub fn set_lesson_themes(
 }
 
 #[tauri::command]
+pub fn set_lesson_cover_asset(
+    state: State<'_, AppState>,
+    lesson_id: String,
+    asset_id: Option<String>,
+) -> Result<LessonDetail, String> {
+    let guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_ref()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    vault
+        .set_lesson_cover_asset(&lesson_id, asset_id.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn delete_lesson(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let guard = state
         .vault

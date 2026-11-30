@@ -47,10 +47,12 @@
     onDeleteProp: (id: string) => Promise<boolean>;
     onPickAndImportAssets: (lessonId: string) => Promise<ImportAssetsResult | null>;
     onImportAssets: (lessonId: string, sourcePaths: string[]) => Promise<ImportAssetsResult | null>;
+    onSetLessonCoverAsset: (lessonId: string, assetId: string | null) => Promise<LessonDetail | null>;
     onDeleteAsset: (assetId: string) => Promise<boolean>;
     onOpenAssetInDefaultApp: (assetId: string) => Promise<void>;
     onRevealAssetInFinder: (assetId: string) => Promise<void>;
     onSubscribeFileDrop: (handler: (event: FileDropEvent) => void) => Promise<() => void>;
+    resolveAssetUrl: (relativePath: string) => string;
     onDismissSaveError: () => void;
   }
 
@@ -74,10 +76,12 @@
     onDeleteProp,
     onPickAndImportAssets,
     onImportAssets,
+    onSetLessonCoverAsset,
     onDeleteAsset,
     onOpenAssetInDefaultApp,
     onRevealAssetInFinder,
     onSubscribeFileDrop,
+    resolveAssetUrl,
     onDismissSaveError,
   }: Props = $props();
 
@@ -389,9 +393,12 @@
         <LessonAssetsZone
           lessonId={lesson.id}
           assets={lesson.assets}
+          coverAssetId={lesson.coverAsset?.id ?? null}
           isImporting={isImportingAssets}
+          {resolveAssetUrl}
           {onPickAndImportAssets}
           {onImportAssets}
+          onSetCoverAsset={onSetLessonCoverAsset}
           {onDeleteAsset}
           {onOpenAssetInDefaultApp}
           {onRevealAssetInFinder}

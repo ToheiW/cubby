@@ -31,6 +31,7 @@ export interface VaultAdapter {
   pickFiles(options?: PickFilesOptions): Promise<string[]>;
   onFileDrop(handler: (event: FileDropEvent) => void): Promise<() => void>;
   convertFileSrc(filePath: string): string;
+  resolveAssetUrl(relativePath: string): string;
   listThemes(): Promise<Theme[]>;
   createTheme(input: CreateThemeInput): Promise<Theme>;
   updateTheme(input: UpdateThemeInput): Promise<Theme>;
@@ -45,6 +46,7 @@ export interface VaultAdapter {
   createLesson(input: CreateLessonInput): Promise<LessonDetail>;
   updateLesson(input: UpdateLessonInput): Promise<LessonDetail>;
   setLessonThemes(lessonId: string, themeIds: string[]): Promise<LessonDetail>;
+  setLessonCoverAsset(lessonId: string, assetId: string | null): Promise<LessonDetail>;
   deleteLesson(id: string): Promise<void>;
   listTags(): Promise<Tag[]>;
   attachTagToLesson(lessonId: string, name: string): Promise<LessonDetail>;

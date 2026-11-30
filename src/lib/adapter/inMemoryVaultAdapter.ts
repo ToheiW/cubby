@@ -18,13 +18,17 @@ import type {
 } from '$lib/types';
 import type { PickFilesOptions, PickFolderOptions, VaultAdapter } from './vaultAdapter';
 
+export type InitialLessonSeed = Omit<LessonDetail, 'coverAsset'> & {
+  coverAsset?: Asset | null;
+};
+
 export interface InMemoryVaultAdapterOptions {
   existingVaults?: VaultInfo[];
   lastVaultPath?: string | null;
   folderResponses?: Array<string | null>;
   fileResponses?: string[][];
   themesByVault?: Record<string, Theme[]>;
-  lessonsByVault?: Record<string, LessonDetail[]>;
+  lessonsByVault?: Record<string, InitialLessonSeed[]>;
   sourceFileSizes?: Record<string, number>;
   tagsByVault?: Record<string, Tag[]>;
 }
@@ -89,13 +93,30 @@ function resolveUniqueFilename(existingFilenames: Set<string>, original: string)
   }
 }
 
-function cloneLessonDetail(lesson: LessonDetail): LessonDetail {
+function isVisualKind(kind: AssetKind): boolean {
+  return kind === 'image' || kind === 'pdf';
+}
+
+function resolveCoverAsset(assets: Asset[], coverAssetId: string | null): Asset | null {
+  if (coverAssetId) {
+    const explicit = assets.find((a) => a.id === coverAssetId && isVisualKind(a.kind));
+    if (explicit) {
+      return { ...explicit };
+    }
+  }
+  const fallback = assets.find((a) => isVisualKind(a.kind));
+  return fallback ? { ...fallback } : null;
+}
+
+function cloneLessonDetail(lesson: InitialLessonSeed): LessonDetail {
+  const assets = lesson.assets.map((asset) => ({ ...asset }));
   return {
     ...lesson,
+    coverAsset: resolveCoverAsset(assets, lesson.coverAssetId),
     themeIds: [...lesson.themeIds],
     tags: lesson.tags.map((tag) => ({ ...tag })),
     props: lesson.props.map((prop) => ({ ...prop })),
-    assets: lesson.assets.map((asset) => ({ ...asset })),
+    assets,
   };
 }
 
@@ -105,6 +126,7 @@ function toLessonSummary(lesson: LessonDetail): LessonSummary {
     title: lesson.title,
     aimsMarkdown: lesson.aimsMarkdown,
     coverAssetId: lesson.coverAssetId,
+    coverAsset: resolveCoverAsset(lesson.assets, lesson.coverAssetId),
     themeIds: [...lesson.themeIds],
     tags: lesson.tags.map((tag) => ({ ...tag })),
     createdAt: lesson.createdAt,
@@ -343,6 +365,15 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     return `asset://localhost/${encodeURIComponent(filePath)}`;
   }
 
+  resolveAssetUrl(relativePath: string): string {
+    if (!this.activeVaultPath) {
+      return '';
+    }
+    const cleanRoot = this.activeVaultPath.replace(/\/+$/, '');
+    const cleanRelative = relativePath.replace(/^\/+/, '');
+    return this.convertFileSrc(`${cleanRoot}/${cleanRelative}`);
+  }
+
   async listThemes(): Promise<Theme[]> {
     const vaultPath = this.requireActiveVaultPath();
     const lessons = this.getVaultLessonsRef(vaultPath);
@@ -515,6 +546,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       title,
       aimsMarkdown: '',
       coverAssetId: null,
+      coverAsset: null,
       themeIds: this.sortThemeIds(vaultPath, input.themeIds),
       tags: [],
       props: [],
@@ -566,6 +598,29 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     }
 
     lesson.themeIds = this.sortThemeIds(vaultPath, themeIds);
+    lesson.updatedAt = new Date().toISOString();
+    return cloneLessonDetail(lesson);
+  }
+
+  async setLessonCoverAsset(lessonId: string, assetId: string | null): Promise<LessonDetail> {
+    const vaultPath = this.requireActiveVaultPath();
+    const lesson = this.getVaultLessonsRef(vaultPath).find((l) => l.id === lessonId);
+    if (!lesson) {
+      throw new Error(`Lesson not found: ${lessonId}`);
+    }
+
+    if (assetId !== null) {
+      const asset = lesson.assets.find((a) => a.id === assetId);
+      if (!asset) {
+        throw new Error(`Asset not found: ${assetId}`);
+      }
+      if (!isVisualKind(asset.kind)) {
+        throw new Error('Only image and PDF Assets can be set as a Lesson cover.');
+      }
+    }
+
+    lesson.coverAssetId = assetId;
+    lesson.coverAsset = resolveCoverAsset(lesson.assets, lesson.coverAssetId);
     lesson.updatedAt = new Date().toISOString();
     return cloneLessonDetail(lesson);
   }

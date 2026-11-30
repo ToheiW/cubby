@@ -1,4 +1,5 @@
 import type { VaultAdapter } from '$lib/adapter/vaultAdapter';
+import { getPdfRenderer } from '$lib/pdf/pdfRenderer';
 import type {
   CreateThemeInput,
   FileDropEvent,
@@ -143,6 +144,7 @@ export class VaultStore {
       }
 
       const vault = await this.adapter.createVault(selectedPath);
+      getPdfRenderer().clearCache();
       this.activeVault = vault;
       this.missingVaultPath = null;
       this.navSelection = { kind: 'all' };
@@ -174,6 +176,7 @@ export class VaultStore {
       }
 
       const vault = await this.adapter.openVault(selectedPath);
+      getPdfRenderer().clearCache();
       this.activeVault = vault;
       this.missingVaultPath = null;
       this.navSelection = { kind: 'all' };
@@ -373,6 +376,7 @@ export class VaultStore {
               title: updated.title,
               aimsMarkdown: updated.aimsMarkdown,
               coverAssetId: updated.coverAssetId,
+              coverAsset: updated.coverAsset,
               themeIds: updated.themeIds,
               tags: updated.tags,
               updatedAt: updated.updatedAt,
@@ -404,6 +408,37 @@ export class VaultStore {
     } finally {
       this.isSavingLesson = false;
     }
+  }
+
+  async setLessonCoverAsset(
+    lessonId: string,
+    assetId: string | null
+  ): Promise<LessonDetail | null> {
+    this.errorMessage = null;
+    try {
+      const updated = await this.adapter.setLessonCoverAsset(lessonId, assetId);
+      if (this.activeLesson?.id === updated.id) {
+        this.activeLesson = updated;
+      }
+      this.lessons = this.lessons.map((lesson) =>
+        lesson.id === updated.id
+          ? {
+              ...lesson,
+              coverAssetId: updated.coverAssetId,
+              coverAsset: updated.coverAsset,
+              updatedAt: updated.updatedAt,
+            }
+          : lesson
+      );
+      return updated;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return null;
+    }
+  }
+
+  resolveAssetUrl(relativePath: string): string {
+    return this.adapter.resolveAssetUrl(relativePath);
   }
 
   async attachTagToLesson(lessonId: string, name: string): Promise<LessonDetail | null> {
@@ -641,7 +676,20 @@ export class VaultStore {
     try {
       const result = await this.adapter.importAssets(lessonId, sourcePaths);
       if (this.activeLesson?.id === lessonId) {
-        this.activeLesson = await this.adapter.getLesson(lessonId);
+        const refreshed = await this.adapter.getLesson(lessonId);
+        this.activeLesson = refreshed;
+        this.lessons = this.lessons.map((lesson) =>
+          lesson.id === refreshed.id
+            ? {
+                ...lesson,
+                coverAssetId: refreshed.coverAssetId,
+                coverAsset: refreshed.coverAsset,
+                updatedAt: refreshed.updatedAt,
+              }
+            : lesson
+        );
+      } else {
+        await this.refreshLessons();
       }
       if (this.activeVault) {
         this.activeVault = {
@@ -696,13 +744,21 @@ export class VaultStore {
       if (this.activeLesson) {
         const hadAsset = this.activeLesson.assets.some((a) => a.id === assetId);
         if (hadAsset) {
-          this.activeLesson = {
-            ...this.activeLesson,
-            coverAssetId:
-              this.activeLesson.coverAssetId === assetId ? null : this.activeLesson.coverAssetId,
-            assets: this.activeLesson.assets.filter((a) => a.id !== assetId),
-          };
+          const refreshed = await this.adapter.getLesson(this.activeLesson.id);
+          this.activeLesson = refreshed;
+          this.lessons = this.lessons.map((lesson) =>
+            lesson.id === refreshed.id
+              ? {
+                  ...lesson,
+                  coverAssetId: refreshed.coverAssetId,
+                  coverAsset: refreshed.coverAsset,
+                  updatedAt: refreshed.updatedAt,
+                }
+              : lesson
+          );
         }
+      } else {
+        await this.refreshLessons();
       }
       if (this.activeVault) {
         this.activeVault = {

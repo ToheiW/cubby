@@ -82,6 +82,7 @@ interface RawLessonSummary {
   title: string;
   aims_markdown: string;
   cover_asset_id: string | null;
+  cover_asset: RawAsset | null;
   theme_ids: string[];
   tags: RawTag[];
   created_at: string;
@@ -154,6 +155,7 @@ function mapLessonSummary(raw: RawLessonSummary): LessonSummary {
     title: raw.title,
     aimsMarkdown: raw.aims_markdown,
     coverAssetId: raw.cover_asset_id,
+    coverAsset: raw.cover_asset ? mapAsset(raw.cover_asset) : null,
     themeIds: raw.theme_ids,
     tags: raw.tags.map(mapTag),
     createdAt: raw.created_at,
@@ -176,13 +178,24 @@ function mapLessonFilter(filter: NavSelection) {
   return { kind: filter.kind };
 }
 
+function joinVaultPath(vaultRoot: string, relativePath: string): string {
+  const cleanRoot = vaultRoot.replace(/\/+$/, '');
+  const cleanRelative = relativePath.replace(/^\/+/, '');
+  return `${cleanRoot}/${cleanRelative}`;
+}
+
 export function createTauriVaultAdapter(): VaultAdapter {
+  let activeVaultRoot: string | null = null;
+
   return {
     async getStartupVaultState(): Promise<StartupVaultState> {
       const raw = await invoke<RawStartupVaultState>('get_startup_vault_state');
       if (raw.status === 'opened' && raw.vault) {
-        return { status: 'opened', vault: mapVaultInfo(raw.vault) };
+        const vault = mapVaultInfo(raw.vault);
+        activeVaultRoot = vault.path;
+        return { status: 'opened', vault };
       }
+      activeVaultRoot = null;
       if (raw.status === 'missing' && raw.missing_path) {
         return { status: 'missing', missingPath: raw.missing_path };
       }
@@ -191,12 +204,16 @@ export function createTauriVaultAdapter(): VaultAdapter {
 
     async createVault(path: string): Promise<VaultInfo> {
       const raw = await invoke<RawVaultInfo>('create_vault', { path });
-      return mapVaultInfo(raw);
+      const vault = mapVaultInfo(raw);
+      activeVaultRoot = vault.path;
+      return vault;
     },
 
     async openVault(path: string): Promise<VaultInfo> {
       const raw = await invoke<RawVaultInfo>('open_vault', { path });
-      return mapVaultInfo(raw);
+      const vault = mapVaultInfo(raw);
+      activeVaultRoot = vault.path;
+      return vault;
     },
 
     async pickFolder(options?: PickFolderOptions): Promise<string | null> {
@@ -244,6 +261,13 @@ export function createTauriVaultAdapter(): VaultAdapter {
 
     convertFileSrc(filePath: string): string {
       return convertFileSrc(filePath);
+    },
+
+    resolveAssetUrl(relativePath: string): string {
+      if (!activeVaultRoot) {
+        return '';
+      }
+      return convertFileSrc(joinVaultPath(activeVaultRoot, relativePath));
     },
 
     async listThemes(): Promise<Theme[]> {
@@ -321,6 +345,14 @@ export function createTauriVaultAdapter(): VaultAdapter {
       const raw = await invoke<RawLessonDetail>('set_lesson_themes', {
         lessonId,
         themeIds,
+      });
+      return mapLessonDetail(raw);
+    },
+
+    async setLessonCoverAsset(lessonId: string, assetId: string | null): Promise<LessonDetail> {
+      const raw = await invoke<RawLessonDetail>('set_lesson_cover_asset', {
+        lessonId,
+        assetId,
       });
       return mapLessonDetail(raw);
     },
