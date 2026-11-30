@@ -42,9 +42,10 @@
     UpdateThemeInput,
     VaultInfo,
     ViewMode,
-    WorkspaceTab,
+    VaultTab,
   } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
+  import { formatAssetKindLabel } from '$lib/utils/assetDisplay';
   import AddFilesSplitButton from './AddFilesSplitButton.svelte';
   import AddToLessonModal from './AddToLessonModal.svelte';
   import AssetFilterBar from './AssetFilterBar.svelte';
@@ -86,7 +87,7 @@
     assetSaveError: string | null;
     isSavingAsset: boolean;
     navSelection: NavSelection;
-    activeTab: WorkspaceTab;
+    activeTab: VaultTab;
     viewMode: ViewMode;
     searchQuery: string;
     errorMessage: string | null;
@@ -98,7 +99,7 @@
     isTrashingOriginals: boolean;
     isBusy: boolean;
     onSelectNav: (selection: NavSelection) => void | Promise<void>;
-    onSelectTab: (tab: WorkspaceTab) => void | Promise<void>;
+    onSelectTab: (tab: VaultTab) => void | Promise<void>;
     onSelectTag: (tagId: string) => void | Promise<void>;
     onClearTagFilter: () => void | Promise<void>;
     onToggleAssetFilterTag: (tagId: string) => void | Promise<void>;
@@ -362,9 +363,6 @@
     const initialTagNames = assetFilterTagIds
       .map((id) => tagNameById.get(id))
       .filter((name): name is string => Boolean(name));
-    if (activeTag && !initialTagNames.includes(activeTag.name)) {
-      initialTagNames.push(activeTag.name);
-    }
     newTextAssetContext = {
       themeIds: initialThemeIds,
       tagNames: initialTagNames,
@@ -426,21 +424,6 @@
     activeTab === 'assets' ? isAssetScopedFilter : isLessonScopedFilter
   );
 
-  function formatAssetKindLabel(kind: AssetKind): string {
-    switch (kind) {
-      case 'pdf':
-        return 'PDF';
-      case 'image':
-        return 'Image';
-      case 'audio':
-        return 'Audio';
-      case 'text':
-        return 'Text';
-      case 'other':
-        return 'Other';
-    }
-  }
-
   const activeScopeLabel = $derived.by(() => {
     if (activeTab === 'assets') {
       const parts: string[] = [];
@@ -455,7 +438,7 @@
         }
       }
       if (assetFilterKind) {
-        parts.push(formatAssetKindLabel(assetFilterKind));
+        parts.push(formatAssetKindLabel(assetFilterKind, { otherLabel: 'Other' }));
       }
       if (assetUnusedOnly) {
         parts.push('Unused');
@@ -780,7 +763,7 @@
         <!-- Lessons | Assets segmented tab switcher -->
         <div
           role="tablist"
-          aria-label="Workspace view"
+          aria-label="Vault view"
           class="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-slate-100/80 p-0.5"
         >
           <button
@@ -1120,7 +1103,7 @@
                   </h2>
                   <p class="mt-1.5 text-sm text-slate-500">
                     Import files inside a Lesson or add standalone Assets to build your reusable
-                    teaching library.
+                    teaching Vault.
                   </p>
                 {/if}
 

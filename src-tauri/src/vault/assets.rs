@@ -1305,7 +1305,7 @@ mod tests {
         let blank_err = vault.create_text_asset(CreateTextAssetInput {
             title: "   ".to_string(),
             notes_markdown: "Some notes".to_string(),
-            theme_ids: vec![],
+            theme_ids: Some(vec![]),
             tag_names: vec![],
             lesson_id: None,
         });
@@ -1316,7 +1316,7 @@ mod tests {
             .create_text_asset(CreateTextAssetInput {
                 title: "Christmas Freeze Dance".to_string(),
                 notes_markdown: "Play jingle bells.\n\n- Freeze when music stops!".to_string(),
-                theme_ids: vec![christmas.id.clone()],
+                theme_ids: Some(vec![christmas.id.clone()]),
                 tag_names: vec!["Game".to_string(), "  Movement  ".to_string(), "game".to_string()],
                 lesson_id: None,
             })
@@ -1340,7 +1340,7 @@ mod tests {
             vec!["Game", "Movement"]
         );
 
-        // Text Asset created inside a Lesson snapshots the Lesson's Themes & links to Lesson
+        // Text Asset created inside a Lesson snapshots the Lesson's Themes when theme_ids is None
         let lesson = vault
             .create_lesson(CreateLessonInput {
                 title: "Holiday Rhythm".to_string(),
@@ -1352,7 +1352,7 @@ mod tests {
             .create_text_asset(CreateTextAssetInput {
                 title: "Sleigh Bell Echo".to_string(),
                 notes_markdown: "Teacher shakes rhythm; class echoes.".to_string(),
-                theme_ids: vec![],
+                theme_ids: None,
                 tag_names: vec!["GAME".to_string(), "Warmup".to_string()],
                 lesson_id: Some(lesson.summary.id.clone()),
             })
@@ -1365,6 +1365,19 @@ mod tests {
             vec!["Game", "Warmup"]
         );
 
+        // Explicit theme_ids inside a Lesson respects user removal of pre-populated Lesson Themes
+        let explicit_empty = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Theme-Free Rhythm".to_string(),
+                notes_markdown: "Clap on beats 1 and 3.".to_string(),
+                theme_ids: Some(vec![]),
+                tag_names: vec![],
+                lesson_id: Some(lesson.summary.id.clone()),
+            })
+            .expect("create explicit-empty-themes text asset");
+        assert!(explicit_empty.theme_ids.is_empty());
+        assert_eq!(explicit_empty.lesson_ids, vec![lesson.summary.id.clone()]);
+
         // Changing Lesson Themes later does NOT change the snapshotted Asset Themes
         vault
             .set_lesson_themes(&lesson.summary.id, &[music.id.clone()])
@@ -1373,8 +1386,9 @@ mod tests {
         assert_eq!(refreshed.theme_ids, vec![christmas.id]);
 
         let detail = vault.get_lesson(&lesson.summary.id).expect("get lesson");
-        assert_eq!(detail.assets.len(), 1);
+        assert_eq!(detail.assets.len(), 2);
         assert_eq!(detail.assets[0].id, linked_text.id);
+        assert_eq!(detail.assets[1].id, explicit_empty.id);
     }
 
     #[test]
@@ -1465,7 +1479,7 @@ mod tests {
                 .create_text_asset(CreateTextAssetInput {
                     title: "Snowball Toss".to_string(),
                     notes_markdown: "Use crumpled paper.".to_string(),
-                    theme_ids: vec![christmas.id.clone()],
+                    theme_ids: Some(vec![christmas.id.clone()]),
                     tag_names: vec![],
                     lesson_id: None,
                 })
@@ -1655,7 +1669,7 @@ mod tests {
             .create_text_asset(CreateTextAssetInput {
                 title: "Freeze Game".to_string(),
                 notes_markdown: "Freeze!".to_string(),
-                theme_ids: vec![],
+                theme_ids: None,
                 tag_names: vec!["TextOnlyTag".to_string()],
                 lesson_id: Some(lesson_b.summary.id.clone()),
             })

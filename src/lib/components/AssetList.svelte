@@ -2,6 +2,7 @@
   import { AlertTriangle, FileText, Hash, Trash2 } from 'lucide-svelte';
   import type { Asset, Theme } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
+  import { getThemesForAsset, notesExcerpt } from '$lib/utils/assetDisplay';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import ThemeIcon from './ThemeIcon.svelte';
 
@@ -27,23 +28,6 @@
 
   const themeById = $derived(new Map(themes.map((t) => [t.id, t])));
   const selectedSet = $derived(new Set(selectedAssetIds));
-
-  function getThemesForAsset(asset: Asset): Theme[] {
-    return asset.themeIds
-      .map((id) => themeById.get(id))
-      .filter((t): t is Theme => t !== undefined);
-  }
-
-  function notesExcerpt(markdown: string): string {
-    const plain = markdown
-      .replace(/[#*_`>[\]]+/g, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (plain.length <= 100) {
-      return plain;
-    }
-    return `${plain.slice(0, 97)}…`;
-  }
 </script>
 
 <div
@@ -52,7 +36,7 @@
 >
   <ul class="divide-y divide-slate-100">
     {#each assets as asset (asset.id)}
-      {@const assetThemes = getThemesForAsset(asset)}
+      {@const assetThemes = getThemesForAsset(asset, themeById)}
       {@const hasNotes = asset.notesMarkdown.trim().length > 0}
       {@const lessonCount = asset.lessonIds.length}
       {@const isSelected = selectedSet.has(asset.id)}
@@ -110,7 +94,7 @@
 
             {#if asset.kind === 'text' && hasNotes}
               <p class="mt-0.5 truncate text-xs text-slate-500">
-                {notesExcerpt(asset.notesMarkdown)}
+                {notesExcerpt(asset.notesMarkdown, 100)}
               </p>
             {/if}
 

@@ -1,6 +1,7 @@
 pub mod assets;
 pub mod bundle;
 pub mod config;
+pub mod lessons;
 pub mod trash;
 
 use std::collections::HashSet;
@@ -132,10 +133,6 @@ impl Vault {
         self.root.join(VAULT_ASSETS_DIRNAME).join(asset_id)
     }
 
-    pub fn lesson_assets_dir(&self, lesson_id: &str) -> PathBuf {
-        self.root.join(VAULT_ASSETS_DIRNAME).join(lesson_id)
-    }
-
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -208,15 +205,6 @@ impl Vault {
 
     pub fn create_lesson(&mut self, input: CreateLessonInput) -> Result<LessonDetail, VaultError> {
         let detail = self.db.create_lesson(input)?;
-        self.hydrate_lesson_assets(detail)
-    }
-
-    pub fn create_lesson_from_assets(
-        &mut self,
-        asset_ids: &[String],
-        theme_ids: Option<&[String]>,
-    ) -> Result<LessonDetail, VaultError> {
-        let detail = self.db.create_lesson_from_assets(asset_ids, theme_ids)?;
         self.hydrate_lesson_assets(detail)
     }
 

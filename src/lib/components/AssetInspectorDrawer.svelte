@@ -20,6 +20,7 @@
   import { getPdfRenderer } from '$lib/pdf/pdfRenderer';
   import type { Asset, LessonSummary, Tag, Theme, UpdateAssetInput } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
+  import { formatAssetKindLabel } from '$lib/utils/assetDisplay';
   import { formatBytes } from '$lib/utils/format';
   import DeleteAssetDialog from './DeleteAssetDialog.svelte';
   import LessonNotesEditor from './LessonNotesEditor.svelte';
@@ -318,21 +319,6 @@
       }
     }
   }
-
-  function kindLabel(kind: Asset['kind']): string {
-    switch (kind) {
-      case 'image':
-        return 'Image';
-      case 'pdf':
-        return 'PDF';
-      case 'audio':
-        return 'Audio';
-      case 'text':
-        return 'Text Asset';
-      default:
-        return 'File';
-    }
-  }
 </script>
 
 <svelte:window onkeydown={handleWindowKeydown} />
@@ -367,7 +353,7 @@
             {#if asset.kind === 'text'}
               <StickyNote class="h-3 w-3" />
             {/if}
-            <span>{kindLabel(asset.kind)}</span>
+            <span>{formatAssetKindLabel(asset.kind, { textLabel: 'Text Asset' })}</span>
           </span>
           {#if isSaving}
             <span role="status" class="text-[11px] text-slate-400">Saving…</span>

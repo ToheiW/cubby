@@ -2056,7 +2056,7 @@ describe('Reusable Assets, Lessons | Assets Theme switcher & Unlink workflow', (
     const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
     expect(within(nav).getByRole('button', { name: /^All$/i })).toBeInTheDocument();
 
-    const tablist = screen.getByRole('tablist', { name: /workspace view/i });
+    const tablist = screen.getByRole('tablist', { name: /vault view/i });
     const lessonsTab = within(tablist).getByRole('tab', { name: /^Lessons$/i });
     const assetsTab = within(tablist).getByRole('tab', { name: /^Assets$/i });
     expect(lessonsTab).toHaveAttribute('aria-selected', 'true');
@@ -2978,6 +2978,37 @@ describe('Text Assets, Asset Inspector Drawer, live sync & Vault deletion (Ticke
     expect(screen.getByText(/Shake rhythm and let students echo/i)).toBeInTheDocument();
   });
 
+  it('allows removing a pre-populated Lesson Theme when creating a Text Asset inside a Lesson', async () => {
+    const user = userEvent.setup();
+    const adapter = createTicket04Adapter();
+
+    render(App, { props: { adapter } });
+
+    // Open Jingle Bells Circle (in Theme Christmas) and open New Text Asset
+    await user.click(await screen.findByText('Jingle Bells Circle'));
+    await user.click(await screen.findByRole('button', { name: /new text asset/i }));
+
+    const dialog = await screen.findByRole('dialog', { name: /new text asset/i });
+    expect(within(dialog).getByText('Christmas')).toBeInTheDocument();
+
+    // Remove pre-populated Christmas Theme before submitting
+    await user.click(within(dialog).getByRole('button', { name: /remove theme christmas/i }));
+    expect(within(dialog).queryByText('Christmas')).not.toBeInTheDocument();
+
+    await user.type(within(dialog).getByLabelText(/asset title/i), 'Theme-Free Rhythm');
+    await user.click(within(dialog).getByRole('button', { name: /create text asset/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /new text asset/i })).not.toBeInTheDocument();
+    });
+
+    const allAssets = await adapter.listAssets({ filter: { kind: 'all' } });
+    const created = allAssets.find((a) => a.title === 'Theme-Free Rhythm');
+    expect(created).toBeDefined();
+    expect(created?.themeIds).toEqual([]);
+    expect(created?.lessonIds).toEqual(['l-jingle']);
+  });
+
   it('opens slide-over Asset Inspector, live-syncs title/notes/Themes/Tags, jumps to Lessons, and warns on Vault deletion', async () => {
     const user = userEvent.setup();
     const adapter = createTicket04Adapter();
@@ -3294,5 +3325,75 @@ describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson
     const barAgain = await screen.findByTestId('asset-selection-bar');
     await user.click(within(barAgain).getByRole('button', { name: /^Clear$/i }));
     expect(screen.queryByTestId('asset-selection-bar')).not.toBeInTheDocument();
+  });
+
+  it('does not leak Lessons-tab activeTag into New Text Asset opened from the Assets tab', async () => {
+    const user = userEvent.setup();
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/TagLeakVault',
+          name: 'TagLeakVault',
+          themeCount: 1,
+          lessonCount: 1,
+          assetCount: 0,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/TagLeakVault',
+      themesByVault: {
+        '/Users/teacher/TagLeakVault': [
+          {
+            id: 't-christmas',
+            name: 'Christmas',
+            icon: 'sparkles',
+            color: 'rose',
+            sortOrder: 0,
+            lessonCount: 1,
+            assetCount: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      lessonsByVault: {
+        '/Users/teacher/TagLeakVault': [
+          {
+            id: 'l-jingle',
+            title: 'Jingle Bells Circle',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: ['t-christmas'],
+            tags: [{ id: 'tag-warmup', name: 'Warm-up', createdAt: '2026-01-01T00:00:00Z' }],
+            props: [],
+            assets: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+
+    render(App, { props: { adapter } });
+
+    // Select Lessons-tab Tag filter "Warm-up" by clicking its Tag pill on the Lesson card
+    await user.click(await screen.findByRole('button', { name: /filter by tag warm-up/i }));
+
+    // Switch to Assets tab (no assetFilterTagIds active) and open New Text Asset
+    await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
+    await user.click(screen.getByRole('button', { name: /new text asset/i }));
+
+    const dialog = await screen.findByRole('dialog', { name: /new text asset/i });
+    expect(within(dialog).queryByText('Warm-up')).not.toBeInTheDocument();
+
+    await user.type(within(dialog).getByLabelText(/asset title/i), 'Standalone Chant');
+    await user.click(within(dialog).getByRole('button', { name: /create text asset/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /new text asset/i })).not.toBeInTheDocument();
+    });
+
+    const assets = await adapter.listAssets({ filter: { kind: 'all' } });
+    expect(assets).toHaveLength(1);
+    expect(assets[0].tags).toEqual([]);
   });
 });

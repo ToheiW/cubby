@@ -1,0 +1,45 @@
+import type { Asset, AssetKind, Theme } from '$lib/types';
+
+export interface FormatAssetKindLabelOptions {
+  textLabel?: string;
+  otherLabel?: string;
+}
+
+export function notesExcerpt(markdown: string, maxLength = 120): string {
+  const plain = markdown
+    .replace(/[#*_`>[\]]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (plain.length <= maxLength) {
+    return plain;
+  }
+  return `${plain.slice(0, Math.max(0, maxLength - 3))}…`;
+}
+
+export function getThemesForAsset(
+  asset: Pick<Asset, 'themeIds'>,
+  themeById: ReadonlyMap<string, Theme>
+): Theme[] {
+  return asset.themeIds
+    .map((id) => themeById.get(id))
+    .filter((theme): theme is Theme => theme !== undefined);
+}
+
+export function formatAssetKindLabel(
+  kind: AssetKind,
+  options: FormatAssetKindLabelOptions = {}
+): string {
+  const { textLabel = 'Text', otherLabel = 'File' } = options;
+  switch (kind) {
+    case 'image':
+      return 'Image';
+    case 'pdf':
+      return 'PDF';
+    case 'audio':
+      return 'Audio';
+    case 'text':
+      return textLabel;
+    case 'other':
+      return otherLabel;
+  }
+}
