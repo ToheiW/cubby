@@ -1,0 +1,30 @@
+pub mod db;
+pub mod tauri_cmd;
+pub mod vault;
+
+use tauri::Manager;
+
+use crate::tauri_cmd::AppState;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let config_dir = app
+                .path()
+                .app_config_dir()
+                .map_err(|e| format!("Failed to resolve app config directory: {e}"))?;
+            app.manage(AppState::new(config_dir));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            tauri_cmd::get_startup_vault_state,
+            tauri_cmd::create_vault,
+            tauri_cmd::open_vault,
+            tauri_cmd::get_active_vault,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Lesson Asset & Prep Vault");
+}
