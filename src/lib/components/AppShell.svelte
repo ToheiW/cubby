@@ -6,39 +6,69 @@
     FolderPlus,
     Inbox,
     Layers,
+    Pencil,
+    Plus,
+    Trash2,
   } from 'lucide-svelte';
-  import type { NavSelection, VaultInfo } from '$lib/types';
+  import type {
+    CreateThemeInput,
+    NavSelection,
+    Theme,
+    UpdateThemeInput,
+    VaultInfo,
+  } from '$lib/types';
+  import { getThemeColorOption } from '$lib/types/themeCatalog';
+  import DeleteThemeDialog from './DeleteThemeDialog.svelte';
+  import ThemeIcon from './ThemeIcon.svelte';
+  import ThemeModal from './ThemeModal.svelte';
 
   interface Props {
     vault: VaultInfo;
+    themes: Theme[];
+    activeTheme: Theme | null;
     navSelection: NavSelection;
     errorMessage: string | null;
     isBusy: boolean;
     onSelectNav: (selection: NavSelection) => void;
     onOpenVault: () => Promise<boolean>;
     onCreateVault: () => Promise<boolean>;
+    onCreateTheme: (input: CreateThemeInput) => Promise<Theme | null>;
+    onUpdateTheme: (input: UpdateThemeInput) => Promise<Theme | null>;
+    onReorderThemes: (orderedIds: string[]) => Promise<boolean>;
+    onDeleteTheme: (id: string) => Promise<boolean>;
     onDismissError: () => void;
   }
 
   let {
     vault,
+    themes,
+    activeTheme,
     navSelection,
     errorMessage,
     isBusy,
     onSelectNav,
     onOpenVault,
     onCreateVault,
+    onCreateTheme,
+    onUpdateTheme,
+    onReorderThemes,
+    onDeleteTheme,
     onDismissError,
   }: Props = $props();
 
   let switcherOpen = $state(false);
+  let themeModalMode = $state<'create' | 'edit' | null>(null);
+  let editingTheme = $state<Theme | null>(null);
+  let deletingTheme = $state<Theme | null>(null);
+  let draggedThemeId = $state<string | null>(null);
+  let dragOverThemeId = $state<string | null>(null);
 
   const sectionHeading = $derived(
     navSelection.kind === 'all'
       ? 'All Lessons'
       : navSelection.kind === 'unassigned'
         ? 'Unassigned'
-        : 'Theme'
+        : (activeTheme?.name ?? 'Theme')
   );
 
   async function handleOpenVault() {
@@ -49,6 +79,96 @@
   async function handleCreateVault() {
     switcherOpen = false;
     await onCreateVault();
+  }
+
+  function openCreateThemeModal() {
+    editingTheme = null;
+    themeModalMode = 'create';
+  }
+
+  function openEditThemeModal(theme: Theme) {
+    editingTheme = theme;
+    themeModalMode = 'edit';
+  }
+
+  function closeThemeModal() {
+    themeModalMode = null;
+    editingTheme = null;
+  }
+
+  async function handleThemeModalSubmit(values: { name: string; icon: string; color: string }) {
+    if (themeModalMode === 'edit' && editingTheme) {
+      const updated = await onUpdateTheme({
+        id: editingTheme.id,
+        name: values.name,
+        icon: values.icon,
+        color: values.color,
+      });
+      if (updated) {
+        closeThemeModal();
+      }
+    } else {
+      const created = await onCreateTheme(values);
+      if (created) {
+        closeThemeModal();
+      }
+    }
+  }
+
+  async function handleConfirmDeleteTheme() {
+    if (!deletingTheme) {
+      return;
+    }
+    const deleted = await onDeleteTheme(deletingTheme.id);
+    if (deleted) {
+      deletingTheme = null;
+    }
+  }
+
+  function handleDragStart(event: DragEvent, themeId: string) {
+    draggedThemeId = themeId;
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', themeId);
+    }
+  }
+
+  function handleDragOver(event: DragEvent, targetThemeId: string) {
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'move';
+    }
+    if (dragOverThemeId !== targetThemeId) {
+      dragOverThemeId = targetThemeId;
+    }
+  }
+
+  async function handleDrop(event: DragEvent, targetThemeId: string) {
+    event.preventDefault();
+    const sourceId = draggedThemeId ?? event.dataTransfer?.getData('text/plain') ?? null;
+    draggedThemeId = null;
+    dragOverThemeId = null;
+
+    if (!sourceId || sourceId === targetThemeId) {
+      return;
+    }
+
+    const ids = themes.map((t) => t.id);
+    const fromIndex = ids.indexOf(sourceId);
+    const toIndex = ids.indexOf(targetThemeId);
+    if (fromIndex === -1 || toIndex === -1) {
+      return;
+    }
+
+    const nextIds = [...ids];
+    const [moved] = nextIds.splice(fromIndex, 1);
+    nextIds.splice(toIndex, 0, moved);
+    await onReorderThemes(nextIds);
+  }
+
+  function handleDragEnd() {
+    draggedThemeId = null;
+    dragOverThemeId = null;
   }
 </script>
 
@@ -122,6 +242,7 @@
       <div class="space-y-0.5">
         <button
           type="button"
+          aria-current={navSelection.kind === 'all' ? 'page' : undefined}
           onclick={() => onSelectNav({ kind: 'all' })}
           class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition {navSelection.kind ===
           'all'
@@ -134,6 +255,7 @@
 
         <button
           type="button"
+          aria-current={navSelection.kind === 'unassigned' ? 'page' : undefined}
           onclick={() => onSelectNav({ kind: 'unassigned' })}
           class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition {navSelection.kind ===
           'unassigned'
@@ -145,12 +267,81 @@
         </button>
       </div>
 
-      <!-- Themes section placeholder for Ticket 02 -->
+      <!-- Themes section -->
       <div class="mt-6">
-        <div class="px-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-          Themes
+        <div class="flex items-center justify-between px-2.5">
+          <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Themes
+          </span>
+          <button
+            type="button"
+            aria-label="New Theme"
+            title="New Theme"
+            onclick={openCreateThemeModal}
+            class="rounded-md p-1 text-slate-400 transition hover:bg-white/10 hover:text-white"
+          >
+            <Plus class="h-3.5 w-3.5" />
+          </button>
         </div>
-        <p class="mt-2 px-2.5 text-xs text-slate-500">No Themes yet</p>
+
+        {#if themes.length === 0}
+          <p class="mt-2 px-2.5 text-xs text-slate-500">No Themes yet</p>
+        {:else}
+          <ul class="mt-1.5 space-y-0.5">
+            {#each themes as theme (theme.id)}
+              {@const isActive =
+                navSelection.kind === 'theme' && navSelection.themeId === theme.id}
+              {@const colorOption = getThemeColorOption(theme.color)}
+              <li
+                data-testid="sidebar-theme-item"
+                draggable="true"
+                ondragstart={(e) => handleDragStart(e, theme.id)}
+                ondragover={(e) => handleDragOver(e, theme.id)}
+                ondrop={(e) => void handleDrop(e, theme.id)}
+                ondragend={handleDragEnd}
+                class="group relative flex items-center rounded-lg transition {isActive
+                  ? 'bg-white/10 text-white'
+                  : 'text-slate-300 hover:bg-white/5 hover:text-white'} {dragOverThemeId ===
+                  theme.id && draggedThemeId !== theme.id
+                  ? 'ring-2 ring-emerald-400/70'
+                  : ''} {draggedThemeId === theme.id ? 'opacity-50' : ''}"
+              >
+                <button
+                  type="button"
+                  aria-current={isActive ? 'page' : undefined}
+                  onclick={() => onSelectNav({ kind: 'theme', themeId: theme.id })}
+                  class="flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-2 text-left text-sm font-medium"
+                >
+                  <ThemeIcon icon={theme.icon} class="h-4 w-4 shrink-0 {colorOption.iconClass}" />
+                  <span class="truncate">{theme.name}</span>
+                </button>
+
+                <div
+                  class="flex shrink-0 items-center gap-0.5 pr-1.5 opacity-0 transition group-focus-within:opacity-100 group-hover:opacity-100"
+                >
+                  <button
+                    type="button"
+                    aria-label="Edit Theme {theme.name}"
+                    title="Edit Theme"
+                    onclick={() => openEditThemeModal(theme)}
+                    class="rounded p-1 text-slate-400 transition hover:bg-white/10 hover:text-white"
+                  >
+                    <Pencil class="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Delete Theme {theme.name}"
+                    title="Delete Theme"
+                    onclick={() => (deletingTheme = theme)}
+                    class="rounded p-1 text-slate-400 transition hover:bg-rose-500/20 hover:text-rose-300"
+                  >
+                    <Trash2 class="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </li>
+            {/each}
+          </ul>
+        {/if}
       </div>
     </nav>
   </aside>
@@ -158,8 +349,22 @@
   <!-- Main light content area -->
   <div class="flex min-w-0 flex-1 flex-col">
     <!-- Top bar -->
-    <header class="flex h-14 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-6">
-      <h1 class="text-base font-semibold tracking-tight text-slate-900">{sectionHeading}</h1>
+    <header
+      class="flex h-14 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-6"
+    >
+      <div class="flex min-w-0 items-center gap-2.5">
+        {#if activeTheme}
+          {@const activeColor = getThemeColorOption(activeTheme.color)}
+          <span
+            class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg {activeColor.badgeBgClass} {activeColor.badgeTextClass}"
+          >
+            <ThemeIcon icon={activeTheme.icon} class="h-4 w-4" />
+          </span>
+        {/if}
+        <h1 class="truncate text-base font-semibold tracking-tight text-slate-900">
+          {sectionHeading}
+        </h1>
+      </div>
       <div class="text-xs text-slate-400">
         {vault.lessonCount} {vault.lessonCount === 1 ? 'Lesson' : 'Lessons'}
       </div>
@@ -191,10 +396,39 @@
         </div>
         <h2 class="text-lg font-semibold text-slate-900">Your Vault is empty</h2>
         <p class="mt-1.5 text-sm text-slate-500">
-          This Vault is stored locally in <span class="font-medium text-slate-700">{vault.name}</span>.
-          Create your first Theme and Lesson to start organizing teaching notes, Props, and Assets.
+          This Vault is stored locally in <span class="font-medium text-slate-700"
+            >{vault.name}</span
+          >. Create your first Theme and Lesson to start organizing teaching notes, Props, and
+          Assets.
         </p>
+        {#if themes.length === 0}
+          <button
+            type="button"
+            onclick={openCreateThemeModal}
+            class="mt-5 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-slate-800"
+          >
+            <Plus class="h-3.5 w-3.5" />
+            Create First Theme
+          </button>
+        {/if}
       </div>
     </main>
   </div>
 </div>
+
+{#if themeModalMode}
+  <ThemeModal
+    mode={themeModalMode}
+    theme={editingTheme}
+    onSubmit={handleThemeModalSubmit}
+    onClose={closeThemeModal}
+  />
+{/if}
+
+{#if deletingTheme}
+  <DeleteThemeDialog
+    theme={deletingTheme}
+    onConfirm={handleConfirmDeleteTheme}
+    onClose={() => (deletingTheme = null)}
+  />
+{/if}

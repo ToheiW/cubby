@@ -118,4 +118,93 @@ describe('VaultStore', () => {
     expect(store.status).toBe('picker');
     expect(store.errorMessage).toBeNull();
   });
+
+  it('loads ordered Themes on startup and supports creating, updating, reordering, and deleting Themes', async () => {
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/SpringVault',
+          name: 'SpringVault',
+          themeCount: 2,
+          lessonCount: 3,
+          assetCount: 0,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/SpringVault',
+      themesByVault: {
+        '/Users/teacher/SpringVault': [
+          {
+            id: 't-2',
+            name: 'Weather',
+            icon: 'sun',
+            color: 'sky',
+            sortOrder: 1,
+            lessonCount: 1,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 't-1',
+            name: 'The Senses',
+            icon: 'ear',
+            color: 'amber',
+            sortOrder: 0,
+            lessonCount: 2,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+    const store = createVaultStore(adapter);
+    await store.initialize();
+
+    expect(store.themes.map((t) => t.name)).toEqual(['The Senses', 'Weather']);
+
+    // Create a new Theme
+    const music = await store.createTheme({
+      name: 'Music',
+      icon: 'music',
+      color: 'violet',
+    });
+    expect(music).not.toBeNull();
+    expect(store.themes.map((t) => t.name)).toEqual(['The Senses', 'Weather', 'Music']);
+    expect(store.activeVault?.themeCount).toBe(3);
+
+    // Update a Theme
+    const updated = await store.updateTheme({
+      id: 't-2',
+      name: 'Weather & Seasons',
+      icon: 'cloud-rain',
+      color: 'teal',
+    });
+    expect(updated?.name).toBe('Weather & Seasons');
+    expect(updated?.icon).toBe('cloud-rain');
+    expect(updated?.color).toBe('teal');
+    expect(store.themes.find((t) => t.id === 't-2')?.name).toBe('Weather & Seasons');
+
+    // Reorder Themes and verify persistence across store re-init
+    const reordered = await store.reorderThemes([music!.id, 't-1', 't-2']);
+    expect(reordered).toBe(true);
+    expect(store.themes.map((t) => t.name)).toEqual(['Music', 'The Senses', 'Weather & Seasons']);
+
+    const reopenedStore = createVaultStore(adapter);
+    await reopenedStore.initialize();
+    expect(reopenedStore.themes.map((t) => t.name)).toEqual([
+      'Music',
+      'The Senses',
+      'Weather & Seasons',
+    ]);
+
+    // Select a Theme then delete it -> resets navSelection to 'all'
+    store.selectNav({ kind: 'theme', themeId: music!.id });
+    expect(store.activeTheme?.name).toBe('Music');
+
+    const deleted = await store.deleteTheme(music!.id);
+    expect(deleted).toBe(true);
+    expect(store.themes.map((t) => t.name)).toEqual(['The Senses', 'Weather & Seasons']);
+    expect(store.navSelection).toEqual({ kind: 'all' });
+    expect(store.activeTheme).toBeNull();
+    expect(store.activeVault?.themeCount).toBe(2);
+  });
 });

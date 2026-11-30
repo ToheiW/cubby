@@ -1,0 +1,406 @@
+use chrono::Utc;
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::db::{Database, DbError};
+
+const DEFAULT_ICON: &str = "folder";
+const DEFAULT_COLOR: &str = "blue";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Theme {
+    pub id: String,
+    pub name: String,
+    pub icon: String,
+    pub color: String,
+    pub sort_order: i64,
+    pub lesson_count: usize,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateThemeInput {
+    pub name: String,
+    pub icon: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateThemeInput {
+    pub id: String,
+    pub name: String,
+    pub icon: String,
+    pub color: String,
+}
+
+fn normalize_name(name: &str) -> Result<String, DbError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(DbError::Validation("Theme name cannot be empty.".to_string()));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn normalize_or_default(value: &str, fallback: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+impl Database {
+    pub fn list_themes(&self) -> Result<Vec<Theme>, DbError> {
+        let mut stmt = self.conn().prepare(
+            "SELECT t.id, t.name, t.icon, t.color, t.sort_order,
+                    COUNT(lt.lesson_id) AS lesson_count,
+                    t.created_at, t.updated_at
+             FROM themes t
+             LEFT JOIN lesson_themes lt ON lt.theme_id = t.id
+             GROUP BY t.id
+             ORDER BY t.sort_order ASC, t.created_at ASC",
+        )?;
+
+        let rows = stmt.query_map([], |row| {
+            let lesson_count: i64 = row.get(5)?;
+            Ok(Theme {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                icon: row.get(2)?,
+                color: row.get(3)?,
+                sort_order: row.get(4)?,
+                lesson_count: lesson_count as usize,
+                created_at: row.get(6)?,
+                updated_at: row.get(7)?,
+            })
+        })?;
+
+        let mut themes = Vec::new();
+        for row in rows {
+            themes.push(row?);
+        }
+        Ok(themes)
+    }
+
+    pub fn get_theme(&self, id: &str) -> Result<Option<Theme>, DbError> {
+        self.conn()
+            .query_row(
+                "SELECT t.id, t.name, t.icon, t.color, t.sort_order,
+                        COUNT(lt.lesson_id) AS lesson_count,
+                        t.created_at, t.updated_at
+                 FROM themes t
+                 LEFT JOIN lesson_themes lt ON lt.theme_id = t.id
+                 WHERE t.id = ?1
+                 GROUP BY t.id",
+                params![id],
+                |row| {
+                    let lesson_count: i64 = row.get(5)?;
+                    Ok(Theme {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        icon: row.get(2)?,
+                        color: row.get(3)?,
+                        sort_order: row.get(4)?,
+                        lesson_count: lesson_count as usize,
+                        created_at: row.get(6)?,
+                        updated_at: row.get(7)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(DbError::from)
+    }
+
+    pub fn create_theme(&self, input: CreateThemeInput) -> Result<Theme, DbError> {
+        let name = normalize_name(&input.name)?;
+        let icon = normalize_or_default(&input.icon, DEFAULT_ICON);
+        let color = normalize_or_default(&input.color, DEFAULT_COLOR);
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+
+        let next_order: i64 = self.conn().query_row(
+            "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM themes",
+            [],
+            |row| row.get(0),
+        )?;
+
+        self.conn().execute(
+            "INSERT INTO themes (id, name, icon, color, sort_order, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, name, icon, color, next_order, now, now],
+        )?;
+
+        Ok(Theme {
+            id,
+            name,
+            icon,
+            color,
+            sort_order: next_order,
+            lesson_count: 0,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    pub fn update_theme(&self, input: UpdateThemeInput) -> Result<Theme, DbError> {
+        let name = normalize_name(&input.name)?;
+        let icon = normalize_or_default(&input.icon, DEFAULT_ICON);
+        let color = normalize_or_default(&input.color, DEFAULT_COLOR);
+        let now = Utc::now().to_rfc3339();
+
+        let changed = self.conn().execute(
+            "UPDATE themes
+             SET name = ?1, icon = ?2, color = ?3, updated_at = ?4
+             WHERE id = ?5",
+            params![name, icon, color, now, input.id],
+        )?;
+
+        if changed == 0 {
+            return Err(DbError::NotFound(format!("Theme not found: {}", input.id)));
+        }
+
+        self.get_theme(&input.id)?
+            .ok_or_else(|| DbError::NotFound(format!("Theme not found: {}", input.id)))
+    }
+
+    pub fn reorder_themes(&mut self, ordered_ids: &[String]) -> Result<Vec<Theme>, DbError> {
+        let existing_ids: Vec<String> = {
+            let mut stmt = self
+                .conn()
+                .prepare("SELECT id FROM themes ORDER BY sort_order ASC, created_at ASC")?;
+            let rows = stmt.query_map([], |row| row.get(0))?;
+            rows.collect::<Result<Vec<String>, _>>()?
+        };
+
+        let mut final_order: Vec<String> = Vec::with_capacity(existing_ids.len());
+        for id in ordered_ids {
+            if existing_ids.contains(id) && !final_order.contains(id) {
+                final_order.push(id.clone());
+            }
+        }
+        for id in existing_ids {
+            if !final_order.contains(&id) {
+                final_order.push(id);
+            }
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let tx = self.conn_mut().transaction()?;
+        for (idx, id) in final_order.iter().enumerate() {
+            tx.execute(
+                "UPDATE themes SET sort_order = ?1, updated_at = ?2 WHERE id = ?3",
+                params![idx as i64, now, id],
+            )?;
+        }
+        tx.commit()?;
+
+        self.list_themes()
+    }
+
+    pub fn delete_theme(&self, id: &str) -> Result<(), DbError> {
+        let changed = self
+            .conn()
+            .execute("DELETE FROM themes WHERE id = ?1", params![id])?;
+
+        if changed == 0 {
+            return Err(DbError::NotFound(format!("Theme not found: {id}")));
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creates_and_lists_themes_in_sort_order_and_rejects_blank_name() {
+        let db = Database::open_in_memory().expect("in memory db");
+
+        assert!(db.list_themes().expect("empty list").is_empty());
+
+        let blank_err = db.create_theme(CreateThemeInput {
+            name: "   ".to_string(),
+            icon: "ear".to_string(),
+            color: "amber".to_string(),
+        });
+        assert!(matches!(blank_err, Err(DbError::Validation(_))));
+
+        let first = db
+            .create_theme(CreateThemeInput {
+                name: "  The Senses  ".to_string(),
+                icon: "ear".to_string(),
+                color: "amber".to_string(),
+            })
+            .expect("create first theme");
+        let second = db
+            .create_theme(CreateThemeInput {
+                name: "Weather & Seasons".to_string(),
+                icon: "sun".to_string(),
+                color: "sky".to_string(),
+            })
+            .expect("create second theme");
+
+        assert_eq!(first.name, "The Senses");
+        assert_eq!(first.icon, "ear");
+        assert_eq!(first.color, "amber");
+        assert_eq!(first.sort_order, 0);
+        assert_eq!(first.lesson_count, 0);
+
+        assert_eq!(second.sort_order, 1);
+
+        let listed = db.list_themes().expect("list themes");
+        assert_eq!(listed, vec![first, second]);
+    }
+
+    #[test]
+    fn updates_theme_name_icon_and_color_and_errors_when_missing() {
+        let db = Database::open_in_memory().expect("in memory db");
+
+        let created = db
+            .create_theme(CreateThemeInput {
+                name: "Music".to_string(),
+                icon: "music".to_string(),
+                color: "violet".to_string(),
+            })
+            .expect("create theme");
+
+        let updated = db
+            .update_theme(UpdateThemeInput {
+                id: created.id.clone(),
+                name: "Music & Rhythm".to_string(),
+                icon: "sparkles".to_string(),
+                color: "rose".to_string(),
+            })
+            .expect("update theme");
+
+        assert_eq!(updated.id, created.id);
+        assert_eq!(updated.name, "Music & Rhythm");
+        assert_eq!(updated.icon, "sparkles");
+        assert_eq!(updated.color, "rose");
+        assert_eq!(updated.sort_order, created.sort_order);
+
+        let missing = db.update_theme(UpdateThemeInput {
+            id: "nonexistent".to_string(),
+            name: "Other".to_string(),
+            icon: "folder".to_string(),
+            color: "blue".to_string(),
+        });
+        assert!(matches!(missing, Err(DbError::NotFound(_))));
+    }
+
+    #[test]
+    fn reorders_themes_and_persists_sort_order() {
+        let mut db = Database::open_in_memory().expect("in memory db");
+
+        let a = db
+            .create_theme(CreateThemeInput {
+                name: "Alpha".to_string(),
+                icon: "ear".to_string(),
+                color: "amber".to_string(),
+            })
+            .expect("create a");
+        let b = db
+            .create_theme(CreateThemeInput {
+                name: "Beta".to_string(),
+                icon: "sun".to_string(),
+                color: "sky".to_string(),
+            })
+            .expect("create b");
+        let c = db
+            .create_theme(CreateThemeInput {
+                name: "Gamma".to_string(),
+                icon: "leaf".to_string(),
+                color: "emerald".to_string(),
+            })
+            .expect("create c");
+
+        let reordered = db
+            .reorder_themes(&[c.id.clone(), a.id.clone(), b.id.clone()])
+            .expect("reorder");
+
+        let names: Vec<&str> = reordered.iter().map(|t| t.name.as_str()).collect();
+        let orders: Vec<i64> = reordered.iter().map(|t| t.sort_order).collect();
+        assert_eq!(names, vec!["Gamma", "Alpha", "Beta"]);
+        assert_eq!(orders, vec![0, 1, 2]);
+
+        let listed = db.list_themes().expect("list after reorder");
+        assert_eq!(listed, reordered);
+    }
+
+    #[test]
+    fn deleting_theme_removes_only_theme_and_links_never_lessons() {
+        let db = Database::open_in_memory().expect("in memory db");
+
+        let senses = db
+            .create_theme(CreateThemeInput {
+                name: "The Senses".to_string(),
+                icon: "ear".to_string(),
+                color: "amber".to_string(),
+            })
+            .expect("create senses");
+        let music = db
+            .create_theme(CreateThemeInput {
+                name: "Music".to_string(),
+                icon: "music".to_string(),
+                color: "violet".to_string(),
+            })
+            .expect("create music");
+
+        // Insert a Lesson linked to both Themes, and a Lesson linked only to The Senses
+        db.conn()
+            .execute(
+                "INSERT INTO lessons (id, title, aims_markdown, created_at, updated_at)
+                 VALUES ('l1', 'Listening Walk', 'Explore sounds', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .expect("insert l1");
+        db.conn()
+            .execute(
+                "INSERT INTO lessons (id, title, aims_markdown, created_at, updated_at)
+                 VALUES ('l2', 'Texture Box', 'Touch objects', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .expect("insert l2");
+        db.conn()
+            .execute(
+                "INSERT INTO lesson_themes (lesson_id, theme_id) VALUES ('l1', ?1), ('l1', ?2), ('l2', ?1)",
+                [&senses.id, &music.id],
+            )
+            .expect("link lessons");
+
+        let before = db.list_themes().expect("list before delete");
+        assert_eq!(before[0].lesson_count, 2);
+        assert_eq!(before[1].lesson_count, 1);
+
+        db.delete_theme(&senses.id).expect("delete senses");
+
+        // Only Music remains
+        let after = db.list_themes().expect("list after delete");
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].id, music.id);
+        assert_eq!(after[0].lesson_count, 1);
+
+        // Both Lessons still exist in lessons table
+        let lesson_count: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM lessons", [], |row| row.get(0))
+            .expect("count lessons");
+        assert_eq!(lesson_count, 2);
+
+        // Only l1 -> music link remains in lesson_themes
+        let link_count: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM lesson_themes", [], |row| row.get(0))
+            .expect("count links");
+        assert_eq!(link_count, 1);
+
+        // Deleting a nonexistent theme returns NotFound
+        let missing = db.delete_theme("nonexistent");
+        assert!(matches!(missing, Err(DbError::NotFound(_))));
+    }
+}
