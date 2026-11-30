@@ -3,13 +3,14 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
+use tauri_plugin_opener::OpenerExt;
 
 use crate::db::{
     CreateLessonInput, CreateThemeInput, LessonDetail, LessonFilter, LessonSummary, PropItem,
     Theme, UpdateLessonInput, UpdateThemeInput,
 };
 use crate::vault::config::VaultConfigStore;
-use crate::vault::{Vault, VaultInfo};
+use crate::vault::{ImportAssetsResult, Vault, VaultInfo};
 
 pub struct AppState {
     pub vault: Mutex<Option<Vault>>,
@@ -382,4 +383,102 @@ pub fn delete_prop(state: State<'_, AppState>, id: String) -> Result<(), String>
         .as_ref()
         .ok_or_else(|| "No active Vault is currently open.".to_string())?;
     vault.delete_prop(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn import_assets(
+    state: State<'_, AppState>,
+    lesson_id: String,
+    source_paths: Vec<String>,
+) -> Result<ImportAssetsResult, String> {
+    let guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_ref()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    let paths: Vec<PathBuf> = source_paths.into_iter().map(PathBuf::from).collect();
+    vault
+        .import_assets(&lesson_id, &paths)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn trash_original_files(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> Result<usize, String> {
+    let guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_ref()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    let path_bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    vault
+        .trash_original_files(&path_bufs)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_asset(state: State<'_, AppState>, asset_id: String) -> Result<(), String> {
+    let guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_ref()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    vault.delete_asset(&asset_id).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_asset_in_default_app(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    asset_id: String,
+) -> Result<(), String> {
+    let path = {
+        let guard = state
+            .vault
+            .lock()
+            .map_err(|_| "Application state lock poisoned".to_string())?;
+        let vault = guard
+            .as_ref()
+            .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+        vault
+            .resolve_asset_path(&asset_id)
+            .map_err(|e| e.to_string())?
+    };
+
+    app.opener()
+        .open_path(path.to_string_lossy().into_owned(), None::<&str>)
+        .map_err(|e| format!("Failed to open Asset in default app: {e}"))
+}
+
+#[tauri::command]
+pub fn reveal_asset_in_finder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    asset_id: String,
+) -> Result<(), String> {
+    let path = {
+        let guard = state
+            .vault
+            .lock()
+            .map_err(|_| "Application state lock poisoned".to_string())?;
+        let vault = guard
+            .as_ref()
+            .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+        vault
+            .resolve_asset_path(&asset_id)
+            .map_err(|e| e.to_string())?
+    };
+
+    app.opener()
+        .reveal_item_in_dir(&path)
+        .map_err(|e| format!("Failed to reveal Asset in Finder: {e}"))
 }

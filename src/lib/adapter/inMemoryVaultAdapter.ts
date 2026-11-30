@@ -1,6 +1,10 @@
 import type {
+  Asset,
+  AssetKind,
   CreateLessonInput,
   CreateThemeInput,
+  FileDropEvent,
+  ImportAssetsResult,
   LessonDetail,
   LessonSummary,
   NavSelection,
@@ -11,20 +15,76 @@ import type {
   UpdateThemeInput,
   VaultInfo,
 } from '$lib/types';
-import type { PickFolderOptions, VaultAdapter } from './vaultAdapter';
+import type { PickFilesOptions, PickFolderOptions, VaultAdapter } from './vaultAdapter';
 
 export interface InMemoryVaultAdapterOptions {
   existingVaults?: VaultInfo[];
   lastVaultPath?: string | null;
   folderResponses?: Array<string | null>;
+  fileResponses?: string[][];
   themesByVault?: Record<string, Theme[]>;
   lessonsByVault?: Record<string, LessonDetail[]>;
+  sourceFileSizes?: Record<string, number>;
 }
 
 function basename(filePath: string): string {
   const trimmed = filePath.replace(/\/+$/, '');
   const parts = trimmed.split('/');
   return parts[parts.length - 1] || 'Vault';
+}
+
+function detectMimeAndKind(filename: string): { mimeType: string; kind: AssetKind } {
+  const dotIdx = filename.lastIndexOf('.');
+  const ext = dotIdx > 0 ? filename.slice(dotIdx + 1).toLowerCase() : '';
+  switch (ext) {
+    case 'png':
+      return { mimeType: 'image/png', kind: 'image' };
+    case 'jpg':
+    case 'jpeg':
+      return { mimeType: 'image/jpeg', kind: 'image' };
+    case 'gif':
+      return { mimeType: 'image/gif', kind: 'image' };
+    case 'webp':
+      return { mimeType: 'image/webp', kind: 'image' };
+    case 'svg':
+      return { mimeType: 'image/svg+xml', kind: 'image' };
+    case 'pdf':
+      return { mimeType: 'application/pdf', kind: 'pdf' };
+    case 'mp3':
+      return { mimeType: 'audio/mpeg', kind: 'audio' };
+    case 'wav':
+      return { mimeType: 'audio/wav', kind: 'audio' };
+    case 'm4a':
+      return { mimeType: 'audio/mp4', kind: 'audio' };
+    case 'txt':
+      return { mimeType: 'text/plain', kind: 'other' };
+    case 'docx':
+      return {
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        kind: 'other',
+      };
+    default:
+      return { mimeType: 'application/octet-stream', kind: 'other' };
+  }
+}
+
+function resolveUniqueFilename(existingFilenames: Set<string>, original: string): string {
+  const dotIdx = original.lastIndexOf('.');
+  const hasExt = dotIdx > 0 && dotIdx + 1 < original.length;
+  const stem = hasExt ? original.slice(0, dotIdx) : original;
+  const ext = hasExt ? original.slice(dotIdx + 1) : null;
+
+  let attempt = 1;
+  while (true) {
+    const candidate =
+      attempt === 1 ? original : ext ? `${stem} (${attempt}).${ext}` : `${stem} (${attempt})`;
+    const lower = candidate.toLowerCase();
+    if (!existingFilenames.has(lower)) {
+      existingFilenames.add(lower);
+      return candidate;
+    }
+    attempt += 1;
+  }
 }
 
 function cloneLessonDetail(lesson: LessonDetail): LessonDetail {
@@ -55,11 +115,20 @@ export class InMemoryVaultAdapter implements VaultAdapter {
   private themesByVault = new Map<string, Theme[]>();
   private lessonsByVault = new Map<string, LessonDetail[]>();
   private trashedLessonIds: string[] = [];
+  private trashedAssetIds: string[] = [];
+  private trashedOriginalPaths: string[] = [];
+  private verifiedOriginalPaths = new Set<string>();
+  private openedAssetIds: string[] = [];
+  private revealedAssetIds: string[] = [];
+  private sourceFileSizes = new Map<string, number>();
+  private fileDropListeners = new Set<(event: FileDropEvent) => void>();
   private activeVaultPath: string | null = null;
   private lastVaultPath: string | null;
   private folderQueue: Array<string | null>;
+  private fileQueue: string[][];
   private nextId = 1;
   private updateLessonError: string | null = null;
+  private importAssetsError: string | null = null;
 
   constructor(options: InMemoryVaultAdapterOptions = {}) {
     for (const vault of options.existingVaults ?? []) {
@@ -71,10 +140,24 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     }
     this.lastVaultPath = options.lastVaultPath ?? null;
     this.folderQueue = [...(options.folderResponses ?? [])];
+    this.fileQueue = [...(options.fileResponses ?? [])];
+    for (const [path, size] of Object.entries(options.sourceFileSizes ?? {})) {
+      this.sourceFileSizes.set(path, size);
+    }
   }
 
   queueFolderResponse(path: string | null): void {
     this.folderQueue.push(path);
+  }
+
+  queueFileResponse(paths: string[]): void {
+    this.fileQueue.push([...paths]);
+  }
+
+  emitFileDrop(event: FileDropEvent): void {
+    for (const listener of this.fileDropListeners) {
+      listener(event);
+    }
   }
 
   getLastVaultPath(): string | null {
@@ -85,8 +168,39 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     return [...this.trashedLessonIds];
   }
 
+  getTrashedAssetIds(): string[] {
+    return [...this.trashedAssetIds];
+  }
+
+  getTrashedOriginalPaths(): string[] {
+    return [...this.trashedOriginalPaths];
+  }
+
+  getOpenedAssetIds(): string[] {
+    return [...this.openedAssetIds];
+  }
+
+  getRevealedAssetIds(): string[] {
+    return [...this.revealedAssetIds];
+  }
+
   setUpdateLessonError(message: string | null): void {
     this.updateLessonError = message;
+  }
+
+  setImportAssetsError(message: string | null): void {
+    this.importAssetsError = message;
+  }
+
+  markAssetMissing(assetId: string, missing = true): void {
+    for (const lessons of this.lessonsByVault.values()) {
+      for (const lesson of lessons) {
+        const asset = lesson.assets.find((a) => a.id === assetId);
+        if (asset) {
+          asset.isMissing = missing;
+        }
+      }
+    }
   }
 
   private requireActiveVaultPath(): string {
@@ -167,6 +281,20 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       return null;
     }
     return this.folderQueue.shift() ?? null;
+  }
+
+  async pickFiles(_options?: PickFilesOptions): Promise<string[]> {
+    if (this.fileQueue.length === 0) {
+      return [];
+    }
+    return this.fileQueue.shift() ?? [];
+  }
+
+  async onFileDrop(handler: (event: FileDropEvent) => void): Promise<() => void> {
+    this.fileDropListeners.add(handler);
+    return () => {
+      this.fileDropListeners.delete(handler);
+    };
   }
 
   convertFileSrc(filePath: string): string {
@@ -478,5 +606,131 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     }
 
     throw new Error(`Prop not found: ${id}`);
+  }
+
+  async importAssets(lessonId: string, sourcePaths: string[]): Promise<ImportAssetsResult> {
+    const vaultPath = this.requireActiveVaultPath();
+    if (this.importAssetsError) {
+      throw new Error(this.importAssetsError);
+    }
+
+    const lesson = this.getVaultLessonsRef(vaultPath).find((l) => l.id === lessonId);
+    if (!lesson) {
+      throw new Error(`Lesson not found: ${lessonId}`);
+    }
+
+    const existingNames = new Set(lesson.assets.map((a) => a.filename.toLowerCase()));
+    const created: Asset[] = [];
+    const verifiedOriginalPaths: string[] = [];
+    const now = new Date().toISOString();
+
+    for (const sourcePath of sourcePaths) {
+      const originalName = basename(sourcePath);
+      const finalFilename = resolveUniqueFilename(existingNames, originalName);
+      const { mimeType, kind } = detectMimeAndKind(finalFilename);
+      const sizeBytes = this.sourceFileSizes.get(sourcePath) ?? 4096;
+
+      const asset: Asset = {
+        id: `asset-${this.nextId++}`,
+        lessonId,
+        filename: finalFilename,
+        relativePath: `assets/${lessonId}/${finalFilename}`,
+        mimeType,
+        kind,
+        sizeBytes,
+        isMissing: false,
+        createdAt: now,
+      };
+      lesson.assets.push(asset);
+      created.push({ ...asset });
+
+      if (!sourcePath.startsWith(vaultPath)) {
+        this.verifiedOriginalPaths.add(sourcePath);
+        verifiedOriginalPaths.push(sourcePath);
+      }
+    }
+
+    lesson.updatedAt = now;
+    const vault = this.vaults.get(vaultPath);
+    if (vault) {
+      vault.assetCount = this.getVaultLessonsRef(vaultPath).reduce(
+        (sum, l) => sum + l.assets.length,
+        0
+      );
+    }
+
+    return {
+      assets: created,
+      verifiedOriginalPaths,
+    };
+  }
+
+  async trashOriginalFiles(paths: string[]): Promise<number> {
+    this.requireActiveVaultPath();
+    let count = 0;
+    for (const path of paths) {
+      if (!this.verifiedOriginalPaths.has(path)) {
+        throw new Error(`Path is not a verified imported original: ${path}`);
+      }
+      this.verifiedOriginalPaths.delete(path);
+      this.trashedOriginalPaths.push(path);
+      count += 1;
+    }
+    return count;
+  }
+
+  async deleteAsset(assetId: string): Promise<void> {
+    const vaultPath = this.requireActiveVaultPath();
+    const lessons = this.getVaultLessonsRef(vaultPath);
+
+    for (const lesson of lessons) {
+      const idx = lesson.assets.findIndex((a) => a.id === assetId);
+      if (idx !== -1) {
+        const [removed] = lesson.assets.splice(idx, 1);
+        if (!removed.isMissing) {
+          this.trashedAssetIds.push(assetId);
+        }
+        if (lesson.coverAssetId === assetId) {
+          lesson.coverAssetId = null;
+        }
+        lesson.updatedAt = new Date().toISOString();
+
+        const vault = this.vaults.get(vaultPath);
+        if (vault) {
+          vault.assetCount = lessons.reduce((sum, l) => sum + l.assets.length, 0);
+        }
+        return;
+      }
+    }
+
+    throw new Error(`Asset not found: ${assetId}`);
+  }
+
+  async openAssetInDefaultApp(assetId: string): Promise<void> {
+    const vaultPath = this.requireActiveVaultPath();
+    const asset = this.getVaultLessonsRef(vaultPath)
+      .flatMap((l) => l.assets)
+      .find((a) => a.id === assetId);
+    if (!asset) {
+      throw new Error(`Asset not found: ${assetId}`);
+    }
+    if (asset.isMissing) {
+      throw new Error(`Asset file is missing from disk: ${asset.relativePath}`);
+    }
+    this.openedAssetIds.push(assetId);
+  }
+
+  async revealAssetInFinder(assetId: string): Promise<void> {
+    const vaultPath = this.requireActiveVaultPath();
+    const asset = this.getVaultLessonsRef(vaultPath)
+      .flatMap((l) => l.assets)
+      .find((a) => a.id === assetId);
+    if (!asset) {
+      throw new Error(`Asset not found: ${assetId}`);
+    }
+    if (asset.isMissing) {
+      throw new Error(`Asset file is missing from disk: ${asset.relativePath}`);
+    }
+    this.revealedAssetIds.push(assetId);
   }
 }

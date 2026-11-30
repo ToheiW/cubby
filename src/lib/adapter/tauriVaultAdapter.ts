@@ -1,10 +1,13 @@
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
 import type {
   Asset,
   AssetKind,
   CreateLessonInput,
   CreateThemeInput,
+  FileDropEvent,
+  ImportAssetsResult,
   LessonDetail,
   LessonSummary,
   NavSelection,
@@ -16,7 +19,7 @@ import type {
   UpdateThemeInput,
   VaultInfo,
 } from '$lib/types';
-import type { PickFolderOptions, VaultAdapter } from './vaultAdapter';
+import type { PickFilesOptions, PickFolderOptions, VaultAdapter } from './vaultAdapter';
 
 interface RawVaultInfo {
   path: string;
@@ -65,7 +68,13 @@ interface RawAsset {
   mime_type: string;
   kind: AssetKind;
   size_bytes: number;
+  is_missing?: boolean;
   created_at: string;
+}
+
+interface RawImportAssetsResult {
+  assets: RawAsset[];
+  verified_original_paths: string[];
 }
 
 interface RawLessonSummary {
@@ -134,6 +143,7 @@ function mapAsset(raw: RawAsset): Asset {
     mimeType: raw.mime_type,
     kind: raw.kind,
     sizeBytes: raw.size_bytes,
+    isMissing: raw.is_missing ?? false,
     createdAt: raw.created_at,
   };
 }
@@ -199,6 +209,37 @@ export function createTauriVaultAdapter(): VaultAdapter {
         return selected;
       }
       return null;
+    },
+
+    async pickFiles(options?: PickFilesOptions): Promise<string[]> {
+      const selected = await open({
+        directory: false,
+        multiple: true,
+        title: options?.title,
+      });
+      if (Array.isArray(selected)) {
+        return selected.filter((item): item is string => typeof item === 'string');
+      }
+      if (typeof selected === 'string') {
+        return [selected];
+      }
+      return [];
+    },
+
+    async onFileDrop(handler: (event: FileDropEvent) => void): Promise<() => void> {
+      const unlisten = await getCurrentWebview().onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === 'enter') {
+          handler({ type: 'enter', paths: payload.paths });
+        } else if (payload.type === 'over') {
+          handler({ type: 'over', paths: [] });
+        } else if (payload.type === 'drop') {
+          handler({ type: 'drop', paths: payload.paths });
+        } else {
+          handler({ type: 'leave' });
+        }
+      });
+      return unlisten;
     },
 
     convertFileSrc(filePath: string): string {
@@ -298,6 +339,33 @@ export function createTauriVaultAdapter(): VaultAdapter {
 
     async deleteProp(id: string): Promise<void> {
       await invoke<void>('delete_prop', { id });
+    },
+
+    async importAssets(lessonId: string, sourcePaths: string[]): Promise<ImportAssetsResult> {
+      const raw = await invoke<RawImportAssetsResult>('import_assets', {
+        lessonId,
+        sourcePaths,
+      });
+      return {
+        assets: raw.assets.map(mapAsset),
+        verifiedOriginalPaths: raw.verified_original_paths,
+      };
+    },
+
+    async trashOriginalFiles(paths: string[]): Promise<number> {
+      return invoke<number>('trash_original_files', { paths });
+    },
+
+    async deleteAsset(assetId: string): Promise<void> {
+      await invoke<void>('delete_asset', { assetId });
+    },
+
+    async openAssetInDefaultApp(assetId: string): Promise<void> {
+      await invoke<void>('open_asset_in_default_app', { assetId });
+    },
+
+    async revealAssetInFinder(assetId: string): Promise<void> {
+      await invoke<void>('reveal_asset_in_finder', { assetId });
     },
   };
 }

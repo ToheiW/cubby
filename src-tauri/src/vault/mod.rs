@@ -1,9 +1,11 @@
+pub mod assets;
 pub mod config;
 pub mod trash;
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -13,6 +15,8 @@ use crate::db::{
     LessonSummary, PropItem, Theme, UpdateLessonInput, UpdateThemeInput,
 };
 use crate::vault::trash::{SystemTrashAdapter, TrashAdapter, TrashError};
+
+pub use assets::ImportAssetsResult;
 
 pub const VAULT_DB_FILENAME: &str = "vault.db";
 pub const VAULT_ASSETS_DIRNAME: &str = "assets";
@@ -39,6 +43,15 @@ pub enum VaultError {
 
     #[error("Trash error: {0}")]
     Trash(#[from] TrashError),
+
+    #[error("Source file does not exist or is not a file: {0}")]
+    InvalidSourceFile(PathBuf),
+
+    #[error("Path is not a verified imported original and cannot be trashed: {0}")]
+    UnverifiedTrashPath(PathBuf),
+
+    #[error("Asset file is missing from disk: {0}")]
+    AssetFileMissing(PathBuf),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -54,6 +67,7 @@ pub struct Vault {
     root: PathBuf,
     db: Database,
     trash: Arc<dyn TrashAdapter>,
+    verified_import_originals: Mutex<HashSet<PathBuf>>,
 }
 
 impl Vault {
@@ -73,6 +87,7 @@ impl Vault {
             root: canonical_root,
             db,
             trash: Arc::new(SystemTrashAdapter),
+            verified_import_originals: Mutex::new(HashSet::new()),
         })
     }
 
@@ -94,6 +109,7 @@ impl Vault {
             root: canonical_root,
             db,
             trash: Arc::new(SystemTrashAdapter),
+            verified_import_originals: Mutex::new(HashSet::new()),
         })
     }
 
@@ -161,15 +177,18 @@ impl Vault {
     }
 
     pub fn get_lesson(&self, id: &str) -> Result<LessonDetail, VaultError> {
-        Ok(self.db.get_lesson(id)?)
+        let detail = self.db.get_lesson(id)?;
+        self.hydrate_lesson_assets(detail)
     }
 
     pub fn create_lesson(&mut self, input: CreateLessonInput) -> Result<LessonDetail, VaultError> {
-        Ok(self.db.create_lesson(input)?)
+        let detail = self.db.create_lesson(input)?;
+        self.hydrate_lesson_assets(detail)
     }
 
     pub fn update_lesson(&self, input: UpdateLessonInput) -> Result<LessonDetail, VaultError> {
-        Ok(self.db.update_lesson(input)?)
+        let detail = self.db.update_lesson(input)?;
+        self.hydrate_lesson_assets(detail)
     }
 
     pub fn set_lesson_themes(
@@ -177,7 +196,8 @@ impl Vault {
         lesson_id: &str,
         theme_ids: &[String],
     ) -> Result<LessonDetail, VaultError> {
-        Ok(self.db.set_lesson_themes(lesson_id, theme_ids)?)
+        let detail = self.db.set_lesson_themes(lesson_id, theme_ids)?;
+        self.hydrate_lesson_assets(detail)
     }
 
     pub fn delete_lesson(&self, id: &str) -> Result<(), VaultError> {

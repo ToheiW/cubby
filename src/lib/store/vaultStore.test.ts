@@ -435,4 +435,86 @@ describe('VaultStore', () => {
     expect(deletedLesson).toBe(true);
     await expect(adapter.getLesson(lesson!.id)).rejects.toThrow(/not found/i);
   });
+
+  it('imports Assets with collision renaming, stages Trash toast without auto-trashing, trashes only on explicit action, and deletes/opens/reveals Assets', async () => {
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/SpringVault',
+          name: 'SpringVault',
+          themeCount: 0,
+          lessonCount: 0,
+          assetCount: 0,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/SpringVault',
+      fileResponses: [['/Users/teacher/Desktop/worksheet.pdf', '/Users/teacher/Desktop/song.mp3']],
+      sourceFileSizes: {
+        '/Users/teacher/Desktop/worksheet.pdf': 125000,
+        '/Users/teacher/Desktop/song.mp3': 3400000,
+      },
+    });
+    const store = createVaultStore(adapter);
+    await store.initialize();
+
+    const lesson = await store.createNewLesson();
+    expect(lesson).not.toBeNull();
+
+    // Pick and import two files
+    const result = await store.pickAndImportAssets(lesson!.id);
+    expect(result?.assets.map((a) => a.filename)).toEqual(['worksheet.pdf', 'song.mp3']);
+    expect(store.activeLesson?.assets.length).toBe(2);
+    expect(store.activeVault?.assetCount).toBe(2);
+
+    // Trash toast is staged with verified original paths, and nothing has been trashed yet
+    expect(store.pendingTrashOriginals).toEqual({
+      lessonId: lesson!.id,
+      importedCount: 2,
+      originalPaths: ['/Users/teacher/Desktop/worksheet.pdf', '/Users/teacher/Desktop/song.mp3'],
+    });
+    expect(adapter.getTrashedOriginalPaths()).toEqual([]);
+
+    // Explicit Trash toast action trashes only those verified originals and clears toast
+    const trashed = await store.trashPendingOriginals();
+    expect(trashed).toBe(true);
+    expect(adapter.getTrashedOriginalPaths()).toEqual([
+      '/Users/teacher/Desktop/worksheet.pdf',
+      '/Users/teacher/Desktop/song.mp3',
+    ]);
+    expect(store.pendingTrashOriginals).toBeNull();
+
+    // Re-importing same filename auto-renames to worksheet (2).pdf and stages toast
+    await store.importAssets(lesson!.id, ['/Users/teacher/Desktop/worksheet.pdf']);
+    expect(store.activeLesson?.assets.map((a) => a.filename)).toEqual([
+      'worksheet.pdf',
+      'song.mp3',
+      'worksheet (2).pdf',
+    ]);
+    expect(store.pendingTrashOriginals?.importedCount).toBe(1);
+
+    // Dismissing toast leaves originals untouched
+    store.dismissTrashOriginalsToast();
+    expect(store.pendingTrashOriginals).toBeNull();
+    expect(adapter.getTrashedOriginalPaths()).toEqual([
+      '/Users/teacher/Desktop/worksheet.pdf',
+      '/Users/teacher/Desktop/song.mp3',
+    ]);
+
+    // Open in Default App & Reveal in Finder
+    const firstAssetId = store.activeLesson!.assets[0].id;
+    await store.openAssetInDefaultApp(firstAssetId);
+    await store.revealAssetInFinder(firstAssetId);
+    expect(adapter.getOpenedAssetIds()).toEqual([firstAssetId]);
+    expect(adapter.getRevealedAssetIds()).toEqual([firstAssetId]);
+
+    // Delete Asset moves Vault file to Trash and removes from activeLesson
+    const deleted = await store.deleteAsset(firstAssetId);
+    expect(deleted).toBe(true);
+    expect(adapter.getTrashedAssetIds()).toEqual([firstAssetId]);
+    expect(store.activeLesson?.assets.map((a) => a.filename)).toEqual([
+      'song.mp3',
+      'worksheet (2).pdf',
+    ]);
+    expect(store.activeVault?.assetCount).toBe(2);
+  });
 });

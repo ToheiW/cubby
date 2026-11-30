@@ -1,3 +1,4 @@
+mod assets;
 mod lessons;
 mod migrations;
 mod props;
@@ -8,6 +9,7 @@ use std::path::Path;
 use rusqlite::Connection;
 use thiserror::Error;
 
+pub use assets::CreateAssetInput;
 pub use lessons::{
     Asset, CreateLessonInput, LessonDetail, LessonFilter, LessonSummary, Tag, UpdateLessonInput,
 };

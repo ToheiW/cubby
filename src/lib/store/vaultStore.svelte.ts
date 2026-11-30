@@ -1,9 +1,12 @@
 import type { VaultAdapter } from '$lib/adapter/vaultAdapter';
 import type {
   CreateThemeInput,
+  FileDropEvent,
+  ImportAssetsResult,
   LessonDetail,
   LessonSummary,
   NavSelection,
+  PendingTrashOriginals,
   PropItem,
   Theme,
   UpdateLessonInput,
@@ -37,6 +40,9 @@ export class VaultStore {
   activeLesson = $state<LessonDetail | null>(null);
   lessonSaveError = $state<string | null>(null);
   isSavingLesson = $state(false);
+  isImportingAssets = $state(false);
+  pendingTrashOriginals = $state<PendingTrashOriginals | null>(null);
+  isTrashingOriginals = $state(false);
 
   activeTheme = $derived.by(() => {
     if (this.navSelection.kind !== 'theme') {
@@ -63,6 +69,7 @@ export class VaultStore {
     this.missingVaultPath = null;
     this.activeLesson = null;
     this.lessonSaveError = null;
+    this.pendingTrashOriginals = null;
 
     try {
       const startup = await this.adapter.getStartupVaultState();
@@ -302,6 +309,7 @@ export class VaultStore {
   closeLesson(): void {
     this.activeLesson = null;
     this.lessonSaveError = null;
+    this.pendingTrashOriginals = null;
   }
 
   async updateLesson(input: UpdateLessonInput): Promise<LessonDetail | null> {
@@ -359,6 +367,9 @@ export class VaultStore {
       await this.adapter.deleteLesson(id);
       if (this.activeLesson?.id === id) {
         this.activeLesson = null;
+      }
+      if (this.pendingTrashOriginals?.lessonId === id) {
+        this.pendingTrashOriginals = null;
       }
       await this.loadVaultData();
       if (this.activeVault) {
@@ -484,10 +495,135 @@ export class VaultStore {
     }
   }
 
+  async pickAndImportAssets(lessonId: string): Promise<ImportAssetsResult | null> {
+    this.errorMessage = null;
+    try {
+      const selectedPaths = await this.adapter.pickFiles({
+        title: 'Choose files to copy into this Lesson',
+      });
+      if (selectedPaths.length === 0) {
+        return null;
+      }
+      return await this.importAssets(lessonId, selectedPaths);
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return null;
+    }
+  }
+
+  async importAssets(lessonId: string, sourcePaths: string[]): Promise<ImportAssetsResult | null> {
+    if (sourcePaths.length === 0) {
+      return null;
+    }
+
+    this.errorMessage = null;
+    this.isImportingAssets = true;
+    try {
+      const result = await this.adapter.importAssets(lessonId, sourcePaths);
+      if (this.activeLesson?.id === lessonId) {
+        this.activeLesson = await this.adapter.getLesson(lessonId);
+      }
+      if (this.activeVault) {
+        this.activeVault = {
+          ...this.activeVault,
+          assetCount: this.activeVault.assetCount + result.assets.length,
+        };
+      }
+      if (result.verifiedOriginalPaths.length > 0) {
+        this.pendingTrashOriginals = {
+          lessonId,
+          importedCount: result.assets.length,
+          originalPaths: result.verifiedOriginalPaths,
+        };
+      }
+      return result;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return null;
+    } finally {
+      this.isImportingAssets = false;
+    }
+  }
+
+  async trashPendingOriginals(): Promise<boolean> {
+    const pending = this.pendingTrashOriginals;
+    if (!pending || pending.originalPaths.length === 0) {
+      return false;
+    }
+
+    this.errorMessage = null;
+    this.isTrashingOriginals = true;
+    try {
+      await this.adapter.trashOriginalFiles(pending.originalPaths);
+      this.pendingTrashOriginals = null;
+      return true;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return false;
+    } finally {
+      this.isTrashingOriginals = false;
+    }
+  }
+
+  dismissTrashOriginalsToast(): void {
+    this.pendingTrashOriginals = null;
+  }
+
+  async deleteAsset(assetId: string): Promise<boolean> {
+    this.errorMessage = null;
+    try {
+      await this.adapter.deleteAsset(assetId);
+      if (this.activeLesson) {
+        const hadAsset = this.activeLesson.assets.some((a) => a.id === assetId);
+        if (hadAsset) {
+          this.activeLesson = {
+            ...this.activeLesson,
+            coverAssetId:
+              this.activeLesson.coverAssetId === assetId ? null : this.activeLesson.coverAssetId,
+            assets: this.activeLesson.assets.filter((a) => a.id !== assetId),
+          };
+        }
+      }
+      if (this.activeVault) {
+        this.activeVault = {
+          ...this.activeVault,
+          assetCount: Math.max(0, this.activeVault.assetCount - 1),
+        };
+      }
+      return true;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return false;
+    }
+  }
+
+  async openAssetInDefaultApp(assetId: string): Promise<void> {
+    this.errorMessage = null;
+    try {
+      await this.adapter.openAssetInDefaultApp(assetId);
+    } catch (err) {
+      this.errorMessage = formatError(err);
+    }
+  }
+
+  async revealAssetInFinder(assetId: string): Promise<void> {
+    this.errorMessage = null;
+    try {
+      await this.adapter.revealAssetInFinder(assetId);
+    } catch (err) {
+      this.errorMessage = formatError(err);
+    }
+  }
+
+  subscribeFileDrop(handler: (event: FileDropEvent) => void): Promise<() => void> {
+    return this.adapter.onFileDrop(handler);
+  }
+
   async selectNav(selection: NavSelection): Promise<void> {
     this.navSelection = selection;
     this.activeLesson = null;
     this.lessonSaveError = null;
+    this.pendingTrashOriginals = null;
     await this.refreshLessons();
   }
 
