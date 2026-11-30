@@ -43,7 +43,7 @@ pub fn create_text_asset(
     state: State<'_, AppState>,
     title: String,
     notes_markdown: String,
-    theme_ids: Vec<String>,
+    theme_ids: Option<Vec<String>>,
     tag_names: Vec<String>,
     lesson_id: Option<String>,
 ) -> Result<Asset, String> {

@@ -1737,12 +1737,11 @@ describe('VaultStore', () => {
     expect(store.assets.some((a) => a.id === standalone!.id)).toBe(true);
     expect(store.tags.map((t) => t.name)).toEqual(['Game', 'Movement']);
 
-    // 2. Open Lesson and create a text Asset inside it -> snapshots Lesson's Themes & links
+    // 2. Open Lesson and create a text Asset inside it -> snapshots Lesson's Themes when omitted
     await store.openLesson('l-holiday');
     const inLessonText = await store.createTextAsset({
       title: 'Sleigh Bell Echo',
       notesMarkdown: 'Shake bells in rhythm.',
-      themeIds: [],
       tagNames: ['game'],
       lessonId: 'l-holiday',
     });
@@ -1989,5 +1988,107 @@ describe('VaultStore', () => {
     adapter.queueFolderResponse('/Users/teacher/OtherVault');
     await store.openExistingVault();
     expect(store.selectedAssetIds).toEqual([]);
+  });
+
+  it('refreshes scopedAssetTags on setAssetThemes and refreshes bundleEstimate on updateAsset', async () => {
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/SyncVault',
+          name: 'SyncVault',
+          themeCount: 2,
+          lessonCount: 1,
+          assetCount: 1,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/SyncVault',
+      themesByVault: {
+        '/Users/teacher/SyncVault': [
+          {
+            id: 't-christmas',
+            name: 'Christmas',
+            icon: 'sparkles',
+            color: 'rose',
+            sortOrder: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 't-music',
+            name: 'Music',
+            icon: 'music',
+            color: 'amber',
+            sortOrder: 1,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      lessonsByVault: {
+        '/Users/teacher/SyncVault': [
+          {
+            id: 'l-holiday',
+            title: 'Holiday Fun',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: ['t-christmas'],
+            tags: [],
+            props: [],
+            assets: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      assetsByVault: {
+        '/Users/teacher/SyncVault': [
+          {
+            id: 'a-song',
+            title: 'Jingle Bells',
+            filename: null,
+            relativePath: null,
+            kind: 'text',
+            mimeType: 'text/markdown',
+            sizeBytes: 0,
+            notesMarkdown: 'Short notes.',
+            tags: [{ id: 'tag-choir', name: 'Choir', createdAt: '2026-01-01T00:00:00Z' }],
+            themeIds: ['t-christmas'],
+            lessonIds: ['l-holiday'],
+            isMissing: false,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+
+    const store = createVaultStore(adapter);
+    await store.initialize();
+
+    // Scope Assets tab to Music theme -> Choir tag is not in Music yet
+    await store.selectNav({ kind: 'theme', themeId: 't-music' });
+    await store.setActiveTab('assets');
+    expect(store.scopedAssetTags.map((t) => t.name)).toEqual([]);
+
+    // Moving a-song into Music refreshes scopedAssetTags
+    await store.setAssetThemes('a-song', ['t-christmas', 't-music']);
+    expect(store.scopedAssetTags.map((t) => t.name)).toEqual(['Choir']);
+
+    // Removing a-song from Music refreshes scopedAssetTags again
+    await store.setAssetThemes('a-song', ['t-christmas']);
+    expect(store.scopedAssetTags.map((t) => t.name)).toEqual([]);
+
+    // Add l-holiday to Bundle and edit a-song's notesMarkdown -> bundleEstimate refreshes immediately
+    await store.linkAssetsToLesson('l-holiday', ['a-song']);
+    await store.selectNav({ kind: 'all' });
+    await store.toggleLessonInBundle(store.lessons[0]);
+    const beforeBytes = store.bundleEstimate.totalBytes;
+
+    await store.updateAsset({
+      id: 'a-song',
+      title: 'Jingle Bells Extended',
+      notesMarkdown: 'Verse '.repeat(400),
+    });
+    expect(store.bundleEstimate.totalBytes).toBeGreaterThan(beforeBytes);
   });
 });

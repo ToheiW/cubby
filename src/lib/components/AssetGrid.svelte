@@ -2,6 +2,7 @@
   import { AlertTriangle, FileText, Hash, StickyNote, Trash2 } from 'lucide-svelte';
   import type { Asset, Theme } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
+  import { formatAssetKindLabel, getThemesForAsset, notesExcerpt } from '$lib/utils/assetDisplay';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import ThemeIcon from './ThemeIcon.svelte';
 
@@ -27,38 +28,6 @@
 
   const themeById = $derived(new Map(themes.map((t) => [t.id, t])));
   const selectedSet = $derived(new Set(selectedAssetIds));
-
-  function getThemesForAsset(asset: Asset): Theme[] {
-    return asset.themeIds
-      .map((id) => themeById.get(id))
-      .filter((t): t is Theme => t !== undefined);
-  }
-
-  function kindLabel(kind: Asset['kind']): string {
-    switch (kind) {
-      case 'image':
-        return 'Image';
-      case 'pdf':
-        return 'PDF';
-      case 'audio':
-        return 'Audio';
-      case 'text':
-        return 'Text';
-      default:
-        return 'File';
-    }
-  }
-
-  function notesExcerpt(markdown: string): string {
-    const plain = markdown
-      .replace(/[#*_`>[\]]+/g, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (plain.length <= 120) {
-      return plain;
-    }
-    return `${plain.slice(0, 117)}…`;
-  }
 </script>
 
 <div
@@ -66,7 +35,7 @@
   class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
 >
   {#each assets as asset (asset.id)}
-    {@const assetThemes = getThemesForAsset(asset)}
+    {@const assetThemes = getThemesForAsset(asset, themeById)}
     {@const hasNotes = asset.notesMarkdown.trim().length > 0}
     {@const lessonCount = asset.lessonIds.length}
     {@const isSelected = selectedSet.has(asset.id)}
@@ -121,7 +90,7 @@
           <span
             class="absolute left-9 top-2.5 rounded-md bg-white/90 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-700 shadow-2xs ring-1 ring-slate-200/80 backdrop-blur-xs"
           >
-            {kindLabel(asset.kind)}
+            {formatAssetKindLabel(asset.kind)}
           </span>
 
           <!-- Notes indicator on file Assets -->

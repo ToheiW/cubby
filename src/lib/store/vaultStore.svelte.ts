@@ -23,7 +23,7 @@ import type {
   UpdateThemeInput,
   VaultInfo,
   ViewMode,
-  WorkspaceTab,
+  VaultTab,
 } from '$lib/types';
 
 export type VaultStatus = 'loading' | 'picker' | 'ready';
@@ -56,7 +56,7 @@ export class VaultStore {
   errorMessage = $state<string | null>(null);
   isBusy = $state(false);
   navSelection = $state<NavSelection>({ kind: 'all' });
-  activeTab = $state<WorkspaceTab>('lessons');
+  activeTab = $state<VaultTab>('lessons');
   viewMode = $state<ViewMode>('grid');
   themes = $state<Theme[]>([]);
   tags = $state<Tag[]>([]);
@@ -451,7 +451,7 @@ export class VaultStore {
     await this.refreshAssets();
   }
 
-  async setActiveTab(tab: WorkspaceTab): Promise<void> {
+  async setActiveTab(tab: VaultTab): Promise<void> {
     this.activeTab = tab;
     if (tab === 'assets' && this.activeLesson) {
       this.activeLesson = null;
@@ -1400,6 +1400,9 @@ export class VaultStore {
     try {
       const updated = await this.adapter.updateAsset(input);
       this.syncAssetInState(updated);
+      if (this.bundleItems.length > 0) {
+        await this.refreshBundleEstimate();
+      }
       return updated;
     } catch (err) {
       this.assetSaveError = formatError(err);
@@ -1415,7 +1418,11 @@ export class VaultStore {
     try {
       const updated = await this.adapter.setAssetThemes(assetId, themeIds);
       this.syncAssetInState(updated);
-      await Promise.all([this.refreshAssets(), this.refreshThemes()]);
+      await Promise.all([
+        this.refreshAssets(),
+        this.refreshThemes(),
+        this.refreshScopedAssetTags(),
+      ]);
       return updated;
     } catch (err) {
       this.assetSaveError = formatError(err);

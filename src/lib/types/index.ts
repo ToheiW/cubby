@@ -19,7 +19,7 @@ export type NavSelection =
 
 export type ViewMode = 'grid' | 'list';
 
-export type WorkspaceTab = 'lessons' | 'assets';
+export type VaultTab = 'lessons' | 'assets';
 
 export interface Theme {
   id: string;
@@ -90,7 +90,7 @@ export interface ListAssetsOptions {
 export interface CreateTextAssetInput {
   title: string;
   notesMarkdown: string;
-  themeIds: string[];
+  themeIds?: string[];
   tagNames: string[];
   lessonId?: string | null;
 }

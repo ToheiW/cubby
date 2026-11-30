@@ -1127,15 +1127,19 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     }
 
     const now = new Date().toISOString();
-    const mergedThemes = [...input.themeIds];
     let targetLesson: StoredLesson | undefined;
     if (input.lessonId) {
       targetLesson = this.getVaultLessonsRef(vaultPath).find((l) => l.id === input.lessonId);
       if (!targetLesson) {
         throw new Error(`Lesson not found: ${input.lessonId}`);
       }
-      mergedThemes.push(...targetLesson.themeIds);
     }
+    const resolvedThemes =
+      input.themeIds !== undefined
+        ? [...input.themeIds]
+        : targetLesson
+          ? [...targetLesson.themeIds]
+          : [];
 
     const assetTags: Tag[] = [];
     for (const rawTag of input.tagNames) {
@@ -1161,7 +1165,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       kind: 'text',
       sizeBytes: 0,
       isMissing: false,
-      themeIds: this.sortThemeIds(vaultPath, mergedThemes),
+      themeIds: this.sortThemeIds(vaultPath, resolvedThemes),
       tags: assetTags,
       lessonIds: targetLesson ? [targetLesson.id] : [],
       createdAt: now,

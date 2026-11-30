@@ -493,7 +493,7 @@ export function createTauriVaultAdapter(): VaultAdapter {
       const raw = await invoke<RawAsset>('create_text_asset', {
         title: input.title,
         notesMarkdown: input.notesMarkdown,
-        themeIds: input.themeIds,
+        themeIds: input.themeIds ?? null,
         tagNames: input.tagNames,
         lessonId: input.lessonId ?? null,
       });

@@ -20,6 +20,7 @@
     Tag,
     Theme,
   } from '$lib/types';
+  import { notesExcerpt } from '$lib/utils/assetDisplay';
   import { formatBytes } from '$lib/utils/format';
   import AddFilesSplitButton from './AddFilesSplitButton.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
@@ -94,17 +95,6 @@
 
   function isVisualAsset(asset: Asset): boolean {
     return asset.kind === 'image' || asset.kind === 'pdf';
-  }
-
-  function notesExcerpt(markdown: string): string {
-    const plain = markdown
-      .replace(/[#*_`>[\]]+/g, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (plain.length <= 90) {
-      return plain;
-    }
-    return `${plain.slice(0, 87)}…`;
   }
 
   async function handleSetCover(assetId: string) {
@@ -220,7 +210,7 @@
               </p>
               {#if asset.kind === 'text' && hasNotes}
                 <p class="mt-0.5 line-clamp-2 text-xs text-slate-600">
-                  {notesExcerpt(asset.notesMarkdown)}
+                  {notesExcerpt(asset.notesMarkdown, 90)}
                 </p>
               {/if}
               <div class="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">

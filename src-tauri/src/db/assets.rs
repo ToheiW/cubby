@@ -55,7 +55,7 @@ pub struct CreateAssetInput {
 pub struct CreateTextAssetInput {
     pub title: String,
     pub notes_markdown: String,
-    pub theme_ids: Vec<String>,
+    pub theme_ids: Option<Vec<String>>,
     pub tag_names: Vec<String>,
     pub lesson_id: Option<String>,
 }
@@ -286,12 +286,13 @@ impl Database {
             ));
         }
 
-        let mut merged_theme_ids = input.theme_ids;
-        if let Some(ref lesson_id) = input.lesson_id {
+        let resolved_theme_ids = if let Some(ref lesson_id) = input.lesson_id {
             let lesson = self.get_lesson(lesson_id)?;
-            merged_theme_ids.extend(lesson.summary.theme_ids);
-        }
-        let unique_theme_ids = dedup_ids(&merged_theme_ids);
+            input.theme_ids.unwrap_or(lesson.summary.theme_ids)
+        } else {
+            input.theme_ids.unwrap_or_default()
+        };
+        let unique_theme_ids = dedup_ids(&resolved_theme_ids);
 
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
