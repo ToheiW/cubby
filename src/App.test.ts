@@ -65,6 +65,24 @@ describe('App walking skeleton & Vault picker flows', () => {
     expect(screen.getByText(/\/Users\/teacher\/DeletedVault/)).toBeInTheDocument();
   });
 
+  it('displays the actual error message in VaultPicker when startup fails for a non-missing reason', async () => {
+    const adapter = new InMemoryVaultAdapter({
+      startupError: {
+        path: '/Users/teacher/BrokenVault',
+        message: 'Selected folder is not an existing Vault (missing vault.db)',
+      },
+    });
+
+    render(App, { adapter });
+
+    expect(await screen.findByRole('button', { name: /create new vault/i })).toBeInTheDocument();
+    expect(screen.queryByText(/could not be found/i)).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/Selected folder is not an existing Vault \(missing vault\.db\)/i)
+    ).toBeInTheDocument();
+    expect(screen.getByText(/\/Users\/teacher\/BrokenVault/)).toBeInTheDocument();
+  });
+
   it('switches to another existing Vault from the Vault switcher in the shell without restarting', async () => {
     const user = userEvent.setup();
     const adapter = new InMemoryVaultAdapter({
@@ -437,6 +455,39 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
     adapter.setUpdateLessonError('Unable to save changes');
     await user.type(titleInput, ' v2');
     expect(await screen.findByText(/unable to save changes/i, {}, { timeout: 2000 })).toBeInTheDocument();
+  });
+
+  it('flushes pending title edits on unmount when navigating away via sidebar and on Lesson switch within the debounce window', async () => {
+    const user = userEvent.setup();
+    const adapter = createAdapterWithThemesAndLessons();
+
+    render(App, { adapter });
+
+    // Open Loose Draft Idea
+    await user.click(await screen.findByText('Loose Draft Idea'));
+    const titleInput = await screen.findByLabelText(/lesson title/i);
+    expect(titleInput).toHaveValue('Loose Draft Idea');
+
+    // Edit title without firing blur, then immediately click a sidebar view within the 350ms debounce window
+    fireEvent.input(titleInput, { target: { value: 'Flushed On Sidebar Nav' } });
+    const sidebarNav = screen.getByRole('navigation', { name: /vault navigation/i });
+    fireEvent.click(within(sidebarNav).getByRole('button', { name: /^all lessons$/i }));
+
+    await waitFor(async () => {
+      const persisted = await adapter.getLesson('l-2');
+      expect(persisted.title).toBe('Flushed On Sidebar Nav');
+    });
+
+    // Re-open the Lesson, edit title without blur, then immediately switch via "+ New Lesson"
+    await user.click(await screen.findByText('Flushed On Sidebar Nav'));
+    const reopenedTitleInput = await screen.findByLabelText(/lesson title/i);
+    fireEvent.input(reopenedTitleInput, { target: { value: 'Flushed On Lesson Switch' } });
+    fireEvent.click(screen.getByRole('button', { name: /\+ new lesson|new lesson/i }));
+
+    await waitFor(async () => {
+      const persisted = await adapter.getLesson('l-2');
+      expect(persisted.title).toBe('Flushed On Lesson Switch');
+    });
   });
 
   it('keeps Lessons intact and visible under All Lessons and Unassigned after deleting their only Theme', async () => {

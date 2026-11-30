@@ -178,6 +178,15 @@ export class VaultStore {
         this.lessons = [];
         this.missingVaultPath = startup.missingPath;
         this.status = 'picker';
+      } else if (startup.status === 'error') {
+        this.activeVault = null;
+        this.themes = [];
+        this.tags = [];
+        this.activeTagId = null;
+        this.lessons = [];
+        this.missingVaultPath = null;
+        this.errorMessage = `Could not open Vault at "${startup.path}": ${startup.message}`;
+        this.status = 'picker';
       } else {
         this.activeVault = null;
         this.themes = [];
@@ -197,6 +206,21 @@ export class VaultStore {
     }
   }
 
+  private async activateVault(vault: VaultInfo): Promise<void> {
+    getPdfRenderer().clearCache();
+    this.activeVault = vault;
+    this.missingVaultPath = null;
+    this.navSelection = { kind: 'all' };
+    this.activeTagId = null;
+    this.searchQuery = '';
+    this.activeLesson = null;
+    this.lessonSaveError = null;
+    this.pendingTrashOriginals = null;
+    this.resetBundleState();
+    await this.loadVaultData();
+    this.status = 'ready';
+  }
+
   async createNewVault(): Promise<boolean> {
     this.errorMessage = null;
     this.isBusy = true;
@@ -210,17 +234,7 @@ export class VaultStore {
       }
 
       const vault = await this.adapter.createVault(selectedPath);
-      getPdfRenderer().clearCache();
-      this.activeVault = vault;
-      this.missingVaultPath = null;
-      this.navSelection = { kind: 'all' };
-      this.activeTagId = null;
-      this.searchQuery = '';
-      this.activeLesson = null;
-      this.lessonSaveError = null;
-      this.resetBundleState();
-      await this.loadVaultData();
-      this.status = 'ready';
+      await this.activateVault(vault);
       return true;
     } catch (err) {
       this.errorMessage = formatError(err);
@@ -243,17 +257,7 @@ export class VaultStore {
       }
 
       const vault = await this.adapter.openVault(selectedPath);
-      getPdfRenderer().clearCache();
-      this.activeVault = vault;
-      this.missingVaultPath = null;
-      this.navSelection = { kind: 'all' };
-      this.activeTagId = null;
-      this.searchQuery = '';
-      this.activeLesson = null;
-      this.lessonSaveError = null;
-      this.resetBundleState();
-      await this.loadVaultData();
-      this.status = 'ready';
+      await this.activateVault(vault);
       return true;
     } catch (err) {
       this.errorMessage = formatError(err);
@@ -489,6 +493,7 @@ export class VaultStore {
       if (this.activeLesson?.id === updated.id) {
         this.activeLesson = updated;
       }
+      this.syncBundleItemSummary(updated);
       this.lessons = this.lessons.map((lesson) =>
         lesson.id === updated.id
           ? {

@@ -8,6 +8,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::db::LessonDetail;
+use crate::vault::assets::split_filename;
 use crate::vault::{Vault, VaultError};
 
 const NOMINAL_TEXT_OVERHEAD_PER_LESSON_BYTES: u64 = 1024;
@@ -66,15 +67,6 @@ fn sanitize_folder_title(raw: &str) -> String {
         sanitized = format!("_{sanitized}");
     }
     sanitized
-}
-
-fn split_filename(filename: &str) -> (&str, Option<&str>) {
-    if let Some(dot_idx) = filename.rfind('.') {
-        if dot_idx > 0 && dot_idx + 1 < filename.len() {
-            return (&filename[..dot_idx], Some(&filename[dot_idx + 1..]));
-        }
-    }
-    (filename, None)
 }
 
 fn sanitize_filename_component(raw: &str) -> String {

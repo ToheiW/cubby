@@ -32,11 +32,11 @@ interface RawVaultInfo {
   asset_count: number;
 }
 
-interface RawStartupVaultState {
-  status: 'opened' | 'none' | 'missing';
-  vault: RawVaultInfo | null;
-  missing_path: string | null;
-}
+type RawStartupVaultState =
+  | { status: 'opened'; vault: RawVaultInfo }
+  | { status: 'none' }
+  | { status: 'missing'; missing_path: string }
+  | { status: 'error'; path: string; message: string };
 
 interface RawTheme {
   id: string;
@@ -224,14 +224,17 @@ export function createTauriVaultAdapter(): VaultAdapter {
   return {
     async getStartupVaultState(): Promise<StartupVaultState> {
       const raw = await invoke<RawStartupVaultState>('get_startup_vault_state');
-      if (raw.status === 'opened' && raw.vault) {
+      if (raw.status === 'opened') {
         const vault = mapVaultInfo(raw.vault);
         activeVaultRoot = vault.path;
         return { status: 'opened', vault };
       }
       activeVaultRoot = null;
-      if (raw.status === 'missing' && raw.missing_path) {
+      if (raw.status === 'missing') {
         return { status: 'missing', missingPath: raw.missing_path };
+      }
+      if (raw.status === 'error') {
+        return { status: 'error', path: raw.path, message: raw.message };
       }
       return { status: 'none' };
     },

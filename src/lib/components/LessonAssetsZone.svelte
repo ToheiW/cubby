@@ -8,6 +8,7 @@
     Upload,
   } from 'lucide-svelte';
   import type { Asset, FileDropEvent, ImportAssetsResult, LessonDetail } from '$lib/types';
+  import { formatBytes } from '$lib/utils/format';
   import AssetQuickPreviewModal from './AssetQuickPreviewModal.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
 
@@ -97,22 +98,6 @@
 
   function isVisualAsset(asset: Asset): boolean {
     return asset.kind === 'image' || asset.kind === 'pdf';
-  }
-
-  function formatBytes(bytes: number): string {
-    if (bytes < 1024) {
-      return `${bytes} B`;
-    }
-    const kb = bytes / 1024;
-    if (kb < 1024) {
-      return `${kb >= 100 ? Math.round(kb) : kb.toFixed(1)} KB`;
-    }
-    const mb = kb / 1024;
-    if (mb < 1024) {
-      return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1)} MB`;
-    }
-    const gb = mb / 1024;
-    return `${gb.toFixed(2)} GB`;
   }
 
   async function handleSetCover(assetId: string) {

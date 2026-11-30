@@ -9,7 +9,8 @@ export interface VaultInfo {
 export type StartupVaultState =
   | { status: 'opened'; vault: VaultInfo }
   | { status: 'none' }
-  | { status: 'missing'; missingPath: string };
+  | { status: 'missing'; missingPath: string }
+  | { status: 'error'; path: string; message: string };
 
 export type NavSelection =
   | { kind: 'all' }

@@ -28,6 +28,7 @@ export type InitialLessonSeed = Omit<LessonDetail, 'coverAsset'> & {
 export interface InMemoryVaultAdapterOptions {
   existingVaults?: VaultInfo[];
   lastVaultPath?: string | null;
+  startupError?: { path: string; message: string } | null;
   folderResponses?: Array<string | null>;
   fileResponses?: string[][];
   themesByVault?: Record<string, Theme[]>;
@@ -152,6 +153,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
   private fileDropListeners = new Set<(event: FileDropEvent) => void>();
   private activeVaultPath: string | null = null;
   private lastVaultPath: string | null;
+  private startupError: { path: string; message: string } | null;
   private folderQueue: Array<string | null>;
   private fileQueue: string[][];
   private nextId = 1;
@@ -184,6 +186,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       this.tagsByVault.set(vault.path, Array.from(tagMap.values()));
     }
     this.lastVaultPath = options.lastVaultPath ?? null;
+    this.startupError = options.startupError ?? null;
     this.folderQueue = [...(options.folderResponses ?? [])];
     this.fileQueue = [...(options.fileResponses ?? [])];
     for (const [path, size] of Object.entries(options.sourceFileSizes ?? {})) {
@@ -313,6 +316,13 @@ export class InMemoryVaultAdapter implements VaultAdapter {
   }
 
   async getStartupVaultState(): Promise<StartupVaultState> {
+    if (this.startupError) {
+      return {
+        status: 'error',
+        path: this.startupError.path,
+        message: this.startupError.message,
+      };
+    }
     if (!this.lastVaultPath) {
       return { status: 'none' };
     }

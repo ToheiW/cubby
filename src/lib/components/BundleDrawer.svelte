@@ -16,6 +16,7 @@
     BundleSizeTier,
     LessonSummary,
   } from '$lib/types';
+  import { formatBytes } from '$lib/utils/format';
   import AssetThumbnail from './AssetThumbnail.svelte';
 
   interface Props {
@@ -56,19 +57,6 @@
 
   let draggedLessonId = $state<string | null>(null);
   let dragOverLessonId = $state<string | null>(null);
-
-  function formatBytes(bytes: number): string {
-    if (bytes <= 0) {
-      return '0 B';
-    }
-    if (bytes < 1024) {
-      return `${bytes} B`;
-    }
-    if (bytes < 1024 * 1024) {
-      return `${(bytes / 1024).toFixed(1)} KB`;
-    }
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  }
 
   const tierMeta = $derived.by(() => {
     if (sizeTier === 'red') {

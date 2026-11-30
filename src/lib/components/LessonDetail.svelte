@@ -99,25 +99,27 @@
   let deleteDialogOpen = $state(false);
   let notesEditorRef: LessonNotesEditor | null = $state(null);
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingTitleLessonId: string | null = null;
+  let pendingTitle: string | null = null;
 
   // Keep draftTitle synced whenever the user opens a different Lesson
   $effect(() => {
     if (lesson.id !== lastSyncedLessonId) {
-      clearPendingTimer();
+      flushPendingTitle();
       lastSyncedLessonId = lesson.id;
       draftTitle = lesson.title;
       lastPersistedTitle = lesson.title;
       themePickerOpen = false;
-    } else if (lesson.title !== lastPersistedTitle && !debounceTimer) {
+    } else if (lesson.title !== lastPersistedTitle && pendingTitle === null) {
       draftTitle = lesson.title;
       lastPersistedTitle = lesson.title;
     }
   });
 
-  // Cleanup debounce timer on unmount
+  // Flush any pending title edit on unmount (unless cancelled by explicit Lesson deletion)
   $effect(() => {
     return () => {
-      clearPendingTimer();
+      flushPendingTitle();
     };
   });
 
@@ -135,12 +137,34 @@
     }
   }
 
+  function cancelPendingTitle() {
+    clearPendingTimer();
+    pendingTitleLessonId = null;
+    pendingTitle = null;
+  }
+
+  function flushPendingTitle() {
+    clearPendingTimer();
+    if (pendingTitleLessonId === null || pendingTitle === null) {
+      return;
+    }
+    const targetLessonId = pendingTitleLessonId;
+    const targetTitle = pendingTitle;
+    pendingTitleLessonId = null;
+    pendingTitle = null;
+    void persistTitle(targetLessonId, targetTitle);
+  }
+
   async function persistTitle(lessonId: string, nextTitle: string) {
-    if (nextTitle.trim() === lastPersistedTitle.trim() && nextTitle.trim().length > 0) {
+    if (
+      lessonId === lastSyncedLessonId &&
+      nextTitle.trim() === lastPersistedTitle.trim() &&
+      nextTitle.trim().length > 0
+    ) {
       return;
     }
     const updated = await onUpdateLesson({ id: lessonId, title: nextTitle });
-    if (updated) {
+    if (updated && updated.id === lastSyncedLessonId) {
       lastPersistedTitle = updated.title;
     }
   }
@@ -148,19 +172,17 @@
   function handleTitleInput(event: Event) {
     const value = (event.currentTarget as HTMLInputElement).value;
     draftTitle = value;
+    pendingTitleLessonId = lesson.id;
+    pendingTitle = value;
     clearPendingTimer();
-    const currentLessonId = lesson.id;
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
-      void persistTitle(currentLessonId, draftTitle);
+      flushPendingTitle();
     }, TITLE_DEBOUNCE_MS);
   }
 
   function handleTitleBlur() {
-    if (debounceTimer) {
-      clearPendingTimer();
-      void persistTitle(lesson.id, draftTitle);
-    }
+    flushPendingTitle();
   }
 
   async function toggleTheme(themeId: string) {
@@ -181,16 +203,13 @@
   }
 
   function handleBack() {
-    if (debounceTimer) {
-      clearPendingTimer();
-      void persistTitle(lesson.id, draftTitle);
-    }
+    flushPendingTitle();
     notesEditorRef?.flush();
     onBack();
   }
 
   async function handleConfirmDelete() {
-    clearPendingTimer();
+    cancelPendingTitle();
     notesEditorRef?.cancelPending();
     const deleted = await onDeleteLesson(lesson.id);
     if (deleted) {
