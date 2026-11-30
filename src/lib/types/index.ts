@@ -1,0 +1,74 @@
+export interface VaultInfo {
+  path: string;
+  name: string;
+  themeCount: number;
+  lessonCount: number;
+  assetCount: number;
+}
+
+export type StartupVaultState =
+  | { status: 'opened'; vault: VaultInfo }
+  | { status: 'none' }
+  | { status: 'missing'; missingPath: string };
+
+export type NavSelection =
+  | { kind: 'all' }
+  | { kind: 'unassigned' }
+  | { kind: 'theme'; themeId: string };
+
+export type ViewMode = 'grid' | 'list';
+
+export interface Theme {
+  id: string;
+  name: string;
+  icon: string;
+  color: string;
+  sortOrder: number;
+  lessonCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Tag {
+  id: string;
+  name: string;
+  createdAt: string;
+}
+
+export interface PropItem {
+  id: string;
+  lessonId: string;
+  label: string;
+  sortOrder: number;
+  createdAt: string;
+}
+
+export type AssetKind = 'image' | 'pdf' | 'audio' | 'other';
+
+export interface Asset {
+  id: string;
+  lessonId: string;
+  filename: string;
+  relativePath: string;
+  mimeType: string;
+  kind: AssetKind;
+  sizeBytes: number;
+  isMissing?: boolean;
+  createdAt: string;
+}
+
+export interface LessonSummary {
+  id: string;
+  title: string;
+  aimsMarkdown: string;
+  coverAssetId: string | null;
+  themeIds: string[];
+  tags: Tag[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LessonDetail extends LessonSummary {
+  props: PropItem[];
+  assets: Asset[];
+}

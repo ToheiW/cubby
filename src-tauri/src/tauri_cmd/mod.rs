@@ -1,0 +1,138 @@
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::Serialize;
+use tauri::{AppHandle, Manager, State};
+
+use crate::vault::config::VaultConfigStore;
+use crate::vault::{Vault, VaultInfo};
+
+pub struct AppState {
+    pub vault: Mutex<Option<Vault>>,
+    pub config_dir: PathBuf,
+}
+
+impl AppState {
+    pub fn new(config_dir: PathBuf) -> Self {
+        Self {
+            vault: Mutex::new(None),
+            config_dir,
+        }
+    }
+
+    fn config_store(&self) -> VaultConfigStore {
+        VaultConfigStore::new(self.config_dir.clone())
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct StartupVaultState {
+    pub status: &'static str,
+    pub vault: Option<VaultInfo>,
+    pub missing_path: Option<String>,
+}
+
+fn scope_asset_protocol(app: &AppHandle, vault_root: &Path) -> Result<(), String> {
+    app.asset_protocol_scope()
+        .allow_directory(vault_root, true)
+        .map_err(|e| format!("Failed to scope asset protocol: {e}"))
+}
+
+#[tauri::command]
+pub fn get_startup_vault_state(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<StartupVaultState, String> {
+    let last_path = state
+        .config_store()
+        .load_last_vault_path()
+        .map_err(|e| e.to_string())?;
+
+    let Some(path) = last_path else {
+        return Ok(StartupVaultState {
+            status: "none",
+            vault: None,
+            missing_path: None,
+        });
+    };
+
+    match Vault::open(&path) {
+        Ok(vault) => {
+            scope_asset_protocol(&app, vault.root())?;
+            let info = vault.info().map_err(|e| e.to_string())?;
+            let mut guard = state
+                .vault
+                .lock()
+                .map_err(|_| "Application state lock poisoned".to_string())?;
+            *guard = Some(vault);
+            Ok(StartupVaultState {
+                status: "opened",
+                vault: Some(info),
+                missing_path: None,
+            })
+        }
+        Err(_) => Ok(StartupVaultState {
+            status: "missing",
+            vault: None,
+            missing_path: Some(path.to_string_lossy().into_owned()),
+        }),
+    }
+}
+
+#[tauri::command]
+pub fn create_vault(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<VaultInfo, String> {
+    let vault = Vault::create(Path::new(&path)).map_err(|e| e.to_string())?;
+    scope_asset_protocol(&app, vault.root())?;
+    state
+        .config_store()
+        .save_last_vault_path(vault.root())
+        .map_err(|e| e.to_string())?;
+    let info = vault.info().map_err(|e| e.to_string())?;
+
+    let mut guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    *guard = Some(vault);
+
+    Ok(info)
+}
+
+#[tauri::command]
+pub fn open_vault(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<VaultInfo, String> {
+    let vault = Vault::open(Path::new(&path)).map_err(|e| e.to_string())?;
+    scope_asset_protocol(&app, vault.root())?;
+    state
+        .config_store()
+        .save_last_vault_path(vault.root())
+        .map_err(|e| e.to_string())?;
+    let info = vault.info().map_err(|e| e.to_string())?;
+
+    let mut guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    *guard = Some(vault);
+
+    Ok(info)
+}
+
+#[tauri::command]
+pub fn get_active_vault(state: State<'_, AppState>) -> Result<Option<VaultInfo>, String> {
+    let guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    match guard.as_ref() {
+        Some(vault) => vault.info().map(Some).map_err(|e| e.to_string()),
+        None => Ok(None),
+    }
+}
