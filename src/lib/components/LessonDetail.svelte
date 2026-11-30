@@ -12,9 +12,12 @@
     X,
   } from 'lucide-svelte';
   import type {
+    Asset,
     FileDropEvent,
     ImportAssetsResult,
     LessonDetail,
+    ListAssetsOptions,
+    NavSelection,
     PropItem,
     Tag,
     Theme,
@@ -46,13 +49,24 @@
     onUpdateProp: (id: string, label: string) => Promise<PropItem | null>;
     onReorderProps: (lessonId: string, orderedIds: string[]) => Promise<boolean>;
     onDeleteProp: (id: string) => Promise<boolean>;
-    onPickAndImportAssets: (lessonId: string) => Promise<ImportAssetsResult | null>;
-    onImportAssets: (lessonId: string, sourcePaths: string[]) => Promise<ImportAssetsResult | null>;
+    onPickAndImportAssets: (
+      lessonId: string,
+      moveOriginals?: boolean
+    ) => Promise<ImportAssetsResult | null>;
+    onImportAssets: (
+      lessonId: string,
+      sourcePaths: string[],
+      moveOriginals?: boolean
+    ) => Promise<ImportAssetsResult | null>;
+    onListAssetsForPicker: (options: ListAssetsOptions) => Promise<Asset[]>;
+    onListScopedAssetTagsForPicker: (filter: NavSelection) => Promise<Tag[]>;
+    onLinkAssets: (lessonId: string, assetIds: string[]) => Promise<LessonDetail | null>;
     onSetLessonCoverAsset: (lessonId: string, assetId: string | null) => Promise<LessonDetail | null>;
     onUnlinkAsset: (lessonId: string, assetId: string) => Promise<boolean>;
     onOpenAssetInDefaultApp: (assetId: string) => Promise<void>;
     onRevealAssetInFinder: (assetId: string) => Promise<void>;
     onSubscribeFileDrop: (handler: (event: FileDropEvent) => void) => Promise<() => void>;
+    onIsCommandKeyPressed: () => Promise<boolean>;
     resolveAssetUrl: (relativePath: string) => string;
     isInBundle: boolean;
     onToggleInBundle: () => void | Promise<void>;
@@ -79,11 +93,15 @@
     onDeleteProp,
     onPickAndImportAssets,
     onImportAssets,
+    onListAssetsForPicker,
+    onListScopedAssetTagsForPicker,
+    onLinkAssets,
     onSetLessonCoverAsset,
     onUnlinkAsset,
     onOpenAssetInDefaultApp,
     onRevealAssetInFinder,
     onSubscribeFileDrop,
+    onIsCommandKeyPressed,
     resolveAssetUrl,
     isInBundle,
     onToggleInBundle,
@@ -435,17 +453,23 @@
         </div>
         <LessonAssetsZone
           lessonId={lesson.id}
+          lessonThemeIds={lesson.themeIds}
+          {themes}
           assets={lesson.assets}
           coverAssetId={lesson.coverAsset?.id ?? null}
           isImporting={isImportingAssets}
           {resolveAssetUrl}
           {onPickAndImportAssets}
           {onImportAssets}
+          {onListAssetsForPicker}
+          {onListScopedAssetTagsForPicker}
+          {onLinkAssets}
           onSetCoverAsset={onSetLessonCoverAsset}
           {onUnlinkAsset}
           {onOpenAssetInDefaultApp}
           {onRevealAssetInFinder}
           {onSubscribeFileDrop}
+          {onIsCommandKeyPressed}
         />
       </section>
     </div>

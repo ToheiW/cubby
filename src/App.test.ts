@@ -2110,6 +2110,185 @@ describe('Reusable Assets, Lessons | Assets Theme switcher & Unlink workflow', (
   });
 });
 
+describe('Standalone file Asset import and ⌘ Copy vs. Move UX', () => {
+  function createImportTestAdapter() {
+    return new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/ImportUXVault',
+          name: 'ImportUXVault',
+          themeCount: 1,
+          lessonCount: 1,
+          assetCount: 0,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/ImportUXVault',
+      themesByVault: {
+        '/Users/teacher/ImportUXVault': [
+          {
+            id: 't-christmas',
+            name: 'Christmas',
+            icon: 'sparkles',
+            color: 'rose',
+            sortOrder: 0,
+            lessonCount: 1,
+            assetCount: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      lessonsByVault: {
+        '/Users/teacher/ImportUXVault': [
+          {
+            id: 'l-holiday',
+            title: 'Holiday Crafts',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: ['t-christmas'],
+            tags: [],
+            props: [],
+            assets: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+  }
+
+  it('supports split Add Files | ▾ Copy default, explicit Move menu item, and live ⌘ key flip in Assets tab', async () => {
+    const user = userEvent.setup();
+    const adapter = createImportTestAdapter();
+
+    render(App, { props: { adapter } });
+
+    // Navigate to Christmas -> Assets tab
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /^Christmas$/i }));
+    await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
+
+    // Split button defaults to Copy ("Add Files")
+    const primaryBtn = await screen.findByRole('button', { name: /^Add Files$/i });
+    expect(primaryBtn).toHaveAttribute('data-mode', 'copy');
+
+    // 1. Default click copies into Christmas Assets and shows opt-in "Move originals to Trash?" toast
+    adapter.queueFileResponse(['/Users/teacher/Downloads/tree-sheet.pdf']);
+    await user.click(primaryBtn);
+
+    expect(await screen.findByText('tree-sheet.pdf')).toBeInTheDocument();
+    expect(
+      await screen.findByRole('button', { name: /move originals to trash/i })
+    ).toBeInTheDocument();
+    expect(adapter.getTrashedOriginalPaths()).toEqual([]);
+
+    // 2. Open ▾ menu and choose explicit "Move Files into Vault… (originals → Trash)"
+    await user.click(screen.getByRole('button', { name: /more file import options/i }));
+    const moveMenuItem = await screen.findByRole('menuitem', {
+      name: /move files into vault.*originals → trash/i,
+    });
+    expect(
+      screen.getByRole('menuitem', { name: /copy files into vault/i })
+    ).toBeInTheDocument();
+
+    adapter.queueFileResponse(['/Users/teacher/Downloads/ornament.png']);
+    await user.click(moveMenuItem);
+
+    expect(await screen.findByText('ornament.png')).toBeInTheDocument();
+    expect(adapter.getTrashedOriginalPaths()).toEqual(['/Users/teacher/Downloads/ornament.png']);
+    // Redundant trash toast is skipped; clean move confirmation toast is shown instead
+    expect(
+      screen.queryByRole('button', { name: /move originals to trash/i })
+    ).not.toBeInTheDocument();
+    expect(await screen.findByTestId('import-move-toast')).toHaveTextContent(
+      /moved 1 file into your vault/i
+    );
+
+    // 3. Holding ⌘ Command flips the primary button live to amber "⌘ Move Files"
+    await fireEvent.keyDown(window, { key: 'Meta', metaKey: true });
+    const movePrimaryBtn = await screen.findByRole('button', { name: /⌘ move files/i });
+    expect(movePrimaryBtn).toHaveAttribute('data-mode', 'move');
+
+    adapter.queueFileResponse(['/Users/teacher/Downloads/bells.mp3']);
+    await user.click(movePrimaryBtn);
+
+    expect(await screen.findByText('bells.mp3')).toBeInTheDocument();
+    expect(adapter.getTrashedOriginalPaths()).toEqual([
+      '/Users/teacher/Downloads/ornament.png',
+      '/Users/teacher/Downloads/bells.mp3',
+    ]);
+
+    // Releasing ⌘ flips primary button back to "Add Files"
+    await fireEvent.keyUp(window, { key: 'Meta', metaKey: false });
+    expect(await screen.findByRole('button', { name: /^Add Files$/i })).toHaveAttribute(
+      'data-mode',
+      'copy'
+    );
+  });
+
+  it('flips live drag-and-drop overlay between Copy and ⌘ Move in both Assets tab and Lesson detail', async () => {
+    const user = userEvent.setup();
+    const adapter = createImportTestAdapter();
+
+    render(App, { props: { adapter } });
+
+    // 1. Assets tab under Christmas: enter shows Copy overlay, holding ⌘ flips live to Move overlay, drop moves originals
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /^Christmas$/i }));
+    await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
+    await screen.findByRole('button', { name: /^Add Files$/i });
+
+    adapter.setCommandKeyPressed(false);
+    adapter.emitFileDrop({ type: 'enter', paths: ['/Users/teacher/Downloads/santa.pdf'] });
+
+    const overlay = await screen.findByTestId('file-drop-overlay');
+    expect(overlay).toHaveAttribute('data-mode', 'copy');
+    expect(within(overlay).getByText(/drop to copy into vault/i)).toBeInTheDocument();
+
+    // Simulate holding ⌘ while dragging from Finder (polled via isCommandKeyPressed)
+    adapter.setCommandKeyPressed(true);
+    await waitFor(() => {
+      expect(screen.getByTestId('file-drop-overlay')).toHaveAttribute('data-mode', 'move');
+    });
+    expect(
+      screen.getByText(/⌘ held — drop to move into vault \(originals will be moved to macos trash\)/i)
+    ).toBeInTheDocument();
+
+    // Drop while ⌘ is held -> copies, persists under Christmas, and trashes original immediately
+    adapter.emitFileDrop({ type: 'drop', paths: ['/Users/teacher/Downloads/santa.pdf'] });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('file-drop-overlay')).not.toBeInTheDocument();
+    });
+    expect(await screen.findByText('santa.pdf')).toBeInTheDocument();
+    expect(adapter.getTrashedOriginalPaths()).toEqual(['/Users/teacher/Downloads/santa.pdf']);
+    expect(
+      screen.queryByRole('button', { name: /move originals to trash/i })
+    ).not.toBeInTheDocument();
+
+    // 2. Lesson detail: verify same live overlay & Move drop behavior inside a Lesson
+    await user.click(screen.getByRole('tab', { name: /^Lessons$/i }));
+    await user.click(await screen.findByText('Holiday Crafts'));
+    await screen.findByTestId('asset-drop-zone');
+
+    adapter.setCommandKeyPressed(false);
+    adapter.emitFileDrop({ type: 'enter', paths: ['/Users/teacher/Downloads/wreath.png'] });
+    expect(await screen.findByTestId('file-drop-overlay')).toHaveAttribute('data-mode', 'copy');
+
+    adapter.setCommandKeyPressed(true);
+    await waitFor(() => {
+      expect(screen.getByTestId('file-drop-overlay')).toHaveAttribute('data-mode', 'move');
+    });
+
+    adapter.emitFileDrop({ type: 'drop', paths: ['/Users/teacher/Downloads/wreath.png'] });
+    expect(await screen.findByText('wreath.png')).toBeInTheDocument();
+    expect(adapter.getTrashedOriginalPaths()).toEqual([
+      '/Users/teacher/Downloads/santa.pdf',
+      '/Users/teacher/Downloads/wreath.png',
+    ]);
+  });
+});
+
 describe('Assets filter bar (Multi-Tag AND, Kind, Unused) and expanded Search', () => {
   function createFilterTestAdapter() {
     return new InMemoryVaultAdapter({
@@ -2341,6 +2520,278 @@ describe('Assets filter bar (Multi-Tag AND, Kind, Unused) and expanded Search', 
 
     // Broadens to All Assets and displays Raindrop Rhythm Track
     expect(await screen.findByText('Raindrop Rhythm Track')).toBeInTheDocument();
+  });
+});
+
+describe('Lesson-first linking (Link Existing Asset modal inside Lesson Detail)', () => {
+  function createLinkModalAdapter() {
+    const MB = 1024 * 1024;
+    return new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/LinkModalVault',
+          name: 'LinkModalVault',
+          themeCount: 2,
+          lessonCount: 2,
+          assetCount: 4,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/LinkModalVault',
+      themesByVault: {
+        '/Users/teacher/LinkModalVault': [
+          {
+            id: 't-christmas',
+            name: 'Christmas',
+            icon: 'sparkles',
+            color: 'rose',
+            sortOrder: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 't-weather',
+            name: 'Weather',
+            icon: 'sun',
+            color: 'sky',
+            sortOrder: 1,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      lessonsByVault: {
+        '/Users/teacher/LinkModalVault': [
+          {
+            id: 'l-christmas',
+            title: 'Christmas Circle Time',
+            aimsMarkdown: 'Holiday songs and movement.',
+            coverAssetId: null,
+            themeIds: ['t-christmas'],
+            tags: [],
+            props: [],
+            assets: [
+              {
+                id: 'a-jingle-audio',
+                title: 'Jingle Bells Audio',
+                notesMarkdown: 'Play softly during welcome.',
+                filename: 'jingle.mp3',
+                relativePath: 'assets/a-jingle-audio/jingle.mp3',
+                mimeType: 'audio/mpeg',
+                kind: 'audio',
+                sizeBytes: 1 * MB,
+                themeIds: ['t-christmas'],
+                tags: [{ id: 'tag-song', name: 'Song', createdAt: '2026-01-01T00:00:00Z' }],
+                createdAt: '2026-01-01T00:00:00Z',
+                updatedAt: '2026-01-04T00:00:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-04T00:00:00Z',
+          },
+          {
+            id: 'l-unassigned',
+            title: 'Loose Draft Lesson',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: [],
+            tags: [],
+            props: [],
+            assets: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-03T00:00:00Z',
+          },
+        ],
+      },
+      assetsByVault: {
+        '/Users/teacher/LinkModalVault': [
+          {
+            id: 'a-star-img',
+            title: 'Star Flashcard',
+            notesMarkdown: 'Print in color.',
+            filename: 'star.png',
+            relativePath: 'assets/a-star-img/star.png',
+            mimeType: 'image/png',
+            kind: 'image',
+            sizeBytes: 110 * MB,
+            themeIds: ['t-christmas'],
+            tags: [
+              { id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' },
+              { id: 'tag-worksheet', name: 'Worksheet', createdAt: '2026-01-01T00:00:00Z' },
+            ],
+            lessonIds: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-03T00:00:00Z',
+          },
+          {
+            id: 'a-freeze-game',
+            title: 'Christmas Freeze Dance',
+            notesMarkdown: 'Freeze when the music stops.',
+            filename: null,
+            relativePath: null,
+            mimeType: 'text/markdown',
+            kind: 'text',
+            sizeBytes: 0,
+            themeIds: ['t-christmas'],
+            tags: [{ id: 'tag-game', name: 'Game', createdAt: '2026-01-01T00:00:00Z' }],
+            lessonIds: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-02T00:00:00Z',
+          },
+          {
+            id: 'a-rain-pdf',
+            title: 'Raindrop Counting Sheet',
+            notesMarkdown: 'Count the raindrops.',
+            filename: 'raindrop.pdf',
+            relativePath: 'assets/a-rain-pdf/raindrop.pdf',
+            mimeType: 'application/pdf',
+            kind: 'pdf',
+            sizeBytes: 2 * MB,
+            themeIds: ['t-weather'],
+            tags: [{ id: 'tag-worksheet', name: 'Worksheet', createdAt: '2026-01-01T00:00:00Z' }],
+            lessonIds: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 'a-unassigned-note',
+            title: 'Quick Stretches',
+            notesMarkdown: 'Reach for the sky.',
+            filename: null,
+            relativePath: null,
+            mimeType: 'text/markdown',
+            kind: 'text',
+            sizeBytes: 0,
+            themeIds: [],
+            tags: [{ id: 'tag-warmup', name: 'Warmup', createdAt: '2026-01-01T00:00:00Z' }],
+            lessonIds: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+  }
+
+  it('defaults to Lesson first Theme, filters by Theme/Tag/Kind/Search, marks already-linked Assets, links selected Assets, auto-selects cover, and updates Bundle estimate', async () => {
+    const user = userEvent.setup();
+    const adapter = createLinkModalAdapter();
+    render(App, { props: { adapter } });
+
+    // Open Christmas Circle Time and add it to the Bundle (currently 1 MB audio -> green tier, no cover)
+    await user.click(await screen.findByText('Christmas Circle Time'));
+    await screen.findByTestId('asset-tile-a-jingle-audio');
+
+    await user.click(screen.getByRole('button', { name: /add christmas circle time to bundle/i }));
+    await user.click(screen.getByRole('button', { name: /toggle bundle drawer/i }));
+    const drawer = await screen.findByTestId('bundle-drawer');
+    await waitFor(() => {
+      expect(within(drawer).getByTestId('bundle-size-indicator')).toHaveAttribute(
+        'data-tier',
+        'green'
+      );
+    });
+
+    // Link Existing Asset… button appears alongside Add Files…
+    const dropZone = screen.getByTestId('asset-drop-zone');
+    expect(within(dropZone).getByRole('button', { name: /add files/i })).toBeInTheDocument();
+    const linkBtn = within(dropZone).getByRole('button', { name: /link existing asset/i });
+    await user.click(linkBtn);
+
+    // Modal opens defaulting to Lesson's first Theme (Christmas)
+    const dialog = await screen.findByRole('dialog', { name: /link existing asset/i });
+    const scopeSelect = within(dialog).getByRole('combobox', { name: /theme scope/i });
+    expect(scopeSelect).toHaveValue('theme:t-christmas');
+
+    // Shows Christmas Assets, NOT Weather or Unassigned
+    await within(dialog).findByText('Star Flashcard');
+    expect(within(dialog).getByText('Christmas Freeze Dance')).toBeInTheDocument();
+    expect(within(dialog).getByText('Jingle Bells Audio')).toBeInTheDocument();
+    expect(within(dialog).queryByText('Raindrop Counting Sheet')).not.toBeInTheDocument();
+    expect(within(dialog).queryByText('Quick Stretches')).not.toBeInTheDocument();
+
+    // Already-linked Asset (Jingle Bells Audio) is clearly marked and its checkbox is disabled
+    const linkedRow = within(dialog).getByTestId('link-asset-row-a-jingle-audio');
+    expect(within(linkedRow).getByText(/already linked/i)).toBeInTheDocument();
+    const linkedCheckbox = within(linkedRow).getByRole('checkbox');
+    expect(linkedCheckbox).toBeDisabled();
+    expect(linkedCheckbox).toBeChecked();
+
+    // Filter by Tag pill (#Craft) -> narrows to Star Flashcard
+    const tagGroup = within(dialog).getByRole('group', { name: /asset tags/i });
+    await user.click(within(tagGroup).getByRole('button', { name: /craft/i }));
+    await waitFor(() => {
+      expect(within(dialog).queryByText('Christmas Freeze Dance')).not.toBeInTheDocument();
+    });
+    expect(within(dialog).getByText('Star Flashcard')).toBeInTheDocument();
+
+    // Select Star Flashcard (110 MB image)
+    const starRow = within(dialog).getByTestId('link-asset-row-a-star-img');
+    await user.click(within(starRow).getByRole('checkbox'));
+
+    // Clear Tag filter, filter by Kind (Text) -> shows Christmas Freeze Dance, select it too
+    await user.click(within(tagGroup).getByRole('button', { name: /craft/i }));
+    const kindGroup = within(dialog).getByRole('group', { name: /asset kind/i });
+    await user.click(within(kindGroup).getByRole('button', { name: /^Text$/i }));
+    await waitFor(() => {
+      expect(within(dialog).queryByText('Star Flashcard')).not.toBeInTheDocument();
+    });
+    const freezeRow = await within(dialog).findByTestId('link-asset-row-a-freeze-game');
+    await user.click(within(freezeRow).getByRole('checkbox'));
+
+    // Switch scope to Unassigned -> shows Quick Stretches
+    await user.click(within(kindGroup).getByRole('button', { name: /^All$/i }));
+    await user.selectOptions(scopeSelect, 'unassigned');
+    expect(await within(dialog).findByText('Quick Stretches')).toBeInTheDocument();
+    expect(within(dialog).queryByText('Raindrop Counting Sheet')).not.toBeInTheDocument();
+
+    // Switch scope to All and search for "raindrop" -> finds Raindrop Counting Sheet
+    await user.selectOptions(scopeSelect, 'all');
+    const modalSearch = within(dialog).getByRole('searchbox', { name: /search assets/i });
+    await user.type(modalSearch, 'raindrop');
+    await waitFor(() => {
+      expect(within(dialog).queryByText('Quick Stretches')).not.toBeInTheDocument();
+    });
+    expect(within(dialog).getByText('Raindrop Counting Sheet')).toBeInTheDocument();
+
+    // Confirm linking the 2 selected Assets (Star Flashcard + Christmas Freeze Dance)
+    const confirmBtn = within(dialog).getByRole('button', { name: /link 2 assets/i });
+    await user.click(confirmBtn);
+
+    // Modal closes, Lesson Assets list updates immediately, Star Flashcard auto-selected as Cover
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /link existing asset/i })).not.toBeInTheDocument();
+    });
+    const starTile = await screen.findByTestId('asset-tile-a-star-img');
+    expect(within(starTile).getByText(/^cover$/i)).toBeInTheDocument();
+    expect(screen.getByTestId('asset-tile-a-freeze-game')).toBeInTheDocument();
+    expect(screen.getByTestId('asset-tile-a-jingle-audio')).toBeInTheDocument();
+
+    // Bundle size estimate updated from green (<100 MB) to amber (111 MB)
+    await waitFor(() => {
+      expect(within(drawer).getByTestId('bundle-size-indicator')).toHaveAttribute(
+        'data-tier',
+        'amber'
+      );
+    });
+  });
+
+  it('defaults Link Existing Asset modal scope to All when the open Lesson is Unassigned', async () => {
+    const user = userEvent.setup();
+    const adapter = createLinkModalAdapter();
+    render(App, { props: { adapter } });
+
+    await user.click(await screen.findByText('Loose Draft Lesson'));
+    const dropZone = await screen.findByTestId('asset-drop-zone');
+    await user.click(within(dropZone).getByRole('button', { name: /link existing asset/i }));
+
+    const dialog = await screen.findByRole('dialog', { name: /link existing asset/i });
+    const scopeSelect = within(dialog).getByRole('combobox', { name: /theme scope/i });
+    expect(scopeSelect).toHaveValue('all');
+
+    // Shows Assets across all Themes + Unassigned
+    expect(await within(dialog).findByText('Star Flashcard')).toBeInTheDocument();
+    expect(within(dialog).getByText('Raindrop Counting Sheet')).toBeInTheDocument();
+    expect(within(dialog).getByText('Quick Stretches')).toBeInTheDocument();
   });
 });
 

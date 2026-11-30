@@ -9,6 +9,7 @@ import type {
   CreateThemeInput,
   FileDropEvent,
   ImportAssetsResult,
+  ImportMoveNotice,
   LessonDetail,
   LessonSummary,
   NavSelection,
@@ -72,6 +73,7 @@ export class VaultStore {
   isSavingLesson = $state(false);
   isImportingAssets = $state(false);
   pendingTrashOriginals = $state<PendingTrashOriginals | null>(null);
+  importMoveNotice = $state<ImportMoveNotice | null>(null);
   isTrashingOriginals = $state(false);
   bundleItems = $state<LessonSummary[]>([]);
   bundleDrawerOpen = $state(false);
@@ -137,9 +139,11 @@ export class VaultStore {
       this.activeTagId = null;
     }
     if (this.assetFilterTagIds.length > 0) {
-      this.assetFilterTagIds = this.assetFilterTagIds.filter((id) =>
-        tags.some((t) => t.id === id)
-      );
+      const validIds = new Set(tags.map((t) => t.id));
+      const nextAssetTags = this.assetFilterTagIds.filter((id) => validIds.has(id));
+      if (nextAssetTags.length !== this.assetFilterTagIds.length) {
+        this.assetFilterTagIds = nextAssetTags;
+      }
     }
     const lessonsReqId = ++this.lessonsRequestId;
     const assetsReqId = ++this.assetsRequestId;
@@ -203,7 +207,9 @@ export class VaultStore {
     this.selectedAssetIds = [];
     this.activeLesson = null;
     this.lessonSaveError = null;
+    this.assetFilterTagIds = [];
     this.pendingTrashOriginals = null;
+    this.importMoveNotice = null;
     this.resetBundleState();
 
     try {
@@ -256,6 +262,7 @@ export class VaultStore {
     this.navSelection = { kind: 'all' };
     this.activeTab = 'lessons';
     this.activeTagId = null;
+    this.assetFilterTagIds = [];
     this.searchQuery = '';
     this.scopedAssetTags = [];
     this.assetFilterTagIds = [];
@@ -266,6 +273,7 @@ export class VaultStore {
     this.assets = [];
     this.lessonSaveError = null;
     this.pendingTrashOriginals = null;
+    this.importMoveNotice = null;
     this.resetBundleState();
     await this.loadVaultData();
     this.status = 'ready';
@@ -391,6 +399,11 @@ export class VaultStore {
         this.errorMessage = formatError(err);
       }
     }
+  }
+
+  async setAssetFilterTagIds(tagIds: string[]): Promise<void> {
+    this.assetFilterTagIds = Array.from(new Set(tagIds));
+    await this.refreshAssets();
   }
 
   async setActiveTab(tab: WorkspaceTab): Promise<void> {
@@ -1004,69 +1017,138 @@ export class VaultStore {
     }
   }
 
-  async pickAndImportAssets(lessonId: string): Promise<ImportAssetsResult | null> {
+  async pickAndImportAssets(
+    lessonId: string,
+    moveOriginals = false
+  ): Promise<ImportAssetsResult | null> {
+    return this.pickAndImportFileAssets({ lessonId, moveOriginals });
+  }
+
+  async pickAndImportFileAssets(options: {
+    lessonId?: string | null;
+    moveOriginals?: boolean;
+  } = {}): Promise<ImportAssetsResult | null> {
     this.errorMessage = null;
+    const moveOriginals = Boolean(options.moveOriginals);
     try {
-      const selectedPaths = await this.adapter.pickFiles({
-        title: 'Choose files to copy into this Lesson',
-      });
+      const title = moveOriginals
+        ? options.lessonId
+          ? 'Choose files to move into this Lesson (originals → Trash)'
+          : 'Choose files to move into Vault (originals → Trash)'
+        : options.lessonId
+          ? 'Choose files to copy into this Lesson'
+          : 'Choose files to copy into Vault';
+      const selectedPaths = await this.adapter.pickFiles({ title });
       if (selectedPaths.length === 0) {
         return null;
       }
-      return await this.importAssets(lessonId, selectedPaths);
+      return await this.importFileAssets({
+        lessonId: options.lessonId ?? null,
+        sourcePaths: selectedPaths,
+        moveOriginals,
+      });
     } catch (err) {
       this.errorMessage = formatError(err);
       return null;
     }
   }
 
-  async importAssets(lessonId: string, sourcePaths: string[]): Promise<ImportAssetsResult | null> {
-    if (sourcePaths.length === 0) {
+  async importAssets(
+    lessonId: string,
+    sourcePaths: string[],
+    moveOriginals = false
+  ): Promise<ImportAssetsResult | null> {
+    return this.importFileAssets({ lessonId, sourcePaths, moveOriginals });
+  }
+
+  async importFileAssets(options: {
+    lessonId?: string | null;
+    sourcePaths: string[];
+    moveOriginals?: boolean;
+  }): Promise<ImportAssetsResult | null> {
+    if (options.sourcePaths.length === 0) {
       return null;
     }
+
+    const lessonId = options.lessonId ?? null;
+    const moveOriginals = Boolean(options.moveOriginals);
+
+    const themeIds =
+      lessonId === null && this.navSelection.kind === 'theme'
+        ? [this.navSelection.themeId]
+        : [];
+    const tagNames =
+      lessonId === null
+        ? this.assetFilterTagIds
+            .map((id) => this.tags.find((t) => t.id === id)?.name)
+            .filter((name): name is string => Boolean(name))
+        : [];
 
     this.errorMessage = null;
     this.isImportingAssets = true;
     try {
-      const result = await this.adapter.importAssets(lessonId, sourcePaths);
-      if (this.activeLesson?.id === lessonId) {
-        const refreshed = await this.adapter.getLesson(lessonId);
-        this.activeLesson = refreshed;
-        this.syncBundleItemSummary(refreshed);
-        this.lessons = this.lessons.map((lesson) =>
-          lesson.id === refreshed.id
-            ? {
-                ...lesson,
-                coverAssetId: refreshed.coverAssetId,
-                coverAsset: refreshed.coverAsset,
-                updatedAt: refreshed.updatedAt,
-              }
-            : lesson
-        );
-      } else {
-        await this.refreshLessons();
+      const result = await this.adapter.importFileAssets({
+        sourcePaths: options.sourcePaths,
+        themeIds,
+        tagNames,
+        lessonId,
+        moveOriginals,
+      });
+
+      if (lessonId) {
+        if (this.activeLesson?.id === lessonId) {
+          const refreshed = await this.adapter.getLesson(lessonId);
+          this.activeLesson = refreshed;
+          this.syncBundleItemSummary(refreshed);
+          this.lessons = this.lessons.map((lesson) =>
+            lesson.id === refreshed.id
+              ? {
+                  ...lesson,
+                  coverAssetId: refreshed.coverAssetId,
+                  coverAsset: refreshed.coverAsset,
+                  updatedAt: refreshed.updatedAt,
+                }
+              : lesson
+          );
+        } else {
+          await this.refreshLessons();
+        }
+        if (this.bundleItems.some((item) => item.id === lessonId)) {
+          await this.refreshBundleEstimate();
+        }
       }
-      if (this.bundleItems.some((item) => item.id === lessonId)) {
-        await this.refreshBundleEstimate();
-      }
+
       if (this.activeVault) {
         this.activeVault = {
           ...this.activeVault,
           assetCount: this.activeVault.assetCount + result.assets.length,
         };
       }
-      await Promise.all([
+      const [refreshedTags] = await Promise.all([
+        this.adapter.listTags(),
         this.refreshScopedAssetTags(),
         this.refreshAssets(),
         this.refreshThemes(),
       ]);
-      if (result.verifiedOriginalPaths.length > 0) {
-        this.pendingTrashOriginals = {
-          lessonId,
+      this.tags = refreshedTags;
+
+      if (moveOriginals) {
+        this.pendingTrashOriginals = null;
+        this.importMoveNotice = {
           importedCount: result.assets.length,
-          originalPaths: result.verifiedOriginalPaths,
+          trashedCount: result.trashedOriginalCount,
         };
+      } else {
+        this.importMoveNotice = null;
+        if (result.verifiedOriginalPaths.length > 0) {
+          this.pendingTrashOriginals = {
+            lessonId,
+            importedCount: result.assets.length,
+            originalPaths: result.verifiedOriginalPaths,
+          };
+        }
       }
+
       return result;
     } catch (err) {
       this.errorMessage = formatError(err);
@@ -1074,6 +1156,14 @@ export class VaultStore {
     } finally {
       this.isImportingAssets = false;
     }
+  }
+
+  dismissImportMoveNotice(): void {
+    this.importMoveNotice = null;
+  }
+
+  isCommandKeyPressed(): Promise<boolean> {
+    return this.adapter.isCommandKeyPressed();
   }
 
   async trashPendingOriginals(): Promise<boolean> {
@@ -1098,6 +1188,58 @@ export class VaultStore {
 
   dismissTrashOriginalsToast(): void {
     this.pendingTrashOriginals = null;
+  }
+
+  async listAssetsForPicker(options: {
+    filter: NavSelection;
+    tagIds?: string[];
+    kind?: AssetKind | null;
+    unusedOnly?: boolean;
+    searchQuery?: string | null;
+  }): Promise<Asset[]> {
+    if (!this.activeVault) {
+      return [];
+    }
+    return this.adapter.listAssets(options);
+  }
+
+  async listScopedAssetTagsForPicker(filter: NavSelection): Promise<Tag[]> {
+    if (!this.activeVault) {
+      return [];
+    }
+    return this.adapter.listScopedAssetTags(filter);
+  }
+
+  async linkAssetsToLesson(lessonId: string, assetIds: string[]): Promise<LessonDetail | null> {
+    if (assetIds.length === 0) {
+      return this.activeLesson?.id === lessonId ? this.activeLesson : null;
+    }
+    this.errorMessage = null;
+    try {
+      const updated = await this.adapter.linkAssetsToLesson(lessonId, assetIds);
+      if (this.activeLesson?.id === lessonId) {
+        this.activeLesson = updated;
+      }
+      this.syncBundleItemSummary(updated);
+      this.lessons = this.lessons.map((lesson) =>
+        lesson.id === updated.id
+          ? {
+              ...lesson,
+              coverAssetId: updated.coverAssetId,
+              coverAsset: updated.coverAsset,
+              updatedAt: updated.updatedAt,
+            }
+          : lesson
+      );
+      await Promise.all([this.refreshAssets(), this.refreshThemes()]);
+      if (this.bundleItems.some((item) => item.id === lessonId)) {
+        await this.refreshBundleEstimate();
+      }
+      return updated;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return null;
+    }
   }
 
   async unlinkAssetFromLesson(lessonId: string, assetId: string): Promise<boolean> {

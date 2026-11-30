@@ -49,6 +49,7 @@
     isSavingLesson={vaultStore.isSavingLesson}
     isImportingAssets={vaultStore.isImportingAssets}
     pendingTrashOriginals={vaultStore.pendingTrashOriginals}
+    importMoveNotice={vaultStore.importMoveNotice}
     isTrashingOriginals={vaultStore.isTrashingOriginals}
     isBusy={vaultStore.isBusy}
     onSelectNav={(selection) => vaultStore.selectNav(selection)}
@@ -89,15 +90,26 @@
     onUpdateProp={(id, label) => vaultStore.updateProp(id, label)}
     onReorderProps={(lessonId, orderedIds) => vaultStore.reorderProps(lessonId, orderedIds)}
     onDeleteProp={(id) => vaultStore.deleteProp(id)}
-    onPickAndImportAssets={(lessonId) => vaultStore.pickAndImportAssets(lessonId)}
-    onImportAssets={(lessonId, sourcePaths) => vaultStore.importAssets(lessonId, sourcePaths)}
+    onPickAndImportAssets={(lessonId, moveOriginals) =>
+      vaultStore.pickAndImportAssets(lessonId, moveOriginals)}
+    onImportAssets={(lessonId, sourcePaths, moveOriginals) =>
+      vaultStore.importAssets(lessonId, sourcePaths, moveOriginals)}
+    onPickAndImportStandaloneAssets={(moveOriginals) =>
+      vaultStore.pickAndImportFileAssets({ lessonId: null, moveOriginals })}
+    onImportStandaloneAssets={(sourcePaths, moveOriginals) =>
+      vaultStore.importFileAssets({ lessonId: null, sourcePaths, moveOriginals })}
+    onListAssetsForPicker={(options) => vaultStore.listAssetsForPicker(options)}
+    onListScopedAssetTagsForPicker={(filter) => vaultStore.listScopedAssetTagsForPicker(filter)}
+    onLinkAssets={(lessonId, assetIds) => vaultStore.linkAssetsToLesson(lessonId, assetIds)}
     onSetLessonCoverAsset={(lessonId, assetId) => vaultStore.setLessonCoverAsset(lessonId, assetId)}
     onTrashPendingOriginals={() => vaultStore.trashPendingOriginals()}
     onDismissTrashOriginalsToast={() => vaultStore.dismissTrashOriginalsToast()}
+    onDismissImportMoveNotice={() => vaultStore.dismissImportMoveNotice()}
     onUnlinkAsset={(lessonId, assetId) => vaultStore.unlinkAssetFromLesson(lessonId, assetId)}
     onOpenAssetInDefaultApp={(assetId) => vaultStore.openAssetInDefaultApp(assetId)}
     onRevealAssetInFinder={(assetId) => vaultStore.revealAssetInFinder(assetId)}
     onSubscribeFileDrop={(handler) => vaultStore.subscribeFileDrop(handler)}
+    onIsCommandKeyPressed={() => vaultStore.isCommandKeyPressed()}
     resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
     bundleItems={vaultStore.bundleItems}
     bundleLessonIds={vaultStore.bundleLessonIds}

@@ -47,6 +47,7 @@ pub struct CreateAssetInput {
     pub kind: String,
     pub size_bytes: i64,
     pub theme_ids: Vec<String>,
+    pub tag_names: Vec<String>,
     pub lesson_id: Option<String>,
 }
 
@@ -205,6 +206,37 @@ impl Database {
             tx.execute(
                 "INSERT OR IGNORE INTO asset_themes (asset_id, theme_id) VALUES (?1, ?2)",
                 params![id, theme_id],
+            )?;
+        }
+
+        for raw_tag_name in &input.tag_names {
+            let trimmed_tag = raw_tag_name.trim();
+            if trimmed_tag.is_empty() {
+                continue;
+            }
+            let existing_tag_id: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM tags WHERE name = ?1 COLLATE NOCASE",
+                    params![trimmed_tag],
+                    |row| row.get(0),
+                )
+                .optional()?;
+
+            let tag_id = match existing_tag_id {
+                Some(existing_id) => existing_id,
+                None => {
+                    let new_tag_id = Uuid::new_v4().to_string();
+                    tx.execute(
+                        "INSERT INTO tags (id, name, created_at) VALUES (?1, ?2, ?3)",
+                        params![new_tag_id, trimmed_tag, now],
+                    )?;
+                    new_tag_id
+                }
+            };
+
+            tx.execute(
+                "INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) VALUES (?1, ?2)",
+                params![id, tag_id],
             )?;
         }
 
@@ -598,12 +630,6 @@ impl Database {
             selected_assets.push(self.get_asset(asset_id)?);
         }
 
-        let already_linked: std::collections::HashSet<&str> = existing_lesson
-            .assets
-            .iter()
-            .map(|a| a.id.as_str())
-            .collect();
-
         let new_cover_asset_id = if existing_lesson.summary.cover_asset.is_none() {
             selected_assets
                 .iter()
@@ -621,16 +647,17 @@ impl Database {
             |row| row.get(0),
         )?;
 
+        let mut linked_any = false;
         for asset_id in &unique_asset_ids {
-            if already_linked.contains(asset_id.as_str()) {
-                continue;
-            }
-            tx.execute(
+            let inserted = tx.execute(
                 "INSERT OR IGNORE INTO lesson_assets (lesson_id, asset_id, sort_order, created_at)
                  VALUES (?1, ?2, ?3, ?4)",
                 params![lesson_id, asset_id, next_sort, now],
             )?;
-            next_sort += 1;
+            if inserted > 0 {
+                next_sort += 1;
+                linked_any = true;
+            }
         }
 
         if let Some(ref cover_id) = new_cover_asset_id {
@@ -638,13 +665,12 @@ impl Database {
                 "UPDATE lessons SET cover_asset_id = ?1, updated_at = ?2 WHERE id = ?3",
                 params![cover_id, now, lesson_id],
             )?;
-        } else {
+        } else if linked_any {
             tx.execute(
                 "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
                 params![now, lesson_id],
             )?;
         }
-
         tx.commit()?;
 
         self.get_lesson(lesson_id)
@@ -724,6 +750,7 @@ mod tests {
                 kind: "pdf".to_string(),
                 size_bytes: 2048,
                 theme_ids: vec![],
+                tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
             })
             .expect("insert pdf");
@@ -739,6 +766,7 @@ mod tests {
                 kind: "image".to_string(),
                 size_bytes: 4096,
                 theme_ids: vec![],
+                tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
             })
             .expect("insert img");
@@ -796,6 +824,7 @@ mod tests {
             kind: "pdf".to_string(),
             size_bytes: 10,
             theme_ids: vec![],
+            tag_names: vec![],
             lesson_id: Some(lesson.summary.id.clone()),
         });
         assert!(matches!(blank_name, Err(DbError::Validation(_))));
@@ -810,6 +839,7 @@ mod tests {
             kind: "video".to_string(),
             size_bytes: 10,
             theme_ids: vec![],
+            tag_names: vec![],
             lesson_id: Some(lesson.summary.id),
         });
         assert!(matches!(bad_kind, Err(DbError::Validation(_))));
@@ -824,6 +854,7 @@ mod tests {
             kind: "audio".to_string(),
             size_bytes: 10,
             theme_ids: vec![],
+            tag_names: vec![],
             lesson_id: Some("nonexistent-lesson".to_string()),
         });
         assert!(matches!(missing_lesson, Err(DbError::Sqlite(_))));
@@ -857,6 +888,7 @@ mod tests {
                 kind: "pdf".to_string(),
                 size_bytes: 500,
                 theme_ids: vec![christmas.id.clone()],
+                tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
             })
             .expect("insert pdf");
@@ -871,6 +903,7 @@ mod tests {
                 kind: "image".to_string(),
                 size_bytes: 800,
                 theme_ids: vec![christmas.id.clone()],
+                tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
             })
             .expect("insert img");
@@ -945,6 +978,7 @@ mod tests {
                 kind: "pdf".to_string(),
                 size_bytes: 100,
                 theme_ids: vec![christmas.id.clone()],
+                tag_names: vec![],
                 lesson_id: None,
             })
             .expect("insert xmas 1");
@@ -959,6 +993,7 @@ mod tests {
                 kind: "text".to_string(),
                 size_bytes: 0,
                 theme_ids: vec![christmas.id.clone()],
+                tag_names: vec![],
                 lesson_id: None,
             })
             .expect("insert xmas 2");
@@ -973,6 +1008,7 @@ mod tests {
                 kind: "audio".to_string(),
                 size_bytes: 200,
                 theme_ids: vec![weather.id.clone()],
+                tag_names: vec![],
                 lesson_id: None,
             })
             .expect("insert weather");
@@ -987,6 +1023,7 @@ mod tests {
                 kind: "text".to_string(),
                 size_bytes: 0,
                 theme_ids: vec![],
+                tag_names: vec![],
                 lesson_id: None,
             })
             .expect("insert unassigned");
@@ -1094,6 +1131,7 @@ mod tests {
                 kind: "pdf".to_string(),
                 size_bytes: 1024,
                 theme_ids: vec![christmas.id.clone()],
+                tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
             })
             .expect("insert pdf_linked");
@@ -1110,6 +1148,7 @@ mod tests {
                 kind: "text".to_string(),
                 size_bytes: 0,
                 theme_ids: vec![christmas.id.clone()],
+                tag_names: vec![],
                 lesson_id: None,
             })
             .expect("insert text_unused");
@@ -1126,6 +1165,7 @@ mod tests {
                 kind: "image".to_string(),
                 size_bytes: 2048,
                 theme_ids: vec![weather.id.clone()],
+                tag_names: vec![],
                 lesson_id: None,
             })
             .expect("insert img_weather");
@@ -1249,6 +1289,7 @@ mod tests {
                 kind: "text".to_string(),
                 size_bytes: 0,
                 theme_ids: vec![],
+                tag_names: vec![],
                 lesson_id: None,
             })
             .expect("insert text");
@@ -1263,6 +1304,7 @@ mod tests {
                 kind: "pdf".to_string(),
                 size_bytes: 500,
                 theme_ids: vec![],
+                tag_names: vec![],
                 lesson_id: None,
             })
             .expect("insert pdf");
@@ -1277,6 +1319,7 @@ mod tests {
                 kind: "image".to_string(),
                 size_bytes: 700,
                 theme_ids: vec![],
+                tag_names: vec![],
                 lesson_id: None,
             })
             .expect("insert img");
@@ -1359,6 +1402,7 @@ mod tests {
                 kind: "pdf".to_string(),
                 size_bytes: 300,
                 theme_ids: vec![christmas.id.clone()],
+                tag_names: vec![],
                 lesson_id: None,
             })
             .expect("insert a1");
@@ -1373,6 +1417,7 @@ mod tests {
                 kind: "text".to_string(),
                 size_bytes: 0,
                 theme_ids: vec![],
+                tag_names: vec![],
                 lesson_id: None,
             })
             .expect("insert a2");
@@ -1435,5 +1480,109 @@ mod tests {
         let themes = db.list_themes().expect("list themes");
         assert_eq!(themes[0].asset_count, 2);
         assert_eq!(themes[1].asset_count, 2);
+    }
+
+    #[test]
+    fn links_existing_assets_to_lesson_without_duplicates_and_auto_selects_cover() {
+        let mut db = Database::open_in_memory().expect("in memory db");
+        let theme = db
+            .create_theme(CreateThemeInput {
+                name: "Christmas".to_string(),
+                icon: "sparkles".to_string(),
+                color: "rose".to_string(),
+            })
+            .expect("create theme");
+        let lesson = db
+            .create_lesson(CreateLessonInput {
+                title: "Holiday Songs".to_string(),
+                theme_ids: vec![theme.id.clone()],
+            })
+            .expect("create lesson");
+
+        let audio = db
+            .insert_asset(CreateAssetInput {
+                id: None,
+                title: "Jingle Bells".to_string(),
+                notes_markdown: String::new(),
+                filename: Some("jingle.mp3".to_string()),
+                relative_path: Some("assets/a1/jingle.mp3".to_string()),
+                mime_type: "audio/mpeg".to_string(),
+                kind: "audio".to_string(),
+                size_bytes: 1024,
+                theme_ids: vec![theme.id.clone()],
+                tag_names: vec![],
+                lesson_id: None,
+            })
+            .expect("insert audio");
+        let pdf = db
+            .insert_asset(CreateAssetInput {
+                id: None,
+                title: "Tree Craft".to_string(),
+                notes_markdown: String::new(),
+                filename: Some("tree.pdf".to_string()),
+                relative_path: Some("assets/a2/tree.pdf".to_string()),
+                mime_type: "application/pdf".to_string(),
+                kind: "pdf".to_string(),
+                size_bytes: 2048,
+                theme_ids: vec![theme.id.clone()],
+                tag_names: vec![],
+                lesson_id: None,
+            })
+            .expect("insert pdf");
+        let text = db
+            .insert_asset(CreateAssetInput {
+                id: None,
+                title: "Freeze Dance".to_string(),
+                notes_markdown: "Pause the music".to_string(),
+                filename: None,
+                relative_path: None,
+                mime_type: "text/markdown".to_string(),
+                kind: "text".to_string(),
+                size_bytes: 0,
+                theme_ids: vec![theme.id.clone()],
+                tag_names: vec![],
+                lesson_id: None,
+            })
+            .expect("insert text");
+
+        assert!(lesson.summary.cover_asset.is_none());
+
+        // Link audio + pdf (with duplicate pdf id in request) -> deduped, auto-picks pdf as cover
+        let linked = db
+            .link_assets_to_lesson(
+                &lesson.summary.id,
+                &[audio.id.clone(), pdf.id.clone(), pdf.id.clone()],
+            )
+            .expect("link audio and pdf");
+        assert_eq!(linked.assets.len(), 2);
+        assert_eq!(linked.assets[0].id, audio.id);
+        assert_eq!(linked.assets[1].id, pdf.id);
+        assert_eq!(
+            linked.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(pdf.id.as_str())
+        );
+
+        // Linking an already-linked asset alongside a new one does not duplicate
+        let linked_again = db
+            .link_assets_to_lesson(&lesson.summary.id, &[pdf.id.clone(), text.id.clone()])
+            .expect("link pdf again and text");
+        assert_eq!(linked_again.assets.len(), 3);
+        assert_eq!(linked_again.assets[0].id, audio.id);
+        assert_eq!(linked_again.assets[1].id, pdf.id);
+        assert_eq!(linked_again.assets[2].id, text.id);
+        assert_eq!(
+            linked_again.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(pdf.id.as_str())
+        );
+
+        // Missing lesson or missing asset returns NotFound
+        assert!(matches!(
+            db.link_assets_to_lesson("missing-lesson", &[audio.id.clone()]),
+            Err(DbError::NotFound(_))
+        ));
+        assert!(matches!(
+            db.link_assets_to_lesson(&lesson.summary.id, &["missing-asset".to_string()]),
+            Err(DbError::NotFound(_))
+        ));
     }
 }

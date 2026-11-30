@@ -87,15 +87,29 @@ export interface ListAssetsOptions {
   searchQuery?: string | null;
 }
 
+export interface ImportFileAssetsInput {
+  sourcePaths: string[];
+  themeIds?: string[];
+  tagNames?: string[];
+  lessonId?: string | null;
+  moveOriginals?: boolean;
+}
+
 export interface ImportAssetsResult {
   assets: Asset[];
   verifiedOriginalPaths: string[];
+  trashedOriginalCount: number;
 }
 
 export interface PendingTrashOriginals {
-  lessonId: string;
+  lessonId: string | null;
   importedCount: number;
   originalPaths: string[];
+}
+
+export interface ImportMoveNotice {
+  importedCount: number;
+  trashedCount: number;
 }
 
 export type FileDropEvent =
