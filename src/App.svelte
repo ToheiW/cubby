@@ -27,12 +27,18 @@
 {:else if vaultStore.status === 'ready' && vaultStore.activeVault}
   <AppShell
     vault={vaultStore.activeVault}
+    themes={vaultStore.themes}
+    activeTheme={vaultStore.activeTheme}
     navSelection={vaultStore.navSelection}
     errorMessage={vaultStore.errorMessage}
     isBusy={vaultStore.isBusy}
     onSelectNav={(selection) => vaultStore.selectNav(selection)}
     onOpenVault={() => vaultStore.openExistingVault()}
     onCreateVault={() => vaultStore.createNewVault()}
+    onCreateTheme={(input) => vaultStore.createTheme(input)}
+    onUpdateTheme={(input) => vaultStore.updateTheme(input)}
+    onReorderThemes={(orderedIds) => vaultStore.reorderThemes(orderedIds)}
+    onDeleteTheme={(id) => vaultStore.deleteTheme(id)}
     onDismissError={() => vaultStore.clearError()}
   />
 {:else}

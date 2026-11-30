@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
+use crate::db::{CreateThemeInput, Theme, UpdateThemeInput};
 use crate::vault::config::VaultConfigStore;
 use crate::vault::{Vault, VaultInfo};
 
@@ -135,4 +136,87 @@ pub fn get_active_vault(state: State<'_, AppState>) -> Result<Option<VaultInfo>,
         Some(vault) => vault.info().map(Some).map_err(|e| e.to_string()),
         None => Ok(None),
     }
+}
+
+#[tauri::command]
+pub fn list_themes(state: State<'_, AppState>) -> Result<Vec<Theme>, String> {
+    let guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_ref()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    vault.list_themes().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn create_theme(
+    state: State<'_, AppState>,
+    name: String,
+    icon: String,
+    color: String,
+) -> Result<Theme, String> {
+    let guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_ref()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    vault
+        .create_theme(CreateThemeInput { name, icon, color })
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn update_theme(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+    icon: String,
+    color: String,
+) -> Result<Theme, String> {
+    let guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_ref()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    vault
+        .update_theme(UpdateThemeInput {
+            id,
+            name,
+            icon,
+            color,
+        })
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn reorder_themes(
+    state: State<'_, AppState>,
+    ordered_ids: Vec<String>,
+) -> Result<Vec<Theme>, String> {
+    let mut guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_mut()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    vault.reorder_themes(&ordered_ids).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_theme(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let guard = state
+        .vault
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
+    let vault = guard
+        .as_ref()
+        .ok_or_else(|| "No active Vault is currently open.".to_string())?;
+    vault.delete_theme(&id).map_err(|e| e.to_string())
 }

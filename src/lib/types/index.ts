@@ -29,6 +29,19 @@ export interface Theme {
   updatedAt: string;
 }
 
+export interface CreateThemeInput {
+  name: string;
+  icon: string;
+  color: string;
+}
+
+export interface UpdateThemeInput {
+  id: string;
+  name: string;
+  icon: string;
+  color: string;
+}
+
 export interface Tag {
   id: string;
   name: string;

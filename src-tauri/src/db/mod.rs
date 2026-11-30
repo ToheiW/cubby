@@ -1,14 +1,23 @@
 mod migrations;
+mod themes;
 
 use std::path::Path;
 
 use rusqlite::Connection;
 use thiserror::Error;
 
+pub use themes::{CreateThemeInput, Theme, UpdateThemeInput};
+
 #[derive(Debug, Error)]
 pub enum DbError {
     #[error("SQLite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
+
+    #[error("Validation error: {0}")]
+    Validation(String),
+
+    #[error("Not found: {0}")]
+    NotFound(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::db::{Database, DbError};
+use crate::db::{CreateThemeInput, Database, DbError, Theme, UpdateThemeInput};
 
 pub const VAULT_DB_FILENAME: &str = "vault.db";
 pub const VAULT_ASSETS_DIRNAME: &str = "assets";
@@ -114,6 +114,26 @@ impl Vault {
             asset_count: stats.asset_count,
         })
     }
+
+    pub fn list_themes(&self) -> Result<Vec<Theme>, VaultError> {
+        Ok(self.db.list_themes()?)
+    }
+
+    pub fn create_theme(&self, input: CreateThemeInput) -> Result<Theme, VaultError> {
+        Ok(self.db.create_theme(input)?)
+    }
+
+    pub fn update_theme(&self, input: UpdateThemeInput) -> Result<Theme, VaultError> {
+        Ok(self.db.update_theme(input)?)
+    }
+
+    pub fn reorder_themes(&mut self, ordered_ids: &[String]) -> Result<Vec<Theme>, VaultError> {
+        Ok(self.db.reorder_themes(ordered_ids)?)
+    }
+
+    pub fn delete_theme(&self, id: &str) -> Result<(), VaultError> {
+        Ok(self.db.delete_theme(id)?)
+    }
 }
 
 #[cfg(test)]
@@ -203,5 +223,111 @@ mod tests {
             store.load_last_vault_path().expect("load saved"),
             Some(target)
         );
+    }
+
+    #[test]
+    fn theme_crud_and_reorder_persist_across_vault_reopen() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("ThemeVault");
+
+        let (senses_id, weather_id) = {
+            let mut vault = Vault::create(&vault_root).expect("create vault");
+
+            let senses = vault
+                .create_theme(CreateThemeInput {
+                    name: "The Senses".to_string(),
+                    icon: "ear".to_string(),
+                    color: "amber".to_string(),
+                })
+                .expect("create senses");
+            let weather = vault
+                .create_theme(CreateThemeInput {
+                    name: "Weather".to_string(),
+                    icon: "sun".to_string(),
+                    color: "sky".to_string(),
+                })
+                .expect("create weather");
+
+            let renamed = vault
+                .update_theme(UpdateThemeInput {
+                    id: weather.id.clone(),
+                    name: "Weather & Seasons".to_string(),
+                    icon: "cloud-rain".to_string(),
+                    color: "teal".to_string(),
+                })
+                .expect("update weather");
+            assert_eq!(renamed.name, "Weather & Seasons");
+            assert_eq!(renamed.icon, "cloud-rain");
+            assert_eq!(renamed.color, "teal");
+
+            let reordered = vault
+                .reorder_themes(&[weather.id.clone(), senses.id.clone()])
+                .expect("reorder");
+            assert_eq!(reordered[0].id, weather.id);
+            assert_eq!(reordered[1].id, senses.id);
+
+            (senses.id, weather.id)
+        };
+
+        let reopened = Vault::open(&vault_root).expect("reopen vault");
+        let themes = reopened.list_themes().expect("list themes after reopen");
+        assert_eq!(themes.len(), 2);
+        assert_eq!(themes[0].id, weather_id);
+        assert_eq!(themes[0].name, "Weather & Seasons");
+        assert_eq!(themes[0].icon, "cloud-rain");
+        assert_eq!(themes[0].color, "teal");
+        assert_eq!(themes[0].sort_order, 0);
+
+        assert_eq!(themes[1].id, senses_id);
+        assert_eq!(themes[1].name, "The Senses");
+        assert_eq!(themes[1].sort_order, 1);
+        assert_eq!(reopened.info().expect("info").theme_count, 2);
+    }
+
+    #[test]
+    fn deleting_theme_through_vault_preserves_associated_lessons() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("DeleteThemeVault");
+        let vault = Vault::create(&vault_root).expect("create vault");
+
+        let theme = vault
+            .create_theme(CreateThemeInput {
+                name: "Animals".to_string(),
+                icon: "paw-print".to_string(),
+                color: "emerald".to_string(),
+            })
+            .expect("create theme");
+
+        vault
+            .db()
+            .conn()
+            .execute(
+                "INSERT INTO lessons (id, title, aims_markdown, created_at, updated_at)
+                 VALUES ('lesson-1', 'Farm Sounds', 'Recognize animals', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .expect("insert lesson");
+        vault
+            .db()
+            .conn()
+            .execute(
+                "INSERT INTO lesson_themes (lesson_id, theme_id) VALUES ('lesson-1', ?1)",
+                [&theme.id],
+            )
+            .expect("link lesson to theme");
+
+        vault.delete_theme(&theme.id).expect("delete theme");
+
+        assert!(vault.list_themes().expect("list themes").is_empty());
+        let info = vault.info().expect("vault info");
+        assert_eq!(info.theme_count, 0);
+        assert_eq!(info.lesson_count, 1);
+
+        let remaining_links: i64 = vault
+            .db()
+            .conn()
+            .query_row("SELECT COUNT(*) FROM lesson_themes", [], |row| row.get(0))
+            .expect("count links");
+        assert_eq!(remaining_links, 0);
     }
 }
