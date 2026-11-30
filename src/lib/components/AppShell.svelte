@@ -14,9 +14,12 @@
   } from 'lucide-svelte';
   import type {
     CreateThemeInput,
+    FileDropEvent,
+    ImportAssetsResult,
     LessonDetail as LessonDetailModel,
     LessonSummary,
     NavSelection,
+    PendingTrashOriginals,
     Theme,
     UpdateLessonInput,
     UpdateThemeInput,
@@ -30,6 +33,7 @@
   import LessonList from './LessonList.svelte';
   import ThemeIcon from './ThemeIcon.svelte';
   import ThemeModal from './ThemeModal.svelte';
+  import TrashOriginalsToast from './TrashOriginalsToast.svelte';
 
   interface Props {
     vault: VaultInfo;
@@ -42,6 +46,9 @@
     errorMessage: string | null;
     lessonSaveError: string | null;
     isSavingLesson: boolean;
+    isImportingAssets: boolean;
+    pendingTrashOriginals: PendingTrashOriginals | null;
+    isTrashingOriginals: boolean;
     isBusy: boolean;
     onSelectNav: (selection: NavSelection) => void | Promise<void>;
     onSetViewMode: (mode: ViewMode) => void;
@@ -57,6 +64,14 @@
     onUpdateLesson: (input: UpdateLessonInput) => Promise<LessonDetailModel | null>;
     onSetLessonThemes: (lessonId: string, themeIds: string[]) => Promise<LessonDetailModel | null>;
     onDeleteLesson: (id: string) => Promise<boolean>;
+    onPickAndImportAssets: (lessonId: string) => Promise<ImportAssetsResult | null>;
+    onImportAssets: (lessonId: string, sourcePaths: string[]) => Promise<ImportAssetsResult | null>;
+    onTrashPendingOriginals: () => Promise<boolean>;
+    onDismissTrashOriginalsToast: () => void;
+    onDeleteAsset: (assetId: string) => Promise<boolean>;
+    onOpenAssetInDefaultApp: (assetId: string) => Promise<void>;
+    onRevealAssetInFinder: (assetId: string) => Promise<void>;
+    onSubscribeFileDrop: (handler: (event: FileDropEvent) => void) => Promise<() => void>;
     onDismissError: () => void;
     onDismissLessonSaveError: () => void;
   }
@@ -72,6 +87,9 @@
     errorMessage,
     lessonSaveError,
     isSavingLesson,
+    isImportingAssets,
+    pendingTrashOriginals,
+    isTrashingOriginals,
     isBusy,
     onSelectNav,
     onSetViewMode,
@@ -87,6 +105,14 @@
     onUpdateLesson,
     onSetLessonThemes,
     onDeleteLesson,
+    onPickAndImportAssets,
+    onImportAssets,
+    onTrashPendingOriginals,
+    onDismissTrashOriginalsToast,
+    onDeleteAsset,
+    onOpenAssetInDefaultApp,
+    onRevealAssetInFinder,
+    onSubscribeFileDrop,
     onDismissError,
     onDismissLessonSaveError,
   }: Props = $props();
@@ -472,11 +498,18 @@
           {themes}
           backLabel={sectionHeading}
           isSaving={isSavingLesson}
+          {isImportingAssets}
           saveError={lessonSaveError}
           onBack={onCloseLesson}
           {onUpdateLesson}
           {onSetLessonThemes}
           {onDeleteLesson}
+          {onPickAndImportAssets}
+          {onImportAssets}
+          {onDeleteAsset}
+          {onOpenAssetInDefaultApp}
+          {onRevealAssetInFinder}
+          {onSubscribeFileDrop}
           onDismissSaveError={onDismissLessonSaveError}
         />
       {:else if lessons.length > 0}
@@ -566,5 +599,14 @@
     theme={deletingTheme}
     onConfirm={handleConfirmDeleteTheme}
     onClose={() => (deletingTheme = null)}
+  />
+{/if}
+
+{#if pendingTrashOriginals}
+  <TrashOriginalsToast
+    pending={pendingTrashOriginals}
+    isTrashing={isTrashingOriginals}
+    onTrashOriginals={onTrashPendingOriginals}
+    onDismiss={onDismissTrashOriginalsToast}
   />
 {/if}

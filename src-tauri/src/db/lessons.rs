@@ -32,6 +32,8 @@ pub struct Asset {
     pub mime_type: String,
     pub kind: String,
     pub size_bytes: i64,
+    #[serde(default)]
+    pub is_missing: bool,
     pub created_at: String,
 }
 
@@ -169,6 +171,7 @@ impl Database {
         };
 
         let theme_ids = self.list_lesson_theme_ids(&id)?;
+        let assets = self.list_lesson_assets(&id)?;
 
         Ok(LessonDetail {
             summary: LessonSummary {
@@ -182,7 +185,7 @@ impl Database {
                 updated_at,
             },
             props: Vec::new(),
-            assets: Vec::new(),
+            assets,
         })
     }
 

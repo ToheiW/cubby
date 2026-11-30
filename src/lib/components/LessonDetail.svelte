@@ -10,9 +10,16 @@
     Trash2,
     X,
   } from 'lucide-svelte';
-  import type { LessonDetail, Theme, UpdateLessonInput } from '$lib/types';
+  import type {
+    FileDropEvent,
+    ImportAssetsResult,
+    LessonDetail,
+    Theme,
+    UpdateLessonInput,
+  } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import DeleteLessonDialog from './DeleteLessonDialog.svelte';
+  import LessonAssetsZone from './LessonAssetsZone.svelte';
   import ThemeIcon from './ThemeIcon.svelte';
 
   interface Props {
@@ -20,11 +27,18 @@
     themes: Theme[];
     backLabel: string;
     isSaving: boolean;
+    isImportingAssets: boolean;
     saveError: string | null;
     onBack: () => void;
     onUpdateLesson: (input: UpdateLessonInput) => Promise<LessonDetail | null>;
     onSetLessonThemes: (lessonId: string, themeIds: string[]) => Promise<LessonDetail | null>;
     onDeleteLesson: (id: string) => Promise<boolean>;
+    onPickAndImportAssets: (lessonId: string) => Promise<ImportAssetsResult | null>;
+    onImportAssets: (lessonId: string, sourcePaths: string[]) => Promise<ImportAssetsResult | null>;
+    onDeleteAsset: (assetId: string) => Promise<boolean>;
+    onOpenAssetInDefaultApp: (assetId: string) => Promise<void>;
+    onRevealAssetInFinder: (assetId: string) => Promise<void>;
+    onSubscribeFileDrop: (handler: (event: FileDropEvent) => void) => Promise<() => void>;
     onDismissSaveError: () => void;
   }
 
@@ -33,11 +47,18 @@
     themes,
     backLabel,
     isSaving,
+    isImportingAssets,
     saveError,
     onBack,
     onUpdateLesson,
     onSetLessonThemes,
     onDeleteLesson,
+    onPickAndImportAssets,
+    onImportAssets,
+    onDeleteAsset,
+    onOpenAssetInDefaultApp,
+    onRevealAssetInFinder,
+    onSubscribeFileDrop,
     onDismissSaveError,
   }: Props = $props();
 
@@ -299,19 +320,32 @@
         </div>
       </section>
 
-      <!-- Assets (Ticket 05/06: Drag & Drop Asset Zone + tiles + Quick Preview) -->
+      <!-- Assets (Ticket 07: Drag & Drop Asset Zone + tiles) -->
       <section aria-labelledby="section-assets-heading" data-slot="lesson-assets">
-        <div class="mb-2.5 flex items-center gap-2">
-          <Paperclip class="h-4 w-4 text-slate-400" />
-          <h2 id="section-assets-heading" class="text-xs font-semibold uppercase tracking-wider text-slate-500">
-            Assets
-          </h2>
+        <div class="mb-2.5 flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <Paperclip class="h-4 w-4 text-slate-400" />
+            <h2 id="section-assets-heading" class="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Assets
+            </h2>
+            {#if lesson.assets.length > 0}
+              <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
+                {lesson.assets.length}
+              </span>
+            {/if}
+          </div>
         </div>
-        <div
-          class="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-6 text-center text-sm text-slate-400"
-        >
-          Drop worksheets, images, PDFs, or audio clips here.
-        </div>
+        <LessonAssetsZone
+          lessonId={lesson.id}
+          assets={lesson.assets}
+          isImporting={isImportingAssets}
+          {onPickAndImportAssets}
+          {onImportAssets}
+          {onDeleteAsset}
+          {onOpenAssetInDefaultApp}
+          {onRevealAssetInFinder}
+          {onSubscribeFileDrop}
+        />
       </section>
     </div>
   </div>

@@ -523,3 +523,160 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
     expect(adapter.getTrashedLessonIds()).toEqual(['l-1']);
   });
 });
+
+describe('Copy-on-import Assets, duplicate renaming & post-import Trash toast', () => {
+  function createAdapterForAssets() {
+    return new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/SpringVault',
+          name: 'SpringVault',
+          themeCount: 0,
+          lessonCount: 1,
+          assetCount: 2,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/SpringVault',
+      fileResponses: [['/Users/teacher/Desktop/flashcards.pdf', '/Users/teacher/Desktop/song.mp3']],
+      sourceFileSizes: {
+        '/Users/teacher/Desktop/flashcards.pdf': 153600,
+        '/Users/teacher/Desktop/song.mp3': 2097152,
+        '/Users/teacher/Downloads/flashcards.pdf': 204800,
+      },
+      lessonsByVault: {
+        '/Users/teacher/SpringVault': [
+          {
+            id: 'l-assets',
+            title: 'Sound Safari',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: [],
+            tags: [],
+            props: [],
+            assets: [
+              {
+                id: 'a-existing',
+                lessonId: 'l-assets',
+                filename: 'poster.png',
+                relativePath: 'assets/l-assets/poster.png',
+                mimeType: 'image/png',
+                kind: 'image',
+                sizeBytes: 51200,
+                isMissing: false,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+              {
+                id: 'a-missing',
+                lessonId: 'l-assets',
+                filename: 'moved-worksheet.pdf',
+                relativePath: 'assets/l-assets/moved-worksheet.pdf',
+                mimeType: 'application/pdf',
+                kind: 'pdf',
+                sizeBytes: 10240,
+                isMissing: true,
+                createdAt: '2026-01-01T00:01:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-02T00:00:00Z',
+          },
+        ],
+      },
+    });
+  }
+
+  it('imports files via native picker and Tauri drag-and-drop with collision renaming, and trashes originals only when toast action is clicked', async () => {
+    const user = userEvent.setup();
+    const adapter = createAdapterForAssets();
+
+    render(App, { adapter });
+
+    await user.click(await screen.findByText('Sound Safari'));
+    await screen.findByLabelText(/lesson title/i);
+
+    // Import via native file picker button
+    await user.click(screen.getByRole('button', { name: /add files/i }));
+
+    expect(await screen.findByText('flashcards.pdf')).toBeInTheDocument();
+    expect(screen.getByText('150 KB')).toBeInTheDocument();
+    expect(screen.getByText('song.mp3')).toBeInTheDocument();
+    expect(screen.getByText('2.0 MB')).toBeInTheDocument();
+
+    // Post-import toast appears, and originals have NOT been trashed yet
+    const trashBtn = await screen.findByRole('button', { name: /move originals to trash/i });
+    expect(adapter.getTrashedOriginalPaths()).toEqual([]);
+
+    // Click "Move originals to Trash?" -> trashes only verified originals and hides toast
+    await user.click(trashBtn);
+    await waitFor(() => {
+      expect(adapter.getTrashedOriginalPaths()).toEqual([
+        '/Users/teacher/Desktop/flashcards.pdf',
+        '/Users/teacher/Desktop/song.mp3',
+      ]);
+    });
+    expect(screen.queryByRole('button', { name: /move originals to trash/i })).not.toBeInTheDocument();
+
+    // Drop a duplicate filename via native Tauri file drop event -> auto-renamed to flashcards (2).pdf
+    adapter.emitFileDrop({
+      type: 'drop',
+      paths: ['/Users/teacher/Downloads/flashcards.pdf'],
+    });
+
+    expect(await screen.findByText('flashcards (2).pdf')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /move originals to trash/i })).toBeInTheDocument();
+
+    // Dismissing toast leaves the dropped original untouched
+    await user.click(screen.getByRole('button', { name: /dismiss trash toast/i }));
+    expect(screen.queryByRole('button', { name: /move originals to trash/i })).not.toBeInTheDocument();
+    expect(adapter.getTrashedOriginalPaths()).toEqual([
+      '/Users/teacher/Desktop/flashcards.pdf',
+      '/Users/teacher/Desktop/song.mp3',
+    ]);
+  });
+
+  it('supports Open in Default App, Reveal in Finder, Delete to Trash, and shows Missing file badge while keeping other Assets usable', async () => {
+    const user = userEvent.setup();
+    const adapter = createAdapterForAssets();
+
+    render(App, { adapter });
+
+    await user.click(await screen.findByText('Sound Safari'));
+    await screen.findByText('poster.png');
+
+    // Missing Asset shows a clear "Missing file" badge and disables Open/Reveal
+    const missingTile = screen.getByTestId('asset-tile-a-missing');
+    expect(within(missingTile).getByText(/missing file/i)).toBeInTheDocument();
+    expect(
+      within(missingTile).getByRole('button', { name: /open moved-worksheet\.pdf in default app/i })
+    ).toBeDisabled();
+    expect(
+      within(missingTile).getByRole('button', { name: /reveal moved-worksheet\.pdf in finder/i })
+    ).toBeDisabled();
+
+    // Healthy Asset remains fully usable
+    const healthyTile = screen.getByTestId('asset-tile-a-existing');
+    await user.click(
+      within(healthyTile).getByRole('button', { name: /open poster\.png in default app/i })
+    );
+    await user.click(
+      within(healthyTile).getByRole('button', { name: /reveal poster\.png in finder/i })
+    );
+    expect(adapter.getOpenedAssetIds()).toEqual(['a-existing']);
+    expect(adapter.getRevealedAssetIds()).toEqual(['a-existing']);
+
+    // Delete healthy Asset -> moves Vault file to Trash and removes tile
+    await user.click(within(healthyTile).getByRole('button', { name: /delete poster\.png/i }));
+    await waitFor(() => {
+      expect(screen.queryByText('poster.png')).not.toBeInTheDocument();
+    });
+    expect(adapter.getTrashedAssetIds()).toEqual(['a-existing']);
+
+    // Missing Asset can still be deleted cleanly
+    await user.click(
+      within(missingTile).getByRole('button', { name: /delete moved-worksheet\.pdf/i })
+    );
+    await waitFor(() => {
+      expect(screen.queryByText('moved-worksheet.pdf')).not.toBeInTheDocument();
+    });
+  });
+});

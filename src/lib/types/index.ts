@@ -66,9 +66,26 @@ export interface Asset {
   mimeType: string;
   kind: AssetKind;
   sizeBytes: number;
-  isMissing?: boolean;
+  isMissing: boolean;
   createdAt: string;
 }
+
+export interface ImportAssetsResult {
+  assets: Asset[];
+  verifiedOriginalPaths: string[];
+}
+
+export interface PendingTrashOriginals {
+  lessonId: string;
+  importedCount: number;
+  originalPaths: string[];
+}
+
+export type FileDropEvent =
+  | { type: 'enter'; paths: string[] }
+  | { type: 'over'; paths: string[] }
+  | { type: 'drop'; paths: string[] }
+  | { type: 'leave' };
 
 export interface LessonSummary {
   id: string;

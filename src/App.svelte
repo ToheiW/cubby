@@ -36,6 +36,9 @@
     errorMessage={vaultStore.errorMessage}
     lessonSaveError={vaultStore.lessonSaveError}
     isSavingLesson={vaultStore.isSavingLesson}
+    isImportingAssets={vaultStore.isImportingAssets}
+    pendingTrashOriginals={vaultStore.pendingTrashOriginals}
+    isTrashingOriginals={vaultStore.isTrashingOriginals}
     isBusy={vaultStore.isBusy}
     onSelectNav={(selection) => vaultStore.selectNav(selection)}
     onSetViewMode={(mode) => vaultStore.setViewMode(mode)}
@@ -51,6 +54,14 @@
     onUpdateLesson={(input) => vaultStore.updateLesson(input)}
     onSetLessonThemes={(lessonId, themeIds) => vaultStore.setLessonThemes(lessonId, themeIds)}
     onDeleteLesson={(id) => vaultStore.deleteLesson(id)}
+    onPickAndImportAssets={(lessonId) => vaultStore.pickAndImportAssets(lessonId)}
+    onImportAssets={(lessonId, sourcePaths) => vaultStore.importAssets(lessonId, sourcePaths)}
+    onTrashPendingOriginals={() => vaultStore.trashPendingOriginals()}
+    onDismissTrashOriginalsToast={() => vaultStore.dismissTrashOriginalsToast()}
+    onDeleteAsset={(assetId) => vaultStore.deleteAsset(assetId)}
+    onOpenAssetInDefaultApp={(assetId) => vaultStore.openAssetInDefaultApp(assetId)}
+    onRevealAssetInFinder={(assetId) => vaultStore.revealAssetInFinder(assetId)}
+    onSubscribeFileDrop={(handler) => vaultStore.subscribeFileDrop(handler)}
     onDismissError={() => vaultStore.clearError()}
     onDismissLessonSaveError={() => vaultStore.clearLessonSaveError()}
   />
