@@ -6,15 +6,25 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::db::{
-    Asset, AssetFilter, CreateAssetInput, CreateTextAssetInput, LessonDetail, LessonSummary,
+    Asset, AssetFilter, CreateAssetInput, CreateTextAssetInput, LessonDetail, LessonSummary, Tag,
     UpdateAssetInput,
 };
 use crate::vault::{Vault, VaultError, VAULT_ASSETS_DIRNAME};
+
+#[derive(Debug, Clone, Default)]
+pub struct ImportFileAssetsInput {
+    pub source_paths: Vec<PathBuf>,
+    pub theme_ids: Vec<String>,
+    pub tag_names: Vec<String>,
+    pub lesson_id: Option<String>,
+    pub move_originals: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ImportAssetsResult {
     pub assets: Vec<Asset>,
     pub verified_original_paths: Vec<String>,
+    pub trashed_original_count: usize,
 }
 
 pub(crate) fn split_filename(filename: &str) -> (&str, Option<&str>) {
@@ -283,33 +293,67 @@ impl Vault {
         Ok(assets)
     }
 
+    pub fn list_scoped_asset_tags(&self, filter: AssetFilter) -> Result<Vec<Tag>, VaultError> {
+        Ok(self.db.list_scoped_asset_tags(filter)?)
+    }
+
     pub fn import_assets(
         &mut self,
         lesson_id: &str,
         source_paths: &[PathBuf],
     ) -> Result<ImportAssetsResult, VaultError> {
-        // Verify Lesson exists and snapshot its current Themes before touching disk
-        let lesson = self.db.get_lesson(lesson_id)?;
-        let snapshot_theme_ids = lesson.summary.theme_ids.clone();
+        self.import_file_assets(ImportFileAssetsInput {
+            source_paths: source_paths.to_vec(),
+            theme_ids: Vec::new(),
+            tag_names: Vec::new(),
+            lesson_id: Some(lesson_id.to_string()),
+            move_originals: false,
+        })
+    }
 
-        if source_paths.is_empty() {
+    pub fn import_file_assets(
+        &mut self,
+        input: ImportFileAssetsInput,
+    ) -> Result<ImportAssetsResult, VaultError> {
+        let mut merged_theme_ids = input.theme_ids.clone();
+        if let Some(ref lesson_id) = input.lesson_id {
+            // Verify Lesson exists and snapshot its current Themes before touching disk
+            let lesson = self.db.get_lesson(lesson_id)?;
+            for theme_id in lesson.summary.theme_ids {
+                if !merged_theme_ids.contains(&theme_id) {
+                    merged_theme_ids.push(theme_id);
+                }
+            }
+        }
+
+        if input.source_paths.is_empty() {
             return Ok(ImportAssetsResult {
                 assets: Vec::new(),
                 verified_original_paths: Vec::new(),
+                trashed_original_count: 0,
             });
         }
 
         // Validate all source files upfront before creating directories or copying
-        for source_path in source_paths {
+        for source_path in &input.source_paths {
             if !source_path.is_file() {
+                return Err(VaultError::InvalidSourceFile(source_path.clone()));
+            }
+            let valid_name = source_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| !n.trim().is_empty())
+                .unwrap_or(false);
+            if !valid_name {
                 return Err(VaultError::InvalidSourceFile(source_path.clone()));
             }
         }
 
-        let mut created_assets = Vec::with_capacity(source_paths.len());
-        let mut verified_originals = Vec::with_capacity(source_paths.len());
+        let mut created_assets = Vec::with_capacity(input.source_paths.len());
+        let mut external_originals: Vec<PathBuf> = Vec::with_capacity(input.source_paths.len());
+        let mut seen_external_originals: HashSet<PathBuf> = HashSet::new();
 
-        for source_path in source_paths {
+        for source_path in &input.source_paths {
             let original_filename = source_path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -317,15 +361,31 @@ impl Vault {
                 .ok_or_else(|| VaultError::InvalidSourceFile(source_path.clone()))?
                 .to_string();
 
+            let expected_source_size = fs::metadata(source_path)?.len();
+
             let asset_id = Uuid::new_v4().to_string();
             let target_dir = self.asset_dir(&asset_id);
             fs::create_dir_all(&target_dir)?;
 
             let target_path = target_dir.join(&original_filename);
-            fs::copy(source_path, &target_path)?;
+            if let Err(err) = fs::copy(source_path, &target_path) {
+                let _ = fs::remove_file(&target_path);
+                let _ = fs::remove_dir(&target_dir);
+                return Err(VaultError::Io(err));
+            }
 
             let size_bytes = match fs::metadata(&target_path) {
-                Ok(meta) => meta.len() as i64,
+                Ok(meta) if meta.is_file() && meta.len() == expected_source_size => {
+                    meta.len() as i64
+                }
+                Ok(_) => {
+                    let _ = fs::remove_file(&target_path);
+                    let _ = fs::remove_dir(&target_dir);
+                    return Err(VaultError::Io(std::io::Error::new(
+                        std::io::ErrorKind::Other,
+                        "Copied file size verification failed",
+                    )));
+                }
                 Err(err) => {
                     let _ = fs::remove_file(&target_path);
                     let _ = fs::remove_dir(&target_dir);
@@ -346,8 +406,9 @@ impl Vault {
                 mime_type: mime_type.to_string(),
                 kind: kind.to_string(),
                 size_bytes,
-                theme_ids: snapshot_theme_ids.clone(),
-                lesson_id: Some(lesson_id.to_string()),
+                theme_ids: merged_theme_ids.clone(),
+                tag_names: input.tag_names.clone(),
+                lesson_id: input.lesson_id.clone(),
             }) {
                 Ok(asset) => asset,
                 Err(err) => {
@@ -359,20 +420,42 @@ impl Vault {
             };
 
             let normalized_source = normalize_path(source_path);
-            if !normalized_source.starts_with(&self.root) {
-                if let Ok(mut guard) = self.verified_import_originals.lock() {
-                    guard.insert(normalized_source.clone());
-                }
-                verified_originals.push(normalized_source.to_string_lossy().into_owned());
+            if !normalized_source.starts_with(&self.root)
+                && seen_external_originals.insert(normalized_source.clone())
+            {
+                external_originals.push(normalized_source);
             }
 
             created_assets.push(asset);
         }
 
-        Ok(ImportAssetsResult {
-            assets: created_assets,
-            verified_original_paths: verified_originals,
-        })
+        if input.move_originals {
+            let mut trashed_original_count = 0usize;
+            for orig_path in &external_originals {
+                if orig_path.exists() {
+                    self.trash.trash_path(orig_path)?;
+                    trashed_original_count += 1;
+                }
+            }
+            Ok(ImportAssetsResult {
+                assets: created_assets,
+                verified_original_paths: Vec::new(),
+                trashed_original_count,
+            })
+        } else {
+            let mut verified_originals = Vec::with_capacity(external_originals.len());
+            for orig_path in external_originals {
+                if let Ok(mut guard) = self.verified_import_originals.lock() {
+                    guard.insert(orig_path.clone());
+                }
+                verified_originals.push(orig_path.to_string_lossy().into_owned());
+            }
+            Ok(ImportAssetsResult {
+                assets: created_assets,
+                verified_original_paths: verified_originals,
+                trashed_original_count: 0,
+            })
+        }
     }
 
     pub fn unlink_asset_from_lesson(
@@ -1385,5 +1468,147 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["SharedTag"]
         );
+    }
+
+    #[test]
+    fn imports_standalone_file_assets_with_themes_and_tags_in_copy_mode() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("StandaloneCopyVault");
+        let source_dir = dir.path().join("Downloads");
+        fs::create_dir_all(&source_dir).expect("source dir");
+
+        let pdf_src = source_dir.join("bingo.pdf");
+        fs::write(&pdf_src, b"%PDF-1.4 bingo").expect("write pdf");
+
+        let fake_trash = Arc::new(FakeTrashAdapter::new());
+        let mut vault = Vault::create(&vault_root)
+            .expect("create vault")
+            .with_trash_adapter(fake_trash.clone());
+
+        let christmas = vault
+            .create_theme(CreateThemeInput {
+                name: "Christmas".to_string(),
+                icon: "sparkles".to_string(),
+                color: "rose".to_string(),
+            })
+            .expect("create theme");
+
+        let result = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![pdf_src.clone()],
+                theme_ids: vec![christmas.id.clone()],
+                tag_names: vec!["Worksheet".to_string(), "  worksheet ".to_string(), "Game".to_string()],
+                lesson_id: None,
+                move_originals: false,
+            })
+            .expect("standalone copy import");
+
+        assert_eq!(result.assets.len(), 1);
+        assert_eq!(result.trashed_original_count, 0);
+        assert_eq!(result.verified_original_paths.len(), 1);
+        assert!(pdf_src.exists(), "copy mode must leave original file untouched");
+        assert!(fake_trash.trashed_paths().is_empty());
+
+        let asset = &result.assets[0];
+        assert!(asset.lesson_ids.is_empty());
+        assert_eq!(asset.theme_ids, vec![christmas.id]);
+        let tag_names: Vec<&str> = asset.tags.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(tag_names, vec!["Game", "Worksheet"]);
+
+        let vault_copy = vault.root().join(asset.relative_path.as_deref().unwrap());
+        assert_eq!(fs::read(&vault_copy).expect("read copy"), b"%PDF-1.4 bingo");
+    }
+
+    #[test]
+    fn move_originals_copies_verifies_persists_then_trashes_only_external_originals() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("MoveModeVault");
+        let source_dir = dir.path().join("Downloads");
+        fs::create_dir_all(&source_dir).expect("source dir");
+
+        let external_src = source_dir.join("craft.pdf");
+        fs::write(&external_src, b"%PDF-1.4 craft").expect("write external");
+
+        let fake_trash = Arc::new(FakeTrashAdapter::new());
+        let mut vault = Vault::create(&vault_root)
+            .expect("create vault")
+            .with_trash_adapter(fake_trash.clone());
+
+        // Also place a file inside the Vault root to verify Move mode NEVER trashes files inside the Vault
+        let internal_src = vault.root().join("already-inside.png");
+        fs::write(&internal_src, b"internal-png").expect("write internal");
+
+        let result = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![external_src.clone(), internal_src.clone()],
+                theme_ids: vec![],
+                tag_names: vec!["Craft".to_string()],
+                lesson_id: None,
+                move_originals: true,
+            })
+            .expect("move mode import");
+
+        assert_eq!(result.assets.len(), 2);
+        assert_eq!(result.trashed_original_count, 1);
+        assert!(
+            result.verified_original_paths.is_empty(),
+            "move mode must suppress post-import trash prompt by returning empty verified_original_paths"
+        );
+
+        assert!(!external_src.exists(), "external original moved to Trash");
+        assert!(internal_src.exists(), "file inside Vault must never be trashed");
+        assert_eq!(fake_trash.trashed_paths().len(), 1);
+
+        // Both Vault copies must exist on disk
+        for asset in &result.assets {
+            let copy_path = vault.root().join(asset.relative_path.as_deref().unwrap());
+            assert!(copy_path.is_file());
+        }
+    }
+
+    #[test]
+    fn move_originals_rolls_back_and_never_trashes_original_when_db_insert_fails() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("MoveRollbackVault");
+        let source_dir = dir.path().join("Downloads");
+        fs::create_dir_all(&source_dir).expect("source dir");
+
+        let src = source_dir.join("precious.pdf");
+        fs::write(&src, b"do-not-lose-me").expect("write src");
+
+        let fake_trash = Arc::new(FakeTrashAdapter::new());
+        let mut vault = Vault::create(&vault_root)
+            .expect("create vault")
+            .with_trash_adapter(fake_trash.clone());
+
+        vault
+            .db()
+            .conn()
+            .execute(
+                "CREATE TRIGGER fail_asset_insert_move BEFORE INSERT ON assets
+                 BEGIN SELECT RAISE(ABORT, 'simulated db failure'); END;",
+                [],
+            )
+            .expect("create trigger");
+
+        let err = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![src.clone()],
+                theme_ids: vec![],
+                tag_names: vec![],
+                lesson_id: None,
+                move_originals: true,
+            })
+            .err()
+            .expect("expected db failure");
+        assert!(matches!(err, VaultError::Db(_)));
+
+        // Copied file and asset folder must be rolled back, and original must NOT be trashed
+        let entries: Vec<_> = fs::read_dir(vault.root().join(VAULT_ASSETS_DIRNAME))
+            .expect("read assets dir")
+            .collect();
+        assert!(entries.is_empty());
+        assert!(src.exists(), "original must remain untouched on DB failure");
+        assert!(fake_trash.trashed_paths().is_empty());
     }
 }

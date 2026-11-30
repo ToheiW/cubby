@@ -8,6 +8,7 @@ import type {
   CreateThemeInput,
   FileDropEvent,
   ImportAssetsResult,
+  ImportFileAssetsInput,
   LessonDetail,
   LessonSummary,
   ListAssetsOptions,
@@ -197,6 +198,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
   private revealedAssetIds: string[] = [];
   private sourceFileSizes = new Map<string, number>();
   private fileDropListeners = new Set<(event: FileDropEvent) => void>();
+  private commandKeyPressed = false;
   private activeVaultPath: string | null = null;
   private lastVaultPath: string | null;
   private startupError: { path: string; message: string } | null;
@@ -297,6 +299,10 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     for (const listener of this.fileDropListeners) {
       listener(event);
     }
+  }
+
+  setCommandKeyPressed(pressed: boolean): void {
+    this.commandKeyPressed = pressed;
   }
 
   getLastVaultPath(): string | null {
@@ -544,6 +550,10 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     return () => {
       this.fileDropListeners.delete(handler);
     };
+  }
+
+  async isCommandKeyPressed(): Promise<boolean> {
+    return this.commandKeyPressed;
   }
 
   convertFileSrc(filePath: string): string {
@@ -1184,32 +1194,108 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       .map((l) => this.toLessonSummary(vaultPath, l));
   }
 
+  async listScopedAssetTags(filter: NavSelection): Promise<Tag[]> {
+    const vaultPath = this.requireActiveVaultPath();
+    const assets = this.getVaultAssetsRef(vaultPath);
+    const tagMap = new Map<string, Tag>();
+
+    for (const asset of assets) {
+      const matchesNav =
+        filter.kind === 'all'
+          ? true
+          : filter.kind === 'unassigned'
+            ? asset.themeIds.length === 0
+            : asset.themeIds.includes(filter.themeId);
+      if (!matchesNav) {
+        continue;
+      }
+      for (const tag of asset.tags) {
+        if (!tagMap.has(tag.id)) {
+          tagMap.set(tag.id, { ...tag });
+        }
+      }
+    }
+
+    return Array.from(tagMap.values()).sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+    );
+  }
+
   async importAssets(lessonId: string, sourcePaths: string[]): Promise<ImportAssetsResult> {
+    return this.importFileAssets({
+      lessonId,
+      sourcePaths,
+      moveOriginals: false,
+    });
+  }
+
+  async importFileAssets(input: ImportFileAssetsInput): Promise<ImportAssetsResult> {
     const vaultPath = this.requireActiveVaultPath();
     if (this.importAssetsError) {
       throw new Error(this.importAssetsError);
     }
 
-    const lesson = this.getVaultLessonsRef(vaultPath).find((l) => l.id === lessonId);
-    if (!lesson) {
-      throw new Error(`Lesson not found: ${lessonId}`);
+    const lesson = input.lessonId
+      ? this.getVaultLessonsRef(vaultPath).find((l) => l.id === input.lessonId)
+      : null;
+    if (input.lessonId && !lesson) {
+      throw new Error(`Lesson not found: ${input.lessonId}`);
+    }
+
+    if (input.sourcePaths.length === 0) {
+      return {
+        assets: [],
+        verifiedOriginalPaths: [],
+        trashedOriginalCount: 0,
+      };
     }
 
     const vaultAssets = this.getVaultAssetsRef(vaultPath);
-    const existingLessonAssets = this.hydrateLessonAssets(vaultPath, lesson);
     const existingNames = new Set(
-      existingLessonAssets
-        .map((a) => a.filename?.toLowerCase())
-        .filter((n): n is string => Boolean(n))
+      lesson
+        ? this.hydrateLessonAssets(vaultPath, lesson)
+            .map((a) => a.filename?.toLowerCase())
+            .filter((n): n is string => Boolean(n))
+        : []
     );
-    const snapshotThemes = [...lesson.themeIds];
-    const created: Asset[] = [];
-    const verifiedOriginalPaths: string[] = [];
-    const now = new Date().toISOString();
 
-    for (const sourcePath of sourcePaths) {
+    const mergedThemeIds = this.sortThemeIds(vaultPath, [
+      ...(input.themeIds ?? []),
+      ...(lesson ? lesson.themeIds : []),
+    ]);
+
+    const now = new Date().toISOString();
+    const tags = this.getVaultTagsRef(vaultPath);
+    const resolvedTags: Tag[] = [];
+    for (const rawName of input.tagNames ?? []) {
+      const trimmed = rawName.trim();
+      if (!trimmed) {
+        continue;
+      }
+      let tag = tags.find((t) => t.name.toLowerCase() === trimmed.toLowerCase());
+      if (!tag) {
+        tag = {
+          id: `tag-${this.nextId++}`,
+          name: trimmed,
+          createdAt: now,
+        };
+        tags.push(tag);
+      }
+      if (!resolvedTags.some((t) => t.id === tag.id)) {
+        resolvedTags.push({ ...tag });
+      }
+    }
+    resolvedTags.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+
+    const created: Asset[] = [];
+    const externalOriginals: string[] = [];
+    const seenExternalOriginals = new Set<string>();
+
+    for (const sourcePath of input.sourcePaths) {
       const originalName = basename(sourcePath);
-      const finalFilename = resolveUniqueFilename(existingNames, originalName);
+      const finalFilename = lesson
+        ? resolveUniqueFilename(existingNames, originalName)
+        : originalName;
       const { mimeType, kind } = detectMimeAndKind(finalFilename);
       const sizeBytes = this.sourceFileSizes.get(sourcePath) ?? 4096;
       const assetId = `asset-${this.nextId++}`;
@@ -1224,31 +1310,51 @@ export class InMemoryVaultAdapter implements VaultAdapter {
         kind,
         sizeBytes,
         isMissing: false,
-        themeIds: [...snapshotThemes],
-        tags: [],
-        lessonIds: [lessonId],
+        themeIds: [...mergedThemeIds],
+        tags: resolvedTags.map((t) => ({ ...t })),
+        lessonIds: lesson ? [lesson.id] : [],
         createdAt: now,
         updatedAt: now,
       };
       vaultAssets.push(asset);
-      lesson.assetIds.push(assetId);
+      if (lesson) {
+        lesson.assetIds.push(assetId);
+      }
       created.push(this.hydrateAsset(vaultPath, asset));
 
-      if (!sourcePath.startsWith(vaultPath)) {
-        this.verifiedOriginalPaths.add(sourcePath);
-        verifiedOriginalPaths.push(sourcePath);
+      if (!sourcePath.startsWith(vaultPath) && !seenExternalOriginals.has(sourcePath)) {
+        seenExternalOriginals.add(sourcePath);
+        externalOriginals.push(sourcePath);
       }
     }
 
-    lesson.updatedAt = now;
+    if (lesson) {
+      lesson.updatedAt = now;
+    }
     const vault = this.vaults.get(vaultPath);
     if (vault) {
       vault.assetCount = vaultAssets.length;
     }
 
+    if (input.moveOriginals) {
+      for (const path of externalOriginals) {
+        this.trashedOriginalPaths.push(path);
+      }
+      return {
+        assets: created,
+        verifiedOriginalPaths: [],
+        trashedOriginalCount: externalOriginals.length,
+      };
+    }
+
+    for (const path of externalOriginals) {
+      this.verifiedOriginalPaths.add(path);
+    }
+
     return {
       assets: created,
-      verifiedOriginalPaths,
+      verifiedOriginalPaths: externalOriginals,
+      trashedOriginalCount: 0,
     };
   }
 
@@ -1357,10 +1463,18 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       }
       includedLessons += 1;
       totalBytes += 1024;
+      const textEncoder = new TextEncoder();
       const assets = this.hydrateLessonAssets(vaultPath, lesson);
       for (const asset of assets) {
         if (asset.kind === 'text') {
+          const contentBytes =
+            textEncoder.encode(asset.title).length +
+            textEncoder.encode(asset.notesMarkdown).length;
+          totalBytes += Math.max(256, contentBytes);
           continue;
+        }
+        if (asset.notesMarkdown.trim().length > 0) {
+          totalBytes += textEncoder.encode(asset.notesMarkdown).length;
         }
         if (asset.isMissing) {
           missingAssets.push({

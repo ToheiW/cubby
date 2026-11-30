@@ -472,6 +472,7 @@ mod tests {
                 kind: "text".to_string(),
                 size_bytes: 0,
                 theme_ids: vec![],
+                tag_names: vec![],
                 lesson_id: None,
             })
             .expect("create text asset");

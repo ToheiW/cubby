@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     BookOpen,
+    CheckCircle2,
     ChevronDown,
     FolderOpen,
     FolderPlus,
@@ -19,6 +20,7 @@
   } from 'lucide-svelte';
   import type {
     Asset,
+    AssetKind,
     BundleExportResult,
     BundleSizeEstimate,
     BundleSizeTier,
@@ -26,6 +28,7 @@
     CreateThemeInput,
     FileDropEvent,
     ImportAssetsResult,
+    ImportMoveNotice,
     LessonDetail as LessonDetailModel,
     LessonSummary,
     NavSelection,
@@ -41,12 +44,15 @@
     WorkspaceTab,
   } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
+  import AddFilesSplitButton from './AddFilesSplitButton.svelte';
+  import AssetFilterBar from './AssetFilterBar.svelte';
   import AssetGrid from './AssetGrid.svelte';
   import AssetInspectorDrawer from './AssetInspectorDrawer.svelte';
   import AssetList from './AssetList.svelte';
   import BundleDrawer from './BundleDrawer.svelte';
   import DeleteAssetDialog from './DeleteAssetDialog.svelte';
   import DeleteThemeDialog from './DeleteThemeDialog.svelte';
+  import FileDropOverlay from './FileDropOverlay.svelte';
   import LessonDetail from './LessonDetail.svelte';
   import LessonGrid from './LessonGrid.svelte';
   import LessonList from './LessonList.svelte';
@@ -59,10 +65,14 @@
     vault: VaultInfo;
     themes: Theme[];
     tags: Tag[];
+    scopedAssetTags: Tag[];
     lessons: LessonSummary[];
     assets: Asset[];
     activeTheme: Theme | null;
     activeTag: Tag | null;
+    assetFilterTagIds: string[];
+    assetFilterKind: AssetKind | null;
+    assetUnusedOnly: boolean;
     activeLesson: LessonDetailModel | null;
     inspectedAsset: Asset | null;
     inspectedAssetLessons: LessonSummary[];
@@ -78,15 +88,21 @@
     isSavingLesson: boolean;
     isImportingAssets: boolean;
     pendingTrashOriginals: PendingTrashOriginals | null;
+    importMoveNotice: ImportMoveNotice | null;
     isTrashingOriginals: boolean;
     isBusy: boolean;
     onSelectNav: (selection: NavSelection) => void | Promise<void>;
     onSelectTab: (tab: WorkspaceTab) => void | Promise<void>;
     onSelectTag: (tagId: string) => void | Promise<void>;
     onClearTagFilter: () => void | Promise<void>;
+    onToggleAssetFilterTag: (tagId: string) => void | Promise<void>;
+    onSelectAssetFilterKind: (kind: AssetKind | null) => void | Promise<void>;
+    onToggleAssetUnusedOnly: () => void | Promise<void>;
+    onClearAssetFilters: () => void | Promise<void>;
     onSearchChange: (query: string) => void | Promise<void>;
     onClearSearch: () => void | Promise<void>;
     onSearchAllLessons: () => void | Promise<void>;
+    onSearchAllAssets: () => void | Promise<void>;
     onSetViewMode: (mode: ViewMode) => void;
     onOpenVault: () => Promise<boolean>;
     onCreateVault: () => Promise<boolean>;
@@ -106,14 +122,29 @@
     onUpdateProp: (id: string, label: string) => Promise<PropItem | null>;
     onReorderProps: (lessonId: string, orderedIds: string[]) => Promise<boolean>;
     onDeleteProp: (id: string) => Promise<boolean>;
-    onPickAndImportAssets: (lessonId: string) => Promise<ImportAssetsResult | null>;
-    onImportAssets: (lessonId: string, sourcePaths: string[]) => Promise<ImportAssetsResult | null>;
+    onPickAndImportAssets: (
+      lessonId: string,
+      moveOriginals?: boolean
+    ) => Promise<ImportAssetsResult | null>;
+    onImportAssets: (
+      lessonId: string,
+      sourcePaths: string[],
+      moveOriginals?: boolean
+    ) => Promise<ImportAssetsResult | null>;
+    onPickAndImportStandaloneAssets: (
+      moveOriginals?: boolean
+    ) => Promise<ImportAssetsResult | null>;
+    onImportStandaloneAssets: (
+      sourcePaths: string[],
+      moveOriginals?: boolean
+    ) => Promise<ImportAssetsResult | null>;
     onSetLessonCoverAsset: (
       lessonId: string,
       assetId: string | null
     ) => Promise<LessonDetailModel | null>;
     onTrashPendingOriginals: () => Promise<boolean>;
     onDismissTrashOriginalsToast: () => void;
+    onDismissImportMoveNotice: () => void;
     onUnlinkAsset: (lessonId: string, assetId: string) => Promise<boolean>;
     onCreateTextAsset: (input: CreateTextAssetInput) => Promise<Asset | null>;
     onInspectAsset: (asset: Asset) => Promise<void>;
@@ -129,6 +160,7 @@
     onOpenAssetInDefaultApp: (assetId: string) => Promise<void>;
     onRevealAssetInFinder: (assetId: string) => Promise<void>;
     onSubscribeFileDrop: (handler: (event: FileDropEvent) => void) => Promise<() => void>;
+    onIsCommandKeyPressed: () => Promise<boolean>;
     resolveAssetUrl: (relativePath: string) => string;
     bundleItems: LessonSummary[];
     bundleLessonIds: string[];
@@ -156,10 +188,14 @@
     vault,
     themes,
     tags,
+    scopedAssetTags,
     lessons,
     assets,
     activeTheme,
     activeTag,
+    assetFilterTagIds,
+    assetFilterKind,
+    assetUnusedOnly,
     activeLesson,
     inspectedAsset,
     inspectedAssetLessons,
@@ -175,15 +211,21 @@
     isSavingLesson,
     isImportingAssets,
     pendingTrashOriginals,
+    importMoveNotice,
     isTrashingOriginals,
     isBusy,
     onSelectNav,
     onSelectTab,
     onSelectTag,
     onClearTagFilter,
+    onToggleAssetFilterTag,
+    onSelectAssetFilterKind,
+    onToggleAssetUnusedOnly,
+    onClearAssetFilters,
     onSearchChange,
     onClearSearch,
     onSearchAllLessons,
+    onSearchAllAssets,
     onSetViewMode,
     onOpenVault,
     onCreateVault,
@@ -205,9 +247,12 @@
     onDeleteProp,
     onPickAndImportAssets,
     onImportAssets,
+    onPickAndImportStandaloneAssets,
+    onImportStandaloneAssets,
     onSetLessonCoverAsset,
     onTrashPendingOriginals,
     onDismissTrashOriginalsToast,
+    onDismissImportMoveNotice,
     onUnlinkAsset,
     onCreateTextAsset,
     onInspectAsset,
@@ -223,6 +268,7 @@
     onOpenAssetInDefaultApp,
     onRevealAssetInFinder,
     onSubscribeFileDrop,
+    onIsCommandKeyPressed,
     resolveAssetUrl,
     bundleItems,
     bundleLessonIds,
@@ -264,7 +310,13 @@
 
   function openNewTextAssetFromAssetsTab() {
     const initialThemeIds = navSelection.kind === 'theme' ? [navSelection.themeId] : [];
-    const initialTagNames = activeTag ? [activeTag.name] : [];
+    const tagNameById = new Map(tags.map((t) => [t.id, t.name]));
+    const initialTagNames = assetFilterTagIds
+      .map((id) => tagNameById.get(id))
+      .filter((name): name is string => Boolean(name));
+    if (activeTag && !initialTagNames.includes(activeTag.name)) {
+      initialTagNames.push(activeTag.name);
+    }
     newTextAssetContext = {
       themeIds: initialThemeIds,
       tagNames: initialTagNames,
@@ -317,8 +369,51 @@
 
   const trimmedSearch = $derived(searchQuery.trim());
   const hasActiveSearch = $derived(trimmedSearch.length > 0);
-  const isScopedFilter = $derived(navSelection.kind !== 'all' || activeTag !== null);
+  const hasActiveAssetFilters = $derived(
+    assetFilterTagIds.length > 0 || assetFilterKind !== null || assetUnusedOnly
+  );
+  const isLessonScopedFilter = $derived(navSelection.kind !== 'all' || activeTag !== null);
+  const isAssetScopedFilter = $derived(navSelection.kind !== 'all' || hasActiveAssetFilters);
+  const isScopedFilter = $derived(
+    activeTab === 'assets' ? isAssetScopedFilter : isLessonScopedFilter
+  );
+
+  function formatAssetKindLabel(kind: AssetKind): string {
+    switch (kind) {
+      case 'pdf':
+        return 'PDF';
+      case 'image':
+        return 'Image';
+      case 'audio':
+        return 'Audio';
+      case 'text':
+        return 'Text';
+      case 'other':
+        return 'Other';
+    }
+  }
+
   const activeScopeLabel = $derived.by(() => {
+    if (activeTab === 'assets') {
+      const parts: string[] = [];
+      if (navSelection.kind !== 'all') {
+        parts.push(sectionHeading);
+      }
+      for (const tagId of assetFilterTagIds) {
+        const tag =
+          scopedAssetTags.find((t) => t.id === tagId) ?? tags.find((t) => t.id === tagId);
+        if (tag) {
+          parts.push(`#${tag.name}`);
+        }
+      }
+      if (assetFilterKind) {
+        parts.push(formatAssetKindLabel(assetFilterKind));
+      }
+      if (assetUnusedOnly) {
+        parts.push('Unused');
+      }
+      return parts.length > 0 ? parts.join(' · ') : sectionHeading;
+    }
     if (navSelection.kind !== 'all' && activeTag) {
       return `${sectionHeading} · #${activeTag.name}`;
     }
@@ -672,7 +767,7 @@
           {/if}
         </span>
 
-        {#if activeTag}
+        {#if activeTab === 'lessons' && activeTag}
           <span
             data-testid="active-tag-filter"
             class="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 py-0.5 pl-2 pr-1 text-xs font-medium text-amber-900"
@@ -700,8 +795,10 @@
           />
           <input
             type="search"
-            aria-label="Search Lessons"
-            placeholder="Search Lessons, notes, Props, Tags, Assets…"
+            aria-label={activeTab === 'assets' ? 'Search Assets' : 'Search Lessons'}
+            placeholder={activeTab === 'assets'
+              ? 'Search Assets, filenames, notes, Tags…'
+              : 'Search Lessons, notes, Props, Tags, Assets…'}
             value={searchQuery}
             oninput={handleSearchInput}
             onkeydown={handleSearchKeydown}
@@ -753,12 +850,17 @@
         {/if}
 
         {#if !activeLesson && activeTab === 'assets'}
+          <AddFilesSplitButton
+            variant="primary"
+            disabled={isImportingAssets}
+            onPickFiles={(moveOriginals) => onPickAndImportStandaloneAssets(moveOriginals)}
+          />
           <button
             type="button"
             onclick={openNewTextAssetFromAssetsTab}
-            class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
+            class="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-1.5 text-xs font-semibold text-amber-900 shadow-2xs transition hover:border-amber-300 hover:bg-amber-50"
           >
-            <StickyNote class="h-3.5 w-3.5" />
+            <StickyNote class="h-3.5 w-3.5 text-amber-600" />
             <span>New Text Asset</span>
           </button>
         {:else}
@@ -806,14 +908,37 @@
           Searching for <span class="font-semibold text-slate-900">"{trimmedSearch}"</span> in
           <span class="font-semibold text-slate-900">{activeScopeLabel}</span>
         </span>
-        <button
-          type="button"
-          onclick={() => void onSearchAllLessons()}
-          class="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 shadow-2xs transition hover:bg-slate-100"
-        >
-          Search All Lessons
-        </button>
+        {#if activeTab === 'assets'}
+          <button
+            type="button"
+            onclick={() => void onSearchAllAssets()}
+            class="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 shadow-2xs transition hover:bg-slate-100"
+          >
+            Search All Assets
+          </button>
+        {:else}
+          <button
+            type="button"
+            onclick={() => void onSearchAllLessons()}
+            class="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 shadow-2xs transition hover:bg-slate-100"
+          >
+            Search All Lessons
+          </button>
+        {/if}
       </div>
+    {/if}
+
+    {#if !activeLesson && activeTab === 'assets'}
+      <AssetFilterBar
+        scopedTags={scopedAssetTags}
+        selectedTagIds={assetFilterTagIds}
+        selectedKind={assetFilterKind}
+        unusedOnly={assetUnusedOnly}
+        onToggleTag={onToggleAssetFilterTag}
+        onSelectKind={onSelectAssetFilterKind}
+        onToggleUnused={onToggleAssetUnusedOnly}
+        onClearFilters={onClearAssetFilters}
+      />
     {/if}
 
     {#if errorMessage}
@@ -865,10 +990,17 @@
             {onOpenAssetInDefaultApp}
             {onRevealAssetInFinder}
             {onSubscribeFileDrop}
+            {onIsCommandKeyPressed}
             {resolveAssetUrl}
             onDismissSaveError={onDismissLessonSaveError}
           />
         {:else if activeTab === 'assets'}
+          <FileDropOverlay
+            scopeLabel={sectionHeading}
+            {onSubscribeFileDrop}
+            {onIsCommandKeyPressed}
+            onDropFiles={(paths, moveOriginals) => onImportStandaloneAssets(paths, moveOriginals)}
+          />
           {#if assets.length > 0}
             {#if viewMode === 'grid'}
               <AssetGrid
@@ -899,12 +1031,28 @@
                     <Layers class="h-7 w-7" />
                   {/if}
                 </div>
-                {#if hasActiveSearch}
+                {#if hasActiveSearch && isAssetScopedFilter}
+                  <h2 class="text-lg font-semibold text-slate-900">
+                    No matching Assets in {activeScopeLabel}
+                  </h2>
+                  <p class="mt-1.5 text-sm text-slate-500">
+                    No Assets matching "{trimmedSearch}" were found in {activeScopeLabel}. Try
+                    broadening your search across All Assets.
+                  </p>
+                {:else if hasActiveSearch}
+                  <h2 class="text-lg font-semibold text-slate-900">
+                    No matching Assets in your Vault
+                  </h2>
+                  <p class="mt-1.5 text-sm text-slate-500">
+                    No Assets matching "{trimmedSearch}" were found across titles, filenames, notes,
+                    or Tags.
+                  </p>
+                {:else if hasActiveAssetFilters}
                   <h2 class="text-lg font-semibold text-slate-900">
                     No matching Assets in {sectionHeading}
                   </h2>
                   <p class="mt-1.5 text-sm text-slate-500">
-                    No Assets matching "{trimmedSearch}" were found in {sectionHeading}.
+                    No Assets match the active filters in {sectionHeading}.
                   </p>
                 {:else if navSelection.kind === 'unassigned'}
                   <h2 class="text-lg font-semibold text-slate-900">No unassigned Assets</h2>
@@ -919,6 +1067,40 @@
                     Import files inside a Lesson or add standalone Assets to build your reusable
                     teaching library.
                   </p>
+                {/if}
+
+                {#if hasActiveSearch || hasActiveAssetFilters}
+                  <div class="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                    {#if hasActiveSearch && isAssetScopedFilter}
+                      <button
+                        type="button"
+                        onclick={() => void onSearchAllAssets()}
+                        class="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-slate-800"
+                      >
+                        <Layers class="h-3.5 w-3.5" />
+                        Search All Assets
+                      </button>
+                    {/if}
+                    {#if hasActiveSearch}
+                      <button
+                        type="button"
+                        onclick={() => void onClearSearch()}
+                        class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50"
+                      >
+                        <X class="h-3.5 w-3.5" />
+                        Clear Search
+                      </button>
+                    {:else if hasActiveAssetFilters}
+                      <button
+                        type="button"
+                        onclick={() => void onClearAssetFilters()}
+                        class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50"
+                      >
+                        <X class="h-3.5 w-3.5" />
+                        Clear Filters
+                      </button>
+                    {/if}
+                  </div>
                 {/if}
               </div>
             </div>
@@ -1107,6 +1289,39 @@
     onTrashOriginals={onTrashPendingOriginals}
     onDismiss={onDismissTrashOriginalsToast}
   />
+{:else if importMoveNotice}
+  <div
+    role="status"
+    aria-live="polite"
+    data-testid="import-move-toast"
+    class="fixed bottom-5 right-5 z-40 flex max-w-md items-center gap-3 rounded-2xl border border-amber-500/30 bg-slate-900 px-4 py-3 text-white shadow-xl"
+  >
+    <CheckCircle2 class="h-5 w-5 shrink-0 text-amber-400" />
+    <div class="min-w-0 flex-1">
+      <p class="text-xs font-medium text-white">
+        Moved {importMoveNotice.importedCount}
+        {importMoveNotice.importedCount === 1 ? 'file' : 'files'} into your Vault.
+      </p>
+      <p class="mt-0.5 text-[11px] text-slate-400">
+        {#if importMoveNotice.trashedCount > 0}
+          {importMoveNotice.trashedCount}
+          {importMoveNotice.trashedCount === 1 ? 'original was' : 'originals were'} moved to macOS
+          Trash.
+        {:else}
+          Files were already inside your Vault and left untouched.
+        {/if}
+      </p>
+    </div>
+    <button
+      type="button"
+      aria-label="Dismiss move confirmation"
+      title="Dismiss"
+      onclick={onDismissImportMoveNotice}
+      class="rounded-lg p-1 text-slate-400 transition hover:bg-white/10 hover:text-white"
+    >
+      <X class="h-4 w-4" />
+    </button>
+  </div>
 {/if}
 
 {#if newTextAssetContext}

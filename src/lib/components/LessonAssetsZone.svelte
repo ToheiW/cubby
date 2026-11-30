@@ -12,6 +12,8 @@
   import type { Asset, FileDropEvent, ImportAssetsResult, LessonDetail } from '$lib/types';
   import { formatBytes } from '$lib/utils/format';
   import AssetThumbnail from './AssetThumbnail.svelte';
+  import AddFilesSplitButton from './AddFilesSplitButton.svelte';
+  import FileDropOverlay from './FileDropOverlay.svelte';
 
   interface Props {
     lessonId: string;
@@ -19,8 +21,15 @@
     coverAssetId: string | null;
     isImporting: boolean;
     resolveAssetUrl: (relativePath: string) => string;
-    onPickAndImportAssets: (lessonId: string) => Promise<ImportAssetsResult | null>;
-    onImportAssets: (lessonId: string, sourcePaths: string[]) => Promise<ImportAssetsResult | null>;
+    onPickAndImportAssets: (
+      lessonId: string,
+      moveOriginals?: boolean
+    ) => Promise<ImportAssetsResult | null>;
+    onImportAssets: (
+      lessonId: string,
+      sourcePaths: string[],
+      moveOriginals?: boolean
+    ) => Promise<ImportAssetsResult | null>;
     onOpenNewTextAsset: () => void;
     onInspectAsset: (asset: Asset) => void;
     onSetCoverAsset: (lessonId: string, assetId: string | null) => Promise<LessonDetail | null>;
@@ -28,6 +37,7 @@
     onOpenAssetInDefaultApp: (assetId: string) => Promise<void>;
     onRevealAssetInFinder: (assetId: string) => Promise<void>;
     onSubscribeFileDrop: (handler: (event: FileDropEvent) => void) => Promise<() => void>;
+    onIsCommandKeyPressed: () => Promise<boolean>;
   }
 
   let {
@@ -45,47 +55,11 @@
     onOpenAssetInDefaultApp,
     onRevealAssetInFinder,
     onSubscribeFileDrop,
+    onIsCommandKeyPressed,
   }: Props = $props();
 
-  let isDragOver = $state(false);
   let unlinkingAssetId = $state<string | null>(null);
   let settingCoverAssetId = $state<string | null>(null);
-
-  $effect(() => {
-    const activeLessonId = lessonId;
-    let disposed = false;
-    let unlisten: (() => void) | null = null;
-
-    void onSubscribeFileDrop((event) => {
-      if (disposed) {
-        return;
-      }
-      if (event.type === 'enter' || event.type === 'over') {
-        isDragOver = true;
-      } else if (event.type === 'leave') {
-        isDragOver = false;
-      } else if (event.type === 'drop') {
-        isDragOver = false;
-        if (event.paths.length > 0) {
-          void onImportAssets(activeLessonId, event.paths);
-        }
-      }
-    }).then((fn) => {
-      if (disposed) {
-        fn();
-      } else {
-        unlisten = fn;
-      }
-    });
-
-    return () => {
-      disposed = true;
-      isDragOver = false;
-      if (unlisten) {
-        unlisten();
-      }
-    };
-  });
 
   function isVisualAsset(asset: Asset): boolean {
     return asset.kind === 'image' || asset.kind === 'pdf';
@@ -125,30 +99,25 @@
   <!-- Drop zone + native file picker -->
   <div
     data-testid="asset-drop-zone"
-    class="flex flex-col items-center justify-between gap-3 rounded-xl border-2 border-dashed px-5 py-5 transition sm:flex-row {isDragOver
-      ? 'border-emerald-400 bg-emerald-50/70'
-      : 'border-slate-200 bg-slate-50/60 hover:border-slate-300'}"
+    class="flex flex-col items-center justify-between gap-3 rounded-xl border-2 border-dashed border-slate-200 bg-slate-50/60 px-5 py-5 transition hover:border-slate-300 sm:flex-row"
   >
     <div class="flex items-center gap-3 text-left">
       <div
-        class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl {isDragOver
-          ? 'bg-emerald-100 text-emerald-700'
-          : 'bg-white text-slate-500 ring-1 ring-slate-200'}"
+        class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-slate-500 ring-1 ring-slate-200"
       >
         <Upload class="h-4 w-4" />
       </div>
       <div>
         <p class="text-sm font-medium text-slate-800">
           {#if isImporting}
-            Copying files into Vault…
-          {:else if isDragOver}
-            Drop files to copy into this Lesson
+            Importing files into Vault…
           {:else}
             Drop worksheets, images, PDFs, or audio clips here
           {/if}
         </p>
         <p class="text-xs text-slate-500">
-          Files are safely copied into your Vault with automatic duplicate renaming.
+          Copies into your Vault by default. Hold ⌘ while dropping or clicking to move originals to
+          macOS Trash.
         </p>
       </div>
     </div>
@@ -163,17 +132,20 @@
         <span>New Text Asset</span>
       </button>
 
-      <button
-        type="button"
+      <AddFilesSplitButton
         disabled={isImporting}
-        onclick={() => void onPickAndImportAssets(lessonId)}
-        class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-60"
-      >
-        <Upload class="h-3.5 w-3.5" />
-        <span>Add Files…</span>
-      </button>
+        variant="secondary"
+        onPickFiles={(moveOriginals) => onPickAndImportAssets(lessonId, moveOriginals)}
+      />
     </div>
   </div>
+
+  <FileDropOverlay
+    scopeLabel="this Lesson"
+    {onSubscribeFileDrop}
+    {onIsCommandKeyPressed}
+    onDropFiles={(paths, moveOriginals) => onImportAssets(lessonId, paths, moveOriginals)}
+  />
 
   <!-- Asset tiles grid -->
   {#if assets.length > 0}

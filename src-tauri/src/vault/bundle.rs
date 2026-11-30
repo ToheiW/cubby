@@ -7,11 +7,12 @@ use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::db::LessonDetail;
+use crate::db::{Asset, LessonDetail};
 use crate::vault::assets::split_filename;
 use crate::vault::{Vault, VaultError};
 
 const NOMINAL_TEXT_OVERHEAD_PER_LESSON_BYTES: u64 = 1024;
+const NOMINAL_TEXT_ASSET_OVERHEAD_BYTES: u64 = 256;
 const NOMINAL_CHECKLIST_OVERHEAD_BYTES: u64 = 512;
 const WEEKLY_CHECKLIST_FILENAME: &str = "00_Weekly_Prop_Checklist.txt";
 const LESSON_NOTES_FILENAME: &str = "00_Lesson_Notes.txt";
@@ -234,6 +235,38 @@ fn build_lesson_notes(lesson: &LessonDetail, theme_names: &HashMap<String, Strin
     }
     lines.push(String::new());
 
+    let notable_assets: Vec<&Asset> = lesson
+        .assets
+        .iter()
+        .filter(|asset| asset.kind == "text" || !asset.notes_markdown.trim().is_empty())
+        .collect();
+
+    if !notable_assets.is_empty() {
+        lines.push("Assets & Activity Notes".to_string());
+        lines.push("-----------------------".to_string());
+        for asset in notable_assets {
+            let heading = match asset.filename.as_deref() {
+                Some(filename) if asset.kind != "text" && asset.title != filename => {
+                    format!("### {} ({filename})", asset.title)
+                }
+                _ => format!("### {}", asset.title),
+            };
+            lines.push(heading);
+            let trimmed = asset.notes_markdown.trim();
+            if trimmed.is_empty() {
+                lines.push("(No notes)".to_string());
+            } else {
+                lines.push(
+                    asset
+                        .notes_markdown
+                        .trim_end_matches(&['\r', '\n'][..])
+                        .to_string(),
+                );
+            }
+            lines.push(String::new());
+        }
+    }
+
     to_crlf(&lines.join("\n"))
 }
 
@@ -283,7 +316,12 @@ impl Vault {
 
             for asset in &detail.assets {
                 if asset.kind == "text" {
+                    let content_bytes = (asset.title.len() + asset.notes_markdown.len()) as u64;
+                    total_bytes += content_bytes.max(NOMINAL_TEXT_ASSET_OVERHEAD_BYTES);
                     continue;
+                }
+                if !asset.notes_markdown.trim().is_empty() {
+                    total_bytes += asset.notes_markdown.len() as u64;
                 }
                 if asset.is_missing {
                     missing_assets.push(MissingAssetWarning {
@@ -844,5 +882,430 @@ mod tests {
         let entries = read_zip_entries(Path::new(&r1.zip_path));
         assert!(entries.contains_key("01_Weather_Song/present.pdf"));
         assert!(!entries.contains_key("01_Weather_Song/gone.png"));
+    }
+
+    #[test]
+    fn estimate_bundle_size_accounts_for_text_asset_overhead_without_missing_file_warnings() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("TextEstimateVault");
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Christmas Party".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson");
+
+        let baseline = vault
+            .estimate_bundle_size(&[lesson.summary.id.clone()])
+            .expect("baseline estimate");
+        assert_eq!(baseline.asset_count, 0);
+        assert!(baseline.missing_assets.is_empty());
+
+        // Link a short text-only Asset -> adds nominal text overhead, never flagged missing
+        vault
+            .db_mut()
+            .insert_asset(crate::db::CreateAssetInput {
+                id: None,
+                title: "Freeze Dance".to_string(),
+                notes_markdown: "Play music and freeze.".to_string(),
+                filename: None,
+                relative_path: None,
+                mime_type: "text/markdown".to_string(),
+                kind: "text".to_string(),
+                size_bytes: 0,
+                theme_ids: vec![],
+                tag_names: vec![],
+                lesson_id: Some(lesson.summary.id.clone()),
+            })
+            .expect("insert short text asset");
+
+        let after_short_text = vault
+            .estimate_bundle_size(&[lesson.summary.id.clone()])
+            .expect("estimate after short text");
+        assert_eq!(after_short_text.asset_count, 0);
+        assert!(after_short_text.missing_assets.is_empty());
+        assert!(
+            after_short_text.total_bytes > baseline.total_bytes,
+            "expected text asset to add nominal overhead (baseline={}, after={})",
+            baseline.total_bytes,
+            after_short_text.total_bytes
+        );
+
+        // Link a long text-only Asset (2,000 bytes) -> scales with content length
+        let long_notes = "Step ".repeat(400);
+        vault
+            .db_mut()
+            .insert_asset(crate::db::CreateAssetInput {
+                id: None,
+                title: "Detailed Game Rules".to_string(),
+                notes_markdown: long_notes.clone(),
+                filename: None,
+                relative_path: None,
+                mime_type: "text/markdown".to_string(),
+                kind: "text".to_string(),
+                size_bytes: 0,
+                theme_ids: vec![],
+                tag_names: vec![],
+                lesson_id: Some(lesson.summary.id.clone()),
+            })
+            .expect("insert long text asset");
+
+        let after_long_text = vault
+            .estimate_bundle_size(&[lesson.summary.id.clone()])
+            .expect("estimate after long text");
+        assert_eq!(after_long_text.asset_count, 0);
+        assert!(after_long_text.missing_assets.is_empty());
+        assert!(
+            after_long_text.total_bytes >= after_short_text.total_bytes + long_notes.len() as u64,
+            "expected long text asset bytes to be reflected in estimate"
+        );
+
+        // Add one present file Asset and one missing file Asset alongside the text Assets
+        let src_dir = dir.path().join("src");
+        std::fs::create_dir_all(&src_dir).expect("create src dir");
+        let present = src_dir.join("cards.pdf");
+        let missing = src_dir.join("missing_audio.mp3");
+        std::fs::write(&present, vec![b'x'; 3_000]).expect("write present");
+        std::fs::write(&missing, vec![b'y'; 1_200]).expect("write missing");
+
+        let imported = vault
+            .import_assets(&lesson.summary.id, &[present, missing])
+            .expect("import files");
+        std::fs::remove_file(
+            vault
+                .root()
+                .join(imported.assets[1].relative_path.as_deref().unwrap()),
+        )
+        .expect("remove missing file");
+
+        let final_est = vault
+            .estimate_bundle_size(&[lesson.summary.id.clone()])
+            .expect("final estimate");
+        assert_eq!(final_est.asset_count, 1);
+        assert_eq!(final_est.total_bytes, after_long_text.total_bytes + 3_000);
+        assert_eq!(final_est.missing_assets.len(), 1);
+        assert_eq!(final_est.missing_assets[0].filename, "missing_audio.mp3");
+    }
+
+    #[test]
+    fn export_bundle_renders_text_assets_and_file_asset_notes_in_crlf_notes_sheet() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("AssetNotesVault");
+        let out_dir = dir.path().join("Downloads");
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Christmas Workshop".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson");
+
+        // 1. Linked text-only Asset with multi-line Markdown notes
+        vault
+            .db_mut()
+            .insert_asset(crate::db::CreateAssetInput {
+                id: None,
+                title: "Christmas Freeze Dance".to_string(),
+                notes_markdown: "1. Play holiday music.\n2. Freeze like snowmen when paused."
+                    .to_string(),
+                filename: None,
+                relative_path: None,
+                mime_type: "text/markdown".to_string(),
+                kind: "text".to_string(),
+                size_bytes: 0,
+                theme_ids: vec![],
+                tag_names: vec![],
+                lesson_id: Some(lesson.summary.id.clone()),
+            })
+            .expect("insert text asset");
+
+        // 2. Linked text-only Asset with empty notes
+        vault
+            .db_mut()
+            .insert_asset(crate::db::CreateAssetInput {
+                id: None,
+                title: "Quick Circle Check-in".to_string(),
+                notes_markdown: String::new(),
+                filename: None,
+                relative_path: None,
+                mime_type: "text/markdown".to_string(),
+                kind: "text".to_string(),
+                size_bytes: 0,
+                theme_ids: vec![],
+                tag_names: vec![],
+                lesson_id: Some(lesson.summary.id.clone()),
+            })
+            .expect("insert empty text asset");
+
+        // 3. Linked file Asset with custom title + Markdown notes, and another unannotated file Asset
+        let src_dir = dir.path().join("src");
+        std::fs::create_dir_all(&src_dir).expect("create src dir");
+        let craft_pdf = src_dir.join("scan_04_final_v2.pdf");
+        let plain_mp3 = src_dir.join("plain_song.mp3");
+        std::fs::write(&craft_pdf, b"%PDF-1.4 craft template").expect("write craft pdf");
+        std::fs::write(&plain_mp3, b"ID3 jingle bells").expect("write plain mp3");
+
+        let imported = vault
+            .import_assets(&lesson.summary.id, &[craft_pdf, plain_mp3])
+            .expect("import file assets");
+        let craft_id = &imported.assets[0].id;
+        let plain_id = &imported.assets[1].id;
+
+        vault
+            .db()
+            .conn()
+            .execute(
+                "UPDATE assets SET title = ?1, notes_markdown = ?2 WHERE id = ?3",
+                rusqlite::params![
+                    "Paper Tree Craft Template",
+                    "- Print on A4 green cardstock\n- Pre-cut trunks for ages 3-4",
+                    craft_id
+                ],
+            )
+            .expect("annotate craft asset");
+        vault
+            .db()
+            .conn()
+            .execute(
+                "UPDATE assets SET notes_markdown = ?1 WHERE id = ?2",
+                rusqlite::params!["   \n  ", plain_id],
+            )
+            .expect("set whitespace notes on plain asset");
+
+        let result = vault
+            .export_bundle_to_dir(&[lesson.summary.id.clone()], &out_dir, "2026-11-30")
+            .expect("export bundle");
+
+        assert_eq!(result.lesson_count, 1);
+        assert_eq!(result.asset_count, 2);
+        assert!(result.missing_assets.is_empty());
+
+        let entries = read_zip_entries(Path::new(&result.zip_path));
+        // Only root checklist, 00_Lesson_Notes.txt, and the 2 file Assets (no files for text Assets)
+        assert_eq!(entries.len(), 4, "unexpected entries: {:?}", entries.keys().collect::<Vec<_>>());
+        assert_eq!(
+            entries
+                .get("01_Christmas_Workshop/scan_04_final_v2.pdf")
+                .map(Vec::as_slice),
+            Some(b"%PDF-1.4 craft template".as_slice())
+        );
+        assert_eq!(
+            entries
+                .get("01_Christmas_Workshop/plain_song.mp3")
+                .map(Vec::as_slice),
+            Some(b"ID3 jingle bells".as_slice())
+        );
+
+        let notes = String::from_utf8(
+            entries["01_Christmas_Workshop/00_Lesson_Notes.txt"].clone(),
+        )
+        .expect("utf8 notes");
+        assert_strict_crlf(&notes);
+        assert!(notes.contains("Assets & Activity Notes\r\n-----------------------\r\n"));
+        assert!(notes.contains("Christmas Freeze Dance"));
+        assert!(notes.contains("1. Play holiday music.\r\n2. Freeze like snowmen when paused."));
+        assert!(notes.contains("Quick Circle Check-in\r\n(No notes)"));
+        assert!(notes.contains("Paper Tree Craft Template (scan_04_final_v2.pdf)"));
+        assert!(notes.contains("- Print on A4 green cardstock\r\n- Pre-cut trunks for ages 3-4"));
+        assert!(
+            !notes.contains("plain_song.mp3"),
+            "unannotated file asset should not appear in Assets & Activity Notes:\n{notes}"
+        );
+    }
+
+    #[test]
+    fn export_bundle_omits_assets_and_activity_notes_when_no_text_or_annotated_assets() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("CleanNotesVault");
+        let out_dir = dir.path().join("Downloads");
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+
+        let lesson_no_assets = vault
+            .create_lesson(CreateLessonInput {
+                title: "Simple Circle Time".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson 1");
+        let lesson_plain_file = vault
+            .create_lesson(CreateLessonInput {
+                title: "Worksheet Practice".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson 2");
+
+        let src_dir = dir.path().join("src");
+        std::fs::create_dir_all(&src_dir).expect("create src dir");
+        let pdf = src_dir.join("sheet.pdf");
+        std::fs::write(&pdf, b"%PDF-1.4 plain").expect("write pdf");
+        let imported = vault
+            .import_assets(&lesson_plain_file.summary.id, &[pdf])
+            .expect("import plain pdf");
+        // Whitespace-only notes should still count as unannotated
+        vault
+            .db()
+            .conn()
+            .execute(
+                "UPDATE assets SET notes_markdown = '   \t\n  ' WHERE id = ?1",
+                rusqlite::params![imported.assets[0].id],
+            )
+            .expect("set whitespace notes");
+
+        let result = vault
+            .export_bundle_to_dir(
+                &[
+                    lesson_no_assets.summary.id.clone(),
+                    lesson_plain_file.summary.id.clone(),
+                ],
+                &out_dir,
+                "2026-11-30",
+            )
+            .expect("export bundle");
+
+        assert_eq!(result.lesson_count, 2);
+        assert_eq!(result.asset_count, 1);
+        assert!(result.missing_assets.is_empty());
+
+        let entries = read_zip_entries(Path::new(&result.zip_path));
+        let notes_1 = String::from_utf8(
+            entries["01_Simple_Circle_Time/00_Lesson_Notes.txt"].clone(),
+        )
+        .expect("utf8 notes 1");
+        let notes_2 = String::from_utf8(
+            entries["02_Worksheet_Practice/00_Lesson_Notes.txt"].clone(),
+        )
+        .expect("utf8 notes 2");
+
+        assert_strict_crlf(&notes_1);
+        assert_strict_crlf(&notes_2);
+        assert!(!notes_1.contains("Assets & Activity Notes"));
+        assert!(!notes_2.contains("Assets & Activity Notes"));
+        assert_eq!(
+            entries
+                .get("02_Worksheet_Practice/sheet.pdf")
+                .map(Vec::as_slice),
+            Some(b"%PDF-1.4 plain".as_slice())
+        );
+    }
+
+    #[test]
+    fn export_bundle_exports_shared_file_and_text_assets_into_each_lesson_folder_without_conflict()
+    {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("SharedAssetsBundleVault");
+        let out_dir = dir.path().join("Downloads");
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+
+        let morning = vault
+            .create_lesson(CreateLessonInput {
+                title: "Morning Group".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create morning lesson");
+        let afternoon = vault
+            .create_lesson(CreateLessonInput {
+                title: "Afternoon Group".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create afternoon lesson");
+
+        // Import a file Asset into Morning Group and annotate it
+        let src_dir = dir.path().join("src");
+        std::fs::create_dir_all(&src_dir).expect("create src dir");
+        let bingo_pdf = src_dir.join("bingo.pdf");
+        std::fs::write(&bingo_pdf, b"%PDF-1.4 shared bingo board").expect("write bingo");
+        let imported = vault
+            .import_assets(&morning.summary.id, &[bingo_pdf])
+            .expect("import bingo");
+        let shared_file_id = imported.assets[0].id.clone();
+
+        vault
+            .db()
+            .conn()
+            .execute(
+                "UPDATE assets SET title = ?1, notes_markdown = ?2 WHERE id = ?3",
+                rusqlite::params![
+                    "Holiday Bingo",
+                    "Call out vocabulary slowly for younger learners.",
+                    shared_file_id
+                ],
+            )
+            .expect("annotate shared file asset");
+
+        // Create a text Asset linked to Morning Group
+        let shared_text = vault
+            .db_mut()
+            .insert_asset(crate::db::CreateAssetInput {
+                id: None,
+                title: "Snowman Freeze Dance".to_string(),
+                notes_markdown: "Pause the song every 15 seconds.".to_string(),
+                filename: None,
+                relative_path: None,
+                mime_type: "text/markdown".to_string(),
+                kind: "text".to_string(),
+                size_bytes: 0,
+                theme_ids: vec![],
+                tag_names: vec![],
+                lesson_id: Some(morning.summary.id.clone()),
+            })
+            .expect("insert shared text asset");
+
+        // Link BOTH shared Assets to Afternoon Group as well
+        vault
+            .db()
+            .conn()
+            .execute(
+                "INSERT INTO lesson_assets (lesson_id, asset_id, sort_order, created_at)
+                 VALUES (?1, ?2, 0, '2026-11-30T00:00:00Z'), (?1, ?3, 1, '2026-11-30T00:00:01Z')",
+                rusqlite::params![afternoon.summary.id, shared_file_id, shared_text.id],
+            )
+            .expect("link shared assets to afternoon lesson");
+
+        // Estimate accounts for both Lessons cleanly with zero missing files
+        let estimate = vault
+            .estimate_bundle_size(&[morning.summary.id.clone(), afternoon.summary.id.clone()])
+            .expect("estimate shared bundle");
+        assert_eq!(estimate.asset_count, 2);
+        assert!(estimate.missing_assets.is_empty());
+
+        // Export ZIP: each Lesson's numbered folder gets its own copy of bingo.pdf and both notes
+        let result = vault
+            .export_bundle_to_dir(
+                &[morning.summary.id.clone(), afternoon.summary.id.clone()],
+                &out_dir,
+                "2026-11-30",
+            )
+            .expect("export shared bundle");
+
+        assert_eq!(result.lesson_count, 2);
+        assert_eq!(result.asset_count, 2);
+        assert!(result.missing_assets.is_empty());
+
+        let entries = read_zip_entries(Path::new(&result.zip_path));
+        assert_eq!(
+            entries.get("01_Morning_Group/bingo.pdf").map(Vec::as_slice),
+            Some(b"%PDF-1.4 shared bingo board".as_slice())
+        );
+        assert_eq!(
+            entries
+                .get("02_Afternoon_Group/bingo.pdf")
+                .map(Vec::as_slice),
+            Some(b"%PDF-1.4 shared bingo board".as_slice())
+        );
+
+        for folder in ["01_Morning_Group", "02_Afternoon_Group"] {
+            let notes = String::from_utf8(
+                entries[&format!("{folder}/00_Lesson_Notes.txt")].clone(),
+            )
+            .expect("utf8 notes");
+            assert_strict_crlf(&notes);
+            assert!(notes.contains("Assets & Activity Notes\r\n-----------------------\r\n"));
+            assert!(notes.contains("Holiday Bingo (bingo.pdf)"));
+            assert!(notes.contains("Call out vocabulary slowly for younger learners."));
+            assert!(notes.contains("Snowman Freeze Dance"));
+            assert!(notes.contains("Pause the song every 15 seconds."));
+        }
     }
 }
