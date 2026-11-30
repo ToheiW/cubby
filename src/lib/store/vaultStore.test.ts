@@ -48,6 +48,25 @@ describe('VaultStore', () => {
     expect(store.status).toBe('picker');
     expect(store.activeVault).toBeNull();
     expect(store.missingVaultPath).toBe('/Users/teacher/MovedVault');
+    expect(store.errorMessage).toBeNull();
+  });
+
+  it('surfaces the actual startup error instead of missing-folder notice when opening the saved vault fails', async () => {
+    const adapter = new InMemoryVaultAdapter({
+      startupError: {
+        path: '/Users/teacher/CorruptVault',
+        message: 'Database error: file is not a database',
+      },
+    });
+    const store = createVaultStore(adapter);
+
+    await store.initialize();
+
+    expect(store.status).toBe('picker');
+    expect(store.activeVault).toBeNull();
+    expect(store.missingVaultPath).toBeNull();
+    expect(store.errorMessage).toContain('/Users/teacher/CorruptVault');
+    expect(store.errorMessage).toContain('Database error: file is not a database');
   });
 
   it('creates a brand-new empty vault when the user chooses a folder', async () => {
@@ -997,5 +1016,70 @@ describe('VaultStore', () => {
     expect(store.bundleItems).toEqual([]);
     expect(store.bundleEstimate.totalBytes).toBe(0);
     expect(store.lastBundleExport).toBeNull();
+  });
+
+  it('updates queued Bundle item thumbnail when Lesson Cover Asset changes', async () => {
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/CoverVault',
+          name: 'CoverVault',
+          themeCount: 0,
+          lessonCount: 1,
+          assetCount: 2,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/CoverVault',
+      lessonsByVault: {
+        '/Users/teacher/CoverVault': [
+          {
+            id: 'l-1',
+            title: 'Autumn Leaves',
+            aimsMarkdown: '',
+            coverAssetId: 'a-1',
+            themeIds: [],
+            tags: [],
+            props: [],
+            assets: [
+              {
+                id: 'a-1',
+                lessonId: 'l-1',
+                filename: 'leaf1.png',
+                relativePath: 'assets/l-1/leaf1.png',
+                mimeType: 'image/png',
+                kind: 'image',
+                sizeBytes: 1024,
+                isMissing: false,
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+              {
+                id: 'a-2',
+                lessonId: 'l-1',
+                filename: 'leaf2.png',
+                relativePath: 'assets/l-1/leaf2.png',
+                mimeType: 'image/png',
+                kind: 'image',
+                sizeBytes: 2048,
+                isMissing: false,
+                createdAt: '2026-01-01T00:01:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+
+    const store = createVaultStore(adapter);
+    await store.initialize();
+    await store.toggleLessonInBundle(store.lessons[0]);
+    expect(store.bundleItems[0].coverAsset?.id).toBe('a-1');
+
+    await store.setLessonCoverAsset('l-1', 'a-2');
+
+    expect(store.bundleItems[0].coverAssetId).toBe('a-2');
+    expect(store.bundleItems[0].coverAsset?.id).toBe('a-2');
+    expect(store.bundleItems[0].coverAsset?.filename).toBe('leaf2.png');
   });
 });

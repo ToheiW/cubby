@@ -13,7 +13,7 @@ pub struct ImportAssetsResult {
     pub verified_original_paths: Vec<String>,
 }
 
-fn split_filename(filename: &str) -> (&str, Option<&str>) {
+pub(crate) fn split_filename(filename: &str) -> (&str, Option<&str>) {
     if let Some(dot_idx) = filename.rfind('.') {
         if dot_idx > 0 && dot_idx + 1 < filename.len() {
             return (&filename[..dot_idx], Some(&filename[dot_idx + 1..]));
