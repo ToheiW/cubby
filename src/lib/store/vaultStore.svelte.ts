@@ -6,6 +6,7 @@ import type {
   BundleExportResult,
   BundleSizeEstimate,
   BundleSizeTier,
+  CreateTextAssetInput,
   CreateThemeInput,
   FileDropEvent,
   ImportAssetsResult,
@@ -17,6 +18,7 @@ import type {
   PropItem,
   Tag,
   Theme,
+  UpdateAssetInput,
   UpdateLessonInput,
   UpdateThemeInput,
   VaultInfo,
@@ -67,6 +69,11 @@ export class VaultStore {
   lessons = $state<LessonSummary[]>([]);
   assets = $state<Asset[]>([]);
   activeLesson = $state<LessonDetail | null>(null);
+  inspectedAsset = $state<Asset | null>(null);
+  inspectedAssetLessons = $state<LessonSummary[]>([]);
+  isLoadingInspectedAssetLessons = $state(false);
+  assetSaveError = $state<string | null>(null);
+  isSavingAsset = $state(false);
   lessonSaveError = $state<string | null>(null);
   isSavingLesson = $state(false);
   isImportingAssets = $state(false);
@@ -82,6 +89,7 @@ export class VaultStore {
   bundleExportError = $state<string | null>(null);
   private lessonsRequestId = 0;
   private assetsRequestId = 0;
+  private inspectRequestId = 0;
   private scopedAssetTagsRequestId = 0;
   private bundleEstimateRequestId = 0;
 
@@ -193,6 +201,41 @@ export class VaultStore {
     );
   }
 
+  private resetInspectorState(): void {
+    this.inspectRequestId += 1;
+    this.inspectedAsset = null;
+    this.inspectedAssetLessons = [];
+    this.isLoadingInspectedAssetLessons = false;
+    this.assetSaveError = null;
+    this.isSavingAsset = false;
+  }
+
+  private syncAssetInState(updated: Asset): void {
+    if (this.inspectedAsset?.id === updated.id) {
+      this.inspectedAsset = updated;
+    }
+    this.assets = this.assets.map((asset) => (asset.id === updated.id ? updated : asset));
+    if (this.activeLesson) {
+      const hasAsset = this.activeLesson.assets.some((a) => a.id === updated.id);
+      if (hasAsset) {
+        this.activeLesson = {
+          ...this.activeLesson,
+          assets: this.activeLesson.assets.map((a) => (a.id === updated.id ? updated : a)),
+          coverAsset:
+            this.activeLesson.coverAsset?.id === updated.id
+              ? updated
+              : this.activeLesson.coverAsset,
+        };
+      }
+    }
+    this.lessons = this.lessons.map((lesson) =>
+      lesson.coverAsset?.id === updated.id ? { ...lesson, coverAsset: updated } : lesson
+    );
+    this.bundleItems = this.bundleItems.map((item) =>
+      item.coverAsset?.id === updated.id ? { ...item, coverAsset: updated } : item
+    );
+  }
+
   async initialize(): Promise<void> {
     this.status = 'loading';
     this.errorMessage = null;
@@ -206,6 +249,7 @@ export class VaultStore {
     this.lessonSaveError = null;
     this.assetFilterTagIds = [];
     this.pendingTrashOriginals = null;
+    this.resetInspectorState();
     this.importMoveNotice = null;
     this.resetBundleState();
 
@@ -269,6 +313,7 @@ export class VaultStore {
     this.assets = [];
     this.lessonSaveError = null;
     this.pendingTrashOriginals = null;
+    this.resetInspectorState();
     this.importMoveNotice = null;
     this.resetBundleState();
     await this.loadVaultData();
@@ -529,6 +574,12 @@ export class VaultStore {
           themeIds: this.activeLesson.themeIds.filter((themeId) => themeId !== id),
         };
       }
+      if (this.inspectedAsset) {
+        this.inspectedAsset = {
+          ...this.inspectedAsset,
+          themeIds: this.inspectedAsset.themeIds.filter((themeId) => themeId !== id),
+        };
+      }
       await Promise.all([
         this.refreshLessons(),
         this.refreshScopedAssetTags(),
@@ -777,6 +828,13 @@ export class VaultStore {
         await this.refreshBundleEstimate();
       }
       await this.loadVaultData();
+      if (this.inspectedAsset) {
+        this.inspectedAssetLessons = this.inspectedAssetLessons.filter((l) => l.id !== id);
+        const refreshedAsset = this.assets.find((a) => a.id === this.inspectedAsset!.id);
+        if (refreshedAsset) {
+          this.inspectedAsset = refreshedAsset;
+        }
+      }
       if (this.activeVault) {
         const allLessons = await this.adapter.listLessons({ kind: 'all' });
         this.activeVault = {
@@ -1144,6 +1202,13 @@ export class VaultStore {
           : lesson
       );
       await this.refreshAssets();
+      if (this.inspectedAsset?.id === assetId) {
+        const refreshedAsset = this.assets.find((a) => a.id === assetId);
+        if (refreshedAsset) {
+          this.inspectedAsset = refreshedAsset;
+        }
+        this.inspectedAssetLessons = await this.listAssetLessons(assetId);
+      }
       if (this.bundleItems.some((item) => item.id === lessonId)) {
         await this.refreshBundleEstimate();
       }
@@ -1154,10 +1219,147 @@ export class VaultStore {
     }
   }
 
+  async createTextAsset(input: CreateTextAssetInput): Promise<Asset | null> {
+    this.errorMessage = null;
+    try {
+      const created = await this.adapter.createTextAsset(input);
+      if (input.lessonId && this.activeLesson?.id === input.lessonId) {
+        const refreshed = await this.adapter.getLesson(input.lessonId);
+        this.activeLesson = refreshed;
+        this.syncBundleItemSummary(refreshed);
+      }
+      if (this.activeVault) {
+        this.activeVault = {
+          ...this.activeVault,
+          assetCount: this.activeVault.assetCount + 1,
+        };
+      }
+      await this.loadVaultData();
+      if (input.lessonId && this.bundleItems.some((item) => item.id === input.lessonId)) {
+        await this.refreshBundleEstimate();
+      }
+      return created;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return null;
+    }
+  }
+
+  async inspectAsset(asset: Asset): Promise<void> {
+    this.assetSaveError = null;
+    this.inspectedAsset = asset;
+    const reqId = ++this.inspectRequestId;
+    this.isLoadingInspectedAssetLessons = true;
+    try {
+      const usedIn = await this.adapter.listAssetLessons(asset.id);
+      if (reqId === this.inspectRequestId) {
+        this.inspectedAssetLessons = usedIn;
+      }
+    } catch (err) {
+      if (reqId === this.inspectRequestId) {
+        this.inspectedAssetLessons = [];
+        this.assetSaveError = formatError(err);
+      }
+    } finally {
+      if (reqId === this.inspectRequestId) {
+        this.isLoadingInspectedAssetLessons = false;
+      }
+    }
+  }
+
+  closeAssetInspector(): void {
+    this.resetInspectorState();
+  }
+
+  async jumpToLessonFromInspector(lessonId: string): Promise<void> {
+    this.closeAssetInspector();
+    this.activeTab = 'lessons';
+    await this.openLesson(lessonId);
+  }
+
+  async updateAsset(input: UpdateAssetInput): Promise<Asset | null> {
+    this.assetSaveError = null;
+    this.isSavingAsset = true;
+    try {
+      const updated = await this.adapter.updateAsset(input);
+      this.syncAssetInState(updated);
+      return updated;
+    } catch (err) {
+      this.assetSaveError = formatError(err);
+      return null;
+    } finally {
+      this.isSavingAsset = false;
+    }
+  }
+
+  async setAssetThemes(assetId: string, themeIds: string[]): Promise<Asset | null> {
+    this.assetSaveError = null;
+    this.isSavingAsset = true;
+    try {
+      const updated = await this.adapter.setAssetThemes(assetId, themeIds);
+      this.syncAssetInState(updated);
+      await Promise.all([this.refreshAssets(), this.refreshThemes()]);
+      return updated;
+    } catch (err) {
+      this.assetSaveError = formatError(err);
+      return null;
+    } finally {
+      this.isSavingAsset = false;
+    }
+  }
+
+  async attachTagToAsset(assetId: string, name: string): Promise<Asset | null> {
+    this.assetSaveError = null;
+    this.isSavingAsset = true;
+    try {
+      const updated = await this.adapter.attachTagToAsset(assetId, name);
+      this.syncAssetInState(updated);
+      await this.loadVaultData();
+      return updated;
+    } catch (err) {
+      this.assetSaveError = formatError(err);
+      return null;
+    } finally {
+      this.isSavingAsset = false;
+    }
+  }
+
+  async detachTagFromAsset(assetId: string, tagId: string): Promise<Asset | null> {
+    this.assetSaveError = null;
+    this.isSavingAsset = true;
+    try {
+      const updated = await this.adapter.detachTagFromAsset(assetId, tagId);
+      this.syncAssetInState(updated);
+      await this.loadVaultData();
+      return updated;
+    } catch (err) {
+      this.assetSaveError = formatError(err);
+      return null;
+    } finally {
+      this.isSavingAsset = false;
+    }
+  }
+
+  async listAssetLessons(assetId: string): Promise<LessonSummary[]> {
+    try {
+      return await this.adapter.listAssetLessons(assetId);
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return [];
+    }
+  }
+
+  clearAssetSaveError(): void {
+    this.assetSaveError = null;
+  }
+
   async deleteAsset(assetId: string): Promise<boolean> {
     this.errorMessage = null;
     try {
       await this.adapter.deleteAsset(assetId);
+      if (this.inspectedAsset?.id === assetId) {
+        this.closeAssetInspector();
+      }
       if (this.activeLesson) {
         const hadAsset = this.activeLesson.assets.some((a) => a.id === assetId);
         if (hadAsset) {
@@ -1174,8 +1376,6 @@ export class VaultStore {
               : lesson
           );
         }
-      } else {
-        await this.refreshLessons();
       }
       if (this.activeVault) {
         this.activeVault = {
@@ -1183,6 +1383,7 @@ export class VaultStore {
           assetCount: Math.max(0, this.activeVault.assetCount - 1),
         };
       }
+      await this.loadVaultData();
       if (this.bundleItems.length > 0) {
         if (this.activeLesson) {
           this.syncBundleItemSummary(this.activeLesson);

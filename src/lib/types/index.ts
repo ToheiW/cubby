@@ -87,6 +87,20 @@ export interface ListAssetsOptions {
   searchQuery?: string | null;
 }
 
+export interface CreateTextAssetInput {
+  title: string;
+  notesMarkdown: string;
+  themeIds: string[];
+  tagNames: string[];
+  lessonId?: string | null;
+}
+
+export interface UpdateAssetInput {
+  id: string;
+  title?: string;
+  notesMarkdown?: string;
+}
+
 export interface ImportFileAssetsInput {
   sourcePaths: string[];
   themeIds?: string[];

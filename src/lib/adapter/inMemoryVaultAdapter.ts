@@ -4,6 +4,7 @@ import type {
   BundleExportResult,
   BundleSizeEstimate,
   CreateLessonInput,
+  CreateTextAssetInput,
   CreateThemeInput,
   FileDropEvent,
   ImportAssetsResult,
@@ -17,6 +18,7 @@ import type {
   StartupVaultState,
   Tag,
   Theme,
+  UpdateAssetInput,
   UpdateLessonInput,
   UpdateThemeInput,
   VaultInfo,
@@ -1029,6 +1031,167 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     });
 
     return filtered.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  private upsertTag(vaultPath: string, rawName: string, now: string): Tag {
+    const trimmed = rawName.trim();
+    if (!trimmed) {
+      throw new Error('Tag name cannot be empty.');
+    }
+    const tags = this.getVaultTagsRef(vaultPath);
+    const existing = tags.find((t) => t.name.toLowerCase() === trimmed.toLowerCase());
+    if (existing) {
+      return existing;
+    }
+    const created: Tag = {
+      id: `tag-${this.nextId++}`,
+      name: trimmed,
+      createdAt: now,
+    };
+    tags.push(created);
+    return created;
+  }
+
+  async createTextAsset(input: CreateTextAssetInput): Promise<Asset> {
+    const vaultPath = this.requireActiveVaultPath();
+    const title = input.title.trim();
+    if (!title) {
+      throw new Error('Asset title cannot be empty.');
+    }
+
+    const now = new Date().toISOString();
+    const mergedThemes = [...input.themeIds];
+    let targetLesson: StoredLesson | undefined;
+    if (input.lessonId) {
+      targetLesson = this.getVaultLessonsRef(vaultPath).find((l) => l.id === input.lessonId);
+      if (!targetLesson) {
+        throw new Error(`Lesson not found: ${input.lessonId}`);
+      }
+      mergedThemes.push(...targetLesson.themeIds);
+    }
+
+    const assetTags: Tag[] = [];
+    for (const rawTag of input.tagNames) {
+      const trimmed = rawTag.trim();
+      if (!trimmed) {
+        continue;
+      }
+      const tag = this.upsertTag(vaultPath, trimmed, now);
+      if (!assetTags.some((t) => t.id === tag.id)) {
+        assetTags.push({ ...tag });
+      }
+    }
+    assetTags.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+
+    const assetId = `asset-${this.nextId++}`;
+    const asset: Asset = {
+      id: assetId,
+      title,
+      notesMarkdown: input.notesMarkdown,
+      filename: null,
+      relativePath: null,
+      mimeType: 'text/markdown',
+      kind: 'text',
+      sizeBytes: 0,
+      isMissing: false,
+      themeIds: this.sortThemeIds(vaultPath, mergedThemes),
+      tags: assetTags,
+      lessonIds: targetLesson ? [targetLesson.id] : [],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const vaultAssets = this.getVaultAssetsRef(vaultPath);
+    vaultAssets.push(asset);
+    if (targetLesson) {
+      targetLesson.assetIds.push(assetId);
+      targetLesson.updatedAt = now;
+    }
+
+    const vault = this.vaults.get(vaultPath);
+    if (vault) {
+      vault.assetCount = vaultAssets.length;
+    }
+
+    return this.hydrateAsset(vaultPath, asset);
+  }
+
+  async updateAsset(input: UpdateAssetInput): Promise<Asset> {
+    const vaultPath = this.requireActiveVaultPath();
+    const asset = this.getVaultAssetsRef(vaultPath).find((a) => a.id === input.id);
+    if (!asset) {
+      throw new Error(`Asset not found: ${input.id}`);
+    }
+
+    if (input.title !== undefined) {
+      const trimmed = input.title.trim();
+      if (!trimmed) {
+        throw new Error('Asset title cannot be empty.');
+      }
+      asset.title = trimmed;
+    }
+    if (input.notesMarkdown !== undefined) {
+      asset.notesMarkdown = input.notesMarkdown;
+    }
+    asset.updatedAt = new Date().toISOString();
+
+    return this.hydrateAsset(vaultPath, asset);
+  }
+
+  async setAssetThemes(assetId: string, themeIds: string[]): Promise<Asset> {
+    const vaultPath = this.requireActiveVaultPath();
+    const asset = this.getVaultAssetsRef(vaultPath).find((a) => a.id === assetId);
+    if (!asset) {
+      throw new Error(`Asset not found: ${assetId}`);
+    }
+
+    asset.themeIds = this.sortThemeIds(vaultPath, themeIds);
+    asset.updatedAt = new Date().toISOString();
+    return this.hydrateAsset(vaultPath, asset);
+  }
+
+  async attachTagToAsset(assetId: string, name: string): Promise<Asset> {
+    const vaultPath = this.requireActiveVaultPath();
+    const asset = this.getVaultAssetsRef(vaultPath).find((a) => a.id === assetId);
+    if (!asset) {
+      throw new Error(`Asset not found: ${assetId}`);
+    }
+
+    const now = new Date().toISOString();
+    const tag = this.upsertTag(vaultPath, name, now);
+    if (!asset.tags.some((t) => t.id === tag.id)) {
+      asset.tags = [...asset.tags, { ...tag }].sort((a, b) =>
+        a.name.toLowerCase().localeCompare(b.name.toLowerCase())
+      );
+    }
+    asset.updatedAt = now;
+    return this.hydrateAsset(vaultPath, asset);
+  }
+
+  async detachTagFromAsset(assetId: string, tagId: string): Promise<Asset> {
+    const vaultPath = this.requireActiveVaultPath();
+    const asset = this.getVaultAssetsRef(vaultPath).find((a) => a.id === assetId);
+    if (!asset) {
+      throw new Error(`Asset not found: ${assetId}`);
+    }
+
+    asset.tags = asset.tags.filter((t) => t.id !== tagId);
+    asset.updatedAt = new Date().toISOString();
+    this.pruneOrphanedTags(vaultPath);
+    return this.hydrateAsset(vaultPath, asset);
+  }
+
+  async listAssetLessons(assetId: string): Promise<LessonSummary[]> {
+    const vaultPath = this.requireActiveVaultPath();
+    const asset = this.getVaultAssetsRef(vaultPath).find((a) => a.id === assetId);
+    if (!asset) {
+      throw new Error(`Asset not found: ${assetId}`);
+    }
+
+    return this.getVaultLessonsRef(vaultPath)
+      .filter((l) => l.assetIds.includes(assetId))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map((l) => this.toLessonSummary(vaultPath, l));
   }
 
   async listScopedAssetTags(filter: NavSelection): Promise<Tag[]> {

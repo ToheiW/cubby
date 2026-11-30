@@ -3,6 +3,7 @@ import type {
   BundleExportResult,
   BundleSizeEstimate,
   CreateLessonInput,
+  CreateTextAssetInput,
   CreateThemeInput,
   FileDropEvent,
   ImportAssetsResult,
@@ -15,6 +16,7 @@ import type {
   StartupVaultState,
   Tag,
   Theme,
+  UpdateAssetInput,
   UpdateLessonInput,
   UpdateThemeInput,
   VaultInfo,
@@ -63,6 +65,12 @@ export interface VaultAdapter {
   deleteProp(id: string): Promise<void>;
   listAssets(options: ListAssetsOptions): Promise<Asset[]>;
   listScopedAssetTags(filter: NavSelection): Promise<Tag[]>;
+  createTextAsset(input: CreateTextAssetInput): Promise<Asset>;
+  updateAsset(input: UpdateAssetInput): Promise<Asset>;
+  setAssetThemes(assetId: string, themeIds: string[]): Promise<Asset>;
+  attachTagToAsset(assetId: string, name: string): Promise<Asset>;
+  detachTagFromAsset(assetId: string, tagId: string): Promise<Asset>;
+  listAssetLessons(assetId: string): Promise<LessonSummary[]>;
   importAssets(lessonId: string, sourcePaths: string[]): Promise<ImportAssetsResult>;
   importFileAssets(input: ImportFileAssetsInput): Promise<ImportAssetsResult>;
   linkAssetsToLesson(lessonId: string, assetIds: string[]): Promise<LessonDetail>;
