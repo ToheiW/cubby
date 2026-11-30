@@ -1194,10 +1194,18 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       }
       includedLessons += 1;
       totalBytes += 1024;
+      const textEncoder = new TextEncoder();
       const assets = this.hydrateLessonAssets(vaultPath, lesson);
       for (const asset of assets) {
         if (asset.kind === 'text') {
+          const contentBytes =
+            textEncoder.encode(asset.title).length +
+            textEncoder.encode(asset.notesMarkdown).length;
+          totalBytes += Math.max(256, contentBytes);
           continue;
+        }
+        if (asset.notesMarkdown.trim().length > 0) {
+          totalBytes += textEncoder.encode(asset.notesMarkdown).length;
         }
         if (asset.isMissing) {
           missingAssets.push({
