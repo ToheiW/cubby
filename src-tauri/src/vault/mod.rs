@@ -10,7 +10,7 @@ use thiserror::Error;
 
 use crate::db::{
     CreateLessonInput, CreateThemeInput, Database, DbError, LessonDetail, LessonFilter,
-    LessonSummary, Tag, Theme, UpdateLessonInput, UpdateThemeInput,
+    LessonSummary, PropItem, Tag, Theme, UpdateLessonInput, UpdateThemeInput,
 };
 use crate::vault::trash::{SystemTrashAdapter, TrashAdapter, TrashError};
 
@@ -215,6 +215,26 @@ impl Vault {
 
         self.db.delete_lesson(id)?;
         Ok(())
+    }
+
+    pub fn add_prop(&self, lesson_id: &str, label: &str) -> Result<PropItem, VaultError> {
+        Ok(self.db.add_prop(lesson_id, label)?)
+    }
+
+    pub fn update_prop(&self, id: &str, label: &str) -> Result<PropItem, VaultError> {
+        Ok(self.db.update_prop(id, label)?)
+    }
+
+    pub fn reorder_props(
+        &mut self,
+        lesson_id: &str,
+        ordered_ids: &[String],
+    ) -> Result<Vec<PropItem>, VaultError> {
+        Ok(self.db.reorder_props(lesson_id, ordered_ids)?)
+    }
+
+    pub fn delete_prop(&self, id: &str) -> Result<(), VaultError> {
+        Ok(self.db.delete_prop(id)?)
     }
 }
 
@@ -632,5 +652,130 @@ mod tests {
         let ids: Vec<&str> = craft_lessons.iter().map(|l| l.id.as_str()).collect();
         assert!(ids.contains(&lesson_a_id.as_str()));
         assert!(ids.contains(&lesson_b_id.as_str()));
+    }
+
+    #[test]
+    fn aims_markdown_round_trips_faithfully_across_vault_reopen() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("MarkdownRoundTripVault");
+
+        let markdown = concat!(
+            "# Exploring Weather\n\n",
+            "Focus on **rain** and *wind* vocabulary.\n\n",
+            "- Sing the rain song\n",
+            "- Tap fingers on desks\n\n",
+            "1. Listen to storm audio\n",
+            "2. Draw cloud shapes\n"
+        );
+
+        let lesson_id = {
+            let mut vault = Vault::create(&vault_root).expect("create vault");
+            let created = vault
+                .create_lesson(CreateLessonInput {
+                    title: "Rainstorm Sounds".to_string(),
+                    theme_ids: vec![],
+                })
+                .expect("create lesson");
+
+            let updated = vault
+                .update_lesson(UpdateLessonInput {
+                    id: created.summary.id.clone(),
+                    title: None,
+                    aims_markdown: Some(markdown.to_string()),
+                })
+                .expect("save aims_markdown");
+            assert_eq!(updated.summary.aims_markdown, markdown);
+
+            created.summary.id
+        };
+
+        let reopened = Vault::open(&vault_root).expect("reopen vault");
+        let fetched = reopened.get_lesson(&lesson_id).expect("get lesson");
+        assert_eq!(fetched.summary.title, "Rainstorm Sounds");
+        assert_eq!(fetched.summary.aims_markdown, markdown);
+
+        let listed = reopened
+            .list_lessons(LessonFilter::All, None)
+            .expect("list lessons");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].aims_markdown, markdown);
+    }
+
+    #[test]
+    fn props_crud_and_reorder_persist_across_vault_reopen() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("PropsVault");
+
+        let lesson_id = {
+            let mut vault = Vault::create(&vault_root).expect("create vault");
+            let lesson = vault
+                .create_lesson(CreateLessonInput {
+                    title: "Rhythm Circle".to_string(),
+                    theme_ids: vec![],
+                })
+                .expect("create lesson");
+
+            let p1 = vault
+                .add_prop(&lesson.summary.id, "Tambourine")
+                .expect("add p1");
+            let p2 = vault
+                .add_prop(&lesson.summary.id, "Bongo Drums")
+                .expect("add p2");
+            let p3 = vault
+                .add_prop(&lesson.summary.id, "Blindfolds")
+                .expect("add p3");
+
+            let renamed = vault
+                .update_prop(&p2.id, "Hand Bongo Drums")
+                .expect("update p2");
+            assert_eq!(renamed.label, "Hand Bongo Drums");
+
+            let reordered = vault
+                .reorder_props(&lesson.summary.id, &[p3.id.clone(), p1.id.clone(), p2.id.clone()])
+                .expect("reorder props");
+            let labels: Vec<&str> = reordered.iter().map(|p| p.label.as_str()).collect();
+            assert_eq!(labels, vec!["Blindfolds", "Tambourine", "Hand Bongo Drums"]);
+
+            vault.delete_prop(&p1.id).expect("delete p1");
+
+            lesson.summary.id
+        };
+
+        let reopened = Vault::open(&vault_root).expect("reopen vault");
+        let detail = reopened.get_lesson(&lesson_id).expect("get lesson");
+        let labels: Vec<&str> = detail.props.iter().map(|p| p.label.as_str()).collect();
+        assert_eq!(labels, vec!["Blindfolds", "Hand Bongo Drums"]);
+    }
+
+    #[test]
+    fn deleting_lesson_through_vault_cascades_its_props() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("CascadePropsVault");
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Listening Walk".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson");
+
+        vault
+            .add_prop(&lesson.summary.id, "Tambourine")
+            .expect("add p1");
+        vault
+            .add_prop(&lesson.summary.id, "Blindfolds")
+            .expect("add p2");
+
+        vault
+            .delete_lesson(&lesson.summary.id)
+            .expect("delete lesson");
+
+        let remaining_props: i64 = vault
+            .db()
+            .conn()
+            .query_row("SELECT COUNT(*) FROM props", [], |row| row.get(0))
+            .expect("count remaining props");
+        assert_eq!(remaining_props, 0);
     }
 }

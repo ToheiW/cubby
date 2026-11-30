@@ -4,6 +4,7 @@ import type {
   LessonDetail,
   LessonSummary,
   NavSelection,
+  PropItem,
   Tag,
   Theme,
   UpdateLessonInput,
@@ -441,6 +442,115 @@ export class VaultStore {
     } catch (err) {
       this.errorMessage = formatError(err);
       return false;
+    }
+  }
+
+  async addProp(lessonId: string, label: string): Promise<PropItem | null> {
+    this.lessonSaveError = null;
+    this.isSavingLesson = true;
+    try {
+      const created = await this.adapter.addProp(lessonId, label);
+      if (this.activeLesson?.id === lessonId) {
+        this.activeLesson = {
+          ...this.activeLesson,
+          props: [...this.activeLesson.props, created].sort((a, b) => a.sortOrder - b.sortOrder),
+        };
+      }
+      return created;
+    } catch (err) {
+      this.lessonSaveError = formatError(err);
+      return null;
+    } finally {
+      this.isSavingLesson = false;
+    }
+  }
+
+  async updateProp(id: string, label: string): Promise<PropItem | null> {
+    this.lessonSaveError = null;
+    this.isSavingLesson = true;
+    try {
+      const updated = await this.adapter.updateProp(id, label);
+      if (this.activeLesson?.id === updated.lessonId) {
+        this.activeLesson = {
+          ...this.activeLesson,
+          props: this.activeLesson.props.map((prop) => (prop.id === updated.id ? updated : prop)),
+        };
+      }
+      return updated;
+    } catch (err) {
+      this.lessonSaveError = formatError(err);
+      return null;
+    } finally {
+      this.isSavingLesson = false;
+    }
+  }
+
+  async reorderProps(lessonId: string, orderedIds: string[]): Promise<boolean> {
+    this.lessonSaveError = null;
+    this.isSavingLesson = true;
+    const previousProps =
+      this.activeLesson?.id === lessonId ? [...this.activeLesson.props] : null;
+
+    if (this.activeLesson?.id === lessonId) {
+      const byId = new Map(this.activeLesson.props.map((prop) => [prop.id, prop]));
+      const optimistic: PropItem[] = [];
+      for (const id of orderedIds) {
+        const found = byId.get(id);
+        if (found && !optimistic.includes(found)) {
+          optimistic.push(found);
+        }
+      }
+      for (const prop of this.activeLesson.props) {
+        if (!optimistic.includes(prop)) {
+          optimistic.push(prop);
+        }
+      }
+      this.activeLesson = {
+        ...this.activeLesson,
+        props: optimistic.map((prop, idx) => ({ ...prop, sortOrder: idx })),
+      };
+    }
+
+    try {
+      const reordered = await this.adapter.reorderProps(lessonId, orderedIds);
+      if (this.activeLesson?.id === lessonId) {
+        this.activeLesson = {
+          ...this.activeLesson,
+          props: reordered,
+        };
+      }
+      return true;
+    } catch (err) {
+      if (this.activeLesson?.id === lessonId && previousProps) {
+        this.activeLesson = {
+          ...this.activeLesson,
+          props: previousProps,
+        };
+      }
+      this.lessonSaveError = formatError(err);
+      return false;
+    } finally {
+      this.isSavingLesson = false;
+    }
+  }
+
+  async deleteProp(id: string): Promise<boolean> {
+    this.lessonSaveError = null;
+    this.isSavingLesson = true;
+    try {
+      await this.adapter.deleteProp(id);
+      if (this.activeLesson) {
+        this.activeLesson = {
+          ...this.activeLesson,
+          props: this.activeLesson.props.filter((prop) => prop.id !== id),
+        };
+      }
+      return true;
+    } catch (err) {
+      this.lessonSaveError = formatError(err);
+      return false;
+    } finally {
+      this.isSavingLesson = false;
     }
   }
 

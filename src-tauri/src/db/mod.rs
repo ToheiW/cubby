@@ -1,5 +1,6 @@
 mod lessons;
 mod migrations;
+mod props;
 mod tags;
 mod themes;
 
@@ -9,9 +10,9 @@ use rusqlite::Connection;
 use thiserror::Error;
 
 pub use lessons::{
-    Asset, CreateLessonInput, LessonDetail, LessonFilter, LessonSummary, PropItem,
-    UpdateLessonInput,
+    Asset, CreateLessonInput, LessonDetail, LessonFilter, LessonSummary, UpdateLessonInput,
 };
+pub use props::PropItem;
 pub use tags::Tag;
 pub use themes::{CreateThemeInput, Theme, UpdateThemeInput};
 

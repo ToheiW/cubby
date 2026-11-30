@@ -302,5 +302,24 @@ export function createTauriVaultAdapter(): VaultAdapter {
       });
       return mapLessonDetail(raw);
     },
+
+    async addProp(lessonId: string, label: string): Promise<PropItem> {
+      const raw = await invoke<RawPropItem>('add_prop', { lessonId, label });
+      return mapPropItem(raw);
+    },
+
+    async updateProp(id: string, label: string): Promise<PropItem> {
+      const raw = await invoke<RawPropItem>('update_prop', { id, label });
+      return mapPropItem(raw);
+    },
+
+    async reorderProps(lessonId: string, orderedIds: string[]): Promise<PropItem[]> {
+      const raw = await invoke<RawPropItem[]>('reorder_props', { lessonId, orderedIds });
+      return raw.map(mapPropItem);
+    },
+
+    async deleteProp(id: string): Promise<void> {
+      await invoke<void>('delete_prop', { id });
+    },
   };
 }

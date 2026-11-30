@@ -10,9 +10,11 @@
     Trash2,
     X,
   } from 'lucide-svelte';
-  import type { LessonDetail, Tag, Theme, UpdateLessonInput } from '$lib/types';
+  import type { LessonDetail, PropItem, Tag, Theme, UpdateLessonInput } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import DeleteLessonDialog from './DeleteLessonDialog.svelte';
+  import LessonNotesEditor from './LessonNotesEditor.svelte';
+  import LessonPropsList from './LessonPropsList.svelte';
   import LessonTagPicker from './LessonTagPicker.svelte';
   import ThemeIcon from './ThemeIcon.svelte';
 
@@ -29,6 +31,10 @@
     onAttachTag: (lessonId: string, name: string) => Promise<LessonDetail | null>;
     onDetachTag: (lessonId: string, tagId: string) => Promise<LessonDetail | null>;
     onDeleteLesson: (id: string) => Promise<boolean>;
+    onAddProp: (lessonId: string, label: string) => Promise<PropItem | null>;
+    onUpdateProp: (id: string, label: string) => Promise<PropItem | null>;
+    onReorderProps: (lessonId: string, orderedIds: string[]) => Promise<boolean>;
+    onDeleteProp: (id: string) => Promise<boolean>;
     onDismissSaveError: () => void;
   }
 
@@ -45,6 +51,10 @@
     onAttachTag,
     onDetachTag,
     onDeleteLesson,
+    onAddProp,
+    onUpdateProp,
+    onReorderProps,
+    onDeleteProp,
     onDismissSaveError,
   }: Props = $props();
 
@@ -55,6 +65,7 @@
   let lastPersistedTitle = $state('');
   let themePickerOpen = $state(false);
   let deleteDialogOpen = $state(false);
+  let notesEditorRef: LessonNotesEditor | null = $state(null);
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Keep draftTitle synced whenever the user opens a different Lesson
@@ -133,8 +144,22 @@
     await onSetLessonThemes(lesson.id, nextIds);
   }
 
+  async function handleSaveNotes(lessonId: string, aimsMarkdown: string) {
+    await onUpdateLesson({ id: lessonId, aimsMarkdown });
+  }
+
+  function handleBack() {
+    if (debounceTimer) {
+      clearPendingTimer();
+      void persistTitle(lesson.id, draftTitle);
+    }
+    notesEditorRef?.flush();
+    onBack();
+  }
+
   async function handleConfirmDelete() {
     clearPendingTimer();
+    notesEditorRef?.cancelPending();
     const deleted = await onDeleteLesson(lesson.id);
     if (deleted) {
       deleteDialogOpen = false;
@@ -147,7 +172,7 @@
   <div class="flex items-center justify-between gap-3">
     <button
       type="button"
-      onclick={onBack}
+      onclick={handleBack}
       class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-200/70 hover:text-slate-900"
     >
       <ArrowLeft class="h-3.5 w-3.5" />
@@ -289,7 +314,7 @@
 
     <!-- Placeholder regions cleanly structured for Tickets 04, 05, 06, 07 -->
     <div class="mt-6 space-y-8">
-      <!-- Learning Aims & Notes (Ticket 04: TipTap WYSIWYG Markdown editor) -->
+      <!-- Learning Aims & Notes (TipTap WYSIWYG Markdown editor) -->
       <section aria-labelledby="section-aims-heading" data-slot="lesson-aims">
         <div class="mb-2.5 flex items-center gap-2">
           <FileText class="h-4 w-4 text-slate-400" />
@@ -297,14 +322,15 @@
             Learning Aims &amp; Notes
           </h2>
         </div>
-        <div
-          class="min-h-[110px] rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-4 text-sm text-slate-400"
-        >
-          Learning aims, activity steps, and teaching notes will appear here.
-        </div>
+        <LessonNotesEditor
+          bind:this={notesEditorRef}
+          lessonId={lesson.id}
+          markdown={lesson.aimsMarkdown}
+          onSave={handleSaveNotes}
+        />
       </section>
 
-      <!-- Physical Props (Ticket 04: stateless Props list — no persistent checkboxes) -->
+      <!-- Physical Props (Ticket 05: stateless Props list — no persistent checkboxes) -->
       <section aria-labelledby="section-props-heading" data-slot="lesson-props">
         <div class="mb-2.5 flex items-center gap-2">
           <Package class="h-4 w-4 text-slate-400" />
@@ -312,11 +338,14 @@
             Physical Props
           </h2>
         </div>
-        <div
-          class="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-4 text-sm text-slate-400"
-        >
-          Required classroom Props (stateless list) will appear here.
-        </div>
+        <LessonPropsList
+          lessonId={lesson.id}
+          propsList={lesson.props}
+          {onAddProp}
+          {onUpdateProp}
+          {onReorderProps}
+          {onDeleteProp}
+        />
       </section>
 
       <!-- Assets (Ticket 05/06: Drag & Drop Asset Zone + tiles + Quick Preview) -->

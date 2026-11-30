@@ -435,4 +435,83 @@ describe('VaultStore', () => {
     expect(store.activeTag).toBeNull();
     expect(store.lessons.length).toBe(2);
   });
+
+  it('adds, edits, reorders, deletes, and cascades stateless Props on a Lesson', async () => {
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/SpringVault',
+          name: 'SpringVault',
+          themeCount: 0,
+          lessonCount: 0,
+          assetCount: 0,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/SpringVault',
+    });
+    const store = createVaultStore(adapter);
+    await store.initialize();
+
+    const lesson = await store.createNewLesson();
+    expect(lesson).not.toBeNull();
+    expect(store.activeLesson?.props).toEqual([]);
+
+    // Add 3 Props in order
+    const p1 = await store.addProp(lesson!.id, '  Tambourine  ');
+    const p2 = await store.addProp(lesson!.id, 'Bongo Drums');
+    const p3 = await store.addProp(lesson!.id, 'Blindfolds');
+    expect(p1?.label).toBe('Tambourine');
+    expect(store.activeLesson?.props.map((p) => p.label)).toEqual([
+      'Tambourine',
+      'Bongo Drums',
+      'Blindfolds',
+    ]);
+    expect(store.activeLesson?.props.map((p) => p.sortOrder)).toEqual([0, 1, 2]);
+
+    // Reject blank Prop label and surface error
+    const blank = await store.addProp(lesson!.id, '   ');
+    expect(blank).toBeNull();
+    expect(store.lessonSaveError).toMatch(/empty/i);
+
+    // Edit Prop inline
+    const updated = await store.updateProp(p2!.id, 'Hand Bongo Drums');
+    expect(updated?.label).toBe('Hand Bongo Drums');
+    expect(store.activeLesson?.props.map((p) => p.label)).toEqual([
+      'Tambourine',
+      'Hand Bongo Drums',
+      'Blindfolds',
+    ]);
+    expect(store.lessonSaveError).toBeNull();
+
+    // Reorder Props and verify persistence across reload
+    const reordered = await store.reorderProps(lesson!.id, [p3!.id, p1!.id, p2!.id]);
+    expect(reordered).toBe(true);
+    expect(store.activeLesson?.props.map((p) => p.label)).toEqual([
+      'Blindfolds',
+      'Tambourine',
+      'Hand Bongo Drums',
+    ]);
+
+    const reloadedStore = createVaultStore(adapter);
+    await reloadedStore.initialize();
+    await reloadedStore.openLesson(lesson!.id);
+    expect(reloadedStore.activeLesson?.props.map((p) => p.label)).toEqual([
+      'Blindfolds',
+      'Tambourine',
+      'Hand Bongo Drums',
+    ]);
+
+    // Delete a single Prop
+    const deletedProp = await store.deleteProp(p1!.id);
+    expect(deletedProp).toBe(true);
+    expect(store.activeLesson?.props.map((p) => p.label)).toEqual([
+      'Blindfolds',
+      'Hand Bongo Drums',
+    ]);
+
+    // Deleting the Lesson cascades and removes its Props
+    const deletedLesson = await store.deleteLesson(lesson!.id);
+    expect(deletedLesson).toBe(true);
+    await expect(adapter.getLesson(lesson!.id)).rejects.toThrow(/not found/i);
+  });
 });

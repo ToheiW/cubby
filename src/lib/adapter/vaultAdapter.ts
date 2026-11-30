@@ -4,6 +4,7 @@ import type {
   LessonDetail,
   LessonSummary,
   NavSelection,
+  PropItem,
   StartupVaultState,
   Tag,
   Theme,
@@ -36,4 +37,8 @@ export interface VaultAdapter {
   listTags(): Promise<Tag[]>;
   attachTagToLesson(lessonId: string, name: string): Promise<LessonDetail>;
   detachTagFromLesson(lessonId: string, tagId: string): Promise<LessonDetail>;
+  addProp(lessonId: string, label: string): Promise<PropItem>;
+  updateProp(id: string, label: string): Promise<PropItem>;
+  reorderProps(lessonId: string, orderedIds: string[]): Promise<PropItem[]>;
+  deleteProp(id: string): Promise<void>;
 }

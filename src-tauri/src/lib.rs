@@ -38,6 +38,10 @@ pub fn run() {
             tauri_cmd::list_tags,
             tauri_cmd::attach_tag_to_lesson,
             tauri_cmd::detach_tag_from_lesson,
+            tauri_cmd::add_prop,
+            tauri_cmd::update_prop,
+            tauri_cmd::reorder_props,
+            tauri_cmd::delete_prop,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Lesson Asset & Prep Vault");

@@ -57,6 +57,10 @@
     onAttachTag={(lessonId, name) => vaultStore.attachTagToLesson(lessonId, name)}
     onDetachTag={(lessonId, tagId) => vaultStore.detachTagFromLesson(lessonId, tagId)}
     onDeleteLesson={(id) => vaultStore.deleteLesson(id)}
+    onAddProp={(lessonId, label) => vaultStore.addProp(lessonId, label)}
+    onUpdateProp={(id, label) => vaultStore.updateProp(id, label)}
+    onReorderProps={(lessonId, orderedIds) => vaultStore.reorderProps(lessonId, orderedIds)}
+    onDeleteProp={(id) => vaultStore.deleteProp(id)}
     onDismissError={() => vaultStore.clearError()}
     onDismissLessonSaveError={() => vaultStore.clearLessonSaveError()}
   />
