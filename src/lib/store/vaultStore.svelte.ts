@@ -62,6 +62,8 @@ export class VaultStore {
   assetFilterTagIds = $state<string[]>([]);
   assetFilterKind = $state<AssetKind | null>(null);
   assetUnusedOnly = $state(false);
+  selectedAssetIds = $state<string[]>([]);
+  isRunningBulkAction = $state(false);
   searchQuery = $state('');
   lessons = $state<LessonSummary[]>([]);
   assets = $state<Asset[]>([]);
@@ -198,6 +200,7 @@ export class VaultStore {
     this.assetFilterTagIds = [];
     this.assetFilterKind = null;
     this.assetUnusedOnly = false;
+    this.selectedAssetIds = [];
     this.activeLesson = null;
     this.lessonSaveError = null;
     this.pendingTrashOriginals = null;
@@ -258,6 +261,7 @@ export class VaultStore {
     this.assetFilterTagIds = [];
     this.assetFilterKind = null;
     this.assetUnusedOnly = false;
+    this.selectedAssetIds = [];
     this.activeLesson = null;
     this.assets = [];
     this.lessonSaveError = null;
@@ -435,6 +439,119 @@ export class VaultStore {
     this.assetFilterKind = null;
     this.assetUnusedOnly = false;
     await this.refreshAssets();
+  }
+
+  toggleAssetSelection(assetId: string): void {
+    if (this.selectedAssetIds.includes(assetId)) {
+      this.selectedAssetIds = this.selectedAssetIds.filter((id) => id !== assetId);
+    } else {
+      this.selectedAssetIds = [...this.selectedAssetIds, assetId];
+    }
+  }
+
+  clearSelectedAssets(): void {
+    this.selectedAssetIds = [];
+  }
+
+  async listAllLessons(): Promise<LessonSummary[]> {
+    if (!this.activeVault) {
+      return [];
+    }
+    try {
+      return await this.adapter.listLessons({ kind: 'all' });
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return [];
+    }
+  }
+
+  async createLessonFromSelectedAssets(): Promise<LessonDetail | null> {
+    if (this.selectedAssetIds.length === 0) {
+      return null;
+    }
+    this.errorMessage = null;
+    this.lessonSaveError = null;
+    this.isRunningBulkAction = true;
+    try {
+      const themeIds =
+        this.navSelection.kind === 'theme'
+          ? [this.navSelection.themeId]
+          : this.navSelection.kind === 'unassigned'
+            ? []
+            : null;
+      const created = await this.adapter.createLessonFromAssets(this.selectedAssetIds, themeIds);
+      this.selectedAssetIds = [];
+      this.activeLesson = created;
+      await this.loadVaultData();
+      if (this.activeVault) {
+        const allLessons = await this.adapter.listLessons({ kind: 'all' });
+        this.activeVault = {
+          ...this.activeVault,
+          lessonCount: allLessons.length,
+        };
+      }
+      return created;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return null;
+    } finally {
+      this.isRunningBulkAction = false;
+    }
+  }
+
+  async linkSelectedAssetsToLesson(lessonId: string): Promise<LessonDetail | null> {
+    if (this.selectedAssetIds.length === 0) {
+      return null;
+    }
+    this.errorMessage = null;
+    this.isRunningBulkAction = true;
+    try {
+      const updated = await this.adapter.linkAssetsToLesson(lessonId, this.selectedAssetIds);
+      this.selectedAssetIds = [];
+      if (this.activeLesson?.id === updated.id) {
+        this.activeLesson = updated;
+      }
+      this.syncBundleItemSummary(updated);
+      if (this.bundleItems.some((item) => item.id === lessonId)) {
+        await this.refreshBundleEstimate();
+      }
+      await this.loadVaultData();
+      return updated;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return null;
+    } finally {
+      this.isRunningBulkAction = false;
+    }
+  }
+
+  async bulkAddAssetMetadata(tagNames: string[], themeIds: string[]): Promise<boolean> {
+    if (this.selectedAssetIds.length === 0) {
+      return false;
+    }
+    const cleanTags = tagNames.map((t) => t.trim()).filter((t) => t.length > 0);
+    const cleanThemes = Array.from(new Set(themeIds.filter((id) => id.trim().length > 0)));
+    if (cleanTags.length === 0 && cleanThemes.length === 0) {
+      return false;
+    }
+
+    this.errorMessage = null;
+    this.isRunningBulkAction = true;
+    try {
+      if (cleanTags.length > 0) {
+        await this.adapter.bulkAddAssetTags(this.selectedAssetIds, cleanTags);
+      }
+      if (cleanThemes.length > 0) {
+        await this.adapter.bulkAddAssetThemes(this.selectedAssetIds, cleanThemes);
+      }
+      await this.loadVaultData();
+      return true;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return false;
+    } finally {
+      this.isRunningBulkAction = false;
+    }
   }
 
   async createTheme(input: CreateThemeInput): Promise<Theme | null> {
@@ -1016,6 +1133,9 @@ export class VaultStore {
     this.errorMessage = null;
     try {
       await this.adapter.deleteAsset(assetId);
+      if (this.selectedAssetIds.includes(assetId)) {
+        this.selectedAssetIds = this.selectedAssetIds.filter((id) => id !== assetId);
+      }
       if (this.activeLesson) {
         const hadAsset = this.activeLesson.assets.some((a) => a.id === assetId);
         if (hadAsset) {

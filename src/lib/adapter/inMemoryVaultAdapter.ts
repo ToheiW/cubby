@@ -756,6 +756,73 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     return this.toLessonDetail(vaultPath, lesson);
   }
 
+  async createLessonFromAssets(
+    assetIds: string[],
+    themeIds?: string[] | null
+  ): Promise<LessonDetail> {
+    const vaultPath = this.requireActiveVaultPath();
+    const uniqueAssetIds = Array.from(new Set(assetIds));
+    if (uniqueAssetIds.length === 0) {
+      throw new Error('Select at least one Asset to create a Lesson.');
+    }
+
+    const vaultAssets = this.getVaultAssetsRef(vaultPath);
+    const selectedAssets: Asset[] = [];
+    for (const id of uniqueAssetIds) {
+      const found = vaultAssets.find((a) => a.id === id);
+      if (!found) {
+        throw new Error(`Asset not found: ${id}`);
+      }
+      selectedAssets.push(found);
+    }
+
+    let resolvedThemeIds: string[];
+    if (themeIds !== undefined && themeIds !== null) {
+      resolvedThemeIds = this.sortThemeIds(vaultPath, themeIds);
+    } else {
+      const firstThemes = this.sortThemeIds(vaultPath, selectedAssets[0].themeIds);
+      resolvedThemeIds = firstThemes.filter((tid) =>
+        selectedAssets.slice(1).every((asset) => asset.themeIds.includes(tid))
+      );
+    }
+
+    const firstVisual = selectedAssets.find((a) => isVisualKind(a.kind));
+    const tagMap = new Map<string, Tag>();
+    for (const asset of selectedAssets) {
+      for (const tag of asset.tags) {
+        if (!tagMap.has(tag.id)) {
+          tagMap.set(tag.id, { ...tag });
+        }
+      }
+    }
+    const unionTags = Array.from(tagMap.values()).sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+    );
+
+    const lessons = this.getVaultLessonsRef(vaultPath);
+    const now = new Date().toISOString();
+    const lesson: StoredLesson = {
+      id: `lesson-${this.nextId++}`,
+      title: 'Untitled Lesson',
+      aimsMarkdown: '',
+      coverAssetId: firstVisual ? firstVisual.id : null,
+      themeIds: resolvedThemeIds,
+      tags: unionTags,
+      props: [],
+      assetIds: uniqueAssetIds,
+      createdAt: now,
+      updatedAt: now,
+    };
+    lessons.push(lesson);
+
+    const vault = this.vaults.get(vaultPath);
+    if (vault) {
+      vault.lessonCount = lessons.length;
+    }
+
+    return this.toLessonDetail(vaultPath, lesson);
+  }
+
   async updateLesson(input: UpdateLessonInput): Promise<LessonDetail> {
     const vaultPath = this.requireActiveVaultPath();
     if (this.updateLessonError) {
@@ -1114,6 +1181,139 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       assets: created,
       verifiedOriginalPaths,
     };
+  }
+
+  async linkAssetsToLesson(lessonId: string, assetIds: string[]): Promise<LessonDetail> {
+    const vaultPath = this.requireActiveVaultPath();
+    const lesson = this.getVaultLessonsRef(vaultPath).find((l) => l.id === lessonId);
+    if (!lesson) {
+      throw new Error(`Lesson not found: ${lessonId}`);
+    }
+
+    const uniqueAssetIds = Array.from(new Set(assetIds));
+    if (uniqueAssetIds.length === 0) {
+      return this.toLessonDetail(vaultPath, lesson);
+    }
+
+    const vaultAssets = this.getVaultAssetsRef(vaultPath);
+    const selectedAssets: Asset[] = [];
+    for (const id of uniqueAssetIds) {
+      const found = vaultAssets.find((a) => a.id === id);
+      if (!found) {
+        throw new Error(`Asset not found: ${id}`);
+      }
+      selectedAssets.push(found);
+    }
+
+    const existingCover = resolveCoverAsset(
+      this.hydrateLessonAssets(vaultPath, lesson),
+      lesson.coverAssetId
+    );
+    for (const id of uniqueAssetIds) {
+      if (!lesson.assetIds.includes(id)) {
+        lesson.assetIds.push(id);
+      }
+    }
+    if (!existingCover) {
+      const firstVisual = selectedAssets.find((a) => isVisualKind(a.kind));
+      if (firstVisual) {
+        lesson.coverAssetId = firstVisual.id;
+      }
+    }
+    lesson.updatedAt = new Date().toISOString();
+
+    return this.toLessonDetail(vaultPath, lesson);
+  }
+
+  async bulkAddAssetTags(assetIds: string[], tagNames: string[]): Promise<Asset[]> {
+    const vaultPath = this.requireActiveVaultPath();
+    const uniqueAssetIds = Array.from(new Set(assetIds));
+    if (uniqueAssetIds.length === 0) {
+      return [];
+    }
+
+    const normalizedNames: string[] = [];
+    for (const raw of tagNames) {
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        continue;
+      }
+      if (!normalizedNames.some((n) => n.toLowerCase() === trimmed.toLowerCase())) {
+        normalizedNames.push(trimmed);
+      }
+    }
+    if (normalizedNames.length === 0) {
+      throw new Error('Provide at least one Tag name.');
+    }
+
+    const vaultAssets = this.getVaultAssetsRef(vaultPath);
+    const targets: Asset[] = [];
+    for (const id of uniqueAssetIds) {
+      const found = vaultAssets.find((a) => a.id === id);
+      if (!found) {
+        throw new Error(`Asset not found: ${id}`);
+      }
+      targets.push(found);
+    }
+
+    const vaultTags = this.getVaultTagsRef(vaultPath);
+    const now = new Date().toISOString();
+    const resolvedTags: Tag[] = [];
+    for (const name of normalizedNames) {
+      let existing = vaultTags.find((t) => t.name.toLowerCase() === name.toLowerCase());
+      if (!existing) {
+        existing = {
+          id: `tag-${this.nextId++}`,
+          name,
+          createdAt: now,
+        };
+        vaultTags.push(existing);
+      }
+      resolvedTags.push(existing);
+    }
+
+    for (const asset of targets) {
+      for (const tag of resolvedTags) {
+        if (!asset.tags.some((t) => t.id === tag.id)) {
+          asset.tags.push({ ...tag });
+        }
+      }
+      asset.tags.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+      asset.updatedAt = now;
+    }
+
+    return targets.map((asset) => this.hydrateAsset(vaultPath, asset));
+  }
+
+  async bulkAddAssetThemes(assetIds: string[], themeIds: string[]): Promise<Asset[]> {
+    const vaultPath = this.requireActiveVaultPath();
+    const uniqueAssetIds = Array.from(new Set(assetIds));
+    if (uniqueAssetIds.length === 0) {
+      return [];
+    }
+
+    const uniqueThemeIds = Array.from(new Set(themeIds));
+    if (uniqueThemeIds.length === 0) {
+      throw new Error('Select at least one Theme.');
+    }
+
+    const vaultAssets = this.getVaultAssetsRef(vaultPath);
+    const targets: Asset[] = [];
+    for (const id of uniqueAssetIds) {
+      const found = vaultAssets.find((a) => a.id === id);
+      if (!found) {
+        throw new Error(`Asset not found: ${id}`);
+      }
+      targets.push(found);
+    }
+
+    const now = new Date().toISOString();
+    for (const asset of targets) {
+      asset.themeIds = this.sortThemeIds(vaultPath, [...asset.themeIds, ...uniqueThemeIds]);
+      asset.updatedAt = now;
+    }
+
+    return targets.map((asset) => this.hydrateAsset(vaultPath, asset));
   }
 
   async unlinkAssetFromLesson(lessonId: string, assetId: string): Promise<LessonDetail> {

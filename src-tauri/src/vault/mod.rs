@@ -211,6 +211,15 @@ impl Vault {
         self.hydrate_lesson_assets(detail)
     }
 
+    pub fn create_lesson_from_assets(
+        &mut self,
+        asset_ids: &[String],
+        theme_ids: Option<&[String]>,
+    ) -> Result<LessonDetail, VaultError> {
+        let detail = self.db.create_lesson_from_assets(asset_ids, theme_ids)?;
+        self.hydrate_lesson_assets(detail)
+    }
+
     pub fn update_lesson(&self, input: UpdateLessonInput) -> Result<LessonDetail, VaultError> {
         let detail = self.db.update_lesson(input)?;
         self.hydrate_lesson_assets(detail)

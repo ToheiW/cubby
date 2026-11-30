@@ -32,6 +32,15 @@ pub fn create_lesson(
 }
 
 #[tauri::command]
+pub fn create_lesson_from_assets(
+    state: State<'_, AppState>,
+    asset_ids: Vec<String>,
+    theme_ids: Option<Vec<String>>,
+) -> Result<LessonDetail, String> {
+    state.with_vault_mut(|vault| vault.create_lesson_from_assets(&asset_ids, theme_ids.as_deref()))
+}
+
+#[tauri::command]
 pub fn update_lesson(
     state: State<'_, AppState>,
     id: String,

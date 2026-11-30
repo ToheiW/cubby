@@ -8,12 +8,21 @@
   interface Props {
     assets: Asset[];
     themes: Theme[];
+    selectedAssetIds?: string[];
+    onToggleAssetSelection?: (assetId: string) => void;
     resolveAssetUrl: (relativePath: string) => string;
   }
 
-  let { assets, themes, resolveAssetUrl }: Props = $props();
+  let {
+    assets,
+    themes,
+    selectedAssetIds = [],
+    onToggleAssetSelection,
+    resolveAssetUrl,
+  }: Props = $props();
 
   const themeById = $derived(new Map(themes.map((t) => [t.id, t])));
+  const selectedSet = $derived(new Set(selectedAssetIds));
 
   function getThemesForAsset(asset: Asset): Theme[] {
     return asset.themeIds
@@ -56,17 +65,20 @@
     {@const assetThemes = getThemesForAsset(asset)}
     {@const hasNotes = asset.notesMarkdown.trim().length > 0}
     {@const lessonCount = asset.lessonIds.length}
+    {@const isSelected = selectedSet.has(asset.id)}
     <article
       data-testid="asset-card-{asset.id}"
-      class="group flex flex-col overflow-hidden rounded-2xl border bg-white shadow-2xs transition hover:border-slate-300 hover:shadow-sm {asset.isMissing
-        ? 'border-amber-200'
-        : 'border-slate-200/90'}"
+      class="group flex flex-col overflow-hidden rounded-2xl border bg-white shadow-2xs transition hover:border-slate-300 hover:shadow-sm {isSelected
+        ? 'border-emerald-400 ring-2 ring-emerald-200/70'
+        : asset.isMissing
+          ? 'border-amber-200'
+          : 'border-slate-200/90'}"
     >
       <!-- Visual preview or text-note card header -->
       <div class="relative h-36 w-full overflow-hidden border-b border-slate-100 bg-slate-50">
         {#if asset.kind === 'text'}
           <div class="flex h-full w-full flex-col justify-between bg-amber-50/50 p-3.5 text-left">
-            <div class="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800">
+            <div class="flex items-center gap-1.5 pl-6 text-[11px] font-semibold text-amber-800">
               <StickyNote class="h-3.5 w-3.5 shrink-0 text-amber-600" />
               <span>Activity Note</span>
             </div>
@@ -78,9 +90,25 @@
           <AssetThumbnail {asset} {resolveAssetUrl} variant="cover" maxWidth={360} />
         {/if}
 
+        <!-- Selection checkbox -->
+        <label
+          class="absolute left-2.5 top-2.5 z-10 flex h-5 w-5 cursor-pointer items-center justify-center rounded-md bg-white/95 shadow-2xs ring-1 transition {isSelected
+            ? 'ring-emerald-500'
+            : 'ring-slate-300/90 opacity-90 group-hover:opacity-100'}"
+        >
+          <input
+            type="checkbox"
+            aria-label="Select {asset.title}"
+            checked={isSelected}
+            onclick={(e) => e.stopPropagation()}
+            onchange={() => onToggleAssetSelection?.(asset.id)}
+            class="h-3.5 w-3.5 cursor-pointer rounded border-slate-300 accent-emerald-600"
+          />
+        </label>
+
         <!-- Kind badge -->
         <span
-          class="absolute left-2.5 top-2.5 rounded-md bg-white/90 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-700 shadow-2xs ring-1 ring-slate-200/80 backdrop-blur-xs"
+          class="absolute left-9 top-2.5 rounded-md bg-white/90 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-700 shadow-2xs ring-1 ring-slate-200/80 backdrop-blur-xs"
         >
           {kindLabel(asset.kind)}
         </span>

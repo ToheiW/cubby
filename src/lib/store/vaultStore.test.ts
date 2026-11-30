@@ -1367,4 +1367,196 @@ describe('VaultStore', () => {
       'Worksheet',
     ]);
   });
+
+  it('persists Asset selection across filters, creates Lessons with inherited Themes & Tag union, links idempotently with Bundle refresh, and runs bulk Tag/Theme updates', async () => {
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/BulkVault',
+          name: 'BulkVault',
+          themeCount: 2,
+          lessonCount: 1,
+          assetCount: 3,
+        },
+        {
+          path: '/Users/teacher/OtherVault',
+          name: 'OtherVault',
+          themeCount: 0,
+          lessonCount: 0,
+          assetCount: 0,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/BulkVault',
+      themesByVault: {
+        '/Users/teacher/BulkVault': [
+          {
+            id: 't-christmas',
+            name: 'Christmas',
+            icon: 'sparkles',
+            color: 'rose',
+            sortOrder: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 't-winter',
+            name: 'Winter',
+            icon: 'snowflake',
+            color: 'sky',
+            sortOrder: 1,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      lessonsByVault: {
+        '/Users/teacher/BulkVault': [
+          {
+            id: 'l-existing',
+            title: 'Existing Holiday Plan',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: ['t-christmas'],
+            tags: [],
+            props: [],
+            assets: [
+              {
+                id: 'a-sheet',
+                title: 'Tree Worksheet',
+                notesMarkdown: 'Print double sided',
+                filename: 'tree.pdf',
+                relativePath: 'assets/a-sheet/tree.pdf',
+                mimeType: 'application/pdf',
+                kind: 'pdf',
+                sizeBytes: 50_000,
+                themeIds: ['t-christmas', 't-winter'],
+                tags: [
+                  { id: 'tag-worksheet', name: 'Worksheet', createdAt: '2026-01-01T00:00:00Z' },
+                ],
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      assetsByVault: {
+        '/Users/teacher/BulkVault': [
+          {
+            id: 'a-game',
+            title: 'Christmas Freeze Dance',
+            notesMarkdown: 'Freeze when bells stop.',
+            filename: null,
+            relativePath: null,
+            mimeType: 'text/markdown',
+            kind: 'text',
+            sizeBytes: 0,
+            themeIds: ['t-christmas', 't-winter'],
+            tags: [{ id: 'tag-game', name: 'Game', createdAt: '2026-01-01T00:00:01Z' }],
+            createdAt: '2026-01-01T00:01:00Z',
+          },
+          {
+            id: 'a-craft',
+            title: 'Star Template',
+            notesMarkdown: 'Fold along dotted lines',
+            filename: 'star.png',
+            relativePath: 'assets/a-craft/star.png',
+            mimeType: 'image/png',
+            kind: 'image',
+            sizeBytes: 80_000,
+            themeIds: ['t-christmas'],
+            tags: [{ id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:02Z' }],
+            createdAt: '2026-01-01T00:02:00Z',
+          },
+        ],
+      },
+    });
+
+    const store = createVaultStore(adapter);
+    await store.initialize();
+
+    // Queue l-existing into Bundle so we can verify Bundle estimate refresh on linkSelectedAssetsToLesson
+    await store.toggleLessonInBundle(store.lessons[0]);
+    const initialBundleBytes = store.bundleEstimate.totalBytes;
+
+    // Browse Christmas Assets and select across multiple filter switches
+    await store.selectNav({ kind: 'theme', themeId: 't-christmas' });
+    await store.setActiveTab('assets');
+
+    await store.toggleAssetFilterTag('tag-worksheet');
+    store.toggleAssetSelection('a-sheet');
+    expect(store.selectedAssetIds).toEqual(['a-sheet']);
+
+    // Switch Tag filter to #Game -> a-sheet disappears from view, but remains selected
+    await store.toggleAssetFilterTag('tag-worksheet');
+    await store.toggleAssetFilterTag('tag-game');
+    expect(store.assets.map((a) => a.id)).toEqual(['a-game']);
+    expect(store.selectedAssetIds).toEqual(['a-sheet']);
+    store.toggleAssetSelection('a-game');
+    expect(store.selectedAssetIds).toEqual(['a-sheet', 'a-game']);
+
+    // Switch kind & Unused & search filters -> selection still persists
+    await store.clearAssetFilters();
+    await store.setAssetFilterKind('image');
+    await store.toggleAssetUnusedOnly();
+    await store.setSearchQuery('star');
+    expect(store.assets.map((a) => a.id)).toEqual(['a-craft']);
+    store.toggleAssetSelection('a-craft');
+    expect(store.selectedAssetIds).toEqual(['a-sheet', 'a-game', 'a-craft']);
+
+    // Bulk add Tags & Themes -> updates all 3 selected Assets and preserves selection
+    const bulkOk = await store.bulkAddAssetMetadata(['Preschool'], ['t-winter']);
+    expect(bulkOk).toBe(true);
+    expect(store.selectedAssetIds).toEqual(['a-sheet', 'a-game', 'a-craft']);
+    await store.clearSearch();
+    await store.clearAssetFilters();
+    for (const asset of store.assets) {
+      expect(asset.tags.some((t) => t.name === 'Preschool')).toBe(true);
+      expect(asset.themeIds).toContain('t-winter');
+    }
+
+    // Create Lesson from selected Assets inside Christmas Theme
+    const created = await store.createLessonFromSelectedAssets();
+    expect(created).not.toBeNull();
+    expect(created?.themeIds).toEqual(['t-christmas']);
+    expect(created?.assets.map((a) => a.id)).toEqual(['a-sheet', 'a-game', 'a-craft']);
+    expect(created?.coverAsset?.id).toBe('a-sheet');
+    expect(created?.tags.map((t) => t.name)).toEqual(['Craft', 'Game', 'Preschool', 'Worksheet']);
+    expect(store.selectedAssetIds).toEqual([]);
+    expect(store.activeLesson?.id).toBe(created?.id);
+    expect(store.activeVault?.lessonCount).toBe(2);
+
+    // Now test Create Lesson from All scope (shared Themes across selected Assets)
+    store.closeLesson();
+    await store.selectNav({ kind: 'all' });
+    await store.setActiveTab('assets');
+    store.toggleAssetSelection('a-game');
+    store.toggleAssetSelection('a-craft');
+    const sharedLesson = await store.createLessonFromSelectedAssets();
+    expect(sharedLesson?.themeIds).toEqual(['t-christmas', 't-winter']);
+    expect(store.selectedAssetIds).toEqual([]);
+
+    // Link selected Assets idempotently to l-existing (already has a-sheet, adds a-craft 80KB)
+    store.closeLesson();
+    await store.setActiveTab('assets');
+    store.toggleAssetSelection('a-sheet');
+    store.toggleAssetSelection('a-craft');
+    const linked = await store.linkSelectedAssetsToLesson('l-existing');
+    expect(linked).not.toBeNull();
+    expect(linked?.assets.map((a) => a.id)).toEqual(['a-sheet', 'a-craft']);
+    expect(store.selectedAssetIds).toEqual([]);
+    expect(store.bundleEstimate.totalBytes).toBeGreaterThan(initialBundleBytes);
+
+    // Explicit clear & Vault switch clear selection
+    store.toggleAssetSelection('a-game');
+    expect(store.selectedAssetIds).toEqual(['a-game']);
+    store.clearSelectedAssets();
+    expect(store.selectedAssetIds).toEqual([]);
+
+    store.toggleAssetSelection('a-game');
+    adapter.queueFolderResponse('/Users/teacher/OtherVault');
+    await store.openExistingVault();
+    expect(store.selectedAssetIds).toEqual([]);
+  });
 });

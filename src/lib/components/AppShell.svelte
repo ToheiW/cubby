@@ -39,9 +39,12 @@
     WorkspaceTab,
   } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
+  import AddToLessonModal from './AddToLessonModal.svelte';
   import AssetFilterBar from './AssetFilterBar.svelte';
   import AssetGrid from './AssetGrid.svelte';
   import AssetList from './AssetList.svelte';
+  import AssetSelectionBar from './AssetSelectionBar.svelte';
+  import BulkAssetMetaModal from './BulkAssetMetaModal.svelte';
   import BundleDrawer from './BundleDrawer.svelte';
   import DeleteThemeDialog from './DeleteThemeDialog.svelte';
   import LessonDetail from './LessonDetail.svelte';
@@ -63,6 +66,8 @@
     assetFilterTagIds: string[];
     assetFilterKind: AssetKind | null;
     assetUnusedOnly: boolean;
+    selectedAssetIds: string[];
+    isRunningBulkAction: boolean;
     activeLesson: LessonDetailModel | null;
     navSelection: NavSelection;
     activeTab: WorkspaceTab;
@@ -83,6 +88,12 @@
     onSelectAssetFilterKind: (kind: AssetKind | null) => void | Promise<void>;
     onToggleAssetUnusedOnly: () => void | Promise<void>;
     onClearAssetFilters: () => void | Promise<void>;
+    onToggleAssetSelection: (assetId: string) => void;
+    onClearAssetSelection: () => void;
+    onCreateLessonFromSelectedAssets: () => Promise<LessonDetailModel | null>;
+    onLinkSelectedAssetsToLesson: (lessonId: string) => Promise<LessonDetailModel | null>;
+    onBulkAddAssetMetadata: (tagNames: string[], themeIds: string[]) => Promise<boolean>;
+    onListAllLessons: () => Promise<LessonSummary[]>;
     onSearchChange: (query: string) => void | Promise<void>;
     onClearSearch: () => void | Promise<void>;
     onSearchAllLessons: () => void | Promise<void>;
@@ -153,6 +164,8 @@
     assetFilterTagIds,
     assetFilterKind,
     assetUnusedOnly,
+    selectedAssetIds,
+    isRunningBulkAction,
     activeLesson,
     navSelection,
     activeTab,
@@ -173,6 +186,12 @@
     onSelectAssetFilterKind,
     onToggleAssetUnusedOnly,
     onClearAssetFilters,
+    onToggleAssetSelection,
+    onClearAssetSelection,
+    onCreateLessonFromSelectedAssets,
+    onLinkSelectedAssetsToLesson,
+    onBulkAddAssetMetadata,
+    onListAllLessons,
     onSearchChange,
     onClearSearch,
     onSearchAllLessons,
@@ -234,6 +253,28 @@
   let deletingTheme = $state<Theme | null>(null);
   let draggedThemeId = $state<string | null>(null);
   let dragOverThemeId = $state<string | null>(null);
+  let addToLessonModalOpen = $state(false);
+  let pickerLessons = $state<LessonSummary[]>([]);
+  let bulkMetaModalOpen = $state(false);
+
+  async function openAddToLessonModal() {
+    pickerLessons = await onListAllLessons();
+    addToLessonModalOpen = true;
+  }
+
+  async function handleLinkToExistingLesson(lessonId: string) {
+    const updated = await onLinkSelectedAssetsToLesson(lessonId);
+    if (updated) {
+      addToLessonModalOpen = false;
+    }
+  }
+
+  async function handleBulkAddMetadata(tagNames: string[], themeIds: string[]) {
+    const ok = await onBulkAddAssetMetadata(tagNames, themeIds);
+    if (ok) {
+      bulkMetaModalOpen = false;
+    }
+  }
 
   const sectionHeading = $derived(
     navSelection.kind === 'all'
@@ -854,9 +895,21 @@
         {:else if activeTab === 'assets'}
           {#if assets.length > 0}
             {#if viewMode === 'grid'}
-              <AssetGrid {assets} {themes} {resolveAssetUrl} />
+              <AssetGrid
+                {assets}
+                {themes}
+                {selectedAssetIds}
+                {onToggleAssetSelection}
+                {resolveAssetUrl}
+              />
             {:else}
-              <AssetList {assets} {themes} {resolveAssetUrl} />
+              <AssetList
+                {assets}
+                {themes}
+                {selectedAssetIds}
+                {onToggleAssetSelection}
+                {resolveAssetUrl}
+              />
             {/if}
           {:else}
             <div class="flex h-full min-h-[360px] flex-col items-center justify-center p-4">
@@ -944,6 +997,15 @@
               </div>
             </div>
           {/if}
+
+          <AssetSelectionBar
+            selectedCount={selectedAssetIds.length}
+            isBusy={isRunningBulkAction}
+            onCreateLesson={() => void onCreateLessonFromSelectedAssets()}
+            onOpenAddToLesson={() => void openAddToLessonModal()}
+            onOpenBulkMeta={() => (bulkMetaModalOpen = true)}
+            onClearSelection={onClearAssetSelection}
+          />
         {:else if lessons.length > 0}
           {#if viewMode === 'grid'}
             <LessonGrid
@@ -1127,5 +1189,27 @@
     isTrashing={isTrashingOriginals}
     onTrashOriginals={onTrashPendingOriginals}
     onDismiss={onDismissTrashOriginalsToast}
+  />
+{/if}
+
+{#if addToLessonModalOpen && selectedAssetIds.length > 0}
+  <AddToLessonModal
+    selectedCount={selectedAssetIds.length}
+    lessons={pickerLessons}
+    {themes}
+    isSubmitting={isRunningBulkAction}
+    onSelectLesson={handleLinkToExistingLesson}
+    onClose={() => (addToLessonModalOpen = false)}
+  />
+{/if}
+
+{#if bulkMetaModalOpen && selectedAssetIds.length > 0}
+  <BulkAssetMetaModal
+    selectedCount={selectedAssetIds.length}
+    allTags={tags}
+    {themes}
+    isSubmitting={isRunningBulkAction}
+    onApply={handleBulkAddMetadata}
+    onClose={() => (bulkMetaModalOpen = false)}
   />
 {/if}

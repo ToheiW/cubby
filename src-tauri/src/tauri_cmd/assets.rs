@@ -47,6 +47,33 @@ pub fn import_assets(
 }
 
 #[tauri::command]
+pub fn link_assets_to_lesson(
+    state: State<'_, AppState>,
+    lesson_id: String,
+    asset_ids: Vec<String>,
+) -> Result<LessonDetail, String> {
+    state.with_vault_mut(|vault| vault.link_assets_to_lesson(&lesson_id, &asset_ids))
+}
+
+#[tauri::command]
+pub fn bulk_add_asset_tags(
+    state: State<'_, AppState>,
+    asset_ids: Vec<String>,
+    tag_names: Vec<String>,
+) -> Result<Vec<Asset>, String> {
+    state.with_vault_mut(|vault| vault.bulk_add_asset_tags(&asset_ids, &tag_names))
+}
+
+#[tauri::command]
+pub fn bulk_add_asset_themes(
+    state: State<'_, AppState>,
+    asset_ids: Vec<String>,
+    theme_ids: Vec<String>,
+) -> Result<Vec<Asset>, String> {
+    state.with_vault_mut(|vault| vault.bulk_add_asset_themes(&asset_ids, &theme_ids))
+}
+
+#[tauri::command]
 pub fn unlink_asset_from_lesson(
     state: State<'_, AppState>,
     lesson_id: String,
