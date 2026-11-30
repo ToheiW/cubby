@@ -4,14 +4,18 @@
 
 **Blocked by:** 01: Prefactor — Split Tauri command layer into domain submodules
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Database schema v2 rebuilds **Assets** with editable `title`, `notes_markdown`, nullable `filename` and `relative_path` (enforcing via check constraint that `text` **Assets** have null file fields and non-`text` **Assets** have non-null file fields), `kind` supporting `image`, `pdf`, `audio`, `text`, and `other`, and `updated_at`, alongside many-to-many join tables linking **Assets** to **Lessons**, **Themes**, and shared **Tags**.
-- [ ] Opening an existing v1 **Vault** automatically migrates all existing **Assets** (`title = filename`), preserves all **Lesson** links and explicit cover selections, backfills each migrated **Asset**'s **Themes** from its original **Lesson**'s **Themes**, and relocates legacy per-**Lesson** disk files into asset-scoped **Vault** folders (`assets/<asset_id>/<filename>`) while cleaning up empty legacy folders and tolerating externally missing files without error.
-- [ ] Deleting a **Lesson** never touches files on disk and keeps all linked **Assets** intact in the **Vault** and in any other **Lessons**.
-- [ ] Deleting a **Theme** never deletes **Lessons** or **Assets** (any item with zero remaining **Themes** appears in **Unassigned**), and the **Theme** deletion confirmation dialog reflects that both **Lessons** and **Assets** remain safe.
-- [ ] Shared **Tag** orphan pruning deletes a **Tag** only when it is referenced by neither any **Lesson** nor any **Asset**.
-- [ ] **Theme** summaries accurately expose both **Lesson** and **Asset** counts without multi-join duplication.
-- [ ] Importing files inside a **Lesson** snapshots that **Lesson**'s current **Themes** onto the newly created **Assets** (remaining independent of subsequent **Theme** edits on the **Lesson**), and removing an **Asset** inside **Lesson** detail unlinks it from that **Lesson** only (clearing and falling back the **Lesson** cover if it matched).
-- [ ] Left sidebar renames **All Lessons** to **All**, and the main header displays a **`Lessons | Assets`** segmented tab switcher across **All**, **Unassigned**, and every **Theme**, preserving Grid/List browsing on the **Assets** tab (displaying thumbnails/type badges, title, **Theme** chips, **Tag** pills, and linked **Lesson** count).
-- [ ] Rust (`Vault` + `FakeTrashAdapter` + migration tests) and frontend (`App` + `VaultStore` against `InMemoryVaultAdapter`) tests verify migration, unlink vs. Lesson deletion invariants, Theme snapshotting, and `Lessons | Assets` browsing.
+- [x] Database schema v2 rebuilds **Assets** with editable `title`, `notes_markdown`, nullable `filename` and `relative_path` (enforcing via check constraint that `text` **Assets** have null file fields and non-`text` **Assets** have non-null file fields), `kind` supporting `image`, `pdf`, `audio`, `text`, and `other`, and `updated_at`, alongside many-to-many join tables linking **Assets** to **Lessons**, **Themes**, and shared **Tags**.
+- [x] Opening an existing v1 **Vault** automatically migrates all existing **Assets** (`title = filename`), preserves all **Lesson** links and explicit cover selections, backfills each migrated **Asset**'s **Themes** from its original **Lesson**'s **Themes**, and relocates legacy per-**Lesson** disk files into asset-scoped **Vault** folders (`assets/<asset_id>/<filename>`) while cleaning up empty legacy folders and tolerating externally missing files without error.
+- [x] Deleting a **Lesson** never touches files on disk and keeps all linked **Assets** intact in the **Vault** and in any other **Lessons**.
+- [x] Deleting a **Theme** never deletes **Lessons** or **Assets** (any item with zero remaining **Themes** appears in **Unassigned**), and the **Theme** deletion confirmation dialog reflects that both **Lessons** and **Assets** remain safe.
+- [x] Shared **Tag** orphan pruning deletes a **Tag** only when it is referenced by neither any **Lesson** nor any **Asset**.
+- [x] **Theme** summaries accurately expose both **Lesson** and **Asset** counts without multi-join duplication.
+- [x] Importing files inside a **Lesson** snapshots that **Lesson**'s current **Themes** onto the newly created **Assets** (remaining independent of subsequent **Theme** edits on the **Lesson**), and removing an **Asset** inside **Lesson** detail unlinks it from that **Lesson** only (clearing and falling back the **Lesson** cover if it matched).
+- [x] Left sidebar renames **All Lessons** to **All**, and the main header displays a **`Lessons | Assets`** segmented tab switcher across **All**, **Unassigned**, and every **Theme**, preserving Grid/List browsing on the **Assets** tab (displaying thumbnails/type badges, title, **Theme** chips, **Tag** pills, and linked **Lesson** count).
+- [x] Rust (`Vault` + `FakeTrashAdapter` + migration tests) and frontend (`App` + `VaultStore` against `InMemoryVaultAdapter`) tests verify migration, unlink vs. Lesson deletion invariants, Theme snapshotting, and `Lessons | Assets` browsing.
+
+## Comments
+
+- Resolved on integration branch `feat/standalone-reusable-assets` (merge commit `1eca7af`).

@@ -4,8 +4,12 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Tauri commands are split into domain-focused submodules (`themes`, `lessons`, `tags`, `props`, `assets`, `bundle`), with the root command module retaining only shared state, startup/**Vault** lifecycle commands, and submodule exports.
-- [ ] All existing Tauri command names, parameter names, and return payloads remain identical for the frontend.
-- [ ] Existing Rust unit/integration tests and frontend typecheck/test suites pass with zero regressions.
+- [x] Tauri commands are split into domain-focused submodules (`themes`, `lessons`, `tags`, `props`, `assets`, `bundle`), with the root command module retaining only shared state, startup/**Vault** lifecycle commands, and submodule exports.
+- [x] All existing Tauri command names, parameter names, and return payloads remain identical for the frontend.
+- [x] Existing Rust unit/integration tests and frontend typecheck/test suites pass with zero regressions.
+
+## Comments
+
+- Resolved on integration branch `feat/standalone-reusable-assets` (merge commit `3c91491`).

@@ -1,6 +1,6 @@
 # Standalone Reusable Assets (Files & Text Ideas) — Specification
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
@@ -157,3 +157,7 @@ Reuse the codebase's two existing top-level seams with no new architectural seam
 - Canonical domain vocabulary from the repository glossary (**Theme**, **Tag**, **Lesson**, **Prop**, **Asset**, **Vault**, **Bundle**) has already been updated and should be used consistently in all UI copy, types, database tables, and tests.
 - Architectural rationale for many-to-many ownership, asset-scoped disk layout (`assets/<asset_id>/<filename>`), and SQLite-stored text **Assets**/notes is documented in ADR-0003 alongside ADR-0001 and ADR-0002.
 - The companion implementation plan in the session artifact directory maps out the concrete file-by-file execution sequence and manual macOS verification checklist.
+
+## Comments
+
+- All 8 tickets and code review fixes implemented and verified on integration branch `feat/standalone-reusable-assets` (through `79b8371`).
