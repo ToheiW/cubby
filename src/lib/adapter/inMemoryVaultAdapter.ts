@@ -9,6 +9,7 @@ import type {
   ImportAssetsResult,
   LessonDetail,
   LessonSummary,
+  ListAssetsOptions,
   MissingAssetWarning,
   NavSelection,
   PropItem,
@@ -21,8 +22,27 @@ import type {
 } from '$lib/types';
 import type { PickFilesOptions, PickFolderOptions, VaultAdapter } from './vaultAdapter';
 
-export type InitialLessonSeed = Omit<LessonDetail, 'coverAsset'> & {
+export interface InitialAssetSeed {
+  id: string;
+  title?: string;
+  notesMarkdown?: string;
+  lessonId?: string;
+  filename: string | null;
+  relativePath: string | null;
+  mimeType: string;
+  kind: AssetKind;
+  sizeBytes: number;
+  isMissing?: boolean;
+  themeIds?: string[];
+  tags?: Tag[];
+  lessonIds?: string[];
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export type InitialLessonSeed = Omit<LessonDetail, 'coverAsset' | 'assets'> & {
   coverAsset?: Asset | null;
+  assets: InitialAssetSeed[];
 };
 
 export interface InMemoryVaultAdapterOptions {
@@ -33,8 +53,22 @@ export interface InMemoryVaultAdapterOptions {
   fileResponses?: string[][];
   themesByVault?: Record<string, Theme[]>;
   lessonsByVault?: Record<string, InitialLessonSeed[]>;
+  assetsByVault?: Record<string, InitialAssetSeed[]>;
   sourceFileSizes?: Record<string, number>;
   tagsByVault?: Record<string, Tag[]>;
+}
+
+interface StoredLesson {
+  id: string;
+  title: string;
+  aimsMarkdown: string;
+  coverAssetId: string | null;
+  themeIds: string[];
+  tags: Tag[];
+  props: PropItem[];
+  assetIds: string[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 function basename(filePath: string): string {
@@ -105,43 +139,53 @@ function resolveCoverAsset(assets: Asset[], coverAssetId: string | null): Asset 
   if (coverAssetId) {
     const explicit = assets.find((a) => a.id === coverAssetId && isVisualKind(a.kind));
     if (explicit) {
-      return { ...explicit };
+      return cloneAsset(explicit);
     }
   }
   const fallback = assets.find((a) => isVisualKind(a.kind));
-  return fallback ? { ...fallback } : null;
+  return fallback ? cloneAsset(fallback) : null;
 }
 
-function cloneLessonDetail(lesson: InitialLessonSeed): LessonDetail {
-  const assets = lesson.assets.map((asset) => ({ ...asset }));
+function cloneAsset(asset: Asset): Asset {
   return {
-    ...lesson,
-    coverAsset: resolveCoverAsset(assets, lesson.coverAssetId),
-    themeIds: [...lesson.themeIds],
-    tags: lesson.tags.map((tag) => ({ ...tag })),
-    props: lesson.props.map((prop) => ({ ...prop })),
-    assets,
+    ...asset,
+    themeIds: [...asset.themeIds],
+    tags: asset.tags.map((t) => ({ ...t })),
+    lessonIds: [...asset.lessonIds],
   };
 }
 
-function toLessonSummary(lesson: LessonDetail): LessonSummary {
+function normalizeSeedAsset(seed: InitialAssetSeed, fallbackThemeIds: string[], fallbackLessonId?: string): Asset {
+  const lessonIds = new Set<string>(seed.lessonIds ?? []);
+  if (seed.lessonId) {
+    lessonIds.add(seed.lessonId);
+  }
+  if (fallbackLessonId) {
+    lessonIds.add(fallbackLessonId);
+  }
   return {
-    id: lesson.id,
-    title: lesson.title,
-    aimsMarkdown: lesson.aimsMarkdown,
-    coverAssetId: lesson.coverAssetId,
-    coverAsset: resolveCoverAsset(lesson.assets, lesson.coverAssetId),
-    themeIds: [...lesson.themeIds],
-    tags: lesson.tags.map((tag) => ({ ...tag })),
-    createdAt: lesson.createdAt,
-    updatedAt: lesson.updatedAt,
+    id: seed.id,
+    title: seed.title ?? seed.filename ?? 'Untitled Asset',
+    notesMarkdown: seed.notesMarkdown ?? '',
+    filename: seed.filename,
+    relativePath: seed.relativePath,
+    mimeType: seed.mimeType,
+    kind: seed.kind,
+    sizeBytes: seed.sizeBytes,
+    isMissing: seed.isMissing ?? false,
+    themeIds: [...(seed.themeIds ?? fallbackThemeIds)],
+    tags: (seed.tags ?? []).map((t) => ({ ...t })),
+    lessonIds: Array.from(lessonIds),
+    createdAt: seed.createdAt,
+    updatedAt: seed.updatedAt ?? seed.createdAt,
   };
 }
 
 export class InMemoryVaultAdapter implements VaultAdapter {
   private vaults = new Map<string, VaultInfo>();
   private themesByVault = new Map<string, Theme[]>();
-  private lessonsByVault = new Map<string, LessonDetail[]>();
+  private lessonsByVault = new Map<string, StoredLesson[]>();
+  private assetsByVault = new Map<string, Asset[]>();
   private tagsByVault = new Map<string, Tag[]>();
   private trashedLessonIds: string[] = [];
   private trashedAssetIds: string[] = [];
@@ -168,16 +212,61 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       this.vaults.set(vault.path, { ...vault });
       const initialThemes = (options.themesByVault?.[vault.path] ?? []).map((t) => ({ ...t }));
       this.themesByVault.set(vault.path, initialThemes);
-      const initialLessons = (options.lessonsByVault?.[vault.path] ?? []).map(cloneLessonDetail);
-      this.lessonsByVault.set(vault.path, initialLessons);
 
-      // Seed tags from options.tagsByVault plus any tags already attached to seeded lessons
+      const assetMap = new Map<string, Asset>();
+      for (const seedAsset of options.assetsByVault?.[vault.path] ?? []) {
+        const normalized = normalizeSeedAsset(seedAsset, []);
+        assetMap.set(normalized.id, normalized);
+      }
+
+      const storedLessons: StoredLesson[] = [];
+      for (const seedLesson of options.lessonsByVault?.[vault.path] ?? []) {
+        const assetIds: string[] = [];
+        for (const seedAsset of seedLesson.assets) {
+          assetIds.push(seedAsset.id);
+          const existing = assetMap.get(seedAsset.id);
+          if (existing) {
+            if (!existing.lessonIds.includes(seedLesson.id)) {
+              existing.lessonIds.push(seedLesson.id);
+            }
+          } else {
+            assetMap.set(
+              seedAsset.id,
+              normalizeSeedAsset(seedAsset, seedLesson.themeIds, seedLesson.id)
+            );
+          }
+        }
+        storedLessons.push({
+          id: seedLesson.id,
+          title: seedLesson.title,
+          aimsMarkdown: seedLesson.aimsMarkdown,
+          coverAssetId: seedLesson.coverAssetId,
+          themeIds: [...seedLesson.themeIds],
+          tags: seedLesson.tags.map((t) => ({ ...t })),
+          props: seedLesson.props.map((p) => ({ ...p })),
+          assetIds,
+          createdAt: seedLesson.createdAt,
+          updatedAt: seedLesson.updatedAt,
+        });
+      }
+
+      this.lessonsByVault.set(vault.path, storedLessons);
+      this.assetsByVault.set(vault.path, Array.from(assetMap.values()));
+
+      // Seed tags from options.tagsByVault plus any tags on seeded lessons or assets
       const tagMap = new Map<string, Tag>();
       for (const tag of options.tagsByVault?.[vault.path] ?? []) {
         tagMap.set(tag.id, { ...tag });
       }
-      for (const lesson of initialLessons) {
+      for (const lesson of storedLessons) {
         for (const tag of lesson.tags) {
+          if (!tagMap.has(tag.id)) {
+            tagMap.set(tag.id, { ...tag });
+          }
+        }
+      }
+      for (const asset of assetMap.values()) {
+        for (const tag of asset.tags) {
           if (!tagMap.has(tag.id)) {
             tagMap.set(tag.id, { ...tag });
           }
@@ -249,12 +338,10 @@ export class InMemoryVaultAdapter implements VaultAdapter {
   }
 
   markAssetMissing(assetId: string, missing = true): void {
-    for (const lessons of this.lessonsByVault.values()) {
-      for (const lesson of lessons) {
-        const asset = lesson.assets.find((a) => a.id === assetId);
-        if (asset) {
-          asset.isMissing = missing;
-        }
+    for (const assets of this.assetsByVault.values()) {
+      const asset = assets.find((a) => a.id === assetId);
+      if (asset) {
+        asset.isMissing = missing;
       }
     }
   }
@@ -275,11 +362,20 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     return list;
   }
 
-  private getVaultLessonsRef(vaultPath: string): LessonDetail[] {
+  private getVaultLessonsRef(vaultPath: string): StoredLesson[] {
     let list = this.lessonsByVault.get(vaultPath);
     if (!list) {
       list = [];
       this.lessonsByVault.set(vaultPath, list);
+    }
+    return list;
+  }
+
+  private getVaultAssetsRef(vaultPath: string): Asset[] {
+    let list = this.assetsByVault.get(vaultPath);
+    if (!list) {
+      list = [];
+      this.assetsByVault.set(vaultPath, list);
     }
     return list;
   }
@@ -293,11 +389,73 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     return list;
   }
 
+  private hydrateAsset(vaultPath: string, asset: Asset): Asset {
+    const lessons = this.getVaultLessonsRef(vaultPath);
+    const lessonIds = lessons
+      .filter((l) => l.assetIds.includes(asset.id))
+      .map((l) => l.id);
+    return {
+      ...cloneAsset(asset),
+      themeIds: this.sortThemeIds(vaultPath, asset.themeIds),
+      lessonIds,
+    };
+  }
+
+  private hydrateLessonAssets(vaultPath: string, lesson: StoredLesson): Asset[] {
+    const byId = new Map(this.getVaultAssetsRef(vaultPath).map((a) => [a.id, a]));
+    const result: Asset[] = [];
+    for (const assetId of lesson.assetIds) {
+      const found = byId.get(assetId);
+      if (found) {
+        result.push(this.hydrateAsset(vaultPath, found));
+      }
+    }
+    return result;
+  }
+
+  private toLessonDetail(vaultPath: string, lesson: StoredLesson): LessonDetail {
+    const assets = this.hydrateLessonAssets(vaultPath, lesson);
+    return {
+      id: lesson.id,
+      title: lesson.title,
+      aimsMarkdown: lesson.aimsMarkdown,
+      coverAssetId: lesson.coverAssetId,
+      coverAsset: resolveCoverAsset(assets, lesson.coverAssetId),
+      themeIds: [...lesson.themeIds],
+      tags: lesson.tags.map((t) => ({ ...t })),
+      props: lesson.props.map((p) => ({ ...p })),
+      assets,
+      createdAt: lesson.createdAt,
+      updatedAt: lesson.updatedAt,
+    };
+  }
+
+  private toLessonSummary(vaultPath: string, lesson: StoredLesson): LessonSummary {
+    const assets = this.hydrateLessonAssets(vaultPath, lesson);
+    return {
+      id: lesson.id,
+      title: lesson.title,
+      aimsMarkdown: lesson.aimsMarkdown,
+      coverAssetId: lesson.coverAssetId,
+      coverAsset: resolveCoverAsset(assets, lesson.coverAssetId),
+      themeIds: [...lesson.themeIds],
+      tags: lesson.tags.map((t) => ({ ...t })),
+      createdAt: lesson.createdAt,
+      updatedAt: lesson.updatedAt,
+    };
+  }
+
   private pruneOrphanedTags(vaultPath: string): void {
     const lessons = this.getVaultLessonsRef(vaultPath);
+    const assets = this.getVaultAssetsRef(vaultPath);
     const usedIds = new Set<string>();
     for (const lesson of lessons) {
       for (const tag of lesson.tags) {
+        usedIds.add(tag.id);
+      }
+    }
+    for (const asset of assets) {
+      for (const tag of asset.tags) {
         usedIds.add(tag.id);
       }
     }
@@ -348,6 +506,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     this.vaults.set(path, vault);
     this.themesByVault.set(path, []);
     this.lessonsByVault.set(path, []);
+    this.assetsByVault.set(path, []);
     this.tagsByVault.set(path, []);
     this.lastVaultPath = path;
     this.activeVaultPath = path;
@@ -390,7 +549,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
   }
 
   resolveAssetUrl(relativePath: string): string {
-    if (!this.activeVaultPath) {
+    if (!this.activeVaultPath || !relativePath) {
       return '';
     }
     const cleanRoot = this.activeVaultPath.replace(/\/+$/, '');
@@ -401,11 +560,13 @@ export class InMemoryVaultAdapter implements VaultAdapter {
   async listThemes(): Promise<Theme[]> {
     const vaultPath = this.requireActiveVaultPath();
     const lessons = this.getVaultLessonsRef(vaultPath);
+    const assets = this.getVaultAssetsRef(vaultPath);
     return [...this.getVaultThemesRef(vaultPath)]
       .sort((a, b) => a.sortOrder - b.sortOrder)
       .map((theme) => ({
         ...theme,
         lessonCount: lessons.filter((l) => l.themeIds.includes(theme.id)).length,
+        assetCount: assets.filter((a) => a.themeIds.includes(theme.id)).length,
       }));
   }
 
@@ -426,6 +587,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       color: input.color.trim() || 'blue',
       sortOrder: maxOrder + 1,
       lessonCount: 0,
+      assetCount: 0,
       createdAt: now,
       updatedAt: now,
     };
@@ -497,9 +659,12 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     }
     list.splice(idx, 1);
 
-    // Preserve all Lessons, removing only the link to the deleted Theme
+    // Preserve all Lessons and Assets, removing only the link to the deleted Theme
     for (const lesson of this.getVaultLessonsRef(vaultPath)) {
       lesson.themeIds = lesson.themeIds.filter((themeId) => themeId !== id);
+    }
+    for (const asset of this.getVaultAssetsRef(vaultPath)) {
+      asset.themeIds = asset.themeIds.filter((themeId) => themeId !== id);
     }
 
     const vault = this.vaults.get(vaultPath);
@@ -530,6 +695,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
         return false;
       }
       if (normalizedSearch.length > 0) {
+        const linkedAssets = this.hydrateLessonAssets(vaultPath, lesson);
         const matchesTitle = lesson.title.toLowerCase().includes(normalizedSearch);
         const matchesAims = lesson.aimsMarkdown.toLowerCase().includes(normalizedSearch);
         const matchesProp = lesson.props.some((prop) =>
@@ -538,8 +704,11 @@ export class InMemoryVaultAdapter implements VaultAdapter {
         const matchesTag = lesson.tags.some((tag) =>
           tag.name.toLowerCase().includes(normalizedSearch)
         );
-        const matchesAsset = lesson.assets.some((asset) =>
-          asset.filename.toLowerCase().includes(normalizedSearch)
+        const matchesAsset = linkedAssets.some(
+          (asset) =>
+            asset.title.toLowerCase().includes(normalizedSearch) ||
+            (asset.filename ?? '').toLowerCase().includes(normalizedSearch) ||
+            asset.notesMarkdown.toLowerCase().includes(normalizedSearch)
         );
         return matchesTitle || matchesAims || matchesProp || matchesTag || matchesAsset;
       }
@@ -548,7 +717,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
 
     return [...filtered]
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .map(toLessonSummary);
+      .map((l) => this.toLessonSummary(vaultPath, l));
   }
 
   async getLesson(id: string): Promise<LessonDetail> {
@@ -557,7 +726,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     if (!found) {
       throw new Error(`Lesson not found: ${id}`);
     }
-    return cloneLessonDetail(found);
+    return this.toLessonDetail(vaultPath, found);
   }
 
   async createLesson(input: CreateLessonInput): Promise<LessonDetail> {
@@ -565,16 +734,15 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     const lessons = this.getVaultLessonsRef(vaultPath);
     const title = input.title.trim() || 'Untitled Lesson';
     const now = new Date().toISOString();
-    const lesson: LessonDetail = {
+    const lesson: StoredLesson = {
       id: `lesson-${this.nextId++}`,
       title,
       aimsMarkdown: '',
       coverAssetId: null,
-      coverAsset: null,
       themeIds: this.sortThemeIds(vaultPath, input.themeIds),
       tags: [],
       props: [],
-      assets: [],
+      assetIds: [],
       createdAt: now,
       updatedAt: now,
     };
@@ -585,7 +753,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       vault.lessonCount = lessons.length;
     }
 
-    return cloneLessonDetail(lesson);
+    return this.toLessonDetail(vaultPath, lesson);
   }
 
   async updateLesson(input: UpdateLessonInput): Promise<LessonDetail> {
@@ -611,7 +779,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     }
     lesson.updatedAt = new Date().toISOString();
 
-    return cloneLessonDetail(lesson);
+    return this.toLessonDetail(vaultPath, lesson);
   }
 
   async setLessonThemes(lessonId: string, themeIds: string[]): Promise<LessonDetail> {
@@ -623,7 +791,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
 
     lesson.themeIds = this.sortThemeIds(vaultPath, themeIds);
     lesson.updatedAt = new Date().toISOString();
-    return cloneLessonDetail(lesson);
+    return this.toLessonDetail(vaultPath, lesson);
   }
 
   async setLessonCoverAsset(lessonId: string, assetId: string | null): Promise<LessonDetail> {
@@ -634,7 +802,10 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     }
 
     if (assetId !== null) {
-      const asset = lesson.assets.find((a) => a.id === assetId);
+      if (!lesson.assetIds.includes(assetId)) {
+        throw new Error(`Asset not found: ${assetId}`);
+      }
+      const asset = this.getVaultAssetsRef(vaultPath).find((a) => a.id === assetId);
       if (!asset) {
         throw new Error(`Asset not found: ${assetId}`);
       }
@@ -644,9 +815,8 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     }
 
     lesson.coverAssetId = assetId;
-    lesson.coverAsset = resolveCoverAsset(lesson.assets, lesson.coverAssetId);
     lesson.updatedAt = new Date().toISOString();
-    return cloneLessonDetail(lesson);
+    return this.toLessonDetail(vaultPath, lesson);
   }
 
   async deleteLesson(id: string): Promise<void> {
@@ -658,6 +828,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     }
     lessons.splice(idx, 1);
     this.trashedLessonIds.push(id);
+    // Assets remain intact in assetsByVault; only orphan tags across Lessons + Assets are pruned
     this.pruneOrphanedTags(vaultPath);
 
     const vault = this.vaults.get(vaultPath);
@@ -701,7 +872,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       );
     }
     lesson.updatedAt = new Date().toISOString();
-    return cloneLessonDetail(lesson);
+    return this.toLessonDetail(vaultPath, lesson);
   }
 
   async detachTagFromLesson(lessonId: string, tagId: string): Promise<LessonDetail> {
@@ -714,7 +885,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     lesson.tags = lesson.tags.filter((t) => t.id !== tagId);
     lesson.updatedAt = new Date().toISOString();
     this.pruneOrphanedTags(vaultPath);
-    return cloneLessonDetail(lesson);
+    return this.toLessonDetail(vaultPath, lesson);
   }
 
   async addProp(lessonId: string, label: string): Promise<PropItem> {
@@ -806,6 +977,50 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     throw new Error(`Prop not found: ${id}`);
   }
 
+  async listAssets(options: ListAssetsOptions): Promise<Asset[]> {
+    const vaultPath = this.requireActiveVaultPath();
+    const hydrated = this.getVaultAssetsRef(vaultPath).map((a) =>
+      this.hydrateAsset(vaultPath, a)
+    );
+    const normalizedSearch = options.searchQuery?.trim().toLowerCase() ?? '';
+    const filterTagIds = options.tagIds ?? [];
+
+    const filtered = hydrated.filter((asset) => {
+      const matchesNav =
+        options.filter.kind === 'all'
+          ? true
+          : options.filter.kind === 'unassigned'
+            ? asset.themeIds.length === 0
+            : asset.themeIds.includes(options.filter.themeId);
+      if (!matchesNav) {
+        return false;
+      }
+      for (const tid of filterTagIds) {
+        if (!asset.tags.some((t) => t.id === tid)) {
+          return false;
+        }
+      }
+      if (options.kind && asset.kind !== options.kind) {
+        return false;
+      }
+      if (options.unusedOnly && asset.lessonIds.length > 0) {
+        return false;
+      }
+      if (normalizedSearch.length > 0) {
+        const matchesTitle = asset.title.toLowerCase().includes(normalizedSearch);
+        const matchesFilename = (asset.filename ?? '').toLowerCase().includes(normalizedSearch);
+        const matchesNotes = asset.notesMarkdown.toLowerCase().includes(normalizedSearch);
+        const matchesTag = asset.tags.some((t) =>
+          t.name.toLowerCase().includes(normalizedSearch)
+        );
+        return matchesTitle || matchesFilename || matchesNotes || matchesTag;
+      }
+      return true;
+    });
+
+    return filtered.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
   async importAssets(lessonId: string, sourcePaths: string[]): Promise<ImportAssetsResult> {
     const vaultPath = this.requireActiveVaultPath();
     if (this.importAssetsError) {
@@ -817,7 +1032,14 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       throw new Error(`Lesson not found: ${lessonId}`);
     }
 
-    const existingNames = new Set(lesson.assets.map((a) => a.filename.toLowerCase()));
+    const vaultAssets = this.getVaultAssetsRef(vaultPath);
+    const existingLessonAssets = this.hydrateLessonAssets(vaultPath, lesson);
+    const existingNames = new Set(
+      existingLessonAssets
+        .map((a) => a.filename?.toLowerCase())
+        .filter((n): n is string => Boolean(n))
+    );
+    const snapshotThemes = [...lesson.themeIds];
     const created: Asset[] = [];
     const verifiedOriginalPaths: string[] = [];
     const now = new Date().toISOString();
@@ -827,20 +1049,27 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       const finalFilename = resolveUniqueFilename(existingNames, originalName);
       const { mimeType, kind } = detectMimeAndKind(finalFilename);
       const sizeBytes = this.sourceFileSizes.get(sourcePath) ?? 4096;
+      const assetId = `asset-${this.nextId++}`;
 
       const asset: Asset = {
-        id: `asset-${this.nextId++}`,
-        lessonId,
+        id: assetId,
+        title: finalFilename,
+        notesMarkdown: '',
         filename: finalFilename,
-        relativePath: `assets/${lessonId}/${finalFilename}`,
+        relativePath: `assets/${assetId}/${finalFilename}`,
         mimeType,
         kind,
         sizeBytes,
         isMissing: false,
+        themeIds: [...snapshotThemes],
+        tags: [],
+        lessonIds: [lessonId],
         createdAt: now,
+        updatedAt: now,
       };
-      lesson.assets.push(asset);
-      created.push({ ...asset });
+      vaultAssets.push(asset);
+      lesson.assetIds.push(assetId);
+      created.push(this.hydrateAsset(vaultPath, asset));
 
       if (!sourcePath.startsWith(vaultPath)) {
         this.verifiedOriginalPaths.add(sourcePath);
@@ -851,16 +1080,29 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     lesson.updatedAt = now;
     const vault = this.vaults.get(vaultPath);
     if (vault) {
-      vault.assetCount = this.getVaultLessonsRef(vaultPath).reduce(
-        (sum, l) => sum + l.assets.length,
-        0
-      );
+      vault.assetCount = vaultAssets.length;
     }
 
     return {
       assets: created,
       verifiedOriginalPaths,
     };
+  }
+
+  async unlinkAssetFromLesson(lessonId: string, assetId: string): Promise<LessonDetail> {
+    const vaultPath = this.requireActiveVaultPath();
+    const lesson = this.getVaultLessonsRef(vaultPath).find((l) => l.id === lessonId);
+    if (!lesson) {
+      throw new Error(`Lesson not found: ${lessonId}`);
+    }
+
+    lesson.assetIds = lesson.assetIds.filter((id) => id !== assetId);
+    if (lesson.coverAssetId === assetId) {
+      lesson.coverAssetId = null;
+    }
+    lesson.updatedAt = new Date().toISOString();
+
+    return this.toLessonDetail(vaultPath, lesson);
   }
 
   async trashOriginalFiles(paths: string[]): Promise<number> {
@@ -879,55 +1121,55 @@ export class InMemoryVaultAdapter implements VaultAdapter {
 
   async deleteAsset(assetId: string): Promise<void> {
     const vaultPath = this.requireActiveVaultPath();
-    const lessons = this.getVaultLessonsRef(vaultPath);
+    const assets = this.getVaultAssetsRef(vaultPath);
+    const idx = assets.findIndex((a) => a.id === assetId);
+    if (idx === -1) {
+      throw new Error(`Asset not found: ${assetId}`);
+    }
+    const [removed] = assets.splice(idx, 1);
+    if (removed.kind !== 'text' && !removed.isMissing) {
+      this.trashedAssetIds.push(assetId);
+    }
 
-    for (const lesson of lessons) {
-      const idx = lesson.assets.findIndex((a) => a.id === assetId);
-      if (idx !== -1) {
-        const [removed] = lesson.assets.splice(idx, 1);
-        if (!removed.isMissing) {
-          this.trashedAssetIds.push(assetId);
-        }
+    const now = new Date().toISOString();
+    for (const lesson of this.getVaultLessonsRef(vaultPath)) {
+      if (lesson.assetIds.includes(assetId)) {
+        lesson.assetIds = lesson.assetIds.filter((id) => id !== assetId);
         if (lesson.coverAssetId === assetId) {
           lesson.coverAssetId = null;
         }
-        lesson.updatedAt = new Date().toISOString();
-
-        const vault = this.vaults.get(vaultPath);
-        if (vault) {
-          vault.assetCount = lessons.reduce((sum, l) => sum + l.assets.length, 0);
-        }
-        return;
+        lesson.updatedAt = now;
       }
     }
 
-    throw new Error(`Asset not found: ${assetId}`);
+    this.pruneOrphanedTags(vaultPath);
+
+    const vault = this.vaults.get(vaultPath);
+    if (vault) {
+      vault.assetCount = assets.length;
+    }
   }
 
   async openAssetInDefaultApp(assetId: string): Promise<void> {
     const vaultPath = this.requireActiveVaultPath();
-    const asset = this.getVaultLessonsRef(vaultPath)
-      .flatMap((l) => l.assets)
-      .find((a) => a.id === assetId);
+    const asset = this.getVaultAssetsRef(vaultPath).find((a) => a.id === assetId);
     if (!asset) {
       throw new Error(`Asset not found: ${assetId}`);
     }
-    if (asset.isMissing) {
-      throw new Error(`Asset file is missing from disk: ${asset.relativePath}`);
+    if (asset.isMissing || !asset.relativePath) {
+      throw new Error(`Asset file is missing from disk: ${asset.relativePath ?? asset.title}`);
     }
     this.openedAssetIds.push(assetId);
   }
 
   async revealAssetInFinder(assetId: string): Promise<void> {
     const vaultPath = this.requireActiveVaultPath();
-    const asset = this.getVaultLessonsRef(vaultPath)
-      .flatMap((l) => l.assets)
-      .find((a) => a.id === assetId);
+    const asset = this.getVaultAssetsRef(vaultPath).find((a) => a.id === assetId);
     if (!asset) {
       throw new Error(`Asset not found: ${assetId}`);
     }
-    if (asset.isMissing) {
-      throw new Error(`Asset file is missing from disk: ${asset.relativePath}`);
+    if (asset.isMissing || !asset.relativePath) {
+      throw new Error(`Asset file is missing from disk: ${asset.relativePath ?? asset.title}`);
     }
     this.revealedAssetIds.push(assetId);
   }
@@ -952,13 +1194,17 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       }
       includedLessons += 1;
       totalBytes += 1024;
-      for (const asset of lesson.assets) {
+      const assets = this.hydrateLessonAssets(vaultPath, lesson);
+      for (const asset of assets) {
+        if (asset.kind === 'text') {
+          continue;
+        }
         if (asset.isMissing) {
           missingAssets.push({
             lessonId: lesson.id,
             lessonTitle: lesson.title,
             assetId: asset.id,
-            filename: asset.filename,
+            filename: asset.filename ?? asset.title,
           });
         } else {
           totalBytes += Math.max(0, asset.sizeBytes);

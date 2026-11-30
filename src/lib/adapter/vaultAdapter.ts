@@ -1,4 +1,5 @@
 import type {
+  Asset,
   BundleExportResult,
   BundleSizeEstimate,
   CreateLessonInput,
@@ -7,6 +8,7 @@ import type {
   ImportAssetsResult,
   LessonDetail,
   LessonSummary,
+  ListAssetsOptions,
   NavSelection,
   PropItem,
   StartupVaultState,
@@ -57,7 +59,9 @@ export interface VaultAdapter {
   updateProp(id: string, label: string): Promise<PropItem>;
   reorderProps(lessonId: string, orderedIds: string[]): Promise<PropItem[]>;
   deleteProp(id: string): Promise<void>;
+  listAssets(options: ListAssetsOptions): Promise<Asset[]>;
   importAssets(lessonId: string, sourcePaths: string[]): Promise<ImportAssetsResult>;
+  unlinkAssetFromLesson(lessonId: string, assetId: string): Promise<LessonDetail>;
   trashOriginalFiles(paths: string[]): Promise<number>;
   deleteAsset(assetId: string): Promise<void>;
   openAssetInDefaultApp(assetId: string): Promise<void>;

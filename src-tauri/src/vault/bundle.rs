@@ -282,12 +282,18 @@ impl Vault {
             total_bytes += NOMINAL_TEXT_OVERHEAD_PER_LESSON_BYTES;
 
             for asset in &detail.assets {
+                if asset.kind == "text" {
+                    continue;
+                }
                 if asset.is_missing {
                     missing_assets.push(MissingAssetWarning {
                         lesson_id: detail.summary.id.clone(),
                         lesson_title: detail.summary.title.clone(),
                         asset_id: asset.id.clone(),
-                        filename: asset.filename.clone(),
+                        filename: asset
+                            .filename
+                            .clone()
+                            .unwrap_or_else(|| asset.title.clone()),
                     });
                 } else {
                     total_bytes += asset.size_bytes.max(0) as u64;
@@ -372,18 +378,28 @@ impl Vault {
                 used_asset_names.insert(LESSON_NOTES_FILENAME.to_lowercase());
 
                 for asset in &lesson.assets {
-                    let disk_path = self.root.join(&asset.relative_path);
+                    if asset.kind == "text" {
+                        continue;
+                    }
+                    let Some(ref relative_path) = asset.relative_path else {
+                        continue;
+                    };
+                    let filename = asset
+                        .filename
+                        .as_deref()
+                        .unwrap_or(asset.title.as_str());
+                    let disk_path = self.root.join(relative_path);
                     if asset.is_missing || !disk_path.is_file() {
                         missing_assets.push(MissingAssetWarning {
                             lesson_id: lesson.summary.id.clone(),
                             lesson_title: lesson.summary.title.clone(),
                             asset_id: asset.id.clone(),
-                            filename: asset.filename.clone(),
+                            filename: filename.to_string(),
                         });
                         continue;
                     }
 
-                    let safe_name = resolve_unique_asset_name(&asset.filename, &mut used_asset_names);
+                    let safe_name = resolve_unique_asset_name(filename, &mut used_asset_names);
                     let entry_path = format!("{folder_name}/{safe_name}");
                     zip.start_file(entry_path, options)?;
                     let mut asset_file = File::open(&disk_path)?;
@@ -492,7 +508,9 @@ mod tests {
             .expect("import b");
 
         // Externally delete lesson_b's asset from disk
-        let missing_disk_path = vault.root().join(&imported_b.assets[0].relative_path);
+        let missing_disk_path = vault
+            .root()
+            .join(imported_b.assets[0].relative_path.as_deref().unwrap());
         std::fs::remove_file(&missing_disk_path).expect("remove missing asset");
 
         // Empty queue -> 0 bytes
@@ -792,7 +810,9 @@ mod tests {
             .import_assets(&lesson.summary.id, &[present, missing])
             .expect("import");
         // Delete second asset from disk externally
-        let missing_disk_path = vault.root().join(&imported.assets[1].relative_path);
+        let missing_disk_path = vault
+            .root()
+            .join(imported.assets[1].relative_path.as_deref().unwrap());
         std::fs::remove_file(&missing_disk_path).expect("remove missing asset");
 
         // Empty bundle rejected

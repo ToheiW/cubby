@@ -49,7 +49,7 @@
     onPickAndImportAssets: (lessonId: string) => Promise<ImportAssetsResult | null>;
     onImportAssets: (lessonId: string, sourcePaths: string[]) => Promise<ImportAssetsResult | null>;
     onSetLessonCoverAsset: (lessonId: string, assetId: string | null) => Promise<LessonDetail | null>;
-    onDeleteAsset: (assetId: string) => Promise<boolean>;
+    onUnlinkAsset: (lessonId: string, assetId: string) => Promise<boolean>;
     onOpenAssetInDefaultApp: (assetId: string) => Promise<void>;
     onRevealAssetInFinder: (assetId: string) => Promise<void>;
     onSubscribeFileDrop: (handler: (event: FileDropEvent) => void) => Promise<() => void>;
@@ -80,7 +80,7 @@
     onPickAndImportAssets,
     onImportAssets,
     onSetLessonCoverAsset,
-    onDeleteAsset,
+    onUnlinkAsset,
     onOpenAssetInDefaultApp,
     onRevealAssetInFinder,
     onSubscribeFileDrop,
@@ -442,7 +442,7 @@
           {onPickAndImportAssets}
           {onImportAssets}
           onSetCoverAsset={onSetLessonCoverAsset}
-          {onDeleteAsset}
+          {onUnlinkAsset}
           {onOpenAssetInDefaultApp}
           {onRevealAssetInFinder}
           {onSubscribeFileDrop}

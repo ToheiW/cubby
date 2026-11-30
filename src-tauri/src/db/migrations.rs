@@ -6,12 +6,35 @@ use super::DbError;
 struct Migration {
     version: i64,
     sql: &'static str,
+    disable_foreign_keys: bool,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    sql: include_str!("migrations/0001_initial.sql"),
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        sql: include_str!("migrations/0001_initial.sql"),
+        disable_foreign_keys: false,
+    },
+    Migration {
+        version: 2,
+        sql: include_str!("migrations/0002_reusable_assets.sql"),
+        disable_foreign_keys: true,
+    },
+];
+
+fn verify_foreign_keys(conn: &Connection) -> Result<(), DbError> {
+    let mut stmt = conn.prepare("PRAGMA foreign_key_check")?;
+    let mut rows = stmt.query([])?;
+    if let Some(row) = rows.next()? {
+        let table: String = row.get(0)?;
+        let rowid: Option<i64> = row.get(1)?;
+        let parent: String = row.get(2)?;
+        return Err(DbError::Validation(format!(
+            "Foreign key violation after migration in table '{table}' (rowid {rowid:?}, parent '{parent}')."
+        )));
+    }
+    Ok(())
+}
 
 pub fn run_migrations(conn: &mut Connection) -> Result<(), DbError> {
     conn.execute_batch(
@@ -29,13 +52,29 @@ pub fn run_migrations(conn: &mut Connection) -> Result<(), DbError> {
 
     for migration in MIGRATIONS {
         if migration.version > current {
-            let tx = conn.transaction()?;
-            tx.execute_batch(migration.sql)?;
-            tx.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-                (migration.version, Utc::now().to_rfc3339()),
-            )?;
-            tx.commit()?;
+            if migration.disable_foreign_keys {
+                conn.pragma_update(None, "foreign_keys", "OFF")?;
+            }
+
+            let apply_result: Result<(), DbError> = (|| {
+                let tx = conn.transaction()?;
+                tx.execute_batch(migration.sql)?;
+                tx.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                    (migration.version, Utc::now().to_rfc3339()),
+                )?;
+                tx.commit()?;
+                Ok(())
+            })();
+
+            if migration.disable_foreign_keys {
+                let restore_result = conn.pragma_update(None, "foreign_keys", "ON");
+                apply_result?;
+                restore_result?;
+                verify_foreign_keys(conn)?;
+            } else {
+                apply_result?;
+            }
         }
     }
 

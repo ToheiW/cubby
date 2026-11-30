@@ -3,8 +3,30 @@ use std::path::PathBuf;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::db::{Asset, AssetFilter, LessonDetail};
 use crate::tauri_cmd::AppState;
 use crate::vault::ImportAssetsResult;
+
+#[tauri::command]
+pub fn list_assets(
+    state: State<'_, AppState>,
+    filter: AssetFilter,
+    tag_ids: Option<Vec<String>>,
+    kind: Option<String>,
+    unused_only: Option<bool>,
+    search_query: Option<String>,
+) -> Result<Vec<Asset>, String> {
+    let tags = tag_ids.unwrap_or_default();
+    state.with_vault(|vault| {
+        vault.list_assets(
+            filter,
+            &tags,
+            kind.as_deref(),
+            unused_only.unwrap_or(false),
+            search_query.as_deref(),
+        )
+    })
+}
 
 #[tauri::command]
 pub fn import_assets(
@@ -13,7 +35,16 @@ pub fn import_assets(
     source_paths: Vec<String>,
 ) -> Result<ImportAssetsResult, String> {
     let paths: Vec<PathBuf> = source_paths.into_iter().map(PathBuf::from).collect();
-    state.with_vault(|vault| vault.import_assets(&lesson_id, &paths))
+    state.with_vault_mut(|vault| vault.import_assets(&lesson_id, &paths))
+}
+
+#[tauri::command]
+pub fn unlink_asset_from_lesson(
+    state: State<'_, AppState>,
+    lesson_id: String,
+    asset_id: String,
+) -> Result<LessonDetail, String> {
+    state.with_vault_mut(|vault| vault.unlink_asset_from_lesson(&lesson_id, &asset_id))
 }
 
 #[tauri::command]
@@ -27,7 +58,7 @@ pub fn trash_original_files(
 
 #[tauri::command]
 pub fn delete_asset(state: State<'_, AppState>, asset_id: String) -> Result<(), String> {
-    state.with_vault(|vault| vault.delete_asset(&asset_id))?;
+    state.with_vault_mut(|vault| vault.delete_asset(&asset_id))?;
     Ok(())
 }
 
