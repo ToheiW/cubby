@@ -524,6 +524,147 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
   });
 });
 
+describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
+  function createAdapterWithMarkdownLessons() {
+    return new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/SpringVault',
+          name: 'SpringVault',
+          themeCount: 1,
+          lessonCount: 2,
+          assetCount: 0,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/SpringVault',
+      themesByVault: {
+        '/Users/teacher/SpringVault': [
+          {
+            id: 't-senses',
+            name: 'The Senses',
+            icon: 'ear',
+            color: 'amber',
+            sortOrder: 0,
+            lessonCount: 2,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      lessonsByVault: {
+        '/Users/teacher/SpringVault': [
+          {
+            id: 'l-1',
+            title: 'Sound Safari',
+            aimsMarkdown:
+              '## Aims\n\nIdentify **loud** and *quiet* sounds.\n\n- Shake tambourine\n- Ring triangle',
+            coverAssetId: null,
+            themeIds: ['t-senses'],
+            tags: [],
+            props: [],
+            assets: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-02T00:00:00Z',
+          },
+          {
+            id: 'l-2',
+            title: 'Texture Mystery Box',
+            aimsMarkdown: '### Steps\n\n1. Feel inside the box\n2. Describe the texture',
+            coverAssetId: null,
+            themeIds: ['t-senses'],
+            tags: [],
+            props: [],
+            assets: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+  }
+
+  it('loads persisted Markdown into the TipTap editor, auto-saves edits without a Save button, and flushes cleanly when navigating away', async () => {
+    const user = userEvent.setup();
+    const adapter = createAdapterWithMarkdownLessons();
+
+    const { container } = render(App, { adapter });
+
+    await user.click(await screen.findByText('Sound Safari'));
+
+    const aimsSlot = container.querySelector('[data-slot="lesson-aims"]') as HTMLElement;
+    expect(aimsSlot).not.toBeNull();
+
+    const editor = await within(aimsSlot).findByRole('textbox', { name: /learning aims & notes/i });
+    expect(editor).toBeInTheDocument();
+    expect(aimsSlot.querySelector('h2')).toHaveTextContent('Aims');
+    expect(aimsSlot.querySelector('strong')).toHaveTextContent('loud');
+    expect(aimsSlot.querySelector('em')).toHaveTextContent('quiet');
+    expect(Array.from(aimsSlot.querySelectorAll('ul li')).map((li) => li.textContent)).toEqual([
+      'Shake tambourine',
+      'Ring triangle',
+    ]);
+    expect(screen.queryByRole('button', { name: /^save$/i })).not.toBeInTheDocument();
+
+    // Edit via toolbar (convert first heading to Heading 3) and immediately click Back to verify flush
+    await user.click(within(aimsSlot).getByRole('button', { name: /heading 3/i }));
+    await user.click(screen.getByRole('button', { name: /back to all lessons/i }));
+
+    await waitFor(
+      async () => {
+        const persisted = await adapter.getLesson('l-1');
+        expect(persisted.aimsMarkdown).toContain('### Aims');
+      },
+      { timeout: 1500 }
+    );
+  });
+
+  it('switches between Lessons accurately without leaking notes and surfaces visible save errors', async () => {
+    const user = userEvent.setup();
+    const adapter = createAdapterWithMarkdownLessons();
+
+    const { container } = render(App, { adapter });
+
+    // Open Lesson 1
+    await user.click(await screen.findByText('Sound Safari'));
+    const aimsSlot1 = container.querySelector('[data-slot="lesson-aims"]') as HTMLElement;
+    await within(aimsSlot1).findByRole('textbox', { name: /learning aims & notes/i });
+    expect(aimsSlot1).toHaveTextContent('Shake tambourine');
+
+    // Create a brand new Lesson while viewing Lesson 1 (direct Lesson-to-Lesson switch)
+    await user.click(screen.getByRole('button', { name: /new lesson/i }));
+    await waitFor(() => {
+      expect(screen.getByLabelText(/lesson title/i)).toHaveValue('Untitled Lesson');
+    });
+    const aimsSlotNew = container.querySelector('[data-slot="lesson-aims"]') as HTMLElement;
+    const newEditor = within(aimsSlotNew).getByRole('textbox', { name: /learning aims & notes/i });
+    expect(newEditor).not.toHaveTextContent('Shake tambourine');
+    expect(newEditor).not.toHaveTextContent('Aims');
+
+    // Go back and open Lesson 2
+    await user.click(screen.getByRole('button', { name: /back to all lessons/i }));
+    await user.click(await screen.findByText('Texture Mystery Box'));
+
+    const aimsSlot2 = container.querySelector('[data-slot="lesson-aims"]') as HTMLElement;
+    await within(aimsSlot2).findByRole('textbox', { name: /learning aims & notes/i });
+    expect(aimsSlot2.querySelector('h3')).toHaveTextContent('Steps');
+    expect(Array.from(aimsSlot2.querySelectorAll('ol li')).map((li) => li.textContent)).toEqual([
+      'Feel inside the box',
+      'Describe the texture',
+    ]);
+    expect(aimsSlot2).not.toHaveTextContent('Shake tambourine');
+
+    // Simulate persistence failure when editing notes -> visible error alert shown
+    adapter.setUpdateLessonError('Disk is read-only');
+    await user.click(within(aimsSlot2).getByRole('button', { name: /heading 2/i }));
+
+    const alert = await screen.findByRole('alert', {}, { timeout: 2000 });
+    expect(alert).toHaveTextContent(/disk is read-only/i);
+
+    await user.click(within(alert).getByRole('button', { name: /dismiss/i }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+});
+
 describe('Stateless Props list on Lessons', () => {
   function createAdapterWithPropsLesson() {
     return new InMemoryVaultAdapter({
