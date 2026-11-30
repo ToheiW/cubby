@@ -17,7 +17,7 @@ use crate::db::{
 };
 use crate::vault::trash::{SystemTrashAdapter, TrashAdapter, TrashError};
 
-pub use assets::ImportAssetsResult;
+pub use assets::{ImportAssetsResult, ImportFileAssetsInput};
 pub use bundle::{BundleExportResult, BundleSizeEstimate, MissingAssetWarning};
 
 pub const VAULT_DB_FILENAME: &str = "vault.db";

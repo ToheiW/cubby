@@ -916,6 +916,7 @@ mod tests {
                 kind: "text".to_string(),
                 size_bytes: 0,
                 theme_ids: vec![],
+                tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
             })
             .expect("insert short text asset");
@@ -946,6 +947,7 @@ mod tests {
                 kind: "text".to_string(),
                 size_bytes: 0,
                 theme_ids: vec![],
+                tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
             })
             .expect("insert long text asset");
@@ -1015,6 +1017,7 @@ mod tests {
                 kind: "text".to_string(),
                 size_bytes: 0,
                 theme_ids: vec![],
+                tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
             })
             .expect("insert text asset");
@@ -1032,6 +1035,7 @@ mod tests {
                 kind: "text".to_string(),
                 size_bytes: 0,
                 theme_ids: vec![],
+                tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
             })
             .expect("insert empty text asset");
@@ -1243,6 +1247,7 @@ mod tests {
                 kind: "text".to_string(),
                 size_bytes: 0,
                 theme_ids: vec![],
+                tag_names: vec![],
                 lesson_id: Some(morning.summary.id.clone()),
             })
             .expect("insert shared text asset");

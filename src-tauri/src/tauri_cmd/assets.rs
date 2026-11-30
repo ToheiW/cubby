@@ -5,7 +5,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::db::{Asset, AssetFilter, LessonDetail, Tag};
 use crate::tauri_cmd::AppState;
-use crate::vault::ImportAssetsResult;
+use crate::vault::{ImportAssetsResult, ImportFileAssetsInput};
 
 #[tauri::command]
 pub fn list_assets(
@@ -44,6 +44,27 @@ pub fn import_assets(
 ) -> Result<ImportAssetsResult, String> {
     let paths: Vec<PathBuf> = source_paths.into_iter().map(PathBuf::from).collect();
     state.with_vault_mut(|vault| vault.import_assets(&lesson_id, &paths))
+}
+
+#[tauri::command]
+pub fn import_file_assets(
+    state: State<'_, AppState>,
+    source_paths: Vec<String>,
+    theme_ids: Option<Vec<String>>,
+    tag_names: Option<Vec<String>>,
+    lesson_id: Option<String>,
+    move_originals: Option<bool>,
+) -> Result<ImportAssetsResult, String> {
+    let paths: Vec<PathBuf> = source_paths.into_iter().map(PathBuf::from).collect();
+    state.with_vault_mut(|vault| {
+        vault.import_file_assets(ImportFileAssetsInput {
+            source_paths: paths,
+            theme_ids: theme_ids.unwrap_or_default(),
+            tag_names: tag_names.unwrap_or_default(),
+            lesson_id,
+            move_originals: move_originals.unwrap_or(false),
+        })
+    })
 }
 
 #[tauri::command]

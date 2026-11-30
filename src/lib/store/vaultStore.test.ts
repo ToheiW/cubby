@@ -1177,6 +1177,86 @@ describe('VaultStore', () => {
     expect(store.assets.length).toBe(2);
   });
 
+  it('imports standalone file Assets inheriting active Theme and active Tag filters in both Copy and Move modes', async () => {
+    const adapter = new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/ImportVault',
+          name: 'ImportVault',
+          themeCount: 1,
+          lessonCount: 0,
+          assetCount: 0,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/ImportVault',
+      themesByVault: {
+        '/Users/teacher/ImportVault': [
+          {
+            id: 't-christmas',
+            name: 'Christmas',
+            icon: 'sparkles',
+            color: 'rose',
+            sortOrder: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      tagsByVault: {
+        '/Users/teacher/ImportVault': [
+          { id: 'tag-worksheet', name: 'Worksheet', createdAt: '2026-01-01T00:00:00Z' },
+          { id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' },
+        ],
+      },
+    });
+
+    const store = createVaultStore(adapter);
+    await store.initialize();
+    await store.selectNav({ kind: 'theme', themeId: 't-christmas' });
+    await store.setActiveTab('assets');
+    await store.setAssetFilterTagIds(['tag-worksheet']);
+
+    // Copy mode: inherits Christmas + Worksheet, stages opt-in trash toast, does NOT trash yet
+    const copyResult = await store.importFileAssets({
+      lessonId: null,
+      sourcePaths: ['/Users/teacher/Downloads/snowman.pdf'],
+      moveOriginals: false,
+    });
+    expect(copyResult?.assets.length).toBe(1);
+    expect(copyResult?.assets[0].themeIds).toEqual(['t-christmas']);
+    expect(copyResult?.assets[0].tags.map((t) => t.name)).toEqual(['Worksheet']);
+    expect(copyResult?.assets[0].lessonIds).toEqual([]);
+    expect(store.pendingTrashOriginals).toEqual({
+      lessonId: null,
+      importedCount: 1,
+      originalPaths: ['/Users/teacher/Downloads/snowman.pdf'],
+    });
+    expect(store.importMoveNotice).toBeNull();
+    expect(adapter.getTrashedOriginalPaths()).toEqual([]);
+
+    // Opt-in trash works for standalone imports too
+    const trashed = await store.trashPendingOriginals();
+    expect(trashed).toBe(true);
+    expect(adapter.getTrashedOriginalPaths()).toEqual(['/Users/teacher/Downloads/snowman.pdf']);
+    expect(store.pendingTrashOriginals).toBeNull();
+
+    // Move mode: trashes immediately, suppresses opt-in toast, sets clean move confirmation notice
+    const moveResult = await store.importFileAssets({
+      lessonId: null,
+      sourcePaths: ['/Users/teacher/Downloads/reindeer.png'],
+      moveOriginals: true,
+    });
+    expect(moveResult?.assets.length).toBe(1);
+    expect(moveResult?.trashedOriginalCount).toBe(1);
+    expect(moveResult?.verifiedOriginalPaths).toEqual([]);
+    expect(store.pendingTrashOriginals).toBeNull();
+    expect(store.importMoveNotice).toEqual({ importedCount: 1, trashedCount: 1 });
+    expect(adapter.getTrashedOriginalPaths()).toEqual([
+      '/Users/teacher/Downloads/snowman.pdf',
+      '/Users/teacher/Downloads/reindeer.png',
+    ]);
+  });
+
   it('filters Assets by scoped Tags (AND), kind, Unused, and synchronized search with Search All Assets', async () => {
     const adapter = new InMemoryVaultAdapter({
       existingVaults: [

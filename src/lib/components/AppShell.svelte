@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     BookOpen,
+    CheckCircle2,
     ChevronDown,
     FolderOpen,
     FolderPlus,
@@ -25,6 +26,7 @@
     CreateThemeInput,
     FileDropEvent,
     ImportAssetsResult,
+    ImportMoveNotice,
     LessonDetail as LessonDetailModel,
     LessonSummary,
     NavSelection,
@@ -39,11 +41,13 @@
     WorkspaceTab,
   } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
+  import AddFilesSplitButton from './AddFilesSplitButton.svelte';
   import AssetFilterBar from './AssetFilterBar.svelte';
   import AssetGrid from './AssetGrid.svelte';
   import AssetList from './AssetList.svelte';
   import BundleDrawer from './BundleDrawer.svelte';
   import DeleteThemeDialog from './DeleteThemeDialog.svelte';
+  import FileDropOverlay from './FileDropOverlay.svelte';
   import LessonDetail from './LessonDetail.svelte';
   import LessonGrid from './LessonGrid.svelte';
   import LessonList from './LessonList.svelte';
@@ -73,6 +77,7 @@
     isSavingLesson: boolean;
     isImportingAssets: boolean;
     pendingTrashOriginals: PendingTrashOriginals | null;
+    importMoveNotice: ImportMoveNotice | null;
     isTrashingOriginals: boolean;
     isBusy: boolean;
     onSelectNav: (selection: NavSelection) => void | Promise<void>;
@@ -106,18 +111,34 @@
     onUpdateProp: (id: string, label: string) => Promise<PropItem | null>;
     onReorderProps: (lessonId: string, orderedIds: string[]) => Promise<boolean>;
     onDeleteProp: (id: string) => Promise<boolean>;
-    onPickAndImportAssets: (lessonId: string) => Promise<ImportAssetsResult | null>;
-    onImportAssets: (lessonId: string, sourcePaths: string[]) => Promise<ImportAssetsResult | null>;
+    onPickAndImportAssets: (
+      lessonId: string,
+      moveOriginals?: boolean
+    ) => Promise<ImportAssetsResult | null>;
+    onImportAssets: (
+      lessonId: string,
+      sourcePaths: string[],
+      moveOriginals?: boolean
+    ) => Promise<ImportAssetsResult | null>;
+    onPickAndImportStandaloneAssets: (
+      moveOriginals?: boolean
+    ) => Promise<ImportAssetsResult | null>;
+    onImportStandaloneAssets: (
+      sourcePaths: string[],
+      moveOriginals?: boolean
+    ) => Promise<ImportAssetsResult | null>;
     onSetLessonCoverAsset: (
       lessonId: string,
       assetId: string | null
     ) => Promise<LessonDetailModel | null>;
     onTrashPendingOriginals: () => Promise<boolean>;
     onDismissTrashOriginalsToast: () => void;
+    onDismissImportMoveNotice: () => void;
     onUnlinkAsset: (lessonId: string, assetId: string) => Promise<boolean>;
     onOpenAssetInDefaultApp: (assetId: string) => Promise<void>;
     onRevealAssetInFinder: (assetId: string) => Promise<void>;
     onSubscribeFileDrop: (handler: (event: FileDropEvent) => void) => Promise<() => void>;
+    onIsCommandKeyPressed: () => Promise<boolean>;
     resolveAssetUrl: (relativePath: string) => string;
     bundleItems: LessonSummary[];
     bundleLessonIds: string[];
@@ -163,6 +184,7 @@
     isSavingLesson,
     isImportingAssets,
     pendingTrashOriginals,
+    importMoveNotice,
     isTrashingOriginals,
     isBusy,
     onSelectNav,
@@ -198,13 +220,17 @@
     onDeleteProp,
     onPickAndImportAssets,
     onImportAssets,
+    onPickAndImportStandaloneAssets,
+    onImportStandaloneAssets,
     onSetLessonCoverAsset,
     onTrashPendingOriginals,
     onDismissTrashOriginalsToast,
+    onDismissImportMoveNotice,
     onUnlinkAsset,
     onOpenAssetInDefaultApp,
     onRevealAssetInFinder,
     onSubscribeFileDrop,
+    onIsCommandKeyPressed,
     resolveAssetUrl,
     bundleItems,
     bundleLessonIds,
@@ -725,14 +751,22 @@
           </div>
         {/if}
 
-        <button
-          type="button"
-          onclick={() => void onCreateLesson()}
-          class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
-        >
-          <Plus class="h-3.5 w-3.5" />
-          <span>New Lesson</span>
-        </button>
+        {#if !activeLesson && activeTab === 'assets'}
+          <AddFilesSplitButton
+            variant="primary"
+            disabled={isImportingAssets}
+            onPickFiles={(moveOriginals) => onPickAndImportStandaloneAssets(moveOriginals)}
+          />
+        {:else}
+          <button
+            type="button"
+            onclick={() => void onCreateLesson()}
+            class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
+          >
+            <Plus class="h-3.5 w-3.5" />
+            <span>New Lesson</span>
+          </button>
+        {/if}
 
         <!-- Collapsible Weekly Bundle toggle with live count badge -->
         <button
@@ -848,10 +882,17 @@
             {onOpenAssetInDefaultApp}
             {onRevealAssetInFinder}
             {onSubscribeFileDrop}
+            {onIsCommandKeyPressed}
             {resolveAssetUrl}
             onDismissSaveError={onDismissLessonSaveError}
           />
         {:else if activeTab === 'assets'}
+          <FileDropOverlay
+            scopeLabel={sectionHeading}
+            {onSubscribeFileDrop}
+            {onIsCommandKeyPressed}
+            onDropFiles={(paths, moveOriginals) => onImportStandaloneAssets(paths, moveOriginals)}
+          />
           {#if assets.length > 0}
             {#if viewMode === 'grid'}
               <AssetGrid {assets} {themes} {resolveAssetUrl} />
@@ -1128,4 +1169,37 @@
     onTrashOriginals={onTrashPendingOriginals}
     onDismiss={onDismissTrashOriginalsToast}
   />
+{:else if importMoveNotice}
+  <div
+    role="status"
+    aria-live="polite"
+    data-testid="import-move-toast"
+    class="fixed bottom-5 right-5 z-40 flex max-w-md items-center gap-3 rounded-2xl border border-amber-500/30 bg-slate-900 px-4 py-3 text-white shadow-xl"
+  >
+    <CheckCircle2 class="h-5 w-5 shrink-0 text-amber-400" />
+    <div class="min-w-0 flex-1">
+      <p class="text-xs font-medium text-white">
+        Moved {importMoveNotice.importedCount}
+        {importMoveNotice.importedCount === 1 ? 'file' : 'files'} into your Vault.
+      </p>
+      <p class="mt-0.5 text-[11px] text-slate-400">
+        {#if importMoveNotice.trashedCount > 0}
+          {importMoveNotice.trashedCount}
+          {importMoveNotice.trashedCount === 1 ? 'original was' : 'originals were'} moved to macOS
+          Trash.
+        {:else}
+          Files were already inside your Vault and left untouched.
+        {/if}
+      </p>
+    </div>
+    <button
+      type="button"
+      aria-label="Dismiss move confirmation"
+      title="Dismiss"
+      onclick={onDismissImportMoveNotice}
+      class="rounded-lg p-1 text-slate-400 transition hover:bg-white/10 hover:text-white"
+    >
+      <X class="h-4 w-4" />
+    </button>
+  </div>
 {/if}
