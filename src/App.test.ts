@@ -525,6 +525,227 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
   });
 });
 
+describe('Freeform Tags, inline autocomplete & pill filtering', () => {
+  function createAdapterWithTaggedLessons() {
+    return new InMemoryVaultAdapter({
+      existingVaults: [
+        {
+          path: '/Users/teacher/SpringVault',
+          name: 'SpringVault',
+          themeCount: 2,
+          lessonCount: 3,
+          assetCount: 0,
+        },
+      ],
+      lastVaultPath: '/Users/teacher/SpringVault',
+      themesByVault: {
+        '/Users/teacher/SpringVault': [
+          {
+            id: 't-senses',
+            name: 'The Senses',
+            icon: 'ear',
+            color: 'amber',
+            sortOrder: 0,
+            lessonCount: 2,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+          {
+            id: 't-music',
+            name: 'Music',
+            icon: 'music',
+            color: 'violet',
+            sortOrder: 1,
+            lessonCount: 1,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      lessonsByVault: {
+        '/Users/teacher/SpringVault': [
+          {
+            id: 'l-1',
+            title: 'Tambourine Circle',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: ['t-senses', 't-music'],
+            tags: [
+              {
+                id: 'tag-songs',
+                name: 'Songs/Tambourins',
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            props: [],
+            assets: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-03T00:00:00Z',
+          },
+          {
+            id: 'l-2',
+            title: 'Texture Collage',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: ['t-senses'],
+            tags: [
+              {
+                id: 'tag-craft',
+                name: 'Craft',
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            props: [],
+            assets: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-02T00:00:00Z',
+          },
+          {
+            id: 'l-3',
+            title: 'Unassigned Paper Hats',
+            aimsMarkdown: '',
+            coverAssetId: null,
+            themeIds: [],
+            tags: [
+              {
+                id: 'tag-craft',
+                name: 'Craft',
+                createdAt: '2026-01-01T00:00:00Z',
+              },
+            ],
+            props: [],
+            assets: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+  }
+
+  it('suggests existing Tags case-insensitively, creates on Enter without case duplicates, and prunes orphaned Tags on detach', async () => {
+    const user = userEvent.setup();
+    const adapter = createAdapterWithTaggedLessons();
+
+    render(App, { adapter });
+
+    // Open Texture Collage (currently has only "Craft")
+    await user.click(await screen.findByText('Texture Collage'));
+
+    const tagInput = await screen.findByLabelText(/add tag/i);
+    // Type lowercase substring of existing Tag "Songs/Tambourins" -> autocomplete suggests it
+    await user.type(tagInput, 'tambour');
+
+    const listbox = await screen.findByRole('listbox', { name: /tag suggestions/i });
+    const suggestion = within(listbox).getByRole('option', { name: /songs\/tambourins/i });
+    await user.click(suggestion);
+
+    expect(
+      await screen.findByRole('button', { name: /remove tag songs\/tambourins/i })
+    ).toBeInTheDocument();
+
+    // Press Enter with a brand-new Tag -> creates and attaches it
+    await user.type(tagInput, 'Sensory Play{Enter}');
+    expect(
+      await screen.findByRole('button', { name: /remove tag sensory play/i })
+    ).toBeInTheDocument();
+
+    // Press Enter with case-variant of an existing Tag -> does not duplicate
+    await user.type(tagInput, 'sensory play{Enter}');
+    expect(screen.getAllByRole('button', { name: /remove tag sensory play/i })).toHaveLength(1);
+
+    const allTagsBeforeDetach = await adapter.listTags();
+    expect(allTagsBeforeDetach.map((t) => t.name)).toEqual([
+      'Craft',
+      'Sensory Play',
+      'Songs/Tambourins',
+    ]);
+
+    // One-click detach "Sensory Play" (only attached to this Lesson) -> automatically pruned
+    await user.click(screen.getByRole('button', { name: /remove tag sensory play/i }));
+    await waitFor(async () => {
+      expect(
+        screen.queryByRole('button', { name: /remove tag sensory play/i })
+      ).not.toBeInTheDocument();
+      const remaining = await adapter.listTags();
+      expect(remaining.map((t) => t.name)).toEqual(['Craft', 'Songs/Tambourins']);
+    });
+
+    // Verify pruned Tag no longer appears in autocomplete suggestions
+    await user.type(tagInput, 'sensory');
+    expect(screen.queryByRole('option', { name: /^sensory play$/i })).not.toBeInTheDocument();
+  });
+
+  it('displays Tag pills distinctly on grid cards and list rows and filters composed with Theme/All/Unassigned with a clearable top chip', async () => {
+    const user = userEvent.setup();
+    const adapter = createAdapterWithTaggedLessons();
+
+    render(App, { adapter });
+
+    // Grid view displays Tag pills as clickable filter buttons distinct from Theme badges
+    const grid = await screen.findByTestId('lesson-grid');
+    const craftPills = within(grid).getAllByRole('button', { name: /filter by tag craft/i });
+    expect(craftPills).toHaveLength(2);
+    expect(
+      within(grid).getByRole('button', { name: /filter by tag songs\/tambourins/i })
+    ).toBeInTheDocument();
+
+    // Click Craft Tag pill in grid view -> filters to the 2 Craft Lessons and shows top active chip
+    await user.click(craftPills[0]);
+
+    const activeChip = await screen.findByTestId('active-tag-filter');
+    expect(activeChip).toHaveTextContent('Craft');
+    const filteredGrid = screen.getByTestId('lesson-grid');
+    expect(within(filteredGrid).getByText('Texture Collage')).toBeInTheDocument();
+    expect(within(filteredGrid).getByText('Unassigned Paper Hats')).toBeInTheDocument();
+    expect(within(filteredGrid).queryByText('Tambourine Circle')).not.toBeInTheDocument();
+
+    // Compose with Theme(The Senses) -> only Texture Collage
+    const nav = screen.getByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: 'The Senses' }));
+    await waitFor(() => {
+      const sensesGrid = screen.getByTestId('lesson-grid');
+      expect(within(sensesGrid).getByText('Texture Collage')).toBeInTheDocument();
+      expect(within(sensesGrid).queryByText('Unassigned Paper Hats')).not.toBeInTheDocument();
+      expect(within(sensesGrid).queryByText('Tambourine Circle')).not.toBeInTheDocument();
+    });
+
+    // Compose with Unassigned -> only Unassigned Paper Hats
+    await user.click(within(nav).getByRole('button', { name: /unassigned/i }));
+    await waitFor(() => {
+      const unassignedGrid = screen.getByTestId('lesson-grid');
+      expect(within(unassignedGrid).getByText('Unassigned Paper Hats')).toBeInTheDocument();
+      expect(within(unassignedGrid).queryByText('Texture Collage')).not.toBeInTheDocument();
+    });
+
+    // Clear active Tag filter chip -> returns to unfiltered All Lessons when we switch to All
+    await user.click(within(nav).getByRole('button', { name: /all lessons/i }));
+    await user.click(screen.getByRole('button', { name: /clear tag filter/i }));
+    expect(screen.queryByTestId('active-tag-filter')).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      const restoredGrid = screen.getByTestId('lesson-grid');
+      expect(within(restoredGrid).getByText('Tambourine Circle')).toBeInTheDocument();
+      expect(within(restoredGrid).getByText('Texture Collage')).toBeInTheDocument();
+      expect(within(restoredGrid).getByText('Unassigned Paper Hats')).toBeInTheDocument();
+    });
+
+    // Switch to List view -> Tag pills are visible and clickable to filter there too
+    await user.click(screen.getByRole('button', { name: /list view/i }));
+    const list = await screen.findByTestId('lesson-list');
+    await user.click(
+      within(list).getByRole('button', { name: /filter by tag songs\/tambourins/i })
+    );
+
+    expect(await screen.findByTestId('active-tag-filter')).toHaveTextContent('Songs/Tambourins');
+    await waitFor(() => {
+      const filteredList = screen.getByTestId('lesson-list');
+      expect(within(filteredList).getByText('Tambourine Circle')).toBeInTheDocument();
+      expect(within(filteredList).queryByText('Texture Collage')).not.toBeInTheDocument();
+    });
+  });
+});
+
 describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
   function createAdapterWithMarkdownLessons() {
     return new InMemoryVaultAdapter({

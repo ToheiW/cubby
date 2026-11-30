@@ -584,7 +584,7 @@ mod tests {
 
             // Auto-selected cover should be earliest visual asset (pdf)
             let listed = vault
-                .list_lessons(crate::db::LessonFilter::All)
+                .list_lessons(crate::db::LessonFilter::All, None)
                 .expect("list lessons");
             assert_eq!(
                 listed[0].cover_asset.as_ref().map(|a| a.id.as_str()),
@@ -636,7 +636,7 @@ mod tests {
             Some(true)
         );
         let listed_missing = reopened
-            .list_lessons(crate::db::LessonFilter::All)
+            .list_lessons(crate::db::LessonFilter::All, None)
             .expect("list missing");
         assert_eq!(
             listed_missing[0].cover_asset.as_ref().map(|a| a.is_missing),

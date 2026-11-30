@@ -305,9 +305,10 @@ export function createTauriVaultAdapter(): VaultAdapter {
       await invoke<void>('delete_theme', { id });
     },
 
-    async listLessons(filter: NavSelection): Promise<LessonSummary[]> {
+    async listLessons(filter: NavSelection, tagId?: string | null): Promise<LessonSummary[]> {
       const raw = await invoke<RawLessonSummary[]>('list_lessons', {
         filter: mapLessonFilter(filter),
+        tagId: tagId ?? null,
       });
       return raw.map(mapLessonSummary);
     },
@@ -352,6 +353,27 @@ export function createTauriVaultAdapter(): VaultAdapter {
 
     async deleteLesson(id: string): Promise<void> {
       await invoke<void>('delete_lesson', { id });
+    },
+
+    async listTags(): Promise<Tag[]> {
+      const raw = await invoke<RawTag[]>('list_tags');
+      return raw.map(mapTag);
+    },
+
+    async attachTagToLesson(lessonId: string, name: string): Promise<LessonDetail> {
+      const raw = await invoke<RawLessonDetail>('attach_tag_to_lesson', {
+        lessonId,
+        name,
+      });
+      return mapLessonDetail(raw);
+    },
+
+    async detachTagFromLesson(lessonId: string, tagId: string): Promise<LessonDetail> {
+      const raw = await invoke<RawLessonDetail>('detach_tag_from_lesson', {
+        lessonId,
+        tagId,
+      });
+      return mapLessonDetail(raw);
     },
 
     async addProp(lessonId: string, label: string): Promise<PropItem> {
