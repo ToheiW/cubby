@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use uuid::Uuid;
 
-use crate::db::{Asset, Database, DbError, LessonDetail};
+use crate::db::{Asset, Database, LessonDetail};
+use crate::vault::VaultError;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -14,10 +15,10 @@ pub struct Tag {
     pub created_at: String,
 }
 
-pub(crate) fn normalize_tag_name(name: &str) -> Result<String, DbError> {
+pub(crate) fn normalize_tag_name(name: &str) -> Result<String, VaultError> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
-        return Err(DbError::Validation("Tag name cannot be empty.".to_string()));
+        return Err(VaultError::Validation("Tag name cannot be empty.".to_string()));
     }
     Ok(trimmed.to_string())
 }
@@ -26,7 +27,7 @@ pub(crate) fn upsert_tag_in_tx(
     tx: &rusqlite::Transaction<'_>,
     name: &str,
     now: &str,
-) -> Result<String, DbError> {
+) -> Result<String, VaultError> {
     let normalized = normalize_tag_name(name)?;
     let existing_tag_id: Option<String> = tx
         .query_row(
@@ -49,7 +50,7 @@ pub(crate) fn upsert_tag_in_tx(
     }
 }
 
-pub(crate) fn prune_orphan_tags(conn: &rusqlite::Connection) -> Result<(), DbError> {
+pub(crate) fn prune_orphan_tags(conn: &rusqlite::Connection) -> Result<(), VaultError> {
     conn.execute(
         "DELETE FROM tags
          WHERE NOT EXISTS (SELECT 1 FROM lesson_tags WHERE tag_id = tags.id)
@@ -60,7 +61,7 @@ pub(crate) fn prune_orphan_tags(conn: &rusqlite::Connection) -> Result<(), DbErr
 }
 
 impl Database {
-    pub(crate) fn list_lesson_tags(&self, lesson_id: &str) -> Result<Vec<Tag>, DbError> {
+    pub(crate) fn list_lesson_tags(&self, lesson_id: &str) -> Result<Vec<Tag>, VaultError> {
         let mut stmt = self.conn().prepare(
             "SELECT t.id, t.name, t.created_at
              FROM lesson_tags lt
@@ -75,10 +76,10 @@ impl Database {
                 created_at: row.get(2)?,
             })
         })?;
-        rows.collect::<Result<Vec<Tag>, _>>().map_err(DbError::from)
+        rows.collect::<Result<Vec<Tag>, _>>().map_err(VaultError::from)
     }
 
-    pub(crate) fn list_asset_tags(&self, asset_id: &str) -> Result<Vec<Tag>, DbError> {
+    pub(crate) fn list_asset_tags(&self, asset_id: &str) -> Result<Vec<Tag>, VaultError> {
         let mut stmt = self.conn().prepare(
             "SELECT t.id, t.name, t.created_at
              FROM asset_tags at
@@ -93,10 +94,10 @@ impl Database {
                 created_at: row.get(2)?,
             })
         })?;
-        rows.collect::<Result<Vec<Tag>, _>>().map_err(DbError::from)
+        rows.collect::<Result<Vec<Tag>, _>>().map_err(VaultError::from)
     }
 
-    pub fn list_tags(&self) -> Result<Vec<Tag>, DbError> {
+    pub fn list_tags(&self) -> Result<Vec<Tag>, VaultError> {
         let mut stmt = self.conn().prepare(
             "SELECT id, name, created_at
              FROM tags
@@ -109,14 +110,14 @@ impl Database {
                 created_at: row.get(2)?,
             })
         })?;
-        rows.collect::<Result<Vec<Tag>, _>>().map_err(DbError::from)
+        rows.collect::<Result<Vec<Tag>, _>>().map_err(VaultError::from)
     }
 
     pub fn attach_tag_to_lesson(
         &mut self,
         lesson_id: &str,
         name: &str,
-    ) -> Result<LessonDetail, DbError> {
+    ) -> Result<LessonDetail, VaultError> {
         let _ = self.get_lesson(lesson_id)?;
         let normalized = normalize_tag_name(name)?;
         let now = Utc::now().to_rfc3339();
@@ -159,7 +160,7 @@ impl Database {
         &mut self,
         lesson_id: &str,
         tag_id: &str,
-    ) -> Result<LessonDetail, DbError> {
+    ) -> Result<LessonDetail, VaultError> {
         let _ = self.get_lesson(lesson_id)?;
         let now = Utc::now().to_rfc3339();
 
@@ -178,7 +179,7 @@ impl Database {
         self.get_lesson(lesson_id)
     }
 
-    pub fn attach_tag_to_asset(&mut self, asset_id: &str, name: &str) -> Result<Asset, DbError> {
+    pub fn attach_tag_to_asset(&mut self, asset_id: &str, name: &str) -> Result<Asset, VaultError> {
         let _ = self.get_asset(asset_id)?;
         let now = Utc::now().to_rfc3339();
 
@@ -201,7 +202,7 @@ impl Database {
         &mut self,
         asset_id: &str,
         tag_id: &str,
-    ) -> Result<Asset, DbError> {
+    ) -> Result<Asset, VaultError> {
         let _ = self.get_asset(asset_id)?;
         let now = Utc::now().to_rfc3339();
 
@@ -245,11 +246,11 @@ mod tests {
 
         // Blank Tag name must be rejected
         let blank_err = db.attach_tag_to_lesson(&lesson_a.summary.id, "   ");
-        assert!(matches!(blank_err, Err(DbError::Validation(_))));
+        assert!(matches!(blank_err, Err(VaultError::Validation(_))));
 
         // Missing Lesson must return NotFound
         let missing_err = db.attach_tag_to_lesson("nonexistent-lesson", "Craft");
-        assert!(matches!(missing_err, Err(DbError::NotFound(_))));
+        assert!(matches!(missing_err, Err(VaultError::NotFound(_))));
 
         // Attach new Tags to lesson A
         let after_first = db

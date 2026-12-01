@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use uuid::Uuid;
 
-use crate::db::{Database, DbError};
+use crate::db::Database;
+use crate::vault::VaultError;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -16,10 +17,10 @@ pub struct PropItem {
     pub created_at: String,
 }
 
-fn normalize_label(label: &str) -> Result<String, DbError> {
+fn normalize_label(label: &str) -> Result<String, VaultError> {
     let trimmed = label.trim();
     if trimmed.is_empty() {
-        return Err(DbError::Validation(
+        return Err(VaultError::Validation(
             "Prop label cannot be empty.".to_string(),
         ));
     }
@@ -27,7 +28,7 @@ fn normalize_label(label: &str) -> Result<String, DbError> {
 }
 
 impl Database {
-    fn ensure_lesson_exists(&self, lesson_id: &str) -> Result<(), DbError> {
+    fn ensure_lesson_exists(&self, lesson_id: &str) -> Result<(), VaultError> {
         let exists: Option<i64> = self
             .conn()
             .query_row(
@@ -37,12 +38,12 @@ impl Database {
             )
             .optional()?;
         if exists.is_none() {
-            return Err(DbError::NotFound(format!("Lesson not found: {lesson_id}")));
+            return Err(VaultError::NotFound(format!("Lesson not found: {lesson_id}")));
         }
         Ok(())
     }
 
-    pub fn list_props(&self, lesson_id: &str) -> Result<Vec<PropItem>, DbError> {
+    pub fn list_props(&self, lesson_id: &str) -> Result<Vec<PropItem>, VaultError> {
         let mut stmt = self.conn().prepare(
             "SELECT id, lesson_id, label, sort_order, created_at
              FROM props
@@ -61,10 +62,10 @@ impl Database {
         })?;
 
         rows.collect::<Result<Vec<PropItem>, _>>()
-            .map_err(DbError::from)
+            .map_err(VaultError::from)
     }
 
-    pub fn add_prop(&self, lesson_id: &str, label: &str) -> Result<PropItem, DbError> {
+    pub fn add_prop(&self, lesson_id: &str, label: &str) -> Result<PropItem, VaultError> {
         let label = normalize_label(label)?;
         self.ensure_lesson_exists(lesson_id)?;
 
@@ -95,7 +96,7 @@ impl Database {
         })
     }
 
-    pub fn update_prop(&self, id: &str, label: &str) -> Result<PropItem, DbError> {
+    pub fn update_prop(&self, id: &str, label: &str) -> Result<PropItem, VaultError> {
         let label = normalize_label(label)?;
         let existing = self
             .conn()
@@ -114,7 +115,7 @@ impl Database {
             .optional()?;
 
         let Some((id, lesson_id, sort_order, created_at)) = existing else {
-            return Err(DbError::NotFound(format!("Prop not found: {id}")));
+            return Err(VaultError::NotFound(format!("Prop not found: {id}")));
         };
 
         let now = Utc::now().to_rfc3339();
@@ -140,7 +141,7 @@ impl Database {
         &mut self,
         lesson_id: &str,
         ordered_ids: &[String],
-    ) -> Result<Vec<PropItem>, DbError> {
+    ) -> Result<Vec<PropItem>, VaultError> {
         self.ensure_lesson_exists(lesson_id)?;
 
         let existing_ids: Vec<String> = {
@@ -180,7 +181,7 @@ impl Database {
         self.list_props(lesson_id)
     }
 
-    pub fn delete_prop(&self, id: &str) -> Result<(), DbError> {
+    pub fn delete_prop(&self, id: &str) -> Result<(), VaultError> {
         let lesson_id: Option<String> = self
             .conn()
             .query_row(
@@ -191,7 +192,7 @@ impl Database {
             .optional()?;
 
         let Some(lesson_id) = lesson_id else {
-            return Err(DbError::NotFound(format!("Prop not found: {id}")));
+            return Err(VaultError::NotFound(format!("Prop not found: {id}")));
         };
 
         self.conn()
@@ -223,10 +224,10 @@ mod tests {
             .expect("create lesson");
 
         let blank_err = db.add_prop(&lesson.summary.id, "   ");
-        assert!(matches!(blank_err, Err(DbError::Validation(_))));
+        assert!(matches!(blank_err, Err(VaultError::Validation(_))));
 
         let missing_lesson_err = db.add_prop("nonexistent-lesson", "Tambourine");
-        assert!(matches!(missing_lesson_err, Err(DbError::NotFound(_))));
+        assert!(matches!(missing_lesson_err, Err(VaultError::NotFound(_))));
 
         let p1 = db
             .add_prop(&lesson.summary.id, "  Tambourine  ")
@@ -262,10 +263,10 @@ mod tests {
             .expect("add prop");
 
         let blank_err = db.update_prop(&created.id, "   ");
-        assert!(matches!(blank_err, Err(DbError::Validation(_))));
+        assert!(matches!(blank_err, Err(VaultError::Validation(_))));
 
         let missing_err = db.update_prop("nonexistent-prop", "Shakers");
-        assert!(matches!(missing_err, Err(DbError::NotFound(_))));
+        assert!(matches!(missing_err, Err(VaultError::NotFound(_))));
 
         let updated = db
             .update_prop(&created.id, "  Wooden Tambourine  ")
@@ -355,7 +356,7 @@ mod tests {
             .expect("add pb");
 
         db.delete_prop(&p1.id).expect("delete p1");
-        assert!(matches!(db.delete_prop(&p1.id), Err(DbError::NotFound(_))));
+        assert!(matches!(db.delete_prop(&p1.id), Err(VaultError::NotFound(_))));
         assert_eq!(
             db.get_lesson(&lesson_a.summary.id)
                 .expect("get lesson a")

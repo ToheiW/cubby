@@ -5,7 +5,8 @@ use specta::Type;
 use uuid::Uuid;
 
 use crate::db::tags::prune_orphan_tags;
-use crate::db::{Asset, Database, DbError, NavSelection, PropItem, Tag};
+use crate::db::{Asset, Database, NavSelection, PropItem, Tag};
+use crate::vault::VaultError;
 
 const DEFAULT_LESSON_TITLE: &str = "Untitled Lesson";
 
@@ -85,10 +86,10 @@ fn normalize_create_title(title: &str) -> String {
     }
 }
 
-fn normalize_update_title(title: &str) -> Result<String, DbError> {
+fn normalize_update_title(title: &str) -> Result<String, VaultError> {
     let trimmed = title.trim();
     if trimmed.is_empty() {
-        return Err(DbError::Validation(
+        return Err(VaultError::Validation(
             "Lesson title cannot be empty.".to_string(),
         ));
     }
@@ -136,7 +137,7 @@ pub(crate) fn escape_like_pattern(raw: &str) -> String {
 }
 
 impl Database {
-    fn list_lesson_theme_ids(&self, lesson_id: &str) -> Result<Vec<String>, DbError> {
+    fn list_lesson_theme_ids(&self, lesson_id: &str) -> Result<Vec<String>, VaultError> {
         let mut stmt = self.conn().prepare(
             "SELECT t.id
              FROM lesson_themes lt
@@ -146,10 +147,10 @@ impl Database {
         )?;
         let rows = stmt.query_map(params![lesson_id], |row| row.get(0))?;
         rows.collect::<Result<Vec<String>, _>>()
-            .map_err(DbError::from)
+            .map_err(VaultError::from)
     }
 
-    pub fn create_lesson(&mut self, input: CreateLessonInput) -> Result<LessonDetail, DbError> {
+    pub fn create_lesson(&mut self, input: CreateLessonInput) -> Result<LessonDetail, VaultError> {
         let title = normalize_create_title(&input.title);
         let theme_ids = dedup_ids(&input.theme_ids);
         let id = Uuid::new_v4().to_string();
@@ -176,10 +177,10 @@ impl Database {
     pub fn create_lesson_from_assets(
         &mut self,
         input: CreateLessonFromAssetsInput,
-    ) -> Result<LessonDetail, DbError> {
+    ) -> Result<LessonDetail, VaultError> {
         let unique_asset_ids = dedup_ids(&input.asset_ids);
         if unique_asset_ids.is_empty() {
-            return Err(DbError::Validation(
+            return Err(VaultError::Validation(
                 "Select at least one Asset to create a Lesson.".to_string(),
             ));
         }
@@ -258,7 +259,7 @@ impl Database {
         self.get_lesson(&lesson_id)
     }
 
-    pub fn get_lesson(&self, id: &str) -> Result<LessonDetail, DbError> {
+    pub fn get_lesson(&self, id: &str) -> Result<LessonDetail, VaultError> {
         let row = self
             .conn()
             .query_row(
@@ -280,7 +281,7 @@ impl Database {
             .optional()?;
 
         let Some((id, title, aims_markdown, cover_asset_id, created_at, updated_at)) = row else {
-            return Err(DbError::NotFound(format!("Lesson not found: {id}")));
+            return Err(VaultError::NotFound(format!("Lesson not found: {id}")));
         };
 
         let theme_ids = self.list_lesson_theme_ids(&id)?;
@@ -310,7 +311,7 @@ impl Database {
         &self,
         lesson_id: &str,
         cover_asset_id: Option<&str>,
-    ) -> Result<Option<Asset>, DbError> {
+    ) -> Result<Option<Asset>, VaultError> {
         if let Some(explicit_id) = cover_asset_id {
             if let Ok(asset) = self.get_asset(explicit_id) {
                 if asset.lesson_ids.iter().any(|id| id == lesson_id) && asset.kind.is_visual()
@@ -340,7 +341,7 @@ impl Database {
         }
     }
 
-    pub fn list_lessons(&self, input: ListLessonsInput) -> Result<Vec<LessonSummary>, DbError> {
+    pub fn list_lessons(&self, input: ListLessonsInput) -> Result<Vec<LessonSummary>, VaultError> {
         let mut sql = String::from(
             "SELECT l.id, l.title, l.aims_markdown, l.cover_asset_id, l.created_at, l.updated_at
              FROM lessons l",
@@ -448,7 +449,7 @@ impl Database {
         Ok(summaries)
     }
 
-    pub fn update_lesson(&self, input: UpdateLessonInput) -> Result<LessonDetail, DbError> {
+    pub fn update_lesson(&self, input: UpdateLessonInput) -> Result<LessonDetail, VaultError> {
         let existing = self.get_lesson(&input.id)?;
         let next_title = match input.title {
             Some(ref t) => normalize_update_title(t)?,
@@ -471,7 +472,7 @@ impl Database {
         &mut self,
         lesson_id: &str,
         theme_ids: &[String],
-    ) -> Result<LessonDetail, DbError> {
+    ) -> Result<LessonDetail, VaultError> {
         // Ensure lesson exists first
         let _ = self.get_lesson(lesson_id)?;
         let unique_theme_ids = dedup_ids(theme_ids);
@@ -501,18 +502,18 @@ impl Database {
         &self,
         lesson_id: &str,
         asset_id: Option<&str>,
-    ) -> Result<LessonDetail, DbError> {
+    ) -> Result<LessonDetail, VaultError> {
         let _ = self.get_lesson(lesson_id)?;
 
         if let Some(target_asset_id) = asset_id {
             let asset = self.get_asset(target_asset_id)?;
             if !asset.lesson_ids.iter().any(|id| id == lesson_id) {
-                return Err(DbError::Validation(
+                return Err(VaultError::Validation(
                     "Cover Asset must be linked to the same Lesson.".to_string(),
                 ));
             }
             if !asset.kind.is_visual() {
-                return Err(DbError::Validation(
+                return Err(VaultError::Validation(
                     "Only image and PDF Assets can be set as a Lesson cover.".to_string(),
                 ));
             }
@@ -527,13 +528,13 @@ impl Database {
         self.get_lesson(lesson_id)
     }
 
-    pub fn delete_lesson(&self, id: &str) -> Result<(), DbError> {
+    pub fn delete_lesson(&self, id: &str) -> Result<(), VaultError> {
         let changed = self
             .conn()
             .execute("DELETE FROM lessons WHERE id = ?1", params![id])?;
 
         if changed == 0 {
-            return Err(DbError::NotFound(format!("Lesson not found: {id}")));
+            return Err(VaultError::NotFound(format!("Lesson not found: {id}")));
         }
 
         // Automatically prune any Tags orphaned across both Lessons and Assets
@@ -641,7 +642,7 @@ mod tests {
             title: Some("   ".to_string()),
             aims_markdown: None,
         });
-        assert!(matches!(blank_err, Err(DbError::Validation(_))));
+        assert!(matches!(blank_err, Err(VaultError::Validation(_))));
 
         let updated = db
             .update_lesson(UpdateLessonInput {
@@ -663,7 +664,7 @@ mod tests {
             title: Some("Valid".to_string()),
             aims_markdown: None,
         });
-        assert!(matches!(missing, Err(DbError::NotFound(_))));
+        assert!(matches!(missing, Err(VaultError::NotFound(_))));
     }
 
     #[test]
@@ -810,11 +811,11 @@ mod tests {
             .is_empty());
         assert!(matches!(
             db.get_lesson(&lesson.summary.id),
-            Err(DbError::NotFound(_))
+            Err(VaultError::NotFound(_))
         ));
         assert!(matches!(
             db.delete_lesson(&lesson.summary.id),
-            Err(DbError::NotFound(_))
+            Err(VaultError::NotFound(_))
         ));
     }
 
@@ -1173,19 +1174,19 @@ mod tests {
         // Validation: reject non-visual asset, foreign asset, missing lesson/asset
         assert!(matches!(
             db.set_lesson_cover_asset(&lesson.summary.id, Some(&audio.id)),
-            Err(DbError::Validation(_))
+            Err(VaultError::Validation(_))
         ));
         assert!(matches!(
             db.set_lesson_cover_asset(&lesson.summary.id, Some(&other_img.id)),
-            Err(DbError::Validation(_))
+            Err(VaultError::Validation(_))
         ));
         assert!(matches!(
             db.set_lesson_cover_asset(&lesson.summary.id, Some("missing-asset")),
-            Err(DbError::NotFound(_))
+            Err(VaultError::NotFound(_))
         ));
         assert!(matches!(
             db.set_lesson_cover_asset("missing-lesson", Some(&img.id)),
-            Err(DbError::NotFound(_))
+            Err(VaultError::NotFound(_))
         ));
 
         // Explicit cover override to image
@@ -1431,7 +1432,7 @@ mod tests {
                 asset_ids: vec![],
                 theme_ids: None,
             }),
-            Err(DbError::Validation(_))
+            Err(VaultError::Validation(_))
         ));
 
         // Rejects missing asset_id
@@ -1440,7 +1441,7 @@ mod tests {
                 asset_ids: vec!["nonexistent".to_string()],
                 theme_ids: None,
             }),
-            Err(DbError::NotFound(_))
+            Err(VaultError::NotFound(_))
         ));
 
         // 1. Explicit theme_ids: preserves selection order, auto-selects first visual Asset as cover, copies union of tags

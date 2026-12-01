@@ -43,7 +43,7 @@ impl VaultSession {
                 *guard = Some(vault);
                 Ok(StartupVaultState::Opened { vault: info })
             }
-            Err(VaultError::NotFound(_)) => Ok(StartupVaultState::Missing {
+            Err(VaultError::VaultNotFound(_)) => Ok(StartupVaultState::Missing {
                 missing_path: path.to_string_lossy().into_owned(),
             }),
             Err(err) => Ok(StartupVaultState::Error {

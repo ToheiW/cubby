@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use uuid::Uuid;
 
-use crate::db::{Database, DbError};
+use crate::db::Database;
+use crate::vault::VaultError;
 
 const DEFAULT_ICON: &str = "folder";
 const DEFAULT_COLOR: &str = "blue";
@@ -48,10 +49,10 @@ pub struct UpdateThemeInput {
     pub color: Option<String>,
 }
 
-fn normalize_name(name: &str) -> Result<String, DbError> {
+fn normalize_name(name: &str) -> Result<String, VaultError> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
-        return Err(DbError::Validation("Theme name cannot be empty.".to_string()));
+        return Err(VaultError::Validation("Theme name cannot be empty.".to_string()));
     }
     Ok(trimmed.to_string())
 }
@@ -66,7 +67,7 @@ fn normalize_or_default(value: &str, fallback: &str) -> String {
 }
 
 impl Database {
-    pub fn list_themes(&self) -> Result<Vec<Theme>, DbError> {
+    pub fn list_themes(&self) -> Result<Vec<Theme>, VaultError> {
         let mut stmt = self.conn().prepare(
             "SELECT t.id, t.name, t.icon, t.color, t.sort_order,
                     (SELECT COUNT(*) FROM lesson_themes lt WHERE lt.theme_id = t.id) AS lesson_count,
@@ -99,7 +100,7 @@ impl Database {
         Ok(themes)
     }
 
-    pub fn get_theme(&self, id: &str) -> Result<Option<Theme>, DbError> {
+    pub fn get_theme(&self, id: &str) -> Result<Option<Theme>, VaultError> {
         self.conn()
             .query_row(
                 "SELECT t.id, t.name, t.icon, t.color, t.sort_order,
@@ -126,10 +127,10 @@ impl Database {
                 },
             )
             .optional()
-            .map_err(DbError::from)
+            .map_err(VaultError::from)
     }
 
-    pub fn create_theme(&self, input: CreateThemeInput) -> Result<Theme, DbError> {
+    pub fn create_theme(&self, input: CreateThemeInput) -> Result<Theme, VaultError> {
         let name = normalize_name(&input.name)?;
         let icon = normalize_or_default(&input.icon, DEFAULT_ICON);
         let color = normalize_or_default(&input.color, DEFAULT_COLOR);
@@ -161,11 +162,11 @@ impl Database {
         })
     }
 
-    pub fn update_theme(&self, input: UpdateThemeInput) -> Result<Theme, DbError> {
+    pub fn update_theme(&self, input: UpdateThemeInput) -> Result<Theme, VaultError> {
         let name = normalize_name(&input.name)?;
         let existing = self
             .get_theme(&input.id)?
-            .ok_or_else(|| DbError::NotFound(format!("Theme not found: {}", input.id)))?;
+            .ok_or_else(|| VaultError::NotFound(format!("Theme not found: {}", input.id)))?;
         let icon = match input.icon {
             Some(ref raw) => normalize_or_default(raw, DEFAULT_ICON),
             None => existing.icon,
@@ -184,10 +185,10 @@ impl Database {
         )?;
 
         self.get_theme(&input.id)?
-            .ok_or_else(|| DbError::NotFound(format!("Theme not found: {}", input.id)))
+            .ok_or_else(|| VaultError::NotFound(format!("Theme not found: {}", input.id)))
     }
 
-    pub fn reorder_themes(&mut self, ordered_ids: &[String]) -> Result<Vec<Theme>, DbError> {
+    pub fn reorder_themes(&mut self, ordered_ids: &[String]) -> Result<Vec<Theme>, VaultError> {
         let existing_ids: Vec<String> = {
             let mut stmt = self
                 .conn()
@@ -221,13 +222,13 @@ impl Database {
         self.list_themes()
     }
 
-    pub fn delete_theme(&self, id: &str) -> Result<(), DbError> {
+    pub fn delete_theme(&self, id: &str) -> Result<(), VaultError> {
         let changed = self
             .conn()
             .execute("DELETE FROM themes WHERE id = ?1", params![id])?;
 
         if changed == 0 {
-            return Err(DbError::NotFound(format!("Theme not found: {id}")));
+            return Err(VaultError::NotFound(format!("Theme not found: {id}")));
         }
 
         Ok(())
@@ -249,7 +250,7 @@ mod tests {
             icon: "ear".to_string(),
             color: "amber".to_string(),
         });
-        assert!(matches!(blank_err, Err(DbError::Validation(_))));
+        assert!(matches!(blank_err, Err(VaultError::Validation(_))));
 
         let first = db
             .create_theme(CreateThemeInput {
@@ -311,7 +312,7 @@ mod tests {
             icon: Some("folder".to_string()),
             color: Some("blue".to_string()),
         });
-        assert!(matches!(missing, Err(DbError::NotFound(_))));
+        assert!(matches!(missing, Err(VaultError::NotFound(_))));
     }
 
     #[test]
@@ -472,7 +473,7 @@ mod tests {
 
         // Deleting a nonexistent theme returns NotFound
         let missing = db.delete_theme("nonexistent");
-        assert!(matches!(missing, Err(DbError::NotFound(_))));
+        assert!(matches!(missing, Err(VaultError::NotFound(_))));
     }
 
     #[test]
