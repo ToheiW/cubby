@@ -6,22 +6,22 @@
   import { Bold, Heading2, Heading3, Italic, List, ListOrdered } from 'lucide-svelte';
 
   interface Props {
-    lessonId: string;
+    documentId: string;
     markdown: string;
     debounceMs?: number;
     placeholder?: string;
     ariaLabel?: string;
     testId?: string;
-    onSave: (lessonId: string, markdown: string) => void | Promise<unknown>;
+    onSave: (documentId: string, markdown: string) => void | Promise<unknown>;
   }
 
   let {
-    lessonId,
+    documentId,
     markdown,
     debounceMs = 400,
-    placeholder = 'Write learning aims, activity steps, and teaching notes… (Markdown shortcuts supported)',
-    ariaLabel = 'Learning Aims & Notes',
-    testId = 'lesson-notes-editor',
+    placeholder = 'Write notes… (Markdown shortcuts supported)',
+    ariaLabel = 'Notes',
+    testId = 'notes-editor',
     onSave,
   }: Props = $props();
 
@@ -37,9 +37,9 @@
   let isOrderedList = $state(false);
 
   // Sync & debounce state (non-reactive internal tracking)
-  let syncedLessonId: string | null = null;
+  let syncedDocumentId: string | null = null;
   let lastPersistedMarkdown = '';
-  let pendingLessonId: string | null = null;
+  let pendingDocumentId: string | null = null;
   let pendingMarkdown: string | null = null;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let isApplyingExternalContent = false;
@@ -69,34 +69,34 @@
 
   export function cancelPending() {
     clearDebounceTimer();
-    pendingLessonId = null;
+    pendingDocumentId = null;
     pendingMarkdown = null;
   }
 
   export function flush() {
     clearDebounceTimer();
-    if (pendingLessonId === null || pendingMarkdown === null) {
+    if (pendingDocumentId === null || pendingMarkdown === null) {
       return;
     }
-    const targetLessonId = pendingLessonId;
+    const targetDocumentId = pendingDocumentId;
     const targetMarkdown = pendingMarkdown;
-    pendingLessonId = null;
+    pendingDocumentId = null;
     pendingMarkdown = null;
 
-    if (targetLessonId === syncedLessonId) {
+    if (targetDocumentId === syncedDocumentId) {
       lastPersistedMarkdown = targetMarkdown;
     }
-    void onSave(targetLessonId, targetMarkdown);
+    void onSave(targetDocumentId, targetMarkdown);
   }
 
   function scheduleSave(nextMarkdown: string) {
-    if (syncedLessonId === null) {
+    if (syncedDocumentId === null) {
       return;
     }
     if (nextMarkdown === lastPersistedMarkdown && pendingMarkdown === null) {
       return;
     }
-    pendingLessonId = syncedLessonId;
+    pendingDocumentId = syncedDocumentId;
     pendingMarkdown = nextMarkdown;
     clearDebounceTimer();
     debounceTimer = setTimeout(() => {
@@ -125,9 +125,9 @@
       return;
     }
 
-    const initialLessonId = lessonId;
+    const initialDocumentId = documentId;
     const initialMarkdown = markdown;
-    syncedLessonId = initialLessonId;
+    syncedDocumentId = initialDocumentId;
     lastPersistedMarkdown = initialMarkdown;
 
     const instance = new Editor({
@@ -151,7 +151,7 @@
           'aria-multiline': 'true',
           'aria-label': ariaLabel,
           class:
-            'lesson-notes-prose min-h-[140px] px-4 py-3 text-sm leading-relaxed text-slate-800 focus:outline-none',
+            'notes-prose min-h-[140px] px-4 py-3 text-sm leading-relaxed text-slate-800 focus:outline-none',
         },
       },
       onCreate: ({ editor: ed }) => {
@@ -185,25 +185,25 @@
     };
   });
 
-  // Sync when switching to a different Lesson or receiving external Markdown updates
+  // Sync when switching to a different document or receiving external Markdown updates
   $effect(() => {
-    const nextLessonId = lessonId;
+    const nextDocumentId = documentId;
     const nextMarkdown = markdown;
 
     if (!editor) {
       return;
     }
 
-    if (nextLessonId !== syncedLessonId) {
-      // Flush any unsaved edits to the previous Lesson before switching
+    if (nextDocumentId !== syncedDocumentId) {
+      // Flush any unsaved edits to the previous document before switching
       flush();
-      syncedLessonId = nextLessonId;
+      syncedDocumentId = nextDocumentId;
       lastPersistedMarkdown = nextMarkdown;
       applyExternalMarkdown(editor, nextMarkdown);
       return;
     }
 
-    // Same Lesson: only apply external changes when there is no local pending edit
+    // Same document: only apply external changes when there is no local pending edit
     if (
       pendingMarkdown === null &&
       nextMarkdown !== lastPersistedMarkdown &&
@@ -338,7 +338,7 @@
 </div>
 
 <style>
-  :global(.lesson-notes-prose h1) {
+  :global(.notes-prose h1) {
     font-size: 1.25rem;
     font-weight: 700;
     line-height: 1.4;
@@ -347,7 +347,7 @@
     margin-bottom: 0.375rem;
   }
 
-  :global(.lesson-notes-prose h2) {
+  :global(.notes-prose h2) {
     font-size: 1.0625rem;
     font-weight: 650;
     line-height: 1.4;
@@ -356,7 +356,7 @@
     margin-bottom: 0.25rem;
   }
 
-  :global(.lesson-notes-prose h3) {
+  :global(.notes-prose h3) {
     font-size: 0.9375rem;
     font-weight: 600;
     line-height: 1.4;
@@ -365,55 +365,55 @@
     margin-bottom: 0.25rem;
   }
 
-  :global(.lesson-notes-prose > :first-child) {
+  :global(.notes-prose > :first-child) {
     margin-top: 0;
   }
 
-  :global(.lesson-notes-prose p) {
+  :global(.notes-prose p) {
     margin-top: 0.25rem;
     margin-bottom: 0.375rem;
   }
 
-  :global(.lesson-notes-prose ul) {
+  :global(.notes-prose ul) {
     list-style-type: disc;
     padding-left: 1.375rem;
     margin-top: 0.25rem;
     margin-bottom: 0.5rem;
   }
 
-  :global(.lesson-notes-prose ol) {
+  :global(.notes-prose ol) {
     list-style-type: decimal;
     padding-left: 1.375rem;
     margin-top: 0.25rem;
     margin-bottom: 0.5rem;
   }
 
-  :global(.lesson-notes-prose li) {
+  :global(.notes-prose li) {
     margin-top: 0.125rem;
     margin-bottom: 0.125rem;
   }
 
-  :global(.lesson-notes-prose li > p) {
+  :global(.notes-prose li > p) {
     margin: 0;
   }
 
-  :global(.lesson-notes-prose strong) {
+  :global(.notes-prose strong) {
     font-weight: 600;
     color: #0f172a;
   }
 
-  :global(.lesson-notes-prose em) {
+  :global(.notes-prose em) {
     font-style: italic;
   }
 
-  :global(.lesson-notes-prose blockquote) {
+  :global(.notes-prose blockquote) {
     border-left: 3px solid #cbd5e1;
     padding-left: 0.875rem;
     color: #475569;
     margin: 0.5rem 0;
   }
 
-  :global(.lesson-notes-prose code) {
+  :global(.notes-prose code) {
     background-color: #f1f5f9;
     color: #0f172a;
     border-radius: 0.25rem;
@@ -421,7 +421,7 @@
     font-size: 0.8125rem;
   }
 
-  :global(.lesson-notes-prose p.is-editor-empty:first-child::before) {
+  :global(.notes-prose p.is-editor-empty:first-child::before) {
     content: attr(data-placeholder);
     float: left;
     color: #94a3b8;

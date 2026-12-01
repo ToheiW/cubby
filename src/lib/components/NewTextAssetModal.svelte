@@ -1,9 +1,9 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { Check, Hash, Plus, StickyNote, X } from 'lucide-svelte';
+  import { StickyNote, X } from 'lucide-svelte';
   import type { Asset, CreateTextAssetInput, Tag, Theme } from '$lib/types';
-  import { getThemeColorOption } from '$lib/types/themeCatalog';
-  import ThemeIcon from './ThemeIcon.svelte';
+  import TagPicker from './TagPicker.svelte';
+  import ThemePicker from './ThemePicker.svelte';
 
   interface Props {
     themes: Theme[];
@@ -32,7 +32,6 @@
   let selectedThemeIds = $state<string[]>(untrack(() => [...initialThemeIds]));
   let selectedTagNames = $state<string[]>(untrack(() => [...initialTagNames]));
   let tagInput = $state('');
-  let themePickerOpen = $state(false);
   let isSubmitting = $state(false);
   let validationError = $state<string | null>(null);
   let titleInputEl: HTMLInputElement | null = $state(null);
@@ -41,29 +40,7 @@
     titleInputEl?.focus();
   });
 
-  const selectedThemes = $derived.by(() => {
-    const byId = new Map(themes.map((t) => [t.id, t]));
-    return selectedThemeIds
-      .map((id) => byId.get(id))
-      .filter((t): t is Theme => t !== undefined);
-  });
-
-  const tagSuggestions = $derived.by(() => {
-    const query = tagInput.trim().toLowerCase();
-    const chosenLower = new Set(selectedTagNames.map((n) => n.toLowerCase()));
-    return allTags
-      .filter((t) => !chosenLower.has(t.name.toLowerCase()))
-      .filter((t) => (query.length === 0 ? true : t.name.toLowerCase().includes(query)))
-      .slice(0, 6);
-  });
-
-  function toggleTheme(themeId: string) {
-    if (selectedThemeIds.includes(themeId)) {
-      selectedThemeIds = selectedThemeIds.filter((id) => id !== themeId);
-    } else {
-      selectedThemeIds = [...selectedThemeIds, themeId];
-    }
-  }
+  const selectedTagItems = $derived(selectedTagNames.map((name) => ({ id: name, name })));
 
   function addTagName(rawName: string) {
     const trimmed = rawName.trim();
@@ -79,13 +56,6 @@
 
   function removeTagName(name: string) {
     selectedTagNames = selectedTagNames.filter((n) => n !== name);
-  }
-
-  function handleTagKeydown(event: KeyboardEvent) {
-    if (event.key === 'Enter' || event.key === ',') {
-      event.preventDefault();
-      addTagName(tagInput);
-    }
   }
 
   function handleWindowKeydown(event: KeyboardEvent) {
@@ -208,122 +178,30 @@
         </div>
 
         <!-- Themes -->
-        <div>
-          <span class="block text-xs font-semibold text-slate-700">Themes</span>
-          <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
-            {#each selectedThemes as theme (theme.id)}
-              {@const colorOption = getThemeColorOption(theme.color)}
-              <span
-                class="inline-flex items-center gap-1 rounded-full py-1 pl-2.5 pr-1.5 text-xs font-medium {colorOption.badgeBgClass} {colorOption.badgeTextClass}"
-              >
-                <ThemeIcon icon={theme.icon} class="h-3 w-3 shrink-0" />
-                <span>{theme.name}</span>
-                <button
-                  type="button"
-                  aria-label="Remove Theme {theme.name}"
-                  onclick={() => toggleTheme(theme.id)}
-                  class="rounded-full p-0.5 transition hover:bg-black/10"
-                >
-                  <X class="h-3 w-3" />
-                </button>
-              </span>
-            {/each}
-
-            <div class="relative">
-              <button
-                type="button"
-                aria-haspopup="menu"
-                aria-expanded={themePickerOpen}
-                onclick={() => (themePickerOpen = !themePickerOpen)}
-                class="inline-flex items-center gap-1 rounded-full border border-dashed border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-slate-400 hover:bg-slate-50 hover:text-slate-900"
-              >
-                <Plus class="h-3 w-3" />
-                <span>Add Theme</span>
-              </button>
-
-              {#if themePickerOpen}
-                <div
-                  role="menu"
-                  aria-label="Select Themes"
-                  class="absolute left-0 top-full z-20 mt-1.5 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
-                >
-                  {#if themes.length === 0}
-                    <p class="px-2.5 py-2 text-xs text-slate-400">No Themes yet.</p>
-                  {:else}
-                    {#each themes as theme (theme.id)}
-                      {@const isSelected = selectedThemeIds.includes(theme.id)}
-                      {@const colorOption = getThemeColorOption(theme.color)}
-                      <button
-                        type="button"
-                        role="menuitemcheckbox"
-                        aria-checked={isSelected}
-                        onclick={() => toggleTheme(theme.id)}
-                        class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition hover:bg-slate-100"
-                      >
-                        <span class="flex min-w-0 items-center gap-2">
-                          <ThemeIcon
-                            icon={theme.icon}
-                            class="h-3.5 w-3.5 shrink-0 {colorOption.iconClass}"
-                          />
-                          <span class="truncate text-slate-800">{theme.name}</span>
-                        </span>
-                        {#if isSelected}
-                          <Check class="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                        {/if}
-                      </button>
-                    {/each}
-                  {/if}
-                </div>
-              {/if}
-            </div>
-          </div>
-        </div>
+        <ThemePicker
+          {themes}
+          {selectedThemeIds}
+          onChange={(nextThemeIds) => {
+            selectedThemeIds = nextThemeIds;
+          }}
+          label="Themes"
+          labelLayout="stacked"
+          menuLabel="Select Themes"
+          emptyMessage="No Themes yet."
+        />
 
         <!-- Tags -->
-        <div>
-          <span class="block text-xs font-semibold text-slate-700">Tags</span>
-          <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
-            {#each selectedTagNames as tagName (tagName)}
-              <span
-                class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 py-0.5 pl-2 pr-1 text-xs font-medium text-slate-700"
-              >
-                <Hash class="h-3 w-3 text-slate-400" />
-                <span>{tagName}</span>
-                <button
-                  type="button"
-                  aria-label="Remove Tag {tagName}"
-                  onclick={() => removeTagName(tagName)}
-                  class="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
-                >
-                  <X class="h-3 w-3" />
-                </button>
-              </span>
-            {/each}
-
-            <input
-              type="text"
-              placeholder="Add tag… (Enter)"
-              bind:value={tagInput}
-              onkeydown={handleTagKeydown}
-              class="min-w-[130px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-800 placeholder:text-slate-400 focus:border-slate-400 focus:bg-white focus:outline-none"
-            />
-          </div>
-
-          {#if tagSuggestions.length > 0 && tagInput.trim().length > 0}
-            <div class="mt-1.5 flex flex-wrap gap-1">
-              {#each tagSuggestions as suggestion (suggestion.id)}
-                <button
-                  type="button"
-                  onclick={() => addTagName(suggestion.name)}
-                  class="inline-flex items-center gap-0.5 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-50"
-                >
-                  <Hash class="h-2.5 w-2.5 text-slate-400" />
-                  <span>{suggestion.name}</span>
-                </button>
-              {/each}
-            </div>
-          {/if}
-        </div>
+        <TagPicker
+          selectedTags={selectedTagItems}
+          {allTags}
+          bind:inputValue={tagInput}
+          commitOnComma
+          label="Tags"
+          labelLayout="stacked"
+          placeholder="Add tag… (Enter)"
+          onAddTag={addTagName}
+          onRemoveTag={removeTagName}
+        />
       </div>
 
       <footer class="mt-6 flex items-center justify-end gap-2 border-t border-slate-100 pt-4">

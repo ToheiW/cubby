@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Hash, Sparkles, X } from 'lucide-svelte';
   import type { AssetKind, Tag } from '$lib/types';
+  import { ASSET_KIND_FILTER_OPTIONS } from '$lib/utils/assetDisplay';
 
   interface Props {
     scopedTags: Tag[];
@@ -24,15 +25,6 @@
     onClearFilters,
   }: Props = $props();
 
-  const kindOptions: Array<{ value: AssetKind | null; label: string }> = [
-    { value: null, label: 'All' },
-    { value: 'pdf', label: 'PDF' },
-    { value: 'image', label: 'Image' },
-    { value: 'audio', label: 'Audio' },
-    { value: 'text', label: 'Text' },
-    { value: 'other', label: 'Other' },
-  ];
-
   const hasActiveFilters = $derived(
     selectedTagIds.length > 0 || selectedKind !== null || unusedOnly
   );
@@ -50,7 +42,7 @@
         aria-label="Asset kind"
         class="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100/80 p-0.5"
       >
-        {#each kindOptions as option (option.label)}
+        {#each ASSET_KIND_FILTER_OPTIONS as option (option.label)}
           {@const isSelected = selectedKind === option.value}
           <button
             type="button"

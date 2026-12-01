@@ -2,6 +2,7 @@
   import { Check, Hash, Link2, Search, X } from 'lucide-svelte';
   import type { Asset, AssetKind, ListAssetsOptions, NavSelection, Tag, Theme } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
+  import { ASSET_KIND_FILTER_OPTIONS } from '$lib/utils/assetDisplay';
   import { formatBytes } from '$lib/utils/format';
   import AssetThumbnail from './AssetThumbnail.svelte';
 
@@ -26,15 +27,6 @@
     onConfirm,
     onClose,
   }: Props = $props();
-
-  const kindOptions: Array<{ value: AssetKind | null; label: string }> = [
-    { value: null, label: 'All' },
-    { value: 'pdf', label: 'PDF' },
-    { value: 'image', label: 'Image' },
-    { value: 'audio', label: 'Audio' },
-    { value: 'text', label: 'Text' },
-    { value: 'other', label: 'Other' },
-  ];
 
   function resolveInitialScopeKey(themeId: string | null, availableThemes: Theme[]): string {
     if (themeId && availableThemes.some((theme) => theme.id === themeId)) {
@@ -273,7 +265,7 @@
           aria-label="Asset kind"
           class="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100/80 p-0.5"
         >
-          {#each kindOptions as option (option.label)}
+          {#each ASSET_KIND_FILTER_OPTIONS as option (option.label)}
             {@const isActive = selectedKind === option.value}
             <button
               type="button"

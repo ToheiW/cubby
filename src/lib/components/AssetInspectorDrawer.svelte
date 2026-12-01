@@ -12,21 +12,20 @@
     FileText,
     FolderOpen,
     Image,
-    Plus,
     StickyNote,
     Trash2,
     X,
   } from 'lucide-svelte';
   import { useAssetInspector, useVaultStore } from '$lib/context/appContext';
   import { getPdfRenderer } from '$lib/pdf/pdfRenderer';
-  import type { Asset, Theme } from '$lib/types';
-  import { getThemeColorOption } from '$lib/types/themeCatalog';
+  import type { Asset } from '$lib/types';
   import { formatAssetKindLabel } from '$lib/utils/assetDisplay';
   import { formatBytes } from '$lib/utils/format';
+  import AutosaveTitle from './AutosaveTitle.svelte';
   import DeleteAssetDialog from './DeleteAssetDialog.svelte';
-  import LessonNotesEditor from './LessonNotesEditor.svelte';
-  import LessonTagPicker from './LessonTagPicker.svelte';
-  import ThemeIcon from './ThemeIcon.svelte';
+  import NotesEditor from './NotesEditor.svelte';
+  import TagPicker from './TagPicker.svelte';
+  import ThemePicker from './ThemePicker.svelte';
 
   interface Props {
     asset: Asset;
@@ -37,17 +36,10 @@
   const inspector = useAssetInspector();
   const vaultStore = useVaultStore();
 
-  const TITLE_DEBOUNCE_MS = 350;
-
-  let draftTitle = $state('');
-  let lastSyncedAssetId = $state<string | null>(null);
-  let lastPersistedTitle = $state('');
-  let themePickerOpen = $state(false);
+  let lastAssetId = $state<string | null>(null);
   let deleteDialogOpen = $state(false);
-  let notesEditorRef: LessonNotesEditor | null = $state(null);
-  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-  let pendingTitleAssetId: string | null = null;
-  let pendingTitle: string | null = null;
+  let titleInputRef: AutosaveTitle | null = $state(null);
+  let notesEditorRef: NotesEditor | null = $state(null);
 
   // File preview state (PDF & cover action)
   let currentPage = $state(1);
@@ -70,33 +62,12 @@
     asset.isMissing || !asset.relativePath ? '' : vaultStore.resolveAssetUrl(asset.relativePath)
   );
 
-  const assignedThemes = $derived.by(() => {
-    const byId = new Map(vaultStore.themes.map((t) => [t.id, t]));
-    return asset.themeIds
-      .map((id) => byId.get(id))
-      .filter((t): t is Theme => t !== undefined);
-  });
-
-  // Sync draftTitle when switching inspected Assets or receiving external updates
+  // Reset transient drawer UI state when switching inspected Assets
   $effect(() => {
-    if (asset.id !== lastSyncedAssetId) {
-      flushPendingTitle();
-      lastSyncedAssetId = asset.id;
-      draftTitle = asset.title;
-      lastPersistedTitle = asset.title;
-      themePickerOpen = false;
+    if (asset.id !== lastAssetId) {
+      lastAssetId = asset.id;
       deleteDialogOpen = false;
-    } else if (asset.title !== lastPersistedTitle && pendingTitle === null) {
-      draftTitle = asset.title;
-      lastPersistedTitle = asset.title;
     }
-  });
-
-  // Flush pending title edit on unmount
-  $effect(() => {
-    return () => {
-      flushPendingTitle();
-    };
   });
 
   // Load PDF page count when inspecting a PDF
@@ -164,76 +135,13 @@
     };
   });
 
-  function clearPendingTimer() {
-    if (debounceTimer) {
-      clearTimeout(debounceTimer);
-      debounceTimer = null;
-    }
-  }
-
-  function cancelPendingTitle() {
-    clearPendingTimer();
-    pendingTitleAssetId = null;
-    pendingTitle = null;
-  }
-
-  function flushPendingTitle() {
-    clearPendingTimer();
-    if (pendingTitleAssetId === null || pendingTitle === null) {
-      return;
-    }
-    const targetAssetId = pendingTitleAssetId;
-    const targetTitle = pendingTitle;
-    pendingTitleAssetId = null;
-    pendingTitle = null;
-    void persistTitle(targetAssetId, targetTitle);
-  }
-
-  async function persistTitle(assetId: string, nextTitle: string) {
-    if (
-      assetId === lastSyncedAssetId &&
-      nextTitle.trim() === lastPersistedTitle.trim() &&
-      nextTitle.trim().length > 0
-    ) {
-      return;
-    }
+  async function handleSaveTitle(assetId: string, nextTitle: string): Promise<string | null> {
     const updated = await inspector.updateAsset({ id: assetId, title: nextTitle });
-    if (updated && updated.id === lastSyncedAssetId) {
-      lastPersistedTitle = updated.title;
-    }
-  }
-
-  function handleTitleInput(event: Event) {
-    const value = (event.currentTarget as HTMLInputElement).value;
-    draftTitle = value;
-    pendingTitleAssetId = asset.id;
-    pendingTitle = value;
-    clearPendingTimer();
-    debounceTimer = setTimeout(() => {
-      debounceTimer = null;
-      flushPendingTitle();
-    }, TITLE_DEBOUNCE_MS);
-  }
-
-  function handleTitleBlur() {
-    flushPendingTitle();
+    return updated?.title ?? null;
   }
 
   async function handleSaveNotes(assetId: string, notesMarkdown: string) {
     await inspector.updateAsset({ id: assetId, notesMarkdown });
-  }
-
-  async function toggleTheme(themeId: string) {
-    const exists = asset.themeIds.includes(themeId);
-    const nextIds = exists
-      ? asset.themeIds.filter((id) => id !== themeId)
-      : [...asset.themeIds, themeId];
-    await inspector.setThemes(asset.id, nextIds);
-  }
-
-  async function removeTheme(themeId: string) {
-    const nextIds = asset.themeIds.filter((id) => id !== themeId);
-    await inspector.setThemes(asset.id, nextIds);
   }
 
   async function handleSetAsCover() {
@@ -249,13 +157,13 @@
   }
 
   function handleClose() {
-    flushPendingTitle();
+    titleInputRef?.flush();
     notesEditorRef?.flush();
     inspector.close();
   }
 
   async function handleConfirmDelete() {
-    cancelPendingTitle();
+    titleInputRef?.cancelPending();
     notesEditorRef?.cancelPending();
     const deleted = await vaultStore.deleteAsset(asset.id);
     if (deleted) {
@@ -329,13 +237,13 @@
           {/if}
         </div>
 
-        <input
-          type="text"
-          aria-label="Asset title"
-          value={draftTitle}
-          oninput={handleTitleInput}
-          onblur={handleTitleBlur}
+        <AutosaveTitle
+          bind:this={titleInputRef}
+          documentId={asset.id}
+          title={asset.title}
+          ariaLabel="Asset title"
           placeholder="Untitled Asset"
+          onSave={handleSaveTitle}
           class="w-full border-0 bg-transparent p-0 text-lg font-bold tracking-tight text-slate-900 placeholder:text-slate-300 focus:outline-none focus:ring-0"
         />
 
@@ -536,9 +444,9 @@
             Notes &amp; Instructions
           </h3>
         </div>
-        <LessonNotesEditor
+        <NotesEditor
           bind:this={notesEditorRef}
-          lessonId={asset.id}
+          documentId={asset.id}
           markdown={asset.notesMarkdown}
           ariaLabel="Asset notes"
           testId="asset-notes-editor"
@@ -549,85 +457,22 @@
 
       <!-- Themes & Shared Tags -->
       <section aria-label="Themes and Tags" class="space-y-3 border-t border-slate-100 pt-4">
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="text-xs font-medium text-slate-400">Themes:</span>
+        <ThemePicker
+          themes={vaultStore.themes}
+          selectedThemeIds={asset.themeIds}
+          resetKey={asset.id}
+          onChange={async (nextThemeIds) => {
+            await inspector.setThemes(asset.id, nextThemeIds);
+          }}
+        />
 
-          {#each assignedThemes as theme (theme.id)}
-            {@const colorOption = getThemeColorOption(theme.color)}
-            <span
-              class="inline-flex items-center gap-1.5 rounded-full py-1 pl-2.5 pr-1.5 text-xs font-medium {colorOption.badgeBgClass} {colorOption.badgeTextClass}"
-            >
-              <ThemeIcon icon={theme.icon} class="h-3.5 w-3.5 shrink-0" />
-              <span>{theme.name}</span>
-              <button
-                type="button"
-                aria-label="Remove Theme {theme.name}"
-                onclick={() => void removeTheme(theme.id)}
-                class="rounded-full p-0.5 transition hover:bg-black/10"
-              >
-                <X class="h-3 w-3" />
-              </button>
-            </span>
-          {/each}
-
-          <div class="relative">
-            <button
-              type="button"
-              aria-haspopup="menu"
-              aria-expanded={themePickerOpen}
-              onclick={() => (themePickerOpen = !themePickerOpen)}
-              class="inline-flex items-center gap-1 rounded-full border border-dashed border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-slate-400 hover:bg-slate-50 hover:text-slate-900"
-            >
-              <Plus class="h-3 w-3" />
-              <span>Add Theme</span>
-            </button>
-
-            {#if themePickerOpen}
-              <div
-                role="menu"
-                aria-label="Assign Themes"
-                class="absolute left-0 top-full z-20 mt-1.5 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
-              >
-                {#if vaultStore.themes.length === 0}
-                  <p class="px-2.5 py-2 text-xs text-slate-400">
-                    No Themes yet. Create one in the sidebar.
-                  </p>
-                {:else}
-                  {#each vaultStore.themes as theme (theme.id)}
-                    {@const isSelected = asset.themeIds.includes(theme.id)}
-                    {@const colorOption = getThemeColorOption(theme.color)}
-                    <button
-                      type="button"
-                      role="menuitemcheckbox"
-                      aria-checked={isSelected}
-                      onclick={() => void toggleTheme(theme.id)}
-                      class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition hover:bg-slate-100"
-                    >
-                      <span class="flex min-w-0 items-center gap-2">
-                        <ThemeIcon
-                          icon={theme.icon}
-                          class="h-3.5 w-3.5 shrink-0 {colorOption.iconClass}"
-                        />
-                        <span class="truncate text-slate-800">{theme.name}</span>
-                      </span>
-                      {#if isSelected}
-                        <Check class="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                      {/if}
-                    </button>
-                  {/each}
-                {/if}
-              </div>
-            {/if}
-          </div>
-        </div>
-
-        <LessonTagPicker
-          attachedTags={asset.tags}
+        <TagPicker
+          selectedTags={asset.tags}
           allTags={vaultStore.tags}
-          onAttachTag={async (name) => {
+          onAddTag={async (name) => {
             await inspector.attachTag(asset.id, name);
           }}
-          onDetachTag={async (tagId) => {
+          onRemoveTag={async (tagId) => {
             await inspector.detachTag(asset.id, tagId);
           }}
         />

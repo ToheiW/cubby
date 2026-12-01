@@ -1,6 +1,7 @@
 <script lang="ts">
   import { GripVertical, Plus, X } from 'lucide-svelte';
   import type { PropItem } from '$lib/types';
+  import { createDragReorder } from '$lib/utils/dragReorder.svelte';
 
   interface Props {
     lessonId: string;
@@ -24,9 +25,12 @@
   let isAdding = $state(false);
   let editingPropId = $state<string | null>(null);
   let editingLabel = $state('');
-  let draggedPropId = $state<string | null>(null);
-  let dragOverPropId = $state<string | null>(null);
   let lastLessonId = $state<string | null>(null);
+
+  const propDrag = createDragReorder({
+    getIds: () => propsList.map((p) => p.id),
+    onReorder: (nextIds) => onReorderProps(lessonId, nextIds),
+  });
 
   $effect(() => {
     if (lessonId !== lastLessonId) {
@@ -34,8 +38,7 @@
       newLabel = '';
       editingPropId = null;
       editingLabel = '';
-      draggedPropId = null;
-      dragOverPropId = null;
+      propDrag.reset();
     }
   });
 
@@ -94,52 +97,6 @@
       cancelEditing();
     }
   }
-
-  function handleDragStart(event: DragEvent, propId: string) {
-    draggedPropId = propId;
-    if (event.dataTransfer) {
-      event.dataTransfer.effectAllowed = 'move';
-      event.dataTransfer.setData('text/plain', propId);
-    }
-  }
-
-  function handleDragOver(event: DragEvent, targetPropId: string) {
-    event.preventDefault();
-    if (event.dataTransfer) {
-      event.dataTransfer.dropEffect = 'move';
-    }
-    if (dragOverPropId !== targetPropId) {
-      dragOverPropId = targetPropId;
-    }
-  }
-
-  async function handleDrop(event: DragEvent, targetPropId: string) {
-    event.preventDefault();
-    const sourceId = draggedPropId ?? event.dataTransfer?.getData('text/plain') ?? null;
-    draggedPropId = null;
-    dragOverPropId = null;
-
-    if (!sourceId || sourceId === targetPropId) {
-      return;
-    }
-
-    const ids = propsList.map((p) => p.id);
-    const fromIndex = ids.indexOf(sourceId);
-    const toIndex = ids.indexOf(targetPropId);
-    if (fromIndex === -1 || toIndex === -1) {
-      return;
-    }
-
-    const nextIds = [...ids];
-    const [moved] = nextIds.splice(fromIndex, 1);
-    nextIds.splice(toIndex, 0, moved);
-    await onReorderProps(lessonId, nextIds);
-  }
-
-  function handleDragEnd() {
-    draggedPropId = null;
-    dragOverPropId = null;
-  }
 </script>
 
 <div class="rounded-xl border border-slate-200/90 bg-slate-50/40 p-2">
@@ -150,14 +107,12 @@
         <li
           data-testid="lesson-prop-item"
           draggable={!isEditing}
-          ondragstart={(e) => handleDragStart(e, prop.id)}
-          ondragover={(e) => handleDragOver(e, prop.id)}
-          ondrop={(e) => void handleDrop(e, prop.id)}
-          ondragend={handleDragEnd}
-          class="group flex items-center gap-2 rounded-lg bg-white px-2.5 py-2 shadow-2xs ring-1 ring-slate-200/70 transition hover:ring-slate-300 {dragOverPropId ===
-            prop.id && draggedPropId !== prop.id
+          {...propDrag.handlers(prop.id)}
+          class="group flex items-center gap-2 rounded-lg bg-white px-2.5 py-2 shadow-2xs ring-1 ring-slate-200/70 transition hover:ring-slate-300 {propDrag.isDropTarget(
+            prop.id
+          )
             ? 'ring-2 ring-emerald-400/80'
-            : ''} {draggedPropId === prop.id ? 'opacity-50' : ''}"
+            : ''} {propDrag.isDragging(prop.id) ? 'opacity-50' : ''}"
         >
           <span
             aria-hidden="true"

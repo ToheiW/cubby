@@ -1,5 +1,15 @@
 import type { Asset, AssetKind, Theme } from '$lib/types';
 
+export const ASSET_KIND_FILTER_OPTIONS: ReadonlyArray<{ value: AssetKind | null; label: string }> =
+  [
+    { value: null, label: 'All' },
+    { value: 'pdf', label: 'PDF' },
+    { value: 'image', label: 'Image' },
+    { value: 'audio', label: 'Audio' },
+    { value: 'text', label: 'Text' },
+    { value: 'other', label: 'Other' },
+  ];
+
 export interface FormatAssetKindLabelOptions {
   textLabel?: string;
   otherLabel?: string;

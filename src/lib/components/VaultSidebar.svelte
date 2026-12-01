@@ -14,6 +14,7 @@
   import { useShellModals } from '$lib/context/shellModals';
   import type { Theme } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
+  import { createDragReorder } from '$lib/utils/dragReorder.svelte';
   import DeleteThemeDialog from './DeleteThemeDialog.svelte';
   import ThemeIcon from './ThemeIcon.svelte';
 
@@ -22,8 +23,11 @@
 
   let switcherOpen = $state(false);
   let deletingTheme = $state<Theme | null>(null);
-  let draggedThemeId = $state<string | null>(null);
-  let dragOverThemeId = $state<string | null>(null);
+
+  const themeDrag = createDragReorder({
+    getIds: () => vaultStore.themes.map((t) => t.id),
+    onReorder: (nextIds) => vaultStore.reorderThemes(nextIds),
+  });
 
   async function handleOpenVault() {
     switcherOpen = false;
@@ -43,52 +47,6 @@
     if (deleted) {
       deletingTheme = null;
     }
-  }
-
-  function handleDragStart(event: DragEvent, themeId: string) {
-    draggedThemeId = themeId;
-    if (event.dataTransfer) {
-      event.dataTransfer.effectAllowed = 'move';
-      event.dataTransfer.setData('text/plain', themeId);
-    }
-  }
-
-  function handleDragOver(event: DragEvent, targetThemeId: string) {
-    event.preventDefault();
-    if (event.dataTransfer) {
-      event.dataTransfer.dropEffect = 'move';
-    }
-    if (dragOverThemeId !== targetThemeId) {
-      dragOverThemeId = targetThemeId;
-    }
-  }
-
-  async function handleDrop(event: DragEvent, targetThemeId: string) {
-    event.preventDefault();
-    const sourceId = draggedThemeId ?? event.dataTransfer?.getData('text/plain') ?? null;
-    draggedThemeId = null;
-    dragOverThemeId = null;
-
-    if (!sourceId || sourceId === targetThemeId) {
-      return;
-    }
-
-    const ids = vaultStore.themes.map((t) => t.id);
-    const fromIndex = ids.indexOf(sourceId);
-    const toIndex = ids.indexOf(targetThemeId);
-    if (fromIndex === -1 || toIndex === -1) {
-      return;
-    }
-
-    const nextIds = [...ids];
-    const [moved] = nextIds.splice(fromIndex, 1);
-    nextIds.splice(toIndex, 0, moved);
-    await vaultStore.reorderThemes(nextIds);
-  }
-
-  function handleDragEnd() {
-    draggedThemeId = null;
-    dragOverThemeId = null;
   }
 </script>
 
@@ -220,16 +178,14 @@
             <li
               data-testid="sidebar-theme-item"
               draggable="true"
-              ondragstart={(e) => handleDragStart(e, theme.id)}
-              ondragover={(e) => handleDragOver(e, theme.id)}
-              ondrop={(e) => void handleDrop(e, theme.id)}
-              ondragend={handleDragEnd}
+              {...themeDrag.handlers(theme.id)}
               class="group relative flex items-center rounded-lg transition {isActive
                 ? 'bg-white/10 text-white'
-                : 'text-slate-300 hover:bg-white/5 hover:text-white'} {dragOverThemeId ===
-                theme.id && draggedThemeId !== theme.id
+                : 'text-slate-300 hover:bg-white/5 hover:text-white'} {themeDrag.isDropTarget(
+                theme.id
+              )
                 ? 'ring-2 ring-emerald-400/70'
-                : ''} {draggedThemeId === theme.id ? 'opacity-50' : ''}"
+                : ''} {themeDrag.isDragging(theme.id) ? 'opacity-50' : ''}"
             >
               <button
                 type="button"

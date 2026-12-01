@@ -1,9 +1,9 @@
 import { render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import LessonNotesEditor from './LessonNotesEditor.svelte';
+import NotesEditor from './NotesEditor.svelte';
 
-describe('LessonNotesEditor', () => {
+describe('NotesEditor', () => {
   it('loads Markdown faithfully into formatted headings, bold, italic, bulleted lists, and numbered lists', async () => {
     const onSave = vi.fn();
     const initialMarkdown = [
@@ -18,9 +18,10 @@ describe('LessonNotesEditor', () => {
       '2. Pass the tambourine',
     ].join('\n');
 
-    const { container } = render(LessonNotesEditor, {
-      lessonId: 'l-1',
+    const { container } = render(NotesEditor, {
+      documentId: 'doc-1',
       markdown: initialMarkdown,
+      ariaLabel: 'Learning Aims & Notes',
       debounceMs: 50,
       onSave,
     });
@@ -46,14 +47,15 @@ describe('LessonNotesEditor', () => {
     const user = userEvent.setup();
     const onSave = vi.fn();
 
-    render(LessonNotesEditor, {
-      lessonId: 'l-1',
+    render(NotesEditor, {
+      documentId: 'doc-1',
       markdown: 'Warm up song',
+      ariaLabel: 'Notes',
       debounceMs: 40,
       onSave,
     });
 
-    await screen.findByRole('textbox', { name: /learning aims & notes/i });
+    await screen.findByRole('textbox', { name: /^notes$/i });
 
     // Toolbar controls exist for headings, bold, italic, bulleted list, numbered list
     const headingBtn = screen.getByRole('button', { name: /heading 2/i });
@@ -73,8 +75,8 @@ describe('LessonNotesEditor', () => {
       { timeout: 1500 }
     );
 
-    const [savedLessonId, savedMarkdown] = onSave.mock.calls.at(-1) as [string, string];
-    expect(savedLessonId).toBe('l-1');
+    const [savedDocumentId, savedMarkdown] = onSave.mock.calls.at(-1) as [string, string];
+    expect(savedDocumentId).toBe('doc-1');
     expect(savedMarkdown.trim()).toBe('## Warm up song');
   });
 
@@ -82,14 +84,14 @@ describe('LessonNotesEditor', () => {
     const user = userEvent.setup();
     const onSave = vi.fn();
 
-    render(LessonNotesEditor, {
-      lessonId: 'l-1',
+    render(NotesEditor, {
+      documentId: 'doc-1',
       markdown: 'Intro activity',
       debounceMs: 120,
       onSave,
     });
 
-    await screen.findByRole('textbox', { name: /learning aims & notes/i });
+    await screen.findByRole('textbox', { name: /^notes$/i });
     expect(screen.queryByRole('button', { name: /^save$/i })).not.toBeInTheDocument();
 
     // Rapidly toggle Heading 2 then Bulleted list within the debounce window
@@ -106,8 +108,8 @@ describe('LessonNotesEditor', () => {
       { timeout: 1500 }
     );
 
-    const [savedLessonId, savedMarkdown] = onSave.mock.calls[0] as [string, string];
-    expect(savedLessonId).toBe('l-1');
+    const [savedDocumentId, savedMarkdown] = onSave.mock.calls[0] as [string, string];
+    expect(savedDocumentId).toBe('doc-1');
     expect(savedMarkdown.trim()).toBe('- Intro activity');
   });
 
@@ -115,14 +117,14 @@ describe('LessonNotesEditor', () => {
     const user = userEvent.setup();
     const onSave = vi.fn();
 
-    const { unmount } = render(LessonNotesEditor, {
-      lessonId: 'l-1',
+    const { unmount } = render(NotesEditor, {
+      documentId: 'doc-1',
       markdown: 'Circle song',
       debounceMs: 5000,
       onSave,
     });
 
-    await screen.findByRole('textbox', { name: /learning aims & notes/i });
+    await screen.findByRole('textbox', { name: /^notes$/i });
     await user.click(screen.getByRole('button', { name: /numbered list/i }));
 
     // Debounce is 5s, so nothing saved yet
@@ -132,56 +134,56 @@ describe('LessonNotesEditor', () => {
     unmount();
 
     expect(onSave).toHaveBeenCalledTimes(1);
-    const [savedLessonId, savedMarkdown] = onSave.mock.calls[0] as [string, string];
-    expect(savedLessonId).toBe('l-1');
+    const [savedDocumentId, savedMarkdown] = onSave.mock.calls[0] as [string, string];
+    expect(savedDocumentId).toBe('doc-1');
     expect(savedMarkdown.trim()).toBe('1. Circle song');
   });
 
-  it('flushes pending edits to the previous Lesson and loads the new Lesson without leaking notes on switch', async () => {
+  it('flushes pending edits to the previous document and loads the new document without leaking notes on switch', async () => {
     const user = userEvent.setup();
     const onSave = vi.fn();
 
-    const { rerender, container } = render(LessonNotesEditor, {
-      lessonId: 'l-1',
-      markdown: 'Lesson One notes',
+    const { rerender, container } = render(NotesEditor, {
+      documentId: 'doc-1',
+      markdown: 'Document One notes',
       debounceMs: 5000,
       onSave,
     });
 
-    await screen.findByRole('textbox', { name: /learning aims & notes/i });
-    expect(container).toHaveTextContent('Lesson One notes');
+    await screen.findByRole('textbox', { name: /^notes$/i });
+    expect(container).toHaveTextContent('Document One notes');
 
-    // Edit Lesson 1 (pending debounce = 5s)
+    // Edit Document 1 (pending debounce = 5s)
     await user.click(screen.getByRole('button', { name: /heading 2/i }));
     expect(onSave).not.toHaveBeenCalled();
 
-    // Switch to Lesson 2
+    // Switch to Document 2
     await rerender({
-      lessonId: 'l-2',
-      markdown: '### Lesson Two\n\n- Bring rainsticks',
+      documentId: 'doc-2',
+      markdown: '### Document Two\n\n- Bring rainsticks',
       debounceMs: 5000,
       onSave,
     });
 
-    // Pending edit was flushed to l-1, NOT l-2
+    // Pending edit was flushed to doc-1, NOT doc-2
     expect(onSave).toHaveBeenCalledTimes(1);
-    expect(onSave.mock.calls[0][0]).toBe('l-1');
-    expect((onSave.mock.calls[0][1] as string).trim()).toBe('## Lesson One notes');
+    expect(onSave.mock.calls[0][0]).toBe('doc-1');
+    expect((onSave.mock.calls[0][1] as string).trim()).toBe('## Document One notes');
 
-    // Editor now shows Lesson 2 cleanly with no leaked Lesson 1 text
-    expect(container.querySelector('h3')).toHaveTextContent('Lesson Two');
+    // Editor now shows Document 2 cleanly with no leaked Document 1 text
+    expect(container.querySelector('h3')).toHaveTextContent('Document Two');
     expect(container.querySelector('ul li')).toHaveTextContent('Bring rainsticks');
-    expect(container).not.toHaveTextContent('Lesson One notes');
+    expect(container).not.toHaveTextContent('Document One notes');
 
-    // Switching to an empty Lesson 3 clears the editor cleanly without triggering a save
+    // Switching to an empty Document 3 clears the editor cleanly without triggering a save
     await rerender({
-      lessonId: 'l-3',
+      documentId: 'doc-3',
       markdown: '',
       debounceMs: 5000,
       onSave,
     });
 
-    expect(container).not.toHaveTextContent('Lesson Two');
+    expect(container).not.toHaveTextContent('Document Two');
     expect(container).not.toHaveTextContent('Bring rainsticks');
     expect(onSave).toHaveBeenCalledTimes(1);
   });

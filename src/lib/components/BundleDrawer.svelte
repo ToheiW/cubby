@@ -11,14 +11,17 @@
     X,
   } from 'lucide-svelte';
   import { useBundleQueue, useVaultStore } from '$lib/context/appContext';
+  import { createDragReorder } from '$lib/utils/dragReorder.svelte';
   import { formatBytes } from '$lib/utils/format';
   import AssetThumbnail from './AssetThumbnail.svelte';
 
   const bundle = useBundleQueue();
   const vaultStore = useVaultStore();
 
-  let draggedLessonId = $state<string | null>(null);
-  let dragOverLessonId = $state<string | null>(null);
+  const bundleDrag = createDragReorder({
+    getIds: () => bundle.items.map((item) => item.id),
+    onReorder: (nextIds) => bundle.reorder(nextIds),
+  });
 
   const tierMeta = $derived.by(() => {
     if (bundle.sizeTier === 'red') {
@@ -50,52 +53,6 @@
       ? bundle.lastExport.missingAssets
       : bundle.estimate.missingAssets
   );
-
-  function handleDragStart(event: DragEvent, lessonId: string) {
-    draggedLessonId = lessonId;
-    if (event.dataTransfer) {
-      event.dataTransfer.effectAllowed = 'move';
-      event.dataTransfer.setData('text/plain', lessonId);
-    }
-  }
-
-  function handleDragOver(event: DragEvent, targetLessonId: string) {
-    event.preventDefault();
-    if (event.dataTransfer) {
-      event.dataTransfer.dropEffect = 'move';
-    }
-    if (dragOverLessonId !== targetLessonId) {
-      dragOverLessonId = targetLessonId;
-    }
-  }
-
-  function handleDrop(event: DragEvent, targetLessonId: string) {
-    event.preventDefault();
-    const sourceId = draggedLessonId ?? event.dataTransfer?.getData('text/plain') ?? null;
-    draggedLessonId = null;
-    dragOverLessonId = null;
-
-    if (!sourceId || sourceId === targetLessonId) {
-      return;
-    }
-
-    const ids = bundle.items.map((item) => item.id);
-    const fromIndex = ids.indexOf(sourceId);
-    const toIndex = ids.indexOf(targetLessonId);
-    if (fromIndex === -1 || toIndex === -1) {
-      return;
-    }
-
-    const nextIds = [...ids];
-    const [moved] = nextIds.splice(fromIndex, 1);
-    nextIds.splice(toIndex, 0, moved);
-    bundle.reorder(nextIds);
-  }
-
-  function handleDragEnd() {
-    draggedLessonId = null;
-    dragOverLessonId = null;
-  }
 </script>
 
 <aside
@@ -165,14 +122,12 @@
             data-testid="bundle-queue-item"
             data-lesson-id={lesson.id}
             draggable="true"
-            ondragstart={(e) => handleDragStart(e, lesson.id)}
-            ondragover={(e) => handleDragOver(e, lesson.id)}
-            ondrop={(e) => handleDrop(e, lesson.id)}
-            ondragend={handleDragEnd}
-            class="group flex items-center gap-2.5 rounded-xl border border-slate-200/90 bg-slate-50/60 p-2 transition hover:border-slate-300 hover:bg-white {dragOverLessonId ===
-              lesson.id && draggedLessonId !== lesson.id
+            {...bundleDrag.handlers(lesson.id)}
+            class="group flex items-center gap-2.5 rounded-xl border border-slate-200/90 bg-slate-50/60 p-2 transition hover:border-slate-300 hover:bg-white {bundleDrag.isDropTarget(
+              lesson.id
+            )
               ? 'ring-2 ring-emerald-400/70'
-              : ''} {draggedLessonId === lesson.id ? 'opacity-50' : ''}"
+              : ''} {bundleDrag.isDragging(lesson.id) ? 'opacity-50' : ''}"
           >
             <div class="flex shrink-0 items-center gap-1 text-slate-400 cursor-grab active:cursor-grabbing">
               <GripVertical class="h-3.5 w-3.5" />

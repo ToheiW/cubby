@@ -2775,3 +2775,187 @@ describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson
     expect(assets[0].tags).toEqual([]);
   });
 });
+
+describe('Shared TagPicker & ThemePicker accessibility and dismissal ergonomics', () => {
+  async function renderPickerApp() {
+    return renderApp(App, {
+      vaultName: 'PickerErgonomicsVault',
+      seed: {
+        themes: [
+          { key: 'christmas', name: 'Christmas', icon: 'sparkles', color: 'rose' },
+          { key: 'music', name: 'Music', icon: 'music', color: 'violet' },
+        ],
+        lessons: [
+          {
+            key: 'jingle',
+            title: 'Jingle Bells Circle',
+            themeKeys: ['christmas'],
+            tags: ['Warm-up'],
+          },
+        ],
+        fileAssets: [
+          {
+            key: 'star',
+            filename: 'star_template.png',
+            sizeBytes: 32000,
+            title: 'Star Template',
+            themeKeys: ['christmas'],
+            tagNames: ['Craft'],
+            lessonKey: 'jingle',
+          },
+        ],
+      },
+    });
+  }
+
+  it('gives simultaneous Lesson and Asset Inspector TagPicker comboboxes distinct aria-controls and listbox IDs', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderPickerApp();
+
+    // Open Lesson detail and Asset Inspector simultaneously
+    await user.click(await screen.findByText('Jingle Bells Circle'));
+    const starTile = await screen.findByTestId(`asset-tile-${ctx.assets.star.id}`);
+    await user.click(within(starTile).getByRole('button', { name: /preview star template/i }));
+    const inspector = await screen.findByRole('dialog', { name: /star template/i });
+
+    const comboboxes = screen.getAllByRole('combobox', { name: /add tag/i });
+    expect(comboboxes).toHaveLength(2);
+
+    const inspectorCombobox = within(inspector).getByRole('combobox', { name: /add tag/i });
+    const lessonCombobox = comboboxes.find((el) => el !== inspectorCombobox)!;
+
+    const lessonControlsId = lessonCombobox.getAttribute('aria-controls')!;
+    const inspectorControlsId = inspectorCombobox.getAttribute('aria-controls')!;
+    expect(lessonControlsId).toBeTruthy();
+    expect(inspectorControlsId).toBeTruthy();
+    expect(lessonControlsId).not.toBe(inspectorControlsId);
+
+    // Focus the Inspector TagPicker combobox and verify its listbox id matches its aria-controls
+    await user.click(inspectorCombobox);
+    const inspectorListbox = await within(inspector).findByRole('listbox', {
+      name: /tag suggestions/i,
+    });
+    expect(inspectorListbox.id).toBe(inspectorControlsId);
+    expect(document.querySelectorAll(`[id="${inspectorControlsId}"]`)).toHaveLength(1);
+
+    // Focus the Lesson TagPicker combobox too and verify both listboxes have unique matching IDs
+    fireEvent.focus(lessonCombobox);
+    await waitFor(() => {
+      const lessonListbox = document.getElementById(lessonControlsId);
+      expect(lessonListbox).not.toBeNull();
+      expect(lessonListbox).toHaveAttribute('role', 'listbox');
+    });
+    expect(document.querySelectorAll(`[id="${lessonControlsId}"]`)).toHaveLength(1);
+    expect(document.querySelectorAll(`[id="${inspectorControlsId}"]`)).toHaveLength(1);
+  });
+
+  it('closes only open TagPicker or ThemePicker popups on first Escape and closes the Asset Inspector or New Text Asset modal on second Escape', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderPickerApp();
+
+    // 1. Inside Asset Inspector: TagPicker Escape scoping
+    await user.click(await screen.findByText('Jingle Bells Circle'));
+    const starTile = await screen.findByTestId(`asset-tile-${ctx.assets.star.id}`);
+    await user.click(within(starTile).getByRole('button', { name: /preview star template/i }));
+    const inspector = await screen.findByRole('dialog', { name: /star template/i });
+
+    const inspectorTagInput = within(inspector).getByRole('combobox', { name: /add tag/i });
+    await user.click(inspectorTagInput);
+    expect(
+      await within(inspector).findByRole('listbox', { name: /tag suggestions/i })
+    ).toBeInTheDocument();
+
+    // First Escape closes only the TagPicker dropdown
+    await user.keyboard('{Escape}');
+    expect(
+      within(inspector).queryByRole('listbox', { name: /tag suggestions/i })
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: /star template/i })).toBeInTheDocument();
+
+    // ThemePicker inside Asset Inspector: first Escape closes only the Theme menu
+    await user.click(within(inspector).getByRole('button', { name: /add theme/i }));
+    expect(
+      await within(inspector).findByRole('menu', { name: /assign themes/i })
+    ).toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+    expect(
+      within(inspector).queryByRole('menu', { name: /assign themes/i })
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: /star template/i })).toBeInTheDocument();
+
+    // Second Escape closes the Asset Inspector drawer itself
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /star template/i })).not.toBeInTheDocument();
+    });
+
+    // 2. Inside New Text Asset modal: TagPicker & ThemePicker Escape scoping + comma/auto-commit
+    await user.click(screen.getByRole('button', { name: /new text asset/i }));
+    const modal = await screen.findByRole('dialog', { name: /new text asset/i });
+
+    const modalTagInput = within(modal).getByRole('combobox', { name: /add tag/i });
+    await user.click(modalTagInput);
+    expect(
+      await within(modal).findByRole('listbox', { name: /tag suggestions/i })
+    ).toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+    expect(
+      within(modal).queryByRole('listbox', { name: /tag suggestions/i })
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: /new text asset/i })).toBeInTheDocument();
+
+    // Open ThemePicker inside modal, Escape closes only the menu
+    await user.click(within(modal).getByRole('button', { name: /add theme/i }));
+    expect(await within(modal).findByRole('menu')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(within(modal).queryByRole('menu')).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: /new text asset/i })).toBeInTheDocument();
+
+    // Second Escape closes the New Text Asset modal
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /new text asset/i })).not.toBeInTheDocument();
+    });
+  });
+
+  it('dismisses an open ThemePicker menu when clicking outside and supports comma + submit Tag capture in New Text Asset modal', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderPickerApp();
+
+    // Click outside ThemePicker menu in Lesson detail
+    await user.click(await screen.findByText('Jingle Bells Circle'));
+    await user.click(await screen.findByRole('button', { name: /add theme/i }));
+    expect(await screen.findByRole('menu', { name: /assign themes/i })).toBeInTheDocument();
+
+    // Click on the Lesson title outside the ThemePicker
+    await user.click(screen.getByLabelText(/lesson title/i));
+    expect(screen.queryByRole('menu', { name: /assign themes/i })).not.toBeInTheDocument();
+
+    // Verify comma commit + pending Tag capture on form submit in New Text Asset modal
+    await user.click(screen.getByRole('button', { name: /new text asset/i }));
+    const modal = await screen.findByRole('dialog', { name: /new text asset/i });
+    await user.type(within(modal).getByLabelText(/asset title/i), 'Snowflake Dance');
+
+    const modalTagInput = within(modal).getByRole('combobox', { name: /add tag/i });
+    await user.type(modalTagInput, 'Movement,Rhythm');
+    expect(
+      within(modal).getByRole('button', { name: /remove tag movement/i })
+    ).toBeInTheDocument();
+
+    // Submit while 'Rhythm' is still in the input -> automatically captured
+    await user.click(within(modal).getByRole('button', { name: /create text asset/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /new text asset/i })).not.toBeInTheDocument();
+    });
+
+    const allAssets = await ctx.vault.query({
+      op: 'listAssets',
+      input: { filter: { kind: 'all' } },
+    });
+    const created = allAssets.find((a) => a.title === 'Snowflake Dance');
+    expect(created).toBeDefined();
+    expect(created?.tags.map((t) => t.name).sort()).toEqual(['Movement', 'Rhythm']);
+  });
+});
