@@ -1,19 +1,24 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { createTauriVaultAdapter } from '$lib/adapter/tauriVaultAdapter';
+  import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
+  // TEMPORARY SHIM — delete in Ticket 07
   import type { VaultAdapter } from '$lib/adapter/vaultAdapter';
+  import type { VaultClient } from '$lib/adapter/vaultClient';
   import AppShell from '$lib/components/AppShell.svelte';
   import VaultPicker from '$lib/components/VaultPicker.svelte';
   import { createVaultStore } from '$lib/store/vaultStore.svelte';
 
   interface Props {
+    vault?: VaultClient;
+    shell?: DesktopShellAdapter;
+    /** TEMPORARY SHIM — delete in Ticket 07 once App.test.ts migrates onto { vault, shell }. */
     adapter?: VaultAdapter;
   }
 
-  let { adapter }: Props = $props();
+  let { vault, shell, adapter }: Props = $props();
 
-  const resolvedAdapter = (() => adapter ?? createTauriVaultAdapter())();
-  const vaultStore = createVaultStore(resolvedAdapter);
+  const vaultStore = (() =>
+    adapter ? createVaultStore(adapter) : createVaultStore({ vault, shell }))();
 
   onMount(() => {
     void vaultStore.initialize();
@@ -96,9 +101,9 @@
     onReorderProps={(lessonId, orderedIds) => vaultStore.reorderProps(lessonId, orderedIds)}
     onDeleteProp={(id) => vaultStore.deleteProp(id)}
     onPickAndImportAssets={(lessonId, moveOriginals) =>
-      vaultStore.pickAndImportAssets(lessonId, moveOriginals)}
+      vaultStore.pickAndImportFileAssets({ lessonId, moveOriginals })}
     onImportAssets={(lessonId, sourcePaths, moveOriginals) =>
-      vaultStore.importAssets(lessonId, sourcePaths, moveOriginals)}
+      vaultStore.importFileAssets({ lessonId, sourcePaths, moveOriginals })}
     onPickAndImportStandaloneAssets={(moveOriginals) =>
       vaultStore.pickAndImportFileAssets({ lessonId: null, moveOriginals })}
     onImportStandaloneAssets={(sourcePaths, moveOriginals) =>
