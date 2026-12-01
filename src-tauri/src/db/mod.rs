@@ -1,19 +1,14 @@
-mod assets;
-
 use std::path::Path;
 
 use rusqlite::Connection;
 
 use crate::vault::VaultError;
 
-pub(crate) use crate::vault::tags;
 pub use crate::vault::{
-    CreateLessonFromAssetsInput, CreateLessonInput, CreateThemeInput, LessonDetail, LessonSummary,
-    ListLessonsInput, NavSelection, PropItem, Tag, Theme, UpdateLessonInput, UpdateThemeInput,
-};
-pub use assets::{
-    Asset, AssetKind, BulkUpdateAssetMetadataInput, CreateAssetInput, CreateTextAssetInput,
-    ListAssetsInput, UpdateAssetInput,
+    Asset, AssetKind, BulkUpdateAssetMetadataInput, CreateLessonFromAssetsInput,
+    CreateLessonInput, CreateTextAssetInput, CreateThemeInput, LessonDetail, LessonSummary,
+    ListAssetsInput, ListLessonsInput, NavSelection, PropItem, Tag, Theme, UpdateAssetInput,
+    UpdateLessonInput, UpdateThemeInput,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,16 +85,6 @@ impl Database {
             asset_count: asset_count as usize,
         })
     }
-
-    pub(crate) fn list_asset_tags(&self, asset_id: &str) -> Result<Vec<Tag>, VaultError> {
-        crate::vault::tags::list_asset_tags_on_conn(self.conn(), asset_id)
-    }
-
-    pub(crate) fn get_lesson(&self, id: &str) -> Result<LessonDetail, VaultError> {
-        crate::vault::lessons::get_lesson_with_assets_on_conn(self.conn(), id, |lesson_id| {
-            self.list_lesson_assets(lesson_id)
-        })
-    }
 }
 
 fn configure_connection(conn: &mut Connection, enable_wal: bool) -> Result<(), VaultError> {
@@ -108,55 +93,4 @@ fn configure_connection(conn: &mut Connection, enable_wal: bool) -> Result<(), V
         let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
     }
     Ok(())
-}
-
-#[cfg(test)]
-impl Database {
-    pub(crate) fn list_themes(&self) -> Result<Vec<Theme>, VaultError> {
-        crate::vault::themes::list_themes_on_conn(self.conn())
-    }
-
-    pub(crate) fn create_theme(&self, input: CreateThemeInput) -> Result<Theme, VaultError> {
-        crate::vault::themes::create_theme_on_conn(self.conn(), input)
-    }
-
-    pub(crate) fn list_tags(&self) -> Result<Vec<Tag>, VaultError> {
-        crate::vault::tags::list_tags_on_conn(self.conn())
-    }
-
-    pub(crate) fn attach_tag_to_lesson(
-        &mut self,
-        lesson_id: &str,
-        name: &str,
-    ) -> Result<LessonDetail, VaultError> {
-        let _ = self.get_lesson(lesson_id)?;
-        crate::vault::tags::attach_tag_to_lesson_on_conn(self.conn_mut(), lesson_id, name)?;
-        self.get_lesson(lesson_id)
-    }
-
-    pub(crate) fn create_lesson(
-        &mut self,
-        input: CreateLessonInput,
-    ) -> Result<LessonDetail, VaultError> {
-        let id = crate::vault::lessons::create_lesson_on_conn(self.conn_mut(), input)?;
-        self.get_lesson(&id)
-    }
-
-    pub(crate) fn set_lesson_cover_asset(
-        &self,
-        lesson_id: &str,
-        asset_id: Option<&str>,
-    ) -> Result<LessonDetail, VaultError> {
-        let _ = self.get_lesson(lesson_id)?;
-        let target_asset = match asset_id {
-            Some(target_id) => Some(self.get_asset(target_id)?),
-            None => None,
-        };
-        crate::vault::lessons::update_lesson_cover_asset_on_conn(
-            self.conn(),
-            lesson_id,
-            target_asset.as_ref(),
-        )?;
-        self.get_lesson(lesson_id)
-    }
 }

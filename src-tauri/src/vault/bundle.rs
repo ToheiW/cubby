@@ -8,9 +8,8 @@ use specta::Type;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::db::{Asset, AssetKind, LessonDetail};
 use crate::vault::assets::split_filename;
-use crate::vault::{Vault, VaultError};
+use crate::vault::{Asset, AssetKind, LessonDetail, Vault, VaultError};
 
 const NOMINAL_TEXT_OVERHEAD_PER_LESSON_BYTES: u64 = 1024;
 const NOMINAL_TEXT_ASSET_OVERHEAD_BYTES: u64 = 256;
@@ -483,7 +482,7 @@ impl Vault {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{CreateLessonInput, CreateThemeInput, UpdateLessonInput};
+    use crate::vault::{CreateLessonInput, CreateTextAssetInput, CreateThemeInput, UpdateLessonInput};
     use crate::vault::assets::import_lesson_files;
     use std::io::Read;
     use tempfile::TempDir;
@@ -911,17 +910,10 @@ mod tests {
 
         // Link a short text-only Asset -> adds nominal text overhead, never flagged missing
         vault
-            .db_mut()
-            .insert_asset(crate::db::CreateAssetInput {
-                id: None,
+            .create_text_asset(CreateTextAssetInput {
                 title: "Freeze Dance".to_string(),
                 notes_markdown: "Play music and freeze.".to_string(),
-                filename: None,
-                relative_path: None,
-                mime_type: "text/markdown".to_string(),
-                kind: AssetKind::Text,
-                size_bytes: 0,
-                theme_ids: vec![],
+                theme_ids: Some(vec![]),
                 tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
             })
@@ -942,17 +934,10 @@ mod tests {
         // Link a long text-only Asset (2,000 bytes) -> scales with content length
         let long_notes = "Step ".repeat(400);
         vault
-            .db_mut()
-            .insert_asset(crate::db::CreateAssetInput {
-                id: None,
+            .create_text_asset(CreateTextAssetInput {
                 title: "Detailed Game Rules".to_string(),
                 notes_markdown: long_notes.clone(),
-                filename: None,
-                relative_path: None,
-                mime_type: "text/markdown".to_string(),
-                kind: AssetKind::Text,
-                size_bytes: 0,
-                theme_ids: vec![],
+                theme_ids: Some(vec![]),
                 tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
             })
@@ -1011,18 +996,11 @@ mod tests {
 
         // 1. Linked text-only Asset with multi-line Markdown notes
         vault
-            .db_mut()
-            .insert_asset(crate::db::CreateAssetInput {
-                id: None,
+            .create_text_asset(CreateTextAssetInput {
                 title: "Christmas Freeze Dance".to_string(),
                 notes_markdown: "1. Play holiday music.\n2. Freeze like snowmen when paused."
                     .to_string(),
-                filename: None,
-                relative_path: None,
-                mime_type: "text/markdown".to_string(),
-                kind: AssetKind::Text,
-                size_bytes: 0,
-                theme_ids: vec![],
+                theme_ids: Some(vec![]),
                 tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
             })
@@ -1030,17 +1008,10 @@ mod tests {
 
         // 2. Linked text-only Asset with empty notes
         vault
-            .db_mut()
-            .insert_asset(crate::db::CreateAssetInput {
-                id: None,
+            .create_text_asset(CreateTextAssetInput {
                 title: "Quick Circle Check-in".to_string(),
                 notes_markdown: String::new(),
-                filename: None,
-                relative_path: None,
-                mime_type: "text/markdown".to_string(),
-                kind: AssetKind::Text,
-                size_bytes: 0,
-                theme_ids: vec![],
+                theme_ids: Some(vec![]),
                 tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
             })
@@ -1240,17 +1211,10 @@ mod tests {
 
         // Create a text Asset linked to Morning Group
         let shared_text = vault
-            .db_mut()
-            .insert_asset(crate::db::CreateAssetInput {
-                id: None,
+            .create_text_asset(CreateTextAssetInput {
                 title: "Snowman Freeze Dance".to_string(),
                 notes_markdown: "Pause the song every 15 seconds.".to_string(),
-                filename: None,
-                relative_path: None,
-                mime_type: "text/markdown".to_string(),
-                kind: AssetKind::Text,
-                size_bytes: 0,
-                theme_ids: vec![],
+                theme_ids: Some(vec![]),
                 tag_names: vec![],
                 lesson_id: Some(morning.summary.id.clone()),
             })
@@ -1258,12 +1222,9 @@ mod tests {
 
         // Link BOTH shared Assets to Afternoon Group as well
         vault
-            .db()
-            .conn()
-            .execute(
-                "INSERT INTO lesson_assets (lesson_id, asset_id, sort_order, created_at)
-                 VALUES (?1, ?2, 0, '2026-11-30T00:00:00Z'), (?1, ?3, 1, '2026-11-30T00:00:01Z')",
-                rusqlite::params![afternoon.summary.id, shared_file_id, shared_text.id],
+            .link_assets_to_lesson(
+                &afternoon.summary.id,
+                &[shared_file_id.to_string(), shared_text.id.clone()],
             )
             .expect("link shared assets to afternoon lesson");
 
