@@ -1786,6 +1786,58 @@ describe('Standalone file Asset import and ⌘ Copy vs. Move UX', () => {
     expect(await screen.findByText('wreath.png')).toBeInTheDocument();
     expect(await ctx.trashedPaths()).toEqual([santaPdf, wreathPng]);
   });
+
+  it('keeps the Move originals to Trash toast visible across navigation, tab switches, Lesson close, and search', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderImportTestApp();
+
+    const posterPdf = await ctx.createFixtureFile('downloads/poster.pdf', {
+      content: '%PDF-1.4 poster',
+    });
+
+    // Import in Copy mode under Christmas -> Assets tab
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /^Christmas$/i }));
+    await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
+
+    ctx.shell.queueFileResponse([posterPdf]);
+    await user.click(await screen.findByRole('button', { name: /^Add Files$/i }));
+    expect(await screen.findByText('poster.pdf')).toBeInTheDocument();
+    expect(
+      await screen.findByRole('button', { name: /move originals to trash/i })
+    ).toBeInTheDocument();
+
+    // Switch Themes (All) and tabs (Lessons) -> toast stays visible
+    await user.click(within(nav).getByRole('button', { name: /^All$/i }));
+    await user.click(screen.getByRole('tab', { name: /^Lessons$/i }));
+    expect(
+      screen.getByRole('button', { name: /move originals to trash/i })
+    ).toBeInTheDocument();
+
+    // Open a Lesson and switch back to Assets (closing the Lesson) -> toast stays visible
+    await user.click(await screen.findByText('Holiday Crafts'));
+    await screen.findByTestId('asset-drop-zone');
+    await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
+    expect(
+      screen.getByRole('button', { name: /move originals to trash/i })
+    ).toBeInTheDocument();
+
+    // Type in search -> toast stays visible
+    const searchInput = screen.getByRole('searchbox');
+    await user.type(searchInput, 'poster');
+    expect(
+      screen.getByRole('button', { name: /move originals to trash/i })
+    ).toBeInTheDocument();
+
+    // Clicking the persistent toast trashes the original and dismisses it
+    await user.click(screen.getByRole('button', { name: /move originals to trash/i }));
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('button', { name: /move originals to trash/i })
+      ).not.toBeInTheDocument();
+    });
+    expect(await ctx.trashedPaths()).toEqual([posterPdf]);
+  });
 });
 
 describe('Assets filter bar (Multi-Tag AND, Kind, Unused) and expanded Search', () => {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
+  import { createTauriDesktopShellAdapter } from '$lib/adapter/tauriDesktopShell';
   import type { VaultClient } from '$lib/adapter/vaultClient';
   import AppShell from '$lib/components/AppShell.svelte';
   import VaultPicker from '$lib/components/VaultPicker.svelte';
@@ -13,7 +14,8 @@
 
   let { vault, shell }: Props = $props();
 
-  const vaultStore = (() => createVaultStore({ vault, shell }))();
+  const effectiveShell = (() => shell ?? createTauriDesktopShellAdapter())();
+  const vaultStore = (() => createVaultStore({ vault, shell: effectiveShell }))();
 
   onMount(() => {
     void vaultStore.initialize();
@@ -52,10 +54,10 @@
     errorMessage={vaultStore.errorMessage}
     lessonSaveError={vaultStore.lessonSaveError}
     isSavingLesson={vaultStore.isSavingLesson}
-    isImportingAssets={vaultStore.isImportingAssets}
-    pendingTrashOriginals={vaultStore.pendingTrashOriginals}
-    importMoveNotice={vaultStore.importMoveNotice}
-    isTrashingOriginals={vaultStore.isTrashingOriginals}
+    isImportingAssets={vaultStore.import.isImporting}
+    pendingTrashOriginals={vaultStore.import.pendingTrashOriginals}
+    importMoveNotice={vaultStore.import.moveNotice}
+    isTrashingOriginals={vaultStore.import.isTrashingOriginals}
     isBusy={vaultStore.isBusy}
     onSelectNav={(selection) => vaultStore.selectNav(selection)}
     onSelectTab={(tab) => vaultStore.setActiveTab(tab)}
@@ -96,20 +98,20 @@
     onReorderProps={(lessonId, orderedIds) => vaultStore.reorderProps(lessonId, orderedIds)}
     onDeleteProp={(id) => vaultStore.deleteProp(id)}
     onPickAndImportAssets={(lessonId, moveOriginals) =>
-      vaultStore.pickAndImportFileAssets({ lessonId, moveOriginals })}
+      vaultStore.import.pickAndImport({ lessonId, moveOriginals })}
     onImportAssets={(lessonId, sourcePaths, moveOriginals) =>
-      vaultStore.importFileAssets({ lessonId, sourcePaths, moveOriginals })}
+      vaultStore.import.importFiles({ lessonId, sourcePaths, moveOriginals })}
     onPickAndImportStandaloneAssets={(moveOriginals) =>
-      vaultStore.pickAndImportFileAssets({ lessonId: null, moveOriginals })}
+      vaultStore.import.pickAndImport({ lessonId: null, moveOriginals })}
     onImportStandaloneAssets={(sourcePaths, moveOriginals) =>
-      vaultStore.importFileAssets({ lessonId: null, sourcePaths, moveOriginals })}
+      vaultStore.import.importFiles({ lessonId: null, sourcePaths, moveOriginals })}
     onListAssetsForPicker={(options) => vaultStore.listAssetsForPicker(options)}
     onListScopedAssetTagsForPicker={(filter) => vaultStore.listScopedAssetTagsForPicker(filter)}
     onLinkAssets={(lessonId, assetIds) => vaultStore.linkAssetsToLesson(lessonId, assetIds)}
     onSetLessonCoverAsset={(lessonId, assetId) => vaultStore.setLessonCoverAsset(lessonId, assetId)}
-    onTrashPendingOriginals={() => vaultStore.trashPendingOriginals()}
-    onDismissTrashOriginalsToast={() => vaultStore.dismissTrashOriginalsToast()}
-    onDismissImportMoveNotice={() => vaultStore.dismissImportMoveNotice()}
+    onTrashPendingOriginals={() => vaultStore.import.trashPendingOriginals()}
+    onDismissTrashOriginalsToast={() => vaultStore.import.dismissTrashToast()}
+    onDismissImportMoveNotice={() => vaultStore.import.dismissMoveNotice()}
     onUnlinkAsset={(lessonId, assetId) => vaultStore.unlinkAssetFromLesson(lessonId, assetId)}
     onCreateTextAsset={(input) => vaultStore.createTextAsset(input)}
     onInspectAsset={(asset) => vaultStore.inspectAsset(asset)}
@@ -124,8 +126,8 @@
     onDismissAssetSaveError={() => vaultStore.clearAssetSaveError()}
     onOpenAssetInDefaultApp={(assetId) => vaultStore.openAssetInDefaultApp(assetId)}
     onRevealAssetInFinder={(assetId) => vaultStore.revealAssetInFinder(assetId)}
-    onSubscribeFileDrop={(handler) => vaultStore.subscribeFileDrop(handler)}
-    onIsCommandKeyPressed={() => vaultStore.isCommandKeyPressed()}
+    onSubscribeFileDrop={(handler) => effectiveShell.onFileDrop(handler)}
+    onIsCommandKeyPressed={() => effectiveShell.isCommandKeyPressed()}
     resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
     bundleItems={vaultStore.bundle.items}
     bundleLessonIds={vaultStore.bundle.lessonIds}
