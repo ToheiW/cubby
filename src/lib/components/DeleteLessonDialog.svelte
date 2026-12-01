@@ -63,8 +63,8 @@
     </div>
 
     <p class="mt-4 text-sm text-slate-600">
-      This will remove the Lesson from your Vault. Any Asset files stored in its Vault folder will
-      be moved safely to macOS Trash so you can recover them if needed.
+      This removes only this Lesson from your Vault. All linked Assets will remain intact in your
+      Vault and will not be deleted.
     </p>
 
     <div class="mt-5 flex items-center justify-end gap-2">
