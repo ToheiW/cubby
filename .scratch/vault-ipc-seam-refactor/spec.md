@@ -1,6 +1,6 @@
 # Narrow & Verify the Vault IPC Seam (Specta Contract & Real Rust Test Bridge) — Specification
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
@@ -153,3 +153,7 @@ All automated verification concentrates across three minimal, high-leverage seam
 - **ADR & Guardrail Alignment**: This spec implements ADR-0004 and reinforces ADR-0001, ADR-0002, and ADR-0003. Per project guidelines, **never create new in-memory fake adapters for Vault or domain logic**.
 - **Domain & Architecture Vocabulary**: All types, module names, user-facing copy, and tests use canonical glossary terms (**Theme**, **Tag**, **Lesson**, **Prop**, **Asset**, **Vault**, **Bundle**) consistently.
 - **Clean Runway for Follow-Up Candidates**: Once this spec lands, adding a coarse **Vault** snapshot query (Candidate 2) requires adding only one `VaultQuery` variant and regenerating bindings—with zero edits to `TauriVaultClient`, `StdioVaultClient`, or `vault_test_bridge`.
+
+## Comments
+
+- All 7 tickets and two-axis code review fixes implemented and verified on integration branch `feat/vault-ipc-seam-refactor` (through `ae3dc37`).

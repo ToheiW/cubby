@@ -4,10 +4,14 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Duplicated **Lesson** and **Asset** navigation filter enums are unified into a single `NavSelection` enum (`all`, `unassigned`, `theme` with `themeId`).
-- [ ] **Asset** kind values and **Asset** kind query filters use a typed `AssetKind` enum (`image`, `pdf`, `audio`, `text`, `other`) instead of raw strings.
-- [ ] `bulk_update_asset_metadata` applies both **Tag** additions (with case-insensitive upsert) and **Theme** additions across all requested **Assets** inside a single atomic SQLite transaction, rejecting empty payloads and rolling back completely if any **Asset** or **Theme** ID is invalid.
-- [ ] Structured input structs (`CreateThemeInput`, `UpdateThemeInput`, `ListLessonsInput`, `CreateLessonInput`, `CreateLessonFromAssetsInput`, `UpdateLessonInput`, `ListAssetsInput`, `CreateTextAssetInput`, `UpdateAssetInput`, `ImportFileAssetsInput`, `BulkUpdateAssetMetadataInput`) derive `Deserialize` with `camelCase` serialization rules and sensible `serde` defaults for optional fields.
-- [ ] All Rust database and **Vault** tests pass (including new tests for `bulk_update_asset_metadata` commit, deduplication, empty-payload validation, and rollback), and existing frontend typecheck and test suites stay green.
+- [x] Duplicated **Lesson** and **Asset** navigation filter enums are unified into a single `NavSelection` enum (`all`, `unassigned`, `theme` with `themeId`).
+- [x] **Asset** kind values and **Asset** kind query filters use a typed `AssetKind` enum (`image`, `pdf`, `audio`, `text`, `other`) instead of raw strings.
+- [x] `bulk_update_asset_metadata` applies both **Tag** additions (with case-insensitive upsert) and **Theme** additions across all requested **Assets** inside a single atomic SQLite transaction, rejecting empty payloads and rolling back completely if any **Asset** or **Theme** ID is invalid.
+- [x] Structured input structs (`CreateThemeInput`, `UpdateThemeInput`, `ListLessonsInput`, `CreateLessonInput`, `CreateLessonFromAssetsInput`, `UpdateLessonInput`, `ListAssetsInput`, `CreateTextAssetInput`, `UpdateAssetInput`, `ImportFileAssetsInput`, `BulkUpdateAssetMetadataInput`) derive `Deserialize` with `camelCase` serialization rules and sensible `serde` defaults for optional fields.
+- [x] All Rust database and **Vault** tests pass (including new tests for `bulk_update_asset_metadata` commit, deduplication, empty-payload validation, and rollback), and existing frontend typecheck and test suites stay green.
+
+## Comments
+
+- Resolved on integration branch `feat/vault-ipc-seam-refactor` (merge commit `8799053`; code review refinements in `ae3dc37`).
