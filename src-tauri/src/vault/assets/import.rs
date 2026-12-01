@@ -181,7 +181,7 @@ impl Vault {
         let mut merged_theme_ids = input.theme_ids.clone();
         if let Some(ref lesson_id) = input.lesson_id {
             // Verify Lesson exists and snapshot its current Themes before touching disk
-            let lesson = self.db.get_lesson(lesson_id)?;
+            let lesson = self.get_lesson(lesson_id)?;
             for theme_id in lesson.summary.theme_ids {
                 if !merged_theme_ids.contains(&theme_id) {
                     merged_theme_ids.push(theme_id);
