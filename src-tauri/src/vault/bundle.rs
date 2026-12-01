@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use specta::Type;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -270,7 +271,8 @@ fn build_lesson_notes(lesson: &LessonDetail, theme_names: &HashMap<String, Strin
     to_crlf(&lines.join("\n"))
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct MissingAssetWarning {
     pub lesson_id: String,
     pub lesson_title: String,
@@ -278,14 +280,16 @@ pub struct MissingAssetWarning {
     pub filename: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct BundleSizeEstimate {
     pub total_bytes: u64,
     pub asset_count: usize,
     pub missing_assets: Vec<MissingAssetWarning>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct BundleExportResult {
     pub zip_path: String,
     pub zip_filename: String,

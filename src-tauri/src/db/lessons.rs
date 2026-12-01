@@ -1,6 +1,7 @@
 use chrono::Utc;
 use rusqlite::{params, params_from_iter, types::Value, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use specta::Type;
 use uuid::Uuid;
 
 use crate::db::tags::prune_orphan_tags;
@@ -8,7 +9,8 @@ use crate::db::{Asset, Database, DbError, NavSelection, PropItem, Tag};
 
 const DEFAULT_LESSON_TITLE: &str = "Untitled Lesson";
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct LessonSummary {
     pub id: String,
     pub title: String,
@@ -21,7 +23,8 @@ pub struct LessonSummary {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct LessonDetail {
     #[serde(flatten)]
     pub summary: LessonSummary,
@@ -29,40 +32,47 @@ pub struct LessonDetail {
     pub assets: Vec<Asset>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ListLessonsInput {
     #[serde(default)]
+    #[specta(optional)]
     pub filter: NavSelection,
     #[serde(default)]
+    #[specta(optional)]
     pub tag_id: Option<String>,
     #[serde(default)]
+    #[specta(optional)]
     pub search_query: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateLessonInput {
     pub title: String,
     #[serde(default)]
+    #[specta(optional)]
     pub theme_ids: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateLessonFromAssetsInput {
     pub asset_ids: Vec<String>,
     #[serde(default)]
+    #[specta(optional)]
     pub theme_ids: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateLessonInput {
     pub id: String,
     #[serde(default)]
+    #[specta(optional)]
     pub title: Option<String>,
     #[serde(default)]
+    #[specta(optional)]
     pub aims_markdown: Option<String>,
 }
 

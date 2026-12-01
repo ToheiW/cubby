@@ -8,13 +8,14 @@ use rusqlite::{
     OptionalExtension,
 };
 use serde::{Deserialize, Serialize};
+use specta::Type;
 use uuid::Uuid;
 
 use crate::db::lessons::{dedup_ids, escape_like_pattern};
 use crate::db::tags::{prune_orphan_tags, upsert_tag_in_tx};
 use crate::db::{Database, DbError, LessonDetail, LessonSummary, NavSelection, Tag};
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum AssetKind {
     Image,
@@ -75,7 +76,8 @@ impl FromSql for AssetKind {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct Asset {
     pub id: String,
     pub title: String,
@@ -85,7 +87,6 @@ pub struct Asset {
     pub mime_type: String,
     pub kind: AssetKind,
     pub size_bytes: i64,
-    #[serde(default)]
     pub is_missing: bool,
     pub theme_ids: Vec<String>,
     pub tags: Vec<Tag>,
@@ -109,52 +110,65 @@ pub struct CreateAssetInput {
     pub lesson_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ListAssetsInput {
     #[serde(default)]
+    #[specta(optional)]
     pub filter: NavSelection,
     #[serde(default)]
+    #[specta(optional)]
     pub tag_ids: Vec<String>,
     #[serde(default)]
+    #[specta(optional)]
     pub kind: Option<AssetKind>,
     #[serde(default)]
+    #[specta(optional)]
     pub unused_only: bool,
     #[serde(default)]
+    #[specta(optional)]
     pub search_query: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateTextAssetInput {
     pub title: String,
     #[serde(default)]
+    #[specta(optional)]
     pub notes_markdown: String,
     #[serde(default)]
+    #[specta(optional)]
     pub theme_ids: Option<Vec<String>>,
     #[serde(default)]
+    #[specta(optional)]
     pub tag_names: Vec<String>,
     #[serde(default)]
+    #[specta(optional)]
     pub lesson_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateAssetInput {
     pub id: String,
     #[serde(default)]
+    #[specta(optional)]
     pub title: Option<String>,
     #[serde(default)]
+    #[specta(optional)]
     pub notes_markdown: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BulkUpdateAssetMetadataInput {
     pub asset_ids: Vec<String>,
     #[serde(default)]
+    #[specta(optional)]
     pub tag_names: Vec<String>,
     #[serde(default)]
+    #[specta(optional)]
     pub theme_ids: Vec<String>,
 }
 

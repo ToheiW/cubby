@@ -9,6 +9,7 @@ use std::path::Path;
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use specta::Type;
 use thiserror::Error;
 
 pub use assets::{
@@ -23,12 +24,13 @@ pub use props::PropItem;
 pub use tags::Tag;
 pub use themes::{CreateThemeInput, Theme, UpdateThemeInput};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum NavSelection {
     #[default]
     All,
     Unassigned,
+    #[serde(rename_all = "camelCase")]
     Theme {
         theme_id: String,
     },

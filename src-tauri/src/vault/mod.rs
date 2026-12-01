@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
+use specta::Type;
 use thiserror::Error;
 
 use crate::db::{
@@ -61,9 +62,16 @@ pub enum VaultError {
 
     #[error("ZIP archive error: {0}")]
     Zip(#[from] zip::result::ZipError),
+
+    #[error("No active Vault is currently open.")]
+    NoActiveVault,
+
+    #[error("Application state lock poisoned")]
+    LockPoisoned,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct VaultInfo {
     pub path: String,
     pub name: String,
