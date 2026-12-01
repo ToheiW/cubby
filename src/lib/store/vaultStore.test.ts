@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import type { VaultClient } from '$lib/adapter/vaultClient';
 import type { VaultInfo } from '$lib/types';
 import { createTestVault, type TestVaultContext } from '../../test/testVaultHarness';
+import { withVaultFaults } from '../../test/vaultFaults';
 import { readZipEntryNames } from '../../test/zipUtils';
 import { createVaultStore } from './vaultStore.svelte';
 
@@ -1678,5 +1680,522 @@ describe('VaultStore', () => {
       notesMarkdown: 'Verse '.repeat(400),
     });
     expect(store.bundleEstimate.totalBytes).toBeGreaterThan(beforeBytes);
+  });
+
+  it('keeps queued Bundle items in sync across setLessonThemes, attachTagToLesson, detachTagFromLesson, and deleteTheme', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'BundleCoherenceVault',
+      seed: {
+        themes: [
+          { key: 'autumn', name: 'Autumn', icon: 'leaf', color: 'amber' },
+          { key: 'music', name: 'Music', icon: 'music', color: 'sky' },
+        ],
+        lessons: [{ key: 'leaves', title: 'Falling Leaves', themeKeys: ['autumn'] }],
+      },
+    });
+
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
+    await store.initialize();
+
+    await store.toggleLessonInBundle(store.lessons[0]);
+    expect(store.bundleItems[0].themeIds).toEqual([ctx.themes.autumn.id]);
+    expect(store.bundleItems[0].tags).toEqual([]);
+
+    // setLessonThemes updates queued Bundle item
+    await store.setLessonThemes(ctx.lessons.leaves.id, [ctx.themes.autumn.id, ctx.themes.music.id]);
+    expect(store.bundleItems[0].themeIds).toEqual([ctx.themes.autumn.id, ctx.themes.music.id]);
+
+    // attachTagToLesson updates queued Bundle item
+    await store.attachTagToLesson(ctx.lessons.leaves.id, 'Outdoor');
+    expect(store.bundleItems[0].tags.map((t) => t.name)).toEqual(['Outdoor']);
+    const outdoorTagId = store.bundleItems[0].tags[0].id;
+
+    // detachTagFromLesson updates queued Bundle item
+    await store.detachTagFromLesson(ctx.lessons.leaves.id, outdoorTagId);
+    expect(store.bundleItems[0].tags).toEqual([]);
+
+    // deleteTheme removes deleted Theme ID from queued Bundle item
+    await store.deleteTheme(ctx.themes.music.id);
+    expect(store.bundleItems[0].themeIds).toEqual([ctx.themes.autumn.id]);
+  });
+
+  it('updates non-active Bundle Lesson covers and auto-closes Asset Inspector on deleteAsset in 1 getVaultSnapshot call', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'DeleteAssetSyncVault',
+      seed: {
+        themes: [{ key: 'art', name: 'Art', icon: 'palette', color: 'rose' }],
+        lessons: [{ key: 'paint', title: 'Finger Painting', themeKeys: ['art'] }],
+        fileAssets: [
+          {
+            key: 'cover1',
+            filename: 'cover1.png',
+            sizeBytes: 1024,
+            lessonKey: 'paint',
+          },
+          {
+            key: 'cover2',
+            filename: 'cover2.png',
+            sizeBytes: 2048,
+            lessonKey: 'paint',
+          },
+        ],
+      },
+    });
+
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
+    await store.initialize();
+
+    // Queue Lesson in Bundle WITHOUT opening it as activeLesson
+    await store.toggleLessonInBundle(store.lessons[0]);
+    expect(store.activeLesson).toBeNull();
+    expect(store.bundleItems[0].coverAsset?.id).toBe(ctx.assets.cover1.id);
+    const bytesBefore = store.bundleEstimate.totalBytes;
+
+    // Open cover1 in Asset Inspector
+    await store.setActiveTab('assets');
+    const cover1 = store.assets.find((a) => a.id === ctx.assets.cover1.id)!;
+    await store.inspectAsset(cover1);
+    expect(store.inspectedAsset?.id).toBe(ctx.assets.cover1.id);
+
+    // Spy on vault.query during deleteAsset: must issue exactly 1 getVaultSnapshot
+    const querySpy = vi.spyOn(ctx.vault, 'query');
+    const deleted = await store.deleteAsset(ctx.assets.cover1.id);
+
+    expect(deleted).toBe(true);
+    expect(querySpy).toHaveBeenCalledTimes(1);
+    expect(querySpy).toHaveBeenCalledWith(
+      expect.objectContaining({ op: 'getVaultSnapshot' })
+    );
+    expect(store.inspectedAsset).toBeNull();
+    expect(store.inspectedAssetLessons).toEqual([]);
+    expect(store.bundleItems[0].coverAsset?.id).toBe(ctx.assets.cover2.id);
+    expect(store.bundleEstimate.totalBytes).toBeLessThan(bytesBefore);
+    expect(store.activeVault?.assetCount).toBe(1);
+  });
+
+  it('keeps exact VaultInfo.lessonCount without issuing listLessons(all) count scans on create/delete Lesson', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'NoCountScanVault',
+      seed: {
+        themes: [{ key: 'math', name: 'Math', icon: 'calculator', color: 'indigo' }],
+        textAssets: [{ key: 'abacus', title: 'Abacus Guide', themeKeys: ['math'] }],
+      },
+    });
+
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
+    await store.initialize();
+    expect(store.activeVault?.lessonCount).toBe(0);
+
+    const querySpy = vi.spyOn(ctx.vault, 'query');
+
+    const created = await store.createNewLesson();
+    expect(created).not.toBeNull();
+    expect(store.activeVault?.lessonCount).toBe(1);
+
+    await store.setActiveTab('assets');
+    store.toggleAssetSelection(ctx.assets.abacus.id);
+    const fromAssets = await store.createLessonFromSelectedAssets();
+    expect(fromAssets).not.toBeNull();
+    expect(store.activeVault?.lessonCount).toBe(2);
+
+    const deleted = await store.deleteLesson(created!.id);
+    expect(deleted).toBe(true);
+    expect(store.activeVault?.lessonCount).toBe(1);
+
+    const listLessonCalls = querySpy.mock.calls.filter(([q]) => q.op === 'listLessons');
+    expect(listLessonCalls).toEqual([]);
+  });
+
+  it('refreshes inspectedAsset and inspectedAssetLessons even when the inspected Asset is excluded by active grid filters', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'FilteredInspectorVault',
+      seed: {
+        themes: [
+          { key: 'nature', name: 'Nature', icon: 'leaf', color: 'emerald' },
+          { key: 'music', name: 'Music', icon: 'music', color: 'amber' },
+        ],
+        lessons: [
+          { key: 'l1', title: 'Forest Walk', themeKeys: ['nature'] },
+          { key: 'l2', title: 'Bird Songs', themeKeys: ['nature'] },
+        ],
+        textAssets: [
+          {
+            key: 'guide',
+            title: 'Trail Notes',
+            themeKeys: ['nature'],
+            lessonKey: 'l1',
+          },
+        ],
+      },
+    });
+
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
+    await store.initialize();
+
+    // Open Trail Notes in Inspector, then switch to Music Theme so Trail Notes is filtered out of store.assets
+    await store.setActiveTab('assets');
+    const guide = store.assets.find((a) => a.id === ctx.assets.guide.id)!;
+    await store.inspectAsset(guide);
+    expect(store.inspectedAssetLessons.map((l) => l.id)).toEqual([ctx.lessons.l1.id]);
+
+    await store.selectNav({ kind: 'theme', themeId: ctx.themes.music.id });
+    expect(store.assets.some((a) => a.id === ctx.assets.guide.id)).toBe(false);
+
+    // 1. linkAssetsToLesson refreshes inspectedAssetLessons even while filtered out
+    await store.linkAssetsToLesson(ctx.lessons.l2.id, [ctx.assets.guide.id]);
+    expect(store.inspectedAssetLessons.map((l) => l.id).sort()).toEqual(
+      [ctx.lessons.l1.id, ctx.lessons.l2.id].sort()
+    );
+
+    // 2. unlinkAssetFromLesson refreshes inspectedAssetLessons even while filtered out
+    await store.unlinkAssetFromLesson(ctx.lessons.l1.id, ctx.assets.guide.id);
+    expect(store.inspectedAssetLessons.map((l) => l.id)).toEqual([ctx.lessons.l2.id]);
+
+    // 3. bulkAddAssetMetadata refreshes inspectedAsset metadata even while filtered out
+    store.toggleAssetSelection(ctx.assets.guide.id);
+    await store.bulkAddAssetMetadata(['FieldTrip'], []);
+    expect(store.inspectedAsset?.tags.map((t) => t.name)).toContain('FieldTrip');
+
+    // 4. deleteLesson refreshes inspectedAssetLessons even while filtered out
+    await store.deleteLesson(ctx.lessons.l2.id);
+    expect(store.inspectedAssetLessons).toEqual([]);
+    expect(store.inspectedAsset?.lessonIds).toEqual([]);
+  });
+
+  it('normalizes stale Theme and Tag filters in one snapshot when deleting the active Theme or detaching the last Tag', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'FilterNormVault',
+      seed: {
+        themes: [
+          { key: 'space', name: 'Space', icon: 'rocket', color: 'indigo' },
+          { key: 'ocean', name: 'Ocean', icon: 'waves', color: 'sky' },
+        ],
+        lessons: [{ key: 'planets', title: 'Solar System', themeKeys: ['space'], tags: ['STEM'] }],
+        textAssets: [{ key: 'quiz', title: 'Planet Quiz', themeKeys: ['space'], tagNames: ['QuizOnly'] }],
+      },
+    });
+
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
+    await store.initialize();
+
+    // Filter by Space Theme and STEM Tag
+    await store.selectNav({ kind: 'theme', themeId: ctx.themes.space.id });
+    const stemTag = store.tags.find((t) => t.name === 'STEM')!;
+    const quizTag = store.tags.find((t) => t.name === 'QuizOnly')!;
+    await store.selectTagFilter(stemTag.id);
+    await store.setAssetFilterTagIds([quizTag.id]);
+    expect(store.navSelection).toEqual({ kind: 'theme', themeId: ctx.themes.space.id });
+    expect(store.activeTagId).toBe(stemTag.id);
+    expect(store.assetFilterTagIds).toEqual([quizTag.id]);
+
+    // Detach last STEM Tag from Lesson -> activeTagId clears in 1 snapshot
+    const querySpy = vi.spyOn(ctx.vault, 'query');
+    await store.detachTagFromLesson(ctx.lessons.planets.id, stemTag.id);
+    expect(store.activeTagId).toBeNull();
+    expect(querySpy).toHaveBeenCalledTimes(1);
+    expect(querySpy).toHaveBeenCalledWith(expect.objectContaining({ op: 'getVaultSnapshot' }));
+
+    // Detach last QuizOnly Tag from Asset -> assetFilterTagIds clears in 1 snapshot
+    querySpy.mockClear();
+    await store.detachTagFromAsset(ctx.assets.quiz.id, quizTag.id);
+    expect(store.assetFilterTagIds).toEqual([]);
+    expect(querySpy).toHaveBeenCalledTimes(1);
+    expect(querySpy).toHaveBeenCalledWith(expect.objectContaining({ op: 'getVaultSnapshot' }));
+
+    // Delete active Space Theme -> navSelection falls back to all in 1 snapshot
+    querySpy.mockClear();
+    await store.deleteTheme(ctx.themes.space.id);
+    expect(store.navSelection).toEqual({ kind: 'all' });
+    expect(store.lessons.map((l) => l.id)).toEqual([ctx.lessons.planets.id]);
+    expect(querySpy).toHaveBeenCalledTimes(1);
+    expect(querySpy).toHaveBeenCalledWith(expect.objectContaining({ op: 'getVaultSnapshot' }));
+  });
+
+  it('invokes onVaultReset and resets all state consistently on initialize() and Vault switching', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'ResetVaultA',
+      seed: {
+        themes: [{ key: 'music', name: 'Music', icon: 'music', color: 'amber' }],
+        lessons: [{ key: 'l1', title: 'Rhythm', themeKeys: ['music'] }],
+        textAssets: [{ key: 'a1', title: 'Beat Guide', themeKeys: ['music'], lessonKey: 'l1' }],
+      },
+    });
+    const vaultB = await createSecondaryVault(ctx, 'ResetVaultB');
+
+    const onVaultReset = vi.fn();
+    const store = createVaultStore({
+      vault: ctx.vault,
+      shell: ctx.shell,
+      onVaultReset,
+    });
+
+    await store.initialize();
+    expect(onVaultReset).toHaveBeenCalledTimes(1);
+    expect(store.status).toBe('ready');
+
+    // Dirty every slice of state
+    await store.selectNav({ kind: 'theme', themeId: ctx.themes.music.id });
+    await store.setActiveTab('assets');
+    await store.setAssetFilterKind('text');
+    await store.setSearchQuery('Beat');
+    store.toggleAssetSelection(ctx.assets.a1.id);
+    await store.inspectAsset(store.assets[0]);
+    await store.toggleLessonInBundle(store.lessons[0]);
+    expect(store.bundleItems).toHaveLength(1);
+    expect(store.inspectedAsset).not.toBeNull();
+
+    // Switch to Vault B -> onVaultReset fires and all state resets
+    ctx.shell.queueFolderResponse(vaultB.path);
+    const switched = await store.openExistingVault();
+    expect(switched).toBe(true);
+    expect(onVaultReset).toHaveBeenCalledTimes(2);
+    expect(store.activeVault?.name).toBe('ResetVaultB');
+    expect(store.navSelection).toEqual({ kind: 'all' });
+    expect(store.activeTab).toBe('lessons');
+    expect(store.searchQuery).toBe('');
+    expect(store.assetFilterKind).toBeNull();
+    expect(store.selectedAssetIds).toEqual([]);
+    expect(store.inspectedAsset).toBeNull();
+    expect(store.bundleItems).toEqual([]);
+
+    // Re-initialize with a missing saved vault -> resets all state and fires onVaultReset
+    const missingPath = await ctx.bridge.setLastVaultPath('MissingVault');
+    await store.setActiveTab('assets');
+    await store.setSearchQuery('stale');
+    onVaultReset.mockClear();
+
+    await store.initialize();
+    expect(onVaultReset).toHaveBeenCalled();
+    expect(store.status).toBe('picker');
+    expect(store.missingVaultPath).toBe(missingPath);
+    expect(store.activeVault).toBeNull();
+    expect(store.activeTab).toBe('lessons');
+    expect(store.navSelection).toEqual({ kind: 'all' });
+    expect(store.searchQuery).toBe('');
+    expect(store.assets).toEqual([]);
+  });
+
+  it('discards in-flight snapshots from a previous Vault on Vault switch and resolves overlapping snapshots latest-wins', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'RaceVaultA',
+      seed: {
+        themes: [
+          { key: 'music', name: 'Music', icon: 'music', color: 'amber' },
+          { key: 'art', name: 'Art', icon: 'palette', color: 'rose' },
+        ],
+        lessons: [
+          { key: 'lMusic', title: 'Rhythm Circle', themeKeys: ['music'] },
+          { key: 'lArt', title: 'Clay Sculpting', themeKeys: ['art'] },
+        ],
+      },
+    });
+    const vaultB = await createSecondaryVault(ctx, 'RaceVaultB', async () => {
+      const theme = await ctx.bridge.mutate({
+        op: 'createTheme',
+        input: { name: 'Science', icon: 'flask', color: 'emerald' },
+      });
+      await ctx.bridge.mutate({
+        op: 'createLesson',
+        input: { title: 'Volcano Lab', themeIds: [theme.id] },
+      });
+    });
+
+    const gates: Array<() => void> = [];
+    let holdNextSnapshot = false;
+    const gatedVault: VaultClient = {
+      session: (cmd) => ctx.vault.session(cmd),
+      mutate: (m) => ctx.vault.mutate(m),
+      query: async (q) => {
+        if (q.op === 'getVaultSnapshot' && holdNextSnapshot) {
+          holdNextSnapshot = false;
+          const gate = new Promise<void>((resolve) => {
+            gates.push(resolve);
+          });
+          const [result] = await Promise.all([ctx.vault.query(q), gate]);
+          return result;
+        }
+        return ctx.vault.query(q);
+      },
+    };
+
+    const store = createVaultStore({ vault: gatedVault, shell: ctx.shell });
+    await store.initialize();
+
+    // 1. Overlapping snapshots resolve latest-wins (syncSeq)
+    holdNextSnapshot = true;
+    const olderNav = store.selectNav({ kind: 'theme', themeId: ctx.themes.music.id });
+    // Second nav completes immediately while olderNav is still held
+    await store.selectNav({ kind: 'theme', themeId: ctx.themes.art.id });
+    expect(store.navSelection).toEqual({ kind: 'theme', themeId: ctx.themes.art.id });
+    expect(store.lessons.map((l) => l.title)).toEqual(['Clay Sculpting']);
+
+    // Release older snapshot -> must be discarded
+    expect(gates).toHaveLength(1);
+    gates.shift()!();
+    await olderNav;
+    expect(store.navSelection).toEqual({ kind: 'theme', themeId: ctx.themes.art.id });
+    expect(store.lessons.map((l) => l.title)).toEqual(['Clay Sculpting']);
+
+    // 2. In-flight snapshot from Vault A is discarded after switching to Vault B (vaultGeneration)
+    holdNextSnapshot = true;
+    const staleVaultASync = store.setSearchQuery('Clay');
+    ctx.shell.queueFolderResponse(vaultB.path);
+    await store.openExistingVault();
+    expect(store.activeVault?.name).toBe('RaceVaultB');
+    expect(store.lessons.map((l) => l.title)).toEqual(['Volcano Lab']);
+
+    expect(gates).toHaveLength(1);
+    gates.shift()!();
+    await staleVaultASync;
+    expect(store.activeVault?.name).toBe('RaceVaultB');
+    expect(store.themes.map((t) => t.name)).toEqual(['Science']);
+    expect(store.lessons.map((l) => l.title)).toEqual(['Volcano Lab']);
+  });
+
+  it('never clobbers concurrent openLesson, closeLesson, inspectAsset, closeAssetInspector, or local Bundle edits during an in-flight snapshot', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'NonClobberVault',
+      seed: {
+        themes: [{ key: 'stem', name: 'STEM', icon: 'rocket', color: 'indigo' }],
+        lessons: [
+          { key: 'l1', title: 'Bridge Builders', themeKeys: ['stem'] },
+          { key: 'l2', title: 'Paper Rockets', themeKeys: ['stem'] },
+        ],
+        textAssets: [{ key: 'a1', title: 'Safety Rules', themeKeys: ['stem'], lessonKey: 'l1' }],
+      },
+    });
+
+    const gates: Array<() => void> = [];
+    let holdNextSnapshot = false;
+    const gatedVault: VaultClient = {
+      session: (cmd) => ctx.vault.session(cmd),
+      mutate: (m) => ctx.vault.mutate(m),
+      query: async (q) => {
+        if (q.op === 'getVaultSnapshot' && holdNextSnapshot) {
+          holdNextSnapshot = false;
+          const gate = new Promise<void>((resolve) => {
+            gates.push(resolve);
+          });
+          const [result] = await Promise.all([ctx.vault.query(q), gate]);
+          return result;
+        }
+        return ctx.vault.query(q);
+      },
+    };
+
+    const store = createVaultStore({ vault: gatedVault, shell: ctx.shell });
+    await store.initialize();
+
+    const l1Summary = store.lessons.find((l) => l.id === ctx.lessons.l1.id)!;
+    const l2Summary = store.lessons.find((l) => l.id === ctx.lessons.l2.id)!;
+    const a1 = store.assets.find((a) => a.id === ctx.assets.a1.id)!;
+
+    // Start a snapshot while activeLesson=null, inspectedAsset=null, bundleItems=[]
+    holdNextSnapshot = true;
+    const inFlightOpen = store.setAssetFilterKind('text');
+
+    // Concurrently open Lesson, open Inspector, and queue + reorder Bundle
+    await store.openLesson(ctx.lessons.l1.id);
+    await store.inspectAsset(a1);
+    await store.toggleLessonInBundle(l1Summary);
+    await store.toggleLessonInBundle(l2Summary);
+    store.reorderBundle([l2Summary.id, l1Summary.id]);
+
+    // Release the in-flight snapshot -> must NOT clobber newer local focus/bundle state
+    expect(gates).toHaveLength(1);
+    gates.shift()!();
+    await inFlightOpen;
+
+    expect(store.activeLesson?.id).toBe(ctx.lessons.l1.id);
+    expect(store.inspectedAsset?.id).toBe(a1.id);
+    expect(store.bundleItems.map((l) => l.id)).toEqual([l2Summary.id, l1Summary.id]);
+
+    // Inverse: start a snapshot while Lesson + Inspector are open, then close both while in flight
+    holdNextSnapshot = true;
+    const inFlightClose = store.setAssetFilterKind(null);
+    store.closeLesson();
+    store.closeAssetInspector();
+    store.clearBundle();
+
+    expect(gates).toHaveLength(1);
+    gates.shift()!();
+    await inFlightClose;
+
+    expect(store.activeLesson).toBeNull();
+    expect(store.inspectedAsset).toBeNull();
+    expect(store.bundleItems).toEqual([]);
+  });
+
+  it('applies optimistic ordering for reorderThemes and reorderProps and rolls back cleanly on injected faults', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'OptimisticReorderVault',
+      seed: {
+        themes: [
+          { key: 't1', name: 'First Theme', icon: 'sun', color: 'amber' },
+          { key: 't2', name: 'Second Theme', icon: 'moon', color: 'indigo' },
+        ],
+        lessons: [
+          { key: 'l1', title: 'Props Lesson', themeKeys: ['t1'], props: ['Prop A', 'Prop B'] },
+        ],
+      },
+    });
+
+    const faultVault = withVaultFaults(ctx.vault);
+    const mutateGates: Array<() => void> = [];
+    let holdNextMutate = false;
+    const gatedFaultVault: VaultClient = {
+      session: (cmd) => faultVault.session(cmd),
+      query: (q) => faultVault.query(q),
+      mutate: async (m) => {
+        if (holdNextMutate) {
+          holdNextMutate = false;
+          await new Promise<void>((resolve) => {
+            mutateGates.push(resolve);
+          });
+        }
+        return faultVault.mutate(m);
+      },
+    };
+
+    const store = createVaultStore({ vault: gatedFaultVault, shell: ctx.shell });
+    await store.initialize();
+    await store.openLesson(ctx.lessons.l1.id);
+
+    const [t1Id, t2Id] = store.themes.map((t) => t.id);
+    const [p1Id, p2Id] = store.activeLesson!.props.map((p) => p.id);
+
+    // 1. reorderThemes: optimistic update visible before mutation settles, rolls back on fault
+    faultVault.setFault('reorderThemes', 'disk write failed');
+    holdNextMutate = true;
+    const themeFailPromise = store.reorderThemes([t2Id, t1Id]);
+    expect(store.themes.map((t) => t.id)).toEqual([t2Id, t1Id]);
+
+    mutateGates.shift()!();
+    expect(await themeFailPromise).toBe(false);
+    expect(store.themes.map((t) => t.id)).toEqual([t1Id, t2Id]);
+    expect(store.errorMessage).toContain('disk write failed');
+
+    // Clear fault -> succeeds and confirms via syncSnapshot
+    faultVault.clearFaults();
+    expect(await store.reorderThemes([t2Id, t1Id])).toBe(true);
+    expect(store.themes.map((t) => t.id)).toEqual([t2Id, t1Id]);
+    expect(store.errorMessage).toBeNull();
+
+    // 2. reorderProps: optimistic update visible before mutation settles, rolls back on fault
+    faultVault.setFault('reorderProps', 'prop reorder failed');
+    holdNextMutate = true;
+    const propFailPromise = store.reorderProps(ctx.lessons.l1.id, [p2Id, p1Id]);
+    expect(store.activeLesson?.props.map((p) => p.id)).toEqual([p2Id, p1Id]);
+
+    mutateGates.shift()!();
+    expect(await propFailPromise).toBe(false);
+    expect(store.activeLesson?.props.map((p) => p.id)).toEqual([p1Id, p2Id]);
+    expect(store.lessonSaveError).toContain('prop reorder failed');
+
+    // Clear fault -> succeeds and confirms via syncSnapshot
+    faultVault.clearFaults();
+    expect(await store.reorderProps(ctx.lessons.l1.id, [p2Id, p1Id])).toBe(true);
+    expect(store.activeLesson?.props.map((p) => p.id)).toEqual([p2Id, p1Id]);
+    expect(store.lessonSaveError).toBeNull();
   });
 });
