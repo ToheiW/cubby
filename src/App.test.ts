@@ -1,18 +1,86 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { InMemoryVaultAdapter } from '$lib/adapter/inMemoryVaultAdapter';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetPdfRenderer, setPdfRenderer, type PdfRenderer } from '$lib/pdf/pdfRenderer';
+import { createTestVault, renderApp } from './test/testVaultHarness';
 import App from './App.svelte';
+
+function installStubPdfRenderer(pageCount = 3) {
+  const renderThumbnail = vi.fn(
+    async (url: string) => `data:image/png;base64,pdf-thumb-${encodeURIComponent(url)}`
+  );
+  const getPageCount = vi.fn(async () => pageCount);
+  const renderPageToCanvas = vi.fn(
+    async (_url: string, pageNumber: number, canvas: HTMLCanvasElement) => {
+      canvas.dataset.renderedPage = String(pageNumber);
+      return { width: 640, height: 820 };
+    }
+  );
+  const clearCache = vi.fn();
+
+  const renderer: PdfRenderer = {
+    renderThumbnail,
+    getPageCount,
+    renderPageToCanvas,
+    clearCache,
+  };
+  setPdfRenderer(renderer);
+  return { renderer, renderThumbnail, getPageCount, renderPageToCanvas, clearCache };
+}
+
+beforeEach(() => {
+  installStubPdfRenderer();
+});
+
+afterEach(() => {
+  resetPdfRenderer();
+});
+
+/**
+ * Parses entry paths directly from a real ZIP archive's Central Directory
+ * so Bundle export tests verify the actual `.zip` written by Rust on disk.
+ */
+function readZipEntryNames(zipPath: string): string[] {
+  const bytes = fs.readFileSync(zipPath);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let eocdOffset = -1;
+  const minOffset = Math.max(0, bytes.byteLength - 65557);
+  for (let i = bytes.byteLength - 22; i >= minOffset; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) {
+    throw new Error(`Invalid ZIP archive (missing EOCD): ${zipPath}`);
+  }
+
+  const entryCount = view.getUint16(eocdOffset + 10, true);
+  let offset = view.getUint32(eocdOffset + 16, true);
+  const decoder = new TextDecoder('utf-8');
+  const names: string[] = [];
+
+  for (let i = 0; i < entryCount; i++) {
+    if (view.getUint32(offset, true) !== 0x02014b50) {
+      throw new Error(`Invalid ZIP central directory header at offset ${offset}`);
+    }
+    const nameLen = view.getUint16(offset + 28, true);
+    const extraLen = view.getUint16(offset + 30, true);
+    const commentLen = view.getUint16(offset + 32, true);
+    names.push(decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLen)));
+    offset += 46 + nameLen + extraLen + commentLen;
+  }
+
+  return names;
+}
 
 describe('App walking skeleton & Vault picker flows', () => {
   it('shows the Vault picker on first launch and opens a new empty Vault when created', async () => {
     const user = userEvent.setup();
-    const adapter = new InMemoryVaultAdapter({
-      folderResponses: ['/Users/teacher/MyTeachingVault'],
-    });
-
-    render(App, { adapter });
+    const ctx = await renderApp(App, { createVault: false });
+    ctx.shell.queueFolderResponse(path.join(ctx.paths.vaultsDir, 'MyTeachingVault'));
 
     const createBtn = await screen.findByRole('button', { name: /create new vault/i });
     expect(screen.getByRole('button', { name: /open existing vault/i })).toBeInTheDocument();
@@ -28,20 +96,7 @@ describe('App walking skeleton & Vault picker flows', () => {
 
   it('auto-opens the last active Vault on launch and lets the user switch sidebar views', async () => {
     const user = userEvent.setup();
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/AutumnVault',
-          name: 'AutumnVault',
-          themeCount: 0,
-          lessonCount: 0,
-          assetCount: 0,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/AutumnVault',
-    });
-
-    render(App, { adapter });
+    await renderApp(App, { vaultName: 'AutumnVault' });
 
     expect(await screen.findByRole('button', { name: /switch vault/i })).toHaveTextContent(
       'AutumnVault'
@@ -53,60 +108,48 @@ describe('App walking skeleton & Vault picker flows', () => {
   });
 
   it('falls back to the Vault picker with a clear message when the saved Vault folder is missing', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [],
-      lastVaultPath: '/Users/teacher/DeletedVault',
-    });
+    const ctx = await createTestVault({ createVault: false });
+    const missingPath = path.join(ctx.paths.vaultsDir, 'DeletedVault');
+    await ctx.bridge.setLastVaultPath(missingPath);
 
-    render(App, { adapter });
+    render(App, { props: { vault: ctx.vault, shell: ctx.shell } });
 
     expect(await screen.findByRole('button', { name: /create new vault/i })).toBeInTheDocument();
     expect(screen.getByText(/could not be found/i)).toBeInTheDocument();
-    expect(screen.getByText(/\/Users\/teacher\/DeletedVault/)).toBeInTheDocument();
+    expect(screen.getByText(missingPath)).toBeInTheDocument();
   });
 
   it('displays the actual error message in VaultPicker when startup fails for a non-missing reason', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      startupError: {
-        path: '/Users/teacher/BrokenVault',
-        message: 'Selected folder is not an existing Vault (missing vault.db)',
-      },
-    });
+    const ctx = await createTestVault({ createVault: false });
+    const brokenPath = await ctx.bridge.writeCorruptVault('BrokenVault', 'missingDb');
+    await ctx.bridge.setLastVaultPath(brokenPath);
 
-    render(App, { adapter });
+    render(App, { props: { vault: ctx.vault, shell: ctx.shell } });
 
     expect(await screen.findByRole('button', { name: /create new vault/i })).toBeInTheDocument();
     expect(screen.queryByText(/could not be found/i)).not.toBeInTheDocument();
     expect(
       screen.getByText(/Selected folder is not an existing Vault \(missing vault\.db\)/i)
     ).toBeInTheDocument();
-    expect(screen.getByText(/\/Users\/teacher\/BrokenVault/)).toBeInTheDocument();
+    expect(screen.getByText((text) => text.includes(brokenPath))).toBeInTheDocument();
   });
 
   it('switches to another existing Vault from the Vault switcher in the shell without restarting', async () => {
     const user = userEvent.setup();
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/VaultOne',
-          name: 'VaultOne',
-          themeCount: 1,
-          lessonCount: 2,
-          assetCount: 3,
-        },
-        {
-          path: '/Users/teacher/VaultTwo',
-          name: 'VaultTwo',
-          themeCount: 3,
-          lessonCount: 7,
-          assetCount: 14,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/VaultOne',
-      folderResponses: ['/Users/teacher/VaultTwo'],
-    });
+    const ctx = await createTestVault({ createVault: false });
 
-    render(App, { adapter });
+    // Create VaultTwo first, then VaultOne so config.json points to VaultOne on launch
+    const vaultTwo = await ctx.bridge.session({
+      op: 'createVault',
+      path: path.join(ctx.paths.vaultsDir, 'VaultTwo'),
+    });
+    await ctx.bridge.session({
+      op: 'createVault',
+      path: path.join(ctx.paths.vaultsDir, 'VaultOne'),
+    });
+    ctx.shell.queueFolderResponse(vaultTwo.path);
+
+    render(App, { props: { vault: ctx.vault, shell: ctx.shell } });
 
     const switcher = await screen.findByRole('button', { name: /switch vault/i });
     expect(switcher).toHaveTextContent('VaultOne');
@@ -114,48 +157,27 @@ describe('App walking skeleton & Vault picker flows', () => {
     await user.click(switcher);
     await user.click(screen.getByRole('menuitem', { name: /open existing vault/i }));
 
-    expect(await screen.findByRole('button', { name: /switch vault/i })).toHaveTextContent(
-      'VaultTwo'
-    );
-    expect(adapter.getLastVaultPath()).toBe('/Users/teacher/VaultTwo');
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /switch vault/i })).toHaveTextContent('VaultTwo');
+    });
+
+    // Verify VaultTwo was persisted as last_vault_path in real config.json
+    const nextStartup = await ctx.vault.session({ op: 'startup' });
+    expect(nextStartup).toMatchObject({
+      status: 'opened',
+      vault: { path: vaultTwo.path, name: 'VaultTwo' },
+    });
   });
 });
 
 describe('Theme management & sidebar navigation', () => {
-  function createAdapterWithThemes() {
-    return new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/SpringVault',
-          name: 'SpringVault',
-          themeCount: 2,
-          lessonCount: 4,
-          assetCount: 2,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/SpringVault',
-      themesByVault: {
-        '/Users/teacher/SpringVault': [
-          {
-            id: 't-senses',
-            name: 'The Senses',
-            icon: 'ear',
-            color: 'amber',
-            sortOrder: 0,
-            lessonCount: 2,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: 't-weather',
-            name: 'Weather & Seasons',
-            icon: 'sun',
-            color: 'sky',
-            sortOrder: 1,
-            lessonCount: 2,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
+  function renderWithThemes() {
+    return renderApp(App, {
+      vaultName: 'SpringVault',
+      seed: {
+        themes: [
+          { key: 'senses', name: 'The Senses', icon: 'ear', color: 'amber' },
+          { key: 'weather', name: 'Weather & Seasons', icon: 'sun', color: 'sky' },
         ],
       },
     });
@@ -163,9 +185,7 @@ describe('Theme management & sidebar navigation', () => {
 
   it('creates a new Theme with name, icon, and color accent, selects it, and updates the heading', async () => {
     const user = userEvent.setup();
-    const adapter = createAdapterWithThemes();
-
-    render(App, { adapter });
+    await renderWithThemes();
 
     await screen.findByRole('button', { name: 'The Senses' });
 
@@ -194,9 +214,7 @@ describe('Theme management & sidebar navigation', () => {
 
   it('edits an existing Theme name, icon, and color accent', async () => {
     const user = userEvent.setup();
-    const adapter = createAdapterWithThemes();
-
-    render(App, { adapter });
+    const ctx = await renderWithThemes();
 
     const sensesBtn = await screen.findByRole('button', { name: 'The Senses' });
     await user.click(sensesBtn);
@@ -215,17 +233,15 @@ describe('Theme management & sidebar navigation', () => {
     expect(await screen.findByRole('button', { name: 'Five Senses' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1, name: 'Five Senses' })).toBeInTheDocument();
 
-    const persisted = await adapter.listThemes();
-    const updated = persisted.find((t) => t.id === 't-senses');
+    const persisted = await ctx.vault.query({ op: 'listThemes' });
+    const updated = persisted.find((t) => t.id === ctx.themes.senses.id);
     expect(updated?.name).toBe('Five Senses');
     expect(updated?.icon).toBe('sparkles');
     expect(updated?.color).toBe('rose');
   });
 
   it('drags to reorder Themes in the sidebar and persists the updated order', async () => {
-    const adapter = createAdapterWithThemes();
-
-    render(App, { adapter });
+    const ctx = await renderWithThemes();
 
     await screen.findByRole('button', { name: 'The Senses' });
 
@@ -236,7 +252,7 @@ describe('Theme management & sidebar navigation', () => {
       effectAllowed: 'move',
       dropEffect: 'move',
       setData: () => {},
-      getData: () => 't-weather',
+      getData: () => ctx.themes.weather.id,
     };
 
     await fireEvent.dragStart(items[1], { dataTransfer });
@@ -244,21 +260,20 @@ describe('Theme management & sidebar navigation', () => {
     await fireEvent.drop(items[0], { dataTransfer });
     await fireEvent.dragEnd(items[1], { dataTransfer });
 
-    const reorderedItems = await screen.findAllByTestId('sidebar-theme-item');
-    expect(reorderedItems.map((el) => el.textContent?.trim())).toEqual([
-      'Weather & Seasons',
-      'The Senses',
-    ]);
-
-    const persisted = await adapter.listThemes();
-    expect(persisted.map((t) => t.name)).toEqual(['Weather & Seasons', 'The Senses']);
+    await waitFor(async () => {
+      const reorderedItems = screen.getAllByTestId('sidebar-theme-item');
+      expect(reorderedItems.map((el) => el.textContent?.trim())).toEqual([
+        'Weather & Seasons',
+        'The Senses',
+      ]);
+      const persisted = await ctx.vault.query({ op: 'listThemes' });
+      expect(persisted.map((t) => t.name)).toEqual(['Weather & Seasons', 'The Senses']);
+    });
   });
 
   it('deletes a Theme safely after confirmation and falls back to All Lessons when active', async () => {
     const user = userEvent.setup();
-    const adapter = createAdapterWithThemes();
-
-    render(App, { adapter });
+    const ctx = await renderWithThemes();
 
     const weatherBtn = await screen.findByRole('button', { name: 'Weather & Seasons' });
     await user.click(weatherBtn);
@@ -272,75 +287,28 @@ describe('Theme management & sidebar navigation', () => {
     expect(within(dialog).getByText(/lessons.*will not be deleted/i)).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: /^delete theme$/i }));
 
-    expect(screen.queryByRole('button', { name: 'Weather & Seasons' })).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Weather & Seasons' })).not.toBeInTheDocument();
+    });
     expect(screen.getByRole('heading', { level: 1, name: 'All' })).toBeInTheDocument();
-    expect((await adapter.listThemes()).map((t) => t.name)).toEqual(['The Senses']);
+    expect((await ctx.vault.query({ op: 'listThemes' })).map((t) => t.name)).toEqual([
+      'The Senses',
+    ]);
   });
 });
 
 describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
-  function createAdapterWithThemesAndLessons() {
-    return new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/SpringVault',
-          name: 'SpringVault',
-          themeCount: 2,
-          lessonCount: 2,
-          assetCount: 0,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/SpringVault',
-      themesByVault: {
-        '/Users/teacher/SpringVault': [
-          {
-            id: 't-senses',
-            name: 'The Senses',
-            icon: 'ear',
-            color: 'amber',
-            sortOrder: 0,
-            lessonCount: 1,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: 't-music',
-            name: 'Music',
-            icon: 'music',
-            color: 'violet',
-            sortOrder: 1,
-            lessonCount: 1,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
+  function renderWithThemesAndLessons() {
+    return renderApp(App, {
+      vaultName: 'SpringVault',
+      seed: {
+        themes: [
+          { key: 'senses', name: 'The Senses', icon: 'ear', color: 'amber' },
+          { key: 'music', name: 'Music', icon: 'music', color: 'violet' },
         ],
-      },
-      lessonsByVault: {
-        '/Users/teacher/SpringVault': [
-          {
-            id: 'l-1',
-            title: 'Listening Walk',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: ['t-senses', 't-music'],
-            tags: [],
-            props: [],
-            assets: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-02T00:00:00Z',
-          },
-          {
-            id: 'l-2',
-            title: 'Loose Draft Idea',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: [],
-            tags: [],
-            props: [],
-            assets: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
+        lessons: [
+          { key: 'loose', title: 'Loose Draft Idea' },
+          { key: 'listening', title: 'Listening Walk', themeKeys: ['senses', 'music'] },
         ],
       },
     });
@@ -348,9 +316,7 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
 
   it('creates a Lesson pre-linked to the active Theme (or unassigned in All Lessons) and opens its detail view', async () => {
     const user = userEvent.setup();
-    const adapter = createAdapterWithThemesAndLessons();
-
-    render(App, { adapter });
+    await renderWithThemesAndLessons();
 
     // Select The Senses first, then click "+ New Lesson"
     await user.click(await screen.findByRole('button', { name: 'The Senses' }));
@@ -371,9 +337,7 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
 
   it('renders Lessons in visual grid and compact list views with Theme pills and filters by All, Unassigned, and Theme', async () => {
     const user = userEvent.setup();
-    const adapter = createAdapterWithThemesAndLessons();
-
-    render(App, { adapter });
+    await renderWithThemesAndLessons();
 
     // Grid view by default in All Lessons
     const grid = await screen.findByTestId('lesson-grid');
@@ -397,22 +361,25 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
     // Filter Unassigned -> only Loose Draft Idea
     const nav = screen.getByRole('navigation', { name: /vault navigation/i });
     await user.click(within(nav).getByRole('button', { name: /unassigned/i }));
-    const unassignedGrid = await screen.findByTestId('lesson-grid');
-    expect(within(unassignedGrid).getByText('Loose Draft Idea')).toBeInTheDocument();
-    expect(within(unassignedGrid).queryByText('Listening Walk')).not.toBeInTheDocument();
+    await waitFor(() => {
+      const unassignedGrid = screen.getByTestId('lesson-grid');
+      expect(within(unassignedGrid).getByText('Loose Draft Idea')).toBeInTheDocument();
+      expect(within(unassignedGrid).queryByText('Listening Walk')).not.toBeInTheDocument();
+    });
 
     // Filter specific Theme -> only Listening Walk
     await user.click(within(nav).getByRole('button', { name: 'Music' }));
-    const musicGrid = await screen.findByTestId('lesson-grid');
-    expect(within(musicGrid).getByText('Listening Walk')).toBeInTheDocument();
-    expect(within(musicGrid).queryByText('Loose Draft Idea')).not.toBeInTheDocument();
+    await waitFor(() => {
+      const musicGrid = screen.getByTestId('lesson-grid');
+      expect(within(musicGrid).getByText('Listening Walk')).toBeInTheDocument();
+      expect(within(musicGrid).queryByText('Loose Draft Idea')).not.toBeInTheDocument();
+    });
   });
 
   it('auto-saves inline title edits after a short debounce, shows save errors, and edits M:N Themes', async () => {
     const user = userEvent.setup();
-    const adapter = createAdapterWithThemesAndLessons();
-
-    render(App, { adapter });
+    const ctx = await renderWithThemesAndLessons();
+    const looseId = ctx.lessons.loose.id;
 
     // Open Loose Draft Idea
     await user.click(await screen.findByText('Loose Draft Idea'));
@@ -428,7 +395,7 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
 
     await waitFor(
       async () => {
-        const persisted = await adapter.getLesson('l-2');
+        const persisted = await ctx.vault.query({ op: 'getLesson', id: looseId });
         expect(persisted.title).toBe('Rainstick Craft');
       },
       { timeout: 2000 }
@@ -440,28 +407,29 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
     await user.click(screen.getByRole('menuitemcheckbox', { name: /music/i }));
 
     await waitFor(async () => {
-      const persisted = await adapter.getLesson('l-2');
-      expect(persisted.themeIds).toEqual(['t-senses', 't-music']);
+      const persisted = await ctx.vault.query({ op: 'getLesson', id: looseId });
+      expect(persisted.themeIds).toEqual([ctx.themes.senses.id, ctx.themes.music.id]);
     });
 
     // Remove one Theme chip
     await user.click(screen.getByRole('button', { name: /remove theme music/i }));
     await waitFor(async () => {
-      const persisted = await adapter.getLesson('l-2');
-      expect(persisted.themeIds).toEqual(['t-senses']);
+      const persisted = await ctx.vault.query({ op: 'getLesson', id: looseId });
+      expect(persisted.themeIds).toEqual([ctx.themes.senses.id]);
     });
 
-    // Trigger a save error and verify subtle feedback
-    adapter.setUpdateLessonError('Unable to save changes');
+    // Trigger a save error via withVaultFaults and verify subtle feedback
+    ctx.vault.setFault('updateLesson', 'Unable to save changes');
     await user.type(titleInput, ' v2');
-    expect(await screen.findByText(/unable to save changes/i, {}, { timeout: 2000 })).toBeInTheDocument();
+    expect(
+      await screen.findByText(/unable to save changes/i, {}, { timeout: 2000 })
+    ).toBeInTheDocument();
   });
 
   it('flushes pending title edits on unmount when navigating away via sidebar and on Lesson switch within the debounce window', async () => {
     const user = userEvent.setup();
-    const adapter = createAdapterWithThemesAndLessons();
-
-    render(App, { adapter });
+    const ctx = await renderWithThemesAndLessons();
+    const looseId = ctx.lessons.loose.id;
 
     // Open Loose Draft Idea
     await user.click(await screen.findByText('Loose Draft Idea'));
@@ -474,7 +442,7 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
     fireEvent.click(within(sidebarNav).getByRole('button', { name: /^all$/i }));
 
     await waitFor(async () => {
-      const persisted = await adapter.getLesson('l-2');
+      const persisted = await ctx.vault.query({ op: 'getLesson', id: looseId });
       expect(persisted.title).toBe('Flushed On Sidebar Nav');
     });
 
@@ -485,57 +453,20 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
     fireEvent.click(screen.getByRole('button', { name: /\+ new lesson|new lesson/i }));
 
     await waitFor(async () => {
-      const persisted = await adapter.getLesson('l-2');
+      const persisted = await ctx.vault.query({ op: 'getLesson', id: looseId });
       expect(persisted.title).toBe('Flushed On Lesson Switch');
     });
   });
 
   it('keeps Lessons intact and visible under All Lessons and Unassigned after deleting their only Theme', async () => {
     const user = userEvent.setup();
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/SpringVault',
-          name: 'SpringVault',
-          themeCount: 1,
-          lessonCount: 1,
-          assetCount: 0,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/SpringVault',
-      themesByVault: {
-        '/Users/teacher/SpringVault': [
-          {
-            id: 't-only',
-            name: 'Autumn Leaves',
-            icon: 'leaf',
-            color: 'orange',
-            sortOrder: 0,
-            lessonCount: 1,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-        ],
-      },
-      lessonsByVault: {
-        '/Users/teacher/SpringVault': [
-          {
-            id: 'l-leaf',
-            title: 'Leaf Rubbing Art',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: ['t-only'],
-            tags: [],
-            props: [],
-            assets: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-        ],
+    await renderApp(App, {
+      vaultName: 'SpringVault',
+      seed: {
+        themes: [{ key: 'only', name: 'Autumn Leaves', icon: 'leaf', color: 'orange' }],
+        lessons: [{ key: 'leaf', title: 'Leaf Rubbing Art', themeKeys: ['only'] }],
       },
     });
-
-    render(App, { adapter });
 
     await screen.findByText('Leaf Rubbing Art');
 
@@ -552,122 +483,82 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
     expect(await screen.findByText('Leaf Rubbing Art')).toBeInTheDocument();
   });
 
-  it('prompts for confirmation before deleting a Lesson and moves it to Trash', async () => {
+  it('prompts for confirmation before deleting a Lesson, keeps linked Assets intact, and records zero Trash paths (ADR-0003)', async () => {
     const user = userEvent.setup();
-    const adapter = createAdapterWithThemesAndLessons();
-
-    render(App, { adapter });
+    const ctx = await renderApp(App, {
+      vaultName: 'SpringVault',
+      seed: {
+        themes: [
+          { key: 'senses', name: 'The Senses', icon: 'ear', color: 'amber' },
+          { key: 'music', name: 'Music', icon: 'music', color: 'violet' },
+        ],
+        lessons: [
+          { key: 'loose', title: 'Loose Draft Idea' },
+          { key: 'listening', title: 'Listening Walk', themeKeys: ['senses', 'music'] },
+        ],
+        fileAssets: [
+          {
+            key: 'walkPoster',
+            filename: 'walk-poster.png',
+            content: 'png-bytes',
+            themeKeys: ['senses'],
+            lessonKey: 'listening',
+          },
+        ],
+      },
+    });
 
     await user.click(await screen.findByText('Listening Walk'));
     await screen.findByLabelText(/lesson title/i);
 
     await user.click(screen.getByRole('button', { name: /delete lesson/i }));
     const dialog = screen.getByRole('dialog', { name: /delete lesson/i });
-    expect(within(dialog).getByText(/trash/i)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/trash/i)).not.toBeInTheDocument();
+    expect(within(dialog).getByText(/linked assets/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/remain intact/i)).toBeInTheDocument();
 
     // Confirm deletion
     await user.click(within(dialog).getByRole('button', { name: /^delete lesson$/i }));
 
-    // Returned to browse view and Listening Walk is gone
+    // Returned to browse view and Listening Walk is gone while Loose Draft Idea remains
     const grid = await screen.findByTestId('lesson-grid');
-    expect(within(grid).queryByText('Listening Walk')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(within(grid).queryByText('Listening Walk')).not.toBeInTheDocument();
+    });
     expect(within(grid).getByText('Loose Draft Idea')).toBeInTheDocument();
-    expect(adapter.getTrashedLessonIds()).toEqual(['l-1']);
+
+    // ADR-0003: Deleting a Lesson NEVER moves files to macOS Trash and leaves linked Assets intact
+    expect(await ctx.trashedPaths()).toEqual([]);
+
+    const persistedAssets = await ctx.vault.query({ op: 'listAssets' });
+    const retainedAsset = persistedAssets.find((a) => a.id === ctx.assets.walkPoster.id);
+    expect(retainedAsset).toBeDefined();
+    expect(retainedAsset?.isMissing).toBe(false);
+    expect(retainedAsset?.lessonIds).toEqual([]);
+
+    // Linked Asset remains visible in the Assets tab
+    await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
+    expect(await screen.findByText('walk-poster.png')).toBeInTheDocument();
   });
 });
 
 describe('Freeform Tags, inline autocomplete & pill filtering', () => {
-  function createAdapterWithTaggedLessons() {
-    return new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/SpringVault',
-          name: 'SpringVault',
-          themeCount: 2,
-          lessonCount: 3,
-          assetCount: 0,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/SpringVault',
-      themesByVault: {
-        '/Users/teacher/SpringVault': [
-          {
-            id: 't-senses',
-            name: 'The Senses',
-            icon: 'ear',
-            color: 'amber',
-            sortOrder: 0,
-            lessonCount: 2,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: 't-music',
-            name: 'Music',
-            icon: 'music',
-            color: 'violet',
-            sortOrder: 1,
-            lessonCount: 1,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
+  function renderWithTaggedLessons() {
+    return renderApp(App, {
+      vaultName: 'SpringVault',
+      seed: {
+        themes: [
+          { key: 'senses', name: 'The Senses', icon: 'ear', color: 'amber' },
+          { key: 'music', name: 'Music', icon: 'music', color: 'violet' },
         ],
-      },
-      lessonsByVault: {
-        '/Users/teacher/SpringVault': [
+        lessons: [
+          { key: 'hats', title: 'Unassigned Paper Hats', tags: ['Craft'] },
+          { key: 'collage', title: 'Texture Collage', themeKeys: ['senses'], tags: ['Craft'] },
           {
-            id: 'l-1',
+            key: 'tambourine',
             title: 'Tambourine Circle',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: ['t-senses', 't-music'],
-            tags: [
-              {
-                id: 'tag-songs',
-                name: 'Songs/Tambourins',
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            props: [],
-            assets: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-03T00:00:00Z',
-          },
-          {
-            id: 'l-2',
-            title: 'Texture Collage',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: ['t-senses'],
-            tags: [
-              {
-                id: 'tag-craft',
-                name: 'Craft',
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            props: [],
-            assets: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-02T00:00:00Z',
-          },
-          {
-            id: 'l-3',
-            title: 'Unassigned Paper Hats',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: [],
-            tags: [
-              {
-                id: 'tag-craft',
-                name: 'Craft',
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            props: [],
-            assets: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
+            themeKeys: ['senses', 'music'],
+            tags: ['Songs/Tambourins'],
           },
         ],
       },
@@ -676,9 +567,7 @@ describe('Freeform Tags, inline autocomplete & pill filtering', () => {
 
   it('suggests existing Tags case-insensitively, creates on Enter without case duplicates, and prunes orphaned Tags on detach', async () => {
     const user = userEvent.setup();
-    const adapter = createAdapterWithTaggedLessons();
-
-    render(App, { adapter });
+    const ctx = await renderWithTaggedLessons();
 
     // Open Texture Collage (currently has only "Craft")
     await user.click(await screen.findByText('Texture Collage'));
@@ -705,7 +594,7 @@ describe('Freeform Tags, inline autocomplete & pill filtering', () => {
     await user.type(tagInput, 'sensory play{Enter}');
     expect(screen.getAllByRole('button', { name: /remove tag sensory play/i })).toHaveLength(1);
 
-    const allTagsBeforeDetach = await adapter.listTags();
+    const allTagsBeforeDetach = await ctx.vault.query({ op: 'listTags' });
     expect(allTagsBeforeDetach.map((t) => t.name)).toEqual([
       'Craft',
       'Sensory Play',
@@ -718,7 +607,7 @@ describe('Freeform Tags, inline autocomplete & pill filtering', () => {
       expect(
         screen.queryByRole('button', { name: /remove tag sensory play/i })
       ).not.toBeInTheDocument();
-      const remaining = await adapter.listTags();
+      const remaining = await ctx.vault.query({ op: 'listTags' });
       expect(remaining.map((t) => t.name)).toEqual(['Craft', 'Songs/Tambourins']);
     });
 
@@ -729,9 +618,7 @@ describe('Freeform Tags, inline autocomplete & pill filtering', () => {
 
   it('displays Tag pills distinctly on grid cards and list rows and filters composed with Theme/All/Unassigned with a clearable top chip', async () => {
     const user = userEvent.setup();
-    const adapter = createAdapterWithTaggedLessons();
-
-    render(App, { adapter });
+    await renderWithTaggedLessons();
 
     // Grid view displays Tag pills as clickable filter buttons distinct from Theme badges
     const grid = await screen.findByTestId('lesson-grid');
@@ -746,10 +633,12 @@ describe('Freeform Tags, inline autocomplete & pill filtering', () => {
 
     const activeChip = await screen.findByTestId('active-tag-filter');
     expect(activeChip).toHaveTextContent('Craft');
-    const filteredGrid = screen.getByTestId('lesson-grid');
-    expect(within(filteredGrid).getByText('Texture Collage')).toBeInTheDocument();
-    expect(within(filteredGrid).getByText('Unassigned Paper Hats')).toBeInTheDocument();
-    expect(within(filteredGrid).queryByText('Tambourine Circle')).not.toBeInTheDocument();
+    await waitFor(() => {
+      const filteredGrid = screen.getByTestId('lesson-grid');
+      expect(within(filteredGrid).getByText('Texture Collage')).toBeInTheDocument();
+      expect(within(filteredGrid).getByText('Unassigned Paper Hats')).toBeInTheDocument();
+      expect(within(filteredGrid).queryByText('Tambourine Circle')).not.toBeInTheDocument();
+    });
 
     // Compose with Theme(The Senses) -> only Texture Collage
     const nav = screen.getByRole('navigation', { name: /vault navigation/i });
@@ -798,58 +687,24 @@ describe('Freeform Tags, inline autocomplete & pill filtering', () => {
 });
 
 describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
-  function createAdapterWithMarkdownLessons() {
-    return new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/SpringVault',
-          name: 'SpringVault',
-          themeCount: 1,
-          lessonCount: 2,
-          assetCount: 0,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/SpringVault',
-      themesByVault: {
-        '/Users/teacher/SpringVault': [
+  function renderWithMarkdownLessons() {
+    return renderApp(App, {
+      vaultName: 'SpringVault',
+      seed: {
+        themes: [{ key: 'senses', name: 'The Senses', icon: 'ear', color: 'amber' }],
+        lessons: [
           {
-            id: 't-senses',
-            name: 'The Senses',
-            icon: 'ear',
-            color: 'amber',
-            sortOrder: 0,
-            lessonCount: 2,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
+            key: 'mysteryBox',
+            title: 'Texture Mystery Box',
+            aimsMarkdown: '### Steps\n\n1. Feel inside the box\n2. Describe the texture',
+            themeKeys: ['senses'],
           },
-        ],
-      },
-      lessonsByVault: {
-        '/Users/teacher/SpringVault': [
           {
-            id: 'l-1',
+            key: 'soundSafari',
             title: 'Sound Safari',
             aimsMarkdown:
               '## Aims\n\nIdentify **loud** and *quiet* sounds.\n\n- Shake tambourine\n- Ring triangle',
-            coverAssetId: null,
-            themeIds: ['t-senses'],
-            tags: [],
-            props: [],
-            assets: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-02T00:00:00Z',
-          },
-          {
-            id: 'l-2',
-            title: 'Texture Mystery Box',
-            aimsMarkdown: '### Steps\n\n1. Feel inside the box\n2. Describe the texture',
-            coverAssetId: null,
-            themeIds: ['t-senses'],
-            tags: [],
-            props: [],
-            assets: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
+            themeKeys: ['senses'],
           },
         ],
       },
@@ -858,9 +713,8 @@ describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
 
   it('loads persisted Markdown into the TipTap editor, auto-saves edits without a Save button, and flushes cleanly when navigating away', async () => {
     const user = userEvent.setup();
-    const adapter = createAdapterWithMarkdownLessons();
-
-    const { container } = render(App, { adapter });
+    const ctx = await renderWithMarkdownLessons();
+    const { container } = ctx.view;
 
     await user.click(await screen.findByText('Sound Safari'));
 
@@ -884,7 +738,10 @@ describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
 
     await waitFor(
       async () => {
-        const persisted = await adapter.getLesson('l-1');
+        const persisted = await ctx.vault.query({
+          op: 'getLesson',
+          id: ctx.lessons.soundSafari.id,
+        });
         expect(persisted.aimsMarkdown).toContain('### Aims');
       },
       { timeout: 1500 }
@@ -893,9 +750,8 @@ describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
 
   it('switches between Lessons accurately without leaking notes and surfaces visible save errors', async () => {
     const user = userEvent.setup();
-    const adapter = createAdapterWithMarkdownLessons();
-
-    const { container } = render(App, { adapter });
+    const ctx = await renderWithMarkdownLessons();
+    const { container } = ctx.view;
 
     // Open Lesson 1
     await user.click(await screen.findByText('Sound Safari'));
@@ -926,8 +782,8 @@ describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
     ]);
     expect(aimsSlot2).not.toHaveTextContent('Shake tambourine');
 
-    // Simulate persistence failure when editing notes -> visible error alert shown
-    adapter.setUpdateLessonError('Disk is read-only');
+    // Simulate persistence failure via withVaultFaults -> visible error alert shown
+    ctx.vault.setFault('updateLesson', 'Disk is read-only');
     await user.click(within(aimsSlot2).getByRole('button', { name: /heading 2/i }));
 
     const alert = await screen.findByRole('alert', {}, { timeout: 2000 });
@@ -939,46 +795,15 @@ describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
 });
 
 describe('Stateless Props list on Lessons', () => {
-  function createAdapterWithPropsLesson() {
-    return new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/SpringVault',
-          name: 'SpringVault',
-          themeCount: 0,
-          lessonCount: 1,
-          assetCount: 0,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/SpringVault',
-      lessonsByVault: {
-        '/Users/teacher/SpringVault': [
+  function renderWithPropsLesson() {
+    return renderApp(App, {
+      vaultName: 'SpringVault',
+      seed: {
+        lessons: [
           {
-            id: 'l-rhythm',
+            key: 'rhythm',
             title: 'Rhythm Circle',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: [],
-            tags: [],
-            props: [
-              {
-                id: 'p-1',
-                lessonId: 'l-rhythm',
-                label: 'Tambourine',
-                sortOrder: 0,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-              {
-                id: 'p-2',
-                lessonId: 'l-rhythm',
-                label: 'Bongo Drums',
-                sortOrder: 1,
-                createdAt: '2026-01-01T00:00:01Z',
-              },
-            ],
-            assets: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
+            props: ['Tambourine', 'Bongo Drums'],
           },
         ],
       },
@@ -987,9 +812,8 @@ describe('Stateless Props list on Lessons', () => {
 
   it('displays stateless Props without checkboxes, quick-adds on Enter, edits inline, and deletes with one click', async () => {
     const user = userEvent.setup();
-    const adapter = createAdapterWithPropsLesson();
-
-    render(App, { adapter });
+    const ctx = await renderWithPropsLesson();
+    const rhythmId = ctx.lessons.rhythm.id;
 
     await user.click(await screen.findByText('Rhythm Circle'));
     await screen.findByLabelText(/lesson title/i);
@@ -1022,7 +846,7 @@ describe('Stateless Props list on Lessons', () => {
     await user.type(editInput, 'Hand Bongo Drums{Enter}');
 
     await waitFor(async () => {
-      const persisted = await adapter.getLesson('l-rhythm');
+      const persisted = await ctx.vault.query({ op: 'getLesson', id: rhythmId });
       expect(persisted.props.map((p) => p.label)).toEqual([
         'Tambourine',
         'Hand Bongo Drums',
@@ -1041,16 +865,16 @@ describe('Stateless Props list on Lessons', () => {
         'Hand Bongo Drums',
         'Blindfolds',
       ]);
-      const persisted = await adapter.getLesson('l-rhythm');
+      const persisted = await ctx.vault.query({ op: 'getLesson', id: rhythmId });
       expect(persisted.props.map((p) => p.label)).toEqual(['Hand Bongo Drums', 'Blindfolds']);
     });
   });
 
   it('drags to reorder Props on a Lesson and persists the updated order across reloads', async () => {
     const user = userEvent.setup();
-    const adapter = createAdapterWithPropsLesson();
-
-    const { unmount } = render(App, { adapter });
+    const ctx = await renderWithPropsLesson();
+    const rhythmId = ctx.lessons.rhythm.id;
+    const secondPropId = ctx.lessons.rhythm.props[1].id;
 
     await user.click(await screen.findByText('Rhythm Circle'));
     await screen.findByLabelText(/lesson title/i);
@@ -1063,7 +887,7 @@ describe('Stateless Props list on Lessons', () => {
       effectAllowed: 'move',
       dropEffect: 'move',
       setData: () => {},
-      getData: () => 'p-2',
+      getData: () => secondPropId,
     };
 
     await fireEvent.dragStart(items[1], { dataTransfer });
@@ -1077,13 +901,13 @@ describe('Stateless Props list on Lessons', () => {
         'Bongo Drums',
         'Tambourine',
       ]);
-      const persisted = await adapter.getLesson('l-rhythm');
+      const persisted = await ctx.vault.query({ op: 'getLesson', id: rhythmId });
       expect(persisted.props.map((p) => p.label)).toEqual(['Bongo Drums', 'Tambourine']);
     });
 
-    // Unmount and remount App against the same adapter to verify persistence across reloads
-    unmount();
-    render(App, { adapter });
+    // Unmount and remount App against the same real Rust VaultSession to verify SQLite persistence
+    ctx.view.unmount();
+    render(App, { props: { vault: ctx.vault, shell: ctx.shell } });
 
     await user.click(await screen.findByText('Rhythm Circle'));
     await screen.findByLabelText(/lesson title/i);
@@ -1097,72 +921,45 @@ describe('Stateless Props list on Lessons', () => {
   });
 });
 
-describe('Copy-on-import Assets, duplicate renaming & post-import Trash toast', () => {
-  function createAdapterForAssets() {
-    return new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/SpringVault',
-          name: 'SpringVault',
-          themeCount: 0,
-          lessonCount: 1,
-          assetCount: 2,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/SpringVault',
-      fileResponses: [['/Users/teacher/Desktop/flashcards.pdf', '/Users/teacher/Desktop/song.mp3']],
-      sourceFileSizes: {
-        '/Users/teacher/Desktop/flashcards.pdf': 153600,
-        '/Users/teacher/Desktop/song.mp3': 2097152,
-        '/Users/teacher/Downloads/flashcards.pdf': 204800,
-      },
-      lessonsByVault: {
-        '/Users/teacher/SpringVault': [
+describe('Copy-on-import Assets, asset-scoped storage & post-import Trash toast', () => {
+  function renderForAssets() {
+    return renderApp(App, {
+      vaultName: 'SpringVault',
+      seed: {
+        lessons: [{ key: 'soundSafari', title: 'Sound Safari' }],
+        fileAssets: [
           {
-            id: 'l-assets',
-            title: 'Sound Safari',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: [],
-            tags: [],
-            props: [],
-            assets: [
-              {
-                id: 'a-existing',
-                lessonId: 'l-assets',
-                filename: 'poster.png',
-                relativePath: 'assets/l-assets/poster.png',
-                mimeType: 'image/png',
-                kind: 'image',
-                sizeBytes: 51200,
-                isMissing: false,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-              {
-                id: 'a-missing',
-                lessonId: 'l-assets',
-                filename: 'moved-worksheet.pdf',
-                relativePath: 'assets/l-assets/moved-worksheet.pdf',
-                mimeType: 'application/pdf',
-                kind: 'pdf',
-                sizeBytes: 10240,
-                isMissing: true,
-                createdAt: '2026-01-01T00:01:00Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-02T00:00:00Z',
+            key: 'existing',
+            filename: 'poster.png',
+            sizeBytes: 51200,
+            lessonKey: 'soundSafari',
+          },
+          {
+            key: 'missing',
+            filename: 'moved-worksheet.pdf',
+            sizeBytes: 10240,
+            lessonKey: 'soundSafari',
+            missingOnDisk: true,
           },
         ],
       },
     });
   }
 
-  it('imports files via native picker and Tauri drag-and-drop with collision renaming, and trashes originals only when toast action is clicked', async () => {
+  it('imports files via native picker and drag-and-drop into asset-scoped storage preserving duplicate filenames, and trashes originals only when toast action is clicked', async () => {
     const user = userEvent.setup();
-    const adapter = createAdapterForAssets();
+    const ctx = await renderForAssets();
 
-    render(App, { adapter });
+    const flashcardsDesktop = await ctx.createFixtureFile('desktop/flashcards.pdf', {
+      sizeBytes: 153600,
+    });
+    const songDesktop = await ctx.createFixtureFile('desktop/song.mp3', {
+      sizeBytes: 2097152,
+    });
+    const flashcardsDownloads = await ctx.createFixtureFile('downloads/flashcards.pdf', {
+      sizeBytes: 204800,
+    });
+    ctx.shell.queueFileResponse([flashcardsDesktop, songDesktop]);
 
     await user.click(await screen.findByText('Sound Safari'));
     await screen.findByLabelText(/lesson title/i);
@@ -1177,47 +974,61 @@ describe('Copy-on-import Assets, duplicate renaming & post-import Trash toast', 
 
     // Post-import toast appears, and originals have NOT been trashed yet
     const trashBtn = await screen.findByRole('button', { name: /move originals to trash/i });
-    expect(adapter.getTrashedOriginalPaths()).toEqual([]);
+    expect(await ctx.trashedPaths()).toEqual([]);
 
     // Click "Move originals to Trash?" -> trashes only verified originals and hides toast
     await user.click(trashBtn);
-    await waitFor(() => {
-      expect(adapter.getTrashedOriginalPaths()).toEqual([
-        '/Users/teacher/Desktop/flashcards.pdf',
-        '/Users/teacher/Desktop/song.mp3',
-      ]);
+    await waitFor(async () => {
+      expect(await ctx.trashedPaths()).toEqual([flashcardsDesktop, songDesktop]);
     });
-    expect(screen.queryByRole('button', { name: /move originals to trash/i })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /move originals to trash/i })
+    ).not.toBeInTheDocument();
 
-    // Drop a duplicate filename via native Tauri file drop event -> auto-renamed to flashcards (2).pdf
-    adapter.emitFileDrop({
+    // ADR-0003: Drop a duplicate filename via native Tauri file drop event -> stored in its own
+    // asset-scoped folder `assets/<asset_id>/flashcards.pdf` preserving original filename (no `(2)` rename)
+    ctx.shell.emitFileDrop({
       type: 'drop',
-      paths: ['/Users/teacher/Downloads/flashcards.pdf'],
+      paths: [flashcardsDownloads],
     });
 
-    expect(await screen.findByText('flashcards (2).pdf')).toBeInTheDocument();
-    expect(await screen.findByRole('button', { name: /move originals to trash/i })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getAllByText('flashcards.pdf')).toHaveLength(2);
+    });
+    expect(screen.queryByText('flashcards (2).pdf')).not.toBeInTheDocument();
+    expect(screen.getByText('200 KB')).toBeInTheDocument();
+    expect(
+      await screen.findByRole('button', { name: /move originals to trash/i })
+    ).toBeInTheDocument();
+
+    // Verify real Rust persisted two distinct Assets with asset-scoped paths preserving the filename
+    const updatedLesson = await ctx.vault.query({
+      op: 'getLesson',
+      id: ctx.lessons.soundSafari.id,
+    });
+    const flashcardAssets = updatedLesson.assets.filter((a) => a.filename === 'flashcards.pdf');
+    expect(flashcardAssets).toHaveLength(2);
+    expect(flashcardAssets[0].id).not.toBe(flashcardAssets[1].id);
+    expect(flashcardAssets[0].relativePath).toBe(`assets/${flashcardAssets[0].id}/flashcards.pdf`);
+    expect(flashcardAssets[1].relativePath).toBe(`assets/${flashcardAssets[1].id}/flashcards.pdf`);
 
     // Dismissing toast leaves the dropped original untouched
     await user.click(screen.getByRole('button', { name: /dismiss trash toast/i }));
-    expect(screen.queryByRole('button', { name: /move originals to trash/i })).not.toBeInTheDocument();
-    expect(adapter.getTrashedOriginalPaths()).toEqual([
-      '/Users/teacher/Desktop/flashcards.pdf',
-      '/Users/teacher/Desktop/song.mp3',
-    ]);
+    expect(
+      screen.queryByRole('button', { name: /move originals to trash/i })
+    ).not.toBeInTheDocument();
+    expect(await ctx.trashedPaths()).toEqual([flashcardsDesktop, songDesktop]);
   });
 
-  it('supports Open in Default App, Reveal in Finder, Delete to Trash, and shows Missing file badge while keeping other Assets usable', async () => {
+  it('supports Open in Default App, Reveal in Finder, Unlink without trashing, and shows Missing file badge while keeping other Assets usable', async () => {
     const user = userEvent.setup();
-    const adapter = createAdapterForAssets();
-
-    render(App, { adapter });
+    const ctx = await renderForAssets();
 
     await user.click(await screen.findByText('Sound Safari'));
     await screen.findByText('poster.png');
 
     // Missing Asset shows a clear "Missing file" badge and disables Open/Reveal
-    const missingTile = screen.getByTestId('asset-tile-a-missing');
+    const missingTile = screen.getByTestId(`asset-tile-${ctx.assets.missing.id}`);
     expect(within(missingTile).getByText(/missing file/i)).toBeInTheDocument();
     expect(
       within(missingTile).getByRole('button', { name: /open moved-worksheet\.pdf in default app/i })
@@ -1227,15 +1038,15 @@ describe('Copy-on-import Assets, duplicate renaming & post-import Trash toast', 
     ).toBeDisabled();
 
     // Healthy Asset remains fully usable
-    const healthyTile = screen.getByTestId('asset-tile-a-existing');
+    const healthyTile = screen.getByTestId(`asset-tile-${ctx.assets.existing.id}`);
     await user.click(
       within(healthyTile).getByRole('button', { name: /open poster\.png in default app/i })
     );
     await user.click(
       within(healthyTile).getByRole('button', { name: /reveal poster\.png in finder/i })
     );
-    expect(adapter.getOpenedAssetIds()).toEqual(['a-existing']);
-    expect(adapter.getRevealedAssetIds()).toEqual(['a-existing']);
+    expect(ctx.shell.getOpenedAssetIds()).toEqual([ctx.assets.existing.id]);
+    expect(ctx.shell.getRevealedAssetIds()).toEqual([ctx.assets.existing.id]);
 
     // Unlink healthy Asset -> removes tile from Lesson without trashing the Vault file
     await user.click(
@@ -1244,7 +1055,7 @@ describe('Copy-on-import Assets, duplicate renaming & post-import Trash toast', 
     await waitFor(() => {
       expect(screen.queryByText('poster.png')).not.toBeInTheDocument();
     });
-    expect(adapter.getTrashedAssetIds()).toEqual([]);
+    expect(await ctx.trashedPaths()).toEqual([]);
 
     // Missing Asset can still be unlinked cleanly
     await user.click(
@@ -1256,128 +1067,76 @@ describe('Copy-on-import Assets, duplicate renaming & post-import Trash toast', 
       expect(screen.queryByText('moved-worksheet.pdf')).not.toBeInTheDocument();
     });
   });
+
+  it('surfaces a visible error alert when file import fails via withVaultFaults', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderForAssets();
+    const fixturePath = await ctx.createFixtureFile('desktop/blocked.pdf', {
+      content: '%PDF-1.4',
+    });
+
+    await user.click(await screen.findByText('Sound Safari'));
+    await screen.findByLabelText(/lesson title/i);
+
+    ctx.vault.setFault('importFileAssets', 'Insufficient disk space');
+    ctx.shell.queueFileResponse([fixturePath]);
+    await user.click(screen.getByRole('button', { name: /add files/i }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/insufficient disk space/i);
+    expect(screen.queryByText('blocked.pdf')).not.toBeInTheDocument();
+    expect(await ctx.trashedPaths()).toEqual([]);
+
+    await user.click(within(alert).getByRole('button', { name: /dismiss/i }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
 });
 
 describe('Multi-field instant search across the Vault', () => {
-  function createAdapterForSearch() {
-    return new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/SearchVault',
-          name: 'SearchVault',
-          themeCount: 2,
-          lessonCount: 3,
-          assetCount: 2,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/SearchVault',
-      themesByVault: {
-        '/Users/teacher/SearchVault': [
-          {
-            id: 'theme-senses',
-            name: 'The Senses',
-            icon: 'ear',
-            color: 'amber',
-            sortOrder: 0,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: 'theme-weather',
-            name: 'Weather',
-            icon: 'sun',
-            color: 'sky',
-            sortOrder: 1,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
+  function renderForSearch() {
+    return renderApp(App, {
+      vaultName: 'SearchVault',
+      seed: {
+        themes: [
+          { key: 'senses', name: 'The Senses', icon: 'ear', color: 'amber' },
+          { key: 'weather', name: 'Weather', icon: 'sun', color: 'sky' },
         ],
-      },
-      lessonsByVault: {
-        '/Users/teacher/SearchVault': [
+        lessons: [
           {
-            id: 'lesson-1',
-            title: 'Listening Walk',
-            aimsMarkdown: 'Practice auditory focus outdoors.',
-            coverAssetId: null,
-            themeIds: ['theme-senses'],
-            tags: [{ id: 'tag-songs', name: 'Songs/Tambourins', createdAt: '2026-01-01T00:00:00Z' }],
-            props: [
-              {
-                id: 'prop-1',
-                lessonId: 'lesson-1',
-                label: 'Wooden Tambourine',
-                sortOrder: 0,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            assets: [
-              {
-                id: 'asset-1',
-                lessonId: 'lesson-1',
-                filename: 'forest_chimes.mp3',
-                relativePath: 'assets/lesson-1/forest_chimes.mp3',
-                mimeType: 'audio/mpeg',
-                kind: 'audio',
-                sizeBytes: 2048,
-                isMissing: false,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-03T00:00:00Z',
-          },
-          {
-            id: 'lesson-2',
-            title: 'Cloud Collage',
-            aimsMarkdown: 'Glue fluffy cotton balls onto blue cardstock.',
-            coverAssetId: null,
-            themeIds: ['theme-weather'],
-            tags: [{ id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' }],
-            props: [
-              {
-                id: 'prop-2',
-                lessonId: 'lesson-2',
-                label: 'Safety Scissors',
-                sortOrder: 0,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            assets: [
-              {
-                id: 'asset-2',
-                lessonId: 'lesson-2',
-                filename: 'cumulus_worksheet.pdf',
-                relativePath: 'assets/lesson-2/cumulus_worksheet.pdf',
-                mimeType: 'application/pdf',
-                kind: 'pdf',
-                sizeBytes: 4096,
-                isMissing: false,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-02T00:00:00Z',
-          },
-          {
-            id: 'lesson-3',
+            key: 'warmup',
             title: 'Circle Warm-Up',
             aimsMarkdown: 'Quick rhythm greeting.',
-            coverAssetId: null,
-            themeIds: [],
-            tags: [],
-            props: [
-              {
-                id: 'prop-3',
-                lessonId: 'lesson-3',
-                label: 'Silk Scarves',
-                sortOrder: 0,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            assets: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
+            props: ['Silk Scarves'],
+          },
+          {
+            key: 'cloud',
+            title: 'Cloud Collage',
+            aimsMarkdown: 'Glue fluffy cotton balls onto blue cardstock.',
+            themeKeys: ['weather'],
+            tags: ['Craft'],
+            props: ['Safety Scissors'],
+          },
+          {
+            key: 'listening',
+            title: 'Listening Walk',
+            aimsMarkdown: 'Practice auditory focus outdoors.',
+            themeKeys: ['senses'],
+            tags: ['Songs/Tambourins'],
+            props: ['Wooden Tambourine'],
+          },
+        ],
+        fileAssets: [
+          {
+            key: 'chimes',
+            filename: 'forest_chimes.mp3',
+            sizeBytes: 2048,
+            lessonKey: 'listening',
+          },
+          {
+            key: 'cumulus',
+            filename: 'cumulus_worksheet.pdf',
+            sizeBytes: 4096,
+            lessonKey: 'cloud',
           },
         ],
       },
@@ -1386,9 +1145,7 @@ describe('Multi-field instant search across the Vault', () => {
 
   it('filters Lessons immediately across title, aims, Props, Tags, and Asset filenames and clears search', async () => {
     const user = userEvent.setup();
-    const adapter = createAdapterForSearch();
-
-    render(App, { adapter });
+    await renderForSearch();
 
     await screen.findByText('Listening Walk');
     expect(screen.getByText('Cloud Collage')).toBeInTheDocument();
@@ -1431,9 +1188,7 @@ describe('Multi-field instant search across the Vault', () => {
 
   it('shows active filter scope with Search All Lessons and distinguishes scoped vs Vault-wide empty states', async () => {
     const user = userEvent.setup();
-    const adapter = createAdapterForSearch();
-
-    render(App, { adapter });
+    await renderForSearch();
 
     await screen.findByText('Listening Walk');
 
@@ -1483,127 +1238,26 @@ describe('Multi-field instant search across the Vault', () => {
 });
 
 describe('Thumbnails, Cover selection & Quick Preview modal', () => {
-  afterEach(() => {
-    resetPdfRenderer();
-  });
-
-  function createStubPdfRenderer(pageCount = 3) {
-    const renderThumbnail = vi.fn(
-      async (url: string) => `data:image/png;base64,pdf-thumb-${encodeURIComponent(url)}`
-    );
-    const getPageCount = vi.fn(async () => pageCount);
-    const renderPageToCanvas = vi.fn(async (_url: string, pageNumber: number, canvas: HTMLCanvasElement) => {
-      canvas.dataset.renderedPage = String(pageNumber);
-      return { width: 640, height: 820 };
-    });
-    const clearCache = vi.fn();
-
-    const renderer: PdfRenderer = {
-      renderThumbnail,
-      getPageCount,
-      renderPageToCanvas,
-      clearCache,
-    };
-    setPdfRenderer(renderer);
-    return { renderer, renderThumbnail, getPageCount, renderPageToCanvas, clearCache };
-  }
-
-  function createAdapterForVisualPreview() {
-    return new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/SpringVault',
-          name: 'SpringVault',
-          themeCount: 1,
-          lessonCount: 1,
-          assetCount: 4,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/SpringVault',
-      themesByVault: {
-        '/Users/teacher/SpringVault': [
-          {
-            id: 't-senses',
-            name: 'The Senses',
-            icon: 'ear',
-            color: 'amber',
-            sortOrder: 0,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-        ],
-      },
-      lessonsByVault: {
-        '/Users/teacher/SpringVault': [
-          {
-            id: 'l-preview',
-            title: 'Visual Senses Pack',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: ['t-senses'],
-            tags: [],
-            props: [],
-            assets: [
-              {
-                id: 'a-audio',
-                lessonId: 'l-preview',
-                filename: 'rain-song.mp3',
-                relativePath: 'assets/l-preview/rain-song.mp3',
-                mimeType: 'audio/mpeg',
-                kind: 'audio',
-                sizeBytes: 120000,
-                isMissing: false,
-                createdAt: '2026-01-01T00:00:01Z',
-              },
-              {
-                id: 'a-pdf',
-                lessonId: 'l-preview',
-                filename: 'worksheet.pdf',
-                relativePath: 'assets/l-preview/worksheet.pdf',
-                mimeType: 'application/pdf',
-                kind: 'pdf',
-                sizeBytes: 240000,
-                isMissing: false,
-                createdAt: '2026-01-01T00:00:02Z',
-              },
-              {
-                id: 'a-img',
-                lessonId: 'l-preview',
-                filename: 'flashcard.png',
-                relativePath: 'assets/l-preview/flashcard.png',
-                mimeType: 'image/png',
-                kind: 'image',
-                sizeBytes: 64000,
-                isMissing: false,
-                createdAt: '2026-01-01T00:00:03Z',
-              },
-              {
-                id: 'a-other',
-                lessonId: 'l-preview',
-                filename: 'template.docx',
-                relativePath: 'assets/l-preview/template.docx',
-                mimeType:
-                  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-                kind: 'other',
-                sizeBytes: 18000,
-                isMissing: false,
-                createdAt: '2026-01-01T00:00:04Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
+  function renderForVisualPreview() {
+    return renderApp(App, {
+      vaultName: 'SpringVault',
+      seed: {
+        themes: [{ key: 'senses', name: 'The Senses', icon: 'ear', color: 'amber' }],
+        lessons: [{ key: 'preview', title: 'Visual Senses Pack', themeKeys: ['senses'] }],
+        fileAssets: [
+          { key: 'audio', filename: 'rain-song.mp3', sizeBytes: 120000, lessonKey: 'preview' },
+          { key: 'pdf', filename: 'worksheet.pdf', sizeBytes: 240000, lessonKey: 'preview' },
+          { key: 'img', filename: 'flashcard.png', sizeBytes: 64000, lessonKey: 'preview' },
+          { key: 'other', filename: 'template.docx', sizeBytes: 18000, lessonKey: 'preview' },
         ],
       },
     });
   }
 
-  it('auto-selects earliest visual Asset as Lesson grid cover, supports Set as Cover, and falls back on delete', async () => {
+  it('auto-selects earliest visual Asset as Lesson grid cover, supports Set as Cover, and falls back on unlink', async () => {
     const user = userEvent.setup();
-    const pdfStub = createStubPdfRenderer(3);
-    const adapter = createAdapterForVisualPreview();
-
-    render(App, { adapter });
+    const pdfStub = installStubPdfRenderer(3);
+    const ctx = await renderForVisualPreview();
 
     // Grid card should auto-select the earliest visual Asset (worksheet.pdf) and render its PDF thumbnail
     const grid = await screen.findByTestId('lesson-grid');
@@ -1614,17 +1268,21 @@ describe('Thumbnails, Cover selection & Quick Preview modal', () => {
     // Open Lesson detail -> PDF and image tiles render real thumbnails, audio/other show icons
     await user.click(screen.getByText('Visual Senses Pack'));
 
-    const pdfTile = await screen.findByTestId('asset-tile-a-pdf');
-    expect(await within(pdfTile).findByRole('img', { name: /worksheet\.pdf/i })).toBeInTheDocument();
+    const pdfTile = await screen.findByTestId(`asset-tile-${ctx.assets.pdf.id}`);
+    expect(
+      await within(pdfTile).findByRole('img', { name: /worksheet\.pdf/i })
+    ).toBeInTheDocument();
     expect(within(pdfTile).getByText(/^cover$/i)).toBeInTheDocument();
 
-    const imgTile = screen.getByTestId('asset-tile-a-img');
+    const imgTile = screen.getByTestId(`asset-tile-${ctx.assets.img.id}`);
     const imgThumb = within(imgTile).getByRole('img', { name: /flashcard\.png/i });
     expect(imgThumb.getAttribute('src')).toContain('asset://');
 
-    const audioTile = screen.getByTestId('asset-tile-a-audio');
+    const audioTile = screen.getByTestId(`asset-tile-${ctx.assets.audio.id}`);
     expect(within(audioTile).queryByRole('img')).not.toBeInTheDocument();
-    expect(within(audioTile).queryByRole('button', { name: /set .* as cover/i })).not.toBeInTheDocument();
+    expect(
+      within(audioTile).queryByRole('button', { name: /set .* as cover/i })
+    ).not.toBeInTheDocument();
 
     // Click "Set as Cover" on flashcard.png -> updates cover immediately
     await user.click(within(imgTile).getByRole('button', { name: /set flashcard\.png as cover/i }));
@@ -1640,32 +1298,32 @@ describe('Thumbnails, Cover selection & Quick Preview modal', () => {
 
     // Reopen Lesson and unlink flashcard.png -> cover falls back to worksheet.pdf
     await user.click(screen.getByText('Visual Senses Pack'));
-    const imgTileAgain = await screen.findByTestId('asset-tile-a-img');
+    const imgTileAgain = await screen.findByTestId(`asset-tile-${ctx.assets.img.id}`);
     await user.click(
       within(imgTileAgain).getByRole('button', { name: /unlink flashcard\.png from lesson/i })
     );
     await waitFor(() => {
-      expect(screen.queryByTestId('asset-tile-a-img')).not.toBeInTheDocument();
+      expect(screen.queryByTestId(`asset-tile-${ctx.assets.img.id}`)).not.toBeInTheDocument();
     });
 
     await user.click(screen.getByRole('button', { name: /back to all/i }));
     const fallbackGrid = await screen.findByTestId('lesson-grid');
-    expect(await within(fallbackGrid).findByRole('img', { name: /worksheet\.pdf/i })).toBeInTheDocument();
+    expect(
+      await within(fallbackGrid).findByRole('img', { name: /worksheet\.pdf/i })
+    ).toBeInTheDocument();
   });
 
   it('opens Quick Preview modal for image, page-navigable PDF, inline audio, and generic Assets with actions', async () => {
     const user = userEvent.setup();
-    const pdfStub = createStubPdfRenderer(3);
-    const adapter = createAdapterForVisualPreview();
-
-    render(App, { adapter });
+    const pdfStub = installStubPdfRenderer(3);
+    const ctx = await renderForVisualPreview();
 
     await user.click(await screen.findByText('Visual Senses Pack'));
-    await screen.findByTestId('asset-tile-a-img');
+    await screen.findByTestId(`asset-tile-${ctx.assets.img.id}`);
 
     // 1. Image Quick Preview lightbox + Set as Cover + Open/Reveal
     await user.click(
-      within(screen.getByTestId('asset-tile-a-img')).getByRole('button', {
+      within(screen.getByTestId(`asset-tile-${ctx.assets.img.id}`)).getByRole('button', {
         name: /preview flashcard\.png/i,
       })
     );
@@ -1680,15 +1338,15 @@ describe('Thumbnails, Cover selection & Quick Preview modal', () => {
 
     await user.click(within(imgModal).getByRole('button', { name: /open in default app/i }));
     await user.click(within(imgModal).getByRole('button', { name: /reveal in finder/i }));
-    expect(adapter.getOpenedAssetIds()).toEqual(['a-img']);
-    expect(adapter.getRevealedAssetIds()).toEqual(['a-img']);
+    expect(ctx.shell.getOpenedAssetIds()).toEqual([ctx.assets.img.id]);
+    expect(ctx.shell.getRevealedAssetIds()).toEqual([ctx.assets.img.id]);
 
     await user.click(within(imgModal).getByRole('button', { name: /close preview/i }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
     // 2. PDF Quick Preview with page navigation (Page 1 of 3 -> Next -> Page 2 of 3 -> Previous -> Page 1 of 3)
     await user.click(
-      within(screen.getByTestId('asset-tile-a-pdf')).getByRole('button', {
+      within(screen.getByTestId(`asset-tile-${ctx.assets.pdf.id}`)).getByRole('button', {
         name: /preview worksheet\.pdf/i,
       })
     );
@@ -1717,7 +1375,7 @@ describe('Thumbnails, Cover selection & Quick Preview modal', () => {
 
     // 3. Audio Quick Preview with inline HTML5 audio player (no Set as Cover)
     await user.click(
-      within(screen.getByTestId('asset-tile-a-audio')).getByRole('button', {
+      within(screen.getByTestId(`asset-tile-${ctx.assets.audio.id}`)).getByRole('button', {
         name: /preview rain-song\.mp3/i,
       })
     );
@@ -1726,160 +1384,76 @@ describe('Thumbnails, Cover selection & Quick Preview modal', () => {
     expect(audioEl).not.toBeNull();
     expect(audioEl?.hasAttribute('controls')).toBe(true);
     expect(audioEl?.getAttribute('src')).toContain('asset://');
-    expect(within(audioModal).queryByRole('button', { name: /set as cover/i })).not.toBeInTheDocument();
-    expect(within(audioModal).getByRole('button', { name: /open in default app/i })).toBeInTheDocument();
-    expect(within(audioModal).getByRole('button', { name: /reveal in finder/i })).toBeInTheDocument();
+    expect(
+      within(audioModal).queryByRole('button', { name: /set as cover/i })
+    ).not.toBeInTheDocument();
+    expect(
+      within(audioModal).getByRole('button', { name: /open in default app/i })
+    ).toBeInTheDocument();
+    expect(
+      within(audioModal).getByRole('button', { name: /reveal in finder/i })
+    ).toBeInTheDocument();
 
     await user.click(within(audioModal).getByRole('button', { name: /close preview/i }));
 
     // 4. Generic file Quick Preview summary card (no Set as Cover)
     await user.click(
-      within(screen.getByTestId('asset-tile-a-other')).getByRole('button', {
+      within(screen.getByTestId(`asset-tile-${ctx.assets.other.id}`)).getByRole('button', {
         name: /preview template\.docx/i,
       })
     );
     const otherModal = await screen.findByRole('dialog', { name: /template\.docx/i });
     expect(within(otherModal).getByText(/preview not available/i)).toBeInTheDocument();
-    expect(within(otherModal).queryByRole('button', { name: /set as cover/i })).not.toBeInTheDocument();
-    expect(within(otherModal).getByRole('button', { name: /open in default app/i })).toBeInTheDocument();
-    expect(within(otherModal).getByRole('button', { name: /reveal in finder/i })).toBeInTheDocument();
+    expect(
+      within(otherModal).queryByRole('button', { name: /set as cover/i })
+    ).not.toBeInTheDocument();
+    expect(
+      within(otherModal).getByRole('button', { name: /open in default app/i })
+    ).toBeInTheDocument();
+    expect(
+      within(otherModal).getByRole('button', { name: /reveal in finder/i })
+    ).toBeInTheDocument();
   });
 });
 
 describe('Weekly Bundle drawer & WeChat ZIP export', () => {
-  it('queues Lessons across Themes from Grid, List, and Detail views into the collapsible Bundle drawer, reorders, shows green/amber/red WeChat tiers, and exports with missing-file warnings', async () => {
+  it('queues Lessons across Themes from Grid, List, and Detail views into the collapsible Bundle drawer, reorders, shows green/amber/red WeChat tiers, and exports a real ZIP with missing-file warnings', async () => {
     const user = userEvent.setup();
     const MB = 1024 * 1024;
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/BundleVault',
-          name: 'BundleVault',
-          themeCount: 2,
-          lessonCount: 3,
-          assetCount: 4,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/BundleVault',
-      themesByVault: {
-        '/Users/teacher/BundleVault': [
-          {
-            id: 't-senses',
-            name: 'The Senses',
-            icon: 'ear',
-            color: 'amber',
-            sortOrder: 0,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: 't-weather',
-            name: 'Weather',
-            icon: 'sun',
-            color: 'sky',
-            sortOrder: 1,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
+    const ctx = await renderApp(App, {
+      vaultName: 'BundleVault',
+      exportDate: '2026-11-30',
+      seed: {
+        themes: [
+          { key: 'senses', name: 'The Senses', icon: 'ear', color: 'amber' },
+          { key: 'weather', name: 'Weather', icon: 'sun', color: 'sky' },
         ],
-      },
-      lessonsByVault: {
-        '/Users/teacher/BundleVault': [
+        lessons: [
+          { key: 'senses', title: 'Sound Matching', themeKeys: ['senses'] },
+          { key: 'rain', title: 'Rainstorm Pack', themeKeys: ['weather'] },
+          { key: 'season', title: 'Seasons Giant Pack', themeKeys: ['weather'] },
+        ],
+        fileAssets: [
+          { key: 'poster', filename: 'poster.png', sizeBytes: 30 * MB, lessonKey: 'senses' },
+          { key: 'storm', filename: 'storm.mp3', sizeBytes: 90 * MB, lessonKey: 'rain' },
+          { key: 'giant', filename: 'giant.zip', sizeBytes: 100 * MB, lessonKey: 'season' },
           {
-            id: 'l-senses',
-            title: 'Sound Matching',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: ['t-senses'],
-            tags: [],
-            props: [],
-            assets: [
-              {
-                id: 'a-1',
-                lessonId: 'l-senses',
-                filename: 'poster.png',
-                relativePath: 'assets/l-senses/poster.png',
-                mimeType: 'image/png',
-                kind: 'image',
-                sizeBytes: 30 * MB,
-                isMissing: false,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: 'l-rain',
-            title: 'Rainstorm Pack',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: ['t-weather'],
-            tags: [],
-            props: [],
-            assets: [
-              {
-                id: 'a-2',
-                lessonId: 'l-rain',
-                filename: 'storm.mp3',
-                relativePath: 'assets/l-rain/storm.mp3',
-                mimeType: 'audio/mpeg',
-                kind: 'audio',
-                sizeBytes: 90 * MB,
-                isMissing: false,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: 'l-season',
-            title: 'Seasons Giant Pack',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: ['t-weather'],
-            tags: [],
-            props: [],
-            assets: [
-              {
-                id: 'a-3',
-                lessonId: 'l-season',
-                filename: 'giant.zip',
-                relativePath: 'assets/l-season/giant.zip',
-                mimeType: 'application/octet-stream',
-                kind: 'other',
-                sizeBytes: 100 * MB,
-                isMissing: false,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-              {
-                id: 'a-missing',
-                lessonId: 'l-season',
-                filename: 'missing_cutouts.pdf',
-                relativePath: 'assets/l-season/missing_cutouts.pdf',
-                mimeType: 'application/pdf',
-                kind: 'pdf',
-                sizeBytes: 2 * MB,
-                isMissing: true,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
+            key: 'missing',
+            filename: 'missing_cutouts.pdf',
+            sizeBytes: 2 * MB,
+            lessonKey: 'season',
+            missingOnDisk: true,
           },
         ],
       },
     });
-
-    render(App, { adapter });
 
     // Top-bar Bundle toggle button shows 0 initially and drawer is closed
     const bundleToggle = await screen.findByRole('button', { name: /toggle bundle drawer/i });
     expect(within(bundleToggle).getByText('0')).toBeInTheDocument();
     expect(screen.queryByTestId('bundle-drawer')).not.toBeInTheDocument();
 
-    // 1. Add Sound Matching from Grid view (under The Senses Theme) -> green tier
+    // 1. Add Sound Matching from Grid view (under The Senses Theme) -> green tier (30 MB)
     await user.click(screen.getByRole('button', { name: 'The Senses' }));
     await screen.findByText('Sound Matching');
     await user.click(screen.getByRole('button', { name: /add sound matching to bundle/i }));
@@ -1926,9 +1500,9 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
     // Drag to reorder inside Bundle drawer: move Seasons Giant Pack (index 2) before Sound Matching (index 0)
     const itemsBefore = within(drawer).getAllByTestId('bundle-queue-item');
     expect(itemsBefore.map((el) => el.getAttribute('data-lesson-id'))).toEqual([
-      'l-senses',
-      'l-rain',
-      'l-season',
+      ctx.lessons.senses.id,
+      ctx.lessons.rain.id,
+      ctx.lessons.season.id,
     ]);
     await fireEvent.dragStart(itemsBefore[2]);
     await fireEvent.dragOver(itemsBefore[0]);
@@ -1937,9 +1511,9 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
 
     const itemsAfter = within(drawer).getAllByTestId('bundle-queue-item');
     expect(itemsAfter.map((el) => el.getAttribute('data-lesson-id'))).toEqual([
-      'l-season',
-      'l-senses',
-      'l-rain',
+      ctx.lessons.season.id,
+      ctx.lessons.senses.id,
+      ctx.lessons.rain.id,
     ]);
 
     // Export button is NOT disabled even in red > 200 MB state
@@ -1947,13 +1521,24 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
     expect(exportBtn).not.toBeDisabled();
     await user.click(exportBtn);
 
-    await waitFor(() => {
-      expect(adapter.getExportedBundleCalls()).toEqual([['l-season', 'l-senses', 'l-rain']]);
-    });
-
     // Export success + missing-file warning are clearly surfaced in the drawer
-    expect(await within(drawer).findByText(/Week_Prep_2026-11-30\.zip/)).toBeInTheDocument();
+    expect(
+      await within(drawer).findByText(/Week_Prep_2026-11-30\.zip/, {}, { timeout: 10000 })
+    ).toBeInTheDocument();
     expect(within(drawer).getByText(/missing_cutouts\.pdf/)).toBeInTheDocument();
+
+    // Verify the real .zip archive written by Rust on disk reflects the reordered teaching sequence
+    const exportedZipPath = path.join(ctx.paths.exportsDir, 'Week_Prep_2026-11-30.zip');
+    expect(fs.existsSync(exportedZipPath)).toBe(true);
+    expect(readZipEntryNames(exportedZipPath)).toEqual([
+      '00_Weekly_Prop_Checklist.txt',
+      '01_Seasons_Giant_Pack/00_Lesson_Notes.txt',
+      '01_Seasons_Giant_Pack/giant.zip',
+      '02_Sound_Matching/00_Lesson_Notes.txt',
+      '02_Sound_Matching/poster.png',
+      '03_Rainstorm_Pack/00_Lesson_Notes.txt',
+      '03_Rainstorm_Pack/storm.mp3',
+    ]);
 
     // Remove individual item & Clear All
     await user.click(
@@ -1964,93 +1549,70 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
     await user.click(within(drawer).getByRole('button', { name: /clear all/i }));
     expect(within(bundleToggle).getByText('0')).toBeInTheDocument();
   });
+
+  it('surfaces a dismissible Bundle export error alert via withVaultFaults without faking backend state', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'BundleVault',
+      exportDate: '2026-11-30',
+      seed: {
+        lessons: [{ key: 'senses', title: 'Sound Matching' }],
+        fileAssets: [
+          { key: 'poster', filename: 'poster.png', content: 'png-bytes', lessonKey: 'senses' },
+        ],
+      },
+    });
+
+    await screen.findByText('Sound Matching');
+    await user.click(screen.getByRole('button', { name: /add sound matching to bundle/i }));
+    await user.click(screen.getByRole('button', { name: /toggle bundle drawer/i }));
+    const drawer = await screen.findByTestId('bundle-drawer');
+
+    ctx.vault.setFault('exportBundleZip', 'Downloads folder is not writable');
+    await user.click(within(drawer).getByRole('button', { name: /export \.zip for wechat/i }));
+
+    const alert = await within(drawer).findByRole('alert');
+    expect(alert).toHaveTextContent(/downloads folder is not writable/i);
+    expect(within(drawer).queryByTestId('bundle-export-success')).not.toBeInTheDocument();
+
+    await user.click(within(alert).getByRole('button', { name: /dismiss/i }));
+    expect(within(drawer).queryByRole('alert')).not.toBeInTheDocument();
+  });
 });
 
 describe('Reusable Assets, Lessons | Assets Theme switcher & Unlink workflow', () => {
   it('switches between Lessons and Assets across All, Unassigned, and Themes in Grid/List views, unlinks Assets inside Lesson detail, and confirms safe Theme deletion', async () => {
     const user = userEvent.setup();
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/HolidayVault',
-          name: 'HolidayVault',
-          themeCount: 1,
-          lessonCount: 1,
-          assetCount: 2,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/HolidayVault',
-      themesByVault: {
-        '/Users/teacher/HolidayVault': [
+    const ctx = await renderApp(App, {
+      vaultName: 'HolidayVault',
+      seed: {
+        themes: [{ key: 'christmas', name: 'Christmas', icon: 'sparkles', color: 'rose' }],
+        lessons: [
+          { key: 'jingle', title: 'Jingle Bells Circle', themeKeys: ['christmas'] },
+        ],
+        fileAssets: [
           {
-            id: 't-christmas',
-            name: 'Christmas',
-            icon: 'sparkles',
-            color: 'rose',
-            sortOrder: 0,
-            lessonCount: 1,
-            assetCount: 1,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
+            key: 'star',
+            filename: 'star.png',
+            sizeBytes: 2048,
+            title: 'Star Craft Template',
+            notesMarkdown: 'Fold along the dotted line.',
+            themeKeys: ['christmas'],
+            tagNames: ['Craft'],
+            lessonKey: 'jingle',
           },
         ],
-      },
-      lessonsByVault: {
-        '/Users/teacher/HolidayVault': [
+        textAssets: [
           {
-            id: 'l-jingle',
-            title: 'Jingle Bells Circle',
-            aimsMarkdown: '',
-            coverAssetId: 'a-star',
-            themeIds: ['t-christmas'],
-            tags: [],
-            props: [],
-            assets: [
-              {
-                id: 'a-star',
-                title: 'Star Craft Template',
-                notesMarkdown: 'Fold along the dotted line.',
-                filename: 'star.png',
-                relativePath: 'assets/a-star/star.png',
-                mimeType: 'image/png',
-                kind: 'image',
-                sizeBytes: 2048,
-                isMissing: false,
-                themeIds: ['t-christmas'],
-                tags: [{ id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' }],
-                lessonIds: ['l-jingle'],
-                createdAt: '2026-01-01T00:00:00Z',
-                updatedAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-        ],
-      },
-      assetsByVault: {
-        '/Users/teacher/HolidayVault': [
-          {
-            id: 'a-game',
+            key: 'game',
             title: 'Freeze Dance Game',
             notesMarkdown: 'Stop moving whenever the bells pause.',
-            filename: null,
-            relativePath: null,
-            mimeType: 'text/markdown',
-            kind: 'text',
-            sizeBytes: 0,
-            isMissing: false,
-            themeIds: [],
-            tags: [{ id: 'tag-game', name: 'Game', createdAt: '2026-01-01T00:00:00Z' }],
-            lessonIds: [],
-            createdAt: '2026-01-01T00:01:00Z',
-            updatedAt: '2026-01-01T00:01:00Z',
+            tagNames: ['Game'],
           },
         ],
+        coverAssets: [{ lessonKey: 'jingle', assetKey: 'star' }],
       },
     });
-
-    render(App, { props: { adapter } });
 
     // Sidebar has "All" (renamed from "All Lessons") and header has Lessons | Assets tabs
     const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
@@ -2095,9 +1657,9 @@ describe('Reusable Assets, Lessons | Assets Theme switcher & Unlink workflow', (
     );
 
     await waitFor(() => {
-      expect(screen.queryByTestId('asset-tile-a-star')).not.toBeInTheDocument();
+      expect(screen.queryByTestId(`asset-tile-${ctx.assets.star.id}`)).not.toBeInTheDocument();
     });
-    expect(adapter.getTrashedAssetIds()).toEqual([]);
+    expect(await ctx.trashedPaths()).toEqual([]);
 
     // Switch to Assets tab -> Star Craft Template is still in Christmas with Unused badge
     await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
@@ -2111,57 +1673,29 @@ describe('Reusable Assets, Lessons | Assets Theme switcher & Unlink workflow', (
 });
 
 describe('Standalone file Asset import and ⌘ Copy vs. Move UX', () => {
-  function createImportTestAdapter() {
-    return new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/ImportUXVault',
-          name: 'ImportUXVault',
-          themeCount: 1,
-          lessonCount: 1,
-          assetCount: 0,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/ImportUXVault',
-      themesByVault: {
-        '/Users/teacher/ImportUXVault': [
-          {
-            id: 't-christmas',
-            name: 'Christmas',
-            icon: 'sparkles',
-            color: 'rose',
-            sortOrder: 0,
-            lessonCount: 1,
-            assetCount: 0,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-        ],
-      },
-      lessonsByVault: {
-        '/Users/teacher/ImportUXVault': [
-          {
-            id: 'l-holiday',
-            title: 'Holiday Crafts',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: ['t-christmas'],
-            tags: [],
-            props: [],
-            assets: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-        ],
+  function renderImportTestApp() {
+    return renderApp(App, {
+      vaultName: 'ImportUXVault',
+      seed: {
+        themes: [{ key: 'christmas', name: 'Christmas', icon: 'sparkles', color: 'rose' }],
+        lessons: [{ key: 'holiday', title: 'Holiday Crafts', themeKeys: ['christmas'] }],
       },
     });
   }
 
   it('supports split Add Files | ▾ Copy default, explicit Move menu item, and live ⌘ key flip in Assets tab', async () => {
     const user = userEvent.setup();
-    const adapter = createImportTestAdapter();
+    const ctx = await renderImportTestApp();
 
-    render(App, { props: { adapter } });
+    const treeSheet = await ctx.createFixtureFile('downloads/tree-sheet.pdf', {
+      content: '%PDF-1.4 tree',
+    });
+    const ornament = await ctx.createFixtureFile('downloads/ornament.png', {
+      content: 'png-ornament',
+    });
+    const bells = await ctx.createFixtureFile('downloads/bells.mp3', {
+      content: 'ID3-bells',
+    });
 
     // Navigate to Christmas -> Assets tab
     const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
@@ -2173,14 +1707,14 @@ describe('Standalone file Asset import and ⌘ Copy vs. Move UX', () => {
     expect(primaryBtn).toHaveAttribute('data-mode', 'copy');
 
     // 1. Default click copies into Christmas Assets and shows opt-in "Move originals to Trash?" toast
-    adapter.queueFileResponse(['/Users/teacher/Downloads/tree-sheet.pdf']);
+    ctx.shell.queueFileResponse([treeSheet]);
     await user.click(primaryBtn);
 
     expect(await screen.findByText('tree-sheet.pdf')).toBeInTheDocument();
     expect(
       await screen.findByRole('button', { name: /move originals to trash/i })
     ).toBeInTheDocument();
-    expect(adapter.getTrashedOriginalPaths()).toEqual([]);
+    expect(await ctx.trashedPaths()).toEqual([]);
 
     // 2. Open ▾ menu and choose explicit "Move Files into Vault… (originals → Trash)"
     await user.click(screen.getByRole('button', { name: /more file import options/i }));
@@ -2191,11 +1725,11 @@ describe('Standalone file Asset import and ⌘ Copy vs. Move UX', () => {
       screen.getByRole('menuitem', { name: /copy files into vault/i })
     ).toBeInTheDocument();
 
-    adapter.queueFileResponse(['/Users/teacher/Downloads/ornament.png']);
+    ctx.shell.queueFileResponse([ornament]);
     await user.click(moveMenuItem);
 
     expect(await screen.findByText('ornament.png')).toBeInTheDocument();
-    expect(adapter.getTrashedOriginalPaths()).toEqual(['/Users/teacher/Downloads/ornament.png']);
+    expect(await ctx.trashedPaths()).toEqual([ornament]);
     // Redundant trash toast is skipped; clean move confirmation toast is shown instead
     expect(
       screen.queryByRole('button', { name: /move originals to trash/i })
@@ -2209,14 +1743,11 @@ describe('Standalone file Asset import and ⌘ Copy vs. Move UX', () => {
     const movePrimaryBtn = await screen.findByRole('button', { name: /⌘ move files/i });
     expect(movePrimaryBtn).toHaveAttribute('data-mode', 'move');
 
-    adapter.queueFileResponse(['/Users/teacher/Downloads/bells.mp3']);
+    ctx.shell.queueFileResponse([bells]);
     await user.click(movePrimaryBtn);
 
     expect(await screen.findByText('bells.mp3')).toBeInTheDocument();
-    expect(adapter.getTrashedOriginalPaths()).toEqual([
-      '/Users/teacher/Downloads/ornament.png',
-      '/Users/teacher/Downloads/bells.mp3',
-    ]);
+    expect(await ctx.trashedPaths()).toEqual([ornament, bells]);
 
     // Releasing ⌘ flips primary button back to "Add Files"
     await fireEvent.keyUp(window, { key: 'Meta', metaKey: false });
@@ -2228,9 +1759,14 @@ describe('Standalone file Asset import and ⌘ Copy vs. Move UX', () => {
 
   it('flips live drag-and-drop overlay between Copy and ⌘ Move in both Assets tab and Lesson detail', async () => {
     const user = userEvent.setup();
-    const adapter = createImportTestAdapter();
+    const ctx = await renderImportTestApp();
 
-    render(App, { props: { adapter } });
+    const santaPdf = await ctx.createFixtureFile('downloads/santa.pdf', {
+      content: '%PDF-1.4 santa',
+    });
+    const wreathPng = await ctx.createFixtureFile('downloads/wreath.png', {
+      content: 'png-wreath',
+    });
 
     // 1. Assets tab under Christmas: enter shows Copy overlay, holding ⌘ flips live to Move overlay, drop moves originals
     const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
@@ -2238,15 +1774,15 @@ describe('Standalone file Asset import and ⌘ Copy vs. Move UX', () => {
     await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
     await screen.findByRole('button', { name: /^Add Files$/i });
 
-    adapter.setCommandKeyPressed(false);
-    adapter.emitFileDrop({ type: 'enter', paths: ['/Users/teacher/Downloads/santa.pdf'] });
+    ctx.shell.setCommandKeyPressed(false);
+    ctx.shell.emitFileDrop({ type: 'enter', paths: [santaPdf] });
 
     const overlay = await screen.findByTestId('file-drop-overlay');
     expect(overlay).toHaveAttribute('data-mode', 'copy');
     expect(within(overlay).getByText(/drop to copy into vault/i)).toBeInTheDocument();
 
     // Simulate holding ⌘ while dragging from Finder (polled via isCommandKeyPressed)
-    adapter.setCommandKeyPressed(true);
+    ctx.shell.setCommandKeyPressed(true);
     await waitFor(() => {
       expect(screen.getByTestId('file-drop-overlay')).toHaveAttribute('data-mode', 'move');
     });
@@ -2255,13 +1791,13 @@ describe('Standalone file Asset import and ⌘ Copy vs. Move UX', () => {
     ).toBeInTheDocument();
 
     // Drop while ⌘ is held -> copies, persists under Christmas, and trashes original immediately
-    adapter.emitFileDrop({ type: 'drop', paths: ['/Users/teacher/Downloads/santa.pdf'] });
+    ctx.shell.emitFileDrop({ type: 'drop', paths: [santaPdf] });
 
     await waitFor(() => {
       expect(screen.queryByTestId('file-drop-overlay')).not.toBeInTheDocument();
     });
     expect(await screen.findByText('santa.pdf')).toBeInTheDocument();
-    expect(adapter.getTrashedOriginalPaths()).toEqual(['/Users/teacher/Downloads/santa.pdf']);
+    expect(await ctx.trashedPaths()).toEqual([santaPdf]);
     expect(
       screen.queryByRole('button', { name: /move originals to trash/i })
     ).not.toBeInTheDocument();
@@ -2271,146 +1807,76 @@ describe('Standalone file Asset import and ⌘ Copy vs. Move UX', () => {
     await user.click(await screen.findByText('Holiday Crafts'));
     await screen.findByTestId('asset-drop-zone');
 
-    adapter.setCommandKeyPressed(false);
-    adapter.emitFileDrop({ type: 'enter', paths: ['/Users/teacher/Downloads/wreath.png'] });
+    ctx.shell.setCommandKeyPressed(false);
+    ctx.shell.emitFileDrop({ type: 'enter', paths: [wreathPng] });
     expect(await screen.findByTestId('file-drop-overlay')).toHaveAttribute('data-mode', 'copy');
 
-    adapter.setCommandKeyPressed(true);
+    ctx.shell.setCommandKeyPressed(true);
     await waitFor(() => {
       expect(screen.getByTestId('file-drop-overlay')).toHaveAttribute('data-mode', 'move');
     });
 
-    adapter.emitFileDrop({ type: 'drop', paths: ['/Users/teacher/Downloads/wreath.png'] });
+    ctx.shell.emitFileDrop({ type: 'drop', paths: [wreathPng] });
     expect(await screen.findByText('wreath.png')).toBeInTheDocument();
-    expect(adapter.getTrashedOriginalPaths()).toEqual([
-      '/Users/teacher/Downloads/santa.pdf',
-      '/Users/teacher/Downloads/wreath.png',
-    ]);
+    expect(await ctx.trashedPaths()).toEqual([santaPdf, wreathPng]);
   });
 });
 
 describe('Assets filter bar (Multi-Tag AND, Kind, Unused) and expanded Search', () => {
-  function createFilterTestAdapter() {
-    return new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/InspirationVault',
-          name: 'InspirationVault',
-          themeCount: 2,
-          lessonCount: 1,
-          assetCount: 4,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/InspirationVault',
-      themesByVault: {
-        '/Users/teacher/InspirationVault': [
-          {
-            id: 't-christmas',
-            name: 'Christmas',
-            icon: 'sparkles',
-            color: 'rose',
-            sortOrder: 0,
-            lessonCount: 1,
-            assetCount: 3,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: 't-weather',
-            name: 'Weather',
-            icon: 'sun',
-            color: 'sky',
-            sortOrder: 1,
-            lessonCount: 0,
-            assetCount: 1,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
+  function renderFilterTestApp() {
+    return renderApp(App, {
+      vaultName: 'InspirationVault',
+      seed: {
+        themes: [
+          { key: 'christmas', name: 'Christmas', icon: 'sparkles', color: 'rose' },
+          { key: 'weather', name: 'Weather', icon: 'sun', color: 'sky' },
         ],
-      },
-      lessonsByVault: {
-        '/Users/teacher/InspirationVault': [
+        lessons: [
           {
-            id: 'l-christmas-party',
+            key: 'christmasParty',
             title: 'Christmas Party Lesson',
             aimsMarkdown: 'Celebrate together.',
-            coverAssetId: null,
-            themeIds: ['t-christmas'],
-            tags: [{ id: 'tag-lesson-only', name: 'LessonOnly', createdAt: '2026-01-01T00:00:00Z' }],
-            props: [],
-            assets: [
-              {
-                id: 'a-tree-pdf',
-                title: 'Origami Paper Tree',
-                notesMarkdown: 'Fold along the gold dotted line.',
-                filename: 'scan_04_final.pdf',
-                relativePath: 'assets/a-tree-pdf/scan_04_final.pdf',
-                mimeType: 'application/pdf',
-                kind: 'pdf',
-                sizeBytes: 2048,
-                themeIds: ['t-christmas'],
-                tags: [
-                  { id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' },
-                  { id: 'tag-worksheet', name: 'Worksheet', createdAt: '2026-01-01T00:00:00Z' },
-                ],
-                createdAt: '2026-01-01T00:00:00Z',
-                updatedAt: '2026-01-04T00:00:00Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-04T00:00:00Z',
+            themeKeys: ['christmas'],
+            tags: ['LessonOnly'],
           },
         ],
-      },
-      assetsByVault: {
-        '/Users/teacher/InspirationVault': [
+        fileAssets: [
           {
-            id: 'a-freeze-game',
-            title: 'Christmas Freeze Dance',
-            notesMarkdown: 'Freeze whenever sleigh bells stop.',
-            filename: null,
-            relativePath: null,
-            mimeType: 'text/markdown',
-            kind: 'text',
-            sizeBytes: 0,
-            themeIds: ['t-christmas'],
-            tags: [
-              { id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' },
-              { id: 'tag-game', name: 'Game', createdAt: '2026-01-01T00:00:00Z' },
-            ],
-            lessonIds: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-03T00:00:00Z',
-          },
-          {
-            id: 'a-santa-img',
-            title: 'Santa Hat Flashcard',
-            notesMarkdown: 'Laminate for circle time.',
-            filename: 'santa_hat.png',
-            relativePath: 'assets/a-santa-img/santa_hat.png',
-            mimeType: 'image/png',
-            kind: 'image',
-            sizeBytes: 1024,
-            themeIds: ['t-christmas'],
-            tags: [{ id: 'tag-worksheet', name: 'Worksheet', createdAt: '2026-01-01T00:00:00Z' }],
-            lessonIds: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-02T00:00:00Z',
-          },
-          {
-            id: 'a-rain-audio',
+            key: 'rainAudio',
+            filename: 'raindrop_loop.mp3',
+            sizeBytes: 4096,
             title: 'Raindrop Rhythm Track',
             notesMarkdown: 'Play softly during rest.',
-            filename: 'raindrop_loop.mp3',
-            relativePath: 'assets/a-rain-audio/raindrop_loop.mp3',
-            mimeType: 'audio/mpeg',
-            kind: 'audio',
-            sizeBytes: 4096,
-            themeIds: ['t-weather'],
-            tags: [{ id: 'tag-song', name: 'Song', createdAt: '2026-01-01T00:00:00Z' }],
-            lessonIds: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
+            themeKeys: ['weather'],
+            tagNames: ['Song'],
+          },
+          {
+            key: 'santaImg',
+            filename: 'santa_hat.png',
+            sizeBytes: 1024,
+            title: 'Santa Hat Flashcard',
+            notesMarkdown: 'Laminate for circle time.',
+            themeKeys: ['christmas'],
+            tagNames: ['Worksheet'],
+          },
+          {
+            key: 'treePdf',
+            filename: 'scan_04_final.pdf',
+            sizeBytes: 2048,
+            title: 'Origami Paper Tree',
+            notesMarkdown: 'Fold along the gold dotted line.',
+            themeKeys: ['christmas'],
+            tagNames: ['Craft', 'Worksheet'],
+            lessonKey: 'christmasParty',
+          },
+        ],
+        textAssets: [
+          {
+            key: 'freezeGame',
+            title: 'Christmas Freeze Dance',
+            notesMarkdown: 'Freeze whenever sleigh bells stop.',
+            themeKeys: ['christmas'],
+            tagNames: ['Craft', 'Game'],
           },
         ],
       },
@@ -2419,8 +1885,7 @@ describe('Assets filter bar (Multi-Tag AND, Kind, Unused) and expanded Search', 
 
   it('filters Assets with scope-retained multi-Tag AND pills, kind selector, Unused toggle, and Clear filters', async () => {
     const user = userEvent.setup();
-    const adapter = createFilterTestAdapter();
-    render(App, { props: { adapter } });
+    await renderFilterTestApp();
 
     const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
     await user.click(within(nav).getByRole('button', { name: /^Christmas$/i }));
@@ -2479,8 +1944,7 @@ describe('Assets filter bar (Multi-Tag AND, Kind, Unused) and expanded Search', 
 
   it('searches Assets across title, filename, notes, and Tags with Search All Assets scope banner, and searches Lessons by linked Asset title and notes', async () => {
     const user = userEvent.setup();
-    const adapter = createFilterTestAdapter();
-    render(App, { props: { adapter } });
+    await renderFilterTestApp();
 
     // In Lessons tab: search matches linked Asset display title & notes_markdown
     const lessonSearch = await screen.findByRole('searchbox', { name: /search lessons/i });
@@ -2516,7 +1980,11 @@ describe('Assets filter bar (Multi-Tag AND, Kind, Unused) and expanded Search', 
     await waitFor(() => {
       expect(screen.queryByText('Origami Paper Tree')).not.toBeInTheDocument();
     });
-    await user.click(within(screen.getByTestId('search-scope-banner')).getByRole('button', { name: /search all assets/i }));
+    await user.click(
+      within(screen.getByTestId('search-scope-banner')).getByRole('button', {
+        name: /search all assets/i,
+      })
+    );
 
     // Broadens to All Assets and displays Raindrop Rhythm Track
     expect(await screen.findByText('Raindrop Rhythm Track')).toBeInTheDocument();
@@ -2524,148 +1992,67 @@ describe('Assets filter bar (Multi-Tag AND, Kind, Unused) and expanded Search', 
 });
 
 describe('Lesson-first linking (Link Existing Asset modal inside Lesson Detail)', () => {
-  function createLinkModalAdapter() {
+  function renderLinkModalApp() {
     const MB = 1024 * 1024;
-    return new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/LinkModalVault',
-          name: 'LinkModalVault',
-          themeCount: 2,
-          lessonCount: 2,
-          assetCount: 4,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/LinkModalVault',
-      themesByVault: {
-        '/Users/teacher/LinkModalVault': [
-          {
-            id: 't-christmas',
-            name: 'Christmas',
-            icon: 'sparkles',
-            color: 'rose',
-            sortOrder: 0,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: 't-weather',
-            name: 'Weather',
-            icon: 'sun',
-            color: 'sky',
-            sortOrder: 1,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
+    return renderApp(App, {
+      vaultName: 'LinkModalVault',
+      seed: {
+        themes: [
+          { key: 'christmas', name: 'Christmas', icon: 'sparkles', color: 'rose' },
+          { key: 'weather', name: 'Weather', icon: 'sun', color: 'sky' },
         ],
-      },
-      lessonsByVault: {
-        '/Users/teacher/LinkModalVault': [
+        lessons: [
+          { key: 'unassigned', title: 'Loose Draft Lesson' },
           {
-            id: 'l-christmas',
+            key: 'christmas',
             title: 'Christmas Circle Time',
             aimsMarkdown: 'Holiday songs and movement.',
-            coverAssetId: null,
-            themeIds: ['t-christmas'],
-            tags: [],
-            props: [],
-            assets: [
-              {
-                id: 'a-jingle-audio',
-                title: 'Jingle Bells Audio',
-                notesMarkdown: 'Play softly during welcome.',
-                filename: 'jingle.mp3',
-                relativePath: 'assets/a-jingle-audio/jingle.mp3',
-                mimeType: 'audio/mpeg',
-                kind: 'audio',
-                sizeBytes: 1 * MB,
-                themeIds: ['t-christmas'],
-                tags: [{ id: 'tag-song', name: 'Song', createdAt: '2026-01-01T00:00:00Z' }],
-                createdAt: '2026-01-01T00:00:00Z',
-                updatedAt: '2026-01-04T00:00:00Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-04T00:00:00Z',
-          },
-          {
-            id: 'l-unassigned',
-            title: 'Loose Draft Lesson',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: [],
-            tags: [],
-            props: [],
-            assets: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-03T00:00:00Z',
+            themeKeys: ['christmas'],
           },
         ],
-      },
-      assetsByVault: {
-        '/Users/teacher/LinkModalVault': [
+        fileAssets: [
           {
-            id: 'a-star-img',
+            key: 'jingle',
+            filename: 'jingle.mp3',
+            sizeBytes: 1 * MB,
+            title: 'Jingle Bells Audio',
+            notesMarkdown: 'Play softly during welcome.',
+            themeKeys: ['christmas'],
+            tagNames: ['Song'],
+            lessonKey: 'christmas',
+          },
+          {
+            key: 'star',
+            filename: 'star.png',
+            sizeBytes: 110 * MB,
             title: 'Star Flashcard',
             notesMarkdown: 'Print in color.',
-            filename: 'star.png',
-            relativePath: 'assets/a-star-img/star.png',
-            mimeType: 'image/png',
-            kind: 'image',
-            sizeBytes: 110 * MB,
-            themeIds: ['t-christmas'],
-            tags: [
-              { id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' },
-              { id: 'tag-worksheet', name: 'Worksheet', createdAt: '2026-01-01T00:00:00Z' },
-            ],
-            lessonIds: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-03T00:00:00Z',
+            themeKeys: ['christmas'],
+            tagNames: ['Craft', 'Worksheet'],
           },
           {
-            id: 'a-freeze-game',
-            title: 'Christmas Freeze Dance',
-            notesMarkdown: 'Freeze when the music stops.',
-            filename: null,
-            relativePath: null,
-            mimeType: 'text/markdown',
-            kind: 'text',
-            sizeBytes: 0,
-            themeIds: ['t-christmas'],
-            tags: [{ id: 'tag-game', name: 'Game', createdAt: '2026-01-01T00:00:00Z' }],
-            lessonIds: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-02T00:00:00Z',
-          },
-          {
-            id: 'a-rain-pdf',
+            key: 'rain',
+            filename: 'raindrop.pdf',
+            sizeBytes: 2 * MB,
             title: 'Raindrop Counting Sheet',
             notesMarkdown: 'Count the raindrops.',
-            filename: 'raindrop.pdf',
-            relativePath: 'assets/a-rain-pdf/raindrop.pdf',
-            mimeType: 'application/pdf',
-            kind: 'pdf',
-            sizeBytes: 2 * MB,
-            themeIds: ['t-weather'],
-            tags: [{ id: 'tag-worksheet', name: 'Worksheet', createdAt: '2026-01-01T00:00:00Z' }],
-            lessonIds: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
+            themeKeys: ['weather'],
+            tagNames: ['Worksheet'],
+          },
+        ],
+        textAssets: [
+          {
+            key: 'freeze',
+            title: 'Christmas Freeze Dance',
+            notesMarkdown: 'Freeze when the music stops.',
+            themeKeys: ['christmas'],
+            tagNames: ['Game'],
           },
           {
-            id: 'a-unassigned-note',
+            key: 'stretches',
             title: 'Quick Stretches',
             notesMarkdown: 'Reach for the sky.',
-            filename: null,
-            relativePath: null,
-            mimeType: 'text/markdown',
-            kind: 'text',
-            sizeBytes: 0,
-            themeIds: [],
-            tags: [{ id: 'tag-warmup', name: 'Warmup', createdAt: '2026-01-01T00:00:00Z' }],
-            lessonIds: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
+            tagNames: ['Warmup'],
           },
         ],
       },
@@ -2674,12 +2061,11 @@ describe('Lesson-first linking (Link Existing Asset modal inside Lesson Detail)'
 
   it('defaults to Lesson first Theme, filters by Theme/Tag/Kind/Search, marks already-linked Assets, links selected Assets, auto-selects cover, and updates Bundle estimate', async () => {
     const user = userEvent.setup();
-    const adapter = createLinkModalAdapter();
-    render(App, { props: { adapter } });
+    const ctx = await renderLinkModalApp();
 
     // Open Christmas Circle Time and add it to the Bundle (currently 1 MB audio -> green tier, no cover)
     await user.click(await screen.findByText('Christmas Circle Time'));
-    await screen.findByTestId('asset-tile-a-jingle-audio');
+    await screen.findByTestId(`asset-tile-${ctx.assets.jingle.id}`);
 
     await user.click(screen.getByRole('button', { name: /add christmas circle time to bundle/i }));
     await user.click(screen.getByRole('button', { name: /toggle bundle drawer/i }));
@@ -2700,7 +2086,7 @@ describe('Lesson-first linking (Link Existing Asset modal inside Lesson Detail)'
     // Modal opens defaulting to Lesson's first Theme (Christmas)
     const dialog = await screen.findByRole('dialog', { name: /link existing asset/i });
     const scopeSelect = within(dialog).getByRole('combobox', { name: /theme scope/i });
-    expect(scopeSelect).toHaveValue('theme:t-christmas');
+    expect(scopeSelect).toHaveValue(`theme:${ctx.themes.christmas.id}`);
 
     // Shows Christmas Assets, NOT Weather or Unassigned
     await within(dialog).findByText('Star Flashcard');
@@ -2710,7 +2096,7 @@ describe('Lesson-first linking (Link Existing Asset modal inside Lesson Detail)'
     expect(within(dialog).queryByText('Quick Stretches')).not.toBeInTheDocument();
 
     // Already-linked Asset (Jingle Bells Audio) is clearly marked and its checkbox is disabled
-    const linkedRow = within(dialog).getByTestId('link-asset-row-a-jingle-audio');
+    const linkedRow = within(dialog).getByTestId(`link-asset-row-${ctx.assets.jingle.id}`);
     expect(within(linkedRow).getByText(/already linked/i)).toBeInTheDocument();
     const linkedCheckbox = within(linkedRow).getByRole('checkbox');
     expect(linkedCheckbox).toBeDisabled();
@@ -2724,8 +2110,8 @@ describe('Lesson-first linking (Link Existing Asset modal inside Lesson Detail)'
     });
     expect(within(dialog).getByText('Star Flashcard')).toBeInTheDocument();
 
-    // Select Star Flashcard (110 MB image)
-    const starRow = within(dialog).getByTestId('link-asset-row-a-star-img');
+    // Select Star Flashcard (110 MB sparse image)
+    const starRow = within(dialog).getByTestId(`link-asset-row-${ctx.assets.star.id}`);
     await user.click(within(starRow).getByRole('checkbox'));
 
     // Clear Tag filter, filter by Kind (Text) -> shows Christmas Freeze Dance, select it too
@@ -2735,7 +2121,7 @@ describe('Lesson-first linking (Link Existing Asset modal inside Lesson Detail)'
     await waitFor(() => {
       expect(within(dialog).queryByText('Star Flashcard')).not.toBeInTheDocument();
     });
-    const freezeRow = await within(dialog).findByTestId('link-asset-row-a-freeze-game');
+    const freezeRow = await within(dialog).findByTestId(`link-asset-row-${ctx.assets.freeze.id}`);
     await user.click(within(freezeRow).getByRole('checkbox'));
 
     // Switch scope to Unassigned -> shows Quick Stretches
@@ -2761,10 +2147,10 @@ describe('Lesson-first linking (Link Existing Asset modal inside Lesson Detail)'
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: /link existing asset/i })).not.toBeInTheDocument();
     });
-    const starTile = await screen.findByTestId('asset-tile-a-star-img');
+    const starTile = await screen.findByTestId(`asset-tile-${ctx.assets.star.id}`);
     expect(within(starTile).getByText(/^cover$/i)).toBeInTheDocument();
-    expect(screen.getByTestId('asset-tile-a-freeze-game')).toBeInTheDocument();
-    expect(screen.getByTestId('asset-tile-a-jingle-audio')).toBeInTheDocument();
+    expect(screen.getByTestId(`asset-tile-${ctx.assets.freeze.id}`)).toBeInTheDocument();
+    expect(screen.getByTestId(`asset-tile-${ctx.assets.jingle.id}`)).toBeInTheDocument();
 
     // Bundle size estimate updated from green (<100 MB) to amber (111 MB)
     await waitFor(() => {
@@ -2777,8 +2163,7 @@ describe('Lesson-first linking (Link Existing Asset modal inside Lesson Detail)'
 
   it('defaults Link Existing Asset modal scope to All when the open Lesson is Unassigned', async () => {
     const user = userEvent.setup();
-    const adapter = createLinkModalAdapter();
-    render(App, { props: { adapter } });
+    await renderLinkModalApp();
 
     await user.click(await screen.findByText('Loose Draft Lesson'));
     const dropZone = await screen.findByTestId('asset-drop-zone');
@@ -2795,128 +2180,50 @@ describe('Lesson-first linking (Link Existing Asset modal inside Lesson Detail)'
   });
 });
 
-describe('Text Assets, Asset Inspector Drawer, live sync & Vault deletion (Ticket 04)', () => {
-  function createTicket04Adapter() {
-    return new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/HolidayVault',
-          name: 'HolidayVault',
-          themeCount: 2,
-          lessonCount: 2,
-          assetCount: 2,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/HolidayVault',
-      themesByVault: {
-        '/Users/teacher/HolidayVault': [
-          {
-            id: 't-christmas',
-            name: 'Christmas',
-            icon: 'sparkles',
-            color: 'rose',
-            sortOrder: 0,
-            lessonCount: 2,
-            assetCount: 2,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: 't-music',
-            name: 'Music',
-            icon: 'music',
-            color: 'violet',
-            sortOrder: 1,
-            lessonCount: 0,
-            assetCount: 0,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
+describe('Text Assets, Asset Inspector Drawer, live sync & Vault deletion', () => {
+  function renderInspectorApp() {
+    return renderApp(App, {
+      vaultName: 'HolidayVault',
+      seed: {
+        themes: [
+          { key: 'christmas', name: 'Christmas', icon: 'sparkles', color: 'rose' },
+          { key: 'music', name: 'Music', icon: 'music', color: 'violet' },
         ],
-      },
-      lessonsByVault: {
-        '/Users/teacher/HolidayVault': [
+        lessons: [
+          { key: 'winter', title: 'Winter Crafts', themeKeys: ['christmas'] },
           {
-            id: 'l-jingle',
+            key: 'jingle',
             title: 'Jingle Bells Circle',
             aimsMarkdown: 'Sing together.',
-            coverAssetId: 'a-star',
-            themeIds: ['t-christmas'],
-            tags: [],
-            props: [],
-            assets: [
-              {
-                id: 'a-star',
-                title: 'scan_04_star.png',
-                notesMarkdown: '',
-                filename: 'scan_04_star.png',
-                relativePath: 'assets/a-star/scan_04_star.png',
-                mimeType: 'image/png',
-                kind: 'image',
-                sizeBytes: 32000,
-                isMissing: false,
-                themeIds: ['t-christmas'],
-                tags: [{ id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' }],
-                lessonIds: ['l-jingle', 'l-winter'],
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-              {
-                id: 'a-tree',
-                title: 'Tree Worksheet',
-                notesMarkdown: '',
-                filename: 'tree.pdf',
-                relativePath: 'assets/a-tree/tree.pdf',
-                mimeType: 'application/pdf',
-                kind: 'pdf',
-                sizeBytes: 12000,
-                isMissing: false,
-                themeIds: ['t-christmas'],
-                tags: [],
-                lessonIds: ['l-jingle'],
-                createdAt: '2026-01-01T00:01:00Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-02T00:00:00Z',
-          },
-          {
-            id: 'l-winter',
-            title: 'Winter Crafts',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: ['t-christmas'],
-            tags: [],
-            props: [],
-            assets: [
-              {
-                id: 'a-star',
-                title: 'scan_04_star.png',
-                notesMarkdown: '',
-                filename: 'scan_04_star.png',
-                relativePath: 'assets/a-star/scan_04_star.png',
-                mimeType: 'image/png',
-                kind: 'image',
-                sizeBytes: 32000,
-                isMissing: false,
-                themeIds: ['t-christmas'],
-                tags: [{ id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' }],
-                lessonIds: ['l-jingle', 'l-winter'],
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
+            themeKeys: ['christmas'],
           },
         ],
+        fileAssets: [
+          {
+            key: 'star',
+            filename: 'scan_04_star.png',
+            sizeBytes: 32000,
+            themeKeys: ['christmas'],
+            tagNames: ['Craft'],
+            lessonKeys: ['jingle', 'winter'],
+          },
+          {
+            key: 'tree',
+            filename: 'tree.pdf',
+            sizeBytes: 12000,
+            title: 'Tree Worksheet',
+            themeKeys: ['christmas'],
+            lessonKey: 'jingle',
+          },
+        ],
+        coverAssets: [{ lessonKey: 'jingle', assetKey: 'star' }],
       },
     });
   }
 
   it('creates Text Assets from Assets tab and Lesson detail, cancels without placeholder, and renders note-preview cards', async () => {
     const user = userEvent.setup();
-    const adapter = createTicket04Adapter();
-
-    render(App, { props: { adapter } });
+    const ctx = await renderInspectorApp();
 
     // Select Christmas Theme and switch to Assets tab
     const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
@@ -2931,7 +2238,9 @@ describe('Text Assets, Asset Inspector Drawer, live sync & Vault deletion (Ticke
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: /new text asset/i })).not.toBeInTheDocument();
     });
-    expect(await adapter.listAssets({ filter: { kind: 'all' } })).toHaveLength(2);
+    expect(
+      await ctx.vault.query({ op: 'listAssets', input: { filter: { kind: 'all' } } })
+    ).toHaveLength(2);
 
     // Open New Text Asset modal again and submit a standalone text Asset
     await user.click(screen.getByRole('button', { name: /new text asset/i }));
@@ -2980,9 +2289,7 @@ describe('Text Assets, Asset Inspector Drawer, live sync & Vault deletion (Ticke
 
   it('allows removing a pre-populated Lesson Theme when creating a Text Asset inside a Lesson', async () => {
     const user = userEvent.setup();
-    const adapter = createTicket04Adapter();
-
-    render(App, { props: { adapter } });
+    const ctx = await renderInspectorApp();
 
     // Open Jingle Bells Circle (in Theme Christmas) and open New Text Asset
     await user.click(await screen.findByText('Jingle Bells Circle'));
@@ -3002,22 +2309,25 @@ describe('Text Assets, Asset Inspector Drawer, live sync & Vault deletion (Ticke
       expect(screen.queryByRole('dialog', { name: /new text asset/i })).not.toBeInTheDocument();
     });
 
-    const allAssets = await adapter.listAssets({ filter: { kind: 'all' } });
+    const allAssets = await ctx.vault.query({
+      op: 'listAssets',
+      input: { filter: { kind: 'all' } },
+    });
     const created = allAssets.find((a) => a.title === 'Theme-Free Rhythm');
     expect(created).toBeDefined();
     expect(created?.themeIds).toEqual([]);
-    expect(created?.lessonIds).toEqual(['l-jingle']);
+    expect(created?.lessonIds).toEqual([ctx.lessons.jingle.id]);
   });
 
   it('opens slide-over Asset Inspector, live-syncs title/notes/Themes/Tags, jumps to Lessons, and warns on Vault deletion', async () => {
     const user = userEvent.setup();
-    const adapter = createTicket04Adapter();
-
-    render(App, { props: { adapter } });
+    const ctx = await renderInspectorApp();
+    const starId = ctx.assets.star.id;
+    const expectedTrashedFilePath = path.join(ctx.vaultInfo!.path, ctx.assets.star.relativePath!);
 
     // Switch to Assets tab and click scan_04_star.png -> opens slide-over Asset Inspector over grid
     await user.click(await screen.findByRole('tab', { name: /^Assets$/i }));
-    const card = await screen.findByTestId('asset-card-a-star');
+    const card = await screen.findByTestId(`asset-card-${starId}`);
     await user.click(within(card).getByRole('button', { name: /inspect scan_04_star\.png/i }));
 
     const inspector = await screen.findByRole('dialog', { name: /scan_04_star\.png/i });
@@ -3027,7 +2337,7 @@ describe('Text Assets, Asset Inspector Drawer, live sync & Vault deletion (Ticke
     // Shows file metadata, preview image, Open/Reveal, and Used in Lessons
     expect(within(inspector).getByRole('img', { name: /scan_04_star\.png/i })).toBeInTheDocument();
     expect(within(inspector).getByText('scan_04_star.png')).toBeInTheDocument();
-    expect(within(inspector).getByText('Jingle Bells Circle')).toBeInTheDocument();
+    expect(await within(inspector).findByText('Jingle Bells Circle')).toBeInTheDocument();
     expect(within(inspector).getByText('Winter Crafts')).toBeInTheDocument();
 
     // Edit display title (autosaves on blur) and add Markdown notes
@@ -3037,7 +2347,9 @@ describe('Text Assets, Asset Inspector Drawer, live sync & Vault deletion (Ticke
     fireEvent.blur(titleInput);
 
     await waitFor(() => {
-      expect(within(screen.getByTestId('asset-card-a-star')).getByText('Gold Star Template')).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId(`asset-card-${starId}`)).getByText('Gold Star Template')
+      ).toBeInTheDocument();
     });
 
     // Add notes in TipTap notes editor -> shows subtle Notes indicator badge on card
@@ -3049,15 +2361,17 @@ describe('Text Assets, Asset Inspector Drawer, live sync & Vault deletion (Ticke
 
     await waitFor(() => {
       expect(
-        within(screen.getByTestId('asset-card-a-star')).getByLabelText(/has notes/i)
+        within(screen.getByTestId(`asset-card-${starId}`)).getByLabelText(/has notes/i)
       ).toBeInTheDocument();
     });
 
-    // Add Music Theme and attach Holiday Tag inside Inspector
+    // Add Music Theme inside Inspector
     await user.click(within(inspector).getByRole('button', { name: /add theme/i }));
     await user.click(within(inspector).getByRole('menuitemcheckbox', { name: /music/i }));
     await waitFor(() => {
-      expect(within(screen.getByTestId('asset-card-a-star')).getByText('Music')).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId(`asset-card-${starId}`)).getByText('Music')
+      ).toBeInTheDocument();
     });
 
     // Click Jingle Bells Circle in Used in Lessons -> jumps straight to that Lesson with live-synced title
@@ -3069,130 +2383,71 @@ describe('Text Assets, Asset Inspector Drawer, live sync & Vault deletion (Ticke
     expect(await screen.findByText('Gold Star Template')).toBeInTheDocument();
 
     // Click Gold Star Template inside Lesson detail -> opens Inspector -> click Delete Asset
-    const starTile = screen.getByTestId('asset-tile-a-star');
+    const starTile = screen.getByTestId(`asset-tile-${starId}`);
     await user.click(within(starTile).getByRole('button', { name: /preview gold star template/i }));
     const inspectorAgain = await screen.findByRole('dialog', { name: /gold star template/i });
     await user.click(within(inspectorAgain).getByRole('button', { name: /delete asset/i }));
 
     // Delete confirmation dialog lists both Lessons currently using this Asset
     const deleteDialog = await screen.findByRole('dialog', { name: /delete asset/i });
-    expect(within(deleteDialog).getByText('Jingle Bells Circle')).toBeInTheDocument();
+    expect(await within(deleteDialog).findByText('Jingle Bells Circle')).toBeInTheDocument();
     expect(within(deleteDialog).getByText('Winter Crafts')).toBeInTheDocument();
 
-    // Confirm deletion -> trashes file, closes Inspector, removes from Lesson, prunes orphaned Craft tag
+    // Confirm deletion -> trashes real Vault file via FakeTrashAdapter, closes Inspector, removes from Lesson, prunes orphaned Craft tag
     await user.click(within(deleteDialog).getByRole('button', { name: /^delete asset$/i }));
     await waitFor(() => {
-      expect(screen.queryByTestId('asset-tile-a-star')).not.toBeInTheDocument();
+      expect(screen.queryByTestId(`asset-tile-${starId}`)).not.toBeInTheDocument();
     });
-    expect(adapter.getTrashedAssetIds()).toEqual(['a-star']);
-    expect(await adapter.listTags()).toEqual([]);
+    expect(await ctx.trashedPaths()).toEqual([expectedTrashedFilePath]);
+    expect(await ctx.vault.query({ op: 'listTags' })).toEqual([]);
   });
 });
 
-describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson & bulk Tag/Theme', () => {
-  function createBulkTestAdapter() {
-    return new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/InspirationVault',
-          name: 'InspirationVault',
-          themeCount: 2,
-          lessonCount: 1,
-          assetCount: 3,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/InspirationVault',
-      themesByVault: {
-        '/Users/teacher/InspirationVault': [
-          {
-            id: 't-christmas',
-            name: 'Christmas',
-            icon: 'sparkles',
-            color: 'rose',
-            sortOrder: 0,
-            lessonCount: 1,
-            assetCount: 2,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: 't-weather',
-            name: 'Weather',
-            icon: 'sun',
-            color: 'sky',
-            sortOrder: 1,
-            lessonCount: 0,
-            assetCount: 1,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
+describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson & atomic bulk Tag/Theme', () => {
+  function renderBulkTestApp() {
+    return renderApp(App, {
+      vaultName: 'InspirationVault',
+      seed: {
+        themes: [
+          { key: 'christmas', name: 'Christmas', icon: 'sparkles', color: 'rose' },
+          { key: 'weather', name: 'Weather', icon: 'sun', color: 'sky' },
         ],
-      },
-      lessonsByVault: {
-        '/Users/teacher/InspirationVault': [
+        lessons: [
           {
-            id: 'l-christmas-party',
+            key: 'christmasParty',
             title: 'Christmas Party Lesson',
             aimsMarkdown: 'Celebrate together.',
-            coverAssetId: null,
-            themeIds: ['t-christmas'],
-            tags: [],
-            props: [],
-            assets: [
-              {
-                id: 'a-tree-pdf',
-                title: 'Origami Paper Tree',
-                notesMarkdown: 'Fold along the gold dotted line.',
-                filename: 'scan_04_final.pdf',
-                relativePath: 'assets/a-tree-pdf/scan_04_final.pdf',
-                mimeType: 'application/pdf',
-                kind: 'pdf',
-                sizeBytes: 2048,
-                themeIds: ['t-christmas'],
-                tags: [
-                  { id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' },
-                  { id: 'tag-preschool', name: 'Preschool', createdAt: '2026-01-01T00:00:01Z' },
-                ],
-                createdAt: '2026-01-01T00:00:00Z',
-                updatedAt: '2026-01-04T00:00:00Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-04T00:00:00Z',
+            themeKeys: ['christmas'],
           },
         ],
-      },
-      assetsByVault: {
-        '/Users/teacher/InspirationVault': [
+        fileAssets: [
           {
-            id: 'a-freeze-game',
-            title: 'Christmas Freeze Dance',
-            notesMarkdown: 'Freeze whenever sleigh bells stop.',
-            filename: null,
-            relativePath: null,
-            mimeType: 'text/markdown',
-            kind: 'text',
-            sizeBytes: 0,
-            themeIds: ['t-christmas'],
-            tags: [{ id: 'tag-game', name: 'Game', createdAt: '2026-01-01T00:00:02Z' }],
-            lessonIds: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-03T00:00:00Z',
-          },
-          {
-            id: 'a-rain-audio',
+            key: 'rainAudio',
+            filename: 'raindrop_loop.mp3',
+            sizeBytes: 4096,
             title: 'Raindrop Rhythm Track',
             notesMarkdown: 'Soft rainfall loop.',
-            filename: 'raindrop_loop.mp3',
-            relativePath: 'assets/a-rain-audio/raindrop_loop.mp3',
-            mimeType: 'audio/mpeg',
-            kind: 'audio',
-            sizeBytes: 4096,
-            themeIds: ['t-weather'],
-            tags: [{ id: 'tag-song', name: 'Song', createdAt: '2026-01-01T00:00:03Z' }],
-            lessonIds: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-02T00:00:00Z',
+            themeKeys: ['weather'],
+            tagNames: ['Song'],
+          },
+          {
+            key: 'treePdf',
+            filename: 'scan_04_final.pdf',
+            sizeBytes: 2048,
+            title: 'Origami Paper Tree',
+            notesMarkdown: 'Fold along the gold dotted line.',
+            themeKeys: ['christmas'],
+            tagNames: ['Craft', 'Preschool'],
+            lessonKey: 'christmasParty',
+          },
+        ],
+        textAssets: [
+          {
+            key: 'freezeGame',
+            title: 'Christmas Freeze Dance',
+            notesMarkdown: 'Freeze whenever sleigh bells stop.',
+            themeKeys: ['christmas'],
+            tagNames: ['Game'],
           },
         ],
       },
@@ -3201,8 +2456,7 @@ describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson
 
   it('persists selection across Tag, kind, Unused, search, and view-mode changes and creates a Lesson with inherited Theme, ordered Assets, and union of Tags', async () => {
     const user = userEvent.setup();
-    const adapter = createBulkTestAdapter();
-    render(App, { props: { adapter } });
+    await renderBulkTestApp();
 
     const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
     await user.click(within(nav).getByRole('button', { name: /^Christmas$/i }));
@@ -3258,10 +2512,11 @@ describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson
     expect(screen.queryByTestId('asset-selection-bar')).not.toBeInTheDocument();
   });
 
-  it('links selected Assets idempotently via Add to Existing Lesson searchable picker and supports bulk Add Tags / Themes and Clear', async () => {
+  it('links selected Assets idempotently via Add to Existing Lesson searchable picker and supports atomic bulk Add Tags / Themes and Clear', async () => {
     const user = userEvent.setup();
-    const adapter = createBulkTestAdapter();
-    render(App, { props: { adapter } });
+    const ctx = await renderBulkTestApp();
+    const freezeId = ctx.assets.freezeGame.id;
+    const treeId = ctx.assets.treePdf.id;
 
     // Switch to All -> Assets tab
     await screen.findByText('Christmas Party Lesson');
@@ -3278,7 +2533,8 @@ describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson
     const selectionBar = await screen.findByTestId('asset-selection-bar');
     expect(within(selectionBar).getByText(/2 Assets selected/i)).toBeInTheDocument();
 
-    // Bulk Add Tags / Themes: add #Holiday tag and Weather theme
+    // Atomic bulk Add Tags / Themes: single bulkUpdateAssetMetadata mutation applies both #Holiday and Weather
+    const mutateSpy = vi.spyOn(ctx.vault, 'mutate');
     await user.click(within(selectionBar).getByRole('button', { name: /add tags \/ themes/i }));
     const bulkModal = await screen.findByRole('dialog', { name: /add tags & themes/i });
     const tagInput = within(bulkModal).getByLabelText(/add tags/i);
@@ -3290,11 +2546,23 @@ describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson
       expect(screen.queryByRole('dialog', { name: /add tags & themes/i })).not.toBeInTheDocument();
     });
 
+    expect(mutateSpy).toHaveBeenCalledTimes(1);
+    expect(mutateSpy).toHaveBeenCalledWith({
+      op: 'bulkUpdateAssetMetadata',
+      input: {
+        assetIds: [treeId, freezeId],
+        tagNames: ['Holiday'],
+        themeIds: [ctx.themes.weather.id],
+      },
+    });
+
     // Both cards now display #Holiday and Weather, and selection is preserved
-    const freezeCard = screen.getByTestId('asset-card-a-freeze-game');
+    const freezeCard = screen.getByTestId(`asset-card-${freezeId}`);
     expect(within(freezeCard).getByText('Holiday')).toBeInTheDocument();
     expect(within(freezeCard).getByText('Weather')).toBeInTheDocument();
-    expect(within(screen.getByTestId('asset-selection-bar')).getByText(/2 Assets selected/i)).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId('asset-selection-bar')).getByText(/2 Assets selected/i)
+    ).toBeInTheDocument();
 
     // Add to Existing Lesson… searchable picker
     await user.click(
@@ -3309,16 +2577,19 @@ describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson
       within(pickerDialog).getByRole('button', { name: /christmas party lesson/i })
     );
 
+    // Selection cleared and Freeze Dance now shows 1 Lesson (Origami Paper Tree remains 1 Lesson, not 2!)
     await waitFor(() => {
       expect(
         screen.queryByRole('dialog', { name: /add to existing lesson/i })
       ).not.toBeInTheDocument();
+      expect(screen.queryByTestId('asset-selection-bar')).not.toBeInTheDocument();
+      expect(
+        within(screen.getByTestId(`asset-card-${freezeId}`)).getByText('1 Lesson')
+      ).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId(`asset-card-${treeId}`)).getByText('1 Lesson')
+      ).toBeInTheDocument();
     });
-
-    // Selection cleared and Freeze Dance now shows 1 Lesson (Origami Paper Tree remains 1 Lesson, not 2!)
-    expect(screen.queryByTestId('asset-selection-bar')).not.toBeInTheDocument();
-    expect(within(screen.getByTestId('asset-card-a-freeze-game')).getByText('1 Lesson')).toBeInTheDocument();
-    expect(within(screen.getByTestId('asset-card-a-tree-pdf')).getByText('1 Lesson')).toBeInTheDocument();
 
     // Select an Asset again and click Clear
     await user.click(screen.getByRole('checkbox', { name: /select christmas freeze dance/i }));
@@ -3329,51 +2600,20 @@ describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson
 
   it('does not leak Lessons-tab activeTag into New Text Asset opened from the Assets tab', async () => {
     const user = userEvent.setup();
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/TagLeakVault',
-          name: 'TagLeakVault',
-          themeCount: 1,
-          lessonCount: 1,
-          assetCount: 0,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/TagLeakVault',
-      themesByVault: {
-        '/Users/teacher/TagLeakVault': [
+    const ctx = await renderApp(App, {
+      vaultName: 'TagLeakVault',
+      seed: {
+        themes: [{ key: 'christmas', name: 'Christmas', icon: 'sparkles', color: 'rose' }],
+        lessons: [
           {
-            id: 't-christmas',
-            name: 'Christmas',
-            icon: 'sparkles',
-            color: 'rose',
-            sortOrder: 0,
-            lessonCount: 1,
-            assetCount: 0,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-        ],
-      },
-      lessonsByVault: {
-        '/Users/teacher/TagLeakVault': [
-          {
-            id: 'l-jingle',
+            key: 'jingle',
             title: 'Jingle Bells Circle',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: ['t-christmas'],
-            tags: [{ id: 'tag-warmup', name: 'Warm-up', createdAt: '2026-01-01T00:00:00Z' }],
-            props: [],
-            assets: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
+            themeKeys: ['christmas'],
+            tags: ['Warm-up'],
           },
         ],
       },
     });
-
-    render(App, { props: { adapter } });
 
     // Select Lessons-tab Tag filter "Warm-up" by clicking its Tag pill on the Lesson card
     await user.click(await screen.findByRole('button', { name: /filter by tag warm-up/i }));
@@ -3392,7 +2632,10 @@ describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson
       expect(screen.queryByRole('dialog', { name: /new text asset/i })).not.toBeInTheDocument();
     });
 
-    const assets = await adapter.listAssets({ filter: { kind: 'all' } });
+    const assets = await ctx.vault.query({
+      op: 'listAssets',
+      input: { filter: { kind: 'all' } },
+    });
     expect(assets).toHaveLength(1);
     expect(assets[0].tags).toEqual([]);
   });
