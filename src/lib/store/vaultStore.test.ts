@@ -876,39 +876,43 @@ describe('VaultStore', () => {
 
     // Select first Theme and add small -> green (< 100 MB)
     await store.selectNav({ kind: 'theme', themeId: ctx.themes.senses.id });
-    await store.toggleLessonInBundle(store.lessons[0]);
-    expect(store.bundleItems.map((l) => l.id)).toEqual([ctx.lessons.small.id]);
-    expect(store.bundleSizeTier).toBe('green');
-    expect(store.bundleEstimate.totalBytes).toBeGreaterThanOrEqual(20 * MB);
-    expect(store.bundleEstimate.totalBytes).toBeLessThan(100 * MB);
+    expect(store.bundle.drawerOpen).toBe(false);
+    store.bundle.toggleDrawer();
+    expect(store.bundle.drawerOpen).toBe(true);
+    await store.bundle.toggleLesson(store.lessons[0]);
+    expect(store.bundle.items.map((l) => l.id)).toEqual([ctx.lessons.small.id]);
+    expect(store.bundle.lessonIds).toEqual([ctx.lessons.small.id]);
+    expect(store.bundle.sizeTier).toBe('green');
+    expect(store.bundle.estimate.totalBytes).toBeGreaterThanOrEqual(20 * MB);
+    expect(store.bundle.estimate.totalBytes).toBeLessThan(100 * MB);
 
     // Switch to second Theme and add medium -> amber (~130 MB)
     await store.selectNav({ kind: 'theme', themeId: ctx.themes.weather.id });
     const medium = store.lessons.find((l) => l.id === ctx.lessons.medium.id)!;
     const huge = store.lessons.find((l) => l.id === ctx.lessons.huge.id)!;
-    await store.toggleLessonInBundle(medium);
-    expect(store.bundleItems.map((l) => l.id)).toEqual([
+    await store.bundle.toggleLesson(medium);
+    expect(store.bundle.items.map((l) => l.id)).toEqual([
       ctx.lessons.small.id,
       ctx.lessons.medium.id,
     ]);
-    expect(store.bundleSizeTier).toBe('amber');
-    expect(store.bundleEstimate.totalBytes).toBeGreaterThanOrEqual(130 * MB);
-    expect(store.bundleEstimate.totalBytes).toBeLessThan(200 * MB);
+    expect(store.bundle.sizeTier).toBe('amber');
+    expect(store.bundle.estimate.totalBytes).toBeGreaterThanOrEqual(130 * MB);
+    expect(store.bundle.estimate.totalBytes).toBeLessThan(200 * MB);
 
     // Add huge -> red (> 200 MB) and reports missing Asset from real disk unlink
-    await store.toggleLessonInBundle(huge);
-    expect(store.bundleSizeTier).toBe('red');
-    expect(store.bundleEstimate.totalBytes).toBeGreaterThan(210 * MB);
-    expect(store.bundleEstimate.missingAssets).toHaveLength(1);
-    expect(store.bundleEstimate.missingAssets[0]).toMatchObject({
+    await store.bundle.toggleLesson(huge);
+    expect(store.bundle.sizeTier).toBe('red');
+    expect(store.bundle.estimate.totalBytes).toBeGreaterThan(210 * MB);
+    expect(store.bundle.estimate.missingAssets).toHaveLength(1);
+    expect(store.bundle.estimate.missingAssets[0]).toMatchObject({
       lessonId: ctx.lessons.huge.id,
       assetId: ctx.assets.missingPdf.id,
       filename: 'lost_cards.pdf',
     });
 
     // Reorder queue
-    store.reorderBundle([ctx.lessons.huge.id, ctx.lessons.small.id, ctx.lessons.medium.id]);
-    expect(store.bundleItems.map((l) => l.id)).toEqual([
+    store.bundle.reorder([ctx.lessons.huge.id, ctx.lessons.small.id, ctx.lessons.medium.id]);
+    expect(store.bundle.items.map((l) => l.id)).toEqual([
       ctx.lessons.huge.id,
       ctx.lessons.small.id,
       ctx.lessons.medium.id,
@@ -916,20 +920,23 @@ describe('VaultStore', () => {
 
     // Simulated disk error during Bundle export via withVaultFaults writes nothing to disk
     ctx.vault.setFault('exportBundleZip', 'Downloads folder is not writable');
-    const failedExport = await store.exportBundleZip();
+    const failedExport = await store.bundle.exportZip();
     expect(failedExport).toBeNull();
-    expect(store.bundleExportError).toBe('Downloads folder is not writable');
-    expect(store.lastBundleExport).toBeNull();
+    expect(store.bundle.exportError).toBe('Downloads folder is not writable');
+    expect(store.bundle.lastExport).toBeNull();
     expect(fs.readdirSync(ctx.paths.exportsDir)).toEqual([]);
+    store.bundle.clearExportError();
+    expect(store.bundle.exportError).toBeNull();
     ctx.vault.setFault('exportBundleZip', null);
 
     // Real export still succeeds even when red (> 200 MB), writing a real ZIP in queue order
-    const exported = await store.exportBundleZip();
+    const exported = await store.bundle.exportZip();
     expect(exported).not.toBeNull();
     expect(exported?.zipFilename).toBe('Week_Prep_2026-11-30.zip');
     expect(exported?.lessonCount).toBe(3);
     expect(exported?.assetCount).toBe(3);
     expect(exported?.missingAssets).toHaveLength(1);
+    expect(store.bundle.lastExport?.zipFilename).toBe('Week_Prep_2026-11-30.zip');
     expect(fs.existsSync(exported!.zipPath)).toBe(true);
     expect(readZipEntryNames(exported!.zipPath)).toEqual([
       '00_Weekly_Prop_Checklist.txt',
@@ -945,9 +952,10 @@ describe('VaultStore', () => {
     ctx.shell.queueFolderResponse(fallVaultInfo.path);
     await store.openExistingVault();
     expect(store.activeVault?.path).toBe(fallVaultInfo.path);
-    expect(store.bundleItems).toEqual([]);
-    expect(store.bundleEstimate.totalBytes).toBe(0);
-    expect(store.lastBundleExport).toBeNull();
+    expect(store.bundle.items).toEqual([]);
+    expect(store.bundle.drawerOpen).toBe(false);
+    expect(store.bundle.estimate.totalBytes).toBe(0);
+    expect(store.bundle.lastExport).toBeNull();
     expect(store.resolveAssetUrl('assets/example/test.pdf')).toContain(
       encodeURIComponent(`${fallVaultInfo.path}/assets/example/test.pdf`)
     );
@@ -968,14 +976,14 @@ describe('VaultStore', () => {
 
     const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
-    await store.toggleLessonInBundle(store.lessons[0]);
-    expect(store.bundleItems[0].coverAsset?.id).toBe(ctx.assets.leaf1.id);
+    await store.bundle.toggleLesson(store.lessons[0]);
+    expect(store.bundle.items[0].coverAsset?.id).toBe(ctx.assets.leaf1.id);
 
     await store.setLessonCoverAsset(ctx.lessons.autumn.id, ctx.assets.leaf2.id);
 
-    expect(store.bundleItems[0].coverAssetId).toBe(ctx.assets.leaf2.id);
-    expect(store.bundleItems[0].coverAsset?.id).toBe(ctx.assets.leaf2.id);
-    expect(store.bundleItems[0].coverAsset?.filename).toBe('leaf2.png');
+    expect(store.bundle.items[0].coverAssetId).toBe(ctx.assets.leaf2.id);
+    expect(store.bundle.items[0].coverAsset?.id).toBe(ctx.assets.leaf2.id);
+    expect(store.bundle.items[0].coverAsset?.filename).toBe('leaf2.png');
   });
 
   it('snapshots Lesson Themes on import, unlinks Assets with cover fallback, preserves Assets on Lesson/Theme deletion, and browses Assets across scopes', async () => {
@@ -1274,9 +1282,9 @@ describe('VaultStore', () => {
     await store.initialize();
 
     // Add lesson to Bundle and open it
-    await store.toggleLessonInBundle(store.lessons[0]);
-    const bytesBefore = store.bundleEstimate.totalBytes;
-    expect(store.bundleEstimate.assetCount).toBe(0);
+    await store.bundle.toggleLesson(store.lessons[0]);
+    const bytesBefore = store.bundle.estimate.totalBytes;
+    expect(store.bundle.estimate.assetCount).toBe(0);
 
     await store.openLesson(ctx.lessons.holiday.id);
     expect(store.activeLesson?.assets).toEqual([]);
@@ -1295,11 +1303,11 @@ describe('VaultStore', () => {
     ]);
     expect(store.activeLesson?.coverAsset?.id).toBe(ctx.assets.treePdf.id);
     expect(store.lessons[0]?.coverAsset?.id).toBe(ctx.assets.treePdf.id);
-    expect(store.bundleItems[0]?.coverAsset?.id).toBe(ctx.assets.treePdf.id);
+    expect(store.bundle.items[0]?.coverAsset?.id).toBe(ctx.assets.treePdf.id);
 
     // Bundle estimate updated with the newly linked 1 MB PDF
-    expect(store.bundleEstimate.assetCount).toBe(1);
-    expect(store.bundleEstimate.totalBytes).toBeGreaterThan(bytesBefore);
+    expect(store.bundle.estimate.assetCount).toBe(1);
+    expect(store.bundle.estimate.totalBytes).toBeGreaterThan(bytesBefore);
 
     // Assets list refreshed with updated lessonIds
     const refreshedPdf = store.assets.find((a) => a.id === ctx.assets.treePdf.id);
@@ -1349,19 +1357,19 @@ describe('VaultStore', () => {
     const emptyLesson = store.lessons.find((l) => l.id === ctx.lessons.empty.id)!;
     const withTextLesson = store.lessons.find((l) => l.id === ctx.lessons.withText.id)!;
 
-    await store.toggleLessonInBundle(emptyLesson);
-    const baselineBytes = store.bundleEstimate.totalBytes;
-    expect(store.bundleEstimate.assetCount).toBe(0);
-    expect(store.bundleEstimate.missingAssets).toEqual([]);
+    await store.bundle.toggleLesson(emptyLesson);
+    const baselineBytes = store.bundle.estimate.totalBytes;
+    expect(store.bundle.estimate.assetCount).toBe(0);
+    expect(store.bundle.estimate.missingAssets).toEqual([]);
 
-    store.clearBundle();
-    await store.toggleLessonInBundle(withTextLesson);
+    store.bundle.clear();
+    await store.bundle.toggleLesson(withTextLesson);
 
-    expect(store.bundleEstimate.assetCount).toBe(1);
-    expect(store.bundleEstimate.missingAssets).toHaveLength(1);
-    expect(store.bundleEstimate.missingAssets[0].filename).toBe('missing.mp3');
+    expect(store.bundle.estimate.assetCount).toBe(1);
+    expect(store.bundle.estimate.missingAssets).toHaveLength(1);
+    expect(store.bundle.estimate.missingAssets[0].filename).toBe('missing.mp3');
     // Must exceed baseline + binary file size (4096) due to text Asset nominal overhead + file notes
-    expect(store.bundleEstimate.totalBytes).toBeGreaterThan(baselineBytes + 4096);
+    expect(store.bundle.estimate.totalBytes).toBeGreaterThan(baselineBytes + 4096);
   });
 
   it('creates text Assets, inspects and live-syncs edits across Lessons, manages Themes/Tags, and deletes Assets with cleanup', async () => {
@@ -1523,8 +1531,8 @@ describe('VaultStore', () => {
 
     // Queue existing Lesson into Bundle so we can verify Bundle estimate refresh on linkSelectedAssetsToLesson
     const existingSummary = store.lessons.find((l) => l.id === existingLessonId)!;
-    await store.toggleLessonInBundle(existingSummary);
-    const initialBundleBytes = store.bundleEstimate.totalBytes;
+    await store.bundle.toggleLesson(existingSummary);
+    const initialBundleBytes = store.bundle.estimate.totalBytes;
 
     // Browse Christmas Assets and select across multiple filter switches
     await store.selectNav({ kind: 'theme', themeId: ctx.themes.christmas.id });
@@ -1618,7 +1626,7 @@ describe('VaultStore', () => {
     expect(linked).not.toBeNull();
     expect(linked?.assets.map((a) => a.id)).toEqual([sheetId, craftId]);
     expect(store.selectedAssetIds).toEqual([]);
-    expect(store.bundleEstimate.totalBytes).toBeGreaterThan(initialBundleBytes);
+    expect(store.bundle.estimate.totalBytes).toBeGreaterThan(initialBundleBytes);
 
     // Explicit clear & Vault switch clear selection
     store.toggleAssetSelection(gameId);
@@ -1670,18 +1678,18 @@ describe('VaultStore', () => {
     await store.setAssetThemes(ctx.assets.song.id, [ctx.themes.christmas.id]);
     expect(store.scopedAssetTags.map((t) => t.name)).toEqual([]);
 
-    // Add holiday to Bundle and edit song's notesMarkdown -> bundleEstimate refreshes immediately
+    // Add holiday to Bundle and edit song's notesMarkdown -> bundle.estimate refreshes immediately
     await store.linkAssetsToLesson(ctx.lessons.holiday.id, [ctx.assets.song.id]);
     await store.selectNav({ kind: 'all' });
-    await store.toggleLessonInBundle(store.lessons[0]);
-    const beforeBytes = store.bundleEstimate.totalBytes;
+    await store.bundle.toggleLesson(store.lessons[0]);
+    const beforeBytes = store.bundle.estimate.totalBytes;
 
     await store.updateAsset({
       id: ctx.assets.song.id,
       title: 'Jingle Bells Extended',
       notesMarkdown: 'Verse '.repeat(400),
     });
-    expect(store.bundleEstimate.totalBytes).toBeGreaterThan(beforeBytes);
+    expect(store.bundle.estimate.totalBytes).toBeGreaterThan(beforeBytes);
   });
 
   it('keeps queued Bundle items in sync across setLessonThemes, attachTagToLesson, detachTagFromLesson, and deleteTheme', async () => {
@@ -1699,26 +1707,26 @@ describe('VaultStore', () => {
     const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
-    await store.toggleLessonInBundle(store.lessons[0]);
-    expect(store.bundleItems[0].themeIds).toEqual([ctx.themes.autumn.id]);
-    expect(store.bundleItems[0].tags).toEqual([]);
+    await store.bundle.toggleLesson(store.lessons[0]);
+    expect(store.bundle.items[0].themeIds).toEqual([ctx.themes.autumn.id]);
+    expect(store.bundle.items[0].tags).toEqual([]);
 
     // setLessonThemes updates queued Bundle item
     await store.setLessonThemes(ctx.lessons.leaves.id, [ctx.themes.autumn.id, ctx.themes.music.id]);
-    expect(store.bundleItems[0].themeIds).toEqual([ctx.themes.autumn.id, ctx.themes.music.id]);
+    expect(store.bundle.items[0].themeIds).toEqual([ctx.themes.autumn.id, ctx.themes.music.id]);
 
     // attachTagToLesson updates queued Bundle item
     await store.attachTagToLesson(ctx.lessons.leaves.id, 'Outdoor');
-    expect(store.bundleItems[0].tags.map((t) => t.name)).toEqual(['Outdoor']);
-    const outdoorTagId = store.bundleItems[0].tags[0].id;
+    expect(store.bundle.items[0].tags.map((t) => t.name)).toEqual(['Outdoor']);
+    const outdoorTagId = store.bundle.items[0].tags[0].id;
 
     // detachTagFromLesson updates queued Bundle item
     await store.detachTagFromLesson(ctx.lessons.leaves.id, outdoorTagId);
-    expect(store.bundleItems[0].tags).toEqual([]);
+    expect(store.bundle.items[0].tags).toEqual([]);
 
     // deleteTheme removes deleted Theme ID from queued Bundle item
     await store.deleteTheme(ctx.themes.music.id);
-    expect(store.bundleItems[0].themeIds).toEqual([ctx.themes.autumn.id]);
+    expect(store.bundle.items[0].themeIds).toEqual([ctx.themes.autumn.id]);
   });
 
   it('updates non-active Bundle Lesson covers and auto-closes Asset Inspector on deleteAsset in 1 getVaultSnapshot call', async () => {
@@ -1748,10 +1756,10 @@ describe('VaultStore', () => {
     await store.initialize();
 
     // Queue Lesson in Bundle WITHOUT opening it as activeLesson
-    await store.toggleLessonInBundle(store.lessons[0]);
+    await store.bundle.toggleLesson(store.lessons[0]);
     expect(store.activeLesson).toBeNull();
-    expect(store.bundleItems[0].coverAsset?.id).toBe(ctx.assets.cover1.id);
-    const bytesBefore = store.bundleEstimate.totalBytes;
+    expect(store.bundle.items[0].coverAsset?.id).toBe(ctx.assets.cover1.id);
+    const bytesBefore = store.bundle.estimate.totalBytes;
 
     // Open cover1 in Asset Inspector
     await store.setActiveTab('assets');
@@ -1770,8 +1778,8 @@ describe('VaultStore', () => {
     );
     expect(store.inspectedAsset).toBeNull();
     expect(store.inspectedAssetLessons).toEqual([]);
-    expect(store.bundleItems[0].coverAsset?.id).toBe(ctx.assets.cover2.id);
-    expect(store.bundleEstimate.totalBytes).toBeLessThan(bytesBefore);
+    expect(store.bundle.items[0].coverAsset?.id).toBe(ctx.assets.cover2.id);
+    expect(store.bundle.estimate.totalBytes).toBeLessThan(bytesBefore);
     expect(store.activeVault?.assetCount).toBe(1);
   });
 
@@ -1942,8 +1950,8 @@ describe('VaultStore', () => {
     await store.setSearchQuery('Beat');
     store.toggleAssetSelection(ctx.assets.a1.id);
     await store.inspectAsset(store.assets[0]);
-    await store.toggleLessonInBundle(store.lessons[0]);
-    expect(store.bundleItems).toHaveLength(1);
+    await store.bundle.toggleLesson(store.lessons[0]);
+    expect(store.bundle.items).toHaveLength(1);
     expect(store.inspectedAsset).not.toBeNull();
 
     // Switch to Vault B -> onVaultReset fires and all state resets
@@ -1958,7 +1966,7 @@ describe('VaultStore', () => {
     expect(store.assetFilterKind).toBeNull();
     expect(store.selectedAssetIds).toEqual([]);
     expect(store.inspectedAsset).toBeNull();
-    expect(store.bundleItems).toEqual([]);
+    expect(store.bundle.items).toEqual([]);
 
     // Re-initialize with a missing saved vault -> resets all state and fires onVaultReset
     const missingPath = await ctx.bridge.setLastVaultPath('MissingVault');
@@ -2092,16 +2100,16 @@ describe('VaultStore', () => {
     const l2Summary = store.lessons.find((l) => l.id === ctx.lessons.l2.id)!;
     const a1 = store.assets.find((a) => a.id === ctx.assets.a1.id)!;
 
-    // Start a snapshot while activeLesson=null, inspectedAsset=null, bundleItems=[]
+    // Start a snapshot while activeLesson=null, inspectedAsset=null, bundle.items=[]
     holdNextSnapshot = true;
     const inFlightOpen = store.setAssetFilterKind('text');
 
     // Concurrently open Lesson, open Inspector, and queue + reorder Bundle
     await store.openLesson(ctx.lessons.l1.id);
     await store.inspectAsset(a1);
-    await store.toggleLessonInBundle(l1Summary);
-    await store.toggleLessonInBundle(l2Summary);
-    store.reorderBundle([l2Summary.id, l1Summary.id]);
+    await store.bundle.toggleLesson(l1Summary);
+    await store.bundle.toggleLesson(l2Summary);
+    store.bundle.reorder([l2Summary.id, l1Summary.id]);
 
     // Release the in-flight snapshot -> must NOT clobber newer local focus/bundle state
     expect(gates).toHaveLength(1);
@@ -2110,14 +2118,14 @@ describe('VaultStore', () => {
 
     expect(store.activeLesson?.id).toBe(ctx.lessons.l1.id);
     expect(store.inspectedAsset?.id).toBe(a1.id);
-    expect(store.bundleItems.map((l) => l.id)).toEqual([l2Summary.id, l1Summary.id]);
+    expect(store.bundle.items.map((l) => l.id)).toEqual([l2Summary.id, l1Summary.id]);
 
     // Inverse: start a snapshot while Lesson + Inspector are open, then close both while in flight
     holdNextSnapshot = true;
     const inFlightClose = store.setAssetFilterKind(null);
     store.closeLesson();
     store.closeAssetInspector();
-    store.clearBundle();
+    store.bundle.clear();
 
     expect(gates).toHaveLength(1);
     gates.shift()!();
@@ -2125,7 +2133,7 @@ describe('VaultStore', () => {
 
     expect(store.activeLesson).toBeNull();
     expect(store.inspectedAsset).toBeNull();
-    expect(store.bundleItems).toEqual([]);
+    expect(store.bundle.items).toEqual([]);
   });
 
   it('applies optimistic ordering for reorderThemes and reorderProps and rolls back cleanly on injected faults', async () => {
