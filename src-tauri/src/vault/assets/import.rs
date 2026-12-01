@@ -35,7 +35,7 @@ pub struct ImportAssetsResult {
     pub trashed_original_count: usize,
 }
 
-pub(crate) fn split_filename(filename: &str) -> (&str, Option<&str>) {
+pub(in crate::vault) fn split_filename(filename: &str) -> (&str, Option<&str>) {
     if let Some(dot_idx) = filename.rfind('.') {
         if dot_idx > 0 && dot_idx + 1 < filename.len() {
             return (&filename[..dot_idx], Some(&filename[dot_idx + 1..]));
@@ -110,7 +110,7 @@ impl Vault {
     /// Idempotent disk migration on Vault open: relocates legacy `assets/<lesson_id>/<filename>`
     /// files into asset-scoped `assets/<asset_id>/<filename>` folders, updates `relative_path`,
     /// cleans up empty legacy folders, and tolerates externally missing files cleanly.
-    pub(crate) fn migrate_legacy_asset_paths(&self) -> Result<(), VaultError> {
+    pub(in crate::vault) fn migrate_legacy_asset_paths(&self) -> Result<(), VaultError> {
         let rows: Vec<(String, String, String)> = {
             let mut stmt = self.conn.prepare(
                 "SELECT id, filename, relative_path
@@ -359,7 +359,7 @@ impl Vault {
 }
 
 #[cfg(test)]
-pub(crate) fn import_lesson_files(
+pub(in crate::vault) fn import_lesson_files(
     vault: &mut Vault,
     lesson_id: &str,
     source_paths: &[PathBuf],

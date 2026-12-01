@@ -42,74 +42,58 @@ fn ensure_lesson_exists(conn: &Connection, lesson_id: &str) -> Result<(), VaultE
     Ok(())
 }
 
-pub(crate) fn list_props_on_conn(
-    conn: &Connection,
-    lesson_id: &str,
-) -> Result<Vec<PropItem>, VaultError> {
-    let mut stmt = conn.prepare(
-        "SELECT id, lesson_id, label, sort_order, created_at
-         FROM props
-         WHERE lesson_id = ?1
-         ORDER BY sort_order ASC, created_at ASC",
-    )?;
-
-    let rows = stmt.query_map(params![lesson_id], |row| {
-        Ok(PropItem {
-            id: row.get(0)?,
-            lesson_id: row.get(1)?,
-            label: row.get(2)?,
-            sort_order: row.get(3)?,
-            created_at: row.get(4)?,
-        })
-    })?;
-
-    rows.collect::<Result<Vec<PropItem>, _>>()
-        .map_err(VaultError::from)
-}
-
-pub(crate) fn add_prop_on_conn(
-    conn: &Connection,
-    lesson_id: &str,
-    label: &str,
-) -> Result<PropItem, VaultError> {
-    let label = normalize_label(label)?;
-    ensure_lesson_exists(conn, lesson_id)?;
-
-    let id = Uuid::new_v4().to_string();
-    let now = Utc::now().to_rfc3339();
-    let next_order: i64 = conn.query_row(
-        "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM props WHERE lesson_id = ?1",
-        params![lesson_id],
-        |row| row.get(0),
-    )?;
-
-    conn.execute(
-        "INSERT INTO props (id, lesson_id, label, sort_order, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![id, lesson_id, label, next_order, now],
-    )?;
-    conn.execute(
-        "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
-        params![now, lesson_id],
-    )?;
-
-    Ok(PropItem {
-        id,
-        lesson_id: lesson_id.to_string(),
-        label,
-        sort_order: next_order,
-        created_at: now,
-    })
-}
-
 impl Vault {
-    #[allow(dead_code)]
-    pub(crate) fn list_props(&self, lesson_id: &str) -> Result<Vec<PropItem>, VaultError> {
-        list_props_on_conn(&self.conn, lesson_id)
+    pub(super) fn list_props(&self, lesson_id: &str) -> Result<Vec<PropItem>, VaultError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, lesson_id, label, sort_order, created_at
+             FROM props
+             WHERE lesson_id = ?1
+             ORDER BY sort_order ASC, created_at ASC",
+        )?;
+
+        let rows = stmt.query_map(params![lesson_id], |row| {
+            Ok(PropItem {
+                id: row.get(0)?,
+                lesson_id: row.get(1)?,
+                label: row.get(2)?,
+                sort_order: row.get(3)?,
+                created_at: row.get(4)?,
+            })
+        })?;
+
+        rows.collect::<Result<Vec<PropItem>, _>>()
+            .map_err(VaultError::from)
     }
 
     pub fn add_prop(&self, lesson_id: &str, label: &str) -> Result<PropItem, VaultError> {
-        add_prop_on_conn(&self.conn, lesson_id, label)
+        let label = normalize_label(label)?;
+        ensure_lesson_exists(&self.conn, lesson_id)?;
+
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let next_order: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM props WHERE lesson_id = ?1",
+            params![lesson_id],
+            |row| row.get(0),
+        )?;
+
+        self.conn.execute(
+            "INSERT INTO props (id, lesson_id, label, sort_order, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, lesson_id, label, next_order, now],
+        )?;
+        self.conn.execute(
+            "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
+            params![now, lesson_id],
+        )?;
+
+        Ok(PropItem {
+            id,
+            lesson_id: lesson_id.to_string(),
+            label,
+            sort_order: next_order,
+            created_at: now,
+        })
     }
 
     pub fn update_prop(&self, id: &str, label: &str) -> Result<PropItem, VaultError> {
