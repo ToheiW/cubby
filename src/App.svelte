@@ -1,8 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
-  // TEMPORARY SHIM — delete in Ticket 07
-  import type { VaultAdapter } from '$lib/adapter/vaultAdapter';
   import type { VaultClient } from '$lib/adapter/vaultClient';
   import AppShell from '$lib/components/AppShell.svelte';
   import VaultPicker from '$lib/components/VaultPicker.svelte';
@@ -11,14 +9,11 @@
   interface Props {
     vault?: VaultClient;
     shell?: DesktopShellAdapter;
-    /** TEMPORARY SHIM — delete in Ticket 07 once App.test.ts migrates onto { vault, shell }. */
-    adapter?: VaultAdapter;
   }
 
-  let { vault, shell, adapter }: Props = $props();
+  let { vault, shell }: Props = $props();
 
-  const vaultStore = (() =>
-    adapter ? createVaultStore(adapter) : createVaultStore({ vault, shell }))();
+  const vaultStore = (() => createVaultStore({ vault, shell }))();
 
   onMount(() => {
     void vaultStore.initialize();

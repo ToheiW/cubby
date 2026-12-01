@@ -6,7 +6,7 @@ import App from '../App.svelte';
 import { createVaultStore } from '$lib/store/vaultStore.svelte';
 import { createTestVault, renderApp } from './testVaultHarness';
 
-describe('VaultStore over real StdioVaultClient + MockDesktopShellAdapter (Ticket 04 seam cutover)', () => {
+describe('VaultStore over real StdioVaultClient + MockDesktopShellAdapter', () => {
   it('initializes from real Rust VaultSession and passes explicit activeVault.path to shell.resolveAssetUrl across Vault switches', async () => {
     const ctx = await createTestVault({
       vaultName: 'VaultAlpha',
@@ -151,7 +151,10 @@ describe('VaultStore over real StdioVaultClient + MockDesktopShellAdapter (Ticke
 
     // Copy import via native picker -> queues pendingTrashOriginals, leaves original untouched
     ctx.shell.queueFileResponse([copySrc]);
-    const copyResult = await store.pickAndImportAssets(ctx.lessons.lesson.id, false);
+    const copyResult = await store.pickAndImportFileAssets({
+      lessonId: ctx.lessons.lesson.id,
+      moveOriginals: false,
+    });
     expect(copyResult?.assets).toHaveLength(1);
     expect(store.pendingTrashOriginals?.originalPaths).toEqual([copySrc]);
     expect(await ctx.trashedPaths()).toEqual([]);
@@ -162,8 +165,12 @@ describe('VaultStore over real StdioVaultClient + MockDesktopShellAdapter (Ticke
     expect(store.pendingTrashOriginals).toBeNull();
     expect(await ctx.trashedPaths()).toEqual([copySrc]);
 
-    // Move import via importAssets convenience wrapper -> delegates to importFileAssets with moveOriginals
-    const moveResult = await store.importAssets(ctx.lessons.lesson.id, [moveSrc], true);
+    // Move import via importFileAssets with moveOriginals
+    const moveResult = await store.importFileAssets({
+      lessonId: ctx.lessons.lesson.id,
+      sourcePaths: [moveSrc],
+      moveOriginals: true,
+    });
     expect(moveResult?.trashedOriginalCount).toBe(1);
     expect(await ctx.trashedPaths()).toEqual([copySrc, moveSrc]);
 
@@ -185,7 +192,7 @@ describe('VaultStore over real StdioVaultClient + MockDesktopShellAdapter (Ticke
   });
 });
 
-describe('App root over real StdioVaultClient + MockDesktopShellAdapter (Ticket 04 seam cutover)', () => {
+describe('App root over real StdioVaultClient + MockDesktopShellAdapter', () => {
   it('mounts <App {vault, shell} /> via renderApp, resolves cover URL from explicit vaultRoot, and persists real UI mutations', async () => {
     const user = userEvent.setup();
     const ctx = await renderApp(App, {

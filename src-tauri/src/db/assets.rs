@@ -833,131 +833,6 @@ impl Database {
         Ok(updated)
     }
 
-    pub fn bulk_add_asset_tags(
-        &mut self,
-        asset_ids: &[String],
-        tag_names: &[String],
-    ) -> Result<Vec<Asset>, DbError> {
-        let unique_asset_ids = dedup_ids(asset_ids);
-        if unique_asset_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let mut normalized_names: Vec<String> = Vec::new();
-        for raw in tag_names {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if !normalized_names
-                .iter()
-                .any(|existing| existing.eq_ignore_ascii_case(trimmed))
-            {
-                normalized_names.push(trimmed.to_string());
-            }
-        }
-        if normalized_names.is_empty() {
-            return Err(DbError::Validation(
-                "Provide at least one Tag name.".to_string(),
-            ));
-        }
-
-        for asset_id in &unique_asset_ids {
-            let _ = self.get_asset(asset_id)?;
-        }
-
-        let now = Utc::now().to_rfc3339();
-        let tx = self.conn_mut().transaction()?;
-
-        let mut resolved_tag_ids = Vec::with_capacity(normalized_names.len());
-        for name in &normalized_names {
-            let existing_tag_id: Option<String> = tx
-                .query_row(
-                    "SELECT id FROM tags WHERE name = ?1 COLLATE NOCASE",
-                    params![name],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let tag_id = match existing_tag_id {
-                Some(id) => id,
-                None => {
-                    let new_id = Uuid::new_v4().to_string();
-                    tx.execute(
-                        "INSERT INTO tags (id, name, created_at) VALUES (?1, ?2, ?3)",
-                        params![new_id, name, now],
-                    )?;
-                    new_id
-                }
-            };
-            resolved_tag_ids.push(tag_id);
-        }
-
-        for asset_id in &unique_asset_ids {
-            for tag_id in &resolved_tag_ids {
-                tx.execute(
-                    "INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) VALUES (?1, ?2)",
-                    params![asset_id, tag_id],
-                )?;
-            }
-            tx.execute(
-                "UPDATE assets SET updated_at = ?1 WHERE id = ?2",
-                params![now, asset_id],
-            )?;
-        }
-
-        tx.commit()?;
-
-        let mut updated = Vec::with_capacity(unique_asset_ids.len());
-        for asset_id in &unique_asset_ids {
-            updated.push(self.get_asset(asset_id)?);
-        }
-        Ok(updated)
-    }
-
-    pub fn bulk_add_asset_themes(
-        &mut self,
-        asset_ids: &[String],
-        theme_ids: &[String],
-    ) -> Result<Vec<Asset>, DbError> {
-        let unique_asset_ids = dedup_ids(asset_ids);
-        if unique_asset_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let unique_theme_ids = dedup_ids(theme_ids);
-        if unique_theme_ids.is_empty() {
-            return Err(DbError::Validation(
-                "Select at least one Theme.".to_string(),
-            ));
-        }
-
-        for asset_id in &unique_asset_ids {
-            let _ = self.get_asset(asset_id)?;
-        }
-
-        let now = Utc::now().to_rfc3339();
-        let tx = self.conn_mut().transaction()?;
-        for asset_id in &unique_asset_ids {
-            for theme_id in &unique_theme_ids {
-                tx.execute(
-                    "INSERT OR IGNORE INTO asset_themes (asset_id, theme_id) VALUES (?1, ?2)",
-                    params![asset_id, theme_id],
-                )?;
-            }
-            tx.execute(
-                "UPDATE assets SET updated_at = ?1 WHERE id = ?2",
-                params![now, asset_id],
-            )?;
-        }
-        tx.commit()?;
-
-        let mut updated = Vec::with_capacity(unique_asset_ids.len());
-        for asset_id in &unique_asset_ids {
-            updated.push(self.get_asset(asset_id)?);
-        }
-        Ok(updated)
-    }
-
     pub fn link_assets_to_lesson(
         &mut self,
         lesson_id: &str,
@@ -1767,32 +1642,49 @@ mod tests {
 
         // Validation & NotFound checks
         assert!(matches!(
-            db.bulk_add_asset_tags(&[a1.id.clone()], &["   ".to_string()]),
+            db.bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+                asset_ids: vec![a1.id.clone()],
+                tag_names: vec!["   ".to_string()],
+                theme_ids: vec![],
+            }),
             Err(DbError::Validation(_))
         ));
         assert!(matches!(
-            db.bulk_add_asset_tags(&["missing".to_string()], &["Craft".to_string()]),
+            db.bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+                asset_ids: vec!["missing".to_string()],
+                tag_names: vec!["Craft".to_string()],
+                theme_ids: vec![],
+            }),
             Err(DbError::NotFound(_))
         ));
         assert!(matches!(
-            db.bulk_add_asset_themes(&[a1.id.clone()], &[]),
+            db.bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+                asset_ids: vec![a1.id.clone()],
+                tag_names: vec![],
+                theme_ids: vec![],
+            }),
             Err(DbError::Validation(_))
         ));
         assert!(matches!(
-            db.bulk_add_asset_themes(&["missing".to_string()], &[christmas.id.clone()]),
+            db.bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+                asset_ids: vec!["missing".to_string()],
+                tag_names: vec![],
+                theme_ids: vec![christmas.id.clone()],
+            }),
             Err(DbError::NotFound(_))
         ));
 
         // Bulk add tags (including case-variant duplicate)
         let tagged = db
-            .bulk_add_asset_tags(
-                &[a1.id.clone(), a2.id.clone()],
-                &[
+            .bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+                asset_ids: vec![a1.id.clone(), a2.id.clone()],
+                tag_names: vec![
                     "  Holiday  ".to_string(),
                     "Craft".to_string(),
                     "holiday".to_string(),
                 ],
-            )
+                theme_ids: vec![],
+            })
             .expect("bulk add tags");
         assert_eq!(tagged.len(), 2);
         for asset in &tagged {
@@ -1805,10 +1697,11 @@ mod tests {
 
         // Bulk add themes (a1 already has christmas -> idempotent, adds winter to both, christmas to a2)
         let themed = db
-            .bulk_add_asset_themes(
-                &[a1.id.clone(), a2.id.clone()],
-                &[christmas.id.clone(), winter.id.clone()],
-            )
+            .bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+                asset_ids: vec![a1.id.clone(), a2.id.clone()],
+                tag_names: vec![],
+                theme_ids: vec![christmas.id.clone(), winter.id.clone()],
+            })
             .expect("bulk add themes");
         assert_eq!(themed.len(), 2);
         assert_eq!(
