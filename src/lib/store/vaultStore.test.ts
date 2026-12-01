@@ -1,79 +1,174 @@
-import { describe, expect, it } from 'vitest';
-import { InMemoryVaultAdapter } from '$lib/adapter/inMemoryVaultAdapter';
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import type { VaultInfo } from '$lib/types';
+import { createTestVault, type TestVaultContext } from '../../test/testVaultHarness';
 import { createVaultStore } from './vaultStore.svelte';
+
+const MB = 1024 * 1024;
+
+/**
+ * Creates and optionally populates an additional real Vault folder inside the active
+ * `vault_test_bridge` TempDir session, then restores the previously active Vault and
+ * `VaultConfigStore` pointer.
+ */
+async function createSecondaryVault(
+  ctx: TestVaultContext,
+  vaultName: string,
+  populate?: () => Promise<void>
+): Promise<VaultInfo> {
+  const previousVaultPath = ctx.vaultInfo?.path ?? null;
+  const secondaryPath = path.join(ctx.paths.vaultsDir, vaultName);
+  const created = await ctx.bridge.session({ op: 'createVault', path: secondaryPath });
+  if (populate) {
+    await populate();
+  }
+  const refreshed = await ctx.bridge.session({ op: 'openVault', path: created.path });
+  if (previousVaultPath) {
+    await ctx.bridge.session({ op: 'openVault', path: previousVaultPath });
+  }
+  return refreshed;
+}
+
+/**
+ * Reads entry names directly from a real `.zip` file's central directory on disk,
+ * verifying ZIP local-file magic bytes and exact archive ordering without external deps.
+ */
+function readZipEntryNames(zipPath: string): string[] {
+  const bytes = fs.readFileSync(zipPath);
+  expect(bytes.length).toBeGreaterThan(22);
+  // Standard ZIP local file header magic: PK\x03\x04
+  expect(bytes[0]).toBe(0x50);
+  expect(bytes[1]).toBe(0x4b);
+  expect(bytes[2]).toBe(0x03);
+  expect(bytes[3]).toBe(0x04);
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const minEocdOffset = Math.max(0, bytes.length - 65_557);
+  let eocdOffset = -1;
+  for (let offset = bytes.length - 22; offset >= minEocdOffset; offset--) {
+    if (view.getUint32(offset, true) === 0x06054b50) {
+      eocdOffset = offset;
+      break;
+    }
+  }
+  if (eocdOffset === -1) {
+    throw new Error(`End-of-Central-Directory record not found in ${zipPath}`);
+  }
+
+  const totalEntries = view.getUint16(eocdOffset + 10, true);
+  const cdOffset = view.getUint32(eocdOffset + 16, true);
+  const decoder = new TextDecoder('utf-8');
+  const names: string[] = [];
+
+  let pos = cdOffset;
+  for (let i = 0; i < totalEntries; i++) {
+    if (view.getUint32(pos, true) !== 0x02014b50) {
+      throw new Error(`Invalid Central Directory header at offset ${pos} in ${zipPath}`);
+    }
+    const nameLen = view.getUint16(pos + 28, true);
+    const extraLen = view.getUint16(pos + 30, true);
+    const commentLen = view.getUint16(pos + 32, true);
+    names.push(decoder.decode(bytes.subarray(pos + 46, pos + 46 + nameLen)));
+    pos += 46 + nameLen + extraLen + commentLen;
+  }
+
+  return names;
+}
 
 describe('VaultStore', () => {
   it('shows the vault picker on first launch when no vault is saved', async () => {
-    const adapter = new InMemoryVaultAdapter();
-    const store = createVaultStore(adapter);
+    const ctx = await createTestVault({ createVault: false });
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
 
     await store.initialize();
 
     expect(store.status).toBe('picker');
     expect(store.activeVault).toBeNull();
     expect(store.missingVaultPath).toBeNull();
+    expect(store.errorMessage).toBeNull();
+    expect(store.resolveAssetUrl('assets/example/poster.png')).toBe('');
   });
 
   it('auto-opens the last active vault on startup when it still exists', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/TeachingVault',
-          name: 'TeachingVault',
-          themeCount: 2,
-          lessonCount: 5,
-          assetCount: 12,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/TeachingVault',
+    const ctx = await createTestVault({
+      vaultName: 'TeachingVault',
+      seed: {
+        themes: [
+          { key: 'senses', name: 'The Senses', icon: 'ear', color: 'amber' },
+          { key: 'weather', name: 'Weather', icon: 'sun', color: 'sky' },
+        ],
+        lessons: [
+          { key: 'l1', title: 'Sound Matching', themeKeys: ['senses'] },
+          { key: 'l2', title: 'Rainstorm Rhythm', themeKeys: ['weather'] },
+          { key: 'l3', title: 'Texture Box', themeKeys: ['senses'] },
+        ],
+        textAssets: [{ key: 'a1', title: 'Freeze Game', themeKeys: ['senses'] }],
+        fileAssets: [
+          { key: 'a2', filename: 'cards.pdf', content: '%PDF-1.4', lessonKey: 'l1' },
+        ],
+      },
     });
-    const store = createVaultStore(adapter);
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
 
     await store.initialize();
 
     expect(store.status).toBe('ready');
-    expect(store.activeVault?.name).toBe('TeachingVault');
-    expect(store.activeVault?.lessonCount).toBe(5);
+    expect(store.activeVault).toEqual({
+      path: ctx.vaultInfo!.path,
+      name: 'TeachingVault',
+      themeCount: 2,
+      lessonCount: 3,
+      assetCount: 2,
+    });
   });
 
   it('falls back to the picker with a missing path notice when the saved vault no longer exists', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [],
-      lastVaultPath: '/Users/teacher/MovedVault',
-    });
-    const store = createVaultStore(adapter);
+    const ctx = await createTestVault({ createVault: false });
+    const missingPath = await ctx.bridge.setLastVaultPath('MovedVault');
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
 
     await store.initialize();
 
     expect(store.status).toBe('picker');
     expect(store.activeVault).toBeNull();
-    expect(store.missingVaultPath).toBe('/Users/teacher/MovedVault');
+    expect(store.missingVaultPath).toBe(missingPath);
     expect(store.errorMessage).toBeNull();
   });
 
   it('surfaces the actual startup error instead of missing-folder notice when opening the saved vault fails', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      startupError: {
-        path: '/Users/teacher/CorruptVault',
-        message: 'Database error: file is not a database',
-      },
-    });
-    const store = createVaultStore(adapter);
+    const ctx = await createTestVault({ createVault: false });
+    const corruptPath = await ctx.bridge.writeCorruptVault('CorruptVault', 'corruptDb');
+    await ctx.bridge.setLastVaultPath(corruptPath);
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
 
     await store.initialize();
 
     expect(store.status).toBe('picker');
     expect(store.activeVault).toBeNull();
     expect(store.missingVaultPath).toBeNull();
-    expect(store.errorMessage).toContain('/Users/teacher/CorruptVault');
-    expect(store.errorMessage).toContain('Database error: file is not a database');
+    expect(store.errorMessage).toContain(corruptPath);
+    expect(store.errorMessage).toMatch(/database error/i);
+
+    // Also verify missing vault.db inside an existing folder surfaces an error (not missing-folder)
+    const missingDbPath = await ctx.bridge.writeCorruptVault('EmptyFolder', 'missingDb');
+    await ctx.bridge.setLastVaultPath(missingDbPath);
+
+    await store.initialize();
+
+    expect(store.status).toBe('picker');
+    expect(store.activeVault).toBeNull();
+    expect(store.missingVaultPath).toBeNull();
+    expect(store.errorMessage).toContain(missingDbPath);
+    expect(store.errorMessage).toMatch(/missing vault\.db/i);
   });
 
   it('creates a brand-new empty vault when the user chooses a folder', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      folderResponses: ['/Users/teacher/SpringVault'],
-    });
-    const store = createVaultStore(adapter);
+    const ctx = await createTestVault({ createVault: false });
+    const springVaultPath = path.join(ctx.paths.vaultsDir, 'SpringVault');
+    ctx.shell.queueFolderResponse(springVaultPath);
+
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
     const created = await store.createNewVault();
@@ -81,101 +176,130 @@ describe('VaultStore', () => {
     expect(created).toBe(true);
     expect(store.status).toBe('ready');
     expect(store.activeVault).toEqual({
-      path: '/Users/teacher/SpringVault',
+      path: springVaultPath,
       name: 'SpringVault',
       themeCount: 0,
       lessonCount: 0,
       assetCount: 0,
     });
-    expect(adapter.getLastVaultPath()).toBe('/Users/teacher/SpringVault');
+    expect(fs.existsSync(path.join(springVaultPath, 'vault.db'))).toBe(true);
+
+    // Verify VaultConfigStore persisted lastVaultPath by reopening in a fresh VaultStore
+    const reopenedStore = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
+    await reopenedStore.initialize();
+    expect(reopenedStore.status).toBe('ready');
+    expect(reopenedStore.activeVault?.path).toBe(springVaultPath);
   });
 
-  it('switches to another existing vault without restarting', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/VaultA',
-          name: 'VaultA',
-          themeCount: 1,
-          lessonCount: 3,
-          assetCount: 4,
-        },
-        {
-          path: '/Users/teacher/VaultB',
-          name: 'VaultB',
-          themeCount: 4,
-          lessonCount: 9,
-          assetCount: 18,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/VaultA',
-      folderResponses: ['/Users/teacher/VaultB'],
+  it('switches to another existing vault without restarting and updates stateless asset URLs', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'VaultA',
+      seed: {
+        themes: [{ key: 'senses', name: 'The Senses', icon: 'ear', color: 'amber' }],
+        lessons: [{ key: 'sound', title: 'Sound Matching', themeKeys: ['senses'] }],
+        fileAssets: [
+          { key: 'posterA', filename: 'poster_a.png', content: 'png-a', lessonKey: 'sound' },
+        ],
+      },
     });
-    const store = createVaultStore(adapter);
+
+    let vaultBAssetRelPath = '';
+    const vaultBInfo = await createSecondaryVault(ctx, 'VaultB', async () => {
+      const weather = await ctx.bridge.mutate({
+        op: 'createTheme',
+        input: { name: 'Weather', icon: 'sun', color: 'sky' },
+      });
+      await ctx.bridge.mutate({
+        op: 'createTheme',
+        input: { name: 'Music', icon: 'music', color: 'violet' },
+      });
+      const lesson = await ctx.bridge.mutate({
+        op: 'createLesson',
+        input: { title: 'Rainstorm Pack', themeIds: [weather.id] },
+      });
+      await ctx.bridge.mutate({
+        op: 'createLesson',
+        input: { title: 'Cloud Craft', themeIds: [weather.id] },
+      });
+      const fixtureB = await ctx.createFixtureFile('vault-b/card_b.png', { content: 'png-b' });
+      const imported = await ctx.bridge.mutate({
+        op: 'importFileAssets',
+        input: { sourcePaths: [fixtureB], lessonId: lesson.id },
+      });
+      vaultBAssetRelPath = imported.assets[0].relativePath!;
+    });
+
+    ctx.shell.queueFolderResponse(vaultBInfo.path);
+    const resolveSpy = vi.spyOn(ctx.shell, 'resolveAssetUrl');
+
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
-    store.selectNav({ kind: 'unassigned' });
+    expect(store.activeVault?.name).toBe('VaultA');
+
+    // Stateless resolveAssetUrl passes VaultA's explicit root path
+    const relPathA = ctx.assets.posterA.relativePath!;
+    const urlA = store.resolveAssetUrl(relPathA);
+    expect(resolveSpy).toHaveBeenLastCalledWith(ctx.vaultInfo!.path, relPathA);
+    expect(urlA).toBe(
+      `asset://localhost/${encodeURIComponent(`${ctx.vaultInfo!.path}/${relPathA}`)}`
+    );
+
+    await store.selectNav({ kind: 'unassigned' });
 
     const switched = await store.openExistingVault();
 
     expect(switched).toBe(true);
-    expect(store.activeVault?.name).toBe('VaultB');
-    expect(store.activeVault?.lessonCount).toBe(9);
+    expect(store.activeVault).toEqual({
+      path: vaultBInfo.path,
+      name: 'VaultB',
+      themeCount: 2,
+      lessonCount: 2,
+      assetCount: 1,
+    });
     expect(store.navSelection).toEqual({ kind: 'all' });
-    expect(adapter.getLastVaultPath()).toBe('/Users/teacher/VaultB');
+
+    // Stateless resolveAssetUrl now passes VaultB's explicit root path with zero stale VaultA state
+    const urlB = store.resolveAssetUrl(vaultBAssetRelPath);
+    expect(resolveSpy).toHaveBeenLastCalledWith(vaultBInfo.path, vaultBAssetRelPath);
+    expect(urlB).toBe(
+      `asset://localhost/${encodeURIComponent(`${vaultBInfo.path}/${vaultBAssetRelPath}`)}`
+    );
+    expect(urlB).not.toContain('VaultA');
+
+    // Persisted lastVaultPath in VaultConfigStore reopens VaultB on next startup
+    const reopenedStore = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
+    await reopenedStore.initialize();
+    expect(reopenedStore.activeVault?.path).toBe(vaultBInfo.path);
+    expect(reopenedStore.activeVault?.name).toBe('VaultB');
   });
 
   it('keeps current state unchanged if the user cancels folder selection', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      folderResponses: [null],
+    const ctx = await createTestVault({
+      createVault: false,
+      shellOptions: { folderResponses: [null] },
     });
-    const store = createVaultStore(adapter);
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
     const result = await store.openExistingVault();
 
     expect(result).toBe(false);
     expect(store.status).toBe('picker');
+    expect(store.activeVault).toBeNull();
     expect(store.errorMessage).toBeNull();
   });
 
   it('loads ordered Themes on startup and supports creating, updating, reordering, and deleting Themes', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/SpringVault',
-          name: 'SpringVault',
-          themeCount: 2,
-          lessonCount: 3,
-          assetCount: 0,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/SpringVault',
-      themesByVault: {
-        '/Users/teacher/SpringVault': [
-          {
-            id: 't-2',
-            name: 'Weather',
-            icon: 'sun',
-            color: 'sky',
-            sortOrder: 1,
-            lessonCount: 1,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: 't-1',
-            name: 'The Senses',
-            icon: 'ear',
-            color: 'amber',
-            sortOrder: 0,
-            lessonCount: 2,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
+    const ctx = await createTestVault({
+      vaultName: 'SpringVault',
+      seed: {
+        themes: [
+          { key: 'senses', name: 'The Senses', icon: 'ear', color: 'amber' },
+          { key: 'weather', name: 'Weather', icon: 'sun', color: 'sky' },
         ],
       },
     });
-    const store = createVaultStore(adapter);
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
     expect(store.themes.map((t) => t.name)).toEqual(['The Senses', 'Weather']);
@@ -192,7 +316,7 @@ describe('VaultStore', () => {
 
     // Update a Theme
     const updated = await store.updateTheme({
-      id: 't-2',
+      id: ctx.themes.weather.id,
       name: 'Weather & Seasons',
       icon: 'cloud-rain',
       color: 'teal',
@@ -200,14 +324,20 @@ describe('VaultStore', () => {
     expect(updated?.name).toBe('Weather & Seasons');
     expect(updated?.icon).toBe('cloud-rain');
     expect(updated?.color).toBe('teal');
-    expect(store.themes.find((t) => t.id === 't-2')?.name).toBe('Weather & Seasons');
+    expect(store.themes.find((t) => t.id === ctx.themes.weather.id)?.name).toBe(
+      'Weather & Seasons'
+    );
 
-    // Reorder Themes and verify persistence across store re-init
-    const reordered = await store.reorderThemes([music!.id, 't-1', 't-2']);
+    // Reorder Themes and verify persistence across real SQLite reopen
+    const reordered = await store.reorderThemes([
+      music!.id,
+      ctx.themes.senses.id,
+      ctx.themes.weather.id,
+    ]);
     expect(reordered).toBe(true);
     expect(store.themes.map((t) => t.name)).toEqual(['Music', 'The Senses', 'Weather & Seasons']);
 
-    const reopenedStore = createVaultStore(adapter);
+    const reopenedStore = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await reopenedStore.initialize();
     expect(reopenedStore.themes.map((t) => t.name)).toEqual([
       'Music',
@@ -216,7 +346,7 @@ describe('VaultStore', () => {
     ]);
 
     // Select a Theme then delete it -> resets navSelection to 'all'
-    store.selectNav({ kind: 'theme', themeId: music!.id });
+    await store.selectNav({ kind: 'theme', themeId: music!.id });
     expect(store.activeTheme?.name).toBe('Music');
 
     const deleted = await store.deleteTheme(music!.id);
@@ -228,43 +358,16 @@ describe('VaultStore', () => {
   });
 
   it('creates Lessons pre-linked to active Theme or unassigned, filters by navSelection, and toggles grid/list view', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/SpringVault',
-          name: 'SpringVault',
-          themeCount: 2,
-          lessonCount: 0,
-          assetCount: 0,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/SpringVault',
-      themesByVault: {
-        '/Users/teacher/SpringVault': [
-          {
-            id: 't-senses',
-            name: 'The Senses',
-            icon: 'ear',
-            color: 'amber',
-            sortOrder: 0,
-            lessonCount: 0,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: 't-music',
-            name: 'Music',
-            icon: 'music',
-            color: 'violet',
-            sortOrder: 1,
-            lessonCount: 0,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
+    const ctx = await createTestVault({
+      vaultName: 'SpringVault',
+      seed: {
+        themes: [
+          { key: 'senses', name: 'The Senses', icon: 'ear', color: 'amber' },
+          { key: 'music', name: 'Music', icon: 'music', color: 'violet' },
         ],
       },
     });
-    const store = createVaultStore(adapter);
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
     expect(store.viewMode).toBe('grid');
@@ -278,12 +381,12 @@ describe('VaultStore', () => {
     expect(store.activeLesson?.id).toBe(unassignedLesson?.id);
 
     // Switch to The Senses -> closes activeLesson, create pre-links to The Senses
-    await store.selectNav({ kind: 'theme', themeId: 't-senses' });
+    await store.selectNav({ kind: 'theme', themeId: ctx.themes.senses.id });
     expect(store.activeLesson).toBeNull();
     expect(store.lessons).toEqual([]);
 
     const sensesLesson = await store.createNewLesson();
-    expect(sensesLesson?.themeIds).toEqual(['t-senses']);
+    expect(sensesLesson?.themeIds).toEqual([ctx.themes.senses.id]);
     expect(store.activeLesson?.id).toBe(sensesLesson?.id);
     expect(store.lessons.map((l) => l.id)).toEqual([sensesLesson!.id]);
 
@@ -297,44 +400,17 @@ describe('VaultStore', () => {
     expect(store.activeVault?.lessonCount).toBe(2);
   });
 
-  it('updates Lesson title, manages M:N Themes, surfaces save errors, preserves Lessons on Theme delete, and deletes Lessons', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/SpringVault',
-          name: 'SpringVault',
-          themeCount: 2,
-          lessonCount: 0,
-          assetCount: 0,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/SpringVault',
-      themesByVault: {
-        '/Users/teacher/SpringVault': [
-          {
-            id: 't-senses',
-            name: 'The Senses',
-            icon: 'ear',
-            color: 'amber',
-            sortOrder: 0,
-            lessonCount: 0,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: 't-music',
-            name: 'Music',
-            icon: 'music',
-            color: 'violet',
-            sortOrder: 1,
-            lessonCount: 0,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
+  it('updates Lesson title, manages M:N Themes, surfaces save errors via fault injection, preserves Lessons on Theme delete, and preserves linked Assets on Lesson delete', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'SpringVault',
+      seed: {
+        themes: [
+          { key: 'senses', name: 'The Senses', icon: 'ear', color: 'amber' },
+          { key: 'music', name: 'Music', icon: 'music', color: 'violet' },
         ],
       },
     });
-    const store = createVaultStore(adapter);
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
     const created = await store.createNewLesson();
@@ -346,68 +422,71 @@ describe('VaultStore', () => {
     expect(store.activeLesson?.title).toBe('Listening Walk');
     expect(store.lessonSaveError).toBeNull();
 
-    // Surface save error without wiping activeLesson
-    adapter.setUpdateLessonError('Disk is read-only');
+    // Surface save error via withVaultFaults without wiping activeLesson or altering real SQLite
+    ctx.vault.setFault('updateLesson', 'Disk is read-only');
     const failed = await store.updateLesson({ id: created!.id, title: 'Will Fail' });
     expect(failed).toBeNull();
     expect(store.lessonSaveError).toBe('Disk is read-only');
     expect(store.activeLesson?.title).toBe('Listening Walk');
-    adapter.setUpdateLessonError(null);
+    const persistedAfterFault = await ctx.vault.query({ op: 'getLesson', id: created!.id });
+    expect(persistedAfterFault.title).toBe('Listening Walk');
+    ctx.vault.setFault('updateLesson', null);
 
     // Assign to two Themes (M:N)
-    const assigned = await store.setLessonThemes(created!.id, ['t-senses', 't-music']);
-    expect(assigned?.themeIds).toEqual(['t-senses', 't-music']);
+    const assigned = await store.setLessonThemes(created!.id, [
+      ctx.themes.senses.id,
+      ctx.themes.music.id,
+    ]);
+    expect(assigned?.themeIds).toEqual([ctx.themes.senses.id, ctx.themes.music.id]);
 
-    // Narrow to only t-senses, then delete t-senses -> Lesson remains in All & Unassigned
-    await store.setLessonThemes(created!.id, ['t-senses']);
-    await store.deleteTheme('t-senses');
+    // Narrow to only senses, then delete senses -> Lesson remains in All & Unassigned
+    await store.setLessonThemes(created!.id, [ctx.themes.senses.id]);
+    await store.deleteTheme(ctx.themes.senses.id);
     expect(store.activeLesson?.themeIds).toEqual([]);
 
     await store.selectNav({ kind: 'unassigned' });
     expect(store.lessons.map((l) => l.id)).toEqual([created!.id]);
 
-    // Delete Lesson
+    // Link a real file Asset to the Lesson before deleting it (ADR-0003 retention check)
+    const fixturePath = await ctx.createFixtureFile('listening_cards.pdf', {
+      content: '%PDF-1.4 listening cards',
+    });
+    const imported = await store.importFileAssets({
+      lessonId: created!.id,
+      sourcePaths: [fixturePath],
+    });
+    expect(imported?.assets).toHaveLength(1);
+    const linkedAsset = imported!.assets[0];
+    const vaultAssetPath = path.join(ctx.vaultInfo!.path, linkedAsset.relativePath!);
+    expect(fs.existsSync(vaultAssetPath)).toBe(true);
+
+    // ADR-0003: Deleting Lesson removes only the Lesson; linked Asset stays intact & zero paths trashed
     await store.openLesson(created!.id);
     const deleted = await store.deleteLesson(created!.id);
     expect(deleted).toBe(true);
     expect(store.activeLesson).toBeNull();
     expect(store.lessons).toEqual([]);
     expect(store.activeVault?.lessonCount).toBe(0);
-    expect(adapter.getTrashedLessonIds()).toEqual([created!.id]);
+    expect(await ctx.trashedPaths()).toEqual([]);
+    expect(fs.existsSync(vaultAssetPath)).toBe(true);
+    const retainedAsset = store.assets.find((a) => a.id === linkedAsset.id);
+    expect(retainedAsset).toBeDefined();
+    expect(retainedAsset?.lessonIds).toEqual([]);
+    expect(retainedAsset?.isMissing).toBe(false);
   });
 
   it('attaches and deduplicates Tags case-insensitively, prunes orphaned Tags, and composes Tag filtering with navSelection', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/SpringVault',
-          name: 'SpringVault',
-          themeCount: 1,
-          lessonCount: 0,
-          assetCount: 0,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/SpringVault',
-      themesByVault: {
-        '/Users/teacher/SpringVault': [
-          {
-            id: 't-senses',
-            name: 'The Senses',
-            icon: 'ear',
-            color: 'amber',
-            sortOrder: 0,
-            lessonCount: 0,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-        ],
+    const ctx = await createTestVault({
+      vaultName: 'SpringVault',
+      seed: {
+        themes: [{ key: 'senses', name: 'The Senses', icon: 'ear', color: 'amber' }],
       },
     });
-    const store = createVaultStore(adapter);
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
     // Create one Lesson in The Senses and one Unassigned Lesson
-    await store.selectNav({ kind: 'theme', themeId: 't-senses' });
+    await store.selectNav({ kind: 'theme', themeId: ctx.themes.senses.id });
     const sensesLesson = await store.createNewLesson();
     await store.selectNav({ kind: 'all' });
     const unassignedLesson = await store.createNewLesson();
@@ -431,7 +510,7 @@ describe('VaultStore', () => {
     expect(store.lessons.length).toBe(2);
 
     // Compose with Theme(The Senses) -> only sensesLesson
-    await store.selectNav({ kind: 'theme', themeId: 't-senses' });
+    await store.selectNav({ kind: 'theme', themeId: ctx.themes.senses.id });
     expect(store.activeTag?.id).toBe(songsTagId);
     expect(store.lessons.map((l) => l.id)).toEqual([sensesLesson!.id]);
 
@@ -456,19 +535,8 @@ describe('VaultStore', () => {
   });
 
   it('adds, edits, reorders, deletes, and cascades stateless Props on a Lesson', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/SpringVault',
-          name: 'SpringVault',
-          themeCount: 0,
-          lessonCount: 0,
-          assetCount: 0,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/SpringVault',
-    });
-    const store = createVaultStore(adapter);
+    const ctx = await createTestVault({ vaultName: 'SpringVault' });
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
     const lesson = await store.createNewLesson();
@@ -502,7 +570,7 @@ describe('VaultStore', () => {
     ]);
     expect(store.lessonSaveError).toBeNull();
 
-    // Reorder Props and verify persistence across reload
+    // Reorder Props and verify persistence across real SQLite reload
     const reordered = await store.reorderProps(lesson!.id, [p3!.id, p1!.id, p2!.id]);
     expect(reordered).toBe(true);
     expect(store.activeLesson?.props.map((p) => p.label)).toEqual([
@@ -511,7 +579,7 @@ describe('VaultStore', () => {
       'Hand Bongo Drums',
     ]);
 
-    const reloadedStore = createVaultStore(adapter);
+    const reloadedStore = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await reloadedStore.initialize();
     await reloadedStore.openLesson(lesson!.id);
     expect(reloadedStore.activeLesson?.props.map((p) => p.label)).toEqual([
@@ -531,36 +599,46 @@ describe('VaultStore', () => {
     // Deleting the Lesson cascades and removes its Props
     const deletedLesson = await store.deleteLesson(lesson!.id);
     expect(deletedLesson).toBe(true);
-    await expect(adapter.getLesson(lesson!.id)).rejects.toThrow(/not found/i);
+    await expect(ctx.vault.query({ op: 'getLesson', id: lesson!.id })).rejects.toThrow(
+      /not found/i
+    );
   });
 
-  it('imports Assets with collision renaming, stages Trash toast without auto-trashing, trashes only on explicit action, and deletes/opens/reveals Assets', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/SpringVault',
-          name: 'SpringVault',
-          themeCount: 0,
-          lessonCount: 0,
-          assetCount: 0,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/SpringVault',
-      fileResponses: [['/Users/teacher/Desktop/worksheet.pdf', '/Users/teacher/Desktop/song.mp3']],
-      sourceFileSizes: {
-        '/Users/teacher/Desktop/worksheet.pdf': 125000,
-        '/Users/teacher/Desktop/song.mp3': 3400000,
-      },
+  it('imports Assets preserving original filenames in asset-scoped folders, stages Trash toast without auto-trashing, handles import faults, trashes only on explicit action, and deletes/opens/reveals Assets', async () => {
+    const ctx = await createTestVault({ vaultName: 'SpringVault' });
+    const worksheetSrc = await ctx.createFixtureFile('desktop-1/worksheet.pdf', {
+      sizeBytes: 125_000,
     });
-    const store = createVaultStore(adapter);
+    const songSrc = await ctx.createFixtureFile('desktop-1/song.mp3', {
+      sizeBytes: 3_400_000,
+    });
+    ctx.shell.queueFileResponse([worksheetSrc, songSrc]);
+
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
     const lesson = await store.createNewLesson();
     expect(lesson).not.toBeNull();
 
+    // Simulated disk error during import via withVaultFaults leaves real Vault state untouched
+    const faultSrc = await ctx.createFixtureFile('desktop-fault/fail.pdf', { sizeBytes: 1024 });
+    ctx.vault.setFault('importFileAssets', 'Disk full while copying files');
+    const failedImport = await store.importFileAssets({
+      lessonId: lesson!.id,
+      sourcePaths: [faultSrc],
+    });
+    expect(failedImport).toBeNull();
+    expect(store.errorMessage).toBe('Disk full while copying files');
+    expect(store.activeLesson?.assets).toEqual([]);
+    expect(store.activeVault?.assetCount).toBe(0);
+    expect(store.pendingTrashOriginals).toBeNull();
+    expect(await ctx.trashedPaths()).toEqual([]);
+    ctx.vault.setFault('importFileAssets', null);
+
     // Pick and import two files
-    const result = await store.pickAndImportAssets(lesson!.id);
+    const result = await store.pickAndImportFileAssets({ lessonId: lesson!.id });
     expect(result?.assets.map((a) => a.filename)).toEqual(['worksheet.pdf', 'song.mp3']);
+    expect(result?.assets.map((a) => a.sizeBytes)).toEqual([125_000, 3_400_000]);
     expect(store.activeLesson?.assets.length).toBe(2);
     expect(store.activeVault?.assetCount).toBe(2);
 
@@ -568,206 +646,144 @@ describe('VaultStore', () => {
     expect(store.pendingTrashOriginals).toEqual({
       lessonId: lesson!.id,
       importedCount: 2,
-      originalPaths: ['/Users/teacher/Desktop/worksheet.pdf', '/Users/teacher/Desktop/song.mp3'],
+      originalPaths: [worksheetSrc, songSrc],
     });
-    expect(adapter.getTrashedOriginalPaths()).toEqual([]);
+    expect(await ctx.trashedPaths()).toEqual([]);
 
     // Explicit Trash toast action trashes only those verified originals and clears toast
     const trashed = await store.trashPendingOriginals();
     expect(trashed).toBe(true);
-    expect(adapter.getTrashedOriginalPaths()).toEqual([
-      '/Users/teacher/Desktop/worksheet.pdf',
-      '/Users/teacher/Desktop/song.mp3',
-    ]);
+    expect(await ctx.trashedPaths()).toEqual([worksheetSrc, songSrc]);
+    expect(fs.existsSync(worksheetSrc)).toBe(false);
+    expect(fs.existsSync(songSrc)).toBe(false);
     expect(store.pendingTrashOriginals).toBeNull();
 
-    // Re-importing same filename auto-renames to worksheet (2).pdf and stages toast
-    await store.importAssets(lesson!.id, ['/Users/teacher/Desktop/worksheet.pdf']);
+    // ADR-0003: Re-importing duplicate filename preserves original filename inside distinct asset-scoped folder (NO "(2)" renaming)
+    const duplicateWorksheetSrc = await ctx.createFixtureFile('desktop-2/worksheet.pdf', {
+      sizeBytes: 64_000,
+    });
+    await store.importFileAssets({
+      lessonId: lesson!.id,
+      sourcePaths: [duplicateWorksheetSrc],
+    });
     expect(store.activeLesson?.assets.map((a) => a.filename)).toEqual([
       'worksheet.pdf',
       'song.mp3',
-      'worksheet (2).pdf',
+      'worksheet.pdf',
     ]);
+    const firstWorksheet = store.activeLesson!.assets[0];
+    const secondWorksheet = store.activeLesson!.assets[2];
+    expect(firstWorksheet.id).not.toBe(secondWorksheet.id);
+    expect(firstWorksheet.relativePath).toBe(`assets/${firstWorksheet.id}/worksheet.pdf`);
+    expect(secondWorksheet.relativePath).toBe(`assets/${secondWorksheet.id}/worksheet.pdf`);
+    expect(fs.existsSync(path.join(ctx.vaultInfo!.path, firstWorksheet.relativePath!))).toBe(true);
+    expect(fs.existsSync(path.join(ctx.vaultInfo!.path, secondWorksheet.relativePath!))).toBe(true);
     expect(store.pendingTrashOriginals?.importedCount).toBe(1);
 
-    // Dismissing toast leaves originals untouched
+    // Dismissing toast leaves duplicate original untouched
     store.dismissTrashOriginalsToast();
     expect(store.pendingTrashOriginals).toBeNull();
-    expect(adapter.getTrashedOriginalPaths()).toEqual([
-      '/Users/teacher/Desktop/worksheet.pdf',
-      '/Users/teacher/Desktop/song.mp3',
-    ]);
+    expect(await ctx.trashedPaths()).toEqual([worksheetSrc, songSrc]);
+    expect(fs.existsSync(duplicateWorksheetSrc)).toBe(true);
 
-    // Open in Default App & Reveal in Finder
-    const firstAssetId = store.activeLesson!.assets[0].id;
-    await store.openAssetInDefaultApp(firstAssetId);
-    await store.revealAssetInFinder(firstAssetId);
-    expect(adapter.getOpenedAssetIds()).toEqual([firstAssetId]);
-    expect(adapter.getRevealedAssetIds()).toEqual([firstAssetId]);
+    // Open in Default App & Reveal in Finder (OS-only DesktopShellAdapter)
+    await store.openAssetInDefaultApp(firstWorksheet.id);
+    await store.revealAssetInFinder(firstWorksheet.id);
+    expect(ctx.shell.getOpenedAssetIds()).toEqual([firstWorksheet.id]);
+    expect(ctx.shell.getRevealedAssetIds()).toEqual([firstWorksheet.id]);
 
-    // Delete Asset moves Vault file to Trash and removes from activeLesson
-    const deleted = await store.deleteAsset(firstAssetId);
+    // Delete first Asset moves its Vault file to Trash and removes from activeLesson
+    const firstVaultFilePath = path.join(ctx.vaultInfo!.path, firstWorksheet.relativePath!);
+    const deleted = await store.deleteAsset(firstWorksheet.id);
     expect(deleted).toBe(true);
-    expect(adapter.getTrashedAssetIds()).toEqual([firstAssetId]);
+    expect(await ctx.trashedPaths()).toEqual([worksheetSrc, songSrc, firstVaultFilePath]);
+    expect(fs.existsSync(firstVaultFilePath)).toBe(false);
     expect(store.activeLesson?.assets.map((a) => a.filename)).toEqual([
       'song.mp3',
-      'worksheet (2).pdf',
+      'worksheet.pdf',
     ]);
+    expect(store.activeLesson?.assets[1].id).toBe(secondWorksheet.id);
     expect(store.activeVault?.assetCount).toBe(2);
   });
 
   it('searches across title, aims, Props, Tags, and Assets, composes filters, and broadens via searchAllLessons', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/SearchVault',
-          name: 'SearchVault',
-          themeCount: 2,
-          lessonCount: 3,
-          assetCount: 2,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/SearchVault',
-      themesByVault: {
-        '/Users/teacher/SearchVault': [
-          {
-            id: 'theme-senses',
-            name: 'The Senses',
-            icon: 'ear',
-            color: 'amber',
-            sortOrder: 0,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: 'theme-weather',
-            name: 'Weather',
-            icon: 'sun',
-            color: 'sky',
-            sortOrder: 1,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
+    const ctx = await createTestVault({
+      vaultName: 'SearchVault',
+      seed: {
+        themes: [
+          { key: 'senses', name: 'The Senses', icon: 'ear', color: 'amber' },
+          { key: 'weather', name: 'Weather', icon: 'sun', color: 'sky' },
         ],
-      },
-      lessonsByVault: {
-        '/Users/teacher/SearchVault': [
+        lessons: [
           {
-            id: 'lesson-1',
+            key: 'l1',
             title: 'Listening Walk',
             aimsMarkdown: 'Explore **auditory** cues outdoors.',
-            coverAssetId: null,
-            themeIds: ['theme-senses'],
-            tags: [{ id: 'tag-songs', name: 'Songs/Tambourins', createdAt: '2026-01-01T00:00:00Z' }],
-            props: [
-              {
-                id: 'prop-1',
-                lessonId: 'lesson-1',
-                label: 'Wooden Tambourine',
-                sortOrder: 0,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            assets: [
-              {
-                id: 'asset-1',
-                lessonId: 'lesson-1',
-                filename: 'forest_audio_clip.mp3',
-                relativePath: 'assets/lesson-1/forest_audio_clip.mp3',
-                mimeType: 'audio/mpeg',
-                kind: 'audio',
-                sizeBytes: 2048,
-                isMissing: false,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-03T00:00:00Z',
+            themeKeys: ['senses'],
+            tags: ['Songs/Tambourins'],
+            props: ['Wooden Tambourine'],
           },
           {
-            id: 'lesson-2',
+            key: 'l2',
             title: 'Cloud Collage',
             aimsMarkdown: 'Glue fluffy cotton balls onto blue cardstock.',
-            coverAssetId: null,
-            themeIds: ['theme-weather'],
-            tags: [{ id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' }],
-            props: [
-              {
-                id: 'prop-2',
-                lessonId: 'lesson-2',
-                label: 'Safety Scissors',
-                sortOrder: 0,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            assets: [
-              {
-                id: 'asset-2',
-                lessonId: 'lesson-2',
-                filename: 'cumulus_worksheet.pdf',
-                relativePath: 'assets/lesson-2/cumulus_worksheet.pdf',
-                mimeType: 'application/pdf',
-                kind: 'pdf',
-                sizeBytes: 4096,
-                isMissing: false,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-02T00:00:00Z',
+            themeKeys: ['weather'],
+            tags: ['Craft'],
+            props: ['Safety Scissors'],
           },
           {
-            id: 'lesson-3',
+            key: 'l3',
             title: 'Unassigned Draft',
             aimsMarkdown: 'Quick circle warm-up.',
-            coverAssetId: null,
-            themeIds: [],
-            tags: [],
-            props: [
-              {
-                id: 'prop-3',
-                lessonId: 'lesson-3',
-                label: 'Silk Scarves',
-                sortOrder: 0,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            assets: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
+            props: ['Silk Scarves'],
+          },
+        ],
+        fileAssets: [
+          {
+            key: 'a1',
+            filename: 'forest_audio_clip.mp3',
+            sizeBytes: 2048,
+            lessonKey: 'l1',
+          },
+          {
+            key: 'a2',
+            filename: 'cumulus_worksheet.pdf',
+            sizeBytes: 4096,
+            lessonKey: 'l2',
           },
         ],
       },
     });
 
-    const store = createVaultStore(adapter);
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
     expect(store.lessons).toHaveLength(3);
 
     // Search by title
     await store.setSearchQuery('listening');
     expect(store.searchQuery).toBe('listening');
-    expect(store.lessons.map((l) => l.id)).toEqual(['lesson-1']);
+    expect(store.lessons.map((l) => l.id)).toEqual([ctx.lessons.l1.id]);
 
     // Search by aimsMarkdown
     await store.setSearchQuery('CARDSTOCK');
-    expect(store.lessons.map((l) => l.id)).toEqual(['lesson-2']);
+    expect(store.lessons.map((l) => l.id)).toEqual([ctx.lessons.l2.id]);
 
     // Search by Prop label
     await store.setSearchQuery('silk scarves');
-    expect(store.lessons.map((l) => l.id)).toEqual(['lesson-3']);
+    expect(store.lessons.map((l) => l.id)).toEqual([ctx.lessons.l3.id]);
 
     // Search by Tag name
     await store.setSearchQuery('tambourins');
-    expect(store.lessons.map((l) => l.id)).toEqual(['lesson-1']);
+    expect(store.lessons.map((l) => l.id)).toEqual([ctx.lessons.l1.id]);
 
     // Search by Asset filename
     await store.setSearchQuery('cumulus_worksheet.pdf');
-    expect(store.lessons.map((l) => l.id)).toEqual(['lesson-2']);
+    expect(store.lessons.map((l) => l.id)).toEqual([ctx.lessons.l2.id]);
 
     // Scope to Weather + Craft tag while searching for "tambourine" -> 0 matches
-    await store.selectNav({ kind: 'theme', themeId: 'theme-weather' });
-    await store.selectTagFilter('tag-craft');
+    const craftTagId = store.tags.find((t) => t.name === 'Craft')!.id;
+    await store.selectNav({ kind: 'theme', themeId: ctx.themes.weather.id });
+    await store.selectTagFilter(craftTagId);
     await store.setSearchQuery('tambourine');
     expect(store.lessons).toHaveLength(0);
 
@@ -776,7 +792,7 @@ describe('VaultStore', () => {
     expect(store.navSelection).toEqual({ kind: 'all' });
     expect(store.activeTagId).toBeNull();
     expect(store.searchQuery).toBe('tambourine');
-    expect(store.lessons.map((l) => l.id)).toEqual(['lesson-1']);
+    expect(store.lessons.map((l) => l.id)).toEqual([ctx.lessons.l1.id]);
 
     // clearSearch resets query and restores all lessons
     await store.clearSearch();
@@ -785,19 +801,12 @@ describe('VaultStore', () => {
   });
 
   it('auto-selects cover Asset, supports explicit Set as Cover, resolves asset URLs, and falls back on delete', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/SpringVault',
-          name: 'SpringVault',
-          themeCount: 0,
-          lessonCount: 0,
-          assetCount: 0,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/SpringVault',
-    });
-    const store = createVaultStore(adapter);
+    const ctx = await createTestVault({ vaultName: 'SpringVault' });
+    const songSrc = await ctx.createFixtureFile('song.mp3', { content: 'ID3' });
+    const worksheetSrc = await ctx.createFixtureFile('worksheet.pdf', { content: '%PDF-1.4' });
+    const flashcardSrc = await ctx.createFixtureFile('flashcard.png', { content: 'PNG' });
+
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
     const lesson = await store.createNewLesson();
@@ -805,15 +814,15 @@ describe('VaultStore', () => {
     expect(store.activeLesson?.coverAsset).toBeNull();
 
     // Import audio first -> still no visual cover
-    await store.importAssets(lesson!.id, ['/Users/teacher/Desktop/song.mp3']);
+    await store.importFileAssets({ lessonId: lesson!.id, sourcePaths: [songSrc] });
     expect(store.activeLesson?.coverAsset).toBeNull();
     expect(store.lessons[0]?.coverAsset).toBeNull();
 
     // Import PDF then PNG -> earliest visual (PDF) auto-selected as cover
-    await store.importAssets(lesson!.id, [
-      '/Users/teacher/Desktop/worksheet.pdf',
-      '/Users/teacher/Desktop/flashcard.png',
-    ]);
+    await store.importFileAssets({
+      lessonId: lesson!.id,
+      sourcePaths: [worksheetSrc, flashcardSrc],
+    });
     const pdfAsset = store.activeLesson!.assets.find((a) => a.kind === 'pdf')!;
     const imgAsset = store.activeLesson!.assets.find((a) => a.kind === 'image')!;
     const audioAsset = store.activeLesson!.assets.find((a) => a.kind === 'audio')!;
@@ -824,7 +833,9 @@ describe('VaultStore', () => {
     // resolveAssetUrl builds an asset URL for relativePath under active Vault
     const imgUrl = store.resolveAssetUrl(imgAsset.relativePath!);
     expect(imgUrl).toContain('asset://');
-    expect(imgUrl).toContain(encodeURIComponent(`/Users/teacher/SpringVault/${imgAsset.relativePath}`));
+    expect(imgUrl).toContain(
+      encodeURIComponent(`${ctx.vaultInfo!.path}/${imgAsset.relativePath}`)
+    );
 
     // Explicitly Set as Cover to image -> updates activeLesson and lessons list immediately
     const updated = await store.setLessonCoverAsset(lesson!.id, imgAsset.id);
@@ -845,305 +856,192 @@ describe('VaultStore', () => {
     expect(store.lessons[0]?.coverAsset?.id).toBe(pdfAsset.id);
   });
 
-  it('queues Lessons across Themes into an ephemeral Bundle, reorders, tracks WeChat size tiers, exports with warnings, and clears on Vault switch', async () => {
-    const MB = 1024 * 1024;
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/SpringVault',
-          name: 'SpringVault',
-          themeCount: 2,
-          lessonCount: 3,
-          assetCount: 4,
-        },
-        {
-          path: '/Users/teacher/FallVault',
-          name: 'FallVault',
-          themeCount: 0,
-          lessonCount: 0,
-          assetCount: 0,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/SpringVault',
-      themesByVault: {
-        '/Users/teacher/SpringVault': [
+  it('queues Lessons across Themes into an ephemeral Bundle, reorders, tracks WeChat size tiers with sparse files, exports a real ZIP with missing-Asset warnings, handles export faults, and clears on Vault switch', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'SpringVault',
+      exportDate: '2026-11-30',
+      seed: {
+        themes: [
+          { key: 'senses', name: 'The Senses', icon: 'ear', color: 'amber' },
+          { key: 'weather', name: 'Weather', icon: 'sun', color: 'sky' },
+        ],
+        lessons: [
           {
-            id: 't-senses',
-            name: 'The Senses',
-            icon: 'ear',
-            color: 'amber',
-            sortOrder: 0,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
+            key: 'small',
+            title: 'Listening Walk',
+            themeKeys: ['senses'],
+            props: ['Blindfolds'],
           },
           {
-            id: 't-weather',
-            name: 'Weather',
-            icon: 'sun',
-            color: 'sky',
-            sortOrder: 1,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
+            key: 'medium',
+            title: 'Rainstorm Video Pack',
+            themeKeys: ['weather'],
+            props: ['Rainstick'],
+          },
+          {
+            key: 'huge',
+            title: 'Full Term Pack',
+            themeKeys: ['weather'],
+            props: ['Parachute'],
           },
         ],
-      },
-      lessonsByVault: {
-        '/Users/teacher/SpringVault': [
+        fileAssets: [
+          { key: 'smallPdf', filename: 'small.pdf', sizeBytes: 20 * MB, lessonKey: 'small' },
+          { key: 'rainMp3', filename: 'rain.mp3', sizeBytes: 110 * MB, lessonKey: 'medium' },
+          { key: 'hugeZip', filename: 'huge.zip', sizeBytes: 100 * MB, lessonKey: 'huge' },
           {
-            id: 'l-small',
-            title: 'Listening Walk',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: ['t-senses'],
-            tags: [],
-            props: [],
-            assets: [
-              {
-                id: 'a-small',
-                lessonId: 'l-small',
-                filename: 'small.pdf',
-                relativePath: 'assets/l-small/small.pdf',
-                mimeType: 'application/pdf',
-                kind: 'pdf',
-                sizeBytes: 20 * MB,
-                isMissing: false,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: 'l-medium',
-            title: 'Rainstorm Video Pack',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: ['t-weather'],
-            tags: [],
-            props: [],
-            assets: [
-              {
-                id: 'a-medium',
-                lessonId: 'l-medium',
-                filename: 'rain.mp3',
-                relativePath: 'assets/l-medium/rain.mp3',
-                mimeType: 'audio/mpeg',
-                kind: 'audio',
-                sizeBytes: 110 * MB,
-                isMissing: false,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: 'l-huge',
-            title: 'Full Term Pack',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: ['t-weather'],
-            tags: [],
-            props: [],
-            assets: [
-              {
-                id: 'a-huge',
-                lessonId: 'l-huge',
-                filename: 'huge.zip',
-                relativePath: 'assets/l-huge/huge.zip',
-                mimeType: 'application/octet-stream',
-                kind: 'other',
-                sizeBytes: 100 * MB,
-                isMissing: false,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-              {
-                id: 'a-missing',
-                lessonId: 'l-huge',
-                filename: 'lost_cards.pdf',
-                relativePath: 'assets/l-huge/lost_cards.pdf',
-                mimeType: 'application/pdf',
-                kind: 'pdf',
-                sizeBytes: 5 * MB,
-                isMissing: true,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
+            key: 'missingPdf',
+            filename: 'lost_cards.pdf',
+            sizeBytes: 5 * MB,
+            lessonKey: 'huge',
+            missingOnDisk: true,
           },
         ],
       },
     });
+    const fallVaultInfo = await createSecondaryVault(ctx, 'FallVault');
 
-    const store = createVaultStore(adapter);
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
-    // Select first Theme and add l-small -> green (< 100 MB)
-    await store.selectNav({ kind: 'theme', themeId: 't-senses' });
+    // Select first Theme and add small -> green (< 100 MB)
+    await store.selectNav({ kind: 'theme', themeId: ctx.themes.senses.id });
     await store.toggleLessonInBundle(store.lessons[0]);
-    expect(store.bundleItems.map((l) => l.id)).toEqual(['l-small']);
+    expect(store.bundleItems.map((l) => l.id)).toEqual([ctx.lessons.small.id]);
     expect(store.bundleSizeTier).toBe('green');
+    expect(store.bundleEstimate.totalBytes).toBeGreaterThanOrEqual(20 * MB);
+    expect(store.bundleEstimate.totalBytes).toBeLessThan(100 * MB);
 
-    // Switch to second Theme and add l-medium -> amber (130 MB)
-    await store.selectNav({ kind: 'theme', themeId: 't-weather' });
-    const medium = store.lessons.find((l) => l.id === 'l-medium')!;
-    const huge = store.lessons.find((l) => l.id === 'l-huge')!;
+    // Switch to second Theme and add medium -> amber (~130 MB)
+    await store.selectNav({ kind: 'theme', themeId: ctx.themes.weather.id });
+    const medium = store.lessons.find((l) => l.id === ctx.lessons.medium.id)!;
+    const huge = store.lessons.find((l) => l.id === ctx.lessons.huge.id)!;
     await store.toggleLessonInBundle(medium);
-    expect(store.bundleItems.map((l) => l.id)).toEqual(['l-small', 'l-medium']);
+    expect(store.bundleItems.map((l) => l.id)).toEqual([
+      ctx.lessons.small.id,
+      ctx.lessons.medium.id,
+    ]);
     expect(store.bundleSizeTier).toBe('amber');
+    expect(store.bundleEstimate.totalBytes).toBeGreaterThanOrEqual(130 * MB);
+    expect(store.bundleEstimate.totalBytes).toBeLessThan(200 * MB);
 
-    // Add l-huge -> red (> 200 MB) and reports missing asset
+    // Add huge -> red (> 200 MB) and reports missing Asset from real disk unlink
     await store.toggleLessonInBundle(huge);
     expect(store.bundleSizeTier).toBe('red');
+    expect(store.bundleEstimate.totalBytes).toBeGreaterThan(210 * MB);
     expect(store.bundleEstimate.missingAssets).toHaveLength(1);
-    expect(store.bundleEstimate.missingAssets[0].filename).toBe('lost_cards.pdf');
+    expect(store.bundleEstimate.missingAssets[0]).toMatchObject({
+      lessonId: ctx.lessons.huge.id,
+      assetId: ctx.assets.missingPdf.id,
+      filename: 'lost_cards.pdf',
+    });
 
     // Reorder queue
-    store.reorderBundle(['l-huge', 'l-small', 'l-medium']);
-    expect(store.bundleItems.map((l) => l.id)).toEqual(['l-huge', 'l-small', 'l-medium']);
+    store.reorderBundle([ctx.lessons.huge.id, ctx.lessons.small.id, ctx.lessons.medium.id]);
+    expect(store.bundleItems.map((l) => l.id)).toEqual([
+      ctx.lessons.huge.id,
+      ctx.lessons.small.id,
+      ctx.lessons.medium.id,
+    ]);
 
-    // Export still succeeds even when red (> 200 MB)
+    // Simulated disk error during Bundle export via withVaultFaults writes nothing to disk
+    ctx.vault.setFault('exportBundleZip', 'Downloads folder is not writable');
+    const failedExport = await store.exportBundleZip();
+    expect(failedExport).toBeNull();
+    expect(store.bundleExportError).toBe('Downloads folder is not writable');
+    expect(store.lastBundleExport).toBeNull();
+    expect(fs.readdirSync(ctx.paths.exportsDir)).toEqual([]);
+    ctx.vault.setFault('exportBundleZip', null);
+
+    // Real export still succeeds even when red (> 200 MB), writing a real ZIP in queue order
     const exported = await store.exportBundleZip();
     expect(exported).not.toBeNull();
     expect(exported?.zipFilename).toBe('Week_Prep_2026-11-30.zip');
+    expect(exported?.lessonCount).toBe(3);
+    expect(exported?.assetCount).toBe(3);
     expect(exported?.missingAssets).toHaveLength(1);
-    expect(adapter.getExportedBundleCalls()).toEqual([['l-huge', 'l-small', 'l-medium']]);
+    expect(fs.existsSync(exported!.zipPath)).toBe(true);
+    expect(readZipEntryNames(exported!.zipPath)).toEqual([
+      '00_Weekly_Prop_Checklist.txt',
+      '01_Full_Term_Pack/00_Lesson_Notes.txt',
+      '01_Full_Term_Pack/huge.zip',
+      '02_Listening_Walk/00_Lesson_Notes.txt',
+      '02_Listening_Walk/small.pdf',
+      '03_Rainstorm_Video_Pack/00_Lesson_Notes.txt',
+      '03_Rainstorm_Video_Pack/rain.mp3',
+    ]);
 
-    // Switching Vault clears ephemeral Bundle state
-    adapter.queueFolderResponse('/Users/teacher/FallVault');
+    // Switching Vault clears ephemeral Bundle state and updates stateless resolveAssetUrl
+    ctx.shell.queueFolderResponse(fallVaultInfo.path);
     await store.openExistingVault();
+    expect(store.activeVault?.path).toBe(fallVaultInfo.path);
     expect(store.bundleItems).toEqual([]);
     expect(store.bundleEstimate.totalBytes).toBe(0);
     expect(store.lastBundleExport).toBeNull();
+    expect(store.resolveAssetUrl('assets/example/test.pdf')).toContain(
+      encodeURIComponent(`${fallVaultInfo.path}/assets/example/test.pdf`)
+    );
   });
 
   it('updates queued Bundle item thumbnail when Lesson Cover Asset changes', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/CoverVault',
-          name: 'CoverVault',
-          themeCount: 0,
-          lessonCount: 1,
-          assetCount: 2,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/CoverVault',
-      lessonsByVault: {
-        '/Users/teacher/CoverVault': [
-          {
-            id: 'l-1',
-            title: 'Autumn Leaves',
-            aimsMarkdown: '',
-            coverAssetId: 'a-1',
-            themeIds: [],
-            tags: [],
-            props: [],
-            assets: [
-              {
-                id: 'a-1',
-                lessonId: 'l-1',
-                filename: 'leaf1.png',
-                relativePath: 'assets/l-1/leaf1.png',
-                mimeType: 'image/png',
-                kind: 'image',
-                sizeBytes: 1024,
-                isMissing: false,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-              {
-                id: 'a-2',
-                lessonId: 'l-1',
-                filename: 'leaf2.png',
-                relativePath: 'assets/l-1/leaf2.png',
-                mimeType: 'image/png',
-                kind: 'image',
-                sizeBytes: 2048,
-                isMissing: false,
-                createdAt: '2026-01-01T00:01:00Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
+    const ctx = await createTestVault({
+      vaultName: 'CoverVault',
+      seed: {
+        lessons: [{ key: 'autumn', title: 'Autumn Leaves' }],
+        fileAssets: [
+          { key: 'leaf1', filename: 'leaf1.png', sizeBytes: 1024, lessonKey: 'autumn' },
+          { key: 'leaf2', filename: 'leaf2.png', sizeBytes: 2048, lessonKey: 'autumn' },
         ],
+        coverAssets: [{ lessonKey: 'autumn', assetKey: 'leaf1' }],
       },
     });
 
-    const store = createVaultStore(adapter);
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
     await store.toggleLessonInBundle(store.lessons[0]);
-    expect(store.bundleItems[0].coverAsset?.id).toBe('a-1');
+    expect(store.bundleItems[0].coverAsset?.id).toBe(ctx.assets.leaf1.id);
 
-    await store.setLessonCoverAsset('l-1', 'a-2');
+    await store.setLessonCoverAsset(ctx.lessons.autumn.id, ctx.assets.leaf2.id);
 
-    expect(store.bundleItems[0].coverAssetId).toBe('a-2');
-    expect(store.bundleItems[0].coverAsset?.id).toBe('a-2');
+    expect(store.bundleItems[0].coverAssetId).toBe(ctx.assets.leaf2.id);
+    expect(store.bundleItems[0].coverAsset?.id).toBe(ctx.assets.leaf2.id);
     expect(store.bundleItems[0].coverAsset?.filename).toBe('leaf2.png');
   });
 
   it('snapshots Lesson Themes on import, unlinks Assets with cover fallback, preserves Assets on Lesson/Theme deletion, and browses Assets across scopes', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/ReusableVault',
-          name: 'ReusableVault',
-          themeCount: 2,
-          lessonCount: 0,
-          assetCount: 0,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/ReusableVault',
-      themesByVault: {
-        '/Users/teacher/ReusableVault': [
-          {
-            id: 't-christmas',
-            name: 'Christmas',
-            icon: 'sparkles',
-            color: 'rose',
-            sortOrder: 0,
-            lessonCount: 0,
-            assetCount: 0,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: 't-music',
-            name: 'Music',
-            icon: 'music',
-            color: 'violet',
-            sortOrder: 1,
-            lessonCount: 0,
-            assetCount: 0,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
+    const ctx = await createTestVault({
+      vaultName: 'ReusableVault',
+      seed: {
+        themes: [
+          { key: 'christmas', name: 'Christmas', icon: 'sparkles', color: 'rose' },
+          { key: 'music', name: 'Music', icon: 'music', color: 'violet' },
         ],
       },
     });
+    const treeSrc = await ctx.createFixtureFile('tree.pdf', { content: '%PDF-1.4 tree' });
+    const starSrc = await ctx.createFixtureFile('star.png', { content: 'PNG star' });
 
-    const store = createVaultStore(adapter);
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
     // Create a Lesson inside Christmas and import two visual files
-    await store.selectNav({ kind: 'theme', themeId: 't-christmas' });
+    await store.selectNav({ kind: 'theme', themeId: ctx.themes.christmas.id });
     const lesson = await store.createNewLesson();
     expect(lesson).not.toBeNull();
 
-    const imported = await store.importAssets(lesson!.id, [
-      '/Users/teacher/Desktop/tree.pdf',
-      '/Users/teacher/Desktop/star.png',
-    ]);
+    const imported = await store.importFileAssets({
+      lessonId: lesson!.id,
+      sourcePaths: [treeSrc, starSrc],
+    });
     expect(imported?.assets.length).toBe(2);
     const [pdfAsset, imgAsset] = imported!.assets;
 
     // Newly imported Assets snapshotted Christmas Theme
-    expect(pdfAsset.themeIds).toEqual(['t-christmas']);
-    expect(imgAsset.themeIds).toEqual(['t-christmas']);
+    expect(pdfAsset.themeIds).toEqual([ctx.themes.christmas.id]);
+    expect(imgAsset.themeIds).toEqual([ctx.themes.christmas.id]);
 
     // Editing Lesson Themes later does NOT alter already-snapshotted Asset Themes
-    await store.setLessonThemes(lesson!.id, ['t-music']);
+    await store.setLessonThemes(lesson!.id, [ctx.themes.music.id]);
 
     // Explicitly set star.png as cover, then unlink it -> falls back to tree.pdf without trashing
     await store.setLessonCoverAsset(lesson!.id, imgAsset.id);
@@ -1154,96 +1052,83 @@ describe('VaultStore', () => {
     expect(store.activeLesson?.assets.map((a) => a.id)).toEqual([pdfAsset.id]);
     expect(store.activeLesson?.coverAssetId).toBeNull();
     expect(store.activeLesson?.coverAsset?.id).toBe(pdfAsset.id);
-    expect(adapter.getTrashedAssetIds()).toEqual([]);
+    expect(await ctx.trashedPaths()).toEqual([]);
 
     // Switch to Assets tab under Christmas -> both snapshotted Assets are present
-    await store.selectNav({ kind: 'theme', themeId: 't-christmas' });
+    await store.selectNav({ kind: 'theme', themeId: ctx.themes.christmas.id });
     await store.setActiveTab('assets');
     expect(store.activeTab).toBe('assets');
     expect(store.assets.map((a) => a.id).sort()).toEqual([pdfAsset.id, imgAsset.id].sort());
 
-    const christmasTheme = store.themes.find((t) => t.id === 't-christmas');
+    const christmasTheme = store.themes.find((t) => t.id === ctx.themes.christmas.id);
     expect(christmasTheme?.assetCount).toBe(2);
 
-    // Deleting the Lesson keeps pdfAsset intact in the Vault (with 0 linked Lessons)
+    // ADR-0003: Deleting the Lesson keeps pdfAsset intact in the Vault (0 linked Lessons, 0 trashed paths)
     await store.deleteLesson(lesson!.id);
+    expect(await ctx.trashedPaths()).toEqual([]);
     await store.setActiveTab('assets');
     expect(store.assets.length).toBe(2);
     expect(store.assets.every((a) => a.lessonIds.length === 0)).toBe(true);
 
     // Deleting Christmas Theme preserves both Assets and moves them to Unassigned
-    await store.deleteTheme('t-christmas');
+    await store.deleteTheme(ctx.themes.christmas.id);
     await store.selectNav({ kind: 'unassigned' });
     expect(store.assets.length).toBe(2);
   });
 
   it('imports standalone file Assets inheriting active Theme and active Tag filters in both Copy and Move modes', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/ImportVault',
-          name: 'ImportVault',
-          themeCount: 1,
-          lessonCount: 0,
-          assetCount: 0,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/ImportVault',
-      themesByVault: {
-        '/Users/teacher/ImportVault': [
-          {
-            id: 't-christmas',
-            name: 'Christmas',
-            icon: 'sparkles',
-            color: 'rose',
-            sortOrder: 0,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-        ],
-      },
-      tagsByVault: {
-        '/Users/teacher/ImportVault': [
-          { id: 'tag-worksheet', name: 'Worksheet', createdAt: '2026-01-01T00:00:00Z' },
-          { id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' },
-        ],
+    const ctx = await createTestVault({
+      vaultName: 'ImportVault',
+      seed: {
+        themes: [{ key: 'christmas', name: 'Christmas', icon: 'sparkles', color: 'rose' }],
+        // Seed an unassigned text Asset so real SQLite tags ('Worksheet', 'Craft') exist to filter by
+        textAssets: [{ key: 'seedTags', title: 'Tag Seed Note', tagNames: ['Worksheet', 'Craft'] }],
       },
     });
+    const snowmanSrc = await ctx.createFixtureFile('downloads/snowman.pdf', {
+      content: '%PDF-1.4 snowman',
+    });
+    const reindeerSrc = await ctx.createFixtureFile('downloads/reindeer.png', {
+      content: 'PNG reindeer',
+    });
 
-    const store = createVaultStore(adapter);
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
-    await store.selectNav({ kind: 'theme', themeId: 't-christmas' });
+    const worksheetTagId = store.tags.find((t) => t.name === 'Worksheet')!.id;
+
+    await store.selectNav({ kind: 'theme', themeId: ctx.themes.christmas.id });
     await store.setActiveTab('assets');
-    await store.setAssetFilterTagIds(['tag-worksheet']);
+    await store.setAssetFilterTagIds([worksheetTagId]);
 
     // Copy mode: inherits Christmas + Worksheet, stages opt-in trash toast, does NOT trash yet
     const copyResult = await store.importFileAssets({
       lessonId: null,
-      sourcePaths: ['/Users/teacher/Downloads/snowman.pdf'],
+      sourcePaths: [snowmanSrc],
       moveOriginals: false,
     });
     expect(copyResult?.assets.length).toBe(1);
-    expect(copyResult?.assets[0].themeIds).toEqual(['t-christmas']);
+    expect(copyResult?.assets[0].themeIds).toEqual([ctx.themes.christmas.id]);
     expect(copyResult?.assets[0].tags.map((t) => t.name)).toEqual(['Worksheet']);
     expect(copyResult?.assets[0].lessonIds).toEqual([]);
     expect(store.pendingTrashOriginals).toEqual({
       lessonId: null,
       importedCount: 1,
-      originalPaths: ['/Users/teacher/Downloads/snowman.pdf'],
+      originalPaths: [snowmanSrc],
     });
     expect(store.importMoveNotice).toBeNull();
-    expect(adapter.getTrashedOriginalPaths()).toEqual([]);
+    expect(await ctx.trashedPaths()).toEqual([]);
 
     // Opt-in trash works for standalone imports too
     const trashed = await store.trashPendingOriginals();
     expect(trashed).toBe(true);
-    expect(adapter.getTrashedOriginalPaths()).toEqual(['/Users/teacher/Downloads/snowman.pdf']);
+    expect(await ctx.trashedPaths()).toEqual([snowmanSrc]);
+    expect(fs.existsSync(snowmanSrc)).toBe(false);
     expect(store.pendingTrashOriginals).toBeNull();
 
     // Move mode: trashes immediately, suppresses opt-in toast, sets clean move confirmation notice
     const moveResult = await store.importFileAssets({
       lessonId: null,
-      sourcePaths: ['/Users/teacher/Downloads/reindeer.png'],
+      sourcePaths: [reindeerSrc],
       moveOriginals: true,
     });
     expect(moveResult?.assets.length).toBe(1);
@@ -1251,160 +1136,96 @@ describe('VaultStore', () => {
     expect(moveResult?.verifiedOriginalPaths).toEqual([]);
     expect(store.pendingTrashOriginals).toBeNull();
     expect(store.importMoveNotice).toEqual({ importedCount: 1, trashedCount: 1 });
-    expect(adapter.getTrashedOriginalPaths()).toEqual([
-      '/Users/teacher/Downloads/snowman.pdf',
-      '/Users/teacher/Downloads/reindeer.png',
-    ]);
+    expect(await ctx.trashedPaths()).toEqual([snowmanSrc, reindeerSrc]);
+    expect(fs.existsSync(reindeerSrc)).toBe(false);
   });
 
   it('filters Assets by scoped Tags (AND), kind, Unused, and synchronized search with Search All Assets', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/FilterVault',
-          name: 'FilterVault',
-          themeCount: 2,
-          lessonCount: 1,
-          assetCount: 4,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/FilterVault',
-      themesByVault: {
-        '/Users/teacher/FilterVault': [
-          {
-            id: 't-christmas',
-            name: 'Christmas',
-            icon: 'sparkles',
-            color: 'rose',
-            sortOrder: 0,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: 't-weather',
-            name: 'Weather',
-            icon: 'sun',
-            color: 'sky',
-            sortOrder: 1,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
+    const ctx = await createTestVault({
+      vaultName: 'FilterVault',
+      seed: {
+        themes: [
+          { key: 'christmas', name: 'Christmas', icon: 'sparkles', color: 'rose' },
+          { key: 'weather', name: 'Weather', icon: 'sun', color: 'sky' },
         ],
-      },
-      lessonsByVault: {
-        '/Users/teacher/FilterVault': [
+        lessons: [
           {
-            id: 'l-holiday',
+            key: 'holiday',
             title: 'Holiday Circle',
             aimsMarkdown: 'Warm-up songs.',
-            coverAssetId: null,
-            themeIds: ['t-christmas'],
-            tags: [{ id: 'tag-lesson-only', name: 'LessonOnly', createdAt: '2026-01-01T00:00:00Z' }],
-            props: [],
-            assets: [
-              {
-                id: 'a-tree-pdf',
-                title: 'Origami Paper Tree',
-                notesMarkdown: 'Fold along the gold dotted line.',
-                filename: 'scan_04.pdf',
-                relativePath: 'assets/a-tree-pdf/scan_04.pdf',
-                mimeType: 'application/pdf',
-                kind: 'pdf',
-                sizeBytes: 2048,
-                themeIds: ['t-christmas'],
-                tags: [
-                  { id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' },
-                  { id: 'tag-worksheet', name: 'Worksheet', createdAt: '2026-01-01T00:00:00Z' },
-                ],
-                createdAt: '2026-01-01T00:00:00Z',
-                updatedAt: '2026-01-04T00:00:00Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-04T00:00:00Z',
+            themeKeys: ['christmas'],
+            tags: ['LessonOnly'],
           },
         ],
-      },
-      assetsByVault: {
-        '/Users/teacher/FilterVault': [
+        // textAssets are seeded before fileAssets, so treePdf has a strictly newer updatedAt than freezeGame
+        textAssets: [
           {
-            id: 'a-freeze-game',
-            title: 'Christmas Freeze Dance',
-            notesMarkdown: 'Freeze when jingle bells stop.',
-            filename: null,
-            relativePath: null,
-            mimeType: 'text/markdown',
-            kind: 'text',
-            sizeBytes: 0,
-            themeIds: ['t-christmas'],
-            tags: [
-              { id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' },
-              { id: 'tag-game', name: 'Game', createdAt: '2026-01-01T00:00:00Z' },
-            ],
-            lessonIds: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-03T00:00:00Z',
-          },
-          {
-            id: 'a-rain-song',
-            title: 'Raindrop Song',
-            notesMarkdown: 'Clap along slowly.',
-            filename: 'raindrop.mp3',
-            relativePath: 'assets/a-rain-song/raindrop.mp3',
-            mimeType: 'audio/mpeg',
-            kind: 'audio',
-            sizeBytes: 4096,
-            themeIds: ['t-weather'],
-            tags: [{ id: 'tag-song', name: 'Song', createdAt: '2026-01-01T00:00:00Z' }],
-            lessonIds: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-02T00:00:00Z',
-          },
-          {
-            id: 'a-loose-note',
+            key: 'looseNote',
             title: 'Quick Icebreaker',
             notesMarkdown: 'Stand in a circle and wave.',
-            filename: null,
-            relativePath: null,
-            mimeType: 'text/markdown',
-            kind: 'text',
-            sizeBytes: 0,
-            themeIds: [],
-            tags: [{ id: 'tag-draft', name: 'Draft', createdAt: '2026-01-01T00:00:00Z' }],
-            lessonIds: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
+            tagNames: ['Draft'],
+          },
+          {
+            key: 'freezeGame',
+            title: 'Christmas Freeze Dance',
+            notesMarkdown: 'Freeze when jingle bells stop.',
+            themeKeys: ['christmas'],
+            tagNames: ['Craft', 'Game'],
+          },
+        ],
+        fileAssets: [
+          {
+            key: 'rainSong',
+            filename: 'raindrop.mp3',
+            title: 'Raindrop Song',
+            notesMarkdown: 'Clap along slowly.',
+            sizeBytes: 4096,
+            themeKeys: ['weather'],
+            tagNames: ['Song'],
+          },
+          {
+            key: 'treePdf',
+            filename: 'scan_04.pdf',
+            title: 'Origami Paper Tree',
+            notesMarkdown: 'Fold along the gold dotted line.',
+            sizeBytes: 2048,
+            themeKeys: ['christmas'],
+            tagNames: ['Craft', 'Worksheet'],
+            lessonKey: 'holiday',
           },
         ],
       },
     });
 
-    const store = createVaultStore(adapter);
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
     // Expanded Lesson search matches linked Asset display title and notes
     await store.setSearchQuery('Origami Paper Tree');
-    expect(store.lessons.map((l) => l.id)).toEqual(['l-holiday']);
+    expect(store.lessons.map((l) => l.id)).toEqual([ctx.lessons.holiday.id]);
     await store.setSearchQuery('gold dotted line');
-    expect(store.lessons.map((l) => l.id)).toEqual(['l-holiday']);
+    expect(store.lessons.map((l) => l.id)).toEqual([ctx.lessons.holiday.id]);
     await store.clearSearch();
 
     // Switch to Assets tab under Christmas -> scopedAssetTags lists only Christmas Asset tags
-    await store.selectNav({ kind: 'theme', themeId: 't-christmas' });
+    await store.selectNav({ kind: 'theme', themeId: ctx.themes.christmas.id });
     await store.setActiveTab('assets');
     expect(store.scopedAssetTags.map((t) => t.name)).toEqual(['Craft', 'Game', 'Worksheet']);
-    expect(store.assets.map((a) => a.id)).toEqual(['a-tree-pdf', 'a-freeze-game']);
+    expect(store.assets.map((a) => a.id)).toEqual([ctx.assets.treePdf.id, ctx.assets.freezeGame.id]);
+
+    const craftTagId = store.scopedAssetTags.find((t) => t.name === 'Craft')!.id;
+    const gameTagId = store.scopedAssetTags.find((t) => t.name === 'Game')!.id;
 
     // Toggle #Craft -> matches both Christmas assets, and scopedAssetTags stays intact
-    await store.toggleAssetFilterTag('tag-craft');
-    expect(store.assetFilterTagIds).toEqual(['tag-craft']);
-    expect(store.assets.map((a) => a.id)).toEqual(['a-tree-pdf', 'a-freeze-game']);
+    await store.toggleAssetFilterTag(craftTagId);
+    expect(store.assetFilterTagIds).toEqual([craftTagId]);
+    expect(store.assets.map((a) => a.id)).toEqual([ctx.assets.treePdf.id, ctx.assets.freezeGame.id]);
     expect(store.scopedAssetTags.map((t) => t.name)).toEqual(['Craft', 'Game', 'Worksheet']);
 
-    // Add #Game -> AND matching narrows to only a-freeze-game, scopedAssetTags still shows all 3
-    await store.toggleAssetFilterTag('tag-game');
-    expect(store.assetFilterTagIds).toEqual(['tag-craft', 'tag-game']);
-    expect(store.assets.map((a) => a.id)).toEqual(['a-freeze-game']);
+    // Add #Game -> AND matching narrows to only freezeGame, scopedAssetTags still shows all 3
+    await store.toggleAssetFilterTag(gameTagId);
+    expect(store.assetFilterTagIds).toEqual([craftTagId, gameTagId]);
+    expect(store.assets.map((a) => a.id)).toEqual([ctx.assets.freezeGame.id]);
     expect(store.scopedAssetTags.map((t) => t.name)).toEqual(['Craft', 'Game', 'Worksheet']);
 
     // Clear filters -> restores all Christmas assets
@@ -1412,20 +1233,20 @@ describe('VaultStore', () => {
     expect(store.assetFilterTagIds).toEqual([]);
     expect(store.assetFilterKind).toBeNull();
     expect(store.assetUnusedOnly).toBe(false);
-    expect(store.assets.map((a) => a.id)).toEqual(['a-tree-pdf', 'a-freeze-game']);
+    expect(store.assets.map((a) => a.id)).toEqual([ctx.assets.treePdf.id, ctx.assets.freezeGame.id]);
 
-    // Kind filter: pdf -> only a-tree-pdf
+    // Kind filter: pdf -> only treePdf
     await store.setAssetFilterKind('pdf');
-    expect(store.assets.map((a) => a.id)).toEqual(['a-tree-pdf']);
+    expect(store.assets.map((a) => a.id)).toEqual([ctx.assets.treePdf.id]);
 
-    // Combine with Unused -> 0 matches because a-tree-pdf is linked to l-holiday
+    // Combine with Unused -> 0 matches because treePdf is linked to holiday
     await store.toggleAssetUnusedOnly();
     expect(store.assetUnusedOnly).toBe(true);
     expect(store.assets).toEqual([]);
 
-    // Switch kind to All (null) with Unused still active -> only a-freeze-game
+    // Switch kind to All (null) with Unused still active -> only freezeGame
     await store.setAssetFilterKind(null);
-    expect(store.assets.map((a) => a.id)).toEqual(['a-freeze-game']);
+    expect(store.assets.map((a) => a.id)).toEqual([ctx.assets.freezeGame.id]);
 
     // Search for "raindrop" while scoped to Christmas + Unused -> 0 matches
     await store.setSearchQuery('raindrop');
@@ -1438,7 +1259,7 @@ describe('VaultStore', () => {
     expect(store.assetFilterKind).toBeNull();
     expect(store.assetUnusedOnly).toBe(false);
     expect(store.searchQuery).toBe('raindrop');
-    expect(store.assets.map((a) => a.id)).toEqual(['a-rain-song']);
+    expect(store.assets.map((a) => a.id)).toEqual([ctx.assets.rainSong.id]);
     expect(store.scopedAssetTags.map((t) => t.name)).toEqual([
       'Craft',
       'Draft',
@@ -1449,83 +1270,35 @@ describe('VaultStore', () => {
   });
 
   it('links existing Assets to a Lesson without duplicates, auto-selects cover thumbnail, refreshes Assets, and updates Bundle estimate', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/LinkVault',
-          name: 'LinkVault',
-          themeCount: 1,
-          lessonCount: 1,
-          assetCount: 2,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/LinkVault',
-      themesByVault: {
-        '/Users/teacher/LinkVault': [
+    const ctx = await createTestVault({
+      vaultName: 'LinkVault',
+      seed: {
+        themes: [{ key: 'christmas', name: 'Christmas', icon: 'sparkles', color: 'rose' }],
+        lessons: [{ key: 'holiday', title: 'Holiday Circle', themeKeys: ['christmas'] }],
+        textAssets: [
           {
-            id: 't-christmas',
-            name: 'Christmas',
-            icon: 'sparkles',
-            color: 'rose',
-            sortOrder: 0,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-        ],
-      },
-      lessonsByVault: {
-        '/Users/teacher/LinkVault': [
-          {
-            id: 'l-holiday',
-            title: 'Holiday Circle',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: ['t-christmas'],
-            tags: [],
-            props: [],
-            assets: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-        ],
-      },
-      assetsByVault: {
-        '/Users/teacher/LinkVault': [
-          {
-            id: 'a-tree-pdf',
-            title: 'Origami Tree',
-            notesMarkdown: 'Fold carefully',
-            filename: 'tree.pdf',
-            relativePath: 'assets/a-tree-pdf/tree.pdf',
-            mimeType: 'application/pdf',
-            kind: 'pdf',
-            sizeBytes: 1024 * 1024,
-            themeIds: ['t-christmas'],
-            tags: [{ id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:00Z' }],
-            lessonIds: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-02T00:00:00Z',
-          },
-          {
-            id: 'a-freeze-game',
+            key: 'freezeGame',
             title: 'Christmas Freeze Dance',
             notesMarkdown: 'Freeze when the bells stop.',
-            filename: null,
-            relativePath: null,
-            mimeType: 'text/markdown',
-            kind: 'text',
-            sizeBytes: 0,
-            themeIds: ['t-christmas'],
-            tags: [{ id: 'tag-game', name: 'Game', createdAt: '2026-01-01T00:00:00Z' }],
-            lessonIds: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
+            themeKeys: ['christmas'],
+            tagNames: ['Game'],
+          },
+        ],
+        fileAssets: [
+          {
+            key: 'treePdf',
+            filename: 'tree.pdf',
+            title: 'Origami Tree',
+            notesMarkdown: 'Fold carefully',
+            sizeBytes: MB,
+            themeKeys: ['christmas'],
+            tagNames: ['Craft'],
           },
         ],
       },
     });
 
-    const store = createVaultStore(adapter);
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
     // Add lesson to Bundle and open it
@@ -1533,559 +1306,406 @@ describe('VaultStore', () => {
     const bytesBefore = store.bundleEstimate.totalBytes;
     expect(store.bundleEstimate.assetCount).toBe(0);
 
-    await store.openLesson('l-holiday');
+    await store.openLesson(ctx.lessons.holiday.id);
     expect(store.activeLesson?.assets).toEqual([]);
     expect(store.activeLesson?.coverAsset).toBeNull();
 
     // Link both existing Assets (passing a duplicate ID to verify deduplication)
-    const updated = await store.linkAssetsToLesson('l-holiday', [
-      'a-tree-pdf',
-      'a-freeze-game',
-      'a-tree-pdf',
+    const updated = await store.linkAssetsToLesson(ctx.lessons.holiday.id, [
+      ctx.assets.treePdf.id,
+      ctx.assets.freezeGame.id,
+      ctx.assets.treePdf.id,
     ]);
     expect(updated).not.toBeNull();
-    expect(store.activeLesson?.assets.map((a) => a.id)).toEqual(['a-tree-pdf', 'a-freeze-game']);
-    expect(store.activeLesson?.coverAsset?.id).toBe('a-tree-pdf');
-    expect(store.lessons[0]?.coverAsset?.id).toBe('a-tree-pdf');
-    expect(store.bundleItems[0]?.coverAsset?.id).toBe('a-tree-pdf');
+    expect(store.activeLesson?.assets.map((a) => a.id)).toEqual([
+      ctx.assets.treePdf.id,
+      ctx.assets.freezeGame.id,
+    ]);
+    expect(store.activeLesson?.coverAsset?.id).toBe(ctx.assets.treePdf.id);
+    expect(store.lessons[0]?.coverAsset?.id).toBe(ctx.assets.treePdf.id);
+    expect(store.bundleItems[0]?.coverAsset?.id).toBe(ctx.assets.treePdf.id);
 
     // Bundle estimate updated with the newly linked 1 MB PDF
     expect(store.bundleEstimate.assetCount).toBe(1);
     expect(store.bundleEstimate.totalBytes).toBeGreaterThan(bytesBefore);
 
     // Assets list refreshed with updated lessonIds
-    const refreshedPdf = store.assets.find((a) => a.id === 'a-tree-pdf');
-    expect(refreshedPdf?.lessonIds).toEqual(['l-holiday']);
+    const refreshedPdf = store.assets.find((a) => a.id === ctx.assets.treePdf.id);
+    expect(refreshedPdf?.lessonIds).toEqual([ctx.lessons.holiday.id]);
   });
 
   it('estimates Bundle size with nominal text overhead for text Assets without flagging them as missing', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/TextBundleVault',
-          name: 'TextBundleVault',
-          themeCount: 0,
-          lessonCount: 2,
-          assetCount: 3,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/TextBundleVault',
-      lessonsByVault: {
-        '/Users/teacher/TextBundleVault': [
+    const ctx = await createTestVault({
+      vaultName: 'TextBundleVault',
+      seed: {
+        lessons: [
+          { key: 'empty', title: 'Baseline Lesson' },
+          { key: 'withText', title: 'Text & File Lesson' },
+        ],
+        textAssets: [
           {
-            id: 'l-empty',
-            title: 'Baseline Lesson',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: [],
-            tags: [],
-            props: [],
-            assets: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
+            key: 'textAsset',
+            title: 'Christmas Freeze Dance',
+            notesMarkdown: 'Play holiday music and freeze when paused.',
+            lessonKey: 'withText',
+          },
+        ],
+        fileAssets: [
+          {
+            key: 'pdf',
+            filename: 'craft.pdf',
+            title: 'Craft Template',
+            notesMarkdown: 'Print on A4 cardstock.',
+            sizeBytes: 4096,
+            lessonKey: 'withText',
           },
           {
-            id: 'l-with-text',
-            title: 'Text & File Lesson',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: [],
-            tags: [],
-            props: [],
-            assets: [
-              {
-                id: 'a-text',
-                title: 'Christmas Freeze Dance',
-                notesMarkdown: 'Play holiday music and freeze when paused.',
-                filename: null,
-                relativePath: null,
-                mimeType: 'text/markdown',
-                kind: 'text',
-                sizeBytes: 0,
-                isMissing: false,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-              {
-                id: 'a-pdf',
-                title: 'Craft Template',
-                notesMarkdown: 'Print on A4 cardstock.',
-                filename: 'craft.pdf',
-                relativePath: 'assets/a-pdf/craft.pdf',
-                mimeType: 'application/pdf',
-                kind: 'pdf',
-                sizeBytes: 4096,
-                isMissing: false,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-              {
-                id: 'a-missing',
-                title: 'Missing Audio',
-                notesMarkdown: '',
-                filename: 'missing.mp3',
-                relativePath: 'assets/a-missing/missing.mp3',
-                mimeType: 'audio/mpeg',
-                kind: 'audio',
-                sizeBytes: 2048,
-                isMissing: true,
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
+            key: 'missing',
+            filename: 'missing.mp3',
+            title: 'Missing Audio',
+            sizeBytes: 2048,
+            lessonKey: 'withText',
+            missingOnDisk: true,
           },
         ],
       },
     });
 
-    const store = createVaultStore(adapter);
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
-    const baselineEstimate = await adapter.estimateBundleSize(['l-empty']);
-    const withTextEstimate = await adapter.estimateBundleSize(['l-with-text']);
+    const emptyLesson = store.lessons.find((l) => l.id === ctx.lessons.empty.id)!;
+    const withTextLesson = store.lessons.find((l) => l.id === ctx.lessons.withText.id)!;
 
-    expect(withTextEstimate.assetCount).toBe(1);
-    expect(withTextEstimate.missingAssets).toHaveLength(1);
-    expect(withTextEstimate.missingAssets[0].filename).toBe('missing.mp3');
+    await store.toggleLessonInBundle(emptyLesson);
+    const baselineBytes = store.bundleEstimate.totalBytes;
+    expect(store.bundleEstimate.assetCount).toBe(0);
+    expect(store.bundleEstimate.missingAssets).toEqual([]);
+
+    store.clearBundle();
+    await store.toggleLessonInBundle(withTextLesson);
+
+    expect(store.bundleEstimate.assetCount).toBe(1);
+    expect(store.bundleEstimate.missingAssets).toHaveLength(1);
+    expect(store.bundleEstimate.missingAssets[0].filename).toBe('missing.mp3');
     // Must exceed baseline + binary file size (4096) due to text Asset nominal overhead + file notes
-    expect(withTextEstimate.totalBytes).toBeGreaterThan(baselineEstimate.totalBytes + 4096);
+    expect(store.bundleEstimate.totalBytes).toBeGreaterThan(baselineBytes + 4096);
   });
 
   it('creates text Assets, inspects and live-syncs edits across Lessons, manages Themes/Tags, and deletes Assets with cleanup', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/InspectorVault',
-          name: 'InspectorVault',
-          themeCount: 2,
-          lessonCount: 1,
-          assetCount: 1,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/InspectorVault',
-      themesByVault: {
-        '/Users/teacher/InspectorVault': [
-          {
-            id: 't-christmas',
-            name: 'Christmas',
-            icon: 'sparkles',
-            color: 'rose',
-            sortOrder: 0,
-            lessonCount: 1,
-            assetCount: 1,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: 't-music',
-            name: 'Music',
-            icon: 'music',
-            color: 'violet',
-            sortOrder: 1,
-            lessonCount: 0,
-            assetCount: 0,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
+    const ctx = await createTestVault({
+      vaultName: 'InspectorVault',
+      seed: {
+        themes: [
+          { key: 'christmas', name: 'Christmas', icon: 'sparkles', color: 'rose' },
+          { key: 'music', name: 'Music', icon: 'music', color: 'violet' },
         ],
-      },
-      lessonsByVault: {
-        '/Users/teacher/InspectorVault': [
+        lessons: [{ key: 'holiday', title: 'Holiday Circle', themeKeys: ['christmas'] }],
+        fileAssets: [
           {
-            id: 'l-holiday',
-            title: 'Holiday Circle',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: ['t-christmas'],
-            tags: [],
-            props: [],
-            assets: [
-              {
-                id: 'a-pdf',
-                lessonId: 'l-holiday',
-                filename: 'scan_04.pdf',
-                relativePath: 'assets/a-pdf/scan_04.pdf',
-                mimeType: 'application/pdf',
-                kind: 'pdf',
-                sizeBytes: 2048,
-                isMissing: false,
-                themeIds: ['t-christmas'],
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
+            key: 'pdf',
+            filename: 'scan_04.pdf',
+            sizeBytes: 2048,
+            themeKeys: ['christmas'],
+            lessonKey: 'holiday',
           },
         ],
       },
     });
 
-    const store = createVaultStore(adapter);
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
     // 1. Create a standalone text Asset under Christmas with tags
     const standalone = await store.createTextAsset({
       title: 'Christmas Freeze Dance',
       notesMarkdown: 'Freeze when the music stops!',
-      themeIds: ['t-christmas'],
+      themeIds: [ctx.themes.christmas.id],
       tagNames: ['Game', 'Movement'],
       lessonId: null,
     });
     expect(standalone).not.toBeNull();
     expect(standalone?.kind).toBe('text');
-    expect(standalone?.themeIds).toEqual(['t-christmas']);
+    expect(standalone?.themeIds).toEqual([ctx.themes.christmas.id]);
     expect(standalone?.tags.map((t) => t.name)).toEqual(['Game', 'Movement']);
     expect(store.assets.some((a) => a.id === standalone!.id)).toBe(true);
     expect(store.tags.map((t) => t.name)).toEqual(['Game', 'Movement']);
 
     // 2. Open Lesson and create a text Asset inside it -> snapshots Lesson's Themes when omitted
-    await store.openLesson('l-holiday');
+    await store.openLesson(ctx.lessons.holiday.id);
     const inLessonText = await store.createTextAsset({
       title: 'Sleigh Bell Echo',
       notesMarkdown: 'Shake bells in rhythm.',
       tagNames: ['game'],
-      lessonId: 'l-holiday',
+      lessonId: ctx.lessons.holiday.id,
     });
     expect(inLessonText).not.toBeNull();
-    expect(inLessonText?.themeIds).toEqual(['t-christmas']);
-    expect(inLessonText?.lessonIds).toEqual(['l-holiday']);
+    expect(inLessonText?.themeIds).toEqual([ctx.themes.christmas.id]);
+    expect(inLessonText?.lessonIds).toEqual([ctx.lessons.holiday.id]);
     expect(store.activeLesson?.assets.some((a) => a.id === inLessonText!.id)).toBe(true);
 
-    // 3. Inspect a-pdf while l-holiday is open -> edit title, notes, Themes, Tags -> live sync everywhere
-    const pdfAsset = store.activeLesson!.assets.find((a) => a.id === 'a-pdf')!;
+    // 3. Inspect pdf while holiday is open -> edit title, notes, Themes, Tags -> live sync everywhere
+    const pdfId = ctx.assets.pdf.id;
+    const pdfAsset = store.activeLesson!.assets.find((a) => a.id === pdfId)!;
     await store.inspectAsset(pdfAsset);
-    expect(store.inspectedAsset?.id).toBe('a-pdf');
-    expect(store.inspectedAssetLessons.map((l) => l.id)).toEqual(['l-holiday']);
+    expect(store.inspectedAsset?.id).toBe(pdfId);
+    expect(store.inspectedAssetLessons.map((l) => l.id)).toEqual([ctx.lessons.holiday.id]);
 
     await store.updateAsset({
-      id: 'a-pdf',
+      id: pdfId,
       title: 'Paper Tree Template',
       notesMarkdown: 'Fold along **dotted** lines.',
     });
     expect(store.inspectedAsset?.title).toBe('Paper Tree Template');
     expect(store.inspectedAsset?.filename).toBe('scan_04.pdf');
-    expect(store.activeLesson?.assets.find((a) => a.id === 'a-pdf')?.title).toBe('Paper Tree Template');
-    expect(store.activeLesson?.assets.find((a) => a.id === 'a-pdf')?.notesMarkdown).toBe(
+    expect(store.activeLesson?.assets.find((a) => a.id === pdfId)?.title).toBe(
+      'Paper Tree Template'
+    );
+    expect(store.activeLesson?.assets.find((a) => a.id === pdfId)?.notesMarkdown).toBe(
       'Fold along **dotted** lines.'
     );
-    expect(store.assets.find((a) => a.id === 'a-pdf')?.title).toBe('Paper Tree Template');
+    expect(store.assets.find((a) => a.id === pdfId)?.title).toBe('Paper Tree Template');
 
-    await store.setAssetThemes('a-pdf', ['t-christmas', 't-music']);
-    expect(store.inspectedAsset?.themeIds).toEqual(['t-christmas', 't-music']);
-    expect(store.activeLesson?.assets.find((a) => a.id === 'a-pdf')?.themeIds).toEqual([
-      't-christmas',
-      't-music',
+    await store.setAssetThemes(pdfId, [ctx.themes.christmas.id, ctx.themes.music.id]);
+    expect(store.inspectedAsset?.themeIds).toEqual([ctx.themes.christmas.id, ctx.themes.music.id]);
+    expect(store.activeLesson?.assets.find((a) => a.id === pdfId)?.themeIds).toEqual([
+      ctx.themes.christmas.id,
+      ctx.themes.music.id,
     ]);
 
-    const tagged = await store.attachTagToAsset('a-pdf', 'Craft');
+    const tagged = await store.attachTagToAsset(pdfId, 'Craft');
     expect(tagged?.tags.map((t) => t.name)).toEqual(['Craft']);
     expect(store.tags.some((t) => t.name === 'Craft')).toBe(true);
 
     // 4. Jump to Lesson from Inspector closes Inspector and opens the Lesson
     await store.setActiveTab('assets');
-    await store.inspectAsset(store.assets.find((a) => a.id === 'a-pdf')!);
-    await store.jumpToLessonFromInspector('l-holiday');
+    await store.inspectAsset(store.assets.find((a) => a.id === pdfId)!);
+    await store.jumpToLessonFromInspector(ctx.lessons.holiday.id);
     expect(store.inspectedAsset).toBeNull();
     expect(store.activeTab).toBe('lessons');
-    expect(store.activeLesson?.id).toBe('l-holiday');
+    expect(store.activeLesson?.id).toBe(ctx.lessons.holiday.id);
 
-    // 5. Deleting a-pdf closes Inspector, unlinks from Lesson, and prunes orphaned Craft tag
-    await store.inspectAsset(store.assets.find((a) => a.id === 'a-pdf')!);
-    const deleted = await store.deleteAsset('a-pdf');
+    // 5. Deleting pdf closes Inspector, unlinks from Lesson, prunes orphaned Craft tag, and trashes real file
+    const pdfVaultPath = path.join(ctx.vaultInfo!.path, ctx.assets.pdf.relativePath!);
+    expect(fs.existsSync(pdfVaultPath)).toBe(true);
+    await store.inspectAsset(store.assets.find((a) => a.id === pdfId)!);
+    const deleted = await store.deleteAsset(pdfId);
     expect(deleted).toBe(true);
     expect(store.inspectedAsset).toBeNull();
-    expect(store.activeLesson?.assets.some((a) => a.id === 'a-pdf')).toBe(false);
+    expect(store.activeLesson?.assets.some((a) => a.id === pdfId)).toBe(false);
     expect(store.tags.some((t) => t.name === 'Craft')).toBe(false);
-    expect(adapter.getTrashedAssetIds()).toEqual(['a-pdf']);
+    expect(await ctx.trashedPaths()).toEqual([pdfVaultPath]);
+    expect(fs.existsSync(pdfVaultPath)).toBe(false);
   });
 
-  it('persists Asset selection across filters, creates Lessons with inherited Themes & Tag union, links idempotently with Bundle refresh, and runs bulk Tag/Theme updates', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/BulkVault',
-          name: 'BulkVault',
-          themeCount: 2,
-          lessonCount: 1,
-          assetCount: 3,
-        },
-        {
-          path: '/Users/teacher/OtherVault',
-          name: 'OtherVault',
-          themeCount: 0,
-          lessonCount: 0,
-          assetCount: 0,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/BulkVault',
-      themesByVault: {
-        '/Users/teacher/BulkVault': [
-          {
-            id: 't-christmas',
-            name: 'Christmas',
-            icon: 'sparkles',
-            color: 'rose',
-            sortOrder: 0,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: 't-winter',
-            name: 'Winter',
-            icon: 'snowflake',
-            color: 'sky',
-            sortOrder: 1,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
+  it('persists Asset selection across filters, creates Lessons with inherited Themes & Tag union, links idempotently with Bundle refresh, and runs atomic bulk Tag/Theme updates', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'BulkVault',
+      seed: {
+        themes: [
+          { key: 'christmas', name: 'Christmas', icon: 'sparkles', color: 'rose' },
+          { key: 'winter', name: 'Winter', icon: 'snowflake', color: 'sky' },
         ],
-      },
-      lessonsByVault: {
-        '/Users/teacher/BulkVault': [
+        lessons: [{ key: 'existing', title: 'Existing Holiday Plan', themeKeys: ['christmas'] }],
+        textAssets: [
           {
-            id: 'l-existing',
-            title: 'Existing Holiday Plan',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: ['t-christmas'],
-            tags: [],
-            props: [],
-            assets: [
-              {
-                id: 'a-sheet',
-                title: 'Tree Worksheet',
-                notesMarkdown: 'Print double sided',
-                filename: 'tree.pdf',
-                relativePath: 'assets/a-sheet/tree.pdf',
-                mimeType: 'application/pdf',
-                kind: 'pdf',
-                sizeBytes: 50_000,
-                themeIds: ['t-christmas', 't-winter'],
-                tags: [
-                  { id: 'tag-worksheet', name: 'Worksheet', createdAt: '2026-01-01T00:00:00Z' },
-                ],
-                createdAt: '2026-01-01T00:00:00Z',
-              },
-            ],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-        ],
-      },
-      assetsByVault: {
-        '/Users/teacher/BulkVault': [
-          {
-            id: 'a-game',
+            key: 'game',
             title: 'Christmas Freeze Dance',
             notesMarkdown: 'Freeze when bells stop.',
-            filename: null,
-            relativePath: null,
-            mimeType: 'text/markdown',
-            kind: 'text',
-            sizeBytes: 0,
-            themeIds: ['t-christmas', 't-winter'],
-            tags: [{ id: 'tag-game', name: 'Game', createdAt: '2026-01-01T00:00:01Z' }],
-            createdAt: '2026-01-01T00:01:00Z',
+            themeKeys: ['christmas', 'winter'],
+            tagNames: ['Game'],
+          },
+        ],
+        fileAssets: [
+          {
+            key: 'sheet',
+            filename: 'tree.pdf',
+            title: 'Tree Worksheet',
+            notesMarkdown: 'Print double sided',
+            sizeBytes: 50_000,
+            themeKeys: ['christmas', 'winter'],
+            tagNames: ['Worksheet'],
+            lessonKey: 'existing',
           },
           {
-            id: 'a-craft',
+            key: 'craft',
+            filename: 'star.png',
             title: 'Star Template',
             notesMarkdown: 'Fold along dotted lines',
-            filename: 'star.png',
-            relativePath: 'assets/a-craft/star.png',
-            mimeType: 'image/png',
-            kind: 'image',
             sizeBytes: 80_000,
-            themeIds: ['t-christmas'],
-            tags: [{ id: 'tag-craft', name: 'Craft', createdAt: '2026-01-01T00:00:02Z' }],
-            createdAt: '2026-01-01T00:02:00Z',
+            themeKeys: ['christmas'],
+            tagNames: ['Craft'],
           },
         ],
       },
     });
+    const otherVaultInfo = await createSecondaryVault(ctx, 'OtherVault');
 
-    const store = createVaultStore(adapter);
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
-    // Queue l-existing into Bundle so we can verify Bundle estimate refresh on linkSelectedAssetsToLesson
-    await store.toggleLessonInBundle(store.lessons[0]);
+    const sheetId = ctx.assets.sheet.id;
+    const gameId = ctx.assets.game.id;
+    const craftId = ctx.assets.craft.id;
+    const existingLessonId = ctx.lessons.existing.id;
+
+    // Queue existing Lesson into Bundle so we can verify Bundle estimate refresh on linkSelectedAssetsToLesson
+    const existingSummary = store.lessons.find((l) => l.id === existingLessonId)!;
+    await store.toggleLessonInBundle(existingSummary);
     const initialBundleBytes = store.bundleEstimate.totalBytes;
 
     // Browse Christmas Assets and select across multiple filter switches
-    await store.selectNav({ kind: 'theme', themeId: 't-christmas' });
+    await store.selectNav({ kind: 'theme', themeId: ctx.themes.christmas.id });
     await store.setActiveTab('assets');
 
-    await store.toggleAssetFilterTag('tag-worksheet');
-    store.toggleAssetSelection('a-sheet');
-    expect(store.selectedAssetIds).toEqual(['a-sheet']);
+    const worksheetTagId = store.scopedAssetTags.find((t) => t.name === 'Worksheet')!.id;
+    const gameTagId = store.scopedAssetTags.find((t) => t.name === 'Game')!.id;
 
-    // Switch Tag filter to #Game -> a-sheet disappears from view, but remains selected
-    await store.toggleAssetFilterTag('tag-worksheet');
-    await store.toggleAssetFilterTag('tag-game');
-    expect(store.assets.map((a) => a.id)).toEqual(['a-game']);
-    expect(store.selectedAssetIds).toEqual(['a-sheet']);
-    store.toggleAssetSelection('a-game');
-    expect(store.selectedAssetIds).toEqual(['a-sheet', 'a-game']);
+    await store.toggleAssetFilterTag(worksheetTagId);
+    store.toggleAssetSelection(sheetId);
+    expect(store.selectedAssetIds).toEqual([sheetId]);
+
+    // Switch Tag filter to #Game -> sheet disappears from view, but remains selected
+    await store.toggleAssetFilterTag(worksheetTagId);
+    await store.toggleAssetFilterTag(gameTagId);
+    expect(store.assets.map((a) => a.id)).toEqual([gameId]);
+    expect(store.selectedAssetIds).toEqual([sheetId]);
+    store.toggleAssetSelection(gameId);
+    expect(store.selectedAssetIds).toEqual([sheetId, gameId]);
 
     // Switch kind & Unused & search filters -> selection still persists
     await store.clearAssetFilters();
     await store.setAssetFilterKind('image');
     await store.toggleAssetUnusedOnly();
     await store.setSearchQuery('star');
-    expect(store.assets.map((a) => a.id)).toEqual(['a-craft']);
-    store.toggleAssetSelection('a-craft');
-    expect(store.selectedAssetIds).toEqual(['a-sheet', 'a-game', 'a-craft']);
+    expect(store.assets.map((a) => a.id)).toEqual([craftId]);
+    store.toggleAssetSelection(craftId);
+    expect(store.selectedAssetIds).toEqual([sheetId, gameId, craftId]);
 
-    // Bulk add Tags & Themes -> updates all 3 selected Assets and preserves selection
-    const bulkOk = await store.bulkAddAssetMetadata(['Preschool'], ['t-winter']);
+    // Atomic bulk Tag + Theme update fires ONE single bulkUpdateAssetMetadata mutation in real SQLite
+    const mutateSpy = vi.spyOn(ctx.vault, 'mutate');
+    const bulkOk = await store.bulkAddAssetMetadata(['Preschool'], [ctx.themes.winter.id]);
     expect(bulkOk).toBe(true);
-    expect(store.selectedAssetIds).toEqual(['a-sheet', 'a-game', 'a-craft']);
+    expect(mutateSpy).toHaveBeenCalledTimes(1);
+    expect(mutateSpy).toHaveBeenCalledWith({
+      op: 'bulkUpdateAssetMetadata',
+      input: {
+        assetIds: [sheetId, gameId, craftId],
+        tagNames: ['Preschool'],
+        themeIds: [ctx.themes.winter.id],
+      },
+    });
+    expect(store.selectedAssetIds).toEqual([sheetId, gameId, craftId]);
     await store.clearSearch();
     await store.clearAssetFilters();
     for (const asset of store.assets) {
       expect(asset.tags.some((t) => t.name === 'Preschool')).toBe(true);
-      expect(asset.themeIds).toContain('t-winter');
+      expect(asset.themeIds).toContain(ctx.themes.winter.id);
     }
+
+    // Atomic rollback in real SQLite: invalid Theme ID fails whole transaction with zero partial Tags persisted
+    mutateSpy.mockClear();
+    const bulkRollback = await store.bulkAddAssetMetadata(
+      ['RollbackOnlyTag'],
+      ['nonexistent-theme-id']
+    );
+    expect(bulkRollback).toBe(false);
+    expect(store.errorMessage).toMatch(/theme not found/i);
+    expect(mutateSpy).toHaveBeenCalledTimes(1);
+    const persistedTags = await ctx.vault.query({ op: 'listTags' });
+    expect(persistedTags.map((t) => t.name)).not.toContain('RollbackOnlyTag');
+    store.clearError();
 
     // Create Lesson from selected Assets inside Christmas Theme
     const created = await store.createLessonFromSelectedAssets();
     expect(created).not.toBeNull();
-    expect(created?.themeIds).toEqual(['t-christmas']);
-    expect(created?.assets.map((a) => a.id)).toEqual(['a-sheet', 'a-game', 'a-craft']);
-    expect(created?.coverAsset?.id).toBe('a-sheet');
+    expect(created?.themeIds).toEqual([ctx.themes.christmas.id]);
+    expect(created?.assets.map((a) => a.id)).toEqual([sheetId, gameId, craftId]);
+    expect(created?.coverAsset?.id).toBe(sheetId);
     expect(created?.tags.map((t) => t.name)).toEqual(['Craft', 'Game', 'Preschool', 'Worksheet']);
     expect(store.selectedAssetIds).toEqual([]);
     expect(store.activeLesson?.id).toBe(created?.id);
     expect(store.activeVault?.lessonCount).toBe(2);
 
-    // Now test Create Lesson from All scope (shared Themes across selected Assets)
+    // Create Lesson from All scope (shared Themes intersection across selected Assets)
     store.closeLesson();
     await store.selectNav({ kind: 'all' });
     await store.setActiveTab('assets');
-    store.toggleAssetSelection('a-game');
-    store.toggleAssetSelection('a-craft');
+    store.toggleAssetSelection(gameId);
+    store.toggleAssetSelection(craftId);
     const sharedLesson = await store.createLessonFromSelectedAssets();
-    expect(sharedLesson?.themeIds).toEqual(['t-christmas', 't-winter']);
+    expect(sharedLesson?.themeIds).toEqual([ctx.themes.christmas.id, ctx.themes.winter.id]);
     expect(store.selectedAssetIds).toEqual([]);
 
-    // Link selected Assets idempotently to l-existing (already has a-sheet, adds a-craft 80KB)
+    // Link selected Assets idempotently to existing (already has sheet, adds craft 80KB)
     store.closeLesson();
     await store.setActiveTab('assets');
-    store.toggleAssetSelection('a-sheet');
-    store.toggleAssetSelection('a-craft');
-    const linked = await store.linkSelectedAssetsToLesson('l-existing');
+    store.toggleAssetSelection(sheetId);
+    store.toggleAssetSelection(craftId);
+    const linked = await store.linkSelectedAssetsToLesson(existingLessonId);
     expect(linked).not.toBeNull();
-    expect(linked?.assets.map((a) => a.id)).toEqual(['a-sheet', 'a-craft']);
+    expect(linked?.assets.map((a) => a.id)).toEqual([sheetId, craftId]);
     expect(store.selectedAssetIds).toEqual([]);
     expect(store.bundleEstimate.totalBytes).toBeGreaterThan(initialBundleBytes);
 
     // Explicit clear & Vault switch clear selection
-    store.toggleAssetSelection('a-game');
-    expect(store.selectedAssetIds).toEqual(['a-game']);
+    store.toggleAssetSelection(gameId);
+    expect(store.selectedAssetIds).toEqual([gameId]);
     store.clearSelectedAssets();
     expect(store.selectedAssetIds).toEqual([]);
 
-    store.toggleAssetSelection('a-game');
-    adapter.queueFolderResponse('/Users/teacher/OtherVault');
+    store.toggleAssetSelection(gameId);
+    ctx.shell.queueFolderResponse(otherVaultInfo.path);
     await store.openExistingVault();
     expect(store.selectedAssetIds).toEqual([]);
   });
 
   it('refreshes scopedAssetTags on setAssetThemes and refreshes bundleEstimate on updateAsset', async () => {
-    const adapter = new InMemoryVaultAdapter({
-      existingVaults: [
-        {
-          path: '/Users/teacher/SyncVault',
-          name: 'SyncVault',
-          themeCount: 2,
-          lessonCount: 1,
-          assetCount: 1,
-        },
-      ],
-      lastVaultPath: '/Users/teacher/SyncVault',
-      themesByVault: {
-        '/Users/teacher/SyncVault': [
-          {
-            id: 't-christmas',
-            name: 'Christmas',
-            icon: 'sparkles',
-            color: 'rose',
-            sortOrder: 0,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: 't-music',
-            name: 'Music',
-            icon: 'music',
-            color: 'amber',
-            sortOrder: 1,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
+    const ctx = await createTestVault({
+      vaultName: 'SyncVault',
+      seed: {
+        themes: [
+          { key: 'christmas', name: 'Christmas', icon: 'sparkles', color: 'rose' },
+          { key: 'music', name: 'Music', icon: 'music', color: 'amber' },
         ],
-      },
-      lessonsByVault: {
-        '/Users/teacher/SyncVault': [
+        lessons: [{ key: 'holiday', title: 'Holiday Fun', themeKeys: ['christmas'] }],
+        textAssets: [
           {
-            id: 'l-holiday',
-            title: 'Holiday Fun',
-            aimsMarkdown: '',
-            coverAssetId: null,
-            themeIds: ['t-christmas'],
-            tags: [],
-            props: [],
-            assets: [],
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-          },
-        ],
-      },
-      assetsByVault: {
-        '/Users/teacher/SyncVault': [
-          {
-            id: 'a-song',
+            key: 'song',
             title: 'Jingle Bells',
-            filename: null,
-            relativePath: null,
-            kind: 'text',
-            mimeType: 'text/markdown',
-            sizeBytes: 0,
             notesMarkdown: 'Short notes.',
-            tags: [{ id: 'tag-choir', name: 'Choir', createdAt: '2026-01-01T00:00:00Z' }],
-            themeIds: ['t-christmas'],
-            lessonIds: ['l-holiday'],
-            isMissing: false,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
+            themeKeys: ['christmas'],
+            tagNames: ['Choir'],
+            lessonKey: 'holiday',
           },
         ],
       },
     });
 
-    const store = createVaultStore(adapter);
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
     // Scope Assets tab to Music theme -> Choir tag is not in Music yet
-    await store.selectNav({ kind: 'theme', themeId: 't-music' });
+    await store.selectNav({ kind: 'theme', themeId: ctx.themes.music.id });
     await store.setActiveTab('assets');
     expect(store.scopedAssetTags.map((t) => t.name)).toEqual([]);
 
-    // Moving a-song into Music refreshes scopedAssetTags
-    await store.setAssetThemes('a-song', ['t-christmas', 't-music']);
+    // Moving song into Music refreshes scopedAssetTags
+    await store.setAssetThemes(ctx.assets.song.id, [ctx.themes.christmas.id, ctx.themes.music.id]);
     expect(store.scopedAssetTags.map((t) => t.name)).toEqual(['Choir']);
 
-    // Removing a-song from Music refreshes scopedAssetTags again
-    await store.setAssetThemes('a-song', ['t-christmas']);
+    // Removing song from Music refreshes scopedAssetTags again
+    await store.setAssetThemes(ctx.assets.song.id, [ctx.themes.christmas.id]);
     expect(store.scopedAssetTags.map((t) => t.name)).toEqual([]);
 
-    // Add l-holiday to Bundle and edit a-song's notesMarkdown -> bundleEstimate refreshes immediately
-    await store.linkAssetsToLesson('l-holiday', ['a-song']);
+    // Add holiday to Bundle and edit song's notesMarkdown -> bundleEstimate refreshes immediately
+    await store.linkAssetsToLesson(ctx.lessons.holiday.id, [ctx.assets.song.id]);
     await store.selectNav({ kind: 'all' });
     await store.toggleLessonInBundle(store.lessons[0]);
     const beforeBytes = store.bundleEstimate.totalBytes;
 
     await store.updateAsset({
-      id: 'a-song',
+      id: ctx.assets.song.id,
       title: 'Jingle Bells Extended',
       notesMarkdown: 'Verse '.repeat(400),
     });
