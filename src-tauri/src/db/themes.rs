@@ -1,6 +1,7 @@
 use chrono::Utc;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use specta::Type;
 use uuid::Uuid;
 
 use crate::db::{Database, DbError};
@@ -8,7 +9,8 @@ use crate::db::{Database, DbError};
 const DEFAULT_ICON: &str = "folder";
 const DEFAULT_COLOR: &str = "blue";
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct Theme {
     pub id: String,
     pub name: String,
@@ -21,24 +23,28 @@ pub struct Theme {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateThemeInput {
     pub name: String,
     #[serde(default)]
+    #[specta(optional)]
     pub icon: String,
     #[serde(default)]
+    #[specta(optional)]
     pub color: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateThemeInput {
     pub id: String,
     pub name: String,
     #[serde(default)]
+    #[specta(optional)]
     pub icon: String,
     #[serde(default)]
+    #[specta(optional)]
     pub color: String,
 }
 

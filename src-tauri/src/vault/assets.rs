@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use specta::Type;
 use uuid::Uuid;
 
 use crate::db::{
@@ -11,21 +12,26 @@ use crate::db::{
 };
 use crate::vault::{Vault, VaultError, VAULT_ASSETS_DIRNAME};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportFileAssetsInput {
     pub source_paths: Vec<String>,
     #[serde(default)]
+    #[specta(optional)]
     pub theme_ids: Vec<String>,
     #[serde(default)]
+    #[specta(optional)]
     pub tag_names: Vec<String>,
     #[serde(default)]
+    #[specta(optional)]
     pub lesson_id: Option<String>,
     #[serde(default)]
+    #[specta(optional)]
     pub move_originals: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportAssetsResult {
     pub assets: Vec<Asset>,
     pub verified_original_paths: Vec<String>,

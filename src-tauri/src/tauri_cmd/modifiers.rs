@@ -22,6 +22,7 @@ fn query_command_key_pressed() -> bool {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn is_command_key_pressed() -> bool {
     query_command_key_pressed()
 }
