@@ -74,7 +74,7 @@ Scoped by recent git churn hot spots across `src/` and `src-tauri/src/`.
 
 - **Strength**: `Worth exploring`
 - **Dependency category**: `in-process`
-- **Status**: Open
+- **Status**: Specced → `.scratch/ui-interaction-consolidation/spec.md`
 - **Files**: `src/lib/components/LessonDetail.svelte`, `src/lib/components/AssetInspectorDrawer.svelte`, `src/lib/components/LessonTagPicker.svelte`, `src/lib/components/NewTextAssetModal.svelte`, `src/lib/components/BulkAssetMetaModal.svelte`, `src/lib/components/LinkExistingAssetModal.svelte`
 - **Problem**: Title autosave (×2), **Theme** pickers (×3), **Tag** pickers (×3, plus active duplicate `#lesson-tag-suggestions` DOM ID bug when `LessonDetail` and `AssetInspectorDrawer` are both open), drag-reorder loops (×3), and scoped **Asset** filter queries with race guards (×2) are copy-pasted across UI modules.
 - **Solution**: Extract deep, single-source UI modules (`ThemePicker`, `TagPicker` with unique instance IDs, `AutosaveTitle`, `AssetQuery`, `DragReorder`) and rename `LessonNotesEditor`'s `lessonId` prop to `documentId`.
