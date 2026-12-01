@@ -473,7 +473,7 @@ export function createTauriVaultAdapter(): VaultAdapter {
     async listAssets(options: ListAssetsOptions): Promise<Asset[]> {
       const trimmedSearch = options.searchQuery?.trim() ?? '';
       const raw = await invoke<RawAsset[]>('list_assets', {
-        filter: mapLessonFilter(options.filter),
+        filter: mapLessonFilter(options.filter ?? { kind: 'all' }),
         tagIds: options.tagIds ?? [],
         kind: options.kind ?? null,
         unusedOnly: options.unusedOnly ?? false,

@@ -48,13 +48,18 @@ export type InitialLessonSeed = Omit<LessonDetail, 'coverAsset' | 'assets'> & {
   assets: InitialAssetSeed[];
 };
 
+export type InitialThemeSeed = Omit<Theme, 'lessonCount' | 'assetCount'> & {
+  lessonCount?: number;
+  assetCount?: number;
+};
+
 export interface InMemoryVaultAdapterOptions {
   existingVaults?: VaultInfo[];
   lastVaultPath?: string | null;
   startupError?: { path: string; message: string } | null;
   folderResponses?: Array<string | null>;
   fileResponses?: string[][];
-  themesByVault?: Record<string, Theme[]>;
+  themesByVault?: Record<string, InitialThemeSeed[]>;
   lessonsByVault?: Record<string, InitialLessonSeed[]>;
   assetsByVault?: Record<string, InitialAssetSeed[]>;
   sourceFileSizes?: Record<string, number>;
@@ -214,7 +219,11 @@ export class InMemoryVaultAdapter implements VaultAdapter {
   constructor(options: InMemoryVaultAdapterOptions = {}) {
     for (const vault of options.existingVaults ?? []) {
       this.vaults.set(vault.path, { ...vault });
-      const initialThemes = (options.themesByVault?.[vault.path] ?? []).map((t) => ({ ...t }));
+      const initialThemes: Theme[] = (options.themesByVault?.[vault.path] ?? []).map((t) => ({
+        ...t,
+        lessonCount: t.lessonCount ?? 0,
+        assetCount: t.assetCount ?? 0,
+      }));
       this.themesByVault.set(vault.path, initialThemes);
 
       const assetMap = new Map<string, Asset>();
@@ -595,8 +604,8 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     const theme: Theme = {
       id: `theme-${this.nextId++}`,
       name,
-      icon: input.icon.trim() || 'folder',
-      color: input.color.trim() || 'blue',
+      icon: (input.icon ?? '').trim() || 'folder',
+      color: (input.color ?? '').trim() || 'blue',
       sortOrder: maxOrder + 1,
       lessonCount: 0,
       assetCount: 0,
@@ -627,8 +636,8 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     }
 
     existing.name = name;
-    existing.icon = input.icon.trim() || 'folder';
-    existing.color = input.color.trim() || 'blue';
+    existing.icon = (input.icon ?? '').trim() || 'folder';
+    existing.color = (input.color ?? '').trim() || 'blue';
     existing.updatedAt = new Date().toISOString();
 
     return { ...existing };
@@ -751,7 +760,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       title,
       aimsMarkdown: '',
       coverAssetId: null,
-      themeIds: this.sortThemeIds(vaultPath, input.themeIds),
+      themeIds: this.sortThemeIds(vaultPath, input.themeIds ?? []),
       tags: [],
       props: [],
       assetIds: [],
@@ -846,14 +855,14 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       throw new Error(`Lesson not found: ${input.id}`);
     }
 
-    if (input.title !== undefined) {
+    if (input.title != null) {
       const trimmed = input.title.trim();
       if (!trimmed) {
         throw new Error('Lesson title cannot be empty.');
       }
       lesson.title = trimmed;
     }
-    if (input.aimsMarkdown !== undefined) {
+    if (input.aimsMarkdown != null) {
       lesson.aimsMarkdown = input.aimsMarkdown;
     }
     lesson.updatedAt = new Date().toISOString();
@@ -1064,13 +1073,14 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     const normalizedSearch = options.searchQuery?.trim().toLowerCase() ?? '';
     const filterTagIds = options.tagIds ?? [];
 
+    const filter = options.filter ?? { kind: 'all' };
     const filtered = hydrated.filter((asset) => {
       const matchesNav =
-        options.filter.kind === 'all'
+        filter.kind === 'all'
           ? true
-          : options.filter.kind === 'unassigned'
+          : filter.kind === 'unassigned'
             ? asset.themeIds.length === 0
-            : asset.themeIds.includes(options.filter.themeId);
+            : asset.themeIds.includes(filter.themeId);
       if (!matchesNav) {
         return false;
       }
@@ -1135,14 +1145,14 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       }
     }
     const resolvedThemes =
-      input.themeIds !== undefined
+      input.themeIds != null
         ? [...input.themeIds]
         : targetLesson
           ? [...targetLesson.themeIds]
           : [];
 
     const assetTags: Tag[] = [];
-    for (const rawTag of input.tagNames) {
+    for (const rawTag of input.tagNames ?? []) {
       const trimmed = rawTag.trim();
       if (!trimmed) {
         continue;
@@ -1158,7 +1168,7 @@ export class InMemoryVaultAdapter implements VaultAdapter {
     const asset: Asset = {
       id: assetId,
       title,
-      notesMarkdown: input.notesMarkdown,
+      notesMarkdown: input.notesMarkdown ?? '',
       filename: null,
       relativePath: null,
       mimeType: 'text/markdown',
@@ -1194,14 +1204,14 @@ export class InMemoryVaultAdapter implements VaultAdapter {
       throw new Error(`Asset not found: ${input.id}`);
     }
 
-    if (input.title !== undefined) {
+    if (input.title != null) {
       const trimmed = input.title.trim();
       if (!trimmed) {
         throw new Error('Asset title cannot be empty.');
       }
       asset.title = trimmed;
     }
-    if (input.notesMarkdown !== undefined) {
+    if (input.notesMarkdown != null) {
       asset.notesMarkdown = input.notesMarkdown;
     }
     asset.updatedAt = new Date().toISOString();
