@@ -548,6 +548,22 @@ impl Vault {
 }
 
 #[cfg(test)]
+pub(crate) fn import_lesson_files(
+    vault: &mut Vault,
+    lesson_id: &str,
+    source_paths: &[PathBuf],
+) -> Result<ImportAssetsResult, VaultError> {
+    vault.import_file_assets(ImportFileAssetsInput {
+        source_paths: source_paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect(),
+        lesson_id: Some(lesson_id.to_string()),
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
@@ -558,21 +574,6 @@ mod tests {
     use crate::db::{CreateLessonInput, CreateThemeInput};
     use crate::vault::trash::FakeTrashAdapter;
     use crate::vault::VAULT_DB_FILENAME;
-
-    fn import_lesson_files(
-        vault: &mut Vault,
-        lesson_id: &str,
-        source_paths: &[PathBuf],
-    ) -> Result<ImportAssetsResult, VaultError> {
-        vault.import_file_assets(ImportFileAssetsInput {
-            source_paths: source_paths
-                .iter()
-                .map(|path| path.to_string_lossy().into_owned())
-                .collect(),
-            lesson_id: Some(lesson_id.to_string()),
-            ..Default::default()
-        })
-    }
 
     #[test]
     fn migrates_legacy_v1_vault_files_into_asset_scoped_folders_idempotently_and_tolerates_missing_files()

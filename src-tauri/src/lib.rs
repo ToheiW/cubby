@@ -14,11 +14,6 @@ use crate::vault::trash::SystemTrashAdapter;
 pub fn run() {
     let specta_builder = tauri_cmd::specta_builder();
 
-    #[cfg(debug_assertions)]
-    specta_builder
-        .export(tauri_cmd::typescript_exporter(), tauri_cmd::bindings_path())
-        .expect("Failed to export TypeScript bindings");
-
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())

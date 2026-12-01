@@ -400,8 +400,8 @@ mod tests {
                 .update_theme(UpdateThemeInput {
                     id: weather.id.clone(),
                     name: "Weather & Seasons".to_string(),
-                    icon: "cloud-rain".to_string(),
-                    color: "teal".to_string(),
+                    icon: Some("cloud-rain".to_string()),
+                    color: Some("teal".to_string()),
                 })
                 .expect("update weather");
             assert_eq!(renamed.name, "Weather & Seasons");

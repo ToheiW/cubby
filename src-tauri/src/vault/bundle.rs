@@ -478,25 +478,10 @@ impl Vault {
 mod tests {
     use super::*;
     use crate::db::{CreateLessonInput, CreateThemeInput, UpdateLessonInput};
-    use crate::vault::{ImportAssetsResult, ImportFileAssetsInput};
+    use crate::vault::assets::import_lesson_files;
     use std::io::Read;
     use tempfile::TempDir;
     use zip::ZipArchive;
-
-    fn import_lesson_files(
-        vault: &mut Vault,
-        lesson_id: &str,
-        source_paths: &[PathBuf],
-    ) -> Result<ImportAssetsResult, VaultError> {
-        vault.import_file_assets(ImportFileAssetsInput {
-            source_paths: source_paths
-                .iter()
-                .map(|path| path.to_string_lossy().into_owned())
-                .collect(),
-            lesson_id: Some(lesson_id.to_string()),
-            ..Default::default()
-        })
-    }
 
     fn read_zip_entries(zip_path: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
         let file = std::fs::File::open(zip_path).expect("open zip");

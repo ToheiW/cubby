@@ -1,19 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-function resolveRepoRoot(): string {
-  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-}
-
-function resolveBridgeBinaryPath(repoRoot: string): string {
-  const targetDir = process.env.CARGO_TARGET_DIR
-    ? path.resolve(repoRoot, process.env.CARGO_TARGET_DIR)
-    : path.join(repoRoot, 'src-tauri', 'target');
-  const ext = process.platform === 'win32' ? '.exe' : '';
-  return path.join(targetDir, 'debug', `vault_test_bridge${ext}`);
-}
+import { resolveBridgeBinaryPath, resolveRepoRoot } from './bridgePath';
 
 export default function globalSetup(): void {
   const repoRoot = resolveRepoRoot();

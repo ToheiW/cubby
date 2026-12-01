@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetPdfRenderer, setPdfRenderer, type PdfRenderer } from '$lib/pdf/pdfRenderer';
 import { createTestVault, renderApp } from './test/testVaultHarness';
+import { readZipEntryNames } from './test/zipUtils';
 import App from './App.svelte';
 
 function installStubPdfRenderer(pageCount = 3) {
@@ -37,44 +38,6 @@ beforeEach(() => {
 afterEach(() => {
   resetPdfRenderer();
 });
-
-/**
- * Parses entry paths directly from a real ZIP archive's Central Directory
- * so Bundle export tests verify the actual `.zip` written by Rust on disk.
- */
-function readZipEntryNames(zipPath: string): string[] {
-  const bytes = fs.readFileSync(zipPath);
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let eocdOffset = -1;
-  const minOffset = Math.max(0, bytes.byteLength - 65557);
-  for (let i = bytes.byteLength - 22; i >= minOffset; i--) {
-    if (view.getUint32(i, true) === 0x06054b50) {
-      eocdOffset = i;
-      break;
-    }
-  }
-  if (eocdOffset === -1) {
-    throw new Error(`Invalid ZIP archive (missing EOCD): ${zipPath}`);
-  }
-
-  const entryCount = view.getUint16(eocdOffset + 10, true);
-  let offset = view.getUint32(eocdOffset + 16, true);
-  const decoder = new TextDecoder('utf-8');
-  const names: string[] = [];
-
-  for (let i = 0; i < entryCount; i++) {
-    if (view.getUint32(offset, true) !== 0x02014b50) {
-      throw new Error(`Invalid ZIP central directory header at offset ${offset}`);
-    }
-    const nameLen = view.getUint16(offset + 28, true);
-    const extraLen = view.getUint16(offset + 30, true);
-    const commentLen = view.getUint16(offset + 32, true);
-    names.push(decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLen)));
-    offset += 46 + nameLen + extraLen + commentLen;
-  }
-
-  return names;
-}
 
 describe('App walking skeleton & Vault picker flows', () => {
   it('shows the Vault picker on first launch and opens a new empty Vault when created', async () => {
@@ -1274,9 +1237,12 @@ describe('Thumbnails, Cover selection & Quick Preview modal', () => {
     ).toBeInTheDocument();
     expect(within(pdfTile).getByText(/^cover$/i)).toBeInTheDocument();
 
+    const expectedImgUrl = `asset://localhost/${encodeURIComponent(
+      `${ctx.vaultInfo!.path}/${ctx.assets.img.relativePath!}`
+    )}`;
     const imgTile = screen.getByTestId(`asset-tile-${ctx.assets.img.id}`);
     const imgThumb = within(imgTile).getByRole('img', { name: /flashcard\.png/i });
-    expect(imgThumb.getAttribute('src')).toContain('asset://');
+    expect(imgThumb).toHaveAttribute('src', expectedImgUrl);
 
     const audioTile = screen.getByTestId(`asset-tile-${ctx.assets.audio.id}`);
     expect(within(audioTile).queryByRole('img')).not.toBeInTheDocument();
@@ -1290,11 +1256,11 @@ describe('Thumbnails, Cover selection & Quick Preview modal', () => {
       expect(within(imgTile).getByText(/^cover$/i)).toBeInTheDocument();
     });
 
-    // Return to grid -> Lesson card cover now displays flashcard.png
+    // Return to grid -> Lesson card cover now displays flashcard.png resolved statelessly against vaultRoot
     await user.click(screen.getByRole('button', { name: /back to all/i }));
     const updatedGrid = await screen.findByTestId('lesson-grid');
     const newCoverImg = await within(updatedGrid).findByRole('img', { name: /flashcard\.png/i });
-    expect(newCoverImg.getAttribute('src')).toContain('asset://');
+    expect(newCoverImg).toHaveAttribute('src', expectedImgUrl);
 
     // Reopen Lesson and unlink flashcard.png -> cover falls back to worksheet.pdf
     await user.click(screen.getByText('Visual Senses Pack'));

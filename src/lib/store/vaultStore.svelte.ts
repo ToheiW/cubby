@@ -1749,21 +1749,12 @@ export class VaultStore {
   }
 }
 
-export interface VaultStoreDeps {
+export interface VaultStoreDependencies {
   vault?: VaultClient;
   shell?: DesktopShellAdapter;
 }
 
-export function createVaultStore(deps?: VaultStoreDeps): VaultStore;
-export function createVaultStore(vault: VaultClient, shell: DesktopShellAdapter): VaultStore;
-export function createVaultStore(
-  depsOrVault?: VaultStoreDeps | VaultClient,
-  shell?: DesktopShellAdapter
-): VaultStore {
-  if (shell !== undefined) {
-    return new VaultStore(depsOrVault as VaultClient, shell);
-  }
-  const deps = depsOrVault as VaultStoreDeps | undefined;
+export function createVaultStore(deps?: VaultStoreDependencies): VaultStore {
   return new VaultStore(
     deps?.vault ?? createTauriVaultClient(),
     deps?.shell ?? createTauriDesktopShellAdapter()
