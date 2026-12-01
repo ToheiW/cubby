@@ -1,0 +1,15 @@
+# 05: Merge Assets onto Vault with a single disk-hydration funnel and delete_asset alignment
+
+**What to build:** Complete the **Asset** merge by moving all **Asset** types, CRUD, filtered queries, scoped **Tag** lookups, **Lesson** linking/unlinking, bulk metadata updates, and deletion directly into `vault`'s core `assets` module, making live disk hydration an automatic invariant of every **Asset** read. Fold on-disk `is_missing` detection and live `size_bytes` refresh (including lazy SQLite write-back when a file's size changed externally) into the single internal `Vault::hydrate_asset_row` funnel, delete all 21 manual hydration call sites across `Vault`, have `get_lesson` reuse already-hydrated **Assets** when populating `summary.cover_asset`, align `Vault::delete_asset` to return `Result<(), VaultError>`, and consolidate all **Asset** tests onto real `TempDir`-backed **Vaults**.
+
+**Blocked by:** 03: Prefactor Asset file import and legacy disk migration into an import submodule, 04: Migrate Lessons onto Vault with consolidated TempDir tests
+
+**Status:** ready-for-agent
+
+- [ ] `Asset`, `AssetKind` (with `FromStr<Err = VaultError>`, `ToSql`, `FromSql`, `Display`, `as_str`, `is_visual`), `ListAssetsInput`, `CreateTextAssetInput`, `UpdateAssetInput`, and `BulkUpdateAssetMetadataInput` live in `vault`'s core `assets` submodule and are re-exported from `vault` with unchanged `serde` and `specta::Type` attributes.
+- [ ] `Vault::hydrate_asset_row` is the single internal **Asset** row builder and automatically hydrates on-disk `is_missing` and live `size_bytes` (with lazy `UPDATE assets SET size_bytes` write-back on external size change, while keeping `AssetKind::Text` and `relative_path == None` always `is_missing = false`).
+- [ ] All 21 manual `hydrate_asset` and `hydrate_lesson_assets` call sites are deleted; `get_lesson` reuses the matching already-hydrated entry from `detail.assets` for `summary.cover_asset` to avoid redundant disk stats.
+- [ ] Low-level persistence helpers (`CreateAssetInput`, `insert_asset`, `list_lesson_assets`, `update_asset_size`, `update_asset_relative_path`) remain strictly non-public inside `vault`.
+- [ ] `Vault::delete_asset(&mut self, asset_id: &str)` returns `Result<(), VaultError>` (matching `delete_theme`, `delete_lesson`, `delete_prop`, and `VaultSession::delete_asset`), trashing any on-disk file, removing the empty asset folder, deleting the SQLite row, and pruning orphan **Tags**.
+- [ ] All unique **Asset** invariants (`AssetKind` round-trip/strict parsing, `list_scoped_asset_tags` across All/**Theme**/Unassigned excluding **Lesson**-only **Tags**, `list_assets` multi-**Tag** AND + kind + `unused_only` + escaped `LIKE` search, bulk metadata validation cases and SQLite-trigger atomic rollback, cover fallback on unlink/delete, live disk-hydration tests, and `NotFound`/`Validation` error cases) run against real `TempDir`-backed **Vaults**, with redundant duplicates removed.
+- [ ] Migrated **Asset** code is deleted from `db`, and all Rust tests pass.

@@ -58,7 +58,7 @@ Scoped by recent git churn hot spots across `src/` and `src-tauri/src/`.
 
 - **Strength**: `Strong`
 - **Dependency category**: `local-substitutable`, `mock`
-- **Status**: Open
+- **Status**: Specced & ticketed → `.scratch/vault-db-merge/spec.md` (`issues/01..06`)
 - **Files**: `src-tauri/src/vault/mod.rs`, `src-tauri/src/vault/lessons.rs`, `src-tauri/src/vault/assets.rs`, `src-tauri/src/db/*.rs`
 - **Problem**: `Database` sits behind a hypothetical one-adapter seam used only by `Vault`, forcing 33/48 shallow forwarding methods on `Vault`, leaking `Asset` disk-hydration (`is_missing` / live `size_bytes`) across 21 call sites, and splitting 71 overlapping tests across both seams.
 - **Solution**: Collapse `Database` into one deep `Vault` module organized into domain submodules (`themes`, `lessons`, `tags`, `props`, `assets`, `bundle`, `migrations`, `config`, `trash`) per `AGENTS.md`, centralizing SQLite access and disk hydration behind one test surface while preserving the `TrashAdapter` seam.
