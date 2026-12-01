@@ -1,0 +1,30 @@
+import type { FileDropEvent } from '$lib/types';
+
+export interface PickFolderOptions {
+  title?: string;
+}
+
+export interface PickFilesOptions {
+  title?: string;
+}
+
+/**
+ * Stateless OS-only desktop shell seam: native dialogs, webview drag-and-drop,
+ * modifier key polling, asset URL conversion, and macOS opener/Finder integration.
+ */
+export interface DesktopShellAdapter {
+  pickFolder(options?: PickFolderOptions): Promise<string | null>;
+  pickFiles(options?: PickFilesOptions): Promise<string[]>;
+  onFileDrop(handler: (event: FileDropEvent) => void): Promise<() => void>;
+  isCommandKeyPressed(): Promise<boolean>;
+  convertFileSrc(filePath: string): string;
+  resolveAssetUrl(vaultRoot: string, relativePath: string): string;
+  openAssetInDefaultApp(assetId: string): Promise<void>;
+  revealAssetInFinder(assetId: string): Promise<void>;
+}
+
+export function joinVaultPath(vaultRoot: string, relativePath: string): string {
+  const cleanRoot = vaultRoot.replace(/\/+$/, '');
+  const cleanRelative = relativePath.replace(/^\/+/, '');
+  return `${cleanRoot}/${cleanRelative}`;
+}

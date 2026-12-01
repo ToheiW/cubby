@@ -1,0 +1,93 @@
+import { convertFileSrc as tauriConvertFileSrc } from '@tauri-apps/api/core';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { open } from '@tauri-apps/plugin-dialog';
+import { commands, type Result } from '$lib/bindings';
+import type { FileDropEvent } from '$lib/types';
+import {
+  joinVaultPath,
+  type DesktopShellAdapter,
+  type PickFilesOptions,
+  type PickFolderOptions,
+} from './desktopShell';
+import { unwrapSpectaResult } from './tauriVaultClient';
+
+export interface TauriDesktopShellDeps {
+  convertFileSrc?: (filePath: string) => string;
+  isCommandKeyPressed?: () => Promise<boolean>;
+  openAssetInDefaultApp?: (assetId: string) => Promise<Result<null, string>>;
+  revealAssetInFinder?: (assetId: string) => Promise<Result<null, string>>;
+}
+
+export function createTauriDesktopShellAdapter(
+  deps: TauriDesktopShellDeps = {}
+): DesktopShellAdapter {
+  const toFileSrc = deps.convertFileSrc ?? tauriConvertFileSrc;
+  const checkCommandKey = deps.isCommandKeyPressed ?? commands.isCommandKeyPressed;
+  const openAsset = deps.openAssetInDefaultApp ?? commands.openAssetInDefaultApp;
+  const revealAsset = deps.revealAssetInFinder ?? commands.revealAssetInFinder;
+
+  return {
+    async pickFolder(options?: PickFolderOptions): Promise<string | null> {
+      const selected = await open({
+        directory: true,
+        multiple: false,
+        title: options?.title,
+      });
+      return typeof selected === 'string' ? selected : null;
+    },
+
+    async pickFiles(options?: PickFilesOptions): Promise<string[]> {
+      const selected = await open({
+        directory: false,
+        multiple: true,
+        title: options?.title,
+      });
+      if (Array.isArray(selected)) {
+        return selected.filter((item): item is string => typeof item === 'string');
+      }
+      if (typeof selected === 'string') {
+        return [selected];
+      }
+      return [];
+    },
+
+    async onFileDrop(handler: (event: FileDropEvent) => void): Promise<() => void> {
+      const unlisten = await getCurrentWebview().onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === 'enter') {
+          handler({ type: 'enter', paths: payload.paths });
+        } else if (payload.type === 'over') {
+          handler({ type: 'over', paths: [] });
+        } else if (payload.type === 'drop') {
+          handler({ type: 'drop', paths: payload.paths });
+        } else {
+          handler({ type: 'leave' });
+        }
+      });
+      return unlisten;
+    },
+
+    async isCommandKeyPressed(): Promise<boolean> {
+      return checkCommandKey();
+    },
+
+    convertFileSrc(filePath: string): string {
+      return toFileSrc(filePath);
+    },
+
+    resolveAssetUrl(vaultRoot: string, relativePath: string): string {
+      if (!vaultRoot || !relativePath) {
+        return '';
+      }
+      return toFileSrc(joinVaultPath(vaultRoot, relativePath));
+    },
+
+    async openAssetInDefaultApp(assetId: string): Promise<void> {
+      unwrapSpectaResult(await openAsset(assetId));
+    },
+
+    async revealAssetInFinder(assetId: string): Promise<void> {
+      unwrapSpectaResult(await revealAsset(assetId));
+    },
+  };
+}
