@@ -3,12 +3,10 @@ import { createTauriDesktopShellAdapter } from '$lib/adapter/tauriDesktopShell';
 import { createTauriVaultClient } from '$lib/adapter/tauriVaultClient';
 import type { VaultClient } from '$lib/adapter/vaultClient';
 import { getPdfRenderer } from '$lib/pdf/pdfRenderer';
+import { BundleQueue } from '$lib/store/bundleQueue.svelte';
 import type {
   Asset,
   AssetKind,
-  BundleExportResult,
-  BundleSizeEstimate,
-  BundleSizeTier,
   CreateTextAssetInput,
   CreateThemeInput,
   FileDropEvent,
@@ -32,17 +30,6 @@ import type {
 } from '$lib/types';
 
 export type VaultStatus = 'loading' | 'picker' | 'ready';
-
-const WECHAT_AMBER_THRESHOLD_BYTES = 100 * 1024 * 1024;
-const WECHAT_RED_THRESHOLD_BYTES = 200 * 1024 * 1024;
-
-function emptyBundleEstimate(): BundleSizeEstimate {
-  return {
-    totalBytes: 0,
-    assetCount: 0,
-    missingAssets: [],
-  };
-}
 
 function formatError(err: unknown): string {
   if (err instanceof Error) {
@@ -87,34 +74,14 @@ export class VaultStore {
   pendingTrashOriginals = $state<PendingTrashOriginals | null>(null);
   importMoveNotice = $state<ImportMoveNotice | null>(null);
   isTrashingOriginals = $state(false);
-  bundleItems = $state<LessonSummary[]>([]);
-  bundleDrawerOpen = $state(false);
-  bundleEstimate = $state<BundleSizeEstimate>(emptyBundleEstimate());
-  isEstimatingBundle = $state(false);
-  isExportingBundle = $state(false);
-  lastBundleExport = $state<BundleExportResult | null>(null);
-  bundleExportError = $state<string | null>(null);
+
+  readonly bundle: BundleQueue;
 
   private vaultGeneration = 0;
   private syncSeq = 0;
   private activeLessonVersion = 0;
   private inspectorVersion = 0;
-  private bundleVersion = 0;
   private inspectRequestId = 0;
-  private bundleEstimateRequestId = 0;
-
-  bundleLessonIds = $derived(this.bundleItems.map((lesson) => lesson.id));
-
-  bundleSizeTier = $derived.by<BundleSizeTier>(() => {
-    const bytes = this.bundleEstimate.totalBytes;
-    if (bytes > WECHAT_RED_THRESHOLD_BYTES) {
-      return 'red';
-    }
-    if (bytes >= WECHAT_AMBER_THRESHOLD_BYTES) {
-      return 'amber';
-    }
-    return 'green';
-  });
 
   activeTheme = $derived.by(() => {
     if (this.navSelection.kind !== 'theme') {
@@ -141,7 +108,13 @@ export class VaultStore {
     private readonly vault: VaultClient,
     private readonly shell: DesktopShellAdapter,
     private readonly onVaultReset: () => void = () => getPdfRenderer().clearCache()
-  ) {}
+  ) {
+    this.bundle = new BundleQueue({
+      vault: this.vault,
+      hasActiveVault: () => this.activeVault !== null,
+      getVaultGeneration: () => this.vaultGeneration,
+    });
+  }
 
   private async syncSnapshot(): Promise<void> {
     if (!this.activeVault) {
@@ -153,8 +126,8 @@ export class VaultStore {
     const requestedActiveLessonVersion = this.activeLessonVersion;
     const requestedInspectedAssetId = this.inspectedAsset?.id ?? null;
     const requestedInspectorVersion = this.inspectorVersion;
-    const requestedBundleIds = this.bundleItems.map((item) => item.id);
-    const requestedBundleVersion = this.bundleVersion;
+    const requestedBundleIds = this.bundle.getSnapshotInputIds();
+    const requestedBundleVersion = this.bundle.version;
 
     const input: VaultSnapshotInput = {
       navSelection: this.navSelection,
@@ -203,20 +176,12 @@ export class VaultStore {
         }
       }
 
-      if (this.bundleVersion === requestedBundleVersion) {
-        this.bundleEstimateRequestId += 1;
-        this.bundleItems = snapshot.bundleItems;
-        this.bundleEstimate = snapshot.bundleEstimate;
-        this.isEstimatingBundle = false;
-      } else {
-        const refreshedById = new Map(snapshot.bundleItems.map((item) => [item.id, item]));
-        const deletedRequestedIds = new Set(
-          requestedBundleIds.filter((id) => !refreshedById.has(id))
-        );
-        this.bundleItems = this.bundleItems
-          .filter((item) => !deletedRequestedIds.has(item.id))
-          .map((item) => refreshedById.get(item.id) ?? item);
-      }
+      this.bundle.applySnapshot(
+        requestedBundleVersion,
+        snapshot.bundleItems,
+        snapshot.bundleEstimate,
+        requestedBundleIds
+      );
     } catch (err) {
       if (generation !== this.vaultGeneration || seq !== this.syncSeq) {
         return;
@@ -231,18 +196,6 @@ export class VaultStore {
     } catch (err) {
       this.errorMessage = formatError(err);
     }
-  }
-
-  private resetBundleState(): void {
-    this.bundleEstimateRequestId += 1;
-    this.bundleVersion += 1;
-    this.bundleItems = [];
-    this.bundleDrawerOpen = false;
-    this.bundleEstimate = emptyBundleEstimate();
-    this.isEstimatingBundle = false;
-    this.isExportingBundle = false;
-    this.lastBundleExport = null;
-    this.bundleExportError = null;
   }
 
   private resetInspectorState(): void {
@@ -283,7 +236,7 @@ export class VaultStore {
     this.importMoveNotice = null;
     this.isTrashingOriginals = false;
     this.resetInspectorState();
-    this.resetBundleState();
+    this.bundle.reset();
     this.onVaultReset();
   }
 
@@ -1288,125 +1241,6 @@ export class VaultStore {
 
   clearLessonSaveError(): void {
     this.lessonSaveError = null;
-  }
-
-  toggleBundleDrawer(): void {
-    this.bundleDrawerOpen = !this.bundleDrawerOpen;
-  }
-
-  setBundleDrawerOpen(open: boolean): void {
-    this.bundleDrawerOpen = open;
-  }
-
-  async refreshBundleEstimate(): Promise<void> {
-    const generation = this.vaultGeneration;
-    const requestId = ++this.bundleEstimateRequestId;
-    if (!this.activeVault || this.bundleItems.length === 0) {
-      this.bundleEstimate = emptyBundleEstimate();
-      this.isEstimatingBundle = false;
-      return;
-    }
-
-    this.isEstimatingBundle = true;
-    try {
-      const estimate = await this.vault.query({
-        op: 'estimateBundleSize',
-        lessonIds: this.bundleItems.map((item) => item.id),
-      });
-      if (generation === this.vaultGeneration && requestId === this.bundleEstimateRequestId) {
-        this.bundleEstimate = estimate;
-      }
-    } catch (err) {
-      if (generation === this.vaultGeneration && requestId === this.bundleEstimateRequestId) {
-        this.bundleExportError = formatError(err);
-      }
-    } finally {
-      if (generation === this.vaultGeneration && requestId === this.bundleEstimateRequestId) {
-        this.isEstimatingBundle = false;
-      }
-    }
-  }
-
-  async toggleLessonInBundle(lesson: LessonSummary): Promise<void> {
-    this.bundleExportError = null;
-    this.lastBundleExport = null;
-    this.bundleVersion += 1;
-    const exists = this.bundleItems.some((item) => item.id === lesson.id);
-    if (exists) {
-      this.bundleItems = this.bundleItems.filter((item) => item.id !== lesson.id);
-    } else {
-      this.bundleItems = [...this.bundleItems, { ...lesson }];
-    }
-    await this.refreshBundleEstimate();
-  }
-
-  async removeLessonFromBundle(lessonId: string): Promise<void> {
-    this.bundleExportError = null;
-    this.lastBundleExport = null;
-    if (!this.bundleItems.some((item) => item.id === lessonId)) {
-      return;
-    }
-    this.bundleVersion += 1;
-    this.bundleItems = this.bundleItems.filter((item) => item.id !== lessonId);
-    await this.refreshBundleEstimate();
-  }
-
-  reorderBundle(orderedIds: string[]): void {
-    this.bundleVersion += 1;
-    const byId = new Map(this.bundleItems.map((item) => [item.id, item]));
-    const next: LessonSummary[] = [];
-    for (const id of orderedIds) {
-      const found = byId.get(id);
-      if (found && !next.includes(found)) {
-        next.push(found);
-      }
-    }
-    for (const item of this.bundleItems) {
-      if (!next.includes(item)) {
-        next.push(item);
-      }
-    }
-    this.bundleItems = next;
-  }
-
-  clearBundle(): void {
-    this.bundleEstimateRequestId += 1;
-    this.bundleVersion += 1;
-    this.bundleItems = [];
-    this.bundleEstimate = emptyBundleEstimate();
-    this.isEstimatingBundle = false;
-    this.lastBundleExport = null;
-    this.bundleExportError = null;
-  }
-
-  async exportBundleZip(): Promise<BundleExportResult | null> {
-    if (this.bundleItems.length === 0 || this.isExportingBundle) {
-      return null;
-    }
-    this.bundleExportError = null;
-    this.lastBundleExport = null;
-    this.isExportingBundle = true;
-    try {
-      const result = await this.vault.mutate({
-        op: 'exportBundleZip',
-        lessonIds: this.bundleItems.map((item) => item.id),
-      });
-      this.lastBundleExport = result;
-      return result;
-    } catch (err) {
-      this.bundleExportError = formatError(err);
-      return null;
-    } finally {
-      this.isExportingBundle = false;
-    }
-  }
-
-  dismissBundleExportResult(): void {
-    this.lastBundleExport = null;
-  }
-
-  clearBundleExportError(): void {
-    this.bundleExportError = null;
   }
 }
 
