@@ -6,17 +6,22 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::db::{
-    Asset, AssetFilter, CreateAssetInput, CreateTextAssetInput, LessonDetail, LessonSummary, Tag,
-    UpdateAssetInput,
+    Asset, AssetKind, BulkUpdateAssetMetadataInput, CreateAssetInput, CreateTextAssetInput,
+    LessonDetail, LessonSummary, ListAssetsInput, NavSelection, Tag, UpdateAssetInput,
 };
 use crate::vault::{Vault, VaultError, VAULT_ASSETS_DIRNAME};
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportFileAssetsInput {
-    pub source_paths: Vec<PathBuf>,
+    pub source_paths: Vec<String>,
+    #[serde(default)]
     pub theme_ids: Vec<String>,
+    #[serde(default)]
     pub tag_names: Vec<String>,
+    #[serde(default)]
     pub lesson_id: Option<String>,
+    #[serde(default)]
     pub move_originals: bool,
 }
 
@@ -36,52 +41,52 @@ pub(crate) fn split_filename(filename: &str) -> (&str, Option<&str>) {
     (filename, None)
 }
 
-fn detect_mime_and_kind(filename: &str) -> (&'static str, &'static str) {
+fn detect_mime_and_kind(filename: &str) -> (&'static str, AssetKind) {
     let ext = Path::new(filename)
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase());
 
     match ext.as_deref() {
-        Some("png") => ("image/png", "image"),
-        Some("jpg" | "jpeg") => ("image/jpeg", "image"),
-        Some("gif") => ("image/gif", "image"),
-        Some("webp") => ("image/webp", "image"),
-        Some("svg") => ("image/svg+xml", "image"),
-        Some("bmp") => ("image/bmp", "image"),
-        Some("heic") => ("image/heic", "image"),
-        Some("tif" | "tiff") => ("image/tiff", "image"),
-        Some("avif") => ("image/avif", "image"),
-        Some("pdf") => ("application/pdf", "pdf"),
-        Some("mp3") => ("audio/mpeg", "audio"),
-        Some("wav") => ("audio/wav", "audio"),
-        Some("m4a") => ("audio/mp4", "audio"),
-        Some("aac") => ("audio/aac", "audio"),
-        Some("ogg") => ("audio/ogg", "audio"),
-        Some("flac") => ("audio/flac", "audio"),
-        Some("aif" | "aiff") => ("audio/aiff", "audio"),
-        Some("opus") => ("audio/opus", "audio"),
-        Some("txt") => ("text/plain", "other"),
-        Some("md" | "markdown") => ("text/markdown", "other"),
-        Some("csv") => ("text/csv", "other"),
-        Some("doc") => ("application/msword", "other"),
+        Some("png") => ("image/png", AssetKind::Image),
+        Some("jpg" | "jpeg") => ("image/jpeg", AssetKind::Image),
+        Some("gif") => ("image/gif", AssetKind::Image),
+        Some("webp") => ("image/webp", AssetKind::Image),
+        Some("svg") => ("image/svg+xml", AssetKind::Image),
+        Some("bmp") => ("image/bmp", AssetKind::Image),
+        Some("heic") => ("image/heic", AssetKind::Image),
+        Some("tif" | "tiff") => ("image/tiff", AssetKind::Image),
+        Some("avif") => ("image/avif", AssetKind::Image),
+        Some("pdf") => ("application/pdf", AssetKind::Pdf),
+        Some("mp3") => ("audio/mpeg", AssetKind::Audio),
+        Some("wav") => ("audio/wav", AssetKind::Audio),
+        Some("m4a") => ("audio/mp4", AssetKind::Audio),
+        Some("aac") => ("audio/aac", AssetKind::Audio),
+        Some("ogg") => ("audio/ogg", AssetKind::Audio),
+        Some("flac") => ("audio/flac", AssetKind::Audio),
+        Some("aif" | "aiff") => ("audio/aiff", AssetKind::Audio),
+        Some("opus") => ("audio/opus", AssetKind::Audio),
+        Some("txt") => ("text/plain", AssetKind::Other),
+        Some("md" | "markdown") => ("text/markdown", AssetKind::Other),
+        Some("csv") => ("text/csv", AssetKind::Other),
+        Some("doc") => ("application/msword", AssetKind::Other),
         Some("docx") => (
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "other",
+            AssetKind::Other,
         ),
-        Some("xls") => ("application/vnd.ms-excel", "other"),
+        Some("xls") => ("application/vnd.ms-excel", AssetKind::Other),
         Some("xlsx") => (
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            "other",
+            AssetKind::Other,
         ),
-        Some("ppt") => ("application/vnd.ms-powerpoint", "other"),
+        Some("ppt") => ("application/vnd.ms-powerpoint", AssetKind::Other),
         Some("pptx") => (
             "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-            "other",
+            AssetKind::Other,
         ),
-        Some("rtf") => ("application/rtf", "other"),
-        Some("zip") => ("application/zip", "other"),
-        _ => ("application/octet-stream", "other"),
+        Some("rtf") => ("application/rtf", AssetKind::Other),
+        Some("zip") => ("application/zip", AssetKind::Other),
+        _ => ("application/octet-stream", AssetKind::Other),
     }
 }
 
@@ -174,7 +179,7 @@ impl Vault {
     }
 
     pub(crate) fn hydrate_asset(&self, asset: &mut Asset) {
-        if asset.kind == "text" {
+        if asset.kind == AssetKind::Text {
             asset.is_missing = false;
             return;
         }
@@ -276,24 +281,15 @@ impl Vault {
         Ok(lessons)
     }
 
-    pub fn list_assets(
-        &self,
-        filter: AssetFilter,
-        tag_ids: &[String],
-        kind: Option<&str>,
-        unused_only: bool,
-        search_query: Option<&str>,
-    ) -> Result<Vec<Asset>, VaultError> {
-        let mut assets =
-            self.db
-                .list_assets(filter, tag_ids, kind, unused_only, search_query)?;
+    pub fn list_assets(&self, input: ListAssetsInput) -> Result<Vec<Asset>, VaultError> {
+        let mut assets = self.db.list_assets(input)?;
         for asset in &mut assets {
             self.hydrate_asset(asset);
         }
         Ok(assets)
     }
 
-    pub fn list_scoped_asset_tags(&self, filter: AssetFilter) -> Result<Vec<Tag>, VaultError> {
+    pub fn list_scoped_asset_tags(&self, filter: NavSelection) -> Result<Vec<Tag>, VaultError> {
         Ok(self.db.list_scoped_asset_tags(filter)?)
     }
 
@@ -304,6 +300,17 @@ impl Vault {
     ) -> Result<LessonDetail, VaultError> {
         let detail = self.db.link_assets_to_lesson(lesson_id, asset_ids)?;
         self.hydrate_lesson_assets(detail)
+    }
+
+    pub fn bulk_update_asset_metadata(
+        &mut self,
+        input: BulkUpdateAssetMetadataInput,
+    ) -> Result<Vec<Asset>, VaultError> {
+        let mut assets = self.db.bulk_update_asset_metadata(input)?;
+        for asset in &mut assets {
+            self.hydrate_asset(asset);
+        }
+        Ok(assets)
     }
 
     pub fn bulk_add_asset_tags(
@@ -336,7 +343,10 @@ impl Vault {
         source_paths: &[PathBuf],
     ) -> Result<ImportAssetsResult, VaultError> {
         self.import_file_assets(ImportFileAssetsInput {
-            source_paths: source_paths.to_vec(),
+            source_paths: source_paths
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
             theme_ids: Vec::new(),
             tag_names: Vec::new(),
             lesson_id: Some(lesson_id.to_string()),
@@ -348,6 +358,7 @@ impl Vault {
         &mut self,
         input: ImportFileAssetsInput,
     ) -> Result<ImportAssetsResult, VaultError> {
+        let source_paths: Vec<PathBuf> = input.source_paths.iter().map(PathBuf::from).collect();
         let mut merged_theme_ids = input.theme_ids.clone();
         if let Some(ref lesson_id) = input.lesson_id {
             // Verify Lesson exists and snapshot its current Themes before touching disk
@@ -359,7 +370,7 @@ impl Vault {
             }
         }
 
-        if input.source_paths.is_empty() {
+        if source_paths.is_empty() {
             return Ok(ImportAssetsResult {
                 assets: Vec::new(),
                 verified_original_paths: Vec::new(),
@@ -368,7 +379,7 @@ impl Vault {
         }
 
         // Validate all source files upfront before creating directories or copying
-        for source_path in &input.source_paths {
+        for source_path in &source_paths {
             if !source_path.is_file() {
                 return Err(VaultError::InvalidSourceFile(source_path.clone()));
             }
@@ -382,11 +393,11 @@ impl Vault {
             }
         }
 
-        let mut created_assets = Vec::with_capacity(input.source_paths.len());
-        let mut external_originals: Vec<PathBuf> = Vec::with_capacity(input.source_paths.len());
+        let mut created_assets = Vec::with_capacity(source_paths.len());
+        let mut external_originals: Vec<PathBuf> = Vec::with_capacity(source_paths.len());
         let mut seen_external_originals: HashSet<PathBuf> = HashSet::new();
 
-        for source_path in &input.source_paths {
+        for source_path in &source_paths {
             let original_filename = source_path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -437,7 +448,7 @@ impl Vault {
                 filename: Some(original_filename),
                 relative_path: Some(relative_path),
                 mime_type: mime_type.to_string(),
-                kind: kind.to_string(),
+                kind,
                 size_bytes,
                 theme_ids: merged_theme_ids.clone(),
                 tag_names: input.tag_names.clone(),
@@ -652,15 +663,12 @@ mod tests {
         );
 
         let assets = vault
-            .list_assets(
-                AssetFilter::Theme {
+            .list_assets(ListAssetsInput {
+                filter: NavSelection::Theme {
                     theme_id: "t1".to_string(),
                 },
-                &[],
-                None,
-                false,
-                None,
-            )
+                ..Default::default()
+            })
             .expect("list migrated theme assets");
         assert_eq!(assets.len(), 2);
 
@@ -681,7 +689,7 @@ mod tests {
         assert!(reopened.root().join("assets").join("a1").join("bells.pdf").is_file());
         assert_eq!(
             reopened
-                .list_assets(AssetFilter::All, &[], None, false, None)
+                .list_assets(ListAssetsInput::default())
                 .expect("list all")
                 .len(),
             2
@@ -748,36 +756,33 @@ mod tests {
             first.assets[0].relative_path.as_deref(),
             Some(format!("assets/{}/worksheet.pdf", first.assets[0].id).as_str())
         );
-        assert_eq!(first.assets[0].kind, "pdf");
+        assert_eq!(first.assets[0].kind, AssetKind::Pdf);
         assert_eq!(first.assets[0].mime_type, "application/pdf");
         assert_eq!(first.assets[0].size_bytes, 11);
         assert_eq!(first.assets[0].theme_ids, vec![senses.id.clone()]);
 
         assert_eq!(first.assets[1].filename.as_deref(), Some("flashcard.PNG"));
-        assert_eq!(first.assets[1].kind, "image");
+        assert_eq!(first.assets[1].kind, AssetKind::Image);
         assert_eq!(first.assets[1].mime_type, "image/png");
 
         assert_eq!(first.assets[2].filename.as_deref(), Some("song.mp3"));
-        assert_eq!(first.assets[2].kind, "audio");
+        assert_eq!(first.assets[2].kind, AssetKind::Audio);
         assert_eq!(first.assets[2].mime_type, "audio/mpeg");
 
         assert_eq!(first.assets[3].filename.as_deref(), Some("template.docx"));
-        assert_eq!(first.assets[3].kind, "other");
+        assert_eq!(first.assets[3].kind, AssetKind::Other);
 
         // Changing Lesson's Themes later does NOT mutate the snapshotted Asset Themes
         vault
             .set_lesson_themes(&lesson.summary.id, &[music.id.clone()])
             .expect("change lesson theme");
         let senses_assets = vault
-            .list_assets(
-                AssetFilter::Theme {
+            .list_assets(ListAssetsInput {
+                filter: NavSelection::Theme {
                     theme_id: senses.id.clone(),
                 },
-                &[],
-                None,
-                false,
-                None,
-            )
+                ..Default::default()
+            })
             .expect("list senses assets");
         assert_eq!(senses_assets.len(), 4);
 
@@ -1011,7 +1016,7 @@ mod tests {
 
             // Auto-selected cover should be earliest visual asset (pdf)
             let listed = vault
-                .list_lessons(crate::db::LessonFilter::All, None, None)
+                .list_lessons(crate::db::ListLessonsInput::default())
                 .expect("list lessons");
             assert_eq!(
                 listed[0].cover_asset.as_ref().map(|a| a.id.as_str()),
@@ -1090,7 +1095,7 @@ mod tests {
             Some(true)
         );
         let listed_missing = reopened
-            .list_lessons(crate::db::LessonFilter::All, None, None)
+            .list_lessons(crate::db::ListLessonsInput::default())
             .expect("list missing");
         assert_eq!(
             listed_missing[0]
@@ -1140,7 +1145,7 @@ mod tests {
                     filename: None,
                     relative_path: None,
                     mime_type: "text/markdown".to_string(),
-                    kind: "text".to_string(),
+                    kind: AssetKind::Text,
                     size_bytes: 0,
                     theme_ids: vec![],
                     tag_names: vec![],
@@ -1168,7 +1173,10 @@ mod tests {
 
             // Create new Lesson from both Assets in [text, pdf] order with shared themes (None)
             let created = vault
-                .create_lesson_from_assets(&[text_asset.id.clone(), pdf_asset.id.clone()], None)
+                .create_lesson_from_assets(crate::db::CreateLessonFromAssetsInput {
+                    asset_ids: vec![text_asset.id.clone(), pdf_asset.id.clone()],
+                    theme_ids: None,
+                })
                 .expect("create lesson from assets");
             assert_eq!(created.summary.theme_ids, vec![christmas.id.clone()]);
             assert_eq!(
@@ -1322,7 +1330,7 @@ mod tests {
             })
             .expect("create standalone text asset");
 
-        assert_eq!(standalone.kind, "text");
+        assert_eq!(standalone.kind, AssetKind::Text);
         assert_eq!(standalone.title, "Christmas Freeze Dance");
         assert_eq!(
             standalone.notes_markdown,
@@ -1516,7 +1524,10 @@ mod tests {
         assert_eq!(fetched_file.theme_ids, vec![music_id]);
 
         let unassigned = reopened
-            .list_assets(AssetFilter::Unassigned, &[], None, false, None)
+            .list_assets(ListAssetsInput {
+                filter: NavSelection::Unassigned,
+                ..Default::default()
+            })
             .expect("list unassigned");
         assert_eq!(unassigned.len(), 1);
         assert_eq!(unassigned[0].id, text_asset_id);
@@ -1719,7 +1730,7 @@ mod tests {
 
         let result = vault
             .import_file_assets(ImportFileAssetsInput {
-                source_paths: vec![pdf_src.clone()],
+                source_paths: vec![pdf_src.to_string_lossy().into_owned()],
                 theme_ids: vec![christmas.id.clone()],
                 tag_names: vec!["Worksheet".to_string(), "  worksheet ".to_string(), "Game".to_string()],
                 lesson_id: None,
@@ -1764,7 +1775,10 @@ mod tests {
 
         let result = vault
             .import_file_assets(ImportFileAssetsInput {
-                source_paths: vec![external_src.clone(), internal_src.clone()],
+                source_paths: vec![
+                    external_src.to_string_lossy().into_owned(),
+                    internal_src.to_string_lossy().into_owned(),
+                ],
                 theme_ids: vec![],
                 tag_names: vec!["Craft".to_string()],
                 lesson_id: None,
@@ -1817,7 +1831,7 @@ mod tests {
 
         let err = vault
             .import_file_assets(ImportFileAssetsInput {
-                source_paths: vec![src.clone()],
+                source_paths: vec![src.to_string_lossy().into_owned()],
                 theme_ids: vec![],
                 tag_names: vec![],
                 lesson_id: None,
@@ -1834,5 +1848,143 @@ mod tests {
         assert!(entries.is_empty());
         assert!(src.exists(), "original must remain untouched on DB failure");
         assert!(fake_trash.trashed_paths().is_empty());
+    }
+
+    #[test]
+    fn vault_bulk_update_asset_metadata_hydrates_disk_state_rolls_back_and_persists_across_reopen()
+    {
+        use crate::db::BulkUpdateAssetMetadataInput;
+
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("BulkMetadataVault");
+        let source_dir = dir.path().join("Sources");
+        fs::create_dir_all(&source_dir).expect("source dir");
+
+        let present_src = source_dir.join("present.pdf");
+        let deleted_src = source_dir.join("missing.png");
+        fs::write(&present_src, b"pdf-content").expect("write present");
+        fs::write(&deleted_src, b"png-content").expect("write missing");
+
+        let (present_id, missing_id, text_id, theme_id) = {
+            let mut vault = Vault::create(&vault_root).expect("create vault");
+            let theme = vault
+                .create_theme(CreateThemeInput {
+                    name: "Winter".to_string(),
+                    icon: "snowflake".to_string(),
+                    color: "sky".to_string(),
+                })
+                .expect("create theme");
+
+            let imported = vault
+                .import_file_assets(ImportFileAssetsInput {
+                    source_paths: vec![
+                        present_src.to_string_lossy().into_owned(),
+                        deleted_src.to_string_lossy().into_owned(),
+                    ],
+                    theme_ids: vec![],
+                    tag_names: vec![],
+                    lesson_id: None,
+                    move_originals: false,
+                })
+                .expect("import files");
+            let present = imported.assets[0].clone();
+            let missing = imported.assets[1].clone();
+            let text_asset = vault
+                .create_text_asset(CreateTextAssetInput {
+                    title: "Snowman Game".to_string(),
+                    notes_markdown: "Build a snowman".to_string(),
+                    theme_ids: None,
+                    tag_names: vec![],
+                    lesson_id: None,
+                })
+                .expect("create text asset");
+
+            // Externally remove one file before bulk metadata update to verify disk hydration
+            fs::remove_file(
+                vault
+                    .root()
+                    .join(missing.relative_path.as_deref().expect("relative path")),
+            )
+            .expect("unlink missing asset");
+
+            // Invalid theme rolls back completely (zero partial tags/themes)
+            let err = vault.bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+                asset_ids: vec![present.id.clone(), missing.id.clone()],
+                tag_names: vec!["RolledBack".to_string()],
+                theme_ids: vec![theme.id.clone(), "nonexistent-theme".to_string()],
+            });
+            assert!(matches!(err, Err(VaultError::Db(crate::db::DbError::NotFound(_)))));
+            assert!(vault.list_tags().expect("tags").is_empty());
+
+            // Valid atomic update applies Tags + Themes and returns disk-hydrated Assets
+            let updated = vault
+                .bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+                    asset_ids: vec![present.id.clone(), missing.id.clone(), text_asset.id.clone()],
+                    tag_names: vec!["Holiday".to_string(), "  holiday ".to_string(), "Craft".to_string()],
+                    theme_ids: vec![theme.id.clone()],
+                })
+                .expect("bulk update");
+            assert_eq!(updated.len(), 3);
+            assert!(!updated[0].is_missing);
+            assert!(updated[1].is_missing);
+            assert!(!updated[2].is_missing);
+            for asset in &updated {
+                assert_eq!(asset.theme_ids, vec![theme.id.clone()]);
+                assert_eq!(
+                    asset.tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+                    vec!["Craft", "Holiday"]
+                );
+            }
+
+            (present.id, missing.id, text_asset.id, theme.id)
+        };
+
+        // Reopen Vault from disk and verify persistence + hydration
+        let reopened = Vault::open(&vault_root).expect("reopen vault");
+        for (asset_id, expect_missing) in [
+            (&present_id, false),
+            (&missing_id, true),
+            (&text_id, false),
+        ] {
+            let asset = reopened.get_asset(asset_id).expect("get asset");
+            assert_eq!(asset.is_missing, expect_missing);
+            assert_eq!(asset.theme_ids, vec![theme_id.clone()]);
+            assert_eq!(
+                asset.tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+                vec!["Craft", "Holiday"]
+            );
+        }
+    }
+
+    #[test]
+    fn import_file_assets_input_deserializes_camel_case_with_defaults() {
+        let minimal: ImportFileAssetsInput =
+            serde_json::from_str(r#"{"sourcePaths":["/tmp/sheet.pdf"]}"#)
+                .expect("minimal ImportFileAssetsInput");
+        assert_eq!(
+            minimal,
+            ImportFileAssetsInput {
+                source_paths: vec!["/tmp/sheet.pdf".to_string()],
+                theme_ids: vec![],
+                tag_names: vec![],
+                lesson_id: None,
+                move_originals: false,
+            }
+        );
+
+        let full: ImportFileAssetsInput = serde_json::from_str(
+            r#"{"sourcePaths":["/tmp/a.png","/tmp/b.pdf"],"themeIds":["t1"],"tagNames":["Craft"],"lessonId":"l1","moveOriginals":true}"#,
+        )
+        .expect("full ImportFileAssetsInput");
+        assert_eq!(
+            full,
+            ImportFileAssetsInput {
+                source_paths: vec!["/tmp/a.png".to_string(), "/tmp/b.pdf".to_string()],
+                theme_ids: vec!["t1".to_string()],
+                tag_names: vec!["Craft".to_string()],
+                lesson_id: Some("l1".to_string()),
+                move_originals: true,
+            }
+        );
     }
 }

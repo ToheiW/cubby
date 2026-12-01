@@ -8,15 +8,31 @@ mod themes;
 use std::path::Path;
 
 use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub use assets::{Asset, AssetFilter, CreateAssetInput, CreateTextAssetInput, UpdateAssetInput};
+pub use assets::{
+    Asset, AssetKind, BulkUpdateAssetMetadataInput, CreateAssetInput, CreateTextAssetInput,
+    ListAssetsInput, UpdateAssetInput,
+};
 pub use lessons::{
-    CreateLessonInput, LessonDetail, LessonFilter, LessonSummary, UpdateLessonInput,
+    CreateLessonFromAssetsInput, CreateLessonInput, LessonDetail, LessonSummary, ListLessonsInput,
+    UpdateLessonInput,
 };
 pub use props::PropItem;
 pub use tags::Tag;
 pub use themes::{CreateThemeInput, Theme, UpdateThemeInput};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum NavSelection {
+    #[default]
+    All,
+    Unassigned,
+    Theme {
+        theme_id: String,
+    },
+}
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -310,5 +326,235 @@ mod tests {
             [],
         );
         assert!(bad_file.is_err(), "file asset without relative_path must fail CHECK");
+    }
+
+    #[test]
+    fn nav_selection_round_trips_camel_case_json_and_rejects_unknown_kind() {
+        let all: NavSelection = serde_json::from_str(r#"{"kind":"all"}"#).expect("deserialize all");
+        assert_eq!(all, NavSelection::All);
+        assert_eq!(
+            serde_json::to_value(&all).expect("serialize all"),
+            serde_json::json!({ "kind": "all" })
+        );
+
+        let unassigned: NavSelection =
+            serde_json::from_str(r#"{"kind":"unassigned"}"#).expect("deserialize unassigned");
+        assert_eq!(unassigned, NavSelection::Unassigned);
+        assert_eq!(
+            serde_json::to_value(&unassigned).expect("serialize unassigned"),
+            serde_json::json!({ "kind": "unassigned" })
+        );
+
+        let theme: NavSelection =
+            serde_json::from_str(r#"{"kind":"theme","themeId":"theme-1"}"#)
+                .expect("deserialize theme");
+        assert_eq!(
+            theme,
+            NavSelection::Theme {
+                theme_id: "theme-1".to_string(),
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&theme).expect("serialize theme"),
+            serde_json::json!({ "kind": "theme", "themeId": "theme-1" })
+        );
+
+        let bad_kind = serde_json::from_str::<NavSelection>(r#"{"kind":"archived"}"#);
+        assert!(bad_kind.is_err(), "unknown NavSelection kind must fail");
+
+        let snake_field =
+            serde_json::from_str::<NavSelection>(r#"{"kind":"theme","theme_id":"theme-1"}"#);
+        assert!(
+            snake_field.is_err(),
+            "NavSelection must require camelCase themeId on wire"
+        );
+    }
+
+    #[test]
+    fn structured_db_input_structs_deserialize_camel_case_with_defaults() {
+        let create_theme_min: CreateThemeInput =
+            serde_json::from_str(r#"{"name":"Music"}"#).expect("minimal CreateThemeInput");
+        assert_eq!(
+            create_theme_min,
+            CreateThemeInput {
+                name: "Music".to_string(),
+                icon: String::new(),
+                color: String::new(),
+            }
+        );
+
+        let update_theme: UpdateThemeInput = serde_json::from_str(
+            r#"{"id":"t1","name":"Music","icon":"music","color":"violet"}"#,
+        )
+        .expect("UpdateThemeInput");
+        assert_eq!(
+            update_theme,
+            UpdateThemeInput {
+                id: "t1".to_string(),
+                name: "Music".to_string(),
+                icon: "music".to_string(),
+                color: "violet".to_string(),
+            }
+        );
+
+        let list_lessons_min: ListLessonsInput =
+            serde_json::from_str(r#"{"filter":{"kind":"unassigned"}}"#)
+                .expect("minimal ListLessonsInput");
+        assert_eq!(
+            list_lessons_min,
+            ListLessonsInput {
+                filter: NavSelection::Unassigned,
+                tag_id: None,
+                search_query: None,
+            }
+        );
+        let list_lessons_full: ListLessonsInput = serde_json::from_str(
+            r#"{"filter":{"kind":"theme","themeId":"t1"},"tagId":"tag-1","searchQuery":"rain"}"#,
+        )
+        .expect("full ListLessonsInput");
+        assert_eq!(
+            list_lessons_full,
+            ListLessonsInput {
+                filter: NavSelection::Theme {
+                    theme_id: "t1".to_string(),
+                },
+                tag_id: Some("tag-1".to_string()),
+                search_query: Some("rain".to_string()),
+            }
+        );
+
+        let create_lesson_min: CreateLessonInput =
+            serde_json::from_str(r#"{"title":"Rainstorm"}"#).expect("minimal CreateLessonInput");
+        assert_eq!(
+            create_lesson_min,
+            CreateLessonInput {
+                title: "Rainstorm".to_string(),
+                theme_ids: vec![],
+            }
+        );
+        let create_lesson_full: CreateLessonInput =
+            serde_json::from_str(r#"{"title":"Rainstorm","themeIds":["t1","t2"]}"#)
+                .expect("full CreateLessonInput");
+        assert_eq!(create_lesson_full.theme_ids, vec!["t1", "t2"]);
+
+        let from_assets_inherit: CreateLessonFromAssetsInput =
+            serde_json::from_str(r#"{"assetIds":["a1","a2"]}"#)
+                .expect("inherit CreateLessonFromAssetsInput");
+        assert_eq!(
+            from_assets_inherit,
+            CreateLessonFromAssetsInput {
+                asset_ids: vec!["a1".to_string(), "a2".to_string()],
+                theme_ids: None,
+            }
+        );
+        let from_assets_explicit_empty: CreateLessonFromAssetsInput =
+            serde_json::from_str(r#"{"assetIds":["a1"],"themeIds":[]}"#)
+                .expect("explicit empty themeIds");
+        assert_eq!(from_assets_explicit_empty.theme_ids, Some(vec![]));
+
+        let update_lesson_min: UpdateLessonInput =
+            serde_json::from_str(r#"{"id":"l1"}"#).expect("minimal UpdateLessonInput");
+        assert_eq!(
+            update_lesson_min,
+            UpdateLessonInput {
+                id: "l1".to_string(),
+                title: None,
+                aims_markdown: None,
+            }
+        );
+        let update_lesson_aims: UpdateLessonInput =
+            serde_json::from_str(r#"{"id":"l1","aimsMarkdown":"Sing together"}"#)
+                .expect("partial UpdateLessonInput");
+        assert_eq!(update_lesson_aims.title, None);
+        assert_eq!(
+            update_lesson_aims.aims_markdown.as_deref(),
+            Some("Sing together")
+        );
+
+        let list_assets_min: ListAssetsInput =
+            serde_json::from_str(r#"{"filter":{"kind":"all"}}"#).expect("minimal ListAssetsInput");
+        assert_eq!(
+            list_assets_min,
+            ListAssetsInput {
+                filter: NavSelection::All,
+                tag_ids: vec![],
+                kind: None,
+                unused_only: false,
+                search_query: None,
+            }
+        );
+        let list_assets_full: ListAssetsInput = serde_json::from_str(
+            r#"{"filter":{"kind":"theme","themeId":"t1"},"tagIds":["g1"],"kind":"pdf","unusedOnly":true,"searchQuery":"star"}"#,
+        )
+        .expect("full ListAssetsInput");
+        assert_eq!(
+            list_assets_full,
+            ListAssetsInput {
+                filter: NavSelection::Theme {
+                    theme_id: "t1".to_string(),
+                },
+                tag_ids: vec!["g1".to_string()],
+                kind: Some(AssetKind::Pdf),
+                unused_only: true,
+                search_query: Some("star".to_string()),
+            }
+        );
+
+        let create_text_min: CreateTextAssetInput =
+            serde_json::from_str(r#"{"title":"Freeze Dance"}"#)
+                .expect("minimal CreateTextAssetInput");
+        assert_eq!(
+            create_text_min,
+            CreateTextAssetInput {
+                title: "Freeze Dance".to_string(),
+                notes_markdown: String::new(),
+                theme_ids: None,
+                tag_names: vec![],
+                lesson_id: None,
+            }
+        );
+        let create_text_full: CreateTextAssetInput = serde_json::from_str(
+            r#"{"title":"Freeze Dance","notesMarkdown":"Pause!","themeIds":["t1"],"tagNames":["Game"],"lessonId":"l1"}"#,
+        )
+        .expect("full CreateTextAssetInput");
+        assert_eq!(create_text_full.notes_markdown, "Pause!");
+        assert_eq!(create_text_full.theme_ids, Some(vec!["t1".to_string()]));
+        assert_eq!(create_text_full.tag_names, vec!["Game"]);
+        assert_eq!(create_text_full.lesson_id.as_deref(), Some("l1"));
+
+        let update_asset_min: UpdateAssetInput =
+            serde_json::from_str(r#"{"id":"a1"}"#).expect("minimal UpdateAssetInput");
+        assert_eq!(
+            update_asset_min,
+            UpdateAssetInput {
+                id: "a1".to_string(),
+                title: None,
+                notes_markdown: None,
+            }
+        );
+        let update_asset_notes: UpdateAssetInput =
+            serde_json::from_str(r#"{"id":"a1","notesMarkdown":"Updated"}"#)
+                .expect("partial UpdateAssetInput");
+        assert_eq!(update_asset_notes.title, None);
+        assert_eq!(update_asset_notes.notes_markdown.as_deref(), Some("Updated"));
+
+        let bulk_min: BulkUpdateAssetMetadataInput =
+            serde_json::from_str(r#"{"assetIds":["a1"]}"#)
+                .expect("minimal BulkUpdateAssetMetadataInput");
+        assert_eq!(
+            bulk_min,
+            BulkUpdateAssetMetadataInput {
+                asset_ids: vec!["a1".to_string()],
+                tag_names: vec![],
+                theme_ids: vec![],
+            }
+        );
+        let bulk_full: BulkUpdateAssetMetadataInput = serde_json::from_str(
+            r#"{"assetIds":["a1","a2"],"tagNames":["Craft"],"themeIds":["t1"]}"#,
+        )
+        .expect("full BulkUpdateAssetMetadataInput");
+        assert_eq!(bulk_full.asset_ids, vec!["a1", "a2"]);
+        assert_eq!(bulk_full.tag_names, vec!["Craft"]);
+        assert_eq!(bulk_full.theme_ids, vec!["t1"]);
     }
 }

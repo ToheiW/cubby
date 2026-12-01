@@ -10,9 +10,10 @@ use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 
+use crate::db::NavSelection;
 use crate::vault::config::VaultConfigStore;
 use crate::vault::{Vault, VaultError, VaultInfo};
 
@@ -69,6 +70,27 @@ impl AppState {
             .as_mut()
             .ok_or_else(|| "No active Vault is currently open.".to_string())?;
         f(vault).map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LegacyNavSelection {
+    All,
+    Unassigned,
+    Theme {
+        #[serde(alias = "themeId")]
+        theme_id: String,
+    },
+}
+
+impl From<LegacyNavSelection> for NavSelection {
+    fn from(value: LegacyNavSelection) -> Self {
+        match value {
+            LegacyNavSelection::All => NavSelection::All,
+            LegacyNavSelection::Unassigned => NavSelection::Unassigned,
+            LegacyNavSelection::Theme { theme_id } => NavSelection::Theme { theme_id },
+        }
     }
 }
 
@@ -285,5 +307,26 @@ mod tests {
             }
             other => panic!("expected StartupVaultState::Opened, got: {other:?}"),
         }
+    }
+
+    #[test]
+    fn legacy_nav_selection_accepts_snake_case_and_camel_case_theme_id() {
+        let snake: LegacyNavSelection =
+            serde_json::from_str(r#"{"kind":"theme","theme_id":"t-1"}"#).expect("snake_case");
+        assert_eq!(
+            NavSelection::from(snake),
+            NavSelection::Theme {
+                theme_id: "t-1".to_string()
+            }
+        );
+
+        let camel: LegacyNavSelection =
+            serde_json::from_str(r#"{"kind":"theme","themeId":"t-2"}"#).expect("camelCase");
+        assert_eq!(
+            NavSelection::from(camel),
+            NavSelection::Theme {
+                theme_id: "t-2".to_string()
+            }
+        );
     }
 }

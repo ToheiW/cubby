@@ -4,38 +4,38 @@ use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::db::{
-    Asset, AssetFilter, CreateTextAssetInput, LessonDetail, LessonSummary, Tag, UpdateAssetInput,
+    Asset, AssetKind, CreateTextAssetInput, LessonDetail, LessonSummary, ListAssetsInput, Tag,
+    UpdateAssetInput,
 };
-use crate::tauri_cmd::AppState;
+use crate::tauri_cmd::{AppState, LegacyNavSelection};
 use crate::vault::{ImportAssetsResult, ImportFileAssetsInput};
 
 #[tauri::command]
 pub fn list_assets(
     state: State<'_, AppState>,
-    filter: AssetFilter,
+    filter: LegacyNavSelection,
     tag_ids: Option<Vec<String>>,
-    kind: Option<String>,
+    kind: Option<AssetKind>,
     unused_only: Option<bool>,
     search_query: Option<String>,
 ) -> Result<Vec<Asset>, String> {
-    let tags = tag_ids.unwrap_or_default();
     state.with_vault(|vault| {
-        vault.list_assets(
-            filter,
-            &tags,
-            kind.as_deref(),
-            unused_only.unwrap_or(false),
-            search_query.as_deref(),
-        )
+        vault.list_assets(ListAssetsInput {
+            filter: filter.into(),
+            tag_ids: tag_ids.unwrap_or_default(),
+            kind,
+            unused_only: unused_only.unwrap_or(false),
+            search_query,
+        })
     })
 }
 
 #[tauri::command]
 pub fn list_scoped_asset_tags(
     state: State<'_, AppState>,
-    filter: AssetFilter,
+    filter: LegacyNavSelection,
 ) -> Result<Vec<Tag>, String> {
-    state.with_vault(|vault| vault.list_scoped_asset_tags(filter))
+    state.with_vault(|vault| vault.list_scoped_asset_tags(filter.into()))
 }
 
 #[tauri::command]
@@ -110,10 +110,9 @@ pub fn import_file_assets(
     lesson_id: Option<String>,
     move_originals: Option<bool>,
 ) -> Result<ImportAssetsResult, String> {
-    let paths: Vec<PathBuf> = source_paths.into_iter().map(PathBuf::from).collect();
     state.with_vault_mut(|vault| {
         vault.import_file_assets(ImportFileAssetsInput {
-            source_paths: paths,
+            source_paths,
             theme_ids: theme_ids.unwrap_or_default(),
             tag_names: tag_names.unwrap_or_default(),
             lesson_id,

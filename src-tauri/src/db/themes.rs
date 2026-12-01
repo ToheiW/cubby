@@ -21,18 +21,24 @@ pub struct Theme {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct CreateThemeInput {
     pub name: String,
+    #[serde(default)]
     pub icon: String,
+    #[serde(default)]
     pub color: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateThemeInput {
     pub id: String,
     pub name: String,
+    #[serde(default)]
     pub icon: String,
+    #[serde(default)]
     pub color: String,
 }
 
@@ -410,7 +416,9 @@ mod tests {
 
     #[test]
     fn theme_counts_expose_accurate_lesson_and_asset_counts_without_cartesian_duplication() {
-        use crate::db::{AssetFilter, CreateAssetInput, CreateLessonInput};
+        use crate::db::{
+            AssetKind, CreateAssetInput, CreateLessonInput, ListAssetsInput, NavSelection,
+        };
 
         let mut db = Database::open_in_memory().expect("in memory db");
         let christmas = db
@@ -441,7 +449,7 @@ mod tests {
                 filename: None,
                 relative_path: None,
                 mime_type: "text/markdown".to_string(),
-                kind: "text".to_string(),
+                kind: AssetKind::Text,
                 size_bytes: 0,
                 theme_ids: vec![christmas.id.clone()],
                 tag_names: vec![],
@@ -461,7 +469,10 @@ mod tests {
         // Deleting Theme preserves all 3 Assets and moves them to Unassigned
         db.delete_theme(&christmas.id).expect("delete christmas");
         let unassigned_assets = db
-            .list_assets(AssetFilter::Unassigned, &[], None, false, None)
+            .list_assets(ListAssetsInput {
+                filter: NavSelection::Unassigned,
+                ..Default::default()
+            })
             .expect("unassigned assets");
         assert_eq!(unassigned_assets.len(), 3);
     }

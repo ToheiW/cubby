@@ -222,7 +222,7 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{CreateLessonInput, CreateThemeInput, LessonFilter};
+    use crate::db::{CreateLessonInput, CreateThemeInput, ListLessonsInput, NavSelection};
 
     #[test]
     fn attaches_tags_many_to_many_deduplicates_case_insensitively_and_rejects_blank() {
@@ -412,7 +412,11 @@ mod tests {
 
         // All Lessons + Craft -> l1, l2, l3 (each summary includes its tags)
         let all_craft = db
-            .list_lessons(LessonFilter::All, Some(&craft_id), None)
+            .list_lessons(ListLessonsInput {
+                filter: NavSelection::All,
+                tag_id: Some(craft_id.clone()),
+                search_query: None,
+            })
             .expect("all craft");
         let all_craft_ids: Vec<&str> = all_craft.iter().map(|l| l.id.as_str()).collect();
         assert_eq!(all_craft.len(), 3);
@@ -425,34 +429,42 @@ mod tests {
 
         // Theme(The Senses) + Craft -> only l1
         let senses_craft = db
-            .list_lessons(
-                LessonFilter::Theme {
+            .list_lessons(ListLessonsInput {
+                filter: NavSelection::Theme {
                     theme_id: senses.id.clone(),
                 },
-                Some(&craft_id),
-                None,
-            )
+                tag_id: Some(craft_id.clone()),
+                search_query: None,
+            })
             .expect("senses craft");
         assert_eq!(senses_craft.len(), 1);
         assert_eq!(senses_craft[0].id, l1.summary.id);
 
         // Unassigned + Craft -> only l3
         let unassigned_craft = db
-            .list_lessons(LessonFilter::Unassigned, Some(&craft_id), None)
+            .list_lessons(ListLessonsInput {
+                filter: NavSelection::Unassigned,
+                tag_id: Some(craft_id),
+                search_query: None,
+            })
             .expect("unassigned craft");
         assert_eq!(unassigned_craft.len(), 1);
         assert_eq!(unassigned_craft[0].id, l3.summary.id);
 
         // Unassigned + Songs -> empty
         let unassigned_songs = db
-            .list_lessons(LessonFilter::Unassigned, Some(&songs_id), None)
+            .list_lessons(ListLessonsInput {
+                filter: NavSelection::Unassigned,
+                tag_id: Some(songs_id),
+                search_query: None,
+            })
             .expect("unassigned songs");
         assert!(unassigned_songs.is_empty());
     }
 
     #[test]
     fn shared_tag_orphan_pruning_checks_both_lesson_tags_and_asset_tags() {
-        use crate::db::CreateAssetInput;
+        use crate::db::{AssetKind, CreateAssetInput};
 
         let mut db = Database::open_in_memory().expect("in memory db");
         let lesson = db
@@ -469,7 +481,7 @@ mod tests {
                 filename: None,
                 relative_path: None,
                 mime_type: "text/markdown".to_string(),
-                kind: "text".to_string(),
+                kind: AssetKind::Text,
                 size_bytes: 0,
                 theme_ids: vec![],
                 tag_names: vec![],
