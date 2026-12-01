@@ -21,12 +21,11 @@ use thiserror::Error;
 use crate::db::Database;
 use crate::vault::trash::{SystemTrashAdapter, TrashAdapter, TrashError};
 
-pub use assets::{ImportAssetsResult, ImportFileAssetsInput};
-pub use bundle::{BundleExportResult, BundleSizeEstimate, MissingAssetWarning};
-pub use crate::db::{
-    Asset, AssetKind, BulkUpdateAssetMetadataInput, CreateTextAssetInput, ListAssetsInput,
-    UpdateAssetInput,
+pub use assets::{
+    Asset, AssetKind, BulkUpdateAssetMetadataInput, CreateTextAssetInput, ImportAssetsResult,
+    ImportFileAssetsInput, ListAssetsInput, UpdateAssetInput,
 };
+pub use bundle::{BundleExportResult, BundleSizeEstimate, MissingAssetWarning};
 pub use lessons::{
     CreateLessonFromAssetsInput, CreateLessonInput, LessonDetail, LessonSummary, ListLessonsInput,
     UpdateLessonInput,

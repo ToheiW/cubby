@@ -1,81 +1,713 @@
 mod import;
 
+use std::fmt;
 use std::fs;
 use std::path::PathBuf;
+use std::str::FromStr;
 
-use crate::db::{
-    Asset, AssetKind, BulkUpdateAssetMetadataInput, CreateTextAssetInput, LessonDetail,
-    LessonSummary, ListAssetsInput, NavSelection, Tag, UpdateAssetInput,
+use chrono::Utc;
+use rusqlite::{
+    params, params_from_iter,
+    types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Value, ValueRef},
+    OptionalExtension,
 };
-use crate::vault::{Vault, VaultError};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use uuid::Uuid;
 
-pub use import::{ImportAssetsResult, ImportFileAssetsInput};
+use crate::vault::lessons::{dedup_ids, escape_like_pattern};
+use crate::vault::tags::{list_asset_tags_on_conn, prune_orphan_tags, upsert_tag_in_tx};
+use crate::vault::{LessonDetail, LessonSummary, NavSelection, Tag, Vault, VaultError};
+
 pub(crate) use import::split_filename;
+pub use import::{ImportAssetsResult, ImportFileAssetsInput};
 #[cfg(test)]
 pub(crate) use import::import_lesson_files;
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum AssetKind {
+    Image,
+    Pdf,
+    Audio,
+    Text,
+    Other,
+}
+
+impl AssetKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Pdf => "pdf",
+            Self::Audio => "audio",
+            Self::Text => "text",
+            Self::Other => "other",
+        }
+    }
+
+    pub const fn is_visual(self) -> bool {
+        matches!(self, Self::Image | Self::Pdf)
+    }
+}
+
+impl fmt::Display for AssetKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for AssetKind {
+    type Err = VaultError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "image" => Ok(Self::Image),
+            "pdf" => Ok(Self::Pdf),
+            "audio" => Ok(Self::Audio),
+            "text" => Ok(Self::Text),
+            "other" => Ok(Self::Other),
+            other => Err(VaultError::Validation(format!("Invalid Asset kind: {other}"))),
+        }
+    }
+}
+
+impl ToSql for AssetKind {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(ToSqlOutput::from(self.as_str()))
+    }
+}
+
+impl FromSql for AssetKind {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let raw = value.as_str()?;
+        raw.parse::<Self>()
+            .map_err(|err| FromSqlError::Other(Box::new(err)))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Asset {
+    pub id: String,
+    pub title: String,
+    pub notes_markdown: String,
+    pub filename: Option<String>,
+    pub relative_path: Option<String>,
+    pub mime_type: String,
+    pub kind: AssetKind,
+    pub size_bytes: i64,
+    pub is_missing: bool,
+    pub theme_ids: Vec<String>,
+    pub tags: Vec<Tag>,
+    pub lesson_ids: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CreateAssetInput {
+    pub id: Option<String>,
+    pub title: String,
+    pub notes_markdown: String,
+    pub filename: Option<String>,
+    pub relative_path: Option<String>,
+    pub mime_type: String,
+    pub kind: AssetKind,
+    pub size_bytes: i64,
+    pub theme_ids: Vec<String>,
+    pub tag_names: Vec<String>,
+    pub lesson_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ListAssetsInput {
+    #[serde(default)]
+    #[specta(optional)]
+    pub filter: NavSelection,
+    #[serde(default)]
+    #[specta(optional)]
+    pub tag_ids: Vec<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub kind: Option<AssetKind>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub unused_only: bool,
+    #[serde(default)]
+    #[specta(optional)]
+    pub search_query: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateTextAssetInput {
+    pub title: String,
+    #[serde(default)]
+    #[specta(optional)]
+    pub notes_markdown: String,
+    #[serde(default)]
+    #[specta(optional)]
+    pub theme_ids: Option<Vec<String>>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub tag_names: Vec<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub lesson_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateAssetInput {
+    pub id: String,
+    #[serde(default)]
+    #[specta(optional)]
+    pub title: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub notes_markdown: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkUpdateAssetMetadataInput {
+    pub asset_ids: Vec<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub tag_names: Vec<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub theme_ids: Vec<String>,
+}
+
+struct AssetBaseRow {
+    id: String,
+    title: String,
+    notes_markdown: String,
+    filename: Option<String>,
+    relative_path: Option<String>,
+    mime_type: String,
+    kind: AssetKind,
+    size_bytes: i64,
+    created_at: String,
+    updated_at: String,
+}
+
 impl Vault {
-    pub(crate) fn hydrate_asset(&self, asset: &mut Asset) {
-        if asset.kind == AssetKind::Text {
-            asset.is_missing = false;
-            return;
-        }
-        let Some(ref relative_path) = asset.relative_path else {
-            asset.is_missing = false;
-            return;
-        };
-        let full_path = self.root.join(relative_path);
-        match fs::metadata(&full_path) {
-            Ok(meta) if meta.is_file() => {
-                asset.is_missing = false;
-                let disk_size = meta.len() as i64;
-                if disk_size != asset.size_bytes {
-                    asset.size_bytes = disk_size;
-                    let _ = self.db.update_asset_size(&asset.id, disk_size);
-                }
-            }
-            _ => {
-                asset.is_missing = true;
-            }
-        }
+    fn list_asset_theme_ids(&self, asset_id: &str) -> Result<Vec<String>, VaultError> {
+        let mut stmt = self.conn().prepare(
+            "SELECT t.id
+             FROM asset_themes at
+             INNER JOIN themes t ON t.id = at.theme_id
+             WHERE at.asset_id = ?1
+             ORDER BY t.sort_order ASC, t.created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![asset_id], |row| row.get(0))?;
+        rows.collect::<Result<Vec<String>, _>>()
+            .map_err(VaultError::from)
     }
 
-    pub(crate) fn hydrate_lesson_assets(
+    fn list_asset_lesson_ids(&self, asset_id: &str) -> Result<Vec<String>, VaultError> {
+        let mut stmt = self.conn().prepare(
+            "SELECT la.lesson_id
+             FROM lesson_assets la
+             INNER JOIN lessons l ON l.id = la.lesson_id
+             WHERE la.asset_id = ?1
+             ORDER BY l.updated_at DESC, l.created_at DESC",
+        )?;
+        let rows = stmt.query_map(params![asset_id], |row| row.get(0))?;
+        rows.collect::<Result<Vec<String>, _>>()
+            .map_err(VaultError::from)
+    }
+
+    fn update_asset_size(&self, asset_id: &str, size_bytes: i64) -> Result<(), VaultError> {
+        let changed = self.conn().execute(
+            "UPDATE assets SET size_bytes = ?1 WHERE id = ?2",
+            params![size_bytes, asset_id],
+        )?;
+        if changed == 0 {
+            return Err(VaultError::NotFound(format!("Asset not found: {asset_id}")));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn update_asset_relative_path(
         &self,
-        mut detail: LessonDetail,
-    ) -> Result<LessonDetail, VaultError> {
-        for asset in &mut detail.assets {
-            self.hydrate_asset(asset);
+        asset_id: &str,
+        relative_path: &str,
+    ) -> Result<(), VaultError> {
+        let changed = self.conn().execute(
+            "UPDATE assets SET relative_path = ?1 WHERE id = ?2",
+            params![relative_path, asset_id],
+        )?;
+        if changed == 0 {
+            return Err(VaultError::NotFound(format!("Asset not found: {asset_id}")));
         }
-        if let Some(ref mut cover) = detail.summary.cover_asset {
-            if let Some(hydrated) = detail.assets.iter().find(|a| a.id == cover.id) {
-                *cover = hydrated.clone();
-            } else {
-                self.hydrate_asset(cover);
-            }
-        }
-        Ok(detail)
+        Ok(())
     }
 
-    pub fn get_asset(&self, asset_id: &str) -> Result<Asset, VaultError> {
-        let mut asset = self.db.get_asset(asset_id)?;
-        self.hydrate_asset(&mut asset);
-        Ok(asset)
+    fn hydrate_asset_row(&self, base: AssetBaseRow) -> Result<Asset, VaultError> {
+        let theme_ids = self.list_asset_theme_ids(&base.id)?;
+        let tags = list_asset_tags_on_conn(self.conn(), &base.id)?;
+        let lesson_ids = self.list_asset_lesson_ids(&base.id)?;
+
+        let mut size_bytes = base.size_bytes;
+        let is_missing = if base.kind == AssetKind::Text {
+            false
+        } else if let Some(ref relative_path) = base.relative_path {
+            let full_path = self.root.join(relative_path);
+            match fs::metadata(&full_path) {
+                Ok(meta) if meta.is_file() => {
+                    let disk_size = meta.len() as i64;
+                    if disk_size != size_bytes {
+                        size_bytes = disk_size;
+                        let _ = self.update_asset_size(&base.id, disk_size);
+                    }
+                    false
+                }
+                _ => true,
+            }
+        } else {
+            false
+        };
+
+        Ok(Asset {
+            id: base.id,
+            title: base.title,
+            notes_markdown: base.notes_markdown,
+            filename: base.filename,
+            relative_path: base.relative_path,
+            mime_type: base.mime_type,
+            kind: base.kind,
+            size_bytes,
+            is_missing,
+            theme_ids,
+            tags,
+            lesson_ids,
+            created_at: base.created_at,
+            updated_at: base.updated_at,
+        })
+    }
+
+    pub(crate) fn insert_asset(&mut self, input: CreateAssetInput) -> Result<Asset, VaultError> {
+        let is_text = input.kind == AssetKind::Text;
+        let (filename, relative_path) = if is_text {
+            if input.filename.is_some() || input.relative_path.is_some() {
+                return Err(VaultError::Validation(
+                    "Text Assets cannot have a filename or relative_path.".to_string(),
+                ));
+            }
+            (None, None)
+        } else {
+            let fname = input
+                .filename
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    VaultError::Validation("Asset filename cannot be empty.".to_string())
+                })?
+                .to_string();
+            let rpath = input
+                .relative_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    VaultError::Validation("Asset relative_path cannot be empty.".to_string())
+                })?
+                .to_string();
+            (Some(fname), Some(rpath))
+        };
+
+        let trimmed_title = input.title.trim();
+        let title = if trimmed_title.is_empty() {
+            if let Some(ref fname) = filename {
+                fname.clone()
+            } else {
+                return Err(VaultError::Validation(
+                    "Asset title cannot be empty.".to_string(),
+                ));
+            }
+        } else {
+            trimmed_title.to_string()
+        };
+
+        let id = input
+            .id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let now = Utc::now().to_rfc3339();
+        let mime_type = if input.mime_type.trim().is_empty() {
+            if is_text {
+                "text/markdown".to_string()
+            } else {
+                "application/octet-stream".to_string()
+            }
+        } else {
+            input.mime_type.trim().to_string()
+        };
+
+        let unique_theme_ids = dedup_ids(&input.theme_ids);
+
+        let tx = self.conn_mut().transaction()?;
+        tx.execute(
+            "INSERT INTO assets (
+                id, title, notes_markdown, filename, relative_path,
+                mime_type, kind, size_bytes, created_at, updated_at
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                id,
+                title,
+                input.notes_markdown,
+                filename,
+                relative_path,
+                mime_type,
+                input.kind,
+                input.size_bytes,
+                now,
+                now
+            ],
+        )?;
+
+        for theme_id in &unique_theme_ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO asset_themes (asset_id, theme_id) VALUES (?1, ?2)",
+                params![id, theme_id],
+            )?;
+        }
+
+        for raw_tag_name in &input.tag_names {
+            let trimmed_tag = raw_tag_name.trim();
+            if trimmed_tag.is_empty() {
+                continue;
+            }
+            let tag_id = upsert_tag_in_tx(&tx, trimmed_tag, &now)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) VALUES (?1, ?2)",
+                params![id, tag_id],
+            )?;
+        }
+
+        if let Some(ref lesson_id) = input.lesson_id {
+            let next_sort: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM lesson_assets WHERE lesson_id = ?1",
+                params![lesson_id],
+                |row| row.get(0),
+            )?;
+            tx.execute(
+                "INSERT INTO lesson_assets (lesson_id, asset_id, sort_order, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![lesson_id, id, next_sort, now],
+            )?;
+            tx.execute(
+                "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
+                params![now, lesson_id],
+            )?;
+        }
+
+        tx.commit()?;
+
+        self.get_asset(&id)
     }
 
     pub fn create_text_asset(
         &mut self,
         input: CreateTextAssetInput,
     ) -> Result<Asset, VaultError> {
-        let mut asset = self.db.create_text_asset(input)?;
-        self.hydrate_asset(&mut asset);
-        Ok(asset)
+        let title = input.title.trim();
+        if title.is_empty() {
+            return Err(VaultError::Validation(
+                "Asset title cannot be empty.".to_string(),
+            ));
+        }
+
+        let resolved_theme_ids = if let Some(ref lesson_id) = input.lesson_id {
+            let lesson = self.get_lesson(lesson_id)?;
+            input.theme_ids.unwrap_or(lesson.summary.theme_ids)
+        } else {
+            input.theme_ids.unwrap_or_default()
+        };
+        let unique_theme_ids = dedup_ids(&resolved_theme_ids);
+
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+
+        let tx = self.conn_mut().transaction()?;
+        tx.execute(
+            "INSERT INTO assets (
+                id, title, notes_markdown, filename, relative_path,
+                mime_type, kind, size_bytes, created_at, updated_at
+             )
+             VALUES (?1, ?2, ?3, NULL, NULL, 'text/markdown', 'text', 0, ?4, ?5)",
+            params![id, title, input.notes_markdown, now, now],
+        )?;
+
+        for theme_id in &unique_theme_ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO asset_themes (asset_id, theme_id) VALUES (?1, ?2)",
+                params![id, theme_id],
+            )?;
+        }
+
+        for raw_tag in &input.tag_names {
+            let trimmed = raw_tag.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let tag_id = upsert_tag_in_tx(&tx, trimmed, &now)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) VALUES (?1, ?2)",
+                params![id, tag_id],
+            )?;
+        }
+
+        if let Some(ref lesson_id) = input.lesson_id {
+            let next_sort: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM lesson_assets WHERE lesson_id = ?1",
+                params![lesson_id],
+                |row| row.get(0),
+            )?;
+            tx.execute(
+                "INSERT INTO lesson_assets (lesson_id, asset_id, sort_order, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![lesson_id, id, next_sort, now],
+            )?;
+            tx.execute(
+                "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
+                params![now, lesson_id],
+            )?;
+        }
+
+        tx.commit()?;
+
+        self.get_asset(&id)
+    }
+
+    pub fn list_assets(&self, input: ListAssetsInput) -> Result<Vec<Asset>, VaultError> {
+        let mut sql = String::from(
+            "SELECT a.id, a.title, a.notes_markdown, a.filename, a.relative_path,
+                    a.mime_type, a.kind, a.size_bytes, a.created_at, a.updated_at
+             FROM assets a",
+        );
+        let mut conditions: Vec<String> = Vec::new();
+        let mut bind_values: Vec<Value> = Vec::new();
+
+        match input.filter {
+            NavSelection::All => {}
+            NavSelection::Unassigned => {
+                conditions.push(
+                    "NOT EXISTS (SELECT 1 FROM asset_themes at WHERE at.asset_id = a.id)"
+                        .to_string(),
+                );
+            }
+            NavSelection::Theme { theme_id } => {
+                bind_values.push(Value::Text(theme_id));
+                let idx = bind_values.len();
+                conditions.push(format!(
+                    "EXISTS (SELECT 1 FROM asset_themes at WHERE at.asset_id = a.id AND at.theme_id = ?{idx})"
+                ));
+            }
+        }
+
+        for tag_id in dedup_ids(&input.tag_ids) {
+            bind_values.push(Value::Text(tag_id));
+            let idx = bind_values.len();
+            conditions.push(format!(
+                "EXISTS (SELECT 1 FROM asset_tags atag WHERE atag.asset_id = a.id AND atag.tag_id = ?{idx})"
+            ));
+        }
+
+        if let Some(k) = input.kind {
+            bind_values.push(Value::Text(k.as_str().to_string()));
+            let idx = bind_values.len();
+            conditions.push(format!("a.kind = ?{idx}"));
+        }
+
+        if input.unused_only {
+            conditions.push(
+                "NOT EXISTS (SELECT 1 FROM lesson_assets la WHERE la.asset_id = a.id)".to_string(),
+            );
+        }
+
+        if let Some(trimmed) = input
+            .search_query
+            .as_deref()
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+        {
+            let pattern = escape_like_pattern(&trimmed.to_lowercase());
+            bind_values.push(Value::Text(pattern));
+            let idx = bind_values.len();
+            conditions.push(format!(
+                "(
+                    LOWER(a.title) LIKE ?{idx} ESCAPE '\\'
+                    OR LOWER(COALESCE(a.filename, '')) LIKE ?{idx} ESCAPE '\\'
+                    OR LOWER(a.notes_markdown) LIKE ?{idx} ESCAPE '\\'
+                    OR EXISTS (
+                        SELECT 1 FROM asset_tags atag
+                        INNER JOIN tags t ON t.id = atag.tag_id
+                        WHERE atag.asset_id = a.id AND LOWER(t.name) LIKE ?{idx} ESCAPE '\\'
+                    )
+                )"
+            ));
+        }
+
+        if !conditions.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&conditions.join(" AND "));
+        }
+        sql.push_str(" ORDER BY a.updated_at DESC, a.created_at DESC");
+
+        let mut stmt = self.conn().prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(bind_values), |row| {
+            Ok(AssetBaseRow {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                notes_markdown: row.get(2)?,
+                filename: row.get(3)?,
+                relative_path: row.get(4)?,
+                mime_type: row.get(5)?,
+                kind: row.get(6)?,
+                size_bytes: row.get(7)?,
+                created_at: row.get(8)?,
+                updated_at: row.get(9)?,
+            })
+        })?;
+        let base_rows = rows.collect::<Result<Vec<_>, _>>()?;
+
+        let mut assets = Vec::with_capacity(base_rows.len());
+        for base in base_rows {
+            assets.push(self.hydrate_asset_row(base)?);
+        }
+        Ok(assets)
+    }
+
+    pub fn list_scoped_asset_tags(&self, filter: NavSelection) -> Result<Vec<Tag>, VaultError> {
+        let mut sql = String::from(
+            "SELECT DISTINCT t.id, t.name, t.created_at
+             FROM tags t
+             INNER JOIN asset_tags atag ON atag.tag_id = t.id
+             INNER JOIN assets a ON a.id = atag.asset_id",
+        );
+        let mut bind_values: Vec<Value> = Vec::new();
+
+        match filter {
+            NavSelection::All => {}
+            NavSelection::Unassigned => {
+                sql.push_str(
+                    " WHERE NOT EXISTS (SELECT 1 FROM asset_themes at WHERE at.asset_id = a.id)",
+                );
+            }
+            NavSelection::Theme { theme_id } => {
+                bind_values.push(Value::Text(theme_id));
+                sql.push_str(
+                    " WHERE EXISTS (SELECT 1 FROM asset_themes at WHERE at.asset_id = a.id AND at.theme_id = ?1)",
+                );
+            }
+        }
+
+        sql.push_str(" ORDER BY t.name COLLATE NOCASE ASC, t.created_at ASC");
+
+        let mut stmt = self.conn().prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(bind_values), |row| {
+            Ok(Tag {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                created_at: row.get(2)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<Tag>, _>>().map_err(VaultError::from)
+    }
+
+    pub(crate) fn list_lesson_assets(&self, lesson_id: &str) -> Result<Vec<Asset>, VaultError> {
+        let mut stmt = self.conn().prepare(
+            "SELECT a.id, a.title, a.notes_markdown, a.filename, a.relative_path,
+                    a.mime_type, a.kind, a.size_bytes, a.created_at, a.updated_at
+             FROM lesson_assets la
+             INNER JOIN assets a ON a.id = la.asset_id
+             WHERE la.lesson_id = ?1
+             ORDER BY la.sort_order ASC, la.created_at ASC, la.rowid ASC",
+        )?;
+
+        let rows = stmt.query_map(params![lesson_id], |row| {
+            Ok(AssetBaseRow {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                notes_markdown: row.get(2)?,
+                filename: row.get(3)?,
+                relative_path: row.get(4)?,
+                mime_type: row.get(5)?,
+                kind: row.get(6)?,
+                size_bytes: row.get(7)?,
+                created_at: row.get(8)?,
+                updated_at: row.get(9)?,
+            })
+        })?;
+        let base_rows = rows.collect::<Result<Vec<_>, _>>()?;
+
+        let mut assets = Vec::with_capacity(base_rows.len());
+        for base in base_rows {
+            assets.push(self.hydrate_asset_row(base)?);
+        }
+        Ok(assets)
+    }
+
+    pub fn get_asset(&self, asset_id: &str) -> Result<Asset, VaultError> {
+        let base = self
+            .conn()
+            .query_row(
+                "SELECT id, title, notes_markdown, filename, relative_path,
+                        mime_type, kind, size_bytes, created_at, updated_at
+                 FROM assets
+                 WHERE id = ?1",
+                params![asset_id],
+                |row| {
+                    Ok(AssetBaseRow {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        notes_markdown: row.get(2)?,
+                        filename: row.get(3)?,
+                        relative_path: row.get(4)?,
+                        mime_type: row.get(5)?,
+                        kind: row.get(6)?,
+                        size_bytes: row.get(7)?,
+                        created_at: row.get(8)?,
+                        updated_at: row.get(9)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| VaultError::NotFound(format!("Asset not found: {asset_id}")))?;
+
+        self.hydrate_asset_row(base)
     }
 
     pub fn update_asset(&self, input: UpdateAssetInput) -> Result<Asset, VaultError> {
-        let mut asset = self.db.update_asset(input)?;
-        self.hydrate_asset(&mut asset);
-        Ok(asset)
+        let existing = self.get_asset(&input.id)?;
+        let next_title = match input.title {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(VaultError::Validation(
+                        "Asset title cannot be empty.".to_string(),
+                    ));
+                }
+                trimmed.to_string()
+            }
+            None => existing.title,
+        };
+        let next_notes = input.notes_markdown.unwrap_or(existing.notes_markdown);
+        let now = Utc::now().to_rfc3339();
+
+        self.conn().execute(
+            "UPDATE assets SET title = ?1, notes_markdown = ?2, updated_at = ?3 WHERE id = ?4",
+            params![next_title, next_notes, now, input.id],
+        )?;
+
+        self.get_asset(&input.id)
     }
 
     pub fn set_asset_themes(
@@ -83,31 +715,143 @@ impl Vault {
         asset_id: &str,
         theme_ids: &[String],
     ) -> Result<Asset, VaultError> {
-        let mut asset = self.db.set_asset_themes(asset_id, theme_ids)?;
-        self.hydrate_asset(&mut asset);
-        Ok(asset)
+        let _ = self.get_asset(asset_id)?;
+        let unique_theme_ids = dedup_ids(theme_ids);
+        let now = Utc::now().to_rfc3339();
+
+        let tx = self.conn_mut().transaction()?;
+        tx.execute(
+            "DELETE FROM asset_themes WHERE asset_id = ?1",
+            params![asset_id],
+        )?;
+        for theme_id in &unique_theme_ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO asset_themes (asset_id, theme_id) VALUES (?1, ?2)",
+                params![asset_id, theme_id],
+            )?;
+        }
+        tx.execute(
+            "UPDATE assets SET updated_at = ?1 WHERE id = ?2",
+            params![now, asset_id],
+        )?;
+        tx.commit()?;
+
+        self.get_asset(asset_id)
     }
 
     pub fn list_asset_lessons(&self, asset_id: &str) -> Result<Vec<LessonSummary>, VaultError> {
-        let mut lessons = self.db.list_asset_lessons(asset_id)?;
-        for summary in &mut lessons {
-            if let Some(ref mut cover) = summary.cover_asset {
-                self.hydrate_asset(cover);
-            }
+        let _ = self.get_asset(asset_id)?;
+        let lesson_ids = self.list_asset_lesson_ids(asset_id)?;
+        let mut lessons = Vec::with_capacity(lesson_ids.len());
+        for lesson_id in lesson_ids {
+            let detail = self.get_lesson(&lesson_id)?;
+            lessons.push(detail.summary);
         }
         Ok(lessons)
     }
 
-    pub fn list_assets(&self, input: ListAssetsInput) -> Result<Vec<Asset>, VaultError> {
-        let mut assets = self.db.list_assets(input)?;
-        for asset in &mut assets {
-            self.hydrate_asset(asset);
+    pub fn bulk_update_asset_metadata(
+        &mut self,
+        input: BulkUpdateAssetMetadataInput,
+    ) -> Result<Vec<Asset>, VaultError> {
+        let unique_asset_ids = dedup_ids(&input.asset_ids);
+        if unique_asset_ids.is_empty() {
+            return Err(VaultError::Validation(
+                "Select at least one Asset to update.".to_string(),
+            ));
         }
-        Ok(assets)
-    }
 
-    pub fn list_scoped_asset_tags(&self, filter: NavSelection) -> Result<Vec<Tag>, VaultError> {
-        self.db.list_scoped_asset_tags(filter)
+        let mut normalized_tags: Vec<String> = Vec::new();
+        for raw in &input.tag_names {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !normalized_tags
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+            {
+                normalized_tags.push(trimmed.to_string());
+            }
+        }
+
+        let normalized_theme_ids: Vec<String> = input
+            .theme_ids
+            .iter()
+            .map(|id| id.trim())
+            .filter(|id| !id.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        let unique_theme_ids = dedup_ids(&normalized_theme_ids);
+        if normalized_tags.is_empty() && unique_theme_ids.is_empty() {
+            return Err(VaultError::Validation(
+                "Provide at least one Tag name or Theme.".to_string(),
+            ));
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let tx = self.conn_mut().transaction()?;
+
+        for asset_id in &unique_asset_ids {
+            let exists: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM assets WHERE id = ?1",
+                    params![asset_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if exists.is_none() {
+                return Err(VaultError::NotFound(format!("Asset not found: {asset_id}")));
+            }
+        }
+
+        for theme_id in &unique_theme_ids {
+            let exists: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM themes WHERE id = ?1",
+                    params![theme_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if exists.is_none() {
+                return Err(VaultError::NotFound(format!("Theme not found: {theme_id}")));
+            }
+        }
+
+        let mut resolved_tag_ids = Vec::with_capacity(normalized_tags.len());
+        for name in &normalized_tags {
+            let tag_id = upsert_tag_in_tx(&tx, name, &now)?;
+            resolved_tag_ids.push(tag_id);
+        }
+
+        for asset_id in &unique_asset_ids {
+            for tag_id in &resolved_tag_ids {
+                tx.execute(
+                    "INSERT INTO asset_tags (asset_id, tag_id) VALUES (?1, ?2)
+                     ON CONFLICT(asset_id, tag_id) DO NOTHING",
+                    params![asset_id, tag_id],
+                )?;
+            }
+            for theme_id in &unique_theme_ids {
+                tx.execute(
+                    "INSERT INTO asset_themes (asset_id, theme_id) VALUES (?1, ?2)
+                     ON CONFLICT(asset_id, theme_id) DO NOTHING",
+                    params![asset_id, theme_id],
+                )?;
+            }
+            tx.execute(
+                "UPDATE assets SET updated_at = ?1 WHERE id = ?2",
+                params![now, asset_id],
+            )?;
+        }
+
+        tx.commit()?;
+
+        let mut updated = Vec::with_capacity(unique_asset_ids.len());
+        for asset_id in &unique_asset_ids {
+            updated.push(self.get_asset(asset_id)?);
+        }
+        Ok(updated)
     }
 
     pub fn link_assets_to_lesson(
@@ -115,19 +859,61 @@ impl Vault {
         lesson_id: &str,
         asset_ids: &[String],
     ) -> Result<LessonDetail, VaultError> {
-        let detail = self.db.link_assets_to_lesson(lesson_id, asset_ids)?;
-        self.hydrate_lesson_assets(detail)
-    }
-
-    pub fn bulk_update_asset_metadata(
-        &mut self,
-        input: BulkUpdateAssetMetadataInput,
-    ) -> Result<Vec<Asset>, VaultError> {
-        let mut assets = self.db.bulk_update_asset_metadata(input)?;
-        for asset in &mut assets {
-            self.hydrate_asset(asset);
+        let existing_lesson = self.get_lesson(lesson_id)?;
+        let unique_asset_ids = dedup_ids(asset_ids);
+        if unique_asset_ids.is_empty() {
+            return Ok(existing_lesson);
         }
-        Ok(assets)
+
+        let mut selected_assets = Vec::with_capacity(unique_asset_ids.len());
+        for asset_id in &unique_asset_ids {
+            selected_assets.push(self.get_asset(asset_id)?);
+        }
+
+        let new_cover_asset_id = if existing_lesson.summary.cover_asset.is_none() {
+            selected_assets
+                .iter()
+                .find(|a| a.kind.is_visual())
+                .map(|a| a.id.clone())
+        } else {
+            None
+        };
+
+        let now = Utc::now().to_rfc3339();
+        let tx = self.conn_mut().transaction()?;
+        let mut next_sort: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM lesson_assets WHERE lesson_id = ?1",
+            params![lesson_id],
+            |row| row.get(0),
+        )?;
+
+        let mut linked_any = false;
+        for asset_id in &unique_asset_ids {
+            let inserted = tx.execute(
+                "INSERT OR IGNORE INTO lesson_assets (lesson_id, asset_id, sort_order, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![lesson_id, asset_id, next_sort, now],
+            )?;
+            if inserted > 0 {
+                next_sort += 1;
+                linked_any = true;
+            }
+        }
+
+        if let Some(ref cover_id) = new_cover_asset_id {
+            tx.execute(
+                "UPDATE lessons SET cover_asset_id = ?1, updated_at = ?2 WHERE id = ?3",
+                params![cover_id, now, lesson_id],
+            )?;
+        } else if linked_any {
+            tx.execute(
+                "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
+                params![now, lesson_id],
+            )?;
+        }
+        tx.commit()?;
+
+        self.get_lesson(lesson_id)
     }
 
     pub fn unlink_asset_from_lesson(
@@ -135,12 +921,32 @@ impl Vault {
         lesson_id: &str,
         asset_id: &str,
     ) -> Result<LessonDetail, VaultError> {
-        let detail = self.db.unlink_asset_from_lesson(lesson_id, asset_id)?;
-        self.hydrate_lesson_assets(detail)
+        let existing_lesson = self.get_lesson(lesson_id)?;
+        let now = Utc::now().to_rfc3339();
+
+        let tx = self.conn_mut().transaction()?;
+        tx.execute(
+            "DELETE FROM lesson_assets WHERE lesson_id = ?1 AND asset_id = ?2",
+            params![lesson_id, asset_id],
+        )?;
+        if existing_lesson.summary.cover_asset_id.as_deref() == Some(asset_id) {
+            tx.execute(
+                "UPDATE lessons SET cover_asset_id = NULL, updated_at = ?1 WHERE id = ?2",
+                params![now, lesson_id],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
+                params![now, lesson_id],
+            )?;
+        }
+        tx.commit()?;
+
+        self.get_lesson(lesson_id)
     }
 
-    pub fn delete_asset(&mut self, asset_id: &str) -> Result<Asset, VaultError> {
-        let existing = self.db.get_asset(asset_id)?;
+    pub fn delete_asset(&mut self, asset_id: &str) -> Result<(), VaultError> {
+        let existing = self.get_asset(asset_id)?;
         if let Some(ref relative_path) = existing.relative_path {
             let full_path = self.root.join(relative_path);
             if full_path.exists() {
@@ -156,11 +962,23 @@ impl Vault {
             }
         }
 
-        self.db.delete_asset(asset_id)
+        let now = Utc::now().to_rfc3339();
+        let tx = self.conn_mut().transaction()?;
+        tx.execute("DELETE FROM assets WHERE id = ?1", params![asset_id])?;
+        prune_orphan_tags(&tx)?;
+        for lesson_id in &existing.lesson_ids {
+            tx.execute(
+                "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
+                params![now, lesson_id],
+            )?;
+        }
+        tx.commit()?;
+
+        Ok(())
     }
 
     pub fn resolve_asset_path(&self, asset_id: &str) -> Result<PathBuf, VaultError> {
-        let existing = self.db.get_asset(asset_id)?;
+        let existing = self.get_asset(asset_id)?;
         let Some(ref relative_path) = existing.relative_path else {
             return Err(VaultError::AssetFileMissing(PathBuf::from(&existing.title)));
         };
@@ -179,8 +997,10 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::db::{CreateAssetInput, CreateLessonInput, CreateThemeInput};
     use crate::vault::trash::FakeTrashAdapter;
+    use crate::vault::{
+        CreateLessonFromAssetsInput, CreateLessonInput, CreateThemeInput, ListLessonsInput,
+    };
 
     #[test]
     fn deletes_asset_to_trash_and_detects_missing_files_and_refreshes_size() {
@@ -223,6 +1043,17 @@ mod tests {
         assert!(!detail.assets[1].is_missing);
         assert_eq!(detail.assets[1].size_bytes, 16);
 
+        // Lazy SQLite write-back persisted the refreshed disk size
+        let persisted_size: i64 = vault
+            .conn()
+            .query_row(
+                "SELECT size_bytes FROM assets WHERE id = ?1",
+                rusqlite::params![asset_b.id],
+                |row| row.get(0),
+            )
+            .expect("persisted size_bytes");
+        assert_eq!(persisted_size, 16);
+
         // Resolving missing asset path returns AssetFileMissing
         assert!(matches!(
             vault.resolve_asset_path(&asset_a.id),
@@ -235,13 +1066,19 @@ mod tests {
 
         // Deleting existing asset_b moves Vault file to Trash, cleans empty folder, and removes DB row
         let b_dir = vault.asset_dir(&asset_b.id);
-        vault.delete_asset(&asset_b.id).expect("delete asset b");
+        let (): () = vault.delete_asset(&asset_b.id).expect("delete asset b");
         assert!(!path_b.exists());
         assert!(!b_dir.exists());
         assert_eq!(fake_trash.trashed_paths(), vec![path_b]);
 
+        // Deleting an already-deleted asset returns NotFound
+        assert!(matches!(
+            vault.delete_asset(&asset_b.id),
+            Err(VaultError::NotFound(_))
+        ));
+
         // Deleting already-missing asset_a removes DB row cleanly without crashing
-        vault.delete_asset(&asset_a.id).expect("delete missing a");
+        let (): () = vault.delete_asset(&asset_a.id).expect("delete missing a");
         assert!(vault
             .get_lesson(&lesson.summary.id)
             .expect("get lesson")
@@ -286,7 +1123,7 @@ mod tests {
 
             // Auto-selected cover should be earliest visual asset (pdf)
             let listed = vault
-                .list_lessons(crate::db::ListLessonsInput::default())
+                .list_lessons(ListLessonsInput::default())
                 .expect("list lessons");
             assert_eq!(
                 listed[0].cover_asset.as_ref().map(|a| a.id.as_str()),
@@ -323,10 +1160,10 @@ mod tests {
             Some(img_id.as_str())
         );
 
-        // Unlinking explicit cover falls back to pdf AND keeps img file intact on disk
+        // Unlinking explicit cover falls back to pdf AND keeps img file intact in Vault
         let img_path = reopened
             .root()
-            .join(reopened.db().get_asset(&img_id).unwrap().relative_path.unwrap());
+            .join(reopened.get_asset(&img_id).unwrap().relative_path.unwrap());
         let after_unlink = reopened
             .unlink_asset_from_lesson(&lesson_id, &img_id)
             .expect("unlink cover img");
@@ -341,6 +1178,9 @@ mod tests {
         );
         assert!(img_path.is_file(), "unlinking must not touch file on disk");
         assert!(fake_trash.trashed_paths().is_empty());
+        let still_in_vault = reopened.get_asset(&img_id).expect("img still in vault");
+        assert!(still_in_vault.lesson_ids.is_empty());
+        assert!(!still_in_vault.is_missing);
 
         // Externally remove pdf from disk -> cover_asset.is_missing is hydrated to true on both get & list
         let pdf_path = reopened.root().join(
@@ -365,7 +1205,7 @@ mod tests {
             Some(true)
         );
         let listed_missing = reopened
-            .list_lessons(crate::db::ListLessonsInput::default())
+            .list_lessons(ListLessonsInput::default())
             .expect("list missing");
         assert_eq!(
             listed_missing[0]
@@ -406,21 +1246,14 @@ mod tests {
             let pdf_asset = imported.assets[0].clone();
 
             let text_asset = vault
-                .db_mut()
-                .insert_asset(CreateAssetInput {
-                    id: None,
+                .create_text_asset(CreateTextAssetInput {
                     title: "Freeze Dance".to_string(),
                     notes_markdown: "Freeze when bells stop.".to_string(),
-                    filename: None,
-                    relative_path: None,
-                    mime_type: "text/markdown".to_string(),
-                    kind: AssetKind::Text,
-                    size_bytes: 0,
-                    theme_ids: vec![],
+                    theme_ids: Some(vec![]),
                     tag_names: vec![],
                     lesson_id: None,
                 })
-                .expect("insert text asset");
+                .expect("create text asset");
 
             // Bulk add Tags and Themes atomically to both Assets
             let updated = vault
@@ -436,7 +1269,7 @@ mod tests {
 
             // Create new Lesson from both Assets in [text, pdf] order with shared themes (None)
             let created = vault
-                .create_lesson_from_assets(crate::db::CreateLessonFromAssetsInput {
+                .create_lesson_from_assets(CreateLessonFromAssetsInput {
                     asset_ids: vec![text_asset.id.clone(), pdf_asset.id.clone()],
                     theme_ids: None,
                 })
@@ -835,15 +1668,9 @@ mod tests {
             .join(imported.assets[1].relative_path.as_deref().unwrap());
         let img_dir = vault.asset_dir(&img_id);
 
-        // Link img to lesson_b directly via lesson_assets
+        // Link img to lesson_b
         vault
-            .db()
-            .conn()
-            .execute(
-                "INSERT INTO lesson_assets (lesson_id, asset_id, sort_order, created_at)
-                 VALUES (?1, ?2, 0, '2026-01-01T00:00:00Z')",
-                rusqlite::params![lesson_b.summary.id, img_id],
-            )
+            .link_assets_to_lesson(&lesson_b.summary.id, &[img_id.clone()])
             .expect("link img to lesson b");
 
         // Set img as explicit cover on lesson_a
@@ -1066,5 +1893,780 @@ mod tests {
                 vec!["Craft", "Holiday"]
             );
         }
+    }
+
+    #[test]
+    fn asset_kind_round_trips_lowercase_json_parses_strictly_and_identifies_visual_kinds() {
+        let cases = [
+            (AssetKind::Image, "image", true),
+            (AssetKind::Pdf, "pdf", true),
+            (AssetKind::Audio, "audio", false),
+            (AssetKind::Text, "text", false),
+            (AssetKind::Other, "other", false),
+        ];
+
+        for (kind, wire, visual) in cases {
+            assert_eq!(kind.as_str(), wire);
+            assert_eq!(kind.to_string(), wire);
+            assert_eq!(kind.is_visual(), visual);
+            assert_eq!(AssetKind::from_str(wire).expect("from_str"), kind);
+            assert_eq!(
+                serde_json::to_value(kind).expect("serialize"),
+                serde_json::Value::String(wire.to_string())
+            );
+            let parsed: AssetKind =
+                serde_json::from_str(&format!("\"{wire}\"")).expect("deserialize");
+            assert_eq!(parsed, kind);
+        }
+
+        assert!(matches!(
+            AssetKind::from_str("video"),
+            Err(VaultError::Validation(_))
+        ));
+        assert!(serde_json::from_str::<AssetKind>("\"video\"").is_err());
+        assert!(serde_json::from_str::<AssetKind>("\"PDF\"").is_err());
+
+        // Verify Asset DTO serializes kind as a lowercase string identically on wire
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("KindJsonVault");
+        let source_dir = dir.path().join("Sources");
+        fs::create_dir_all(&source_dir).expect("source dir");
+        let pdf_src = source_dir.join("sheet.pdf");
+        fs::write(&pdf_src, b"%PDF-1.4 sheet").expect("write pdf");
+
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+        let imported = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![pdf_src.to_string_lossy().into_owned()],
+                ..Default::default()
+            })
+            .expect("import pdf");
+        let serialized = serde_json::to_value(&imported.assets[0]).expect("serialize asset");
+        assert_eq!(serialized["kind"], serde_json::json!("pdf"));
+    }
+
+    #[test]
+    fn rejects_invalid_asset_inputs_and_missing_lesson_fk() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("InvalidAssetVault");
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Music".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson");
+
+        let blank_name = vault.insert_asset(CreateAssetInput {
+            id: None,
+            title: "a.pdf".to_string(),
+            notes_markdown: String::new(),
+            filename: Some("   ".to_string()),
+            relative_path: Some("assets/x/a.pdf".to_string()),
+            mime_type: "application/pdf".to_string(),
+            kind: AssetKind::Pdf,
+            size_bytes: 10,
+            theme_ids: vec![],
+            tag_names: vec![],
+            lesson_id: Some(lesson.summary.id.clone()),
+        });
+        assert!(matches!(blank_name, Err(VaultError::Validation(_))));
+
+        let text_with_file = vault.insert_asset(CreateAssetInput {
+            id: None,
+            title: "Note".to_string(),
+            notes_markdown: String::new(),
+            filename: Some("note.md".to_string()),
+            relative_path: None,
+            mime_type: "text/markdown".to_string(),
+            kind: AssetKind::Text,
+            size_bytes: 0,
+            theme_ids: vec![],
+            tag_names: vec![],
+            lesson_id: None,
+        });
+        assert!(matches!(text_with_file, Err(VaultError::Validation(_))));
+
+        let missing_lesson = vault.insert_asset(CreateAssetInput {
+            id: None,
+            title: "song.mp3".to_string(),
+            notes_markdown: String::new(),
+            filename: Some("song.mp3".to_string()),
+            relative_path: Some("assets/x/song.mp3".to_string()),
+            mime_type: "audio/mpeg".to_string(),
+            kind: AssetKind::Audio,
+            size_bytes: 10,
+            theme_ids: vec![],
+            tag_names: vec![],
+            lesson_id: Some("nonexistent-lesson".to_string()),
+        });
+        assert!(matches!(missing_lesson, Err(VaultError::Sqlite(_))));
+    }
+
+    #[test]
+    fn lists_scoped_asset_tags_for_all_unassigned_and_theme_scopes() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("ScopedAssetTagsVault");
+        let source_dir = dir.path().join("Sources");
+        fs::create_dir_all(&source_dir).expect("source dir");
+        let tree_src = source_dir.join("tree.pdf");
+        let rain_src = source_dir.join("rain.mp3");
+        fs::write(&tree_src, b"%PDF-1.4 tree").expect("write tree");
+        fs::write(&rain_src, b"id3 rain").expect("write rain");
+
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+        let christmas = vault
+            .create_theme(CreateThemeInput {
+                name: "Christmas".to_string(),
+                icon: "sparkles".to_string(),
+                color: "rose".to_string(),
+            })
+            .expect("create christmas");
+        let weather = vault
+            .create_theme(CreateThemeInput {
+                name: "Weather".to_string(),
+                icon: "sun".to_string(),
+                color: "sky".to_string(),
+            })
+            .expect("create weather");
+
+        // Lesson-only tag should NOT appear in scoped asset tags
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Holiday Circle".to_string(),
+                theme_ids: vec![christmas.id.clone()],
+            })
+            .expect("create lesson");
+        vault
+            .attach_tag_to_lesson(&lesson.summary.id, "LessonOnly")
+            .expect("attach lesson-only tag");
+
+        vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![tree_src.to_string_lossy().into_owned()],
+                theme_ids: vec![christmas.id.clone()],
+                tag_names: vec!["Worksheet".to_string(), "craft".to_string()],
+                lesson_id: None,
+                move_originals: false,
+            })
+            .expect("import xmas pdf");
+        vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Freeze Dance".to_string(),
+                notes_markdown: "Freeze when music stops".to_string(),
+                theme_ids: Some(vec![christmas.id.clone()]),
+                tag_names: vec!["Game".to_string(), "craft".to_string()],
+                lesson_id: None,
+            })
+            .expect("create xmas text");
+        vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![rain_src.to_string_lossy().into_owned()],
+                theme_ids: vec![weather.id.clone()],
+                tag_names: vec!["Song".to_string()],
+                lesson_id: None,
+                move_originals: false,
+            })
+            .expect("import weather audio");
+        vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Loose Idea".to_string(),
+                notes_markdown: "Quick warm-up".to_string(),
+                theme_ids: Some(vec![]),
+                tag_names: vec!["Draft".to_string()],
+                lesson_id: None,
+            })
+            .expect("create unassigned text");
+
+        // All scope: all 5 asset tags, deduplicated, sorted case-insensitively, excluding LessonOnly
+        let all_tags = vault
+            .list_scoped_asset_tags(NavSelection::All)
+            .expect("scoped all tags");
+        assert_eq!(
+            all_tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            vec!["craft", "Draft", "Game", "Song", "Worksheet"]
+        );
+
+        // Theme(Christmas): only craft, Game, Worksheet (deduplicated)
+        let xmas_tags = vault
+            .list_scoped_asset_tags(NavSelection::Theme {
+                theme_id: christmas.id.clone(),
+            })
+            .expect("scoped xmas tags");
+        assert_eq!(
+            xmas_tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            vec!["craft", "Game", "Worksheet"]
+        );
+
+        // Unassigned scope: only Draft
+        let unassigned_tags = vault
+            .list_scoped_asset_tags(NavSelection::Unassigned)
+            .expect("scoped unassigned tags");
+        assert_eq!(
+            unassigned_tags
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Draft"]
+        );
+    }
+
+    #[test]
+    fn filters_assets_by_multi_tag_and_kind_unused_scope_and_escaped_like_search() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("FilterAssetsVault");
+        let source_dir = dir.path().join("Sources");
+        fs::create_dir_all(&source_dir).expect("source dir");
+        let pdf_src = source_dir.join("scan_04_final.pdf");
+        let img_src = source_dir.join("snow_01.png");
+        fs::write(&pdf_src, b"%PDF-1.4 tree").expect("write pdf");
+        fs::write(&img_src, b"png-snow").expect("write img");
+
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+        let christmas = vault
+            .create_theme(CreateThemeInput {
+                name: "Christmas".to_string(),
+                icon: "sparkles".to_string(),
+                color: "rose".to_string(),
+            })
+            .expect("create christmas");
+        let weather = vault
+            .create_theme(CreateThemeInput {
+                name: "Weather".to_string(),
+                icon: "sun".to_string(),
+                color: "sky".to_string(),
+            })
+            .expect("create weather");
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Christmas Week".to_string(),
+                theme_ids: vec![christmas.id.clone()],
+            })
+            .expect("create lesson");
+
+        // Linked PDF in Christmas with Craft + Preschool
+        let pdf_linked = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![pdf_src.to_string_lossy().into_owned()],
+                theme_ids: vec![christmas.id.clone()],
+                tag_names: vec!["Craft".to_string(), "Preschool".to_string()],
+                lesson_id: Some(lesson.summary.id.clone()),
+                move_originals: false,
+            })
+            .expect("import pdf_linked")
+            .assets
+            .remove(0);
+        let pdf_linked = vault
+            .update_asset(UpdateAssetInput {
+                id: pdf_linked.id,
+                title: Some("100% Paper Tree".to_string()),
+                notes_markdown: Some("Fold along the dotted line.".to_string()),
+            })
+            .expect("update pdf_linked");
+
+        // Standalone (unused) text Asset in Christmas with Craft + Game_Indoor
+        let text_unused = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Christmas Freeze Dance".to_string(),
+                notes_markdown: "Play jingle bells; kids freeze on pause\\stop.".to_string(),
+                theme_ids: Some(vec![christmas.id.clone()]),
+                tag_names: vec!["Craft".to_string(), "Game_Indoor".to_string()],
+                lesson_id: None,
+            })
+            .expect("create text_unused");
+
+        // Standalone (unused) image in Weather with Preschool only
+        let img_weather = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![img_src.to_string_lossy().into_owned()],
+                theme_ids: vec![weather.id.clone()],
+                tag_names: vec!["Preschool".to_string()],
+                lesson_id: None,
+                move_originals: false,
+            })
+            .expect("import img_weather")
+            .assets
+            .remove(0);
+        let _img_weather = vault
+            .update_asset(UpdateAssetInput {
+                id: img_weather.id,
+                title: Some("Snowflake Photo".to_string()),
+                notes_markdown: Some("Print on glossy cardstock.".to_string()),
+            })
+            .expect("update img_weather");
+
+        let tags = vault.list_tags().expect("list tags");
+        let craft_id = tags
+            .iter()
+            .find(|t| t.name == "Craft")
+            .expect("craft tag")
+            .id
+            .clone();
+        let preschool_id = tags
+            .iter()
+            .find(|t| t.name == "Preschool")
+            .expect("preschool tag")
+            .id
+            .clone();
+
+        // Single tag Craft -> pdf_linked and text_unused
+        let craft_assets = vault
+            .list_assets(ListAssetsInput {
+                tag_ids: vec![craft_id.clone()],
+                ..Default::default()
+            })
+            .expect("craft assets");
+        assert_eq!(craft_assets.len(), 2);
+
+        // Multi-tag AND: Craft + Preschool -> ONLY pdf_linked
+        let craft_and_preschool = vault
+            .list_assets(ListAssetsInput {
+                tag_ids: vec![craft_id, preschool_id],
+                ..Default::default()
+            })
+            .expect("craft and preschool");
+        assert_eq!(craft_and_preschool.len(), 1);
+        assert_eq!(craft_and_preschool[0].id, pdf_linked.id);
+        assert!(!craft_and_preschool[0].is_missing);
+
+        // Kind filter: text -> ONLY text_unused
+        let text_only = vault
+            .list_assets(ListAssetsInput {
+                kind: Some(AssetKind::Text),
+                ..Default::default()
+            })
+            .expect("text only");
+        assert_eq!(text_only.len(), 1);
+        assert_eq!(text_only[0].id, text_unused.id);
+
+        // Unused only in Christmas -> ONLY text_unused (excludes pdf_linked)
+        let xmas_unused = vault
+            .list_assets(ListAssetsInput {
+                filter: NavSelection::Theme {
+                    theme_id: christmas.id.clone(),
+                },
+                unused_only: true,
+                ..Default::default()
+            })
+            .expect("xmas unused");
+        assert_eq!(xmas_unused.len(), 1);
+        assert_eq!(xmas_unused[0].id, text_unused.id);
+
+        // Escaped LIKE search across title (literal '%'), filename (literal '_'), notes (literal '\'), and Tag name
+        let by_title_percent = vault
+            .list_assets(ListAssetsInput {
+                search_query: Some("100%".to_string()),
+                ..Default::default()
+            })
+            .expect("search 100%");
+        assert_eq!(by_title_percent.len(), 1);
+        assert_eq!(by_title_percent[0].id, pdf_linked.id);
+
+        let by_filename_underscore = vault
+            .list_assets(ListAssetsInput {
+                search_query: Some("scan_04".to_string()),
+                ..Default::default()
+            })
+            .expect("search scan_04");
+        assert_eq!(by_filename_underscore.len(), 1);
+        assert_eq!(by_filename_underscore[0].id, pdf_linked.id);
+
+        let by_notes_backslash = vault
+            .list_assets(ListAssetsInput {
+                search_query: Some("pause\\stop".to_string()),
+                ..Default::default()
+            })
+            .expect("search pause\\stop");
+        assert_eq!(by_notes_backslash.len(), 1);
+        assert_eq!(by_notes_backslash[0].id, text_unused.id);
+
+        let by_tag_name = vault
+            .list_assets(ListAssetsInput {
+                search_query: Some("game_indoor".to_string()),
+                ..Default::default()
+            })
+            .expect("search tag game_indoor");
+        assert_eq!(by_tag_name.len(), 1);
+        assert_eq!(by_tag_name[0].id, text_unused.id);
+
+        // Literal '_' should NOT act as a wildcard matching 'snowX01'
+        let no_wildcard_match = vault
+            .list_assets(ListAssetsInput {
+                search_query: Some("snowX01".to_string()),
+                ..Default::default()
+            })
+            .expect("no wildcard match");
+        assert!(no_wildcard_match.is_empty());
+    }
+
+    #[test]
+    fn links_assets_to_lesson_idempotently_in_order_and_sets_cover_when_none() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("LinkOrderVault");
+        let source_dir = dir.path().join("Sources");
+        fs::create_dir_all(&source_dir).expect("source dir");
+        let pdf_src = source_dir.join("sheet.pdf");
+        let img_src = source_dir.join("photo.png");
+        fs::write(&pdf_src, b"%PDF-1.4 sheet").expect("write pdf");
+        fs::write(&img_src, b"png-photo").expect("write img");
+
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Holiday Craft".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson");
+
+        let text_game = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Freeze Dance".to_string(),
+                notes_markdown: "Freeze!".to_string(),
+                theme_ids: Some(vec![]),
+                tag_names: vec![],
+                lesson_id: None,
+            })
+            .expect("create text");
+        let imported = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![
+                    pdf_src.to_string_lossy().into_owned(),
+                    img_src.to_string_lossy().into_owned(),
+                ],
+                ..Default::default()
+            })
+            .expect("import files");
+        let pdf_sheet = &imported.assets[0];
+        let img_photo = &imported.assets[1];
+
+        // Missing Lesson or missing Asset returns NotFound
+        assert!(matches!(
+            vault.link_assets_to_lesson("nonexistent-lesson", &[text_game.id.clone()]),
+            Err(VaultError::NotFound(_))
+        ));
+        assert!(matches!(
+            vault.link_assets_to_lesson(&lesson.summary.id, &["nonexistent-asset".to_string()]),
+            Err(VaultError::NotFound(_))
+        ));
+
+        // Link text_game first -> no visual cover yet
+        let step1 = vault
+            .link_assets_to_lesson(&lesson.summary.id, &[text_game.id.clone()])
+            .expect("link text");
+        assert_eq!(step1.assets.len(), 1);
+        assert_eq!(step1.summary.cover_asset_id, None);
+        assert_eq!(step1.summary.cover_asset, None);
+
+        // Link [text_game (already linked), pdf_sheet, pdf_sheet (dup in slice), img_photo]
+        // -> idempotent, deduped, preserves existing order, sets cover to pdf_sheet
+        let step2 = vault
+            .link_assets_to_lesson(
+                &lesson.summary.id,
+                &[
+                    text_game.id.clone(),
+                    pdf_sheet.id.clone(),
+                    pdf_sheet.id.clone(),
+                    img_photo.id.clone(),
+                ],
+            )
+            .expect("link mixed with duplicates");
+        assert_eq!(
+            step2.assets.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            vec![
+                text_game.id.as_str(),
+                pdf_sheet.id.as_str(),
+                img_photo.id.as_str()
+            ]
+        );
+        assert_eq!(
+            step2.summary.cover_asset_id.as_deref(),
+            Some(pdf_sheet.id.as_str())
+        );
+
+        // Re-linking img_photo does not duplicate or overwrite existing cover
+        let step3 = vault
+            .link_assets_to_lesson(&lesson.summary.id, &[img_photo.id.clone()])
+            .expect("relink img");
+        assert_eq!(step3.assets.len(), 3);
+        assert_eq!(
+            step3.summary.cover_asset_id.as_deref(),
+            Some(pdf_sheet.id.as_str())
+        );
+    }
+
+    #[test]
+    fn bulk_update_asset_metadata_commits_tags_and_themes_idempotently_with_deduplication() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("BulkDedupVault");
+        let source_dir = dir.path().join("Sources");
+        fs::create_dir_all(&source_dir).expect("source dir");
+        let pdf_src = source_dir.join("tree.pdf");
+        fs::write(&pdf_src, b"%PDF-1.4 tree").expect("write pdf");
+
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+        let christmas = vault
+            .create_theme(CreateThemeInput {
+                name: "Christmas".to_string(),
+                icon: "sparkles".to_string(),
+                color: "rose".to_string(),
+            })
+            .expect("create christmas");
+        let winter = vault
+            .create_theme(CreateThemeInput {
+                name: "Winter".to_string(),
+                icon: "snowflake".to_string(),
+                color: "sky".to_string(),
+            })
+            .expect("create winter");
+
+        let a1 = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![pdf_src.to_string_lossy().into_owned()],
+                theme_ids: vec![christmas.id.clone()],
+                tag_names: vec!["Craft".to_string()],
+                lesson_id: None,
+                move_originals: false,
+            })
+            .expect("import a1")
+            .assets
+            .remove(0);
+        let a2 = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Freeze Dance".to_string(),
+                notes_markdown: "Freeze!".to_string(),
+                theme_ids: Some(vec![]),
+                tag_names: vec![],
+                lesson_id: None,
+            })
+            .expect("create a2");
+
+        // Apply both Tags (case-variant of existing "Craft", duplicate "Holiday"/"holiday", whitespace)
+        // and Themes (duplicate christmas + winter, with a1 already linked to christmas) in one call
+        let updated = vault
+            .bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+                asset_ids: vec![a1.id.clone(), a2.id.clone(), a1.id.clone()],
+                tag_names: vec![
+                    "  craft ".to_string(),
+                    "Holiday".to_string(),
+                    "holiday".to_string(),
+                    "   ".to_string(),
+                ],
+                theme_ids: vec![christmas.id.clone(), winter.id.clone(), christmas.id.clone()],
+            })
+            .expect("bulk update both tags and themes");
+
+        assert_eq!(updated.len(), 2);
+        assert_eq!(updated[0].id, a1.id);
+        assert_eq!(updated[1].id, a2.id);
+
+        for asset in &updated {
+            assert_eq!(
+                asset.tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+                vec!["Craft", "Holiday"]
+            );
+            assert_eq!(
+                asset.theme_ids,
+                vec![christmas.id.clone(), winter.id.clone()]
+            );
+        }
+        assert_eq!(vault.list_tags().expect("tags").len(), 2);
+
+        let themes = vault.list_themes().expect("themes");
+        assert_eq!(themes[0].asset_count, 2);
+        assert_eq!(themes[1].asset_count, 2);
+
+        // Tags-only update succeeds
+        let tags_only = vault
+            .bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+                asset_ids: vec![a2.id.clone()],
+                tag_names: vec!["Games".to_string()],
+                theme_ids: vec![],
+            })
+            .expect("tags-only bulk update");
+        assert_eq!(
+            tags_only[0]
+                .tags
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Craft", "Games", "Holiday"]
+        );
+
+        // Themes-only update succeeds
+        let spring = vault
+            .create_theme(CreateThemeInput {
+                name: "Spring".to_string(),
+                icon: "leaf".to_string(),
+                color: "emerald".to_string(),
+            })
+            .expect("create spring");
+        let themes_only = vault
+            .bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+                asset_ids: vec![a1.id.clone()],
+                tag_names: vec![],
+                theme_ids: vec![spring.id.clone()],
+            })
+            .expect("themes-only bulk update");
+        assert_eq!(
+            themes_only[0].theme_ids,
+            vec![christmas.id.clone(), winter.id.clone(), spring.id.clone()]
+        );
+    }
+
+    #[test]
+    fn bulk_update_asset_metadata_rejects_empty_payloads() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("BulkValidationVault");
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+        let theme = vault
+            .create_theme(CreateThemeInput {
+                name: "Music".to_string(),
+                icon: "music".to_string(),
+                color: "violet".to_string(),
+            })
+            .expect("create theme");
+        let asset = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Freeze Dance".to_string(),
+                notes_markdown: String::new(),
+                theme_ids: Some(vec![]),
+                tag_names: vec![],
+                lesson_id: None,
+            })
+            .expect("create asset");
+
+        // Empty asset_ids
+        assert!(matches!(
+            vault.bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+                asset_ids: vec![],
+                tag_names: vec!["Songs".to_string()],
+                theme_ids: vec![theme.id.clone()],
+            }),
+            Err(VaultError::Validation(_))
+        ));
+
+        // Neither Tags nor Themes
+        assert!(matches!(
+            vault.bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+                asset_ids: vec![asset.id.clone()],
+                tag_names: vec![],
+                theme_ids: vec![],
+            }),
+            Err(VaultError::Validation(_))
+        ));
+
+        // Whitespace-only Tag names and no Themes
+        assert!(matches!(
+            vault.bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+                asset_ids: vec![asset.id.clone()],
+                tag_names: vec!["   ".to_string(), "\t".to_string()],
+                theme_ids: vec![],
+            }),
+            Err(VaultError::Validation(_))
+        ));
+
+        // Blank-only Theme IDs and no Tags -> Validation (not NotFound)
+        assert!(matches!(
+            vault.bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+                asset_ids: vec![asset.id.clone()],
+                tag_names: vec![],
+                theme_ids: vec!["   ".to_string()],
+            }),
+            Err(VaultError::Validation(_))
+        ));
+
+        // Blank-only Tags and blank-only Theme IDs -> Validation
+        assert!(matches!(
+            vault.bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+                asset_ids: vec![asset.id.clone()],
+                tag_names: vec!["  ".to_string()],
+                theme_ids: vec!["   ".to_string(), "\t".to_string()],
+            }),
+            Err(VaultError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn bulk_update_asset_metadata_rolls_back_atomically_on_invalid_asset_theme_or_mid_tx_error() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("BulkRollbackVault");
+        let source_dir = dir.path().join("Sources");
+        fs::create_dir_all(&source_dir).expect("source dir");
+        let pdf_src = source_dir.join("tree.pdf");
+        fs::write(&pdf_src, b"%PDF-1.4 tree").expect("write pdf");
+
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+        let christmas = vault
+            .create_theme(CreateThemeInput {
+                name: "Christmas".to_string(),
+                icon: "sparkles".to_string(),
+                color: "rose".to_string(),
+            })
+            .expect("create christmas");
+        let asset = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![pdf_src.to_string_lossy().into_owned()],
+                ..Default::default()
+            })
+            .expect("import asset")
+            .assets
+            .remove(0);
+
+        let original_updated_at = asset.updated_at.clone();
+
+        // 1. Invalid Theme ID alongside a valid Theme ID and a brand-new Tag -> NotFound + zero partial writes
+        let bad_theme_err = vault.bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+            asset_ids: vec![asset.id.clone()],
+            tag_names: vec!["NeverCommittedTag".to_string()],
+            theme_ids: vec![christmas.id.clone(), "missing-theme".to_string()],
+        });
+        assert!(matches!(bad_theme_err, Err(VaultError::NotFound(_))));
+        assert!(vault.list_tags().expect("tags").is_empty());
+        let after_bad_theme = vault.get_asset(&asset.id).expect("get asset");
+        assert!(after_bad_theme.tags.is_empty());
+        assert!(after_bad_theme.theme_ids.is_empty());
+        assert_eq!(after_bad_theme.updated_at, original_updated_at);
+
+        // 2. Invalid Asset ID (second in list) alongside valid Asset, valid Theme, and brand-new Tag -> NotFound + zero partial writes
+        let bad_asset_err = vault.bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+            asset_ids: vec![asset.id.clone(), "missing-asset".to_string()],
+            tag_names: vec!["NeverCommittedTag2".to_string()],
+            theme_ids: vec![christmas.id.clone()],
+        });
+        assert!(matches!(bad_asset_err, Err(VaultError::NotFound(_))));
+        assert!(vault.list_tags().expect("tags").is_empty());
+        let after_bad_asset = vault.get_asset(&asset.id).expect("get asset");
+        assert!(after_bad_asset.tags.is_empty());
+        assert!(after_bad_asset.theme_ids.is_empty());
+        assert_eq!(after_bad_asset.updated_at, original_updated_at);
+
+        // 3. Mid-transaction SQLite failure on asset_themes AFTER tags and asset_tags were written
+        //    proves both Tag upsert/attach and Theme attach share one atomic SQLite transaction
+        vault
+            .conn()
+            .execute(
+                "CREATE TRIGGER fail_asset_theme_insert
+                 BEFORE INSERT ON asset_themes
+                 BEGIN
+                     SELECT RAISE(ABORT, 'simulated theme write failure');
+                 END;",
+                [],
+            )
+            .expect("create trigger");
+
+        let mid_tx_err = vault.bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+            asset_ids: vec![asset.id.clone()],
+            tag_names: vec!["RolledBackMidTx".to_string()],
+            theme_ids: vec![christmas.id.clone()],
+        });
+        assert!(matches!(mid_tx_err, Err(VaultError::Sqlite(_))));
+        assert!(
+            vault.list_tags().expect("tags after rollback").is_empty(),
+            "Tag upserted before asset_themes failure must roll back"
+        );
+        let after_mid_tx = vault.get_asset(&asset.id).expect("get asset");
+        assert!(after_mid_tx.tags.is_empty());
+        assert!(after_mid_tx.theme_ids.is_empty());
+        assert_eq!(after_mid_tx.updated_at, original_updated_at);
     }
 }

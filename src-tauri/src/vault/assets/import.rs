@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use uuid::Uuid;
 
-use crate::db::{Asset, AssetKind, CreateAssetInput};
+use super::{Asset, AssetKind, CreateAssetInput};
 use crate::vault::{Vault, VaultError, VAULT_ASSETS_DIRNAME};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -156,8 +156,7 @@ impl Vault {
                 }
             }
 
-            self.db
-                .update_asset_relative_path(&asset_id, &new_relative)?;
+            self.update_asset_relative_path(&asset_id, &new_relative)?;
         }
 
         for legacy_dir in legacy_dirs_to_check {
@@ -260,7 +259,7 @@ impl Vault {
             let relative_path =
                 format!("{VAULT_ASSETS_DIRNAME}/{asset_id}/{original_filename}");
 
-            let asset = match self.db.insert_asset(CreateAssetInput {
+            let asset = match self.insert_asset(CreateAssetInput {
                 id: Some(asset_id),
                 title: original_filename.clone(),
                 notes_markdown: String::new(),
@@ -383,7 +382,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::db::{CreateLessonInput, CreateThemeInput, ListAssetsInput, NavSelection};
+    use crate::vault::{CreateLessonInput, CreateThemeInput, ListAssetsInput, NavSelection};
     use crate::vault::trash::FakeTrashAdapter;
     use crate::vault::VAULT_DB_FILENAME;
 

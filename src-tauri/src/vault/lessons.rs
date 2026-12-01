@@ -353,11 +353,7 @@ impl Vault {
 
     pub fn get_lesson(&self, id: &str) -> Result<LessonDetail, VaultError> {
         get_lesson_with_assets_on_conn(self.conn(), id, |lesson_id| {
-            let mut assets = self.db.list_lesson_assets(lesson_id)?;
-            for asset in &mut assets {
-                self.hydrate_asset(asset);
-            }
-            Ok(assets)
+            self.list_lesson_assets(lesson_id)
         })
     }
 
