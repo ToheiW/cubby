@@ -3,6 +3,7 @@ import { createTauriDesktopShellAdapter } from '$lib/adapter/tauriDesktopShell';
 import { createTauriVaultClient } from '$lib/adapter/tauriVaultClient';
 import type { VaultClient } from '$lib/adapter/vaultClient';
 import { getPdfRenderer } from '$lib/pdf/pdfRenderer';
+import { AssetImport } from '$lib/store/assetImport.svelte';
 import type {
   Asset,
   AssetKind,
@@ -11,14 +12,10 @@ import type {
   BundleSizeTier,
   CreateTextAssetInput,
   CreateThemeInput,
-  FileDropEvent,
-  ImportAssetsResult,
-  ImportMoveNotice,
   LessonDetail,
   LessonSummary,
   ListAssetsOptions,
   NavSelection,
-  PendingTrashOriginals,
   PropItem,
   Tag,
   Theme,
@@ -83,10 +80,6 @@ export class VaultStore {
   isSavingAsset = $state(false);
   lessonSaveError = $state<string | null>(null);
   isSavingLesson = $state(false);
-  isImportingAssets = $state(false);
-  pendingTrashOriginals = $state<PendingTrashOriginals | null>(null);
-  importMoveNotice = $state<ImportMoveNotice | null>(null);
-  isTrashingOriginals = $state(false);
   bundleItems = $state<LessonSummary[]>([]);
   bundleDrawerOpen = $state(false);
   bundleEstimate = $state<BundleSizeEstimate>(emptyBundleEstimate());
@@ -137,11 +130,28 @@ export class VaultStore {
       this.assetUnusedOnly
   );
 
+  readonly import: AssetImport;
+
   constructor(
     private readonly vault: VaultClient,
     private readonly shell: DesktopShellAdapter,
     private readonly onVaultReset: () => void = () => getPdfRenderer().clearCache()
-  ) {}
+  ) {
+    this.import = new AssetImport({
+      vault: this.vault,
+      shell: this.shell,
+      getStandaloneImportDefaults: () => ({
+        themeIds: this.navSelection.kind === 'theme' ? [this.navSelection.themeId] : [],
+        tagNames: this.assetFilterTagIds
+          .map((id) => this.tags.find((t) => t.id === id)?.name)
+          .filter((name): name is string => Boolean(name)),
+      }),
+      syncSnapshot: () => this.syncSnapshot(),
+      setError: (message) => {
+        this.errorMessage = message;
+      },
+    });
+  }
 
   private async syncSnapshot(): Promise<void> {
     if (!this.activeVault) {
@@ -278,10 +288,7 @@ export class VaultStore {
     this.activeLesson = null;
     this.lessonSaveError = null;
     this.isSavingLesson = false;
-    this.isImportingAssets = false;
-    this.pendingTrashOriginals = null;
-    this.importMoveNotice = null;
-    this.isTrashingOriginals = false;
+    this.import.reset();
     this.resetInspectorState();
     this.resetBundleState();
     this.onVaultReset();
@@ -393,7 +400,6 @@ export class VaultStore {
       this.activeLesson = null;
       this.activeLessonVersion += 1;
       this.lessonSaveError = null;
-      this.pendingTrashOriginals = null;
     }
     await this.safeSyncSnapshot();
   }
@@ -671,7 +677,6 @@ export class VaultStore {
     this.activeLesson = null;
     this.activeLessonVersion += 1;
     this.lessonSaveError = null;
-    this.pendingTrashOriginals = null;
   }
 
   async updateLesson(input: UpdateLessonInput): Promise<LessonDetail | null> {
@@ -790,7 +795,6 @@ export class VaultStore {
       this.activeLesson = null;
       this.activeLessonVersion += 1;
       this.lessonSaveError = null;
-      this.pendingTrashOriginals = null;
     }
     await this.safeSyncSnapshot();
   }
@@ -809,7 +813,6 @@ export class VaultStore {
     this.activeLesson = null;
     this.activeLessonVersion += 1;
     this.lessonSaveError = null;
-    this.pendingTrashOriginals = null;
     await this.safeSyncSnapshot();
   }
 
@@ -821,7 +824,6 @@ export class VaultStore {
     this.activeLesson = null;
     this.activeLessonVersion += 1;
     this.lessonSaveError = null;
-    this.pendingTrashOriginals = null;
     await this.safeSyncSnapshot();
   }
 
@@ -830,9 +832,6 @@ export class VaultStore {
     this.lessonSaveError = null;
     try {
       await this.vault.mutate({ op: 'deleteLesson', id });
-      if (this.pendingTrashOriginals?.lessonId === id) {
-        this.pendingTrashOriginals = null;
-      }
       await this.syncSnapshot();
       return true;
     } catch (err) {
@@ -933,135 +932,6 @@ export class VaultStore {
     } finally {
       this.isSavingLesson = false;
     }
-  }
-
-  async pickAndImportFileAssets(options: {
-    lessonId?: string | null;
-    moveOriginals?: boolean;
-  } = {}): Promise<ImportAssetsResult | null> {
-    this.errorMessage = null;
-    const moveOriginals = Boolean(options.moveOriginals);
-    try {
-      const title = moveOriginals
-        ? options.lessonId
-          ? 'Choose files to move into this Lesson (originals → Trash)'
-          : 'Choose files to move into Vault (originals → Trash)'
-        : options.lessonId
-          ? 'Choose files to copy into this Lesson'
-          : 'Choose files to copy into Vault';
-      const selectedPaths = await this.shell.pickFiles({ title });
-      if (selectedPaths.length === 0) {
-        return null;
-      }
-      return await this.importFileAssets({
-        lessonId: options.lessonId ?? null,
-        sourcePaths: selectedPaths,
-        moveOriginals,
-      });
-    } catch (err) {
-      this.errorMessage = formatError(err);
-      return null;
-    }
-  }
-
-  async importFileAssets(options: {
-    lessonId?: string | null;
-    sourcePaths: string[];
-    moveOriginals?: boolean;
-  }): Promise<ImportAssetsResult | null> {
-    if (options.sourcePaths.length === 0) {
-      return null;
-    }
-
-    const lessonId = options.lessonId ?? null;
-    const moveOriginals = Boolean(options.moveOriginals);
-    const generation = this.vaultGeneration;
-
-    const themeIds =
-      lessonId === null && this.navSelection.kind === 'theme'
-        ? [this.navSelection.themeId]
-        : [];
-    const tagNames =
-      lessonId === null
-        ? this.assetFilterTagIds
-            .map((id) => this.tags.find((t) => t.id === id)?.name)
-            .filter((name): name is string => Boolean(name))
-        : [];
-
-    this.errorMessage = null;
-    this.isImportingAssets = true;
-    try {
-      const result = await this.vault.mutate({
-        op: 'importFileAssets',
-        input: {
-          sourcePaths: options.sourcePaths,
-          themeIds,
-          tagNames,
-          lessonId,
-          moveOriginals,
-        },
-      });
-
-      await this.syncSnapshot();
-
-      if (generation === this.vaultGeneration) {
-        if (moveOriginals) {
-          this.pendingTrashOriginals = null;
-          this.importMoveNotice = {
-            importedCount: result.assets.length,
-            trashedCount: result.trashedOriginalCount,
-          };
-        } else {
-          this.importMoveNotice = null;
-          if (result.verifiedOriginalPaths.length > 0) {
-            this.pendingTrashOriginals = {
-              lessonId,
-              importedCount: result.assets.length,
-              originalPaths: result.verifiedOriginalPaths,
-            };
-          }
-        }
-      }
-
-      return result;
-    } catch (err) {
-      this.errorMessage = formatError(err);
-      return null;
-    } finally {
-      this.isImportingAssets = false;
-    }
-  }
-
-  dismissImportMoveNotice(): void {
-    this.importMoveNotice = null;
-  }
-
-  isCommandKeyPressed(): Promise<boolean> {
-    return this.shell.isCommandKeyPressed();
-  }
-
-  async trashPendingOriginals(): Promise<boolean> {
-    const pending = this.pendingTrashOriginals;
-    if (!pending || pending.originalPaths.length === 0) {
-      return false;
-    }
-
-    this.errorMessage = null;
-    this.isTrashingOriginals = true;
-    try {
-      await this.vault.mutate({ op: 'trashOriginalFiles', paths: pending.originalPaths });
-      this.pendingTrashOriginals = null;
-      return true;
-    } catch (err) {
-      this.errorMessage = formatError(err);
-      return false;
-    } finally {
-      this.isTrashingOriginals = false;
-    }
-  }
-
-  dismissTrashOriginalsToast(): void {
-    this.pendingTrashOriginals = null;
   }
 
   async listAssetsForPicker(options: ListAssetsOptions): Promise<Asset[]> {
@@ -1265,16 +1135,11 @@ export class VaultStore {
     }
   }
 
-  subscribeFileDrop(handler: (event: FileDropEvent) => void): Promise<() => void> {
-    return this.shell.onFileDrop(handler);
-  }
-
   async selectNav(selection: NavSelection): Promise<void> {
     this.navSelection = selection;
     this.activeLesson = null;
     this.activeLessonVersion += 1;
     this.lessonSaveError = null;
-    this.pendingTrashOriginals = null;
     await this.safeSyncSnapshot();
   }
 

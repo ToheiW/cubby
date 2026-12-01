@@ -421,7 +421,7 @@ describe('VaultStore', () => {
     const fixturePath = await ctx.createFixtureFile('listening_cards.pdf', {
       content: '%PDF-1.4 listening cards',
     });
-    const imported = await store.importFileAssets({
+    const imported = await store.import.importFiles({
       lessonId: created!.id,
       sourcePaths: [fixturePath],
     });
@@ -593,7 +593,7 @@ describe('VaultStore', () => {
     // Simulated disk error during import via withVaultFaults leaves real Vault state untouched
     const faultSrc = await ctx.createFixtureFile('desktop-fault/fail.pdf', { sizeBytes: 1024 });
     ctx.vault.setFault('importFileAssets', 'Disk full while copying files');
-    const failedImport = await store.importFileAssets({
+    const failedImport = await store.import.importFiles({
       lessonId: lesson!.id,
       sourcePaths: [faultSrc],
     });
@@ -601,19 +601,19 @@ describe('VaultStore', () => {
     expect(store.errorMessage).toBe('Disk full while copying files');
     expect(store.activeLesson?.assets).toEqual([]);
     expect(store.activeVault?.assetCount).toBe(0);
-    expect(store.pendingTrashOriginals).toBeNull();
+    expect(store.import.pendingTrashOriginals).toBeNull();
     expect(await ctx.trashedPaths()).toEqual([]);
     ctx.vault.setFault('importFileAssets', null);
 
     // Pick and import two files
-    const result = await store.pickAndImportFileAssets({ lessonId: lesson!.id });
+    const result = await store.import.pickAndImport({ lessonId: lesson!.id });
     expect(result?.assets.map((a) => a.filename)).toEqual(['worksheet.pdf', 'song.mp3']);
     expect(result?.assets.map((a) => a.sizeBytes)).toEqual([125_000, 3_400_000]);
     expect(store.activeLesson?.assets.length).toBe(2);
     expect(store.activeVault?.assetCount).toBe(2);
 
     // Trash toast is staged with verified original paths, and nothing has been trashed yet
-    expect(store.pendingTrashOriginals).toEqual({
+    expect(store.import.pendingTrashOriginals).toEqual({
       lessonId: lesson!.id,
       importedCount: 2,
       originalPaths: [worksheetSrc, songSrc],
@@ -621,18 +621,18 @@ describe('VaultStore', () => {
     expect(await ctx.trashedPaths()).toEqual([]);
 
     // Explicit Trash toast action trashes only those verified originals and clears toast
-    const trashed = await store.trashPendingOriginals();
+    const trashed = await store.import.trashPendingOriginals();
     expect(trashed).toBe(true);
     expect(await ctx.trashedPaths()).toEqual([worksheetSrc, songSrc]);
     expect(fs.existsSync(worksheetSrc)).toBe(false);
     expect(fs.existsSync(songSrc)).toBe(false);
-    expect(store.pendingTrashOriginals).toBeNull();
+    expect(store.import.pendingTrashOriginals).toBeNull();
 
     // ADR-0003: Re-importing duplicate filename preserves original filename inside distinct asset-scoped folder (NO "(2)" renaming)
     const duplicateWorksheetSrc = await ctx.createFixtureFile('desktop-2/worksheet.pdf', {
       sizeBytes: 64_000,
     });
-    await store.importFileAssets({
+    await store.import.importFiles({
       lessonId: lesson!.id,
       sourcePaths: [duplicateWorksheetSrc],
     });
@@ -648,11 +648,11 @@ describe('VaultStore', () => {
     expect(secondWorksheet.relativePath).toBe(`assets/${secondWorksheet.id}/worksheet.pdf`);
     expect(fs.existsSync(path.join(ctx.vaultInfo!.path, firstWorksheet.relativePath!))).toBe(true);
     expect(fs.existsSync(path.join(ctx.vaultInfo!.path, secondWorksheet.relativePath!))).toBe(true);
-    expect(store.pendingTrashOriginals?.importedCount).toBe(1);
+    expect(store.import.pendingTrashOriginals?.importedCount).toBe(1);
 
     // Dismissing toast leaves duplicate original untouched
-    store.dismissTrashOriginalsToast();
-    expect(store.pendingTrashOriginals).toBeNull();
+    store.import.dismissTrashToast();
+    expect(store.import.pendingTrashOriginals).toBeNull();
     expect(await ctx.trashedPaths()).toEqual([worksheetSrc, songSrc]);
     expect(fs.existsSync(duplicateWorksheetSrc)).toBe(true);
 
@@ -784,12 +784,12 @@ describe('VaultStore', () => {
     expect(store.activeLesson?.coverAsset).toBeNull();
 
     // Import audio first -> still no visual cover
-    await store.importFileAssets({ lessonId: lesson!.id, sourcePaths: [songSrc] });
+    await store.import.importFiles({ lessonId: lesson!.id, sourcePaths: [songSrc] });
     expect(store.activeLesson?.coverAsset).toBeNull();
     expect(store.lessons[0]?.coverAsset).toBeNull();
 
     // Import PDF then PNG -> earliest visual (PDF) auto-selected as cover
-    await store.importFileAssets({
+    await store.import.importFiles({
       lessonId: lesson!.id,
       sourcePaths: [worksheetSrc, flashcardSrc],
     });
@@ -999,7 +999,7 @@ describe('VaultStore', () => {
     const lesson = await store.createNewLesson();
     expect(lesson).not.toBeNull();
 
-    const imported = await store.importFileAssets({
+    const imported = await store.import.importFiles({
       lessonId: lesson!.id,
       sourcePaths: [treeSrc, starSrc],
     });
@@ -1071,7 +1071,7 @@ describe('VaultStore', () => {
     await store.setAssetFilterTagIds([worksheetTagId]);
 
     // Copy mode: inherits Christmas + Worksheet, stages opt-in trash toast, does NOT trash yet
-    const copyResult = await store.importFileAssets({
+    const copyResult = await store.import.importFiles({
       lessonId: null,
       sourcePaths: [snowmanSrc],
       moveOriginals: false,
@@ -1080,23 +1080,23 @@ describe('VaultStore', () => {
     expect(copyResult?.assets[0].themeIds).toEqual([ctx.themes.christmas.id]);
     expect(copyResult?.assets[0].tags.map((t) => t.name)).toEqual(['Worksheet']);
     expect(copyResult?.assets[0].lessonIds).toEqual([]);
-    expect(store.pendingTrashOriginals).toEqual({
+    expect(store.import.pendingTrashOriginals).toEqual({
       lessonId: null,
       importedCount: 1,
       originalPaths: [snowmanSrc],
     });
-    expect(store.importMoveNotice).toBeNull();
+    expect(store.import.moveNotice).toBeNull();
     expect(await ctx.trashedPaths()).toEqual([]);
 
     // Opt-in trash works for standalone imports too
-    const trashed = await store.trashPendingOriginals();
+    const trashed = await store.import.trashPendingOriginals();
     expect(trashed).toBe(true);
     expect(await ctx.trashedPaths()).toEqual([snowmanSrc]);
     expect(fs.existsSync(snowmanSrc)).toBe(false);
-    expect(store.pendingTrashOriginals).toBeNull();
+    expect(store.import.pendingTrashOriginals).toBeNull();
 
     // Move mode: trashes immediately, suppresses opt-in toast, sets clean move confirmation notice
-    const moveResult = await store.importFileAssets({
+    const moveResult = await store.import.importFiles({
       lessonId: null,
       sourcePaths: [reindeerSrc],
       moveOriginals: true,
@@ -1104,10 +1104,12 @@ describe('VaultStore', () => {
     expect(moveResult?.assets.length).toBe(1);
     expect(moveResult?.trashedOriginalCount).toBe(1);
     expect(moveResult?.verifiedOriginalPaths).toEqual([]);
-    expect(store.pendingTrashOriginals).toBeNull();
-    expect(store.importMoveNotice).toEqual({ importedCount: 1, trashedCount: 1 });
+    expect(store.import.pendingTrashOriginals).toBeNull();
+    expect(store.import.moveNotice).toEqual({ importedCount: 1, trashedCount: 1 });
     expect(await ctx.trashedPaths()).toEqual([snowmanSrc, reindeerSrc]);
     expect(fs.existsSync(reindeerSrc)).toBe(false);
+    store.import.dismissMoveNotice();
+    expect(store.import.moveNotice).toBeNull();
   });
 
   it('filters Assets by scoped Tags (AND), kind, Unused, and synchronized search with Search All Assets', async () => {
@@ -2197,5 +2199,130 @@ describe('VaultStore', () => {
     expect(await store.reorderProps(ctx.lessons.l1.id, [p2Id, p1Id])).toBe(true);
     expect(store.activeLesson?.props.map((p) => p.id)).toEqual([p2Id, p1Id]);
     expect(store.lessonSaveError).toBeNull();
+  });
+
+  it('keeps store.import.pendingTrashOriginals Vault-scoped across navigation, tabs, search, and Lesson close/delete, clearing only on Vault switch, dismiss, trash, or subsequent import', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'TrashToastVaultA',
+      seed: {
+        themes: [
+          { key: 't1', name: 'Music', icon: 'music', color: 'amber' },
+          { key: 't2', name: 'Art', icon: 'palette', color: 'rose' },
+        ],
+        lessons: [{ key: 'l1', title: 'Rhythm Lesson', themeKeys: ['t1'] }],
+      },
+    });
+    const vaultB = await createSecondaryVault(ctx, 'TrashToastVaultB');
+
+    const file1 = await ctx.createFixtureFile('toast-scope/song1.mp3', { content: 'audio-1' });
+    const file2 = await ctx.createFixtureFile('toast-scope/song2.mp3', { content: 'audio-2' });
+    const file3 = await ctx.createFixtureFile('toast-scope/song3.mp3', { content: 'audio-3' });
+    const file4 = await ctx.createFixtureFile('toast-scope/song4.mp3', { content: 'audio-4' });
+
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
+    await store.initialize();
+
+    // Pure shell pass-throughs are no longer on VaultStore
+    expect('subscribeFileDrop' in store).toBe(false);
+    expect('isCommandKeyPressed' in store).toBe(false);
+
+    // Import into l1 in Copy mode -> stages pendingTrashOriginals
+    await store.openLesson(ctx.lessons.l1.id);
+    await store.import.importFiles({
+      lessonId: ctx.lessons.l1.id,
+      sourcePaths: [file1],
+      moveOriginals: false,
+    });
+    const expectedPending = {
+      lessonId: ctx.lessons.l1.id,
+      importedCount: 1,
+      originalPaths: [file1],
+    };
+    expect(store.import.pendingTrashOriginals).toEqual(expectedPending);
+
+    // Survives closeLesson
+    store.closeLesson();
+    expect(store.import.pendingTrashOriginals).toEqual(expectedPending);
+
+    // Survives selectNav
+    await store.selectNav({ kind: 'theme', themeId: ctx.themes.t2.id });
+    expect(store.import.pendingTrashOriginals).toEqual(expectedPending);
+
+    // Survives setActiveTab (including closing an open Lesson when switching to Assets)
+    await store.openLesson(ctx.lessons.l1.id);
+    await store.setActiveTab('assets');
+    expect(store.import.pendingTrashOriginals).toEqual(expectedPending);
+
+    // Survives setSearchQuery, searchAllLessons, and searchAllAssets
+    await store.openLesson(ctx.lessons.l1.id);
+    await store.setSearchQuery('Rhythm');
+    expect(store.import.pendingTrashOriginals).toEqual(expectedPending);
+    await store.searchAllLessons();
+    expect(store.import.pendingTrashOriginals).toEqual(expectedPending);
+    await store.searchAllAssets();
+    expect(store.import.pendingTrashOriginals).toEqual(expectedPending);
+
+    // Survives deleting the Lesson it was imported into (ADR-0003: Asset & original stay independent)
+    const deleted = await store.deleteLesson(ctx.lessons.l1.id);
+    expect(deleted).toBe(true);
+    expect(store.import.pendingTrashOriginals).toEqual(expectedPending);
+
+    // Subsequent copy import replaces pendingTrashOriginals
+    await store.import.importFiles({
+      lessonId: null,
+      sourcePaths: [file2],
+      moveOriginals: false,
+    });
+    expect(store.import.pendingTrashOriginals).toEqual({
+      lessonId: null,
+      importedCount: 1,
+      originalPaths: [file2],
+    });
+
+    // Explicit dismiss clears pendingTrashOriginals without trashing
+    store.import.dismissTrashToast();
+    expect(store.import.pendingTrashOriginals).toBeNull();
+    expect(await ctx.trashedPaths()).toEqual([]);
+
+    // Trashing originals clears pendingTrashOriginals and trashes the staged file
+    await store.import.importFiles({
+      lessonId: null,
+      sourcePaths: [file2],
+      moveOriginals: false,
+    });
+    expect(await store.import.trashPendingOriginals()).toBe(true);
+    expect(store.import.pendingTrashOriginals).toBeNull();
+    expect(await ctx.trashedPaths()).toEqual([file2]);
+
+    // Subsequent move import clears pendingTrashOriginals and sets moveNotice
+    await store.import.importFiles({
+      lessonId: null,
+      sourcePaths: [file3],
+      moveOriginals: false,
+    });
+    expect(store.import.pendingTrashOriginals?.originalPaths).toEqual([file3]);
+    await store.import.importFiles({
+      lessonId: null,
+      sourcePaths: [file4],
+      moveOriginals: true,
+    });
+    expect(store.import.pendingTrashOriginals).toBeNull();
+    expect(store.import.moveNotice).toEqual({ importedCount: 1, trashedCount: 1 });
+
+    // Vault switch resets pendingTrashOriginals and moveNotice
+    await store.import.importFiles({
+      lessonId: null,
+      sourcePaths: [file3],
+      moveOriginals: false,
+    });
+    expect(store.import.pendingTrashOriginals).not.toBeNull();
+
+    ctx.shell.queueFolderResponse(vaultB.path);
+    expect(await store.openExistingVault()).toBe(true);
+    expect(store.activeVault?.name).toBe('TrashToastVaultB');
+    expect(store.import.pendingTrashOriginals).toBeNull();
+    expect(store.import.moveNotice).toBeNull();
+    expect(store.import.isImporting).toBe(false);
+    expect(store.import.isTrashingOriginals).toBe(false);
   });
 });
