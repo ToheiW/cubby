@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use uuid::Uuid;
 
-use crate::db::lessons::{dedup_ids, escape_like_pattern};
+use crate::vault::lessons::{dedup_ids, escape_like_pattern};
 use crate::db::tags::{prune_orphan_tags, upsert_tag_in_tx};
 use crate::db::{Database, LessonDetail, LessonSummary, NavSelection, Tag};
 use crate::vault::VaultError;
