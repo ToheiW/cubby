@@ -1032,7 +1032,6 @@ mod tests {
         let plain_id = &imported.assets[1].id;
 
         vault
-            .db()
             .conn()
             .execute(
                 "UPDATE assets SET title = ?1, notes_markdown = ?2 WHERE id = ?3",
@@ -1044,7 +1043,6 @@ mod tests {
             )
             .expect("annotate craft asset");
         vault
-            .db()
             .conn()
             .execute(
                 "UPDATE assets SET notes_markdown = ?1 WHERE id = ?2",
@@ -1121,7 +1119,6 @@ mod tests {
             .expect("import plain pdf");
         // Whitespace-only notes should still count as unannotated
         vault
-            .db()
             .conn()
             .execute(
                 "UPDATE assets SET notes_markdown = '   \t\n  ' WHERE id = ?1",
@@ -1197,7 +1194,6 @@ mod tests {
         let shared_file_id = imported.assets[0].id.clone();
 
         vault
-            .db()
             .conn()
             .execute(
                 "UPDATE assets SET title = ?1, notes_markdown = ?2 WHERE id = ?3",

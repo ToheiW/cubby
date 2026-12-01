@@ -1,6 +1,5 @@
-use crate::db::PropItem;
 use crate::session::VaultSession;
-use crate::vault::VaultError;
+use crate::vault::{PropItem, VaultError};
 
 impl VaultSession {
     pub(super) fn add_prop(&self, lesson_id: &str, label: &str) -> Result<PropItem, VaultError> {

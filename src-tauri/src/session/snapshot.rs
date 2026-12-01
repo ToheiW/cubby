@@ -1,8 +1,9 @@
 use std::collections::HashSet;
 
 use crate::session::{VaultSession, VaultSnapshot, VaultSnapshotInput};
-use crate::vault::bundle::estimate_bundle_size_for_lessons;
-use crate::vault::{ListAssetsInput, ListLessonsInput, NavSelection, VaultError};
+use crate::vault::{
+    estimate_bundle_size_for_lessons, ListAssetsInput, ListLessonsInput, NavSelection, VaultError,
+};
 
 impl VaultSession {
     pub(super) fn get_vault_snapshot(

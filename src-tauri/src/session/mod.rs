@@ -228,14 +228,14 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::db::{
-        AssetKind, BulkUpdateAssetMetadataInput, CreateLessonFromAssetsInput, CreateLessonInput,
-        CreateTextAssetInput, CreateThemeInput, ListAssetsInput, ListLessonsInput, NavSelection,
-        UpdateAssetInput, UpdateLessonInput, UpdateThemeInput,
-    };
     use crate::vault::config::VaultConfigStore;
     use crate::vault::trash::FakeTrashAdapter;
-    use crate::vault::{ImportFileAssetsInput, VAULT_DB_FILENAME};
+    use crate::vault::{
+        AssetKind, BulkUpdateAssetMetadataInput, CreateLessonFromAssetsInput, CreateLessonInput,
+        CreateTextAssetInput, CreateThemeInput, ImportFileAssetsInput, ListAssetsInput,
+        ListLessonsInput, NavSelection, UpdateAssetInput, UpdateLessonInput, UpdateThemeInput,
+        VAULT_DB_FILENAME,
+    };
 
     fn test_session(dir: &TempDir) -> (VaultSession, Arc<FakeTrashAdapter>) {
         let trash = Arc::new(FakeTrashAdapter::new());

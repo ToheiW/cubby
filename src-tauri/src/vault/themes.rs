@@ -147,11 +147,11 @@ pub(crate) fn delete_theme_on_conn(conn: &Connection, id: &str) -> Result<(), Va
 
 impl Vault {
     pub fn list_themes(&self) -> Result<Vec<Theme>, VaultError> {
-        list_themes_on_conn(self.conn())
+        list_themes_on_conn(&self.conn)
     }
 
     pub(super) fn get_theme(&self, id: &str) -> Result<Option<Theme>, VaultError> {
-        self.conn()
+        self.conn
             .query_row(
                 "SELECT t.id, t.name, t.icon, t.color, t.sort_order,
                         (SELECT COUNT(*) FROM lesson_themes lt WHERE lt.theme_id = t.id) AS lesson_count,
@@ -181,7 +181,7 @@ impl Vault {
     }
 
     pub fn create_theme(&self, input: CreateThemeInput) -> Result<Theme, VaultError> {
-        create_theme_on_conn(self.conn(), input)
+        create_theme_on_conn(&self.conn, input)
     }
 
     pub fn update_theme(&self, input: UpdateThemeInput) -> Result<Theme, VaultError> {
@@ -199,7 +199,7 @@ impl Vault {
         };
         let now = Utc::now().to_rfc3339();
 
-        self.conn().execute(
+        self.conn.execute(
             "UPDATE themes
              SET name = ?1, icon = ?2, color = ?3, updated_at = ?4
              WHERE id = ?5",
@@ -213,7 +213,7 @@ impl Vault {
     pub fn reorder_themes(&mut self, ordered_ids: &[String]) -> Result<Vec<Theme>, VaultError> {
         let existing_ids: Vec<String> = {
             let mut stmt = self
-                .conn()
+                .conn
                 .prepare("SELECT id FROM themes ORDER BY sort_order ASC, created_at ASC")?;
             let rows = stmt.query_map([], |row| row.get(0))?;
             rows.collect::<Result<Vec<String>, _>>()?
@@ -232,7 +232,7 @@ impl Vault {
         }
 
         let now = Utc::now().to_rfc3339();
-        let tx = self.conn_mut().transaction()?;
+        let tx = self.conn.transaction()?;
         for (idx, id) in final_order.iter().enumerate() {
             tx.execute(
                 "UPDATE themes SET sort_order = ?1, updated_at = ?2 WHERE id = ?3",
@@ -245,7 +245,7 @@ impl Vault {
     }
 
     pub fn delete_theme(&self, id: &str) -> Result<(), VaultError> {
-        delete_theme_on_conn(self.conn(), id)
+        delete_theme_on_conn(&self.conn, id)
     }
 }
 
