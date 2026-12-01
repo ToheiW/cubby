@@ -1,6 +1,6 @@
 # Merge `Database` and `Vault` into One Deep Rust Module — Specification
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 

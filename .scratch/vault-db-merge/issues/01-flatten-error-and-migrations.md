@@ -4,12 +4,12 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] `DbError` is deleted and `VaultError` directly defines `Sqlite(#[from] rusqlite::Error)`, `Validation(String)`, `NotFound(String)`, and `VaultNotFound(PathBuf)` (replacing `VaultError::Db` and `VaultError::NotFound(PathBuf)`).
-- [ ] `VaultError` display messages drop the redundant `"Database error: "` prefix while preserving `"SQLite error: ..."`, `"Validation error: ..."`, `"Not found: ..."`, and `"Vault folder does not exist: ..."`.
-- [ ] `VaultSession` startup maps `VaultError::VaultNotFound(_)` to `StartupVaultState::Missing`, corrupt `vault.db` startup assertions verify `"SQLite error"`, and `VaultSession` snapshot handling matches `VaultError::NotFound(_)` for stale active **Lesson**, inspected **Asset**, and queued **Bundle** IDs.
-- [ ] `NavSelection` and SQLite migrations (v1 initial schema and v2 reusable **Assets** schema with `foreign_key_check` verification) live inside `vault`, returning `VaultError`.
-- [ ] `Vault` exposes module-internal connection accessors (`conn` / `conn_mut`) and re-exports all domain DTOs from `vault` so subsequent domain tickets can migrate incrementally while keeping CI green.
-- [ ] Core lifecycle, WAL + foreign-key PRAGMA, idempotent reopen, v1→v2 SQL migration, stateless **Prop** schema, v2 `CHECK` constraint, `NavSelection` serde, and input-DTO serde tests run against real `TempDir`-backed **Vaults** and pass.
-- [ ] Existing Rust tests, `tauri-specta` bindings-freshness test (zero diff), and frontend tests remain green.
+- [x] `DbError` is deleted and `VaultError` directly defines `Sqlite(#[from] rusqlite::Error)`, `Validation(String)`, `NotFound(String)`, and `VaultNotFound(PathBuf)` (replacing `VaultError::Db` and `VaultError::NotFound(PathBuf)`).
+- [x] `VaultError` display messages drop the redundant `"Database error: "` prefix while preserving `"SQLite error: ..."`, `"Validation error: ..."`, `"Not found: ..."`, and `"Vault folder does not exist: ..."`.
+- [x] `VaultSession` startup maps `VaultError::VaultNotFound(_)` to `StartupVaultState::Missing`, corrupt `vault.db` startup assertions verify `"SQLite error"`, and `VaultSession` snapshot handling matches `VaultError::NotFound(_)` for stale active **Lesson**, inspected **Asset**, and queued **Bundle** IDs.
+- [x] `NavSelection` and SQLite migrations (v1 initial schema and v2 reusable **Assets** schema with `foreign_key_check` verification) live inside `vault`, returning `VaultError`.
+- [x] `Vault` exposes module-internal connection accessors (`conn` / `conn_mut`) and re-exports all domain DTOs from `vault` so subsequent domain tickets can migrate incrementally while keeping CI green.
+- [x] Core lifecycle, WAL + foreign-key PRAGMA, idempotent reopen, v1→v2 SQL migration, stateless **Prop** schema, v2 `CHECK` constraint, `NavSelection` serde, and input-DTO serde tests run against real `TempDir`-backed **Vaults** and pass.
+- [x] Existing Rust tests, `tauri-specta` bindings-freshness test (zero diff), and frontend tests remain green.
