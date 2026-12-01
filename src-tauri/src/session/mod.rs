@@ -573,8 +573,8 @@ mod tests {
                 input: UpdateThemeInput {
                     id: theme_a.id.clone(),
                     name: "Weather & Seasons".to_string(),
-                    icon: "sun".to_string(),
-                    color: "amber".to_string(),
+                    icon: Some("sun".to_string()),
+                    color: Some("amber".to_string()),
                 },
             }))
             .expect("update theme A")

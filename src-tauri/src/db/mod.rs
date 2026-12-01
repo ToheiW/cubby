@@ -385,6 +385,19 @@ mod tests {
             }
         );
 
+        let update_theme_min: UpdateThemeInput =
+            serde_json::from_str(r#"{"id":"t1","name":"Music"}"#)
+                .expect("minimal UpdateThemeInput");
+        assert_eq!(
+            update_theme_min,
+            UpdateThemeInput {
+                id: "t1".to_string(),
+                name: "Music".to_string(),
+                icon: None,
+                color: None,
+            }
+        );
+
         let update_theme: UpdateThemeInput = serde_json::from_str(
             r#"{"id":"t1","name":"Music","icon":"music","color":"violet"}"#,
         )
@@ -394,8 +407,8 @@ mod tests {
             UpdateThemeInput {
                 id: "t1".to_string(),
                 name: "Music".to_string(),
-                icon: "music".to_string(),
-                color: "violet".to_string(),
+                icon: Some("music".to_string()),
+                color: Some("violet".to_string()),
             }
         );
 

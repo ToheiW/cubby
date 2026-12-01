@@ -761,7 +761,14 @@ impl Database {
             }
         }
 
-        let unique_theme_ids = dedup_ids(&input.theme_ids);
+        let normalized_theme_ids: Vec<String> = input
+            .theme_ids
+            .iter()
+            .map(|id| id.trim())
+            .filter(|id| !id.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        let unique_theme_ids = dedup_ids(&normalized_theme_ids);
         if normalized_tags.is_empty() && unique_theme_ids.is_empty() {
             return Err(DbError::Validation(
                 "Provide at least one Tag name or Theme.".to_string(),
@@ -2050,6 +2057,26 @@ mod tests {
                 asset_ids: vec![asset.id.clone()],
                 tag_names: vec!["   ".to_string(), "\t".to_string()],
                 theme_ids: vec![],
+            }),
+            Err(DbError::Validation(_))
+        ));
+
+        // Blank-only Theme IDs and no Tags -> Validation (not NotFound)
+        assert!(matches!(
+            db.bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+                asset_ids: vec![asset.id.clone()],
+                tag_names: vec![],
+                theme_ids: vec!["   ".to_string()],
+            }),
+            Err(DbError::Validation(_))
+        ));
+
+        // Blank-only Tags and blank-only Theme IDs -> Validation
+        assert!(matches!(
+            db.bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+                asset_ids: vec![asset.id.clone()],
+                tag_names: vec!["  ".to_string()],
+                theme_ids: vec!["   ".to_string(), "\t".to_string()],
             }),
             Err(DbError::Validation(_))
         ));

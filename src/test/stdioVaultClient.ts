@@ -1,8 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import fs from 'node:fs';
-import path from 'node:path';
 import readline from 'node:readline';
-import { fileURLToPath } from 'node:url';
 import type {
   VaultMutation,
   VaultQuery,
@@ -17,6 +15,7 @@ import {
   type VaultQueryData,
   type VaultSessionData,
 } from '$lib/adapter/vaultClient';
+import { resolveDefaultBridgeBinaryPath } from './bridgePath';
 
 export interface BridgeSessionPaths {
   rootDir: string;
@@ -63,18 +62,6 @@ interface PendingRequest {
   reject: (err: Error) => void;
 }
 
-function resolveDefaultBinaryPath(): string {
-  if (process.env.VAULT_TEST_BRIDGE_BIN) {
-    return process.env.VAULT_TEST_BRIDGE_BIN;
-  }
-  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-  const targetDir = process.env.CARGO_TARGET_DIR
-    ? path.resolve(repoRoot, process.env.CARGO_TARGET_DIR)
-    : path.join(repoRoot, 'src-tauri', 'target');
-  const ext = process.platform === 'win32' ? '.exe' : '';
-  return path.join(targetDir, 'debug', `vault_test_bridge${ext}`);
-}
-
 /**
  * `local-substitutable` test client implementing `VaultClient` over NDJSON stdio
  * against the real Rust `vault_test_bridge` binary (ADR-0004).
@@ -90,7 +77,7 @@ export class StdioVaultClient implements VaultClient {
   private closed = false;
   private readonly onProcessExit: () => void;
 
-  constructor(binaryPath: string = resolveDefaultBinaryPath()) {
+  constructor(binaryPath: string = resolveDefaultBridgeBinaryPath()) {
     this.binaryPath = binaryPath;
     this.client = createVaultClientFromTransport((request) => this.sendVault(request));
     this.onProcessExit = () => {

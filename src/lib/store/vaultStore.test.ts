@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { VaultInfo } from '$lib/types';
 import { createTestVault, type TestVaultContext } from '../../test/testVaultHarness';
+import { readZipEntryNames } from '../../test/zipUtils';
 import { createVaultStore } from './vaultStore.svelte';
 
 const MB = 1024 * 1024;
@@ -30,56 +31,14 @@ async function createSecondaryVault(
   return refreshed;
 }
 
-/**
- * Reads entry names directly from a real `.zip` file's central directory on disk,
- * verifying ZIP local-file magic bytes and exact archive ordering without external deps.
- */
-function readZipEntryNames(zipPath: string): string[] {
-  const bytes = fs.readFileSync(zipPath);
-  expect(bytes.length).toBeGreaterThan(22);
-  // Standard ZIP local file header magic: PK\x03\x04
-  expect(bytes[0]).toBe(0x50);
-  expect(bytes[1]).toBe(0x4b);
-  expect(bytes[2]).toBe(0x03);
-  expect(bytes[3]).toBe(0x04);
-
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const minEocdOffset = Math.max(0, bytes.length - 65_557);
-  let eocdOffset = -1;
-  for (let offset = bytes.length - 22; offset >= minEocdOffset; offset--) {
-    if (view.getUint32(offset, true) === 0x06054b50) {
-      eocdOffset = offset;
-      break;
-    }
-  }
-  if (eocdOffset === -1) {
-    throw new Error(`End-of-Central-Directory record not found in ${zipPath}`);
-  }
-
-  const totalEntries = view.getUint16(eocdOffset + 10, true);
-  const cdOffset = view.getUint32(eocdOffset + 16, true);
-  const decoder = new TextDecoder('utf-8');
-  const names: string[] = [];
-
-  let pos = cdOffset;
-  for (let i = 0; i < totalEntries; i++) {
-    if (view.getUint32(pos, true) !== 0x02014b50) {
-      throw new Error(`Invalid Central Directory header at offset ${pos} in ${zipPath}`);
-    }
-    const nameLen = view.getUint16(pos + 28, true);
-    const extraLen = view.getUint16(pos + 30, true);
-    const commentLen = view.getUint16(pos + 32, true);
-    names.push(decoder.decode(bytes.subarray(pos + 46, pos + 46 + nameLen)));
-    pos += 46 + nameLen + extraLen + commentLen;
-  }
-
-  return names;
-}
-
 describe('VaultStore', () => {
   it('shows the vault picker on first launch when no vault is saved', async () => {
     const ctx = await createTestVault({ createVault: false });
+    const resolveSpy = vi.spyOn(ctx.shell, 'resolveAssetUrl');
     const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
+
+    expect(store.resolveAssetUrl('assets/example/poster.png')).toBe('');
+    expect(resolveSpy).not.toHaveBeenCalled();
 
     await store.initialize();
 
@@ -88,6 +47,7 @@ describe('VaultStore', () => {
     expect(store.missingVaultPath).toBeNull();
     expect(store.errorMessage).toBeNull();
     expect(store.resolveAssetUrl('assets/example/poster.png')).toBe('');
+    expect(resolveSpy).not.toHaveBeenCalled();
   });
 
   it('auto-opens the last active vault on startup when it still exists', async () => {
@@ -327,6 +287,14 @@ describe('VaultStore', () => {
     expect(store.themes.find((t) => t.id === ctx.themes.weather.id)?.name).toBe(
       'Weather & Seasons'
     );
+
+    // Updating only the Theme name preserves existing icon and color across the Rust wire contract
+    const renameOnly = await store.updateTheme({
+      id: ctx.themes.weather.id,
+      name: 'Weather & Seasons',
+    });
+    expect(renameOnly?.icon).toBe('cloud-rain');
+    expect(renameOnly?.color).toBe('teal');
 
     // Reorder Themes and verify persistence across real SQLite reopen
     const reordered = await store.reorderThemes([

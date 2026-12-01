@@ -42,10 +42,10 @@ pub struct UpdateThemeInput {
     pub name: String,
     #[serde(default)]
     #[specta(optional)]
-    pub icon: String,
+    pub icon: Option<String>,
     #[serde(default)]
     #[specta(optional)]
-    pub color: String,
+    pub color: Option<String>,
 }
 
 fn normalize_name(name: &str) -> Result<String, DbError> {
@@ -163,20 +163,25 @@ impl Database {
 
     pub fn update_theme(&self, input: UpdateThemeInput) -> Result<Theme, DbError> {
         let name = normalize_name(&input.name)?;
-        let icon = normalize_or_default(&input.icon, DEFAULT_ICON);
-        let color = normalize_or_default(&input.color, DEFAULT_COLOR);
+        let existing = self
+            .get_theme(&input.id)?
+            .ok_or_else(|| DbError::NotFound(format!("Theme not found: {}", input.id)))?;
+        let icon = match input.icon {
+            Some(ref raw) => normalize_or_default(raw, DEFAULT_ICON),
+            None => existing.icon,
+        };
+        let color = match input.color {
+            Some(ref raw) => normalize_or_default(raw, DEFAULT_COLOR),
+            None => existing.color,
+        };
         let now = Utc::now().to_rfc3339();
 
-        let changed = self.conn().execute(
+        self.conn().execute(
             "UPDATE themes
              SET name = ?1, icon = ?2, color = ?3, updated_at = ?4
              WHERE id = ?5",
             params![name, icon, color, now, input.id],
         )?;
-
-        if changed == 0 {
-            return Err(DbError::NotFound(format!("Theme not found: {}", input.id)));
-        }
 
         self.get_theme(&input.id)?
             .ok_or_else(|| DbError::NotFound(format!("Theme not found: {}", input.id)))
@@ -289,8 +294,8 @@ mod tests {
             .update_theme(UpdateThemeInput {
                 id: created.id.clone(),
                 name: "Music & Rhythm".to_string(),
-                icon: "sparkles".to_string(),
-                color: "rose".to_string(),
+                icon: Some("sparkles".to_string()),
+                color: Some("rose".to_string()),
             })
             .expect("update theme");
 
@@ -303,10 +308,60 @@ mod tests {
         let missing = db.update_theme(UpdateThemeInput {
             id: "nonexistent".to_string(),
             name: "Other".to_string(),
-            icon: "folder".to_string(),
-            color: "blue".to_string(),
+            icon: Some("folder".to_string()),
+            color: Some("blue".to_string()),
         });
         assert!(matches!(missing, Err(DbError::NotFound(_))));
+    }
+
+    #[test]
+    fn updating_theme_without_icon_or_color_preserves_existing_values() {
+        let db = Database::open_in_memory().expect("in memory db");
+
+        let created = db
+            .create_theme(CreateThemeInput {
+                name: "Music".to_string(),
+                icon: "music".to_string(),
+                color: "violet".to_string(),
+            })
+            .expect("create theme");
+
+        let rename_only_input: UpdateThemeInput = serde_json::from_value(serde_json::json!({
+            "id": created.id,
+            "name": "Music & Rhythm"
+        }))
+        .expect("deserialize rename-only UpdateThemeInput");
+
+        let renamed = db
+            .update_theme(rename_only_input)
+            .expect("rename theme without icon/color");
+        assert_eq!(renamed.name, "Music & Rhythm");
+        assert_eq!(renamed.icon, "music");
+        assert_eq!(renamed.color, "violet");
+
+        let icon_only_input: UpdateThemeInput = serde_json::from_value(serde_json::json!({
+            "id": created.id,
+            "name": "Music & Rhythm",
+            "icon": "  sparkles  "
+        }))
+        .expect("deserialize icon-only UpdateThemeInput");
+        let icon_updated = db
+            .update_theme(icon_only_input)
+            .expect("update icon only");
+        assert_eq!(icon_updated.icon, "sparkles");
+        assert_eq!(icon_updated.color, "violet");
+
+        let color_only_input: UpdateThemeInput = serde_json::from_value(serde_json::json!({
+            "id": created.id,
+            "name": "Music & Rhythm",
+            "color": "  rose  "
+        }))
+        .expect("deserialize color-only UpdateThemeInput");
+        let color_updated = db
+            .update_theme(color_only_input)
+            .expect("update color only");
+        assert_eq!(color_updated.icon, "sparkles");
+        assert_eq!(color_updated.color, "rose");
     }
 
     #[test]
