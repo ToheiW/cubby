@@ -1,4 +1,10 @@
 import '@testing-library/jest-dom/vitest';
+import { afterAll } from 'vitest';
+import { closeSharedStdioVaultClient } from './stdioVaultClient';
+
+afterAll(async () => {
+  await closeSharedStdioVaultClient();
+});
 
 // ProseMirror relies on Range/Element layout geometry APIs that jsdom does not implement.
 if (typeof Range !== 'undefined') {

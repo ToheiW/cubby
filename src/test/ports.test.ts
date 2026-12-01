@@ -1,0 +1,199 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { Result, VaultReply, VaultRequest } from '$lib/bindings';
+import { createTauriVaultClient } from '$lib/adapter/tauriVaultClient';
+import { createTauriDesktopShellAdapter } from '$lib/adapter/tauriDesktopShell';
+import { MockDesktopShellAdapter } from './mockDesktopShell';
+import { withVaultFaults } from './vaultFaults';
+
+describe('TauriVaultClient', () => {
+  it('unwraps tauri-specta ok envelopes across session, query, and mutate channels', async () => {
+    const calls: VaultRequest[] = [];
+    const client = createTauriVaultClient(async (request): Promise<Result<VaultReply, string>> => {
+      calls.push(request);
+      if (request.channel === 'session' && request.payload.op === 'startup') {
+        return {
+          status: 'ok',
+          data: {
+            channel: 'session',
+            payload: { op: 'startup', data: { status: 'none' } },
+          },
+        };
+      }
+      if (request.channel === 'query' && request.payload.op === 'listThemes') {
+        return {
+          status: 'ok',
+          data: {
+            channel: 'query',
+            payload: { op: 'listThemes', data: [] },
+          },
+        };
+      }
+      if (request.channel === 'mutate' && request.payload.op === 'deleteTheme') {
+        return {
+          status: 'ok',
+          data: {
+            channel: 'mutate',
+            payload: { op: 'deleteTheme', data: null },
+          },
+        };
+      }
+      return { status: 'error', error: 'Unexpected request' };
+    });
+
+    const startup = await client.session({ op: 'startup' });
+    const themes = await client.query({ op: 'listThemes' });
+    const deleted = await client.mutate({ op: 'deleteTheme', id: 'theme-1' });
+
+    expect(startup).toEqual({ status: 'none' });
+    expect(themes).toEqual([]);
+    expect(deleted).toBeNull();
+    expect(calls).toEqual([
+      { channel: 'session', payload: { op: 'startup' } },
+      { channel: 'query', payload: { op: 'listThemes' } },
+      { channel: 'mutate', payload: { op: 'deleteTheme', id: 'theme-1' } },
+    ]);
+  });
+
+  it('rejects with a standard Error when tauri-specta returns an error envelope', async () => {
+    const client = createTauriVaultClient(async () => ({
+      status: 'error',
+      error: 'No active Vault is currently open.',
+    }));
+
+    await expect(client.query({ op: 'listThemes' })).rejects.toThrow(
+      'No active Vault is currently open.'
+    );
+  });
+
+  it('rejects when reply channel or op does not match the request', async () => {
+    const wrongChannel = createTauriVaultClient(async () => ({
+      status: 'ok',
+      data: {
+        channel: 'session',
+        payload: { op: 'startup', data: { status: 'none' } },
+      },
+    }));
+    await expect(wrongChannel.query({ op: 'listThemes' })).rejects.toThrow(/channel mismatch/i);
+
+    const wrongOp = createTauriVaultClient(async () => ({
+      status: 'ok',
+      data: {
+        channel: 'query',
+        payload: { op: 'listTags', data: [] },
+      },
+    }));
+    await expect(wrongOp.query({ op: 'listThemes' })).rejects.toThrow(/op mismatch/i);
+  });
+});
+
+describe('TauriDesktopShellAdapter', () => {
+  it('resolves Asset URLs statelessly from explicit vaultRoot and unwraps opener errors', async () => {
+    const shell = createTauriDesktopShellAdapter({
+      convertFileSrc: (filePath) => `asset://localhost/${encodeURIComponent(filePath)}`,
+      isCommandKeyPressed: async () => true,
+      openAssetInDefaultApp: async () => ({ status: 'ok', data: null }),
+      revealAssetInFinder: async () => ({
+        status: 'error',
+        error: 'Asset file is missing from disk',
+      }),
+    });
+
+    expect(shell.resolveAssetUrl('/VaultA/', '/assets/a1/card.pdf')).toBe(
+      `asset://localhost/${encodeURIComponent('/VaultA/assets/a1/card.pdf')}`
+    );
+    expect(shell.resolveAssetUrl('/VaultB', 'assets/a1/card.pdf')).toBe(
+      `asset://localhost/${encodeURIComponent('/VaultB/assets/a1/card.pdf')}`
+    );
+    expect(shell.resolveAssetUrl('', 'assets/a1/card.pdf')).toBe('');
+    expect(shell.resolveAssetUrl('/VaultB', '')).toBe('');
+
+    expect(await shell.isCommandKeyPressed()).toBe(true);
+    await expect(shell.openAssetInDefaultApp('a1')).resolves.toBeUndefined();
+    await expect(shell.revealAssetInFinder('a1')).rejects.toThrow(
+      'Asset file is missing from disk'
+    );
+  });
+});
+
+describe('MockDesktopShellAdapter', () => {
+  it('mocks only stateless OS side effects with zero domain state', async () => {
+    const shell = new MockDesktopShellAdapter({
+      folderResponses: ['/VaultOne'],
+      fileResponses: [['/tmp/a.pdf', '/tmp/b.png']],
+    });
+
+    expect(await shell.pickFolder()).toBe('/VaultOne');
+    expect(await shell.pickFolder()).toBeNull();
+
+    shell.queueFolderResponse('/VaultTwo', null);
+    expect(await shell.pickFolder()).toBe('/VaultTwo');
+    expect(await shell.pickFolder()).toBeNull();
+
+    expect(await shell.pickFiles()).toEqual(['/tmp/a.pdf', '/tmp/b.png']);
+    expect(await shell.pickFiles()).toEqual([]);
+
+    shell.queueFileResponse(['/tmp/c.mp3']);
+    expect(await shell.pickFiles()).toEqual(['/tmp/c.mp3']);
+
+    expect(await shell.isCommandKeyPressed()).toBe(false);
+    shell.setCommandKeyPressed(true);
+    expect(await shell.isCommandKeyPressed()).toBe(true);
+
+    const events: string[] = [];
+    const unsubscribe = await shell.onFileDrop((ev) => events.push(ev.type));
+    shell.emitFileDrop({ type: 'enter', paths: ['/tmp/x.pdf'] });
+    shell.emitFileDrop({ type: 'drop', paths: ['/tmp/x.pdf'] });
+    unsubscribe();
+    shell.emitFileDrop({ type: 'leave' });
+    expect(events).toEqual(['enter', 'drop']);
+
+    expect(shell.resolveAssetUrl('/VaultOne', 'assets/1/a.png')).toContain(
+      encodeURIComponent('/VaultOne/assets/1/a.png')
+    );
+    expect(shell.resolveAssetUrl('/VaultTwo', 'assets/1/a.png')).toContain(
+      encodeURIComponent('/VaultTwo/assets/1/a.png')
+    );
+    expect(shell.resolveAssetUrl('', 'assets/1/a.png')).toBe('');
+
+    await shell.openAssetInDefaultApp('asset-1');
+    await shell.revealAssetInFinder('asset-2');
+    expect(shell.getOpenedAssetIds()).toEqual(['asset-1']);
+    expect(shell.getRevealedAssetIds()).toEqual(['asset-2']);
+  });
+});
+
+describe('withVaultFaults', () => {
+  it('intercepts configured mutate ops without invoking the underlying client and forwards all others', async () => {
+    const baseMutate = vi.fn(async () => null);
+    const baseQuery = vi.fn(async () => []);
+    const baseSession = vi.fn(async () => ({ status: 'none' as const }));
+
+    const baseClient = {
+      session: baseSession,
+      query: baseQuery,
+      mutate: baseMutate,
+    } as unknown as ReturnType<typeof createTauriVaultClient>;
+
+    const faulty = withVaultFaults(baseClient, {
+      updateLesson: 'Disk is read-only',
+    });
+
+    await expect(
+      faulty.mutate({ op: 'updateLesson', input: { id: 'l-1', title: 'Updated' } })
+    ).rejects.toThrow('Disk is read-only');
+    expect(baseMutate).not.toHaveBeenCalled();
+
+    // Non-faulted ops pass straight through
+    await expect(faulty.session({ op: 'startup' })).resolves.toEqual({ status: 'none' });
+    await expect(faulty.query({ op: 'listThemes' })).resolves.toEqual([]);
+    await expect(faulty.mutate({ op: 'deleteTheme', id: 't-1' })).resolves.toBeNull();
+    expect(baseMutate).toHaveBeenCalledTimes(1);
+
+    // Clearing fault restores normal forwarding
+    faulty.setFault('updateLesson', null);
+    await expect(
+      faulty.mutate({ op: 'updateLesson', input: { id: 'l-1', title: 'Updated' } })
+    ).resolves.toBeNull();
+    expect(baseMutate).toHaveBeenCalledTimes(2);
+  });
+});
