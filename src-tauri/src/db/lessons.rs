@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::db::tags::prune_orphan_tags;
-use crate::db::{Asset, Database, DbError, PropItem, Tag};
+use crate::db::{Asset, Database, DbError, NavSelection, PropItem, Tag};
 
 const DEFAULT_LESSON_TITLE: &str = "Untitled Lesson";
 
@@ -29,24 +29,40 @@ pub struct LessonDetail {
     pub assets: Vec<Asset>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum LessonFilter {
-    All,
-    Unassigned,
-    Theme { theme_id: String },
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ListLessonsInput {
+    #[serde(default)]
+    pub filter: NavSelection,
+    #[serde(default)]
+    pub tag_id: Option<String>,
+    #[serde(default)]
+    pub search_query: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct CreateLessonInput {
     pub title: String,
+    #[serde(default)]
     pub theme_ids: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateLessonFromAssetsInput {
+    pub asset_ids: Vec<String>,
+    #[serde(default)]
+    pub theme_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateLessonInput {
     pub id: String,
+    #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
     pub aims_markdown: Option<String>,
 }
 
@@ -69,22 +85,18 @@ fn normalize_update_title(title: &str) -> Result<String, DbError> {
     Ok(trimmed.to_string())
 }
 
-fn is_visual_kind(kind: &str) -> bool {
-    matches!(kind, "image" | "pdf")
-}
-
 pub(crate) fn pick_cover_asset(assets: &[Asset], cover_asset_id: Option<&str>) -> Option<Asset> {
     if let Some(explicit_id) = cover_asset_id {
         if let Some(found) = assets
             .iter()
-            .find(|asset| asset.id == explicit_id && is_visual_kind(&asset.kind))
+            .find(|asset| asset.id == explicit_id && asset.kind.is_visual())
         {
             return Some(found.clone());
         }
     }
     assets
         .iter()
-        .find(|asset| is_visual_kind(&asset.kind))
+        .find(|asset| asset.kind.is_visual())
         .cloned()
 }
 
@@ -153,10 +165,9 @@ impl Database {
 
     pub fn create_lesson_from_assets(
         &mut self,
-        asset_ids: &[String],
-        theme_ids: Option<&[String]>,
+        input: CreateLessonFromAssetsInput,
     ) -> Result<LessonDetail, DbError> {
-        let unique_asset_ids = dedup_ids(asset_ids);
+        let unique_asset_ids = dedup_ids(&input.asset_ids);
         if unique_asset_ids.is_empty() {
             return Err(DbError::Validation(
                 "Select at least one Asset to create a Lesson.".to_string(),
@@ -168,8 +179,8 @@ impl Database {
             selected_assets.push(self.get_asset(asset_id)?);
         }
 
-        let resolved_theme_ids = match theme_ids {
-            Some(explicit) => dedup_ids(explicit),
+        let resolved_theme_ids = match input.theme_ids {
+            Some(ref explicit) => dedup_ids(explicit),
             None => {
                 // Compute shared Themes (intersection) across all selected Assets,
                 // preserving the first Asset's Theme sort order.
@@ -188,7 +199,7 @@ impl Database {
 
         let cover_asset_id = selected_assets
             .iter()
-            .find(|asset| is_visual_kind(&asset.kind))
+            .find(|asset| asset.kind.is_visual())
             .map(|asset| asset.id.clone());
 
         let mut union_tag_ids: Vec<String> = Vec::new();
@@ -292,7 +303,7 @@ impl Database {
     ) -> Result<Option<Asset>, DbError> {
         if let Some(explicit_id) = cover_asset_id {
             if let Ok(asset) = self.get_asset(explicit_id) {
-                if asset.lesson_ids.iter().any(|id| id == lesson_id) && is_visual_kind(&asset.kind)
+                if asset.lesson_ids.iter().any(|id| id == lesson_id) && asset.kind.is_visual()
                 {
                     return Ok(Some(asset));
                 }
@@ -319,12 +330,7 @@ impl Database {
         }
     }
 
-    pub fn list_lessons(
-        &self,
-        filter: LessonFilter,
-        tag_id: Option<&str>,
-        search_query: Option<&str>,
-    ) -> Result<Vec<LessonSummary>, DbError> {
+    pub fn list_lessons(&self, input: ListLessonsInput) -> Result<Vec<LessonSummary>, DbError> {
         let mut sql = String::from(
             "SELECT l.id, l.title, l.aims_markdown, l.cover_asset_id, l.created_at, l.updated_at
              FROM lessons l",
@@ -332,15 +338,15 @@ impl Database {
         let mut conditions: Vec<String> = Vec::new();
         let mut bind_values: Vec<Value> = Vec::new();
 
-        match filter {
-            LessonFilter::All => {}
-            LessonFilter::Unassigned => {
+        match input.filter {
+            NavSelection::All => {}
+            NavSelection::Unassigned => {
                 conditions.push(
                     "NOT EXISTS (SELECT 1 FROM lesson_themes lt WHERE lt.lesson_id = l.id)"
                         .to_string(),
                 );
             }
-            LessonFilter::Theme { theme_id } => {
+            NavSelection::Theme { theme_id } => {
                 bind_values.push(Value::Text(theme_id));
                 let idx = bind_values.len();
                 conditions.push(format!(
@@ -349,7 +355,7 @@ impl Database {
             }
         }
 
-        if let Some(tid) = tag_id {
+        if let Some(tid) = input.tag_id.as_deref() {
             bind_values.push(Value::Text(tid.to_string()));
             let idx = bind_values.len();
             conditions.push(format!(
@@ -357,7 +363,12 @@ impl Database {
             ));
         }
 
-        if let Some(trimmed) = search_query.map(str::trim).filter(|q| !q.is_empty()) {
+        if let Some(trimmed) = input
+            .search_query
+            .as_deref()
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+        {
             let pattern = escape_like_pattern(&trimmed.to_lowercase());
             bind_values.push(Value::Text(pattern));
             let idx = bind_values.len();
@@ -490,7 +501,7 @@ impl Database {
                     "Cover Asset must be linked to the same Lesson.".to_string(),
                 ));
             }
-            if !is_visual_kind(&asset.kind) {
+            if !asset.kind.is_visual() {
                 return Err(DbError::Validation(
                     "Only image and PDF Assets can be set as a Lesson cover.".to_string(),
                 ));
@@ -525,7 +536,7 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::CreateThemeInput;
+    use crate::db::{AssetKind, CreateThemeInput};
 
     #[test]
     fn creates_lesson_prelinked_to_themes_or_unassigned_and_lists_by_filter() {
@@ -568,36 +579,37 @@ mod tests {
         assert!(draft.summary.theme_ids.is_empty());
 
         let all = db
-            .list_lessons(LessonFilter::All, None, None)
+            .list_lessons(ListLessonsInput::default())
             .expect("list all");
         assert_eq!(all.len(), 2);
 
         let unassigned = db
-            .list_lessons(LessonFilter::Unassigned, None, None)
+            .list_lessons(ListLessonsInput {
+                filter: NavSelection::Unassigned,
+                ..Default::default()
+            })
             .expect("list unassigned");
         assert_eq!(unassigned.len(), 1);
         assert_eq!(unassigned[0].id, draft.summary.id);
 
         let in_senses = db
-            .list_lessons(
-                LessonFilter::Theme {
+            .list_lessons(ListLessonsInput {
+                filter: NavSelection::Theme {
                     theme_id: senses.id.clone(),
                 },
-                None,
-                None,
-            )
+                ..Default::default()
+            })
             .expect("list senses");
         assert_eq!(in_senses.len(), 1);
         assert_eq!(in_senses[0].id, listening.summary.id);
 
         let in_music = db
-            .list_lessons(
-                LessonFilter::Theme {
+            .list_lessons(ListLessonsInput {
+                filter: NavSelection::Theme {
                     theme_id: music.id.clone(),
                 },
-                None,
-                None,
-            )
+                ..Default::default()
+            })
             .expect("list music");
         assert_eq!(in_music.len(), 1);
         assert_eq!(in_music[0].id, listening.summary.id);
@@ -752,14 +764,17 @@ mod tests {
         db.delete_theme(&weather.id).expect("delete weather");
 
         let all = db
-            .list_lessons(LessonFilter::All, None, None)
+            .list_lessons(ListLessonsInput::default())
             .expect("list all");
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].id, lesson.summary.id);
         assert!(all[0].theme_ids.is_empty());
 
         let unassigned = db
-            .list_lessons(LessonFilter::Unassigned, None, None)
+            .list_lessons(ListLessonsInput {
+                filter: NavSelection::Unassigned,
+                ..Default::default()
+            })
             .expect("list unassigned");
         assert_eq!(unassigned.len(), 1);
         assert_eq!(unassigned[0].id, lesson.summary.id);
@@ -780,7 +795,7 @@ mod tests {
             .expect("delete lesson");
 
         assert!(db
-            .list_lessons(LessonFilter::All, None, None)
+            .list_lessons(ListLessonsInput::default())
             .expect("list all")
             .is_empty());
         assert!(matches!(
@@ -842,7 +857,7 @@ mod tests {
             filename: Some("nature_sounds_track.mp3".to_string()),
             relative_path: Some("assets/a-l1/nature_sounds_track.mp3".to_string()),
             mime_type: "audio/mpeg".to_string(),
-            kind: "audio".to_string(),
+            kind: AssetKind::Audio,
             size_bytes: 2048,
             theme_ids: vec![senses.id.clone()],
             tag_names: vec![],
@@ -874,7 +889,7 @@ mod tests {
             filename: Some("cloud_template_a4.pdf".to_string()),
             relative_path: Some("assets/a-l2/cloud_template_a4.pdf".to_string()),
             mime_type: "application/pdf".to_string(),
-            kind: "pdf".to_string(),
+            kind: AssetKind::Pdf,
             size_bytes: 4096,
             theme_ids: vec![weather.id.clone()],
             tag_names: vec![],
@@ -900,7 +915,7 @@ mod tests {
             filename: Some("notes\\guide.txt".to_string()),
             relative_path: Some("assets/a-l3/notes_guide.txt".to_string()),
             mime_type: "text/plain".to_string(),
-            kind: "other".to_string(),
+            kind: AssetKind::Other,
             size_bytes: 128,
             theme_ids: vec![],
             tag_names: vec![],
@@ -910,29 +925,41 @@ mod tests {
 
         // Empty or whitespace search returns all lessons
         assert_eq!(
-            db.list_lessons(LessonFilter::All, None, Some("   "))
-                .expect("whitespace search")
-                .len(),
+            db.list_lessons(ListLessonsInput {
+                search_query: Some("   ".to_string()),
+                ..Default::default()
+            })
+            .expect("whitespace search")
+            .len(),
             3
         );
 
         // 1. Match by title (case-insensitive)
         let by_title = db
-            .list_lessons(LessonFilter::All, None, Some("listening walk"))
+            .list_lessons(ListLessonsInput {
+                search_query: Some("listening walk".to_string()),
+                ..Default::default()
+            })
             .expect("search title");
         assert_eq!(by_title.len(), 1);
         assert_eq!(by_title[0].id, l1.summary.id);
 
         // 2. Match by aims_markdown (case-insensitive)
         let by_aims = db
-            .list_lessons(LessonFilter::All, None, Some("CUMULUS"))
+            .list_lessons(ListLessonsInput {
+                search_query: Some("CUMULUS".to_string()),
+                ..Default::default()
+            })
             .expect("search aims");
         assert_eq!(by_aims.len(), 1);
         assert_eq!(by_aims[0].id, l2.summary.id);
 
         // 3. Match by Prop label — l1 has TWO matching props, must be deduplicated to 1 row
         let by_prop = db
-            .list_lessons(LessonFilter::All, None, Some("tambourine"))
+            .list_lessons(ListLessonsInput {
+                search_query: Some("tambourine".to_string()),
+                ..Default::default()
+            })
             .expect("search prop");
         assert_eq!(by_prop.len(), 2);
         let prop_ids: Vec<&str> = by_prop.iter().map(|l| l.id.as_str()).collect();
@@ -941,74 +968,92 @@ mod tests {
 
         // 4. Match by Tag name
         let by_tag = db
-            .list_lessons(LessonFilter::All, None, Some("craft"))
+            .list_lessons(ListLessonsInput {
+                search_query: Some("craft".to_string()),
+                ..Default::default()
+            })
             .expect("search tag");
         assert_eq!(by_tag.len(), 1);
         assert_eq!(by_tag[0].id, l2.summary.id);
 
         // 5. Match by Asset filename
         let by_asset = db
-            .list_lessons(LessonFilter::All, None, Some("template_a4.PDF"))
+            .list_lessons(ListLessonsInput {
+                search_query: Some("template_a4.PDF".to_string()),
+                ..Default::default()
+            })
             .expect("search asset");
         assert_eq!(by_asset.len(), 1);
         assert_eq!(by_asset[0].id, l2.summary.id);
 
         // SQL LIKE wildcard escaping: %, _, and \ must match literally
         let literal_percent = db
-            .list_lessons(LessonFilter::All, None, Some("100%"))
+            .list_lessons(ListLessonsInput {
+                search_query: Some("100%".to_string()),
+                ..Default::default()
+            })
             .expect("search literal %");
         assert_eq!(literal_percent.len(), 1);
         assert_eq!(literal_percent[0].id, l1.summary.id);
 
         let literal_underscore = db
-            .list_lessons(LessonFilter::All, None, Some("rain_drops"))
+            .list_lessons(ListLessonsInput {
+                search_query: Some("rain_drops".to_string()),
+                ..Default::default()
+            })
             .expect("search literal _");
         assert_eq!(literal_underscore.len(), 1);
         assert_eq!(literal_underscore[0].id, l1.summary.id);
 
         // Underscore should NOT act as single-char wildcard matching "rainXdrops"
         let non_matching_underscore = db
-            .list_lessons(LessonFilter::All, None, Some("cloud_collage"))
+            .list_lessons(ListLessonsInput {
+                search_query: Some("cloud_collage".to_string()),
+                ..Default::default()
+            })
             .expect("underscore is literal");
         assert!(non_matching_underscore.is_empty());
 
         let literal_backslash = db
-            .list_lessons(LessonFilter::All, None, Some("notes\\guide"))
+            .list_lessons(ListLessonsInput {
+                search_query: Some("notes\\guide".to_string()),
+                ..Default::default()
+            })
             .expect("search literal backslash");
         assert_eq!(literal_backslash.len(), 1);
         assert_eq!(literal_backslash[0].id, l3.summary.id);
 
         // Compose search + Theme filter
         let in_weather_tambourine = db
-            .list_lessons(
-                LessonFilter::Theme {
+            .list_lessons(ListLessonsInput {
+                filter: NavSelection::Theme {
                     theme_id: weather.id.clone(),
                 },
-                None,
-                Some("tambourine"),
-            )
+                tag_id: None,
+                search_query: Some("tambourine".to_string()),
+            })
             .expect("search in weather");
         assert!(in_weather_tambourine.is_empty());
 
         let in_senses_tambourine = db
-            .list_lessons(
-                LessonFilter::Theme {
+            .list_lessons(ListLessonsInput {
+                filter: NavSelection::Theme {
                     theme_id: senses.id.clone(),
                 },
-                None,
-                Some("tambourine"),
-            )
+                tag_id: None,
+                search_query: Some("tambourine".to_string()),
+            })
             .expect("search in senses");
         assert_eq!(in_senses_tambourine.len(), 1);
         assert_eq!(in_senses_tambourine[0].id, l1.summary.id);
 
         // Compose search + Unassigned + Tag filter
         let unassigned_songs_scarves = db
-            .list_lessons(
-                LessonFilter::Unassigned,
-                Some(&songs_tag_id),
-                Some("scarves"),
-            )
+            .list_lessons(ListLessonsInput {
+                filter: NavSelection::Unassigned,
+                tag_id: Some(songs_tag_id),
+                search_query: Some("scarves".to_string()),
+            })
             .expect("search unassigned + tag");
         assert_eq!(unassigned_songs_scarves.len(), 1);
         assert_eq!(unassigned_songs_scarves[0].id, l3.summary.id);
@@ -1045,7 +1090,7 @@ mod tests {
                 filename: Some("song.mp3".to_string()),
                 relative_path: Some("assets/a-audio/song.mp3".to_string()),
                 mime_type: "audio/mpeg".to_string(),
-                kind: "audio".to_string(),
+                kind: AssetKind::Audio,
                 size_bytes: 1000,
                 theme_ids: vec![],
                 tag_names: vec![],
@@ -1069,7 +1114,7 @@ mod tests {
                 filename: Some("worksheet.pdf".to_string()),
                 relative_path: Some("assets/a-pdf/worksheet.pdf".to_string()),
                 mime_type: "application/pdf".to_string(),
-                kind: "pdf".to_string(),
+                kind: AssetKind::Pdf,
                 size_bytes: 2048,
                 theme_ids: vec![],
                 tag_names: vec![],
@@ -1084,7 +1129,7 @@ mod tests {
                 filename: Some("flashcard.png".to_string()),
                 relative_path: Some("assets/a-img/flashcard.png".to_string()),
                 mime_type: "image/png".to_string(),
-                kind: "image".to_string(),
+                kind: AssetKind::Image,
                 size_bytes: 4096,
                 theme_ids: vec![],
                 tag_names: vec![],
@@ -1099,7 +1144,7 @@ mod tests {
                 filename: Some("other.png".to_string()),
                 relative_path: Some("assets/a-other/other.png".to_string()),
                 mime_type: "image/png".to_string(),
-                kind: "image".to_string(),
+                kind: AssetKind::Image,
                 size_bytes: 512,
                 theme_ids: vec![],
                 tag_names: vec![],
@@ -1111,7 +1156,7 @@ mod tests {
         assert_eq!(detail.summary.cover_asset_id, None);
         assert_eq!(detail.summary.cover_asset.as_ref().map(|a| a.id.as_str()), Some(pdf.id.as_str()));
 
-        let listed = db.list_lessons(LessonFilter::All, None, None).expect("list all");
+        let listed = db.list_lessons(ListLessonsInput::default()).expect("list all");
         let listed_lesson = listed.iter().find(|l| l.id == lesson.summary.id).expect("found");
         assert_eq!(listed_lesson.cover_asset.as_ref().map(|a| a.id.as_str()), Some(pdf.id.as_str()));
 
@@ -1143,7 +1188,7 @@ mod tests {
             Some(img.id.as_str())
         );
 
-        let listed_after = db.list_lessons(LessonFilter::All, None, None).expect("list all");
+        let listed_after = db.list_lessons(ListLessonsInput::default()).expect("list all");
         let listed_lesson = listed_after.iter().find(|l| l.id == lesson.summary.id).expect("found");
         assert_eq!(listed_lesson.cover_asset_id.as_deref(), Some(img.id.as_str()));
         assert_eq!(listed_lesson.cover_asset.as_ref().map(|a| a.id.as_str()), Some(img.id.as_str()));
@@ -1203,7 +1248,7 @@ mod tests {
             filename: Some("scan_99.pdf".to_string()),
             relative_path: Some("assets/a-file/scan_99.pdf".to_string()),
             mime_type: "application/pdf".to_string(),
-            kind: "pdf".to_string(),
+            kind: AssetKind::Pdf,
             size_bytes: 512,
             theme_ids: vec![],
             tag_names: vec![],
@@ -1219,7 +1264,7 @@ mod tests {
             filename: None,
             relative_path: None,
             mime_type: "text/markdown".to_string(),
-            kind: "text".to_string(),
+            kind: AssetKind::Text,
             size_bytes: 0,
             theme_ids: vec![],
             tag_names: vec![],
@@ -1229,28 +1274,40 @@ mod tests {
 
         // Match by renamed file Asset display title (with literal %)
         let by_file_title = db
-            .list_lessons(LessonFilter::All, None, Some("origami star 100%"))
+            .list_lessons(ListLessonsInput {
+                search_query: Some("origami star 100%".to_string()),
+                ..Default::default()
+            })
             .expect("search by file asset title");
         assert_eq!(by_file_title.len(), 1);
         assert_eq!(by_file_title[0].id, l_file.summary.id);
 
         // Match by file Asset notes_markdown (with literal _)
         let by_file_notes = db
-            .list_lessons(LessonFilter::All, None, Some("gold_foil"))
+            .list_lessons(ListLessonsInput {
+                search_query: Some("gold_foil".to_string()),
+                ..Default::default()
+            })
             .expect("search by file asset notes");
         assert_eq!(by_file_notes.len(), 1);
         assert_eq!(by_file_notes[0].id, l_file.summary.id);
 
         // Match by text-only Asset title
         let by_text_title = db
-            .list_lessons(LessonFilter::All, None, Some("freeze dance"))
+            .list_lessons(ListLessonsInput {
+                search_query: Some("freeze dance".to_string()),
+                ..Default::default()
+            })
             .expect("search by text asset title");
         assert_eq!(by_text_title.len(), 1);
         assert_eq!(by_text_title[0].id, l_text.summary.id);
 
         // Match by text-only Asset notes_markdown
         let by_text_notes = db
-            .list_lessons(LessonFilter::All, None, Some("sleigh bells"))
+            .list_lessons(ListLessonsInput {
+                search_query: Some("sleigh bells".to_string()),
+                ..Default::default()
+            })
             .expect("search by text asset notes");
         assert_eq!(by_text_notes.len(), 1);
         assert_eq!(by_text_notes[0].id, l_text.summary.id);
@@ -1301,7 +1358,7 @@ mod tests {
                 filename: None,
                 relative_path: None,
                 mime_type: "text/markdown".to_string(),
-                kind: "text".to_string(),
+                kind: AssetKind::Text,
                 size_bytes: 0,
                 theme_ids: vec![christmas.id.clone(), winter.id.clone()],
                 tag_names: vec![],
@@ -1316,7 +1373,7 @@ mod tests {
                 filename: Some("tree.pdf".to_string()),
                 relative_path: Some("assets/a-pdf/tree.pdf".to_string()),
                 mime_type: "application/pdf".to_string(),
-                kind: "pdf".to_string(),
+                kind: AssetKind::Pdf,
                 size_bytes: 500,
                 theme_ids: vec![christmas.id.clone(), winter.id.clone(), music.id.clone()],
                 tag_names: vec![],
@@ -1331,7 +1388,7 @@ mod tests {
                 filename: Some("star.png".to_string()),
                 relative_path: Some("assets/a-img/star.png".to_string()),
                 mime_type: "image/png".to_string(),
-                kind: "image".to_string(),
+                kind: AssetKind::Image,
                 size_bytes: 800,
                 theme_ids: vec![christmas.id.clone()],
                 tag_names: vec![],
@@ -1360,22 +1417,32 @@ mod tests {
 
         // Rejects empty asset_ids
         assert!(matches!(
-            db.create_lesson_from_assets(&[], None),
+            db.create_lesson_from_assets(CreateLessonFromAssetsInput {
+                asset_ids: vec![],
+                theme_ids: None,
+            }),
             Err(DbError::Validation(_))
         ));
 
         // Rejects missing asset_id
         assert!(matches!(
-            db.create_lesson_from_assets(&["nonexistent".to_string()], None),
+            db.create_lesson_from_assets(CreateLessonFromAssetsInput {
+                asset_ids: vec!["nonexistent".to_string()],
+                theme_ids: None,
+            }),
             Err(DbError::NotFound(_))
         ));
 
         // 1. Explicit theme_ids: preserves selection order, auto-selects first visual Asset as cover, copies union of tags
         let explicit_lesson = db
-            .create_lesson_from_assets(
-                &[text_game.id.clone(), img_craft.id.clone(), pdf_sheet.id.clone()],
-                Some(&[winter.id.clone()]),
-            )
+            .create_lesson_from_assets(CreateLessonFromAssetsInput {
+                asset_ids: vec![
+                    text_game.id.clone(),
+                    img_craft.id.clone(),
+                    pdf_sheet.id.clone(),
+                ],
+                theme_ids: Some(vec![winter.id.clone()]),
+            })
             .expect("create with explicit theme");
 
         assert_eq!(explicit_lesson.summary.title, DEFAULT_LESSON_TITLE);
@@ -1417,7 +1484,10 @@ mod tests {
 
         // 2. Unspecified theme_ids (None -> "All" scope): computes intersection of Themes across selected Assets
         let shared_lesson = db
-            .create_lesson_from_assets(&[text_game.id.clone(), pdf_sheet.id.clone()], None)
+            .create_lesson_from_assets(CreateLessonFromAssetsInput {
+                asset_ids: vec![text_game.id.clone(), pdf_sheet.id.clone()],
+                theme_ids: None,
+            })
             .expect("create with shared themes");
         assert_eq!(
             shared_lesson.summary.theme_ids,
@@ -1428,9 +1498,12 @@ mod tests {
             Some(pdf_sheet.id.as_str())
         );
 
-        // 3. Explicit empty theme_ids (Some(&[]) -> "Unassigned" scope): stays Unassigned
+        // 3. Explicit empty theme_ids (Some(vec![]) -> "Unassigned" scope): stays Unassigned
         let unassigned_lesson = db
-            .create_lesson_from_assets(&[text_game.id.clone()], Some(&[]))
+            .create_lesson_from_assets(CreateLessonFromAssetsInput {
+                asset_ids: vec![text_game.id.clone()],
+                theme_ids: Some(vec![]),
+            })
             .expect("create unassigned");
         assert!(unassigned_lesson.summary.theme_ids.is_empty());
         assert_eq!(unassigned_lesson.summary.cover_asset_id, None);

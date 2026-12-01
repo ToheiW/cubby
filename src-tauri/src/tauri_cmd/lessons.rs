@@ -1,19 +1,24 @@
 use tauri::State;
 
 use crate::db::{
-    CreateLessonInput, LessonDetail, LessonFilter, LessonSummary, UpdateLessonInput,
+    CreateLessonFromAssetsInput, CreateLessonInput, LessonDetail, LessonSummary, ListLessonsInput,
+    UpdateLessonInput,
 };
-use crate::tauri_cmd::AppState;
+use crate::tauri_cmd::{AppState, LegacyNavSelection};
 
 #[tauri::command]
 pub fn list_lessons(
     state: State<'_, AppState>,
-    filter: LessonFilter,
+    filter: LegacyNavSelection,
     tag_id: Option<String>,
     search_query: Option<String>,
 ) -> Result<Vec<LessonSummary>, String> {
     state.with_vault(|vault| {
-        vault.list_lessons(filter, tag_id.as_deref(), search_query.as_deref())
+        vault.list_lessons(ListLessonsInput {
+            filter: filter.into(),
+            tag_id,
+            search_query,
+        })
     })
 }
 
@@ -37,7 +42,12 @@ pub fn create_lesson_from_assets(
     asset_ids: Vec<String>,
     theme_ids: Option<Vec<String>>,
 ) -> Result<LessonDetail, String> {
-    state.with_vault_mut(|vault| vault.create_lesson_from_assets(&asset_ids, theme_ids.as_deref()))
+    state.with_vault_mut(|vault| {
+        vault.create_lesson_from_assets(CreateLessonFromAssetsInput {
+            asset_ids,
+            theme_ids,
+        })
+    })
 }
 
 #[tauri::command]

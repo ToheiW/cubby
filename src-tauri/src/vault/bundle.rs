@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::db::{Asset, LessonDetail};
+use crate::db::{Asset, AssetKind, LessonDetail};
 use crate::vault::assets::split_filename;
 use crate::vault::{Vault, VaultError};
 
@@ -238,7 +238,7 @@ fn build_lesson_notes(lesson: &LessonDetail, theme_names: &HashMap<String, Strin
     let notable_assets: Vec<&Asset> = lesson
         .assets
         .iter()
-        .filter(|asset| asset.kind == "text" || !asset.notes_markdown.trim().is_empty())
+        .filter(|asset| asset.kind == AssetKind::Text || !asset.notes_markdown.trim().is_empty())
         .collect();
 
     if !notable_assets.is_empty() {
@@ -246,7 +246,7 @@ fn build_lesson_notes(lesson: &LessonDetail, theme_names: &HashMap<String, Strin
         lines.push("-----------------------".to_string());
         for asset in notable_assets {
             let heading = match asset.filename.as_deref() {
-                Some(filename) if asset.kind != "text" && asset.title != filename => {
+                Some(filename) if asset.kind != AssetKind::Text && asset.title != filename => {
                     format!("### {} ({filename})", asset.title)
                 }
                 _ => format!("### {}", asset.title),
@@ -315,7 +315,7 @@ impl Vault {
             total_bytes += NOMINAL_TEXT_OVERHEAD_PER_LESSON_BYTES;
 
             for asset in &detail.assets {
-                if asset.kind == "text" {
+                if asset.kind == AssetKind::Text {
                     let content_bytes = (asset.title.len() + asset.notes_markdown.len()) as u64;
                     total_bytes += content_bytes.max(NOMINAL_TEXT_ASSET_OVERHEAD_BYTES);
                     continue;
@@ -416,7 +416,7 @@ impl Vault {
                 used_asset_names.insert(LESSON_NOTES_FILENAME.to_lowercase());
 
                 for asset in &lesson.assets {
-                    if asset.kind == "text" {
+                    if asset.kind == AssetKind::Text {
                         continue;
                     }
                     let Some(ref relative_path) = asset.relative_path else {
@@ -913,7 +913,7 @@ mod tests {
                 filename: None,
                 relative_path: None,
                 mime_type: "text/markdown".to_string(),
-                kind: "text".to_string(),
+                kind: AssetKind::Text,
                 size_bytes: 0,
                 theme_ids: vec![],
                 tag_names: vec![],
@@ -944,7 +944,7 @@ mod tests {
                 filename: None,
                 relative_path: None,
                 mime_type: "text/markdown".to_string(),
-                kind: "text".to_string(),
+                kind: AssetKind::Text,
                 size_bytes: 0,
                 theme_ids: vec![],
                 tag_names: vec![],
@@ -1014,7 +1014,7 @@ mod tests {
                 filename: None,
                 relative_path: None,
                 mime_type: "text/markdown".to_string(),
-                kind: "text".to_string(),
+                kind: AssetKind::Text,
                 size_bytes: 0,
                 theme_ids: vec![],
                 tag_names: vec![],
@@ -1032,7 +1032,7 @@ mod tests {
                 filename: None,
                 relative_path: None,
                 mime_type: "text/markdown".to_string(),
-                kind: "text".to_string(),
+                kind: AssetKind::Text,
                 size_bytes: 0,
                 theme_ids: vec![],
                 tag_names: vec![],
@@ -1244,7 +1244,7 @@ mod tests {
                 filename: None,
                 relative_path: None,
                 mime_type: "text/markdown".to_string(),
-                kind: "text".to_string(),
+                kind: AssetKind::Text,
                 size_bytes: 0,
                 theme_ids: vec![],
                 tag_names: vec![],

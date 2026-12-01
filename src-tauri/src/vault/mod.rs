@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::db::{
-    CreateLessonInput, CreateThemeInput, Database, DbError, LessonDetail, LessonFilter,
-    LessonSummary, PropItem, Tag, Theme, UpdateLessonInput, UpdateThemeInput,
+    CreateLessonInput, CreateThemeInput, Database, DbError, LessonDetail, LessonSummary,
+    ListLessonsInput, PropItem, Tag, Theme, UpdateLessonInput, UpdateThemeInput,
 };
 use crate::vault::trash::{SystemTrashAdapter, TrashAdapter, TrashError};
 
@@ -183,13 +183,8 @@ impl Vault {
         Ok(self.db.delete_theme(id)?)
     }
 
-    pub fn list_lessons(
-        &self,
-        filter: LessonFilter,
-        tag_id: Option<&str>,
-        search_query: Option<&str>,
-    ) -> Result<Vec<LessonSummary>, VaultError> {
-        let mut summaries = self.db.list_lessons(filter, tag_id, search_query)?;
+    pub fn list_lessons(&self, input: ListLessonsInput) -> Result<Vec<LessonSummary>, VaultError> {
+        let mut summaries = self.db.list_lessons(input)?;
         for summary in &mut summaries {
             if let Some(ref mut cover) = summary.cover_asset {
                 self.hydrate_asset(cover);
@@ -283,6 +278,7 @@ impl Vault {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::NavSelection;
     use crate::vault::config::VaultConfigStore;
     use tempfile::TempDir;
 
@@ -639,13 +635,13 @@ mod tests {
 
             // Filtered query through Vault
             let filtered = vault
-                .list_lessons(
-                    LessonFilter::Theme {
+                .list_lessons(ListLessonsInput {
+                    filter: NavSelection::Theme {
                         theme_id: theme.id.clone(),
                     },
-                    Some(&craft_id),
-                    None,
-                )
+                    tag_id: Some(craft_id.clone()),
+                    search_query: None,
+                })
                 .expect("list filtered");
             assert_eq!(filtered.len(), 1);
             assert_eq!(filtered[0].id, lesson_a.summary.id);
@@ -668,7 +664,10 @@ mod tests {
         assert_eq!(persisted_tags[0].name, "Craft");
 
         let craft_lessons = reopened
-            .list_lessons(LessonFilter::All, Some(&craft_tag_id), None)
+            .list_lessons(ListLessonsInput {
+                tag_id: Some(craft_tag_id),
+                ..Default::default()
+            })
             .expect("list craft lessons");
         assert_eq!(craft_lessons.len(), 2);
         let ids: Vec<&str> = craft_lessons.iter().map(|l| l.id.as_str()).collect();
@@ -717,7 +716,7 @@ mod tests {
         assert_eq!(fetched.summary.aims_markdown, markdown);
 
         let listed = reopened
-            .list_lessons(LessonFilter::All, None, None)
+            .list_lessons(ListLessonsInput::default())
             .expect("list lessons");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].aims_markdown, markdown);
@@ -884,51 +883,57 @@ mod tests {
 
         // Match by imported Asset filename
         let by_asset = reopened
-            .list_lessons(LessonFilter::All, None, Some("flashcards.pdf"))
+            .list_lessons(ListLessonsInput {
+                search_query: Some("flashcards.pdf".to_string()),
+                ..Default::default()
+            })
             .expect("search asset");
         assert_eq!(by_asset.len(), 1);
         assert_eq!(by_asset[0].id, l2_id);
 
         // Match across multiple fields (prop + tag + asset filename all contain "tambourin") without duplicates
         let by_tambourin = reopened
-            .list_lessons(LessonFilter::All, None, Some("TAMBOURIN"))
+            .list_lessons(ListLessonsInput {
+                search_query: Some("TAMBOURIN".to_string()),
+                ..Default::default()
+            })
             .expect("search tambourin");
         assert_eq!(by_tambourin.len(), 1);
         assert_eq!(by_tambourin[0].id, l1_id);
 
         // Match by aims_markdown scoped to Theme
         let scoped_aims = reopened
-            .list_lessons(
-                LessonFilter::Theme {
+            .list_lessons(ListLessonsInput {
+                filter: NavSelection::Theme {
                     theme_id: weather_id.clone(),
                 },
-                None,
-                Some("yellow paper"),
-            )
+                tag_id: None,
+                search_query: Some("yellow paper".to_string()),
+            })
             .expect("search weather aims");
         assert_eq!(scoped_aims.len(), 1);
         assert_eq!(scoped_aims[0].id, l2_id);
 
         // Scoped to wrong Theme returns empty, while Theme + Tag + search returns exact match
         assert!(reopened
-            .list_lessons(
-                LessonFilter::Theme {
+            .list_lessons(ListLessonsInput {
+                filter: NavSelection::Theme {
                     theme_id: weather_id,
                 },
-                Some(&songs_tag_id),
-                Some("rhythm"),
-            )
+                tag_id: Some(songs_tag_id.clone()),
+                search_query: Some("rhythm".to_string()),
+            })
             .expect("wrong theme")
             .is_empty());
 
         let exact = reopened
-            .list_lessons(
-                LessonFilter::Theme {
+            .list_lessons(ListLessonsInput {
+                filter: NavSelection::Theme {
                     theme_id: senses_id,
                 },
-                Some(&songs_tag_id),
-                Some("rhythm"),
-            )
+                tag_id: Some(songs_tag_id),
+                search_query: Some("rhythm".to_string()),
+            })
             .expect("exact theme + tag + search");
         assert_eq!(exact.len(), 1);
         assert_eq!(exact[0].id, l1_id);
