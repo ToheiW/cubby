@@ -196,12 +196,6 @@ impl Vault {
     }
 
     #[cfg(test)]
-    #[allow(dead_code)]
-    fn conn_mut(&mut self) -> &mut Connection {
-        &mut self.conn
-    }
-
-    #[cfg(test)]
     fn migration_version(&self) -> Result<i64, VaultError> {
         let version = self.conn.query_row(
             "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",

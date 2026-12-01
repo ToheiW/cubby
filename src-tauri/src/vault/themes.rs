@@ -1,5 +1,5 @@
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use uuid::Uuid;
@@ -67,90 +67,41 @@ fn normalize_or_default(value: &str, fallback: &str) -> String {
     }
 }
 
-pub(crate) fn list_themes_on_conn(conn: &Connection) -> Result<Vec<Theme>, VaultError> {
-    let mut stmt = conn.prepare(
-        "SELECT t.id, t.name, t.icon, t.color, t.sort_order,
-                (SELECT COUNT(*) FROM lesson_themes lt WHERE lt.theme_id = t.id) AS lesson_count,
-                (SELECT COUNT(*) FROM asset_themes at WHERE at.theme_id = t.id) AS asset_count,
-                t.created_at, t.updated_at
-         FROM themes t
-         ORDER BY t.sort_order ASC, t.created_at ASC",
-    )?;
-
-    let rows = stmt.query_map([], |row| {
-        let lesson_count: i64 = row.get(5)?;
-        let asset_count: i64 = row.get(6)?;
-        Ok(Theme {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            icon: row.get(2)?,
-            color: row.get(3)?,
-            sort_order: row.get(4)?,
-            lesson_count: lesson_count as usize,
-            asset_count: asset_count as usize,
-            created_at: row.get(7)?,
-            updated_at: row.get(8)?,
-        })
-    })?;
-
-    let mut themes = Vec::new();
-    for row in rows {
-        themes.push(row?);
-    }
-    Ok(themes)
-}
-
-pub(crate) fn create_theme_on_conn(
-    conn: &Connection,
-    input: CreateThemeInput,
-) -> Result<Theme, VaultError> {
-    let name = normalize_name(&input.name)?;
-    let icon = normalize_or_default(&input.icon, DEFAULT_ICON);
-    let color = normalize_or_default(&input.color, DEFAULT_COLOR);
-    let id = Uuid::new_v4().to_string();
-    let now = Utc::now().to_rfc3339();
-
-    let next_order: i64 = conn.query_row(
-        "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM themes",
-        [],
-        |row| row.get(0),
-    )?;
-
-    conn.execute(
-        "INSERT INTO themes (id, name, icon, color, sort_order, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![id, name, icon, color, next_order, now, now],
-    )?;
-
-    Ok(Theme {
-        id,
-        name,
-        icon,
-        color,
-        sort_order: next_order,
-        lesson_count: 0,
-        asset_count: 0,
-        created_at: now.clone(),
-        updated_at: now,
-    })
-}
-
-pub(crate) fn delete_theme_on_conn(conn: &Connection, id: &str) -> Result<(), VaultError> {
-    let changed = conn.execute("DELETE FROM themes WHERE id = ?1", params![id])?;
-
-    if changed == 0 {
-        return Err(VaultError::NotFound(format!("Theme not found: {id}")));
-    }
-
-    Ok(())
-}
-
 impl Vault {
     pub fn list_themes(&self) -> Result<Vec<Theme>, VaultError> {
-        list_themes_on_conn(&self.conn)
+        let mut stmt = self.conn.prepare(
+            "SELECT t.id, t.name, t.icon, t.color, t.sort_order,
+                    (SELECT COUNT(*) FROM lesson_themes lt WHERE lt.theme_id = t.id) AS lesson_count,
+                    (SELECT COUNT(*) FROM asset_themes at WHERE at.theme_id = t.id) AS asset_count,
+                    t.created_at, t.updated_at
+             FROM themes t
+             ORDER BY t.sort_order ASC, t.created_at ASC",
+        )?;
+
+        let rows = stmt.query_map([], |row| {
+            let lesson_count: i64 = row.get(5)?;
+            let asset_count: i64 = row.get(6)?;
+            Ok(Theme {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                icon: row.get(2)?,
+                color: row.get(3)?,
+                sort_order: row.get(4)?,
+                lesson_count: lesson_count as usize,
+                asset_count: asset_count as usize,
+                created_at: row.get(7)?,
+                updated_at: row.get(8)?,
+            })
+        })?;
+
+        let mut themes = Vec::new();
+        for row in rows {
+            themes.push(row?);
+        }
+        Ok(themes)
     }
 
-    pub(super) fn get_theme(&self, id: &str) -> Result<Option<Theme>, VaultError> {
+    fn get_theme(&self, id: &str) -> Result<Option<Theme>, VaultError> {
         self.conn
             .query_row(
                 "SELECT t.id, t.name, t.icon, t.color, t.sort_order,
@@ -181,7 +132,35 @@ impl Vault {
     }
 
     pub fn create_theme(&self, input: CreateThemeInput) -> Result<Theme, VaultError> {
-        create_theme_on_conn(&self.conn, input)
+        let name = normalize_name(&input.name)?;
+        let icon = normalize_or_default(&input.icon, DEFAULT_ICON);
+        let color = normalize_or_default(&input.color, DEFAULT_COLOR);
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+
+        let next_order: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM themes",
+            [],
+            |row| row.get(0),
+        )?;
+
+        self.conn.execute(
+            "INSERT INTO themes (id, name, icon, color, sort_order, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, name, icon, color, next_order, now, now],
+        )?;
+
+        Ok(Theme {
+            id,
+            name,
+            icon,
+            color,
+            sort_order: next_order,
+            lesson_count: 0,
+            asset_count: 0,
+            created_at: now.clone(),
+            updated_at: now,
+        })
     }
 
     pub fn update_theme(&self, input: UpdateThemeInput) -> Result<Theme, VaultError> {
@@ -245,7 +224,15 @@ impl Vault {
     }
 
     pub fn delete_theme(&self, id: &str) -> Result<(), VaultError> {
-        delete_theme_on_conn(&self.conn, id)
+        let changed = self
+            .conn
+            .execute("DELETE FROM themes WHERE id = ?1", params![id])?;
+
+        if changed == 0 {
+            return Err(VaultError::NotFound(format!("Theme not found: {id}")));
+        }
+
+        Ok(())
     }
 }
 

@@ -1,11 +1,10 @@
 use chrono::Utc;
-use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension};
+use rusqlite::{params, params_from_iter, types::Value, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use uuid::Uuid;
 
-use super::props::list_props_on_conn;
-use super::tags::{list_lesson_tags_on_conn, prune_orphan_tags};
+use super::tags::prune_orphan_tags;
 use super::{Asset, NavSelection, PropItem, Tag, Vault, VaultError};
 
 const DEFAULT_LESSON_TITLE: &str = "Untitled Lesson";
@@ -96,7 +95,7 @@ fn normalize_update_title(title: &str) -> Result<String, VaultError> {
     Ok(trimmed.to_string())
 }
 
-pub(crate) fn pick_cover_asset(assets: &[Asset], cover_asset_id: Option<&str>) -> Option<Asset> {
+fn pick_cover_asset(assets: &[Asset], cover_asset_id: Option<&str>) -> Option<Asset> {
     if let Some(explicit_id) = cover_asset_id {
         if let Some(found) = assets
             .iter()
@@ -111,7 +110,7 @@ pub(crate) fn pick_cover_asset(assets: &[Asset], cover_asset_id: Option<&str>) -
         .cloned()
 }
 
-pub(crate) fn dedup_ids(ids: &[String]) -> Vec<String> {
+pub(super) fn dedup_ids(ids: &[String]) -> Vec<String> {
     let mut unique = Vec::with_capacity(ids.len());
     for id in ids {
         if !unique.contains(id) {
@@ -121,7 +120,7 @@ pub(crate) fn dedup_ids(ids: &[String]) -> Vec<String> {
     unique
 }
 
-pub(crate) fn escape_like_pattern(raw: &str) -> String {
+pub(super) fn escape_like_pattern(raw: &str) -> String {
     let mut escaped = String::with_capacity(raw.len() + 2);
     escaped.push('%');
     for ch in raw.chars() {
@@ -136,133 +135,41 @@ pub(crate) fn escape_like_pattern(raw: &str) -> String {
     escaped
 }
 
-fn list_lesson_theme_ids_on_conn(
-    conn: &Connection,
-    lesson_id: &str,
-) -> Result<Vec<String>, VaultError> {
-    let mut stmt = conn.prepare(
-        "SELECT t.id
-         FROM lesson_themes lt
-         INNER JOIN themes t ON t.id = lt.theme_id
-         WHERE lt.lesson_id = ?1
-         ORDER BY t.sort_order ASC, t.created_at ASC",
-    )?;
-    let rows = stmt.query_map(params![lesson_id], |row| row.get(0))?;
-    rows.collect::<Result<Vec<String>, _>>()
-        .map_err(VaultError::from)
-}
-
-pub(crate) fn create_lesson_on_conn(
-    conn: &mut Connection,
-    input: CreateLessonInput,
-) -> Result<String, VaultError> {
-    let title = normalize_create_title(&input.title);
-    let theme_ids = dedup_ids(&input.theme_ids);
-    let id = Uuid::new_v4().to_string();
-    let now = Utc::now().to_rfc3339();
-
-    let tx = conn.transaction()?;
-    tx.execute(
-        "INSERT INTO lessons (id, title, aims_markdown, cover_asset_id, created_at, updated_at)
-         VALUES (?1, ?2, '', NULL, ?3, ?4)",
-        params![id, title, now, now],
-    )?;
-
-    for theme_id in &theme_ids {
-        tx.execute(
-            "INSERT INTO lesson_themes (lesson_id, theme_id) VALUES (?1, ?2)",
-            params![id, theme_id],
-        )?;
-    }
-    tx.commit()?;
-
-    Ok(id)
-}
-
-pub(crate) fn get_lesson_with_assets_on_conn(
-    conn: &Connection,
-    id: &str,
-    load_assets: impl FnOnce(&str) -> Result<Vec<Asset>, VaultError>,
-) -> Result<LessonDetail, VaultError> {
-    let row = conn
-        .query_row(
-            "SELECT id, title, aims_markdown, cover_asset_id, created_at, updated_at
-             FROM lessons
-             WHERE id = ?1",
-            params![id],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
-                ))
-            },
-        )
-        .optional()?;
-
-    let Some((id, title, aims_markdown, cover_asset_id, created_at, updated_at)) = row else {
-        return Err(VaultError::NotFound(format!("Lesson not found: {id}")));
-    };
-
-    let theme_ids = list_lesson_theme_ids_on_conn(conn, &id)?;
-    let tags = list_lesson_tags_on_conn(conn, &id)?;
-    let props = list_props_on_conn(conn, &id)?;
-    let assets = load_assets(&id)?;
-    let cover_asset = pick_cover_asset(&assets, cover_asset_id.as_deref());
-
-    Ok(LessonDetail {
-        summary: LessonSummary {
-            id,
-            title,
-            aims_markdown,
-            cover_asset_id,
-            cover_asset,
-            theme_ids,
-            tags,
-            created_at,
-            updated_at,
-        },
-        props,
-        assets,
-    })
-}
-
-pub(crate) fn update_lesson_cover_asset_on_conn(
-    conn: &Connection,
-    lesson_id: &str,
-    asset: Option<&Asset>,
-) -> Result<(), VaultError> {
-    if let Some(target_asset) = asset {
-        if !target_asset.lesson_ids.iter().any(|id| id == lesson_id) {
-            return Err(VaultError::Validation(
-                "Cover Asset must be linked to the same Lesson.".to_string(),
-            ));
-        }
-        if !target_asset.kind.is_visual() {
-            return Err(VaultError::Validation(
-                "Only image and PDF Assets can be set as a Lesson cover.".to_string(),
-            ));
-        }
-    }
-
-    let now = Utc::now().to_rfc3339();
-    conn.execute(
-        "UPDATE lessons SET cover_asset_id = ?1, updated_at = ?2 WHERE id = ?3",
-        params![asset.map(|a| a.id.as_str()), now, lesson_id],
-    )?;
-    Ok(())
-}
-
 impl Vault {
     fn list_lesson_theme_ids(&self, lesson_id: &str) -> Result<Vec<String>, VaultError> {
-        list_lesson_theme_ids_on_conn(&self.conn, lesson_id)
+        let mut stmt = self.conn.prepare(
+            "SELECT t.id
+             FROM lesson_themes lt
+             INNER JOIN themes t ON t.id = lt.theme_id
+             WHERE lt.lesson_id = ?1
+             ORDER BY t.sort_order ASC, t.created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![lesson_id], |row| row.get(0))?;
+        rows.collect::<Result<Vec<String>, _>>()
+            .map_err(VaultError::from)
     }
 
     pub fn create_lesson(&mut self, input: CreateLessonInput) -> Result<LessonDetail, VaultError> {
-        let id = create_lesson_on_conn(&mut self.conn, input)?;
+        let title = normalize_create_title(&input.title);
+        let theme_ids = dedup_ids(&input.theme_ids);
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO lessons (id, title, aims_markdown, cover_asset_id, created_at, updated_at)
+             VALUES (?1, ?2, '', NULL, ?3, ?4)",
+            params![id, title, now, now],
+        )?;
+
+        for theme_id in &theme_ids {
+            tx.execute(
+                "INSERT INTO lesson_themes (lesson_id, theme_id) VALUES (?1, ?2)",
+                params![id, theme_id],
+            )?;
+        }
+        tx.commit()?;
+
         self.get_lesson(&id)
     }
 
@@ -352,8 +259,50 @@ impl Vault {
     }
 
     pub fn get_lesson(&self, id: &str) -> Result<LessonDetail, VaultError> {
-        get_lesson_with_assets_on_conn(&self.conn, id, |lesson_id| {
-            self.list_lesson_assets(lesson_id)
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, title, aims_markdown, cover_asset_id, created_at, updated_at
+                 FROM lessons
+                 WHERE id = ?1",
+                params![id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+
+        let Some((id, title, aims_markdown, cover_asset_id, created_at, updated_at)) = row else {
+            return Err(VaultError::NotFound(format!("Lesson not found: {id}")));
+        };
+
+        let theme_ids = self.list_lesson_theme_ids(&id)?;
+        let tags = self.list_lesson_tags(&id)?;
+        let props = self.list_props(&id)?;
+        let assets = self.list_lesson_assets(&id)?;
+        let cover_asset = pick_cover_asset(&assets, cover_asset_id.as_deref());
+
+        Ok(LessonDetail {
+            summary: LessonSummary {
+                id,
+                title,
+                aims_markdown,
+                cover_asset_id,
+                cover_asset,
+                theme_ids,
+                tags,
+                created_at,
+                updated_at,
+            },
+            props,
+            assets,
         })
     }
 
@@ -557,7 +506,24 @@ impl Vault {
             Some(target_id) => Some(self.get_asset(target_id)?),
             None => None,
         };
-        update_lesson_cover_asset_on_conn(&self.conn, lesson_id, target_asset.as_ref())?;
+        if let Some(ref target_asset) = target_asset {
+            if !target_asset.lesson_ids.iter().any(|id| id == lesson_id) {
+                return Err(VaultError::Validation(
+                    "Cover Asset must be linked to the same Lesson.".to_string(),
+                ));
+            }
+            if !target_asset.kind.is_visual() {
+                return Err(VaultError::Validation(
+                    "Only image and PDF Assets can be set as a Lesson cover.".to_string(),
+                ));
+            }
+        }
+
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "UPDATE lessons SET cover_asset_id = ?1, updated_at = ?2 WHERE id = ?3",
+            params![target_asset.as_ref().map(|a| a.id.as_str()), now, lesson_id],
+        )?;
         self.get_lesson(lesson_id)
     }
 

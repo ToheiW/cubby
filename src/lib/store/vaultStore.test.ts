@@ -110,7 +110,7 @@ describe('VaultStore', () => {
     expect(store.activeVault).toBeNull();
     expect(store.missingVaultPath).toBeNull();
     expect(store.errorMessage).toContain(corruptPath);
-    expect(store.errorMessage).toMatch(/database error/i);
+    expect(store.errorMessage).toMatch(/sqlite error/i);
 
     // Also verify missing vault.db inside an existing folder surfaces an error (not missing-folder)
     const missingDbPath = await ctx.bridge.writeCorruptVault('EmptyFolder', 'missingDb');

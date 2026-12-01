@@ -16,13 +16,13 @@ use specta::Type;
 use uuid::Uuid;
 
 use crate::vault::lessons::{dedup_ids, escape_like_pattern};
-use crate::vault::tags::{list_asset_tags_on_conn, prune_orphan_tags, upsert_tag_in_tx};
+use crate::vault::tags::{prune_orphan_tags, upsert_tag_in_tx};
 use crate::vault::{LessonDetail, LessonSummary, NavSelection, Tag, Vault, VaultError};
 
-pub(crate) use import::split_filename;
+pub(super) use import::split_filename;
 pub use import::{ImportAssetsResult, ImportFileAssetsInput};
 #[cfg(test)]
-pub(crate) use import::import_lesson_files;
+pub(super) use import::import_lesson_files;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
@@ -105,7 +105,7 @@ pub struct Asset {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CreateAssetInput {
+struct CreateAssetInput {
     pub id: Option<String>,
     pub title: String,
     pub notes_markdown: String,
@@ -194,6 +194,23 @@ struct AssetBaseRow {
     updated_at: String,
 }
 
+impl AssetBaseRow {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            notes_markdown: row.get(2)?,
+            filename: row.get(3)?,
+            relative_path: row.get(4)?,
+            mime_type: row.get(5)?,
+            kind: row.get(6)?,
+            size_bytes: row.get(7)?,
+            created_at: row.get(8)?,
+            updated_at: row.get(9)?,
+        })
+    }
+}
+
 impl Vault {
     fn list_asset_theme_ids(&self, asset_id: &str) -> Result<Vec<String>, VaultError> {
         let mut stmt = self.conn.prepare(
@@ -232,7 +249,7 @@ impl Vault {
         Ok(())
     }
 
-    pub(crate) fn update_asset_relative_path(
+    fn update_asset_relative_path(
         &self,
         asset_id: &str,
         relative_path: &str,
@@ -249,7 +266,7 @@ impl Vault {
 
     fn hydrate_asset_row(&self, base: AssetBaseRow) -> Result<Asset, VaultError> {
         let theme_ids = self.list_asset_theme_ids(&base.id)?;
-        let tags = list_asset_tags_on_conn(&self.conn, &base.id)?;
+        let tags = self.list_asset_tags(&base.id)?;
         let lesson_ids = self.list_asset_lesson_ids(&base.id)?;
 
         let mut size_bytes = base.size_bytes;
@@ -290,7 +307,7 @@ impl Vault {
         })
     }
 
-    pub(crate) fn insert_asset(&mut self, input: CreateAssetInput) -> Result<Asset, VaultError> {
+    fn insert_asset(&mut self, input: CreateAssetInput) -> Result<Asset, VaultError> {
         let is_text = input.kind == AssetKind::Text;
         let (filename, relative_path) = if is_text {
             if input.filename.is_some() || input.relative_path.is_some() {
@@ -430,60 +447,20 @@ impl Vault {
         } else {
             input.theme_ids.unwrap_or_default()
         };
-        let unique_theme_ids = dedup_ids(&resolved_theme_ids);
 
-        let id = Uuid::new_v4().to_string();
-        let now = Utc::now().to_rfc3339();
-
-        let tx = self.conn.transaction()?;
-        tx.execute(
-            "INSERT INTO assets (
-                id, title, notes_markdown, filename, relative_path,
-                mime_type, kind, size_bytes, created_at, updated_at
-             )
-             VALUES (?1, ?2, ?3, NULL, NULL, 'text/markdown', 'text', 0, ?4, ?5)",
-            params![id, title, input.notes_markdown, now, now],
-        )?;
-
-        for theme_id in &unique_theme_ids {
-            tx.execute(
-                "INSERT OR IGNORE INTO asset_themes (asset_id, theme_id) VALUES (?1, ?2)",
-                params![id, theme_id],
-            )?;
-        }
-
-        for raw_tag in &input.tag_names {
-            let trimmed = raw_tag.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let tag_id = upsert_tag_in_tx(&tx, trimmed, &now)?;
-            tx.execute(
-                "INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) VALUES (?1, ?2)",
-                params![id, tag_id],
-            )?;
-        }
-
-        if let Some(ref lesson_id) = input.lesson_id {
-            let next_sort: i64 = tx.query_row(
-                "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM lesson_assets WHERE lesson_id = ?1",
-                params![lesson_id],
-                |row| row.get(0),
-            )?;
-            tx.execute(
-                "INSERT INTO lesson_assets (lesson_id, asset_id, sort_order, created_at)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![lesson_id, id, next_sort, now],
-            )?;
-            tx.execute(
-                "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
-                params![now, lesson_id],
-            )?;
-        }
-
-        tx.commit()?;
-
-        self.get_asset(&id)
+        self.insert_asset(CreateAssetInput {
+            id: None,
+            title: title.to_string(),
+            notes_markdown: input.notes_markdown,
+            filename: None,
+            relative_path: None,
+            mime_type: "text/markdown".to_string(),
+            kind: AssetKind::Text,
+            size_bytes: 0,
+            theme_ids: resolved_theme_ids,
+            tag_names: input.tag_names,
+            lesson_id: input.lesson_id,
+        })
     }
 
     pub fn list_assets(&self, input: ListAssetsInput) -> Result<Vec<Asset>, VaultError> {
@@ -562,20 +539,7 @@ impl Vault {
         sql.push_str(" ORDER BY a.updated_at DESC, a.created_at DESC");
 
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(bind_values), |row| {
-            Ok(AssetBaseRow {
-                id: row.get(0)?,
-                title: row.get(1)?,
-                notes_markdown: row.get(2)?,
-                filename: row.get(3)?,
-                relative_path: row.get(4)?,
-                mime_type: row.get(5)?,
-                kind: row.get(6)?,
-                size_bytes: row.get(7)?,
-                created_at: row.get(8)?,
-                updated_at: row.get(9)?,
-            })
-        })?;
+        let rows = stmt.query_map(params_from_iter(bind_values), AssetBaseRow::from_row)?;
         let base_rows = rows.collect::<Result<Vec<_>, _>>()?;
 
         let mut assets = Vec::with_capacity(base_rows.len());
@@ -622,7 +586,7 @@ impl Vault {
         rows.collect::<Result<Vec<Tag>, _>>().map_err(VaultError::from)
     }
 
-    pub(crate) fn list_lesson_assets(&self, lesson_id: &str) -> Result<Vec<Asset>, VaultError> {
+    pub(super) fn list_lesson_assets(&self, lesson_id: &str) -> Result<Vec<Asset>, VaultError> {
         let mut stmt = self.conn.prepare(
             "SELECT a.id, a.title, a.notes_markdown, a.filename, a.relative_path,
                     a.mime_type, a.kind, a.size_bytes, a.created_at, a.updated_at
@@ -632,20 +596,7 @@ impl Vault {
              ORDER BY la.sort_order ASC, la.created_at ASC, la.rowid ASC",
         )?;
 
-        let rows = stmt.query_map(params![lesson_id], |row| {
-            Ok(AssetBaseRow {
-                id: row.get(0)?,
-                title: row.get(1)?,
-                notes_markdown: row.get(2)?,
-                filename: row.get(3)?,
-                relative_path: row.get(4)?,
-                mime_type: row.get(5)?,
-                kind: row.get(6)?,
-                size_bytes: row.get(7)?,
-                created_at: row.get(8)?,
-                updated_at: row.get(9)?,
-            })
-        })?;
+        let rows = stmt.query_map(params![lesson_id], AssetBaseRow::from_row)?;
         let base_rows = rows.collect::<Result<Vec<_>, _>>()?;
 
         let mut assets = Vec::with_capacity(base_rows.len());
@@ -664,20 +615,7 @@ impl Vault {
                  FROM assets
                  WHERE id = ?1",
                 params![asset_id],
-                |row| {
-                    Ok(AssetBaseRow {
-                        id: row.get(0)?,
-                        title: row.get(1)?,
-                        notes_markdown: row.get(2)?,
-                        filename: row.get(3)?,
-                        relative_path: row.get(4)?,
-                        mime_type: row.get(5)?,
-                        kind: row.get(6)?,
-                        size_bytes: row.get(7)?,
-                        created_at: row.get(8)?,
-                        updated_at: row.get(9)?,
-                    })
-                },
+                AssetBaseRow::from_row,
             )
             .optional()?
             .ok_or_else(|| VaultError::NotFound(format!("Asset not found: {asset_id}")))?;

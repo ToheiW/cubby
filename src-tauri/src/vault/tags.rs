@@ -14,7 +14,7 @@ pub struct Tag {
     pub created_at: String,
 }
 
-pub(crate) fn normalize_tag_name(name: &str) -> Result<String, VaultError> {
+fn normalize_tag_name(name: &str) -> Result<String, VaultError> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err(VaultError::Validation(
@@ -24,7 +24,7 @@ pub(crate) fn normalize_tag_name(name: &str) -> Result<String, VaultError> {
     Ok(trimmed.to_string())
 }
 
-pub(crate) fn upsert_tag_in_tx(
+pub(super) fn upsert_tag_in_tx(
     tx: &rusqlite::Transaction<'_>,
     name: &str,
     now: &str,
@@ -51,7 +51,7 @@ pub(crate) fn upsert_tag_in_tx(
     }
 }
 
-pub(crate) fn prune_orphan_tags(conn: &Connection) -> Result<(), VaultError> {
+pub(super) fn prune_orphan_tags(conn: &Connection) -> Result<(), VaultError> {
     conn.execute(
         "DELETE FROM tags
          WHERE NOT EXISTS (SELECT 1 FROM lesson_tags WHERE tag_id = tags.id)
@@ -61,100 +61,60 @@ pub(crate) fn prune_orphan_tags(conn: &Connection) -> Result<(), VaultError> {
     Ok(())
 }
 
-pub(crate) fn list_lesson_tags_on_conn(
-    conn: &Connection,
-    lesson_id: &str,
-) -> Result<Vec<Tag>, VaultError> {
-    let mut stmt = conn.prepare(
-        "SELECT t.id, t.name, t.created_at
-         FROM lesson_tags lt
-         INNER JOIN tags t ON t.id = lt.tag_id
-         WHERE lt.lesson_id = ?1
-         ORDER BY t.name COLLATE NOCASE ASC, t.created_at ASC",
-    )?;
-    let rows = stmt.query_map(params![lesson_id], |row| {
-        Ok(Tag {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            created_at: row.get(2)?,
-        })
-    })?;
-    rows.collect::<Result<Vec<Tag>, _>>()
-        .map_err(VaultError::from)
-}
-
-pub(crate) fn list_asset_tags_on_conn(
-    conn: &Connection,
-    asset_id: &str,
-) -> Result<Vec<Tag>, VaultError> {
-    let mut stmt = conn.prepare(
-        "SELECT t.id, t.name, t.created_at
-         FROM asset_tags at
-         INNER JOIN tags t ON t.id = at.tag_id
-         WHERE at.asset_id = ?1
-         ORDER BY t.name COLLATE NOCASE ASC, t.created_at ASC",
-    )?;
-    let rows = stmt.query_map(params![asset_id], |row| {
-        Ok(Tag {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            created_at: row.get(2)?,
-        })
-    })?;
-    rows.collect::<Result<Vec<Tag>, _>>()
-        .map_err(VaultError::from)
-}
-
-pub(crate) fn list_tags_on_conn(conn: &Connection) -> Result<Vec<Tag>, VaultError> {
-    let mut stmt = conn.prepare(
-        "SELECT id, name, created_at
-         FROM tags
-         ORDER BY name COLLATE NOCASE ASC, created_at ASC",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        Ok(Tag {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            created_at: row.get(2)?,
-        })
-    })?;
-    rows.collect::<Result<Vec<Tag>, _>>()
-        .map_err(VaultError::from)
-}
-
-pub(crate) fn attach_tag_to_lesson_on_conn(
-    conn: &mut Connection,
-    lesson_id: &str,
-    name: &str,
-) -> Result<(), VaultError> {
-    let now = Utc::now().to_rfc3339();
-    let tx = conn.transaction()?;
-    let tag_id = upsert_tag_in_tx(&tx, name, &now)?;
-    tx.execute(
-        "INSERT OR IGNORE INTO lesson_tags (lesson_id, tag_id) VALUES (?1, ?2)",
-        params![lesson_id, tag_id],
-    )?;
-    tx.execute(
-        "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
-        params![now, lesson_id],
-    )?;
-    tx.commit()?;
-    Ok(())
-}
-
 impl Vault {
-    #[allow(dead_code)]
-    pub(crate) fn list_lesson_tags(&self, lesson_id: &str) -> Result<Vec<Tag>, VaultError> {
-        list_lesson_tags_on_conn(&self.conn, lesson_id)
+    pub(super) fn list_lesson_tags(&self, lesson_id: &str) -> Result<Vec<Tag>, VaultError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT t.id, t.name, t.created_at
+             FROM lesson_tags lt
+             INNER JOIN tags t ON t.id = lt.tag_id
+             WHERE lt.lesson_id = ?1
+             ORDER BY t.name COLLATE NOCASE ASC, t.created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![lesson_id], |row| {
+            Ok(Tag {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                created_at: row.get(2)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<Tag>, _>>()
+            .map_err(VaultError::from)
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn list_asset_tags(&self, asset_id: &str) -> Result<Vec<Tag>, VaultError> {
-        list_asset_tags_on_conn(&self.conn, asset_id)
+    pub(super) fn list_asset_tags(&self, asset_id: &str) -> Result<Vec<Tag>, VaultError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT t.id, t.name, t.created_at
+             FROM asset_tags at
+             INNER JOIN tags t ON t.id = at.tag_id
+             WHERE at.asset_id = ?1
+             ORDER BY t.name COLLATE NOCASE ASC, t.created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![asset_id], |row| {
+            Ok(Tag {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                created_at: row.get(2)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<Tag>, _>>()
+            .map_err(VaultError::from)
     }
 
     pub fn list_tags(&self) -> Result<Vec<Tag>, VaultError> {
-        list_tags_on_conn(&self.conn)
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, created_at
+             FROM tags
+             ORDER BY name COLLATE NOCASE ASC, created_at ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(Tag {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                created_at: row.get(2)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<Tag>, _>>()
+            .map_err(VaultError::from)
     }
 
     pub fn attach_tag_to_lesson(
@@ -163,7 +123,18 @@ impl Vault {
         name: &str,
     ) -> Result<LessonDetail, VaultError> {
         let _ = self.get_lesson(lesson_id)?;
-        attach_tag_to_lesson_on_conn(&mut self.conn, lesson_id, name)?;
+        let now = Utc::now().to_rfc3339();
+        let tx = self.conn.transaction()?;
+        let tag_id = upsert_tag_in_tx(&tx, name, &now)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO lesson_tags (lesson_id, tag_id) VALUES (?1, ?2)",
+            params![lesson_id, tag_id],
+        )?;
+        tx.execute(
+            "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
+            params![now, lesson_id],
+        )?;
+        tx.commit()?;
         self.get_lesson(lesson_id)
     }
 

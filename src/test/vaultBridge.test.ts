@@ -37,7 +37,7 @@ describe('vault_test_bridge & StdioVaultClient end-to-end smoke suite', () => {
     expect(corruptDbState.status).toBe('error');
     if (corruptDbState.status === 'error') {
       expect(corruptDbState.path).toBe(corruptDbPath);
-      expect(corruptDbState.message).toMatch(/database error/i);
+      expect(corruptDbState.message).toMatch(/sqlite error/i);
     }
 
     // 5. Create real Vault -> Startup opens it cleanly

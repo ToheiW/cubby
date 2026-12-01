@@ -36,7 +36,7 @@ fn verify_foreign_keys(conn: &Connection) -> Result<(), VaultError> {
     Ok(())
 }
 
-pub(crate) fn run_migrations(conn: &mut Connection) -> Result<(), VaultError> {
+pub(super) fn run_migrations(conn: &mut Connection) -> Result<(), VaultError> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
             version INTEGER PRIMARY KEY,
