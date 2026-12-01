@@ -27,6 +27,8 @@ export type {
   UpdateLessonInput,
   UpdateThemeInput,
   VaultInfo,
+  VaultSnapshot,
+  VaultSnapshotInput,
 } from '$lib/bindings';
 
 /** Alias retained for UI components referencing `ListAssetsOptions`. */

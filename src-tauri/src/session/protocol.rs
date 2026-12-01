@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::db::{
-    Asset, BulkUpdateAssetMetadataInput, CreateLessonFromAssetsInput, CreateLessonInput,
+    Asset, AssetKind, BulkUpdateAssetMetadataInput, CreateLessonFromAssetsInput, CreateLessonInput,
     CreateTextAssetInput, CreateThemeInput, LessonDetail, LessonSummary, ListAssetsInput,
     ListLessonsInput, NavSelection, PropItem, Tag, Theme, UpdateAssetInput, UpdateLessonInput,
     UpdateThemeInput,
@@ -81,6 +81,57 @@ pub enum VaultSessionReply {
     },
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultSnapshotInput {
+    #[serde(default)]
+    #[specta(optional)]
+    pub nav_selection: NavSelection,
+    #[serde(default)]
+    #[specta(optional)]
+    pub active_tag_id: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub asset_filter_tag_ids: Vec<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub asset_filter_kind: Option<AssetKind>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub asset_unused_only: bool,
+    #[serde(default)]
+    #[specta(optional)]
+    pub search_query: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub active_lesson_id: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub inspected_asset_id: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub bundle_lesson_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultSnapshot {
+    pub vault: VaultInfo,
+    pub effective_nav_selection: NavSelection,
+    pub effective_active_tag_id: Option<String>,
+    pub effective_asset_filter_tag_ids: Vec<String>,
+    pub themes: Vec<Theme>,
+    pub tags: Vec<Tag>,
+    pub scoped_asset_tags: Vec<Tag>,
+    pub lessons: Vec<LessonSummary>,
+    pub assets: Vec<Asset>,
+    pub active_lesson: Option<LessonDetail>,
+    pub inspected_asset: Option<Asset>,
+    pub inspected_asset_lessons: Vec<LessonSummary>,
+    pub bundle_items: Vec<LessonSummary>,
+    pub bundle_estimate: BundleSizeEstimate,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum VaultQuery {
@@ -115,6 +166,12 @@ pub enum VaultQuery {
     #[serde(rename_all = "camelCase")]
     EstimateBundleSize {
         lesson_ids: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetVaultSnapshot {
+        #[serde(default)]
+        #[specta(optional)]
+        input: VaultSnapshotInput,
     },
 }
 
@@ -152,6 +209,10 @@ pub enum VaultQueryReply {
     #[serde(rename_all = "camelCase")]
     EstimateBundleSize {
         data: BundleSizeEstimate,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetVaultSnapshot {
+        data: VaultSnapshot,
     },
 }
 
