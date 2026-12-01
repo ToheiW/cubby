@@ -13,7 +13,8 @@ use uuid::Uuid;
 
 use crate::db::lessons::{dedup_ids, escape_like_pattern};
 use crate::db::tags::{prune_orphan_tags, upsert_tag_in_tx};
-use crate::db::{Database, DbError, LessonDetail, LessonSummary, NavSelection, Tag};
+use crate::db::{Database, LessonDetail, LessonSummary, NavSelection, Tag};
+use crate::vault::VaultError;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
@@ -48,7 +49,7 @@ impl fmt::Display for AssetKind {
 }
 
 impl FromStr for AssetKind {
-    type Err = DbError;
+    type Err = VaultError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
@@ -57,7 +58,7 @@ impl FromStr for AssetKind {
             "audio" => Ok(Self::Audio),
             "text" => Ok(Self::Text),
             "other" => Ok(Self::Other),
-            other => Err(DbError::Validation(format!("Invalid Asset kind: {other}"))),
+            other => Err(VaultError::Validation(format!("Invalid Asset kind: {other}"))),
         }
     }
 }
@@ -186,7 +187,7 @@ struct AssetBaseRow {
 }
 
 impl Database {
-    pub(crate) fn list_asset_theme_ids(&self, asset_id: &str) -> Result<Vec<String>, DbError> {
+    pub(crate) fn list_asset_theme_ids(&self, asset_id: &str) -> Result<Vec<String>, VaultError> {
         let mut stmt = self.conn().prepare(
             "SELECT t.id
              FROM asset_themes at
@@ -196,10 +197,10 @@ impl Database {
         )?;
         let rows = stmt.query_map(params![asset_id], |row| row.get(0))?;
         rows.collect::<Result<Vec<String>, _>>()
-            .map_err(DbError::from)
+            .map_err(VaultError::from)
     }
 
-    pub(crate) fn list_asset_lesson_ids(&self, asset_id: &str) -> Result<Vec<String>, DbError> {
+    pub(crate) fn list_asset_lesson_ids(&self, asset_id: &str) -> Result<Vec<String>, VaultError> {
         let mut stmt = self.conn().prepare(
             "SELECT la.lesson_id
              FROM lesson_assets la
@@ -209,10 +210,10 @@ impl Database {
         )?;
         let rows = stmt.query_map(params![asset_id], |row| row.get(0))?;
         rows.collect::<Result<Vec<String>, _>>()
-            .map_err(DbError::from)
+            .map_err(VaultError::from)
     }
 
-    fn hydrate_asset_row(&self, base: AssetBaseRow) -> Result<Asset, DbError> {
+    fn hydrate_asset_row(&self, base: AssetBaseRow) -> Result<Asset, VaultError> {
         let theme_ids = self.list_asset_theme_ids(&base.id)?;
         let tags = self.list_asset_tags(&base.id)?;
         let lesson_ids = self.list_asset_lesson_ids(&base.id)?;
@@ -234,11 +235,11 @@ impl Database {
         })
     }
 
-    pub fn insert_asset(&mut self, input: CreateAssetInput) -> Result<Asset, DbError> {
+    pub fn insert_asset(&mut self, input: CreateAssetInput) -> Result<Asset, VaultError> {
         let is_text = input.kind == AssetKind::Text;
         let (filename, relative_path) = if is_text {
             if input.filename.is_some() || input.relative_path.is_some() {
-                return Err(DbError::Validation(
+                return Err(VaultError::Validation(
                     "Text Assets cannot have a filename or relative_path.".to_string(),
                 ));
             }
@@ -250,7 +251,7 @@ impl Database {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| {
-                    DbError::Validation("Asset filename cannot be empty.".to_string())
+                    VaultError::Validation("Asset filename cannot be empty.".to_string())
                 })?
                 .to_string();
             let rpath = input
@@ -259,7 +260,7 @@ impl Database {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| {
-                    DbError::Validation("Asset relative_path cannot be empty.".to_string())
+                    VaultError::Validation("Asset relative_path cannot be empty.".to_string())
                 })?
                 .to_string();
             (Some(fname), Some(rpath))
@@ -270,7 +271,7 @@ impl Database {
             if let Some(ref fname) = filename {
                 fname.clone()
             } else {
-                return Err(DbError::Validation(
+                return Err(VaultError::Validation(
                     "Asset title cannot be empty.".to_string(),
                 ));
             }
@@ -376,10 +377,10 @@ impl Database {
         self.get_asset(&id)
     }
 
-    pub fn create_text_asset(&mut self, input: CreateTextAssetInput) -> Result<Asset, DbError> {
+    pub fn create_text_asset(&mut self, input: CreateTextAssetInput) -> Result<Asset, VaultError> {
         let title = input.title.trim();
         if title.is_empty() {
-            return Err(DbError::Validation(
+            return Err(VaultError::Validation(
                 "Asset title cannot be empty.".to_string(),
             ));
         }
@@ -446,7 +447,7 @@ impl Database {
         self.get_asset(&id)
     }
 
-    pub fn list_assets(&self, input: ListAssetsInput) -> Result<Vec<Asset>, DbError> {
+    pub fn list_assets(&self, input: ListAssetsInput) -> Result<Vec<Asset>, VaultError> {
         let mut sql = String::from(
             "SELECT a.id, a.title, a.notes_markdown, a.filename, a.relative_path,
                     a.mime_type, a.kind, a.size_bytes, a.created_at, a.updated_at
@@ -545,7 +546,7 @@ impl Database {
         Ok(assets)
     }
 
-    pub fn list_scoped_asset_tags(&self, filter: NavSelection) -> Result<Vec<Tag>, DbError> {
+    pub fn list_scoped_asset_tags(&self, filter: NavSelection) -> Result<Vec<Tag>, VaultError> {
         let mut sql = String::from(
             "SELECT DISTINCT t.id, t.name, t.created_at
              FROM tags t
@@ -579,10 +580,10 @@ impl Database {
                 created_at: row.get(2)?,
             })
         })?;
-        rows.collect::<Result<Vec<Tag>, _>>().map_err(DbError::from)
+        rows.collect::<Result<Vec<Tag>, _>>().map_err(VaultError::from)
     }
 
-    pub fn list_lesson_assets(&self, lesson_id: &str) -> Result<Vec<Asset>, DbError> {
+    pub fn list_lesson_assets(&self, lesson_id: &str) -> Result<Vec<Asset>, VaultError> {
         let mut stmt = self.conn().prepare(
             "SELECT a.id, a.title, a.notes_markdown, a.filename, a.relative_path,
                     a.mime_type, a.kind, a.size_bytes, a.created_at, a.updated_at
@@ -615,7 +616,7 @@ impl Database {
         Ok(assets)
     }
 
-    pub fn get_asset(&self, asset_id: &str) -> Result<Asset, DbError> {
+    pub fn get_asset(&self, asset_id: &str) -> Result<Asset, VaultError> {
         let base = self
             .conn()
             .query_row(
@@ -640,18 +641,18 @@ impl Database {
                 },
             )
             .optional()?
-            .ok_or_else(|| DbError::NotFound(format!("Asset not found: {asset_id}")))?;
+            .ok_or_else(|| VaultError::NotFound(format!("Asset not found: {asset_id}")))?;
 
         self.hydrate_asset_row(base)
     }
 
-    pub fn update_asset(&self, input: UpdateAssetInput) -> Result<Asset, DbError> {
+    pub fn update_asset(&self, input: UpdateAssetInput) -> Result<Asset, VaultError> {
         let existing = self.get_asset(&input.id)?;
         let next_title = match input.title {
             Some(raw) => {
                 let trimmed = raw.trim();
                 if trimmed.is_empty() {
-                    return Err(DbError::Validation(
+                    return Err(VaultError::Validation(
                         "Asset title cannot be empty.".to_string(),
                     ));
                 }
@@ -674,7 +675,7 @@ impl Database {
         &mut self,
         asset_id: &str,
         theme_ids: &[String],
-    ) -> Result<Asset, DbError> {
+    ) -> Result<Asset, VaultError> {
         let _ = self.get_asset(asset_id)?;
         let unique_theme_ids = dedup_ids(theme_ids);
         let now = Utc::now().to_rfc3339();
@@ -699,7 +700,7 @@ impl Database {
         self.get_asset(asset_id)
     }
 
-    pub fn list_asset_lessons(&self, asset_id: &str) -> Result<Vec<LessonSummary>, DbError> {
+    pub fn list_asset_lessons(&self, asset_id: &str) -> Result<Vec<LessonSummary>, VaultError> {
         let _ = self.get_asset(asset_id)?;
         let lesson_ids = self.list_asset_lesson_ids(asset_id)?;
         let mut lessons = Vec::with_capacity(lesson_ids.len());
@@ -710,13 +711,13 @@ impl Database {
         Ok(lessons)
     }
 
-    pub fn update_asset_size(&self, asset_id: &str, size_bytes: i64) -> Result<(), DbError> {
+    pub fn update_asset_size(&self, asset_id: &str, size_bytes: i64) -> Result<(), VaultError> {
         let changed = self.conn().execute(
             "UPDATE assets SET size_bytes = ?1 WHERE id = ?2",
             params![size_bytes, asset_id],
         )?;
         if changed == 0 {
-            return Err(DbError::NotFound(format!("Asset not found: {asset_id}")));
+            return Err(VaultError::NotFound(format!("Asset not found: {asset_id}")));
         }
         Ok(())
     }
@@ -725,13 +726,13 @@ impl Database {
         &self,
         asset_id: &str,
         relative_path: &str,
-    ) -> Result<(), DbError> {
+    ) -> Result<(), VaultError> {
         let changed = self.conn().execute(
             "UPDATE assets SET relative_path = ?1 WHERE id = ?2",
             params![relative_path, asset_id],
         )?;
         if changed == 0 {
-            return Err(DbError::NotFound(format!("Asset not found: {asset_id}")));
+            return Err(VaultError::NotFound(format!("Asset not found: {asset_id}")));
         }
         Ok(())
     }
@@ -739,10 +740,10 @@ impl Database {
     pub fn bulk_update_asset_metadata(
         &mut self,
         input: BulkUpdateAssetMetadataInput,
-    ) -> Result<Vec<Asset>, DbError> {
+    ) -> Result<Vec<Asset>, VaultError> {
         let unique_asset_ids = dedup_ids(&input.asset_ids);
         if unique_asset_ids.is_empty() {
-            return Err(DbError::Validation(
+            return Err(VaultError::Validation(
                 "Select at least one Asset to update.".to_string(),
             ));
         }
@@ -770,7 +771,7 @@ impl Database {
             .collect();
         let unique_theme_ids = dedup_ids(&normalized_theme_ids);
         if normalized_tags.is_empty() && unique_theme_ids.is_empty() {
-            return Err(DbError::Validation(
+            return Err(VaultError::Validation(
                 "Provide at least one Tag name or Theme.".to_string(),
             ));
         }
@@ -787,7 +788,7 @@ impl Database {
                 )
                 .optional()?;
             if exists.is_none() {
-                return Err(DbError::NotFound(format!("Asset not found: {asset_id}")));
+                return Err(VaultError::NotFound(format!("Asset not found: {asset_id}")));
             }
         }
 
@@ -800,7 +801,7 @@ impl Database {
                 )
                 .optional()?;
             if exists.is_none() {
-                return Err(DbError::NotFound(format!("Theme not found: {theme_id}")));
+                return Err(VaultError::NotFound(format!("Theme not found: {theme_id}")));
             }
         }
 
@@ -844,7 +845,7 @@ impl Database {
         &mut self,
         lesson_id: &str,
         asset_ids: &[String],
-    ) -> Result<LessonDetail, DbError> {
+    ) -> Result<LessonDetail, VaultError> {
         let existing_lesson = self.get_lesson(lesson_id)?;
         let unique_asset_ids = dedup_ids(asset_ids);
         if unique_asset_ids.is_empty() {
@@ -906,7 +907,7 @@ impl Database {
         &mut self,
         lesson_id: &str,
         asset_id: &str,
-    ) -> Result<LessonDetail, DbError> {
+    ) -> Result<LessonDetail, VaultError> {
         let existing_lesson = self.get_lesson(lesson_id)?;
         let now = Utc::now().to_rfc3339();
 
@@ -931,7 +932,7 @@ impl Database {
         self.get_lesson(lesson_id)
     }
 
-    pub fn delete_asset(&mut self, asset_id: &str) -> Result<Asset, DbError> {
+    pub fn delete_asset(&mut self, asset_id: &str) -> Result<Asset, VaultError> {
         let existing = self.get_asset(asset_id)?;
         let now = Utc::now().to_rfc3339();
 
@@ -1026,7 +1027,7 @@ mod tests {
 
         assert!(matches!(
             db.delete_asset(&pdf.id),
-            Err(DbError::NotFound(_))
+            Err(VaultError::NotFound(_))
         ));
     }
 
@@ -1053,10 +1054,10 @@ mod tests {
             tag_names: vec![],
             lesson_id: Some(lesson.summary.id.clone()),
         });
-        assert!(matches!(blank_name, Err(DbError::Validation(_))));
+        assert!(matches!(blank_name, Err(VaultError::Validation(_))));
 
         let bad_kind = "video".parse::<AssetKind>();
-        assert!(matches!(bad_kind, Err(DbError::Validation(_))));
+        assert!(matches!(bad_kind, Err(VaultError::Validation(_))));
         assert!(serde_json::from_str::<AssetKind>("\"video\"").is_err());
 
         let missing_lesson = db.insert_asset(CreateAssetInput {
@@ -1072,7 +1073,7 @@ mod tests {
             tag_names: vec![],
             lesson_id: Some("nonexistent-lesson".to_string()),
         });
-        assert!(matches!(missing_lesson, Err(DbError::Sqlite(_))));
+        assert!(matches!(missing_lesson, Err(VaultError::Sqlite(_))));
     }
 
     #[test]
@@ -1552,11 +1553,11 @@ mod tests {
         // Missing Lesson or missing Asset returns NotFound
         assert!(matches!(
             db.link_assets_to_lesson("nonexistent-lesson", &[text_game.id.clone()]),
-            Err(DbError::NotFound(_))
+            Err(VaultError::NotFound(_))
         ));
         assert!(matches!(
             db.link_assets_to_lesson(&lesson.summary.id, &["nonexistent-asset".to_string()]),
-            Err(DbError::NotFound(_))
+            Err(VaultError::NotFound(_))
         ));
 
         // Link text_game first -> no visual cover yet
@@ -1654,7 +1655,7 @@ mod tests {
                 tag_names: vec!["   ".to_string()],
                 theme_ids: vec![],
             }),
-            Err(DbError::Validation(_))
+            Err(VaultError::Validation(_))
         ));
         assert!(matches!(
             db.bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
@@ -1662,7 +1663,7 @@ mod tests {
                 tag_names: vec!["Craft".to_string()],
                 theme_ids: vec![],
             }),
-            Err(DbError::NotFound(_))
+            Err(VaultError::NotFound(_))
         ));
         assert!(matches!(
             db.bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
@@ -1670,7 +1671,7 @@ mod tests {
                 tag_names: vec![],
                 theme_ids: vec![],
             }),
-            Err(DbError::Validation(_))
+            Err(VaultError::Validation(_))
         ));
         assert!(matches!(
             db.bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
@@ -1678,7 +1679,7 @@ mod tests {
                 tag_names: vec![],
                 theme_ids: vec![christmas.id.clone()],
             }),
-            Err(DbError::NotFound(_))
+            Err(VaultError::NotFound(_))
         ));
 
         // Bulk add tags (including case-variant duplicate)
@@ -1821,11 +1822,11 @@ mod tests {
         // Missing lesson or missing asset returns NotFound
         assert!(matches!(
             db.link_assets_to_lesson("missing-lesson", &[audio.id.clone()]),
-            Err(DbError::NotFound(_))
+            Err(VaultError::NotFound(_))
         ));
         assert!(matches!(
             db.link_assets_to_lesson(&lesson.summary.id, &["missing-asset".to_string()]),
-            Err(DbError::NotFound(_))
+            Err(VaultError::NotFound(_))
         ));
     }
 
@@ -1857,7 +1858,7 @@ mod tests {
 
         assert!(matches!(
             AssetKind::from_str("video"),
-            Err(DbError::Validation(_))
+            Err(VaultError::Validation(_))
         ));
         assert!(serde_json::from_str::<AssetKind>("\"video\"").is_err());
         assert!(serde_json::from_str::<AssetKind>("\"PDF\"").is_err());
@@ -2038,7 +2039,7 @@ mod tests {
                 tag_names: vec!["Songs".to_string()],
                 theme_ids: vec![theme.id.clone()],
             }),
-            Err(DbError::Validation(_))
+            Err(VaultError::Validation(_))
         ));
 
         // Neither Tags nor Themes
@@ -2048,7 +2049,7 @@ mod tests {
                 tag_names: vec![],
                 theme_ids: vec![],
             }),
-            Err(DbError::Validation(_))
+            Err(VaultError::Validation(_))
         ));
 
         // Whitespace-only Tag names and no Themes
@@ -2058,7 +2059,7 @@ mod tests {
                 tag_names: vec!["   ".to_string(), "\t".to_string()],
                 theme_ids: vec![],
             }),
-            Err(DbError::Validation(_))
+            Err(VaultError::Validation(_))
         ));
 
         // Blank-only Theme IDs and no Tags -> Validation (not NotFound)
@@ -2068,7 +2069,7 @@ mod tests {
                 tag_names: vec![],
                 theme_ids: vec!["   ".to_string()],
             }),
-            Err(DbError::Validation(_))
+            Err(VaultError::Validation(_))
         ));
 
         // Blank-only Tags and blank-only Theme IDs -> Validation
@@ -2078,7 +2079,7 @@ mod tests {
                 tag_names: vec!["  ".to_string()],
                 theme_ids: vec!["   ".to_string(), "\t".to_string()],
             }),
-            Err(DbError::Validation(_))
+            Err(VaultError::Validation(_))
         ));
     }
 
@@ -2117,7 +2118,7 @@ mod tests {
             tag_names: vec!["NeverCommittedTag".to_string()],
             theme_ids: vec![christmas.id.clone(), "missing-theme".to_string()],
         });
-        assert!(matches!(bad_theme_err, Err(DbError::NotFound(_))));
+        assert!(matches!(bad_theme_err, Err(VaultError::NotFound(_))));
         assert!(db.list_tags().expect("tags").is_empty());
         let after_bad_theme = db.get_asset(&asset.id).expect("get asset");
         assert!(after_bad_theme.tags.is_empty());
@@ -2130,7 +2131,7 @@ mod tests {
             tag_names: vec!["NeverCommittedTag2".to_string()],
             theme_ids: vec![christmas.id.clone()],
         });
-        assert!(matches!(bad_asset_err, Err(DbError::NotFound(_))));
+        assert!(matches!(bad_asset_err, Err(VaultError::NotFound(_))));
         assert!(db.list_tags().expect("tags").is_empty());
         let after_bad_asset = db.get_asset(&asset.id).expect("get asset");
         assert!(after_bad_asset.tags.is_empty());
@@ -2155,7 +2156,7 @@ mod tests {
             tag_names: vec!["RolledBackMidTx".to_string()],
             theme_ids: vec![christmas.id.clone()],
         });
-        assert!(matches!(mid_tx_err, Err(DbError::Sqlite(_))));
+        assert!(matches!(mid_tx_err, Err(VaultError::Sqlite(_))));
         assert!(
             db.list_tags().expect("tags after rollback").is_empty(),
             "Tag upserted before asset_themes failure must roll back"

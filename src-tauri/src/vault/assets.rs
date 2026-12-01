@@ -115,27 +115,19 @@ impl Vault {
     /// cleans up empty legacy folders, and tolerates externally missing files cleanly.
     pub(crate) fn migrate_legacy_asset_paths(&self) -> Result<(), VaultError> {
         let rows: Vec<(String, String, String)> = {
-            let mut stmt = self
-                .db
-                .conn()
-                .prepare(
-                    "SELECT id, filename, relative_path
+            let mut stmt = self.db.conn().prepare(
+                "SELECT id, filename, relative_path
                      FROM assets
                      WHERE kind != 'text' AND filename IS NOT NULL AND relative_path IS NOT NULL",
-                )
-                .map_err(crate::db::DbError::from)?;
-            let mapped = stmt
-                .query_map([], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
-                })
-                .map_err(crate::db::DbError::from)?;
-            mapped
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(crate::db::DbError::from)?
+            )?;
+            let mapped = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            mapped.collect::<Result<Vec<_>, _>>()?
         };
 
         let assets_root = self.root.join(VAULT_ASSETS_DIRNAME);
@@ -424,7 +416,7 @@ impl Vault {
                     // Roll back copied file & empty asset folder if DB write fails
                     let _ = fs::remove_file(&target_path);
                     let _ = fs::remove_dir(&target_dir);
-                    return Err(VaultError::Db(err));
+                    return Err(err);
                 }
             };
 
@@ -599,7 +591,7 @@ mod tests {
                 );",
             )
             .expect("schema_migrations");
-            conn.execute_batch(include_str!("../db/migrations/0001_initial.sql"))
+            conn.execute_batch(include_str!("migrations/0001_initial.sql"))
                 .expect("v1 sql");
             conn.execute(
                 "INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00Z')",
@@ -820,7 +812,7 @@ mod tests {
         let err = import_lesson_files(&mut vault, &lesson.summary.id, &[src.clone()])
             .err()
             .expect("expected db error");
-        assert!(matches!(err, VaultError::Db(_)));
+        assert!(matches!(err, VaultError::Sqlite(_)));
 
         // Assets directory must have zero leftover folders/files, and source must remain intact
         let entries: Vec<_> = fs::read_dir(vault.root().join(VAULT_ASSETS_DIRNAME))
@@ -1289,7 +1281,7 @@ mod tests {
             tag_names: vec![],
             lesson_id: None,
         });
-        assert!(matches!(blank_err, Err(VaultError::Db(crate::db::DbError::Validation(_)))));
+        assert!(matches!(blank_err, Err(VaultError::Validation(_))));
 
         // Standalone text Asset with Theme and Tags
         let standalone = vault
@@ -1444,7 +1436,7 @@ mod tests {
             });
             assert!(matches!(
                 blank_err,
-                Err(VaultError::Db(crate::db::DbError::Validation(_)))
+                Err(VaultError::Validation(_))
             ));
 
             // Update Themes on file Asset to Music only
@@ -1809,7 +1801,7 @@ mod tests {
             })
             .err()
             .expect("expected db failure");
-        assert!(matches!(err, VaultError::Db(_)));
+        assert!(matches!(err, VaultError::Sqlite(_)));
 
         // Copied file and asset folder must be rolled back, and original must NOT be trashed
         let entries: Vec<_> = fs::read_dir(vault.root().join(VAULT_ASSETS_DIRNAME))
@@ -1883,7 +1875,7 @@ mod tests {
                 tag_names: vec!["RolledBack".to_string()],
                 theme_ids: vec![theme.id.clone(), "nonexistent-theme".to_string()],
             });
-            assert!(matches!(err, Err(VaultError::Db(crate::db::DbError::NotFound(_)))));
+            assert!(matches!(err, Err(VaultError::NotFound(_))));
             assert!(vault.list_tags().expect("tags").is_empty());
 
             // Valid atomic update applies Tags + Themes and returns disk-hydrated Assets

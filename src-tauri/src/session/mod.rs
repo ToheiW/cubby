@@ -339,7 +339,8 @@ mod tests {
                 data: StartupVaultState::Error { path, message },
             }) => {
                 assert_eq!(path, corrupt_dir.to_string_lossy());
-                assert!(message.contains("Database error"), "got: {message}");
+                assert!(message.contains("SQLite error"), "got: {message}");
+                assert!(!message.contains("Database error"), "got: {message}");
             }
             other => panic!("expected StartupVaultState::Error, got: {other:?}"),
         }
@@ -533,11 +534,11 @@ mod tests {
             .expect_err("externally deleted file must fail");
         assert!(matches!(missing_err, VaultError::AssetFileMissing(_)));
 
-        // Nonexistent asset ID -> rejected with Db NotFound
+        // Nonexistent asset ID -> rejected with NotFound
         let unknown_err = session
             .resolve_asset_path("nonexistent-asset")
             .expect_err("unknown asset must fail");
-        assert!(matches!(unknown_err, VaultError::Db(_)));
+        assert!(matches!(unknown_err, VaultError::NotFound(_)));
     }
 
     #[test]

@@ -1,9 +1,8 @@
 use std::collections::HashSet;
 
-use crate::db::{DbError, ListAssetsInput, ListLessonsInput, NavSelection};
 use crate::session::{VaultSession, VaultSnapshot, VaultSnapshotInput};
 use crate::vault::bundle::estimate_bundle_size_for_lessons;
-use crate::vault::VaultError;
+use crate::vault::{ListAssetsInput, ListLessonsInput, NavSelection, VaultError};
 
 impl VaultSession {
     pub(super) fn get_vault_snapshot(
@@ -57,7 +56,7 @@ impl VaultSession {
             let active_lesson = match input.active_lesson_id.as_deref() {
                 Some(lesson_id) => match vault.get_lesson(lesson_id) {
                     Ok(detail) => Some(detail),
-                    Err(VaultError::Db(DbError::NotFound(_))) => None,
+                    Err(VaultError::NotFound(_)) => None,
                     Err(err) => return Err(err),
                 },
                 None => None,
@@ -70,7 +69,7 @@ impl VaultSession {
                             let linked_lessons = vault.list_asset_lessons(asset_id)?;
                             (Some(asset), linked_lessons)
                         }
-                        Err(VaultError::Db(DbError::NotFound(_))) => (None, Vec::new()),
+                        Err(VaultError::NotFound(_)) => (None, Vec::new()),
                         Err(err) => return Err(err),
                     },
                     None => (None, Vec::new()),
@@ -84,7 +83,7 @@ impl VaultSession {
                 }
                 match vault.get_lesson(lesson_id) {
                     Ok(detail) => surviving_bundle_details.push(detail),
-                    Err(VaultError::Db(DbError::NotFound(_))) => continue,
+                    Err(VaultError::NotFound(_)) => continue,
                     Err(err) => return Err(err),
                 }
             }

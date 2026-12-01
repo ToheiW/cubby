@@ -1,7 +1,7 @@
 use chrono::Utc;
 use rusqlite::Connection;
 
-use super::DbError;
+use super::VaultError;
 
 struct Migration {
     version: i64,
@@ -22,21 +22,21 @@ const MIGRATIONS: &[Migration] = &[
     },
 ];
 
-fn verify_foreign_keys(conn: &Connection) -> Result<(), DbError> {
+fn verify_foreign_keys(conn: &Connection) -> Result<(), VaultError> {
     let mut stmt = conn.prepare("PRAGMA foreign_key_check")?;
     let mut rows = stmt.query([])?;
     if let Some(row) = rows.next()? {
         let table: String = row.get(0)?;
         let rowid: Option<i64> = row.get(1)?;
         let parent: String = row.get(2)?;
-        return Err(DbError::Validation(format!(
+        return Err(VaultError::Validation(format!(
             "Foreign key violation after migration in table '{table}' (rowid {rowid:?}, parent '{parent}')."
         )));
     }
     Ok(())
 }
 
-pub fn run_migrations(conn: &mut Connection) -> Result<(), DbError> {
+pub(crate) fn run_migrations(conn: &mut Connection) -> Result<(), VaultError> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
             version INTEGER PRIMARY KEY,
@@ -56,7 +56,7 @@ pub fn run_migrations(conn: &mut Connection) -> Result<(), DbError> {
                 conn.pragma_update(None, "foreign_keys", "OFF")?;
             }
 
-            let apply_result: Result<(), DbError> = (|| {
+            let apply_result: Result<(), VaultError> = (|| {
                 let tx = conn.transaction()?;
                 tx.execute_batch(migration.sql)?;
                 tx.execute(
