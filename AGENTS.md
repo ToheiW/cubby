@@ -20,7 +20,7 @@ When grilling or asking multi-question design clarifications, ask questions **on
 
 ### Rust backend modules
 
-Strongly prefer splitting Rust backend modules (such as `src-tauri/src/tauri_cmd/`, `src-tauri/src/db/`, and `src-tauri/src/vault/`) into separate domain/task-focused submodules (e.g., `themes.rs`, `lessons.rs`, `tags.rs`, `props.rs`, `assets.rs`, `bundle.rs`) rather than accumulating handlers or logic in `mod.rs`. Keep `mod.rs` focused on shared state/types, top-level lifecycle helpers, and submodule exports.
+Strongly prefer splitting Rust backend modules (such as `src-tauri/src/tauri_cmd/`, `src-tauri/src/session/`, and `src-tauri/src/vault/`) into separate domain/task-focused submodules (e.g., `themes.rs`, `lessons.rs`, `tags.rs`, `props.rs`, `assets.rs`, `bundle.rs`) rather than accumulating handlers or logic in `mod.rs`. Keep `mod.rs` focused on shared state/types, top-level lifecycle helpers, and submodule exports.
 
 ### Testing adapters
 

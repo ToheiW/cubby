@@ -105,17 +105,17 @@ pub(crate) fn add_prop_on_conn(
 impl Vault {
     #[allow(dead_code)]
     pub(crate) fn list_props(&self, lesson_id: &str) -> Result<Vec<PropItem>, VaultError> {
-        list_props_on_conn(self.conn(), lesson_id)
+        list_props_on_conn(&self.conn, lesson_id)
     }
 
     pub fn add_prop(&self, lesson_id: &str, label: &str) -> Result<PropItem, VaultError> {
-        add_prop_on_conn(self.conn(), lesson_id, label)
+        add_prop_on_conn(&self.conn, lesson_id, label)
     }
 
     pub fn update_prop(&self, id: &str, label: &str) -> Result<PropItem, VaultError> {
         let label = normalize_label(label)?;
         let existing = self
-            .conn()
+            .conn
             .query_row(
                 "SELECT id, lesson_id, sort_order, created_at FROM props WHERE id = ?1",
                 params![id],
@@ -135,11 +135,11 @@ impl Vault {
         };
 
         let now = Utc::now().to_rfc3339();
-        self.conn().execute(
+        self.conn.execute(
             "UPDATE props SET label = ?1 WHERE id = ?2",
             params![label, id],
         )?;
-        self.conn().execute(
+        self.conn.execute(
             "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
             params![now, lesson_id],
         )?;
@@ -158,10 +158,10 @@ impl Vault {
         lesson_id: &str,
         ordered_ids: &[String],
     ) -> Result<Vec<PropItem>, VaultError> {
-        ensure_lesson_exists(self.conn(), lesson_id)?;
+        ensure_lesson_exists(&self.conn, lesson_id)?;
 
         let existing_ids: Vec<String> = {
-            let mut stmt = self.conn().prepare(
+            let mut stmt = self.conn.prepare(
                 "SELECT id FROM props WHERE lesson_id = ?1 ORDER BY sort_order ASC, created_at ASC",
             )?;
             let rows = stmt.query_map(params![lesson_id], |row| row.get(0))?;
@@ -181,7 +181,7 @@ impl Vault {
         }
 
         let now = Utc::now().to_rfc3339();
-        let tx = self.conn_mut().transaction()?;
+        let tx = self.conn.transaction()?;
         for (idx, id) in final_order.iter().enumerate() {
             tx.execute(
                 "UPDATE props SET sort_order = ?1 WHERE id = ?2 AND lesson_id = ?3",
@@ -199,7 +199,7 @@ impl Vault {
 
     pub fn delete_prop(&self, id: &str) -> Result<(), VaultError> {
         let lesson_id: Option<String> = self
-            .conn()
+            .conn
             .query_row(
                 "SELECT lesson_id FROM props WHERE id = ?1",
                 params![id],
@@ -211,11 +211,11 @@ impl Vault {
             return Err(VaultError::NotFound(format!("Prop not found: {id}")));
         };
 
-        self.conn()
+        self.conn
             .execute("DELETE FROM props WHERE id = ?1", params![id])?;
 
         let now = Utc::now().to_rfc3339();
-        self.conn().execute(
+        self.conn.execute(
             "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
             params![now, lesson_id],
         )?;

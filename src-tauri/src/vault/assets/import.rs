@@ -112,7 +112,7 @@ impl Vault {
     /// cleans up empty legacy folders, and tolerates externally missing files cleanly.
     pub(crate) fn migrate_legacy_asset_paths(&self) -> Result<(), VaultError> {
         let rows: Vec<(String, String, String)> = {
-            let mut stmt = self.conn().prepare(
+            let mut stmt = self.conn.prepare(
                 "SELECT id, filename, relative_path
                      FROM assets
                      WHERE kind != 'text' AND filename IS NOT NULL AND relative_path IS NOT NULL",

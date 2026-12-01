@@ -1,9 +1,8 @@
-use crate::db::{
-    CreateLessonFromAssetsInput, CreateLessonInput, LessonDetail, LessonSummary, ListLessonsInput,
-    UpdateLessonInput,
-};
 use crate::session::VaultSession;
-use crate::vault::VaultError;
+use crate::vault::{
+    CreateLessonFromAssetsInput, CreateLessonInput, LessonDetail, LessonSummary, ListLessonsInput,
+    UpdateLessonInput, VaultError,
+};
 
 impl VaultSession {
     pub(super) fn list_lessons(

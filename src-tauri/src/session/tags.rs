@@ -1,6 +1,5 @@
-use crate::db::{Asset, LessonDetail, Tag};
 use crate::session::VaultSession;
-use crate::vault::VaultError;
+use crate::vault::{Asset, LessonDetail, Tag, VaultError};
 
 impl VaultSession {
     pub(super) fn list_tags(&self) -> Result<Vec<Tag>, VaultError> {

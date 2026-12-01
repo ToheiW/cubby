@@ -1,14 +1,12 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::db::{
-    Asset, AssetKind, BulkUpdateAssetMetadataInput, CreateLessonFromAssetsInput, CreateLessonInput,
-    CreateTextAssetInput, CreateThemeInput, LessonDetail, LessonSummary, ListAssetsInput,
-    ListLessonsInput, NavSelection, PropItem, Tag, Theme, UpdateAssetInput, UpdateLessonInput,
-    UpdateThemeInput,
-};
 use crate::vault::{
-    BundleExportResult, BundleSizeEstimate, ImportAssetsResult, ImportFileAssetsInput, VaultInfo,
+    Asset, AssetKind, BulkUpdateAssetMetadataInput, BundleExportResult, BundleSizeEstimate,
+    CreateLessonFromAssetsInput, CreateLessonInput, CreateTextAssetInput, CreateThemeInput,
+    ImportAssetsResult, ImportFileAssetsInput, LessonDetail, LessonSummary, ListAssetsInput,
+    ListLessonsInput, NavSelection, PropItem, Tag, Theme, UpdateAssetInput, UpdateLessonInput,
+    UpdateThemeInput, VaultInfo,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]

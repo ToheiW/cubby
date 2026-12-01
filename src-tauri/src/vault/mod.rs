@@ -1,11 +1,11 @@
-pub mod assets;
-pub mod bundle;
+mod assets;
+mod bundle;
 pub mod config;
-pub(crate) mod lessons;
-pub(crate) mod migrations;
-pub(crate) mod props;
-pub(crate) mod tags;
-pub(crate) mod themes;
+mod lessons;
+mod migrations;
+mod props;
+mod tags;
+mod themes;
 pub mod trash;
 
 use std::collections::HashSet;
@@ -18,7 +18,6 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use thiserror::Error;
 
-use crate::db::Database;
 use crate::vault::trash::{SystemTrashAdapter, TrashAdapter, TrashError};
 
 pub use assets::{
@@ -26,6 +25,7 @@ pub use assets::{
     ImportFileAssetsInput, ListAssetsInput, UpdateAssetInput,
 };
 pub use bundle::{BundleExportResult, BundleSizeEstimate, MissingAssetWarning};
+pub(crate) use bundle::estimate_bundle_size_for_lessons;
 pub use lessons::{
     CreateLessonFromAssetsInput, CreateLessonInput, LessonDetail, LessonSummary, ListLessonsInput,
     UpdateLessonInput,
@@ -110,9 +110,24 @@ pub struct VaultInfo {
     pub asset_count: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VaultStats {
+    theme_count: usize,
+    lesson_count: usize,
+    asset_count: usize,
+}
+
+fn open_connection(path: &Path) -> Result<Connection, VaultError> {
+    let mut conn = Connection::open(path)?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+    migrations::run_migrations(&mut conn)?;
+    Ok(conn)
+}
+
 pub struct Vault {
     root: PathBuf,
-    db: Database,
+    conn: Connection,
     trash: Arc<dyn TrashAdapter>,
     verified_import_originals: Mutex<HashSet<PathBuf>>,
 }
@@ -128,11 +143,11 @@ impl Vault {
         fs::create_dir_all(root.join(VAULT_ASSETS_DIRNAME))?;
 
         let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-        let db = Database::open(&canonical_root.join(VAULT_DB_FILENAME))?;
+        let conn = open_connection(&canonical_root.join(VAULT_DB_FILENAME))?;
 
         Ok(Self {
             root: canonical_root,
-            db,
+            conn,
             trash: Arc::new(SystemTrashAdapter),
             verified_import_originals: Mutex::new(HashSet::new()),
         })
@@ -150,11 +165,11 @@ impl Vault {
 
         fs::create_dir_all(root.join(VAULT_ASSETS_DIRNAME))?;
         let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-        let db = Database::open(&canonical_root.join(VAULT_DB_FILENAME))?;
+        let conn = open_connection(&canonical_root.join(VAULT_DB_FILENAME))?;
 
         let vault = Self {
             root: canonical_root,
-            db,
+            conn,
             trash: Arc::new(SystemTrashAdapter),
             verified_import_originals: Mutex::new(HashSet::new()),
         };
@@ -175,41 +190,63 @@ impl Vault {
         &self.root
     }
 
-    pub fn db(&self) -> &Database {
-        &self.db
+    #[cfg(test)]
+    fn conn(&self) -> &Connection {
+        &self.conn
     }
 
-    pub fn db_mut(&mut self) -> &mut Database {
-        &mut self.db
-    }
-
+    #[cfg(test)]
     #[allow(dead_code)]
-    pub(crate) fn conn(&self) -> &Connection {
-        self.db.conn()
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn conn_mut(&mut self) -> &mut Connection {
-        self.db.conn_mut()
+    fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.conn
     }
 
     #[cfg(test)]
-    pub(crate) fn migration_version(&self) -> Result<i64, VaultError> {
-        self.db.migration_version()
+    fn migration_version(&self) -> Result<i64, VaultError> {
+        let version = self.conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(version)
     }
 
     #[cfg(test)]
-    pub(crate) fn journal_mode(&self) -> Result<String, VaultError> {
-        self.db.journal_mode()
+    fn journal_mode(&self) -> Result<String, VaultError> {
+        let mode: String = self
+            .conn
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+        Ok(mode)
     }
 
     #[cfg(test)]
-    pub(crate) fn foreign_keys_enabled(&self) -> Result<bool, VaultError> {
-        self.db.foreign_keys_enabled()
+    fn foreign_keys_enabled(&self) -> Result<bool, VaultError> {
+        let enabled: i64 = self
+            .conn
+            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))?;
+        Ok(enabled != 0)
+    }
+
+    fn stats(&self) -> Result<VaultStats, VaultError> {
+        let theme_count: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM themes", [], |row| row.get(0))?;
+        let lesson_count: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM lessons", [], |row| row.get(0))?;
+        let asset_count: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM assets", [], |row| row.get(0))?;
+
+        Ok(VaultStats {
+            theme_count: theme_count as usize,
+            lesson_count: lesson_count as usize,
+            asset_count: asset_count as usize,
+        })
     }
 
     pub fn info(&self) -> Result<VaultInfo, VaultError> {
-        let stats = self.db.stats()?;
+        let stats = self.stats()?;
         let name = self
             .root
             .file_name()

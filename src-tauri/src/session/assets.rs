@@ -1,11 +1,11 @@
 use std::path::PathBuf;
 
-use crate::db::{
-    Asset, BulkUpdateAssetMetadataInput, CreateTextAssetInput, LessonDetail, LessonSummary,
-    ListAssetsInput, NavSelection, Tag, UpdateAssetInput,
-};
 use crate::session::VaultSession;
-use crate::vault::{ImportAssetsResult, ImportFileAssetsInput, VaultError};
+use crate::vault::{
+    Asset, BulkUpdateAssetMetadataInput, CreateTextAssetInput, ImportAssetsResult,
+    ImportFileAssetsInput, LessonDetail, LessonSummary, ListAssetsInput, NavSelection, Tag,
+    UpdateAssetInput, VaultError,
+};
 
 impl VaultSession {
     pub(super) fn list_assets(&self, input: ListAssetsInput) -> Result<Vec<Asset>, VaultError> {

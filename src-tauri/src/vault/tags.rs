@@ -145,16 +145,16 @@ pub(crate) fn attach_tag_to_lesson_on_conn(
 impl Vault {
     #[allow(dead_code)]
     pub(crate) fn list_lesson_tags(&self, lesson_id: &str) -> Result<Vec<Tag>, VaultError> {
-        list_lesson_tags_on_conn(self.conn(), lesson_id)
+        list_lesson_tags_on_conn(&self.conn, lesson_id)
     }
 
     #[allow(dead_code)]
     pub(crate) fn list_asset_tags(&self, asset_id: &str) -> Result<Vec<Tag>, VaultError> {
-        list_asset_tags_on_conn(self.conn(), asset_id)
+        list_asset_tags_on_conn(&self.conn, asset_id)
     }
 
     pub fn list_tags(&self) -> Result<Vec<Tag>, VaultError> {
-        list_tags_on_conn(self.conn())
+        list_tags_on_conn(&self.conn)
     }
 
     pub fn attach_tag_to_lesson(
@@ -163,7 +163,7 @@ impl Vault {
         name: &str,
     ) -> Result<LessonDetail, VaultError> {
         let _ = self.get_lesson(lesson_id)?;
-        attach_tag_to_lesson_on_conn(self.conn_mut(), lesson_id, name)?;
+        attach_tag_to_lesson_on_conn(&mut self.conn, lesson_id, name)?;
         self.get_lesson(lesson_id)
     }
 
@@ -175,7 +175,7 @@ impl Vault {
         let _ = self.get_lesson(lesson_id)?;
         let now = Utc::now().to_rfc3339();
 
-        let tx = self.conn_mut().transaction()?;
+        let tx = self.conn.transaction()?;
         tx.execute(
             "DELETE FROM lesson_tags WHERE lesson_id = ?1 AND tag_id = ?2",
             params![lesson_id, tag_id],
@@ -194,7 +194,7 @@ impl Vault {
         let _ = self.get_asset(asset_id)?;
         let now = Utc::now().to_rfc3339();
 
-        let tx = self.conn_mut().transaction()?;
+        let tx = self.conn.transaction()?;
         let tag_id = upsert_tag_in_tx(&tx, name, &now)?;
         tx.execute(
             "INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) VALUES (?1, ?2)",
@@ -217,7 +217,7 @@ impl Vault {
         let _ = self.get_asset(asset_id)?;
         let now = Utc::now().to_rfc3339();
 
-        let tx = self.conn_mut().transaction()?;
+        let tx = self.conn.transaction()?;
         tx.execute(
             "DELETE FROM asset_tags WHERE asset_id = ?1 AND tag_id = ?2",
             params![asset_id, tag_id],

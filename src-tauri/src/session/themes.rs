@@ -1,6 +1,5 @@
-use crate::db::{CreateThemeInput, Theme, UpdateThemeInput};
 use crate::session::VaultSession;
-use crate::vault::VaultError;
+use crate::vault::{CreateThemeInput, Theme, UpdateThemeInput, VaultError};
 
 impl VaultSession {
     pub(super) fn list_themes(&self) -> Result<Vec<Theme>, VaultError> {

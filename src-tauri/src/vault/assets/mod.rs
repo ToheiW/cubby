@@ -196,7 +196,7 @@ struct AssetBaseRow {
 
 impl Vault {
     fn list_asset_theme_ids(&self, asset_id: &str) -> Result<Vec<String>, VaultError> {
-        let mut stmt = self.conn().prepare(
+        let mut stmt = self.conn.prepare(
             "SELECT t.id
              FROM asset_themes at
              INNER JOIN themes t ON t.id = at.theme_id
@@ -209,7 +209,7 @@ impl Vault {
     }
 
     fn list_asset_lesson_ids(&self, asset_id: &str) -> Result<Vec<String>, VaultError> {
-        let mut stmt = self.conn().prepare(
+        let mut stmt = self.conn.prepare(
             "SELECT la.lesson_id
              FROM lesson_assets la
              INNER JOIN lessons l ON l.id = la.lesson_id
@@ -222,7 +222,7 @@ impl Vault {
     }
 
     fn update_asset_size(&self, asset_id: &str, size_bytes: i64) -> Result<(), VaultError> {
-        let changed = self.conn().execute(
+        let changed = self.conn.execute(
             "UPDATE assets SET size_bytes = ?1 WHERE id = ?2",
             params![size_bytes, asset_id],
         )?;
@@ -237,7 +237,7 @@ impl Vault {
         asset_id: &str,
         relative_path: &str,
     ) -> Result<(), VaultError> {
-        let changed = self.conn().execute(
+        let changed = self.conn.execute(
             "UPDATE assets SET relative_path = ?1 WHERE id = ?2",
             params![relative_path, asset_id],
         )?;
@@ -249,7 +249,7 @@ impl Vault {
 
     fn hydrate_asset_row(&self, base: AssetBaseRow) -> Result<Asset, VaultError> {
         let theme_ids = self.list_asset_theme_ids(&base.id)?;
-        let tags = list_asset_tags_on_conn(self.conn(), &base.id)?;
+        let tags = list_asset_tags_on_conn(&self.conn, &base.id)?;
         let lesson_ids = self.list_asset_lesson_ids(&base.id)?;
 
         let mut size_bytes = base.size_bytes;
@@ -351,7 +351,7 @@ impl Vault {
 
         let unique_theme_ids = dedup_ids(&input.theme_ids);
 
-        let tx = self.conn_mut().transaction()?;
+        let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT INTO assets (
                 id, title, notes_markdown, filename, relative_path,
@@ -435,7 +435,7 @@ impl Vault {
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
 
-        let tx = self.conn_mut().transaction()?;
+        let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT INTO assets (
                 id, title, notes_markdown, filename, relative_path,
@@ -561,7 +561,7 @@ impl Vault {
         }
         sql.push_str(" ORDER BY a.updated_at DESC, a.created_at DESC");
 
-        let mut stmt = self.conn().prepare(&sql)?;
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(bind_values), |row| {
             Ok(AssetBaseRow {
                 id: row.get(0)?,
@@ -611,7 +611,7 @@ impl Vault {
 
         sql.push_str(" ORDER BY t.name COLLATE NOCASE ASC, t.created_at ASC");
 
-        let mut stmt = self.conn().prepare(&sql)?;
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(bind_values), |row| {
             Ok(Tag {
                 id: row.get(0)?,
@@ -623,7 +623,7 @@ impl Vault {
     }
 
     pub(crate) fn list_lesson_assets(&self, lesson_id: &str) -> Result<Vec<Asset>, VaultError> {
-        let mut stmt = self.conn().prepare(
+        let mut stmt = self.conn.prepare(
             "SELECT a.id, a.title, a.notes_markdown, a.filename, a.relative_path,
                     a.mime_type, a.kind, a.size_bytes, a.created_at, a.updated_at
              FROM lesson_assets la
@@ -657,7 +657,7 @@ impl Vault {
 
     pub fn get_asset(&self, asset_id: &str) -> Result<Asset, VaultError> {
         let base = self
-            .conn()
+            .conn
             .query_row(
                 "SELECT id, title, notes_markdown, filename, relative_path,
                         mime_type, kind, size_bytes, created_at, updated_at
@@ -702,7 +702,7 @@ impl Vault {
         let next_notes = input.notes_markdown.unwrap_or(existing.notes_markdown);
         let now = Utc::now().to_rfc3339();
 
-        self.conn().execute(
+        self.conn.execute(
             "UPDATE assets SET title = ?1, notes_markdown = ?2, updated_at = ?3 WHERE id = ?4",
             params![next_title, next_notes, now, input.id],
         )?;
@@ -719,7 +719,7 @@ impl Vault {
         let unique_theme_ids = dedup_ids(theme_ids);
         let now = Utc::now().to_rfc3339();
 
-        let tx = self.conn_mut().transaction()?;
+        let tx = self.conn.transaction()?;
         tx.execute(
             "DELETE FROM asset_themes WHERE asset_id = ?1",
             params![asset_id],
@@ -790,7 +790,7 @@ impl Vault {
         }
 
         let now = Utc::now().to_rfc3339();
-        let tx = self.conn_mut().transaction()?;
+        let tx = self.conn.transaction()?;
 
         for asset_id in &unique_asset_ids {
             let exists: Option<i64> = tx
@@ -880,7 +880,7 @@ impl Vault {
         };
 
         let now = Utc::now().to_rfc3339();
-        let tx = self.conn_mut().transaction()?;
+        let tx = self.conn.transaction()?;
         let mut next_sort: i64 = tx.query_row(
             "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM lesson_assets WHERE lesson_id = ?1",
             params![lesson_id],
@@ -924,7 +924,7 @@ impl Vault {
         let existing_lesson = self.get_lesson(lesson_id)?;
         let now = Utc::now().to_rfc3339();
 
-        let tx = self.conn_mut().transaction()?;
+        let tx = self.conn.transaction()?;
         tx.execute(
             "DELETE FROM lesson_assets WHERE lesson_id = ?1 AND asset_id = ?2",
             params![lesson_id, asset_id],
@@ -963,7 +963,7 @@ impl Vault {
         }
 
         let now = Utc::now().to_rfc3339();
-        let tx = self.conn_mut().transaction()?;
+        let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM assets WHERE id = ?1", params![asset_id])?;
         prune_orphan_tags(&tx)?;
         for lesson_id in &existing.lesson_ids {

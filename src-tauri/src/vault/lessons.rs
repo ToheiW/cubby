@@ -258,11 +258,11 @@ pub(crate) fn update_lesson_cover_asset_on_conn(
 
 impl Vault {
     fn list_lesson_theme_ids(&self, lesson_id: &str) -> Result<Vec<String>, VaultError> {
-        list_lesson_theme_ids_on_conn(self.conn(), lesson_id)
+        list_lesson_theme_ids_on_conn(&self.conn, lesson_id)
     }
 
     pub fn create_lesson(&mut self, input: CreateLessonInput) -> Result<LessonDetail, VaultError> {
-        let id = create_lesson_on_conn(self.conn_mut(), input)?;
+        let id = create_lesson_on_conn(&mut self.conn, input)?;
         self.get_lesson(&id)
     }
 
@@ -317,7 +317,7 @@ impl Vault {
         let lesson_id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
 
-        let tx = self.conn_mut().transaction()?;
+        let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT INTO lessons (id, title, aims_markdown, cover_asset_id, created_at, updated_at)
              VALUES (?1, ?2, '', ?3, ?4, ?5)",
@@ -352,7 +352,7 @@ impl Vault {
     }
 
     pub fn get_lesson(&self, id: &str) -> Result<LessonDetail, VaultError> {
-        get_lesson_with_assets_on_conn(self.conn(), id, |lesson_id| {
+        get_lesson_with_assets_on_conn(&self.conn, id, |lesson_id| {
             self.list_lesson_assets(lesson_id)
         })
     }
@@ -371,7 +371,7 @@ impl Vault {
         }
 
         let fallback_id: Option<String> = self
-            .conn()
+            .conn
             .query_row(
                 "SELECT a.id
                  FROM lesson_assets la
@@ -465,7 +465,7 @@ impl Vault {
         }
         sql.push_str(" ORDER BY l.updated_at DESC, l.created_at DESC");
 
-        let mut stmt = self.conn().prepare(&sql)?;
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(bind_values), |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -507,7 +507,7 @@ impl Vault {
         let next_aims = input.aims_markdown.unwrap_or(existing.summary.aims_markdown);
         let now = Utc::now().to_rfc3339();
 
-        self.conn().execute(
+        self.conn.execute(
             "UPDATE lessons
              SET title = ?1, aims_markdown = ?2, updated_at = ?3
              WHERE id = ?4",
@@ -527,7 +527,7 @@ impl Vault {
         let unique_theme_ids = dedup_ids(theme_ids);
         let now = Utc::now().to_rfc3339();
 
-        let tx = self.conn_mut().transaction()?;
+        let tx = self.conn.transaction()?;
         tx.execute(
             "DELETE FROM lesson_themes WHERE lesson_id = ?1",
             params![lesson_id],
@@ -557,14 +557,14 @@ impl Vault {
             Some(target_id) => Some(self.get_asset(target_id)?),
             None => None,
         };
-        update_lesson_cover_asset_on_conn(self.conn(), lesson_id, target_asset.as_ref())?;
+        update_lesson_cover_asset_on_conn(&self.conn, lesson_id, target_asset.as_ref())?;
         self.get_lesson(lesson_id)
     }
 
     pub fn delete_lesson(&self, id: &str) -> Result<(), VaultError> {
         // Per ADR-0003, deleting a Lesson NEVER touches Asset files on disk.
         let changed = self
-            .conn()
+            .conn
             .execute("DELETE FROM lessons WHERE id = ?1", params![id])?;
 
         if changed == 0 {
@@ -572,7 +572,7 @@ impl Vault {
         }
 
         // Automatically prune any Tags orphaned across both Lessons and Assets
-        prune_orphan_tags(self.conn())?;
+        prune_orphan_tags(&self.conn)?;
 
         Ok(())
     }
