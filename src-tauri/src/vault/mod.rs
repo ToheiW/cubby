@@ -570,7 +570,11 @@ mod tests {
             .expect("create lesson");
 
         let imported = vault
-            .import_assets(&lesson.summary.id, &[pdf_src])
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![pdf_src.to_string_lossy().into_owned()],
+                lesson_id: Some(lesson.summary.id.clone()),
+                ..Default::default()
+            })
             .expect("import asset");
         let asset = &imported.assets[0];
         let asset_disk_path = vault
@@ -858,7 +862,11 @@ mod tests {
                 .expect("tag l1");
             let songs_id = tagged_l1.summary.tags[0].id.clone();
             vault
-                .import_assets(&l1.summary.id, &[audio_src.clone()])
+                .import_file_assets(ImportFileAssetsInput {
+                    source_paths: vec![audio_src.to_string_lossy().into_owned()],
+                    lesson_id: Some(l1.summary.id.clone()),
+                    ..Default::default()
+                })
                 .expect("import l1 audio");
 
             let l2 = vault
@@ -881,7 +889,11 @@ mod tests {
                 .attach_tag_to_lesson(&l2.summary.id, "Craft")
                 .expect("tag l2");
             vault
-                .import_assets(&l2.summary.id, &[worksheet_src.clone()])
+                .import_file_assets(ImportFileAssetsInput {
+                    source_paths: vec![worksheet_src.to_string_lossy().into_owned()],
+                    lesson_id: Some(l2.summary.id.clone()),
+                    ..Default::default()
+                })
                 .expect("import l2 pdf");
 
             (senses.id, weather.id, songs_id, l1.summary.id, l2.summary.id)

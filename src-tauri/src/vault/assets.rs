@@ -319,47 +319,6 @@ impl Vault {
         Ok(assets)
     }
 
-    pub fn bulk_add_asset_tags(
-        &mut self,
-        asset_ids: &[String],
-        tag_names: &[String],
-    ) -> Result<Vec<Asset>, VaultError> {
-        let mut assets = self.db.bulk_add_asset_tags(asset_ids, tag_names)?;
-        for asset in &mut assets {
-            self.hydrate_asset(asset);
-        }
-        Ok(assets)
-    }
-
-    pub fn bulk_add_asset_themes(
-        &mut self,
-        asset_ids: &[String],
-        theme_ids: &[String],
-    ) -> Result<Vec<Asset>, VaultError> {
-        let mut assets = self.db.bulk_add_asset_themes(asset_ids, theme_ids)?;
-        for asset in &mut assets {
-            self.hydrate_asset(asset);
-        }
-        Ok(assets)
-    }
-
-    pub fn import_assets(
-        &mut self,
-        lesson_id: &str,
-        source_paths: &[PathBuf],
-    ) -> Result<ImportAssetsResult, VaultError> {
-        self.import_file_assets(ImportFileAssetsInput {
-            source_paths: source_paths
-                .iter()
-                .map(|path| path.to_string_lossy().into_owned())
-                .collect(),
-            theme_ids: Vec::new(),
-            tag_names: Vec::new(),
-            lesson_id: Some(lesson_id.to_string()),
-            move_originals: false,
-        })
-    }
-
     pub fn import_file_assets(
         &mut self,
         input: ImportFileAssetsInput,
@@ -600,6 +559,21 @@ mod tests {
     use crate::vault::trash::FakeTrashAdapter;
     use crate::vault::VAULT_DB_FILENAME;
 
+    fn import_lesson_files(
+        vault: &mut Vault,
+        lesson_id: &str,
+        source_paths: &[PathBuf],
+    ) -> Result<ImportAssetsResult, VaultError> {
+        vault.import_file_assets(ImportFileAssetsInput {
+            source_paths: source_paths
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+            lesson_id: Some(lesson_id.to_string()),
+            ..Default::default()
+        })
+    }
+
     #[test]
     fn migrates_legacy_v1_vault_files_into_asset_scoped_folders_idempotently_and_tolerates_missing_files()
     {
@@ -741,17 +715,17 @@ mod tests {
             })
             .expect("create lesson");
 
-        let first = vault
-            .import_assets(
-                &lesson.summary.id,
-                &[
-                    pdf_src.clone(),
-                    png_src.clone(),
-                    mp3_src.clone(),
-                    doc_src.clone(),
-                ],
-            )
-            .expect("import first batch");
+        let first = import_lesson_files(
+            &mut vault,
+            &lesson.summary.id,
+            &[
+                pdf_src.clone(),
+                png_src.clone(),
+                mp3_src.clone(),
+                doc_src.clone(),
+            ],
+        )
+        .expect("import first batch");
 
         assert_eq!(first.assets.len(), 4);
         assert_eq!(first.verified_original_paths.len(), 4);
@@ -797,8 +771,7 @@ mod tests {
 
         // Import same worksheet.pdf again with new contents -> stored in its own asset_id folder without overwriting v1
         fs::write(&pdf_src, b"%PDF-1.4 v2-longer").expect("update source pdf");
-        let second = vault
-            .import_assets(&lesson.summary.id, &[pdf_src.clone()])
+        let second = import_lesson_files(&mut vault, &lesson.summary.id, &[pdf_src.clone()])
             .expect("import second copy");
         assert_ne!(second.assets[0].id, first.assets[0].id);
         assert_eq!(second.assets[0].size_bytes, 18);
@@ -843,8 +816,7 @@ mod tests {
             )
             .expect("create trigger");
 
-        let err = vault
-            .import_assets(&lesson.summary.id, &[src.clone()])
+        let err = import_lesson_files(&mut vault, &lesson.summary.id, &[src.clone()])
             .err()
             .expect("expected db error");
         assert!(matches!(err, VaultError::Db(_)));
@@ -886,8 +858,7 @@ mod tests {
             })
             .expect("create lesson");
 
-        let result = vault
-            .import_assets(&lesson.summary.id, &[imported_src.clone()])
+        let result = import_lesson_files(&mut vault, &lesson.summary.id, &[imported_src.clone()])
             .expect("import");
         assert_eq!(result.verified_original_paths.len(), 1);
 
@@ -944,8 +915,7 @@ mod tests {
             })
             .expect("create lesson");
 
-        let imported = vault
-            .import_assets(&lesson.summary.id, &[a_src, b_src])
+        let imported = import_lesson_files(&mut vault, &lesson.summary.id, &[a_src, b_src])
             .expect("import");
         let asset_a = &imported.assets[0];
         let asset_b = &imported.assets[1];
@@ -1014,9 +984,12 @@ mod tests {
                 })
                 .expect("create lesson");
 
-            let imported = vault
-                .import_assets(&lesson.summary.id, &[audio_src, pdf_src, img_src])
-                .expect("import");
+            let imported = import_lesson_files(
+                &mut vault,
+                &lesson.summary.id,
+                &[audio_src, pdf_src, img_src],
+            )
+            .expect("import");
             let pdf = &imported.assets[1];
             let img = &imported.assets[2];
 
@@ -1137,8 +1110,7 @@ mod tests {
                 })
                 .expect("create seed lesson");
 
-            let imported = vault
-                .import_assets(&seed_lesson.summary.id, &[pdf_src])
+            let imported = import_lesson_files(&mut vault, &seed_lesson.summary.id, &[pdf_src])
                 .expect("import pdf");
             let pdf_asset = imported.assets[0].clone();
 
@@ -1159,23 +1131,17 @@ mod tests {
                 })
                 .expect("insert text asset");
 
-            // Bulk add Tags and Themes to both Assets
-            let tagged = vault
-                .bulk_add_asset_tags(
-                    &[pdf_asset.id.clone(), text_asset.id.clone()],
-                    &["Worksheet".to_string(), "Game".to_string()],
-                )
-                .expect("bulk tags");
-            assert_eq!(tagged.len(), 2);
-            assert!(!tagged[0].is_missing);
-
-            let themed = vault
-                .bulk_add_asset_themes(
-                    &[pdf_asset.id.clone(), text_asset.id.clone()],
-                    &[christmas.id.clone()],
-                )
-                .expect("bulk themes");
-            assert_eq!(themed[1].theme_ids, vec![christmas.id.clone()]);
+            // Bulk add Tags and Themes atomically to both Assets
+            let updated = vault
+                .bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+                    asset_ids: vec![pdf_asset.id.clone(), text_asset.id.clone()],
+                    tag_names: vec!["Worksheet".to_string(), "Game".to_string()],
+                    theme_ids: vec![christmas.id.clone()],
+                })
+                .expect("bulk update asset metadata");
+            assert_eq!(updated.len(), 2);
+            assert!(!updated[0].is_missing);
+            assert_eq!(updated[1].theme_ids, vec![christmas.id.clone()]);
 
             // Create new Lesson from both Assets in [text, pdf] order with shared themes (None)
             let created = vault
@@ -1264,8 +1230,7 @@ mod tests {
             })
             .expect("create lesson b");
 
-        let imported = vault
-            .import_assets(&lesson_a.summary.id, &[pdf_src])
+        let imported = import_lesson_files(&mut vault, &lesson_a.summary.id, &[pdf_src])
             .expect("import to lesson a");
         let pdf = &imported.assets[0];
 
@@ -1439,8 +1404,7 @@ mod tests {
                 })
                 .expect("create lesson");
 
-            let imported = vault
-                .import_assets(&lesson.summary.id, &[pdf_src])
+            let imported = import_lesson_files(&mut vault, &lesson.summary.id, &[pdf_src])
                 .expect("import pdf");
             let file_asset = &imported.assets[0];
             let original_disk_path = vault
@@ -1576,8 +1540,7 @@ mod tests {
             .expect("attach shared tag to lesson");
 
         // Import pdf and img into lesson_a, and link img to lesson_b as well
-        let imported = vault
-            .import_assets(&lesson_a.summary.id, &[pdf_src, img_src])
+        let imported = import_lesson_files(&mut vault, &lesson_a.summary.id, &[pdf_src, img_src])
             .expect("import");
         let pdf_id = imported.assets[0].id.clone();
         let img_id = imported.assets[1].id.clone();

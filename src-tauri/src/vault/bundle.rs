@@ -478,9 +478,25 @@ impl Vault {
 mod tests {
     use super::*;
     use crate::db::{CreateLessonInput, CreateThemeInput, UpdateLessonInput};
+    use crate::vault::{ImportAssetsResult, ImportFileAssetsInput};
     use std::io::Read;
     use tempfile::TempDir;
     use zip::ZipArchive;
+
+    fn import_lesson_files(
+        vault: &mut Vault,
+        lesson_id: &str,
+        source_paths: &[PathBuf],
+    ) -> Result<ImportAssetsResult, VaultError> {
+        vault.import_file_assets(ImportFileAssetsInput {
+            source_paths: source_paths
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+            lesson_id: Some(lesson_id.to_string()),
+            ..Default::default()
+        })
+    }
 
     fn read_zip_entries(zip_path: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
         let file = std::fs::File::open(zip_path).expect("open zip");
@@ -542,12 +558,9 @@ mod tests {
         std::fs::write(&file2, vec![b'b'; 2_500]).expect("write file2");
         std::fs::write(&file3, vec![b'c'; 800]).expect("write file3");
 
-        vault
-            .import_assets(&lesson_a.summary.id, &[file1, file2])
-            .expect("import a");
-        let imported_b = vault
-            .import_assets(&lesson_b.summary.id, &[file3])
-            .expect("import b");
+        import_lesson_files(&mut vault, &lesson_a.summary.id, &[file1, file2]).expect("import a");
+        let imported_b =
+            import_lesson_files(&mut vault, &lesson_b.summary.id, &[file3]).expect("import b");
 
         // Externally delete lesson_b's asset from disk
         let missing_disk_path = vault
@@ -639,9 +652,7 @@ mod tests {
         let mp3 = src_dir.join("chimes.mp3");
         std::fs::write(&pdf, b"%PDF-1.4 sample worksheet").expect("write pdf");
         std::fs::write(&mp3, b"ID3 audio bytes").expect("write mp3");
-        vault
-            .import_assets(&lesson1.summary.id, &[pdf, mp3])
-            .expect("import assets");
+        import_lesson_files(&mut vault, &lesson1.summary.id, &[pdf, mp3]).expect("import assets");
 
         // Export with lesson2 FIRST, then lesson1 to verify queue order is preserved
         let result = vault
@@ -755,12 +766,12 @@ mod tests {
         std::fs::write(&f_collide2, b"pdf2").expect("write pdf2");
         std::fs::write(&f_notes_collision, b"user notes file").expect("write user notes");
 
-        vault
-            .import_assets(
-                &l1.summary.id,
-                &[f_reserved, f_collide1, f_collide2, f_notes_collision],
-            )
-            .expect("import hostile assets");
+        import_lesson_files(
+            &mut vault,
+            &l1.summary.id,
+            &[f_reserved, f_collide1, f_collide2, f_notes_collision],
+        )
+        .expect("import hostile assets");
 
         let result = vault
             .export_bundle_to_dir(
@@ -848,9 +859,9 @@ mod tests {
         std::fs::write(&present, b"still here").expect("write present");
         std::fs::write(&missing, b"will be deleted").expect("write missing");
 
-        let imported = vault
-            .import_assets(&lesson.summary.id, &[present, missing])
-            .expect("import");
+        let imported =
+            import_lesson_files(&mut vault, &lesson.summary.id, &[present, missing])
+                .expect("import");
         // Delete second asset from disk externally
         let missing_disk_path = vault
             .root()
@@ -974,9 +985,9 @@ mod tests {
         std::fs::write(&present, vec![b'x'; 3_000]).expect("write present");
         std::fs::write(&missing, vec![b'y'; 1_200]).expect("write missing");
 
-        let imported = vault
-            .import_assets(&lesson.summary.id, &[present, missing])
-            .expect("import files");
+        let imported =
+            import_lesson_files(&mut vault, &lesson.summary.id, &[present, missing])
+                .expect("import files");
         std::fs::remove_file(
             vault
                 .root()
@@ -1052,9 +1063,9 @@ mod tests {
         std::fs::write(&craft_pdf, b"%PDF-1.4 craft template").expect("write craft pdf");
         std::fs::write(&plain_mp3, b"ID3 jingle bells").expect("write plain mp3");
 
-        let imported = vault
-            .import_assets(&lesson.summary.id, &[craft_pdf, plain_mp3])
-            .expect("import file assets");
+        let imported =
+            import_lesson_files(&mut vault, &lesson.summary.id, &[craft_pdf, plain_mp3])
+                .expect("import file assets");
         let craft_id = &imported.assets[0].id;
         let plain_id = &imported.assets[1].id;
 
@@ -1144,8 +1155,7 @@ mod tests {
         std::fs::create_dir_all(&src_dir).expect("create src dir");
         let pdf = src_dir.join("sheet.pdf");
         std::fs::write(&pdf, b"%PDF-1.4 plain").expect("write pdf");
-        let imported = vault
-            .import_assets(&lesson_plain_file.summary.id, &[pdf])
+        let imported = import_lesson_files(&mut vault, &lesson_plain_file.summary.id, &[pdf])
             .expect("import plain pdf");
         // Whitespace-only notes should still count as unannotated
         vault
@@ -1220,8 +1230,7 @@ mod tests {
         std::fs::create_dir_all(&src_dir).expect("create src dir");
         let bingo_pdf = src_dir.join("bingo.pdf");
         std::fs::write(&bingo_pdf, b"%PDF-1.4 shared bingo board").expect("write bingo");
-        let imported = vault
-            .import_assets(&morning.summary.id, &[bingo_pdf])
+        let imported = import_lesson_files(&mut vault, &morning.summary.id, &[bingo_pdf])
             .expect("import bingo");
         let shared_file_id = imported.assets[0].id.clone();
 

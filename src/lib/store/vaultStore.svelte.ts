@@ -1,10 +1,6 @@
 import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
-// TEMPORARY SHIM — delete in Ticket 07
-import { adaptLegacyVaultAdapter, isLegacyVaultAdapter } from '$lib/adapter/legacyVaultAdapterShim';
 import { createTauriDesktopShellAdapter } from '$lib/adapter/tauriDesktopShell';
 import { createTauriVaultClient } from '$lib/adapter/tauriVaultClient';
-// TEMPORARY SHIM — delete in Ticket 07
-import type { VaultAdapter } from '$lib/adapter/vaultAdapter';
 import type { VaultClient } from '$lib/adapter/vaultClient';
 import { getPdfRenderer } from '$lib/pdf/pdfRenderer';
 import type {
@@ -1148,13 +1144,6 @@ export class VaultStore {
     }
   }
 
-  async pickAndImportAssets(
-    lessonId: string,
-    moveOriginals = false
-  ): Promise<ImportAssetsResult | null> {
-    return this.pickAndImportFileAssets({ lessonId, moveOriginals });
-  }
-
   async pickAndImportFileAssets(options: {
     lessonId?: string | null;
     moveOriginals?: boolean;
@@ -1182,14 +1171,6 @@ export class VaultStore {
       this.errorMessage = formatError(err);
       return null;
     }
-  }
-
-  async importAssets(
-    lessonId: string,
-    sourcePaths: string[],
-    moveOriginals = false
-  ): Promise<ImportAssetsResult | null> {
-    return this.importFileAssets({ lessonId, sourcePaths, moveOriginals });
   }
 
   async importFileAssets(options: {
@@ -1775,21 +1756,14 @@ export interface VaultStoreDeps {
 
 export function createVaultStore(deps?: VaultStoreDeps): VaultStore;
 export function createVaultStore(vault: VaultClient, shell: DesktopShellAdapter): VaultStore;
-// TEMPORARY SHIM — delete in Ticket 07
-export function createVaultStore(legacyAdapter: VaultAdapter): VaultStore;
 export function createVaultStore(
-  depsOrVaultOrAdapter?: VaultStoreDeps | VaultClient | VaultAdapter,
+  depsOrVault?: VaultStoreDeps | VaultClient,
   shell?: DesktopShellAdapter
 ): VaultStore {
   if (shell !== undefined) {
-    return new VaultStore(depsOrVaultOrAdapter as VaultClient, shell);
+    return new VaultStore(depsOrVault as VaultClient, shell);
   }
-  // TEMPORARY SHIM — delete in Ticket 07
-  if (isLegacyVaultAdapter(depsOrVaultOrAdapter)) {
-    const adapted = adaptLegacyVaultAdapter(depsOrVaultOrAdapter);
-    return new VaultStore(adapted.vault, adapted.shell);
-  }
-  const deps = depsOrVaultOrAdapter as VaultStoreDeps | undefined;
+  const deps = depsOrVault as VaultStoreDeps | undefined;
   return new VaultStore(
     deps?.vault ?? createTauriVaultClient(),
     deps?.shell ?? createTauriDesktopShellAdapter()
