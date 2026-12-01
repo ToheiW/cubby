@@ -1,6 +1,6 @@
 # Deepen VaultStore with Unified Mutation Sync — Specification
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
@@ -183,3 +183,7 @@ All verification stays on the **three existing high-level seams** with zero new 
 - **ADR-0005** records the decision to reconcile frontend state via the coarse `GetVaultSnapshot` Rust query rather than client-side cache patching.
 - Composing `store.bundle`, `store.inspector`, and `store.import` as standalone rune classes directly prepares for Candidate 03, where `App` can provide narrow per-slice Svelte context helpers (such as `useBundleQueue`, `useAssetInspector`, `useAssetImport`, and `useVaultStore`) without touching store internals again.
 - `GLOSSARY.md` requires no changes: all concepts stay strictly within the 7 canonical domain terms (**Vault**, **Theme**, **Tag**, **Lesson**, **Prop**, **Asset**, **Bundle**).
+
+## Comments
+
+- All 5 tickets and two-axis code review fixes implemented and verified on integration branch `feat/vault-store-unified-sync` (through `d7d3848`).
