@@ -2364,4 +2364,132 @@ describe('VaultStore', () => {
     store.inspector.clearSaveError();
     expect(store.inspector.saveError).toBeNull();
   });
+
+  it('supersedes a slower in-flight inspector.open() listAssetLessons reply when a fresher snapshot applies', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'InspectorRaceVault',
+      seed: {
+        lessons: [{ key: 'l1', title: 'Rhythm Circle' }],
+        textAssets: [{ key: 'a1', title: 'Warmup Chant', notesMarkdown: 'Clap along' }],
+      },
+    });
+
+    let releaseListLessons: (() => void) | null = null;
+    let notifyListLessonsFetched: (() => void) | null = null;
+    const listLessonsFetched = new Promise<void>((resolve) => {
+      notifyListLessonsFetched = resolve;
+    });
+    let holdNextListLessons = false;
+
+    const gatedVault: VaultClient = {
+      session: (cmd) => ctx.vault.session(cmd),
+      mutate: (m) => ctx.vault.mutate(m),
+      query: async (q) => {
+        if (q.op === 'listAssetLessons' && holdNextListLessons) {
+          holdNextListLessons = false;
+          const staleResult = await ctx.vault.query(q);
+          notifyListLessonsFetched?.();
+          await new Promise<void>((resolve) => {
+            releaseListLessons = resolve;
+          });
+          return staleResult;
+        }
+        return ctx.vault.query(q);
+      },
+    };
+
+    const store = createVaultStore({ vault: gatedVault, shell: ctx.shell });
+    await store.initialize();
+
+    const a1 = store.assets.find((a) => a.id === ctx.assets.a1.id)!;
+
+    // Start inspector.open() while a1 is unlinked; hold its listAssetLessons reply after it reads []
+    holdNextListLessons = true;
+    const openPromise = store.inspector.open(a1);
+    await listLessonsFetched;
+    expect(store.inspector.asset?.id).toBe(a1.id);
+    expect(store.inspector.isLoadingLessons).toBe(true);
+
+    // Link a1 to l1 -> syncSnapshot() applies fresher inspectedAssetLessons ([l1])
+    await store.linkAssetsToLesson(ctx.lessons.l1.id, [a1.id]);
+    expect(store.inspector.lessons.map((l) => l.id)).toEqual([ctx.lessons.l1.id]);
+    expect(store.inspector.isLoadingLessons).toBe(false);
+
+    // Release the slower stale listAssetLessons reply ([]) -> must NOT overwrite fresher snapshot data
+    releaseListLessons!();
+    await openPromise;
+    expect(store.inspector.lessons.map((l) => l.id)).toEqual([ctx.lessons.l1.id]);
+    expect(store.inspector.isLoadingLessons).toBe(false);
+  });
+
+  it('preserves reordered Bundle order and updates Bundle estimate when reorder() races an in-flight snapshot', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'BundleReorderRaceVault',
+      seed: {
+        lessons: [
+          { key: 'l1', title: 'First Lesson' },
+          { key: 'l2', title: 'Second Lesson' },
+        ],
+        fileAssets: [
+          {
+            key: 'bigPdf',
+            filename: 'poster.pdf',
+            title: 'Large Poster',
+            sizeBytes: 2 * MB,
+          },
+        ],
+      },
+    });
+
+    let releaseSnapshot: (() => void) | null = null;
+    let notifySnapshotStarted: (() => void) | null = null;
+    const snapshotStarted = new Promise<void>((resolve) => {
+      notifySnapshotStarted = resolve;
+    });
+    let holdNextSnapshot = false;
+
+    const gatedVault: VaultClient = {
+      session: (cmd) => ctx.vault.session(cmd),
+      mutate: (m) => ctx.vault.mutate(m),
+      query: async (q) => {
+        if (q.op === 'getVaultSnapshot' && holdNextSnapshot) {
+          holdNextSnapshot = false;
+          const gate = new Promise<void>((resolve) => {
+            releaseSnapshot = resolve;
+          });
+          notifySnapshotStarted?.();
+          const [result] = await Promise.all([ctx.vault.query(q), gate]);
+          return result;
+        }
+        return ctx.vault.query(q);
+      },
+    };
+
+    const store = createVaultStore({ vault: gatedVault, shell: ctx.shell });
+    await store.initialize();
+
+    const l1 = store.lessons.find((l) => l.id === ctx.lessons.l1.id)!;
+    const l2 = store.lessons.find((l) => l.id === ctx.lessons.l2.id)!;
+    await store.bundle.toggleLesson(l1);
+    await store.bundle.toggleLesson(l2);
+    const bytesBefore = store.bundle.estimate.totalBytes;
+    expect(store.bundle.estimate.assetCount).toBe(0);
+
+    // Link a 2 MB asset to l1; hold its post-mutation snapshot in flight
+    holdNextSnapshot = true;
+    const linkPromise = store.linkAssetsToLesson(l1.id, [ctx.assets.bigPdf.id]);
+    await snapshotStarted;
+
+    // Reorder the Bundle queue while the snapshot is in flight (bumps _version without calling refreshEstimate)
+    store.bundle.reorder([l2.id, l1.id]);
+
+    // Release snapshot -> reordered order is preserved AND estimate updates to include the 2 MB asset
+    releaseSnapshot!();
+    await linkPromise;
+
+    expect(store.bundle.items.map((l) => l.id)).toEqual([l2.id, l1.id]);
+    expect(store.bundle.items[1]?.coverAsset?.id).toBe(ctx.assets.bigPdf.id);
+    expect(store.bundle.estimate.assetCount).toBe(1);
+    expect(store.bundle.estimate.totalBytes).toBeGreaterThanOrEqual(bytesBefore + 2 * MB);
+  });
 });

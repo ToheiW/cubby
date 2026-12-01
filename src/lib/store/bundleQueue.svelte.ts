@@ -1,4 +1,5 @@
 import type { VaultClient } from '$lib/adapter/vaultClient';
+import { formatError, reorderByIds } from '$lib/store/storeUtils';
 import type {
   BundleExportResult,
   BundleSizeEstimate,
@@ -15,16 +16,6 @@ function emptyBundleEstimate(): BundleSizeEstimate {
     assetCount: 0,
     missingAssets: [],
   };
-}
-
-function formatError(err: unknown): string {
-  if (err instanceof Error) {
-    return err.message;
-  }
-  if (typeof err === 'string') {
-    return err;
-  }
-  return 'An unexpected error occurred.';
 }
 
 export interface BundleQueueDeps {
@@ -65,7 +56,7 @@ export class BundleQueue {
   }
 
   getSnapshotInputIds(): string[] {
-    return this.items.map((item) => item.id);
+    return [...this.lessonIds];
   }
 
   applySnapshot(
@@ -86,9 +77,20 @@ export class BundleQueue {
     const deletedRequestedIds = new Set(
       requestedIds.filter((id) => !refreshedById.has(id))
     );
-    this.items = this.items
+    const nextItems = this.items
       .filter((item) => !deletedRequestedIds.has(item.id))
       .map((item) => refreshedById.get(item.id) ?? item);
+    this.items = nextItems;
+
+    const sameMembership =
+      nextItems.length === items.length &&
+      nextItems.every((item) => refreshedById.has(item.id));
+    if (sameMembership && !this.isEstimating) {
+      this.estimateRequestId += 1;
+      this.estimate = estimate;
+    } else if (!this.isEstimating || deletedRequestedIds.size > 0) {
+      void this.refreshEstimate();
+    }
   }
 
   reset(): void {
@@ -166,20 +168,7 @@ export class BundleQueue {
 
   reorder(orderedIds: string[]): void {
     this._version += 1;
-    const byId = new Map(this.items.map((item) => [item.id, item]));
-    const next: LessonSummary[] = [];
-    for (const id of orderedIds) {
-      const found = byId.get(id);
-      if (found && !next.includes(found)) {
-        next.push(found);
-      }
-    }
-    for (const item of this.items) {
-      if (!next.includes(item)) {
-        next.push(item);
-      }
-    }
-    this.items = next;
+    this.items = reorderByIds(this.items, orderedIds);
   }
 
   clear(): void {
