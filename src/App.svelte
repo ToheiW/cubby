@@ -42,11 +42,11 @@
     selectedAssetIds={vaultStore.selectedAssetIds}
     isRunningBulkAction={vaultStore.isRunningBulkAction}
     activeLesson={vaultStore.activeLesson}
-    inspectedAsset={vaultStore.inspectedAsset}
-    inspectedAssetLessons={vaultStore.inspectedAssetLessons}
-    isLoadingInspectedAssetLessons={vaultStore.isLoadingInspectedAssetLessons}
-    assetSaveError={vaultStore.assetSaveError}
-    isSavingAsset={vaultStore.isSavingAsset}
+    inspectedAsset={vaultStore.inspector.asset}
+    inspectedAssetLessons={vaultStore.inspector.lessons}
+    isLoadingInspectedAssetLessons={vaultStore.inspector.isLoadingLessons}
+    assetSaveError={vaultStore.inspector.saveError}
+    isSavingAsset={vaultStore.inspector.isSaving}
     navSelection={vaultStore.navSelection}
     activeTab={vaultStore.activeTab}
     viewMode={vaultStore.viewMode}
@@ -114,16 +114,16 @@
     onDismissImportMoveNotice={() => vaultStore.import.dismissMoveNotice()}
     onUnlinkAsset={(lessonId, assetId) => vaultStore.unlinkAssetFromLesson(lessonId, assetId)}
     onCreateTextAsset={(input) => vaultStore.createTextAsset(input)}
-    onInspectAsset={(asset) => vaultStore.inspectAsset(asset)}
-    onCloseAssetInspector={() => vaultStore.closeAssetInspector()}
-    onJumpToLessonFromInspector={(lessonId) => vaultStore.jumpToLessonFromInspector(lessonId)}
-    onUpdateAsset={(input) => vaultStore.updateAsset(input)}
-    onSetAssetThemes={(assetId, themeIds) => vaultStore.setAssetThemes(assetId, themeIds)}
-    onAttachTagToAsset={(assetId, name) => vaultStore.attachTagToAsset(assetId, name)}
-    onDetachTagFromAsset={(assetId, tagId) => vaultStore.detachTagFromAsset(assetId, tagId)}
+    onInspectAsset={(asset) => vaultStore.inspector.open(asset)}
+    onCloseAssetInspector={() => vaultStore.inspector.close()}
+    onJumpToLessonFromInspector={(lessonId) => vaultStore.inspector.jumpToLesson(lessonId)}
+    onUpdateAsset={(input) => vaultStore.inspector.updateAsset(input)}
+    onSetAssetThemes={(assetId, themeIds) => vaultStore.inspector.setThemes(assetId, themeIds)}
+    onAttachTagToAsset={(assetId, name) => vaultStore.inspector.attachTag(assetId, name)}
+    onDetachTagFromAsset={(assetId, tagId) => vaultStore.inspector.detachTag(assetId, tagId)}
     onListAssetLessons={(assetId) => vaultStore.listAssetLessons(assetId)}
     onDeleteAsset={(assetId) => vaultStore.deleteAsset(assetId)}
-    onDismissAssetSaveError={() => vaultStore.clearAssetSaveError()}
+    onDismissAssetSaveError={() => vaultStore.inspector.clearSaveError()}
     onOpenAssetInDefaultApp={(assetId) => vaultStore.openAssetInDefaultApp(assetId)}
     onRevealAssetInFinder={(assetId) => vaultStore.revealAssetInFinder(assetId)}
     onSubscribeFileDrop={(handler) => effectiveShell.onFileDrop(handler)}

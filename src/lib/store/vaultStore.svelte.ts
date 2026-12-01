@@ -4,6 +4,7 @@ import { createTauriVaultClient } from '$lib/adapter/tauriVaultClient';
 import type { VaultClient } from '$lib/adapter/vaultClient';
 import { getPdfRenderer } from '$lib/pdf/pdfRenderer';
 import { AssetImport } from '$lib/store/assetImport.svelte';
+import { AssetInspector } from '$lib/store/assetInspector.svelte';
 import { BundleQueue } from '$lib/store/bundleQueue.svelte';
 import type {
   Asset,
@@ -17,7 +18,6 @@ import type {
   PropItem,
   Tag,
   Theme,
-  UpdateAssetInput,
   UpdateLessonInput,
   UpdateThemeInput,
   VaultInfo,
@@ -60,21 +60,16 @@ export class VaultStore {
   lessons = $state<LessonSummary[]>([]);
   assets = $state<Asset[]>([]);
   activeLesson = $state<LessonDetail | null>(null);
-  inspectedAsset = $state<Asset | null>(null);
-  inspectedAssetLessons = $state<LessonSummary[]>([]);
-  isLoadingInspectedAssetLessons = $state(false);
-  assetSaveError = $state<string | null>(null);
-  isSavingAsset = $state(false);
   lessonSaveError = $state<string | null>(null);
   isSavingLesson = $state(false);
   readonly bundle: BundleQueue;
   readonly import: AssetImport;
 
+  readonly inspector: AssetInspector;
+
   private vaultGeneration = 0;
   private syncSeq = 0;
   private activeLessonVersion = 0;
-  private inspectorVersion = 0;
-  private inspectRequestId = 0;
 
   activeTheme = $derived.by(() => {
     if (this.navSelection.kind !== 'theme') {
@@ -121,6 +116,14 @@ export class VaultStore {
         this.errorMessage = message;
       },
     });
+    this.inspector = new AssetInspector({
+      vault: this.vault,
+      syncSnapshot: () => this.syncSnapshot(),
+      onJumpToLesson: async (lessonId) => {
+        this.activeTab = 'lessons';
+        await this.openLesson(lessonId);
+      },
+    });
   }
 
   private async syncSnapshot(): Promise<void> {
@@ -131,8 +134,8 @@ export class VaultStore {
     const seq = ++this.syncSeq;
     const requestedActiveLessonId = this.activeLesson?.id ?? null;
     const requestedActiveLessonVersion = this.activeLessonVersion;
-    const requestedInspectedAssetId = this.inspectedAsset?.id ?? null;
-    const requestedInspectorVersion = this.inspectorVersion;
+    const requestedInspectedAssetId = this.inspector.asset?.id ?? null;
+    const requestedInspectorVersion = this.inspector.version;
     const requestedBundleIds = this.bundle.getSnapshotInputIds();
     const requestedBundleVersion = this.bundle.version;
 
@@ -171,17 +174,12 @@ export class VaultStore {
         this.activeLesson = snapshot.activeLesson;
       }
 
-      if (
-        this.inspectorVersion === requestedInspectorVersion &&
-        (this.inspectedAsset?.id ?? null) === requestedInspectedAssetId
-      ) {
-        if (snapshot.inspectedAsset) {
-          this.inspectedAsset = snapshot.inspectedAsset;
-          this.inspectedAssetLessons = snapshot.inspectedAssetLessons;
-        } else if (requestedInspectedAssetId !== null) {
-          this.resetInspectorState();
-        }
-      }
+      this.inspector.applySnapshot(
+        requestedInspectedAssetId,
+        requestedInspectorVersion,
+        snapshot.inspectedAsset,
+        snapshot.inspectedAssetLessons
+      );
 
       this.bundle.applySnapshot(
         requestedBundleVersion,
@@ -203,16 +201,6 @@ export class VaultStore {
     } catch (err) {
       this.errorMessage = formatError(err);
     }
-  }
-
-  private resetInspectorState(): void {
-    this.inspectRequestId += 1;
-    this.inspectorVersion += 1;
-    this.inspectedAsset = null;
-    this.inspectedAssetLessons = [];
-    this.isLoadingInspectedAssetLessons = false;
-    this.assetSaveError = null;
-    this.isSavingAsset = false;
   }
 
   private resetForVaultSwitch(): void {
@@ -239,7 +227,7 @@ export class VaultStore {
     this.lessonSaveError = null;
     this.isSavingLesson = false;
     this.import.reset();
-    this.resetInspectorState();
+    this.inspector.reset();
     this.bundle.reset();
     this.onVaultReset();
   }
@@ -945,100 +933,6 @@ export class VaultStore {
     }
   }
 
-  async inspectAsset(asset: Asset): Promise<void> {
-    this.assetSaveError = null;
-    this.inspectorVersion += 1;
-    this.inspectedAsset = asset;
-    const generation = this.vaultGeneration;
-    const reqId = ++this.inspectRequestId;
-    this.isLoadingInspectedAssetLessons = true;
-    try {
-      const usedIn = await this.vault.query({ op: 'listAssetLessons', assetId: asset.id });
-      if (generation === this.vaultGeneration && reqId === this.inspectRequestId) {
-        this.inspectedAssetLessons = usedIn;
-      }
-    } catch (err) {
-      if (generation === this.vaultGeneration && reqId === this.inspectRequestId) {
-        this.inspectedAssetLessons = [];
-        this.assetSaveError = formatError(err);
-      }
-    } finally {
-      if (generation === this.vaultGeneration && reqId === this.inspectRequestId) {
-        this.isLoadingInspectedAssetLessons = false;
-      }
-    }
-  }
-
-  closeAssetInspector(): void {
-    this.resetInspectorState();
-  }
-
-  async jumpToLessonFromInspector(lessonId: string): Promise<void> {
-    this.closeAssetInspector();
-    this.activeTab = 'lessons';
-    await this.openLesson(lessonId);
-  }
-
-  async updateAsset(input: UpdateAssetInput): Promise<Asset | null> {
-    this.assetSaveError = null;
-    this.isSavingAsset = true;
-    try {
-      const updated = await this.vault.mutate({ op: 'updateAsset', input });
-      await this.syncSnapshot();
-      return updated;
-    } catch (err) {
-      this.assetSaveError = formatError(err);
-      return null;
-    } finally {
-      this.isSavingAsset = false;
-    }
-  }
-
-  async setAssetThemes(assetId: string, themeIds: string[]): Promise<Asset | null> {
-    this.assetSaveError = null;
-    this.isSavingAsset = true;
-    try {
-      const updated = await this.vault.mutate({ op: 'setAssetThemes', assetId, themeIds });
-      await this.syncSnapshot();
-      return updated;
-    } catch (err) {
-      this.assetSaveError = formatError(err);
-      return null;
-    } finally {
-      this.isSavingAsset = false;
-    }
-  }
-
-  async attachTagToAsset(assetId: string, name: string): Promise<Asset | null> {
-    this.assetSaveError = null;
-    this.isSavingAsset = true;
-    try {
-      const updated = await this.vault.mutate({ op: 'attachTagToAsset', assetId, name });
-      await this.syncSnapshot();
-      return updated;
-    } catch (err) {
-      this.assetSaveError = formatError(err);
-      return null;
-    } finally {
-      this.isSavingAsset = false;
-    }
-  }
-
-  async detachTagFromAsset(assetId: string, tagId: string): Promise<Asset | null> {
-    this.assetSaveError = null;
-    this.isSavingAsset = true;
-    try {
-      const updated = await this.vault.mutate({ op: 'detachTagFromAsset', assetId, tagId });
-      await this.syncSnapshot();
-      return updated;
-    } catch (err) {
-      this.assetSaveError = formatError(err);
-      return null;
-    } finally {
-      this.isSavingAsset = false;
-    }
-  }
-
   async listAssetLessons(assetId: string): Promise<LessonSummary[]> {
     try {
       return await this.vault.query({ op: 'listAssetLessons', assetId });
@@ -1046,10 +940,6 @@ export class VaultStore {
       this.errorMessage = formatError(err);
       return [];
     }
-  }
-
-  clearAssetSaveError(): void {
-    this.assetSaveError = null;
   }
 
   async deleteAsset(assetId: string): Promise<boolean> {
