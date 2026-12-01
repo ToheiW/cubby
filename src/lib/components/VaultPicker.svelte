@@ -1,23 +1,8 @@
 <script lang="ts">
   import { FolderOpen, FolderPlus, AlertTriangle, BookOpen } from 'lucide-svelte';
+  import { useVaultStore } from '$lib/context/appContext';
 
-  interface Props {
-    missingVaultPath: string | null;
-    errorMessage: string | null;
-    isBusy: boolean;
-    onCreateVault: () => void;
-    onOpenVault: () => void;
-    onDismissError: () => void;
-  }
-
-  let {
-    missingVaultPath,
-    errorMessage,
-    isBusy,
-    onCreateVault,
-    onOpenVault,
-    onDismissError,
-  }: Props = $props();
+  const vaultStore = useVaultStore();
 </script>
 
 <div class="flex min-h-full items-center justify-center bg-[#1e232a] p-6 text-slate-100">
@@ -36,7 +21,7 @@
       </div>
     </div>
 
-    {#if missingVaultPath}
+    {#if vaultStore.missingVaultPath}
       <div
         role="alert"
         class="mb-5 flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200"
@@ -44,8 +29,8 @@
         <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
         <div class="min-w-0">
           <p class="font-medium text-amber-100">Your previous Vault folder could not be found.</p>
-          <p class="mt-1 truncate font-mono text-xs text-amber-200/80" title={missingVaultPath}>
-            {missingVaultPath}
+          <p class="mt-1 truncate font-mono text-xs text-amber-200/80" title={vaultStore.missingVaultPath}>
+            {vaultStore.missingVaultPath}
           </p>
           <p class="mt-1 text-xs text-amber-200/80">
             Open its new location or create a brand-new Vault folder below.
@@ -54,15 +39,15 @@
       </div>
     {/if}
 
-    {#if errorMessage}
+    {#if vaultStore.errorMessage}
       <div
         role="alert"
         class="mb-5 flex items-start justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-200"
       >
-        <span>{errorMessage}</span>
+        <span>{vaultStore.errorMessage}</span>
         <button
           type="button"
-          onclick={onDismissError}
+          onclick={() => vaultStore.clearError()}
           class="shrink-0 text-xs font-medium text-rose-300 hover:text-white"
         >
           Dismiss
@@ -73,8 +58,8 @@
     <div class="space-y-3">
       <button
         type="button"
-        disabled={isBusy}
-        onclick={onCreateVault}
+        disabled={vaultStore.isBusy}
+        onclick={() => void vaultStore.createNewVault()}
         class="flex w-full items-center justify-between rounded-xl bg-emerald-500 px-5 py-4 text-left text-white transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
       >
         <div class="flex items-center gap-3.5">
@@ -90,8 +75,8 @@
 
       <button
         type="button"
-        disabled={isBusy}
-        onclick={onOpenVault}
+        disabled={vaultStore.isBusy}
+        onclick={() => void vaultStore.openExistingVault()}
         class="flex w-full items-center justify-between rounded-xl border border-white/10 bg-white/5 px-5 py-4 text-left text-slate-100 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-60"
       >
         <div class="flex items-center gap-3.5">

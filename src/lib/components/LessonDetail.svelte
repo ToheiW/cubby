@@ -11,19 +11,10 @@
     Trash2,
     X,
   } from 'lucide-svelte';
-  import type {
-    Asset,
-    FileDropEvent,
-    ImportAssetsResult,
-    LessonDetail,
-    ListAssetsOptions,
-    NavSelection,
-    PropItem,
-    Tag,
-    Theme,
-    UpdateLessonInput,
-  } from '$lib/types';
+  import { useBundleQueue, useVaultStore } from '$lib/context/appContext';
+  import type { LessonDetail, Theme } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
+  import { getSectionHeading } from '$lib/utils/vaultScope';
   import DeleteLessonDialog from './DeleteLessonDialog.svelte';
   import LessonAssetsZone from './LessonAssetsZone.svelte';
   import LessonNotesEditor from './LessonNotesEditor.svelte';
@@ -33,84 +24,12 @@
 
   interface Props {
     lesson: LessonDetail;
-    themes: Theme[];
-    tags: Tag[];
-    backLabel: string;
-    isSaving: boolean;
-    isImportingAssets: boolean;
-    saveError: string | null;
-    onBack: () => void;
-    onUpdateLesson: (input: UpdateLessonInput) => Promise<LessonDetail | null>;
-    onSetLessonThemes: (lessonId: string, themeIds: string[]) => Promise<LessonDetail | null>;
-    onAttachTag: (lessonId: string, name: string) => Promise<LessonDetail | null>;
-    onDetachTag: (lessonId: string, tagId: string) => Promise<LessonDetail | null>;
-    onDeleteLesson: (id: string) => Promise<boolean>;
-    onAddProp: (lessonId: string, label: string) => Promise<PropItem | null>;
-    onUpdateProp: (id: string, label: string) => Promise<PropItem | null>;
-    onReorderProps: (lessonId: string, orderedIds: string[]) => Promise<boolean>;
-    onDeleteProp: (id: string) => Promise<boolean>;
-    onPickAndImportAssets: (
-      lessonId: string,
-      moveOriginals?: boolean
-    ) => Promise<ImportAssetsResult | null>;
-    onImportAssets: (
-      lessonId: string,
-      sourcePaths: string[],
-      moveOriginals?: boolean
-    ) => Promise<ImportAssetsResult | null>;
-    onListAssetsForPicker: (options: ListAssetsOptions) => Promise<Asset[]>;
-    onListScopedAssetTagsForPicker: (filter: NavSelection) => Promise<Tag[]>;
-    onLinkAssets: (lessonId: string, assetIds: string[]) => Promise<LessonDetail | null>;
-    onOpenNewTextAssetForLesson: () => void;
-    onInspectAsset: (asset: Asset) => void;
-    onSetLessonCoverAsset: (lessonId: string, assetId: string | null) => Promise<LessonDetail | null>;
-    onUnlinkAsset: (lessonId: string, assetId: string) => Promise<boolean>;
-    onOpenAssetInDefaultApp: (assetId: string) => Promise<void>;
-    onRevealAssetInFinder: (assetId: string) => Promise<void>;
-    onSubscribeFileDrop: (handler: (event: FileDropEvent) => void) => Promise<() => void>;
-    onIsCommandKeyPressed: () => Promise<boolean>;
-    resolveAssetUrl: (relativePath: string) => string;
-    isInBundle: boolean;
-    onToggleInBundle: () => void | Promise<void>;
-    onDismissSaveError: () => void;
   }
 
-  let {
-    lesson,
-    themes,
-    tags,
-    backLabel,
-    isSaving,
-    isImportingAssets,
-    saveError,
-    onBack,
-    onUpdateLesson,
-    onSetLessonThemes,
-    onAttachTag,
-    onDetachTag,
-    onDeleteLesson,
-    onAddProp,
-    onUpdateProp,
-    onReorderProps,
-    onDeleteProp,
-    onPickAndImportAssets,
-    onImportAssets,
-    onListAssetsForPicker,
-    onListScopedAssetTagsForPicker,
-    onLinkAssets,
-    onOpenNewTextAssetForLesson,
-    onInspectAsset,
-    onSetLessonCoverAsset,
-    onUnlinkAsset,
-    onOpenAssetInDefaultApp,
-    onRevealAssetInFinder,
-    onSubscribeFileDrop,
-    onIsCommandKeyPressed,
-    resolveAssetUrl,
-    isInBundle,
-    onToggleInBundle,
-    onDismissSaveError,
-  }: Props = $props();
+  let { lesson }: Props = $props();
+
+  const vaultStore = useVaultStore();
+  const bundle = useBundleQueue();
 
   const TITLE_DEBOUNCE_MS = 350;
 
@@ -123,6 +42,9 @@
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingTitleLessonId: string | null = null;
   let pendingTitle: string | null = null;
+
+  const backLabel = $derived(getSectionHeading(vaultStore.navSelection, vaultStore.activeTheme));
+  const isInBundle = $derived(bundle.lessonIds.includes(lesson.id));
 
   // Keep draftTitle synced whenever the user opens a different Lesson
   $effect(() => {
@@ -146,7 +68,7 @@
   });
 
   const assignedThemes = $derived.by(() => {
-    const byId = new Map(themes.map((t) => [t.id, t]));
+    const byId = new Map(vaultStore.themes.map((t) => [t.id, t]));
     return lesson.themeIds
       .map((id) => byId.get(id))
       .filter((t): t is Theme => t !== undefined);
@@ -185,7 +107,7 @@
     ) {
       return;
     }
-    const updated = await onUpdateLesson({ id: lessonId, title: nextTitle });
+    const updated = await vaultStore.updateLesson({ id: lessonId, title: nextTitle });
     if (updated && updated.id === lastSyncedLessonId) {
       lastPersistedTitle = updated.title;
     }
@@ -212,28 +134,28 @@
     const nextIds = exists
       ? lesson.themeIds.filter((id) => id !== themeId)
       : [...lesson.themeIds, themeId];
-    await onSetLessonThemes(lesson.id, nextIds);
+    await vaultStore.setLessonThemes(lesson.id, nextIds);
   }
 
   async function removeTheme(themeId: string) {
     const nextIds = lesson.themeIds.filter((id) => id !== themeId);
-    await onSetLessonThemes(lesson.id, nextIds);
+    await vaultStore.setLessonThemes(lesson.id, nextIds);
   }
 
   async function handleSaveNotes(lessonId: string, aimsMarkdown: string) {
-    await onUpdateLesson({ id: lessonId, aimsMarkdown });
+    await vaultStore.updateLesson({ id: lessonId, aimsMarkdown });
   }
 
   function handleBack() {
     flushPendingTitle();
     notesEditorRef?.flush();
-    onBack();
+    vaultStore.closeLesson();
   }
 
   async function handleConfirmDelete() {
     cancelPendingTitle();
     notesEditorRef?.cancelPending();
-    const deleted = await onDeleteLesson(lesson.id);
+    const deleted = await vaultStore.deleteLesson(lesson.id);
     if (deleted) {
       deleteDialogOpen = false;
     }
@@ -253,7 +175,7 @@
     </button>
 
     <div class="flex items-center gap-2.5">
-      {#if isSaving}
+      {#if vaultStore.isSavingLesson}
         <span role="status" class="text-xs text-slate-400">Saving…</span>
       {/if}
       <button
@@ -262,7 +184,7 @@
           ? `Remove ${lesson.title} from Bundle`
           : `Add ${lesson.title} to Bundle`}
         aria-pressed={isInBundle}
-        onclick={() => void onToggleInBundle()}
+        onclick={() => void bundle.toggleLesson(lesson)}
         class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition {isInBundle
           ? 'bg-emerald-500 text-white shadow-xs hover:bg-emerald-600'
           : 'border border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700'}"
@@ -286,18 +208,18 @@
     </div>
   </div>
 
-  {#if saveError}
+  {#if vaultStore.lessonSaveError}
     <div
       role="alert"
       class="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800"
     >
       <div class="flex items-center gap-2">
         <AlertCircle class="h-4 w-4 shrink-0 text-amber-600" />
-        <span>Save failed: {saveError}</span>
+        <span>Save failed: {vaultStore.lessonSaveError}</span>
       </div>
       <button
         type="button"
-        onclick={onDismissSaveError}
+        onclick={() => vaultStore.clearLessonSaveError()}
         class="font-medium text-amber-700 hover:text-amber-900"
       >
         Dismiss
@@ -362,12 +284,12 @@
               aria-label="Assign Themes"
               class="absolute left-0 top-full z-20 mt-1.5 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
             >
-              {#if themes.length === 0}
+              {#if vaultStore.themes.length === 0}
                 <p class="px-2.5 py-2 text-xs text-slate-400">
                   No Themes yet. Create one in the sidebar.
                 </p>
               {:else}
-                {#each themes as theme (theme.id)}
+                {#each vaultStore.themes as theme (theme.id)}
                   {@const isSelected = lesson.themeIds.includes(theme.id)}
                   {@const colorOption = getThemeColorOption(theme.color)}
                   <button
@@ -394,12 +316,12 @@
 
       <LessonTagPicker
         attachedTags={lesson.tags}
-        allTags={tags}
+        allTags={vaultStore.tags}
         onAttachTag={async (name) => {
-          await onAttachTag(lesson.id, name);
+          await vaultStore.attachTagToLesson(lesson.id, name);
         }}
         onDetachTag={async (tagId) => {
-          await onDetachTag(lesson.id, tagId);
+          await vaultStore.detachTagFromLesson(lesson.id, tagId);
         }}
       />
     </div>
@@ -433,10 +355,10 @@
         <LessonPropsList
           lessonId={lesson.id}
           propsList={lesson.props}
-          {onAddProp}
-          {onUpdateProp}
-          {onReorderProps}
-          {onDeleteProp}
+          onAddProp={(lessonId, label) => vaultStore.addProp(lessonId, label)}
+          onUpdateProp={(id, label) => vaultStore.updateProp(id, label)}
+          onReorderProps={(lessonId, orderedIds) => vaultStore.reorderProps(lessonId, orderedIds)}
+          onDeleteProp={(id) => vaultStore.deleteProp(id)}
         />
       </section>
 
@@ -455,28 +377,7 @@
             {/if}
           </div>
         </div>
-        <LessonAssetsZone
-          lessonId={lesson.id}
-          lessonThemeIds={lesson.themeIds}
-          {themes}
-          assets={lesson.assets}
-          coverAssetId={lesson.coverAsset?.id ?? null}
-          isImporting={isImportingAssets}
-          {resolveAssetUrl}
-          {onPickAndImportAssets}
-          {onImportAssets}
-          {onListAssetsForPicker}
-          {onListScopedAssetTagsForPicker}
-          {onLinkAssets}
-          onOpenNewTextAsset={onOpenNewTextAssetForLesson}
-          {onInspectAsset}
-          onSetCoverAsset={onSetLessonCoverAsset}
-          {onUnlinkAsset}
-          {onOpenAssetInDefaultApp}
-          {onRevealAssetInFinder}
-          {onSubscribeFileDrop}
-          {onIsCommandKeyPressed}
-        />
+        <LessonAssetsZone {lesson} />
       </section>
     </div>
   </div>

@@ -42,7 +42,7 @@ Scoped by recent git churn hot spots across `src/` and `src-tauri/src/`.
 
 - **Strength**: `Strong`
 - **Dependency category**: `in-process`
-- **Status**: Open
+- **Status**: Resolved → `.scratch/ui-context-and-shell-split/spec.md`
 - **Files**: `src/App.svelte`, `src/lib/components/AppShell.svelte`, `src/lib/components/LessonDetail.svelte`, `src/lib/components/LessonAssetsZone.svelte`, `src/lib/components/AssetInspectorDrawer.svelte`
 - **Problem**: `App` forwards 116 props through `AppShell` (1,454 LOC), `LessonDetail` (34 props), and `LessonAssetsZone` (20 props) even though 41/41 tests mount `<App>` directly and middle modules only forward callbacks untouched.
 - **Solution**: Provide **Vault** state via Svelte context at `<App>`, shrink child interfaces to local parameters only, and break `AppShell` into focused layout modules (`VaultSidebar`, `VaultTopBar`, `LessonsCanvas`, `AssetsCanvas`, `ImportFeedbackToasts`).

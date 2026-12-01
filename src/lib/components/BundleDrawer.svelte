@@ -10,56 +10,18 @@
     Trash2,
     X,
   } from 'lucide-svelte';
-  import type {
-    BundleExportResult,
-    BundleSizeEstimate,
-    BundleSizeTier,
-    LessonSummary,
-  } from '$lib/types';
+  import { useBundleQueue, useVaultStore } from '$lib/context/appContext';
   import { formatBytes } from '$lib/utils/format';
   import AssetThumbnail from './AssetThumbnail.svelte';
 
-  interface Props {
-    items: LessonSummary[];
-    estimate: BundleSizeEstimate;
-    sizeTier: BundleSizeTier;
-    isEstimating: boolean;
-    isExporting: boolean;
-    lastExport: BundleExportResult | null;
-    exportError: string | null;
-    resolveAssetUrl: (relativePath: string) => string;
-    onReorder: (orderedIds: string[]) => void;
-    onRemove: (lessonId: string) => void | Promise<void>;
-    onClearAll: () => void;
-    onExport: () => Promise<BundleExportResult | null>;
-    onClose: () => void;
-    onDismissExportResult: () => void;
-    onClearExportError: () => void;
-  }
-
-  let {
-    items,
-    estimate,
-    sizeTier,
-    isEstimating,
-    isExporting,
-    lastExport,
-    exportError,
-    resolveAssetUrl,
-    onReorder,
-    onRemove,
-    onClearAll,
-    onExport,
-    onClose,
-    onDismissExportResult,
-    onClearExportError,
-  }: Props = $props();
+  const bundle = useBundleQueue();
+  const vaultStore = useVaultStore();
 
   let draggedLessonId = $state<string | null>(null);
   let dragOverLessonId = $state<string | null>(null);
 
   const tierMeta = $derived.by(() => {
-    if (sizeTier === 'red') {
+    if (bundle.sizeTier === 'red') {
       return {
         containerClass: 'border-rose-200 bg-rose-50 text-rose-900',
         badgeClass: 'bg-rose-100 text-rose-700',
@@ -67,7 +29,7 @@
         hint: 'Large for a single WeChat transfer — you can still export now.',
       };
     }
-    if (sizeTier === 'amber') {
+    if (bundle.sizeTier === 'amber') {
       return {
         containerClass: 'border-amber-200 bg-amber-50 text-amber-900',
         badgeClass: 'bg-amber-100 text-amber-800',
@@ -84,9 +46,9 @@
   });
 
   const activeMissingWarnings = $derived(
-    lastExport && lastExport.missingAssets.length > 0
-      ? lastExport.missingAssets
-      : estimate.missingAssets
+    bundle.lastExport && bundle.lastExport.missingAssets.length > 0
+      ? bundle.lastExport.missingAssets
+      : bundle.estimate.missingAssets
   );
 
   function handleDragStart(event: DragEvent, lessonId: string) {
@@ -117,7 +79,7 @@
       return;
     }
 
-    const ids = items.map((item) => item.id);
+    const ids = bundle.items.map((item) => item.id);
     const fromIndex = ids.indexOf(sourceId);
     const toIndex = ids.indexOf(targetLessonId);
     if (fromIndex === -1 || toIndex === -1) {
@@ -127,7 +89,7 @@
     const nextIds = [...ids];
     const [moved] = nextIds.splice(fromIndex, 1);
     nextIds.splice(toIndex, 0, moved);
-    onReorder(nextIds);
+    bundle.reorder(nextIds);
   }
 
   function handleDragEnd() {
@@ -152,16 +114,16 @@
       <div class="min-w-0">
         <h2 class="truncate text-sm font-semibold text-slate-900">Weekly Bundle</h2>
         <p class="text-[11px] text-slate-500">
-          {items.length} {items.length === 1 ? 'Lesson' : 'Lessons'} queued
+          {bundle.items.length} {bundle.items.length === 1 ? 'Lesson' : 'Lessons'} queued
         </p>
       </div>
     </div>
 
     <div class="flex shrink-0 items-center gap-1">
-      {#if items.length > 0}
+      {#if bundle.items.length > 0}
         <button
           type="button"
-          onclick={onClearAll}
+          onclick={() => bundle.clear()}
           class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
         >
           <Trash2 class="h-3 w-3" />
@@ -171,7 +133,7 @@
       <button
         type="button"
         aria-label="Close Bundle drawer"
-        onclick={onClose}
+        onclick={() => bundle.setDrawerOpen(false)}
         class="rounded-md p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
       >
         <X class="h-4 w-4" />
@@ -181,7 +143,7 @@
 
   <!-- Queued Lessons list -->
   <div class="flex-1 overflow-y-auto p-3">
-    {#if items.length === 0}
+    {#if bundle.items.length === 0}
       <div class="flex h-full min-h-[200px] flex-col items-center justify-center px-4 text-center">
         <div
           class="mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100 text-slate-400"
@@ -198,7 +160,7 @@
         Drag to reorder your teaching sequence (01_, 02_, …)
       </p>
       <ul class="space-y-2">
-        {#each items as lesson, index (lesson.id)}
+        {#each bundle.items as lesson, index (lesson.id)}
           <li
             data-testid="bundle-queue-item"
             data-lesson-id={lesson.id}
@@ -226,7 +188,7 @@
               {#if lesson.coverAsset && !lesson.coverAsset.isMissing}
                 <AssetThumbnail
                   asset={lesson.coverAsset}
-                  {resolveAssetUrl}
+                  resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
                   variant="cover"
                   maxWidth={120}
                 />
@@ -245,7 +207,7 @@
               type="button"
               aria-label="Remove {lesson.title} from Bundle"
               title="Remove from Bundle"
-              onclick={() => void onRemove(lesson.id)}
+              onclick={() => void bundle.removeLesson(lesson.id)}
               class="shrink-0 rounded-md p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
             >
               <X class="h-3.5 w-3.5" />
@@ -258,19 +220,19 @@
 
   <!-- Footer: size tier, warnings, export status & primary green Export button -->
   <div class="space-y-3 border-t border-slate-200 bg-slate-50/70 p-4">
-    {#if items.length > 0}
+    {#if bundle.items.length > 0}
       <!-- Live WeChat size indicator -->
       <div
         data-testid="bundle-size-indicator"
-        data-tier={sizeTier}
+        data-tier={bundle.sizeTier}
         class="rounded-xl border px-3 py-2.5 text-xs transition {tierMeta.containerClass}"
       >
         <div class="flex items-center justify-between gap-2">
           <span class="font-semibold">
-            {#if isEstimating}
+            {#if bundle.isEstimating}
               Calculating size…
             {:else}
-              Est. {formatBytes(estimate.totalBytes)}
+              Est. {formatBytes(bundle.estimate.totalBytes)}
             {/if}
           </span>
           <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold {tierMeta.badgeClass}">
@@ -304,15 +266,15 @@
       </div>
     {/if}
 
-    {#if exportError}
+    {#if bundle.exportError}
       <div
         role="alert"
         class="flex items-start justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"
       >
-        <span>{exportError}</span>
+        <span>{bundle.exportError}</span>
         <button
           type="button"
-          onclick={onClearExportError}
+          onclick={() => bundle.clearExportError()}
           class="shrink-0 font-medium text-rose-700 hover:text-rose-900"
         >
           Dismiss
@@ -320,7 +282,7 @@
       </div>
     {/if}
 
-    {#if lastExport}
+    {#if bundle.lastExport}
       <div
         role="status"
         data-testid="bundle-export-success"
@@ -329,8 +291,8 @@
         <div class="flex min-w-0 items-start gap-2">
           <CheckCircle2 class="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
           <div class="min-w-0">
-            <div class="truncate font-semibold" title={lastExport.zipFilename}>
-              Exported {lastExport.zipFilename}
+            <div class="truncate font-semibold" title={bundle.lastExport.zipFilename}>
+              Exported {bundle.lastExport.zipFilename}
             </div>
             <div class="text-[11px] text-emerald-700">
               Saved to Downloads &amp; revealed in Finder.
@@ -340,7 +302,7 @@
         <button
           type="button"
           aria-label="Dismiss export notification"
-          onclick={onDismissExportResult}
+          onclick={() => bundle.dismissExportResult()}
           class="shrink-0 rounded p-0.5 text-emerald-700 hover:bg-emerald-100"
         >
           <X class="h-3.5 w-3.5" />
@@ -351,11 +313,11 @@
     <!-- Prominent green primary Export button (never disabled by > 200 MB warning) -->
     <button
       type="button"
-      disabled={items.length === 0 || isExporting}
-      onclick={() => void onExport()}
+      disabled={bundle.items.length === 0 || bundle.isExporting}
+      onclick={() => void bundle.exportZip()}
       class="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-50"
     >
-      {#if isExporting}
+      {#if bundle.isExporting}
         <Loader2 class="h-4 w-4 animate-spin" />
         <span>Exporting .ZIP…</span>
       {:else}

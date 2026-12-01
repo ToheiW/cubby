@@ -1,0 +1,45 @@
+import { getContext, setContext } from 'svelte';
+import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
+import type { AssetImport } from '$lib/store/assetImport.svelte';
+import type { AssetInspector } from '$lib/store/assetInspector.svelte';
+import type { BundleQueue } from '$lib/store/bundleQueue.svelte';
+import type { VaultStore } from '$lib/store/vaultStore.svelte';
+
+export interface AppContext {
+  readonly store: VaultStore;
+  readonly shell: DesktopShellAdapter;
+}
+
+const APP_CONTEXT_KEY = Symbol('lesson-vault:app-context');
+
+export function setAppContext(context: AppContext): AppContext {
+  return setContext(APP_CONTEXT_KEY, context);
+}
+
+function requireAppContext(hookName: string): AppContext {
+  const context = getContext<AppContext | undefined>(APP_CONTEXT_KEY);
+  if (!context) {
+    throw new Error(`${hookName}() must be called inside a component mounted under <App>.`);
+  }
+  return context;
+}
+
+export function useVaultStore(): VaultStore {
+  return requireAppContext('useVaultStore').store;
+}
+
+export function useBundleQueue(): BundleQueue {
+  return requireAppContext('useBundleQueue').store.bundle;
+}
+
+export function useAssetInspector(): AssetInspector {
+  return requireAppContext('useAssetInspector').store.inspector;
+}
+
+export function useAssetImport(): AssetImport {
+  return requireAppContext('useAssetImport').store.import;
+}
+
+export function useDesktopShell(): DesktopShellAdapter {
+  return requireAppContext('useDesktopShell').shell;
+}

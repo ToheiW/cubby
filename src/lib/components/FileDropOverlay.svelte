@@ -1,22 +1,20 @@
 <script lang="ts">
   import { Trash2, Upload } from 'lucide-svelte';
-  import type { FileDropEvent } from '$lib/types';
+  import { useDesktopShell } from '$lib/context/appContext';
 
   interface Props {
     scopeLabel?: string;
-    onSubscribeFileDrop: (handler: (event: FileDropEvent) => void) => Promise<() => void>;
-    onIsCommandKeyPressed: () => Promise<boolean>;
     onDropFiles: (paths: string[], moveOriginals: boolean) => unknown | Promise<unknown>;
     pollIntervalMs?: number;
   }
 
   let {
     scopeLabel = 'Vault',
-    onSubscribeFileDrop,
-    onIsCommandKeyPressed,
     onDropFiles,
     pollIntervalMs = 80,
   }: Props = $props();
+
+  const shell = useDesktopShell();
 
   let isDragOver = $state(false);
   let isCommandMove = $state(false);
@@ -35,7 +33,7 @@
 
     const syncCommandState = async () => {
       try {
-        const pressed = await onIsCommandKeyPressed();
+        const pressed = await shell.isCommandKeyPressed();
         if (!disposed && isDragOver) {
           isCommandMove = pressed;
         }
@@ -53,7 +51,7 @@
       }
     };
 
-    void onSubscribeFileDrop((event) => {
+    void shell.onFileDrop((event) => {
       if (disposed) {
         return;
       }
@@ -72,7 +70,7 @@
           void (async () => {
             let moveOriginals = false;
             try {
-              moveOriginals = await onIsCommandKeyPressed();
+              moveOriginals = await shell.isCommandKeyPressed();
             } catch {
               moveOriginals = false;
             }

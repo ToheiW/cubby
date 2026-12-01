@@ -17,8 +17,9 @@
     Trash2,
     X,
   } from 'lucide-svelte';
+  import { useAssetInspector, useVaultStore } from '$lib/context/appContext';
   import { getPdfRenderer } from '$lib/pdf/pdfRenderer';
-  import type { Asset, LessonSummary, Tag, Theme, UpdateAssetInput } from '$lib/types';
+  import type { Asset, Theme } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import { formatAssetKindLabel } from '$lib/utils/assetDisplay';
   import { formatBytes } from '$lib/utils/format';
@@ -29,51 +30,12 @@
 
   interface Props {
     asset: Asset;
-    themes: Theme[];
-    allTags: Tag[];
-    usedInLessons: LessonSummary[];
-    isLoadingLessons: boolean;
-    isSaving: boolean;
-    saveError: string | null;
-    isCoverInActiveLesson?: boolean;
-    canSetAsCoverInActiveLesson?: boolean;
-    resolveAssetUrl: (relativePath: string) => string;
-    onUpdateAsset: (input: UpdateAssetInput) => Promise<Asset | null>;
-    onSetAssetThemes: (assetId: string, themeIds: string[]) => Promise<Asset | null>;
-    onAttachTag: (assetId: string, name: string) => Promise<Asset | null>;
-    onDetachTag: (assetId: string, tagId: string) => Promise<Asset | null>;
-    onSetAsCover?: (assetId: string) => Promise<void>;
-    onOpenInDefaultApp: (assetId: string) => Promise<void>;
-    onRevealInFinder: (assetId: string) => Promise<void>;
-    onJumpToLesson: (lessonId: string) => void | Promise<void>;
-    onDeleteAsset: (assetId: string) => Promise<boolean>;
-    onDismissSaveError: () => void;
-    onClose: () => void;
   }
 
-  let {
-    asset,
-    themes,
-    allTags,
-    usedInLessons,
-    isLoadingLessons,
-    isSaving,
-    saveError,
-    isCoverInActiveLesson = false,
-    canSetAsCoverInActiveLesson = false,
-    resolveAssetUrl,
-    onUpdateAsset,
-    onSetAssetThemes,
-    onAttachTag,
-    onDetachTag,
-    onSetAsCover,
-    onOpenInDefaultApp,
-    onRevealInFinder,
-    onJumpToLesson,
-    onDeleteAsset,
-    onDismissSaveError,
-    onClose,
-  }: Props = $props();
+  let { asset }: Props = $props();
+
+  const inspector = useAssetInspector();
+  const vaultStore = useVaultStore();
 
   const TITLE_DEBOUNCE_MS = 350;
 
@@ -95,14 +57,21 @@
   let isSettingCover = $state(false);
   let pdfCanvas = $state<HTMLCanvasElement | null>(null);
 
+  const activeLesson = $derived(vaultStore.activeLesson);
+  const canSetAsCoverInActiveLesson = $derived(
+    activeLesson !== null && activeLesson.assets.some((a) => a.id === asset.id)
+  );
+  const isCoverInActiveLesson = $derived(
+    activeLesson !== null && activeLesson.coverAsset?.id === asset.id
+  );
   const displayName = $derived(asset.title || asset.filename || 'Asset');
   const isVisual = $derived(asset.kind === 'image' || asset.kind === 'pdf');
   const assetUrl = $derived(
-    asset.isMissing || !asset.relativePath ? '' : resolveAssetUrl(asset.relativePath)
+    asset.isMissing || !asset.relativePath ? '' : vaultStore.resolveAssetUrl(asset.relativePath)
   );
 
   const assignedThemes = $derived.by(() => {
-    const byId = new Map(themes.map((t) => [t.id, t]));
+    const byId = new Map(vaultStore.themes.map((t) => [t.id, t]));
     return asset.themeIds
       .map((id) => byId.get(id))
       .filter((t): t is Theme => t !== undefined);
@@ -228,7 +197,7 @@
     ) {
       return;
     }
-    const updated = await onUpdateAsset({ id: assetId, title: nextTitle });
+    const updated = await inspector.updateAsset({ id: assetId, title: nextTitle });
     if (updated && updated.id === lastSyncedAssetId) {
       lastPersistedTitle = updated.title;
     }
@@ -251,7 +220,7 @@
   }
 
   async function handleSaveNotes(assetId: string, notesMarkdown: string) {
-    await onUpdateAsset({ id: assetId, notesMarkdown });
+    await inspector.updateAsset({ id: assetId, notesMarkdown });
   }
 
   async function toggleTheme(themeId: string) {
@@ -259,21 +228,21 @@
     const nextIds = exists
       ? asset.themeIds.filter((id) => id !== themeId)
       : [...asset.themeIds, themeId];
-    await onSetAssetThemes(asset.id, nextIds);
+    await inspector.setThemes(asset.id, nextIds);
   }
 
   async function removeTheme(themeId: string) {
     const nextIds = asset.themeIds.filter((id) => id !== themeId);
-    await onSetAssetThemes(asset.id, nextIds);
+    await inspector.setThemes(asset.id, nextIds);
   }
 
   async function handleSetAsCover() {
-    if (!onSetAsCover) {
+    if (!activeLesson) {
       return;
     }
     isSettingCover = true;
     try {
-      await onSetAsCover(asset.id);
+      await vaultStore.setLessonCoverAsset(activeLesson.id, asset.id);
     } finally {
       isSettingCover = false;
     }
@@ -282,13 +251,13 @@
   function handleClose() {
     flushPendingTitle();
     notesEditorRef?.flush();
-    onClose();
+    inspector.close();
   }
 
   async function handleConfirmDelete() {
     cancelPendingTitle();
     notesEditorRef?.cancelPending();
-    const deleted = await onDeleteAsset(asset.id);
+    const deleted = await vaultStore.deleteAsset(asset.id);
     if (deleted) {
       deleteDialogOpen = false;
     }
@@ -355,7 +324,7 @@
             {/if}
             <span>{formatAssetKindLabel(asset.kind, { textLabel: 'Text Asset' })}</span>
           </span>
-          {#if isSaving}
+          {#if inspector.isSaving}
             <span role="status" class="text-[11px] text-slate-400">Saving…</span>
           {/if}
         </div>
@@ -390,18 +359,18 @@
 
     <!-- Scrollable body -->
     <div class="flex-1 space-y-6 overflow-y-auto px-5 py-5">
-      {#if saveError}
+      {#if inspector.saveError}
         <div
           role="alert"
           class="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800"
         >
           <div class="flex items-center gap-2">
             <AlertCircle class="h-4 w-4 shrink-0 text-amber-600" />
-            <span>Save failed: {saveError}</span>
+            <span>Save failed: {inspector.saveError}</span>
           </div>
           <button
             type="button"
-            onclick={onDismissSaveError}
+            onclick={() => inspector.clearSaveError()}
             class="font-medium text-amber-700 hover:text-amber-900"
           >
             Dismiss
@@ -518,7 +487,7 @@
                     <Check class="h-3.5 w-3.5" />
                     <span>Current Cover</span>
                   </span>
-                {:else if onSetAsCover}
+                {:else if activeLesson}
                   <button
                     type="button"
                     disabled={isSettingCover}
@@ -536,7 +505,7 @@
               <button
                 type="button"
                 disabled={asset.isMissing}
-                onclick={() => void onOpenInDefaultApp(asset.id)}
+                onclick={() => void vaultStore.openAssetInDefaultApp(asset.id)}
                 class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <ExternalLink class="h-3.5 w-3.5" />
@@ -545,7 +514,7 @@
               <button
                 type="button"
                 disabled={asset.isMissing}
-                onclick={() => void onRevealInFinder(asset.id)}
+                onclick={() => void vaultStore.revealAssetInFinder(asset.id)}
                 class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <FolderOpen class="h-3.5 w-3.5" />
@@ -619,12 +588,12 @@
                 aria-label="Assign Themes"
                 class="absolute left-0 top-full z-20 mt-1.5 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
               >
-                {#if themes.length === 0}
+                {#if vaultStore.themes.length === 0}
                   <p class="px-2.5 py-2 text-xs text-slate-400">
                     No Themes yet. Create one in the sidebar.
                   </p>
                 {:else}
-                  {#each themes as theme (theme.id)}
+                  {#each vaultStore.themes as theme (theme.id)}
                     {@const isSelected = asset.themeIds.includes(theme.id)}
                     {@const colorOption = getThemeColorOption(theme.color)}
                     <button
@@ -654,12 +623,12 @@
 
         <LessonTagPicker
           attachedTags={asset.tags}
-          {allTags}
+          allTags={vaultStore.tags}
           onAttachTag={async (name) => {
-            await onAttachTag(asset.id, name);
+            await inspector.attachTag(asset.id, name);
           }}
           onDetachTag={async (tagId) => {
-            await onDetachTag(asset.id, tagId);
+            await inspector.detachTag(asset.id, tagId);
           }}
         />
       </section>
@@ -674,26 +643,26 @@
           >
             Used in Lessons
           </h3>
-          {#if usedInLessons.length > 0}
+          {#if inspector.lessons.length > 0}
             <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
-              {usedInLessons.length}
+              {inspector.lessons.length}
             </span>
           {/if}
         </div>
 
-        {#if isLoadingLessons}
+        {#if inspector.isLoadingLessons}
           <p class="text-xs text-slate-400">Loading linked Lessons…</p>
-        {:else if usedInLessons.length === 0}
+        {:else if inspector.lessons.length === 0}
           <p class="rounded-xl border border-slate-100 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-500">
             Not used in any Lessons yet.
           </p>
         {:else}
           <ul class="space-y-1.5">
-            {#each usedInLessons as lesson (lesson.id)}
+            {#each inspector.lessons as lesson (lesson.id)}
               <li>
                 <button
                   type="button"
-                  onclick={() => void onJumpToLesson(lesson.id)}
+                  onclick={() => void inspector.jumpToLesson(lesson.id)}
                   class="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-3.5 py-2 text-left text-xs font-medium text-slate-800 transition hover:border-slate-300 hover:bg-slate-50"
                 >
                   <span class="flex min-w-0 items-center gap-2">
@@ -734,8 +703,8 @@
 {#if deleteDialogOpen}
   <DeleteAssetDialog
     {asset}
-    affectedLessons={usedInLessons}
-    {isLoadingLessons}
+    affectedLessons={inspector.lessons}
+    isLoadingLessons={inspector.isLoadingLessons}
     onConfirm={handleConfirmDelete}
     onClose={() => (deleteDialogOpen = false)}
   />

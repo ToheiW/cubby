@@ -131,6 +131,47 @@ describe('App walking skeleton & Vault picker flows', () => {
       vault: { path: vaultTwo.path, name: 'VaultTwo' },
     });
   });
+
+  it('resets open local shell modals cleanly when switching to another Vault', async () => {
+    const user = userEvent.setup();
+    const ctx = await createTestVault({ createVault: false });
+
+    const vaultTwo = await ctx.bridge.session({
+      op: 'createVault',
+      path: path.join(ctx.paths.vaultsDir, 'VaultTwo'),
+    });
+    await ctx.bridge.session({
+      op: 'createVault',
+      path: path.join(ctx.paths.vaultsDir, 'VaultOne'),
+    });
+
+    let resolveFolderPicker!: (selected: string | null) => void;
+    vi.spyOn(ctx.shell, 'pickFolder').mockImplementation(
+      () =>
+        new Promise<string | null>((resolve) => {
+          resolveFolderPicker = resolve;
+        })
+    );
+
+    render(App, { props: { vault: ctx.vault, shell: ctx.shell } });
+
+    const switcher = await screen.findByRole('button', { name: /switch vault/i });
+    expect(switcher).toHaveTextContent('VaultOne');
+
+    // Start opening VaultTwo (native picker pending) and open a local shell modal in the meantime
+    await user.click(switcher);
+    await user.click(screen.getByRole('menuitem', { name: /open existing vault/i }));
+    await user.click(screen.getByRole('button', { name: /new theme/i }));
+    expect(screen.getByRole('dialog', { name: /create theme/i })).toBeInTheDocument();
+
+    // Complete switching to VaultTwo — local shell modal state must reset cleanly
+    resolveFolderPicker(vaultTwo.path);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /switch vault/i })).toHaveTextContent('VaultTwo');
+    });
+    expect(screen.queryByRole('dialog', { name: /create theme/i })).not.toBeInTheDocument();
+  });
 });
 
 describe('Theme management & sidebar navigation', () => {
