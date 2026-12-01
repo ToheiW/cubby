@@ -299,60 +299,67 @@ pub struct BundleExportResult {
     pub missing_assets: Vec<MissingAssetWarning>,
 }
 
+pub(crate) fn estimate_bundle_size_for_lessons(lessons: &[LessonDetail]) -> BundleSizeEstimate {
+    let mut total_bytes: u64 = 0;
+    let mut asset_count: usize = 0;
+    let mut missing_assets = Vec::new();
+
+    for detail in lessons {
+        total_bytes += NOMINAL_TEXT_OVERHEAD_PER_LESSON_BYTES;
+
+        for asset in &detail.assets {
+            if asset.kind == AssetKind::Text {
+                let content_bytes = (asset.title.len() + asset.notes_markdown.len()) as u64;
+                total_bytes += content_bytes.max(NOMINAL_TEXT_ASSET_OVERHEAD_BYTES);
+                continue;
+            }
+            if !asset.notes_markdown.trim().is_empty() {
+                total_bytes += asset.notes_markdown.len() as u64;
+            }
+            if asset.is_missing {
+                missing_assets.push(MissingAssetWarning {
+                    lesson_id: detail.summary.id.clone(),
+                    lesson_title: detail.summary.title.clone(),
+                    asset_id: asset.id.clone(),
+                    filename: asset
+                        .filename
+                        .clone()
+                        .unwrap_or_else(|| asset.title.clone()),
+                });
+            } else {
+                total_bytes += asset.size_bytes.max(0) as u64;
+                asset_count += 1;
+            }
+        }
+    }
+
+    if !lessons.is_empty() {
+        total_bytes += NOMINAL_CHECKLIST_OVERHEAD_BYTES;
+    }
+
+    BundleSizeEstimate {
+        total_bytes,
+        asset_count,
+        missing_assets,
+    }
+}
+
 impl Vault {
     pub fn estimate_bundle_size(
         &self,
         lesson_ids: &[String],
     ) -> Result<BundleSizeEstimate, VaultError> {
         let mut seen = HashSet::new();
-        let mut total_bytes: u64 = 0;
-        let mut asset_count: usize = 0;
-        let mut missing_assets = Vec::new();
-        let mut included_lessons: usize = 0;
+        let mut lessons = Vec::with_capacity(lesson_ids.len());
 
         for lesson_id in lesson_ids {
             if !seen.insert(lesson_id.as_str()) {
                 continue;
             }
-            let detail = self.get_lesson(lesson_id)?;
-            included_lessons += 1;
-            total_bytes += NOMINAL_TEXT_OVERHEAD_PER_LESSON_BYTES;
-
-            for asset in &detail.assets {
-                if asset.kind == AssetKind::Text {
-                    let content_bytes = (asset.title.len() + asset.notes_markdown.len()) as u64;
-                    total_bytes += content_bytes.max(NOMINAL_TEXT_ASSET_OVERHEAD_BYTES);
-                    continue;
-                }
-                if !asset.notes_markdown.trim().is_empty() {
-                    total_bytes += asset.notes_markdown.len() as u64;
-                }
-                if asset.is_missing {
-                    missing_assets.push(MissingAssetWarning {
-                        lesson_id: detail.summary.id.clone(),
-                        lesson_title: detail.summary.title.clone(),
-                        asset_id: asset.id.clone(),
-                        filename: asset
-                            .filename
-                            .clone()
-                            .unwrap_or_else(|| asset.title.clone()),
-                    });
-                } else {
-                    total_bytes += asset.size_bytes.max(0) as u64;
-                    asset_count += 1;
-                }
-            }
+            lessons.push(self.get_lesson(lesson_id)?);
         }
 
-        if included_lessons > 0 {
-            total_bytes += NOMINAL_CHECKLIST_OVERHEAD_BYTES;
-        }
-
-        Ok(BundleSizeEstimate {
-            total_bytes,
-            asset_count,
-            missing_assets,
-        })
+        Ok(estimate_bundle_size_for_lessons(&lessons))
     }
 
     pub fn export_bundle_to_dir(

@@ -257,4 +257,95 @@ describe('vault_test_bridge & StdioVaultClient end-to-end smoke suite', () => {
     // TempDir is cleaned up by Rust Drop when vault_test_bridge exits on EOF
     expect(fs.existsSync(paths.rootDir)).toBe(false);
   });
+
+  it('reconciles a full VaultSnapshot end-to-end across the real Rust stdio bridge', async () => {
+    const ctx = await createTestVault({
+      seed: {
+        themes: [
+          { key: 'weather', name: 'Weather', icon: 'cloud', color: 'sky' },
+          { key: 'music', name: 'Music', icon: 'music', color: 'violet' },
+        ],
+        lessons: [
+          {
+            key: 'rain',
+            title: 'Rainstorm Song',
+            themeKeys: ['weather'],
+            tags: ['Songs'],
+          },
+          {
+            key: 'drum',
+            title: 'Drum Circle',
+            themeKeys: ['music'],
+          },
+        ],
+        fileAssets: [
+          {
+            key: 'poster',
+            filename: 'weather_poster.pdf',
+            sizeBytes: 2 * MB,
+            themeKeys: ['weather'],
+            tagNames: ['Visual'],
+            lessonKey: 'rain',
+          },
+        ],
+        textAssets: [
+          {
+            key: 'notes',
+            title: 'Beat Pattern',
+            themeKeys: ['music'],
+            tagNames: ['Rhythm'],
+            lessonKey: 'drum',
+          },
+        ],
+      },
+    });
+
+    // Omitting `input` uses defaults cleanly
+    const defaultSnapshot = await ctx.vault.query({ op: 'getVaultSnapshot' });
+    expect(defaultSnapshot.vault.themeCount).toBe(2);
+    expect(defaultSnapshot.vault.lessonCount).toBe(2);
+    expect(defaultSnapshot.vault.assetCount).toBe(2);
+    expect(defaultSnapshot.effectiveNavSelection).toEqual({ kind: 'all' });
+    expect(defaultSnapshot.lessons).toHaveLength(2);
+    expect(defaultSnapshot.assets).toHaveLength(2);
+
+    // Delete `weather` theme and unlink `poster` on disk, then query with stale theme/tag filters,
+    // filtered-out inspected asset, and user-ordered bundleLessonIds containing a deleted ID.
+    await ctx.vault.mutate({ op: 'deleteTheme', id: ctx.themes.weather.id });
+    ctx.unlinkAssetFile(ctx.assets.poster);
+
+    const visualTag = defaultSnapshot.tags.find((t) => t.name === 'Visual')!;
+    const reconciled = await ctx.vault.query({
+      op: 'getVaultSnapshot',
+      input: {
+        navSelection: { kind: 'theme', themeId: ctx.themes.weather.id },
+        activeTagId: 'deleted-tag',
+        assetFilterTagIds: ['deleted-tag', visualTag.id, visualTag.id],
+        assetFilterKind: 'text',
+        activeLessonId: ctx.lessons.drum.id,
+        inspectedAssetId: ctx.assets.poster.id,
+        bundleLessonIds: ['deleted-lesson', ctx.lessons.drum.id, ctx.lessons.rain.id, ctx.lessons.drum.id],
+      },
+    });
+
+    expect(reconciled.vault.themeCount).toBe(1);
+    expect(reconciled.effectiveNavSelection).toEqual({ kind: 'all' });
+    expect(reconciled.effectiveActiveTagId).toBeNull();
+    expect(reconciled.effectiveAssetFilterTagIds).toEqual([visualTag.id]);
+    expect(reconciled.activeLesson?.id).toBe(ctx.lessons.drum.id);
+
+    // `poster` is excluded from `assets` (filtered to kind='text') yet hydrated in `inspectedAsset`
+    expect(reconciled.assets).toEqual([]);
+    expect(reconciled.inspectedAsset?.id).toBe(ctx.assets.poster.id);
+    expect(reconciled.inspectedAsset?.isMissing).toBe(true);
+    expect(reconciled.inspectedAssetLessons.map((l) => l.id)).toEqual([ctx.lessons.rain.id]);
+
+    // Surviving bundle items preserve user order and compute accurate estimate + missing warning
+    expect(reconciled.bundleItems.map((l) => l.id)).toEqual([
+      ctx.lessons.drum.id,
+      ctx.lessons.rain.id,
+    ]);
+    expect(reconciled.bundleEstimate.missingAssets).toHaveLength(1);
+    expect(reconciled.bundleEstimate.missingAssets[0].assetId).toBe(ctx.assets.poster.id);
+  });
 });
