@@ -6,6 +6,7 @@ import { getPdfRenderer } from '$lib/pdf/pdfRenderer';
 import { AssetImport } from '$lib/store/assetImport.svelte';
 import { AssetInspector } from '$lib/store/assetInspector.svelte';
 import { BundleQueue } from '$lib/store/bundleQueue.svelte';
+import { formatError, reorderByIds } from '$lib/store/storeUtils';
 import type {
   Asset,
   AssetKind,
@@ -27,16 +28,6 @@ import type {
 } from '$lib/types';
 
 export type VaultStatus = 'loading' | 'picker' | 'ready';
-
-function formatError(err: unknown): string {
-  if (err instanceof Error) {
-    return err.message;
-  }
-  if (typeof err === 'string') {
-    return err;
-  }
-  return 'An unexpected error occurred.';
-}
 
 export class VaultStore {
   status = $state<VaultStatus>('loading');
@@ -203,6 +194,32 @@ export class VaultStore {
     }
   }
 
+  private clearActiveLessonState(): void {
+    this.activeLesson = null;
+    this.activeLessonVersion += 1;
+    this.lessonSaveError = null;
+  }
+
+  private async runLessonSave<T>(
+    action: () => Promise<T>,
+    fallback: T,
+    onError?: () => void
+  ): Promise<T> {
+    this.lessonSaveError = null;
+    this.isSavingLesson = true;
+    try {
+      const result = await action();
+      await this.syncSnapshot();
+      return result;
+    } catch (err) {
+      onError?.();
+      this.lessonSaveError = formatError(err);
+      return fallback;
+    } finally {
+      this.isSavingLesson = false;
+    }
+  }
+
   private resetForVaultSwitch(): void {
     this.vaultGeneration += 1;
     this.syncSeq += 1;
@@ -335,9 +352,7 @@ export class VaultStore {
   async setActiveTab(tab: VaultTab): Promise<void> {
     this.activeTab = tab;
     if (tab === 'assets' && this.activeLesson) {
-      this.activeLesson = null;
-      this.activeLessonVersion += 1;
-      this.lessonSaveError = null;
+      this.clearActiveLessonState();
     }
     await this.safeSyncSnapshot();
   }
@@ -525,20 +540,10 @@ export class VaultStore {
     const generation = this.vaultGeneration;
     const previous = this.themes;
 
-    const byId = new Map(previous.map((theme) => [theme.id, theme]));
-    const optimistic: Theme[] = [];
-    for (const id of orderedIds) {
-      const found = byId.get(id);
-      if (found && !optimistic.includes(found)) {
-        optimistic.push(found);
-      }
-    }
-    for (const theme of previous) {
-      if (!optimistic.includes(theme)) {
-        optimistic.push(theme);
-      }
-    }
-    this.themes = optimistic.map((theme, idx) => ({ ...theme, sortOrder: idx }));
+    this.themes = reorderByIds(previous, orderedIds).map((theme, idx) => ({
+      ...theme,
+      sortOrder: idx,
+    }));
 
     try {
       await this.vault.mutate({ op: 'reorderThemes', orderedIds });
@@ -612,43 +617,26 @@ export class VaultStore {
   }
 
   closeLesson(): void {
-    this.activeLesson = null;
-    this.activeLessonVersion += 1;
-    this.lessonSaveError = null;
+    this.clearActiveLessonState();
   }
 
-  async updateLesson(input: UpdateLessonInput): Promise<LessonDetail | null> {
-    this.lessonSaveError = null;
-    this.isSavingLesson = true;
-    try {
-      const updated = await this.vault.mutate({ op: 'updateLesson', input });
-      await this.syncSnapshot();
-      return updated;
-    } catch (err) {
-      this.lessonSaveError = formatError(err);
-      return null;
-    } finally {
-      this.isSavingLesson = false;
-    }
+  updateLesson(input: UpdateLessonInput): Promise<LessonDetail | null> {
+    return this.runLessonSave(
+      () => this.vault.mutate({ op: 'updateLesson', input }),
+      null
+    );
   }
 
-  async setLessonThemes(lessonId: string, themeIds: string[]): Promise<LessonDetail | null> {
-    this.lessonSaveError = null;
-    this.isSavingLesson = true;
-    try {
-      const updated = await this.vault.mutate({
-        op: 'setLessonThemes',
-        lessonId,
-        themeIds,
-      });
-      await this.syncSnapshot();
-      return updated;
-    } catch (err) {
-      this.lessonSaveError = formatError(err);
-      return null;
-    } finally {
-      this.isSavingLesson = false;
-    }
+  setLessonThemes(lessonId: string, themeIds: string[]): Promise<LessonDetail | null> {
+    return this.runLessonSave(
+      () =>
+        this.vault.mutate({
+          op: 'setLessonThemes',
+          lessonId,
+          themeIds,
+        }),
+      null
+    );
   }
 
   async setLessonCoverAsset(
@@ -677,49 +665,33 @@ export class VaultStore {
     return this.shell.resolveAssetUrl(this.activeVault.path, relativePath);
   }
 
-  async attachTagToLesson(lessonId: string, name: string): Promise<LessonDetail | null> {
-    this.lessonSaveError = null;
-    this.isSavingLesson = true;
-    try {
-      const updated = await this.vault.mutate({
-        op: 'attachTagToLesson',
-        lessonId,
-        name,
-      });
-      await this.syncSnapshot();
-      return updated;
-    } catch (err) {
-      this.lessonSaveError = formatError(err);
-      return null;
-    } finally {
-      this.isSavingLesson = false;
-    }
+  attachTagToLesson(lessonId: string, name: string): Promise<LessonDetail | null> {
+    return this.runLessonSave(
+      () =>
+        this.vault.mutate({
+          op: 'attachTagToLesson',
+          lessonId,
+          name,
+        }),
+      null
+    );
   }
 
-  async detachTagFromLesson(lessonId: string, tagId: string): Promise<LessonDetail | null> {
-    this.lessonSaveError = null;
-    this.isSavingLesson = true;
-    try {
-      const updated = await this.vault.mutate({
-        op: 'detachTagFromLesson',
-        lessonId,
-        tagId,
-      });
-      await this.syncSnapshot();
-      return updated;
-    } catch (err) {
-      this.lessonSaveError = formatError(err);
-      return null;
-    } finally {
-      this.isSavingLesson = false;
-    }
+  detachTagFromLesson(lessonId: string, tagId: string): Promise<LessonDetail | null> {
+    return this.runLessonSave(
+      () =>
+        this.vault.mutate({
+          op: 'detachTagFromLesson',
+          lessonId,
+          tagId,
+        }),
+      null
+    );
   }
 
   async selectTagFilter(tagId: string | null): Promise<void> {
     this.activeTagId = tagId;
-    this.activeLesson = null;
-    this.activeLessonVersion += 1;
-    this.lessonSaveError = null;
+    this.clearActiveLessonState();
     await this.safeSyncSnapshot();
   }
 
@@ -730,9 +702,7 @@ export class VaultStore {
   async setSearchQuery(query: string): Promise<void> {
     this.searchQuery = query;
     if (this.activeLesson) {
-      this.activeLesson = null;
-      this.activeLessonVersion += 1;
-      this.lessonSaveError = null;
+      this.clearActiveLessonState();
     }
     await this.safeSyncSnapshot();
   }
@@ -748,9 +718,7 @@ export class VaultStore {
   async searchAllLessons(): Promise<void> {
     this.navSelection = { kind: 'all' };
     this.activeTagId = null;
-    this.activeLesson = null;
-    this.activeLessonVersion += 1;
-    this.lessonSaveError = null;
+    this.clearActiveLessonState();
     await this.safeSyncSnapshot();
   }
 
@@ -759,9 +727,7 @@ export class VaultStore {
     this.assetFilterTagIds = [];
     this.assetFilterKind = null;
     this.assetUnusedOnly = false;
-    this.activeLesson = null;
-    this.activeLessonVersion += 1;
-    this.lessonSaveError = null;
+    this.clearActiveLessonState();
     await this.safeSyncSnapshot();
   }
 
@@ -778,98 +744,61 @@ export class VaultStore {
     }
   }
 
-  async addProp(lessonId: string, label: string): Promise<PropItem | null> {
-    this.lessonSaveError = null;
-    this.isSavingLesson = true;
-    try {
-      const created = await this.vault.mutate({ op: 'addProp', lessonId, label });
-      await this.syncSnapshot();
-      return created;
-    } catch (err) {
-      this.lessonSaveError = formatError(err);
-      return null;
-    } finally {
-      this.isSavingLesson = false;
-    }
+  addProp(lessonId: string, label: string): Promise<PropItem | null> {
+    return this.runLessonSave(
+      () => this.vault.mutate({ op: 'addProp', lessonId, label }),
+      null
+    );
   }
 
-  async updateProp(id: string, label: string): Promise<PropItem | null> {
-    this.lessonSaveError = null;
-    this.isSavingLesson = true;
-    try {
-      const updated = await this.vault.mutate({ op: 'updateProp', id, label });
-      await this.syncSnapshot();
-      return updated;
-    } catch (err) {
-      this.lessonSaveError = formatError(err);
-      return null;
-    } finally {
-      this.isSavingLesson = false;
-    }
+  updateProp(id: string, label: string): Promise<PropItem | null> {
+    return this.runLessonSave(
+      () => this.vault.mutate({ op: 'updateProp', id, label }),
+      null
+    );
   }
 
-  async reorderProps(lessonId: string, orderedIds: string[]): Promise<boolean> {
-    this.lessonSaveError = null;
-    this.isSavingLesson = true;
+  reorderProps(lessonId: string, orderedIds: string[]): Promise<boolean> {
     const generation = this.vaultGeneration;
     const previousProps =
       this.activeLesson?.id === lessonId ? [...this.activeLesson.props] : null;
 
     if (this.activeLesson?.id === lessonId) {
-      const byId = new Map(this.activeLesson.props.map((prop) => [prop.id, prop]));
-      const optimistic: PropItem[] = [];
-      for (const id of orderedIds) {
-        const found = byId.get(id);
-        if (found && !optimistic.includes(found)) {
-          optimistic.push(found);
-        }
-      }
-      for (const prop of this.activeLesson.props) {
-        if (!optimistic.includes(prop)) {
-          optimistic.push(prop);
-        }
-      }
       this.activeLesson = {
         ...this.activeLesson,
-        props: optimistic.map((prop, idx) => ({ ...prop, sortOrder: idx })),
+        props: reorderByIds(this.activeLesson.props, orderedIds).map((prop, idx) => ({
+          ...prop,
+          sortOrder: idx,
+        })),
       };
     }
 
-    try {
-      await this.vault.mutate({ op: 'reorderProps', lessonId, orderedIds });
-      await this.syncSnapshot();
-      return true;
-    } catch (err) {
-      if (
-        generation === this.vaultGeneration &&
-        this.activeLesson?.id === lessonId &&
-        previousProps
-      ) {
-        this.activeLesson = {
-          ...this.activeLesson,
-          props: previousProps,
-        };
+    return this.runLessonSave(
+      async () => {
+        await this.vault.mutate({ op: 'reorderProps', lessonId, orderedIds });
+        return true;
+      },
+      false,
+      () => {
+        if (
+          generation === this.vaultGeneration &&
+          this.activeLesson?.id === lessonId &&
+          previousProps
+        ) {
+          this.activeLesson = {
+            ...this.activeLesson,
+            props: previousProps,
+          };
+        }
       }
-      this.lessonSaveError = formatError(err);
-      return false;
-    } finally {
-      this.isSavingLesson = false;
-    }
+    );
   }
 
-  async deleteProp(id: string): Promise<boolean> {
-    this.lessonSaveError = null;
-    this.isSavingLesson = true;
-    try {
+  deleteProp(id: string): Promise<boolean> {
+    return this.runLessonSave(async () => {
       await this.vault.mutate({ op: 'deleteProp', id });
-      await this.syncSnapshot();
       return true;
-    } catch (err) {
-      this.lessonSaveError = formatError(err);
-      return false;
-    } finally {
-      this.isSavingLesson = false;
-    }
+    }, false);
   }
 
   async listAssetsForPicker(options: ListAssetsOptions): Promise<Asset[]> {
@@ -977,9 +906,7 @@ export class VaultStore {
 
   async selectNav(selection: NavSelection): Promise<void> {
     this.navSelection = selection;
-    this.activeLesson = null;
-    this.activeLessonVersion += 1;
-    this.lessonSaveError = null;
+    this.clearActiveLessonState();
     await this.safeSyncSnapshot();
   }
 

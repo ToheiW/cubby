@@ -1544,6 +1544,82 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
     await user.click(within(alert).getByRole('button', { name: /dismiss/i }));
     expect(within(drawer).queryByRole('alert')).not.toBeInTheDocument();
   });
+
+  it('keeps queued Bundle drawer metadata and cover thumbnail live-synced when updating Lesson title, Theme, Tag, or deleting its cover Asset', async () => {
+    const user = userEvent.setup();
+    const MB = 1024 * 1024;
+    const ctx = await renderApp(App, {
+      vaultName: 'BundleSyncVault',
+      seed: {
+        themes: [
+          { key: 'senses', name: 'The Senses', icon: 'ear', color: 'amber' },
+          { key: 'music', name: 'Music', icon: 'music', color: 'violet' },
+        ],
+        lessons: [{ key: 'senses', title: 'Sound Matching', themeKeys: ['senses'] }],
+        fileAssets: [
+          {
+            key: 'poster',
+            filename: 'poster.png',
+            sizeBytes: 30 * MB,
+            themeKeys: ['senses'],
+            lessonKey: 'senses',
+          },
+        ],
+        coverAssets: [{ lessonKey: 'senses', assetKey: 'poster' }],
+      },
+    });
+
+    // Queue Sound Matching and open the Bundle drawer
+    await screen.findByText('Sound Matching');
+    await user.click(screen.getByRole('button', { name: /add sound matching to bundle/i }));
+    await user.click(screen.getByRole('button', { name: /toggle bundle drawer/i }));
+    const drawer = await screen.findByTestId('bundle-drawer');
+
+    const queuedItem = within(drawer).getByTestId('bundle-queue-item');
+    expect(within(queuedItem).getByText('Sound Matching')).toBeInTheDocument();
+    expect(within(queuedItem).getByRole('img', { name: /poster\.png/i })).toBeInTheDocument();
+
+    // Open Sound Matching detail view while the Bundle drawer remains open
+    await user.click(within(screen.getByTestId('lesson-grid')).getByText('Sound Matching'));
+    const titleInput = await screen.findByLabelText(/lesson title/i);
+
+    // Update Theme (add Music), attach Tag (#Warm-up), and rename Lesson title
+    await user.click(screen.getByRole('button', { name: /add theme/i }));
+    await user.click(screen.getByRole('menuitemcheckbox', { name: /music/i }));
+    expect(await screen.findByRole('button', { name: /remove theme music/i })).toBeInTheDocument();
+
+    const tagInput = screen.getByLabelText(/add tag/i);
+    await user.type(tagInput, 'Warm-up{Enter}');
+    expect(await screen.findByRole('button', { name: /remove tag warm-up/i })).toBeInTheDocument();
+
+    await user.clear(titleInput);
+    await user.type(titleInput, 'Sound & Rhythm Matching');
+    fireEvent.blur(titleInput);
+
+    // Bundle drawer immediately reflects the updated title while preserving cover thumbnail
+    await waitFor(() => {
+      expect(within(drawer).getByText('Sound & Rhythm Matching')).toBeInTheDocument();
+      expect(
+        within(drawer).getByRole('button', { name: /remove sound & rhythm matching from bundle/i })
+      ).toBeInTheDocument();
+    });
+    expect(within(drawer).getByRole('img', { name: /poster\.png/i })).toBeInTheDocument();
+
+    // Switch to Assets tab (closing Lesson detail) and delete poster.png via Asset Inspector
+    await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
+    const posterCard = await screen.findByTestId(`asset-card-${ctx.assets.poster.id}`);
+    await user.click(within(posterCard).getByRole('button', { name: /inspect poster\.png/i }));
+    const inspector = await screen.findByRole('dialog', { name: /poster\.png/i });
+    await user.click(within(inspector).getByRole('button', { name: /delete asset/i }));
+    const confirmDialog = await screen.findByRole('dialog', { name: /delete asset/i });
+    await user.click(within(confirmDialog).getByRole('button', { name: /^delete asset$/i }));
+
+    // Bundle drawer immediately removes the deleted cover thumbnail from the non-active queued Lesson
+    await waitFor(() => {
+      expect(within(drawer).queryByRole('img', { name: /poster\.png/i })).not.toBeInTheDocument();
+    });
+    expect(within(drawer).getByText('Sound & Rhythm Matching')).toBeInTheDocument();
+  });
 });
 
 describe('Reusable Assets, Lessons | Assets Theme switcher & Unlink workflow', () => {

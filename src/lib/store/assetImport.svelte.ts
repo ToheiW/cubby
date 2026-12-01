@@ -1,5 +1,6 @@
 import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
 import type { VaultClient } from '$lib/adapter/vaultClient';
+import { formatError } from '$lib/store/storeUtils';
 import type {
   ImportAssetsResult,
   ImportMoveNotice,
@@ -17,16 +18,6 @@ export interface AssetImportDependencies {
   getStandaloneImportDefaults: () => StandaloneImportDefaults;
   syncSnapshot: () => Promise<void>;
   setError: (message: string | null) => void;
-}
-
-function formatError(err: unknown): string {
-  if (err instanceof Error) {
-    return err.message;
-  }
-  if (typeof err === 'string') {
-    return err;
-  }
-  return 'An unexpected error occurred.';
 }
 
 export class AssetImport {
