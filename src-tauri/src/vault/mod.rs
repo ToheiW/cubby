@@ -3,6 +3,9 @@ pub mod bundle;
 pub mod config;
 pub mod lessons;
 pub(crate) mod migrations;
+pub(crate) mod props;
+pub(crate) mod tags;
+pub(crate) mod themes;
 pub mod trash;
 
 use std::collections::HashSet;
@@ -22,9 +25,12 @@ pub use assets::{ImportAssetsResult, ImportFileAssetsInput};
 pub use bundle::{BundleExportResult, BundleSizeEstimate, MissingAssetWarning};
 pub use crate::db::{
     Asset, AssetKind, BulkUpdateAssetMetadataInput, CreateLessonFromAssetsInput, CreateLessonInput,
-    CreateTextAssetInput, CreateThemeInput, LessonDetail, LessonSummary, ListAssetsInput,
-    ListLessonsInput, PropItem, Tag, Theme, UpdateAssetInput, UpdateLessonInput, UpdateThemeInput,
+    CreateTextAssetInput, LessonDetail, LessonSummary, ListAssetsInput, ListLessonsInput,
+    UpdateAssetInput, UpdateLessonInput,
 };
+pub use props::PropItem;
+pub use tags::Tag;
+pub use themes::{CreateThemeInput, Theme, UpdateThemeInput};
 
 pub const VAULT_DB_FILENAME: &str = "vault.db";
 pub const VAULT_ASSETS_DIRNAME: &str = "assets";
@@ -218,26 +224,6 @@ impl Vault {
         })
     }
 
-    pub fn list_themes(&self) -> Result<Vec<Theme>, VaultError> {
-        Ok(self.db.list_themes()?)
-    }
-
-    pub fn create_theme(&self, input: CreateThemeInput) -> Result<Theme, VaultError> {
-        Ok(self.db.create_theme(input)?)
-    }
-
-    pub fn update_theme(&self, input: UpdateThemeInput) -> Result<Theme, VaultError> {
-        Ok(self.db.update_theme(input)?)
-    }
-
-    pub fn reorder_themes(&mut self, ordered_ids: &[String]) -> Result<Vec<Theme>, VaultError> {
-        Ok(self.db.reorder_themes(ordered_ids)?)
-    }
-
-    pub fn delete_theme(&self, id: &str) -> Result<(), VaultError> {
-        Ok(self.db.delete_theme(id)?)
-    }
-
     pub fn list_lessons(&self, input: ListLessonsInput) -> Result<Vec<LessonSummary>, VaultError> {
         let mut summaries = self.db.list_lessons(input)?;
         for summary in &mut summaries {
@@ -281,52 +267,10 @@ impl Vault {
         self.hydrate_lesson_assets(detail)
     }
 
-    pub fn list_tags(&self) -> Result<Vec<Tag>, VaultError> {
-        Ok(self.db.list_tags()?)
-    }
-
-    pub fn attach_tag_to_lesson(
-        &mut self,
-        lesson_id: &str,
-        name: &str,
-    ) -> Result<LessonDetail, VaultError> {
-        let detail = self.db.attach_tag_to_lesson(lesson_id, name)?;
-        self.hydrate_lesson_assets(detail)
-    }
-
-    pub fn detach_tag_from_lesson(
-        &mut self,
-        lesson_id: &str,
-        tag_id: &str,
-    ) -> Result<LessonDetail, VaultError> {
-        let detail = self.db.detach_tag_from_lesson(lesson_id, tag_id)?;
-        self.hydrate_lesson_assets(detail)
-    }
-
     pub fn delete_lesson(&self, id: &str) -> Result<(), VaultError> {
         // Per ADR-0003, deleting a Lesson NEVER touches Asset files on disk.
         self.db.delete_lesson(id)?;
         Ok(())
-    }
-
-    pub fn add_prop(&self, lesson_id: &str, label: &str) -> Result<PropItem, VaultError> {
-        Ok(self.db.add_prop(lesson_id, label)?)
-    }
-
-    pub fn update_prop(&self, id: &str, label: &str) -> Result<PropItem, VaultError> {
-        Ok(self.db.update_prop(id, label)?)
-    }
-
-    pub fn reorder_props(
-        &mut self,
-        lesson_id: &str,
-        ordered_ids: &[String],
-    ) -> Result<Vec<PropItem>, VaultError> {
-        Ok(self.db.reorder_props(lesson_id, ordered_ids)?)
-    }
-
-    pub fn delete_prop(&self, id: &str) -> Result<(), VaultError> {
-        Ok(self.db.delete_prop(id)?)
     }
 }
 
@@ -854,112 +798,6 @@ mod tests {
     }
 
     #[test]
-    fn theme_crud_and_reorder_persist_across_vault_reopen() {
-        let dir = TempDir::new().expect("temp dir");
-        let vault_root = dir.path().join("ThemeVault");
-
-        let (senses_id, weather_id) = {
-            let mut vault = Vault::create(&vault_root).expect("create vault");
-
-            let senses = vault
-                .create_theme(CreateThemeInput {
-                    name: "The Senses".to_string(),
-                    icon: "ear".to_string(),
-                    color: "amber".to_string(),
-                })
-                .expect("create senses");
-            let weather = vault
-                .create_theme(CreateThemeInput {
-                    name: "Weather".to_string(),
-                    icon: "sun".to_string(),
-                    color: "sky".to_string(),
-                })
-                .expect("create weather");
-
-            let renamed = vault
-                .update_theme(UpdateThemeInput {
-                    id: weather.id.clone(),
-                    name: "Weather & Seasons".to_string(),
-                    icon: Some("cloud-rain".to_string()),
-                    color: Some("teal".to_string()),
-                })
-                .expect("update weather");
-            assert_eq!(renamed.name, "Weather & Seasons");
-            assert_eq!(renamed.icon, "cloud-rain");
-            assert_eq!(renamed.color, "teal");
-
-            let reordered = vault
-                .reorder_themes(&[weather.id.clone(), senses.id.clone()])
-                .expect("reorder");
-            assert_eq!(reordered[0].id, weather.id);
-            assert_eq!(reordered[1].id, senses.id);
-
-            (senses.id, weather.id)
-        };
-
-        let reopened = Vault::open(&vault_root).expect("reopen vault");
-        let themes = reopened.list_themes().expect("list themes after reopen");
-        assert_eq!(themes.len(), 2);
-        assert_eq!(themes[0].id, weather_id);
-        assert_eq!(themes[0].name, "Weather & Seasons");
-        assert_eq!(themes[0].icon, "cloud-rain");
-        assert_eq!(themes[0].color, "teal");
-        assert_eq!(themes[0].sort_order, 0);
-
-        assert_eq!(themes[1].id, senses_id);
-        assert_eq!(themes[1].name, "The Senses");
-        assert_eq!(themes[1].sort_order, 1);
-        assert_eq!(reopened.info().expect("info").theme_count, 2);
-    }
-
-    #[test]
-    fn deleting_theme_through_vault_preserves_associated_lessons() {
-        let dir = TempDir::new().expect("temp dir");
-        let vault_root = dir.path().join("DeleteThemeVault");
-        let vault = Vault::create(&vault_root).expect("create vault");
-
-        let theme = vault
-            .create_theme(CreateThemeInput {
-                name: "Animals".to_string(),
-                icon: "paw-print".to_string(),
-                color: "emerald".to_string(),
-            })
-            .expect("create theme");
-
-        vault
-            .db()
-            .conn()
-            .execute(
-                "INSERT INTO lessons (id, title, aims_markdown, created_at, updated_at)
-                 VALUES ('lesson-1', 'Farm Sounds', 'Recognize animals', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
-                [],
-            )
-            .expect("insert lesson");
-        vault
-            .db()
-            .conn()
-            .execute(
-                "INSERT INTO lesson_themes (lesson_id, theme_id) VALUES ('lesson-1', ?1)",
-                [&theme.id],
-            )
-            .expect("link lesson to theme");
-
-        vault.delete_theme(&theme.id).expect("delete theme");
-
-        assert!(vault.list_themes().expect("list themes").is_empty());
-        let info = vault.info().expect("vault info");
-        assert_eq!(info.theme_count, 0);
-        assert_eq!(info.lesson_count, 1);
-
-        let remaining_links: i64 = vault
-            .db()
-            .conn()
-            .query_row("SELECT COUNT(*) FROM lesson_themes", [], |row| row.get(0))
-            .expect("count links");
-        assert_eq!(remaining_links, 0);
-    }
-
-    #[test]
     fn lesson_crud_and_theme_assignment_persist_across_vault_reopen() {
         let dir = TempDir::new().expect("temp dir");
         let vault_root = dir.path().join("LessonVault");
@@ -1078,96 +916,6 @@ mod tests {
     }
 
     #[test]
-    fn tags_attach_deduplicate_filter_prune_and_persist_across_vault_reopen() {
-        let dir = TempDir::new().expect("temp dir");
-        let vault_root = dir.path().join("TagVault");
-
-        let (lesson_a_id, lesson_b_id, craft_tag_id) = {
-            let mut vault = Vault::create(&vault_root).expect("create vault");
-            let theme = vault
-                .create_theme(CreateThemeInput {
-                    name: "The Senses".to_string(),
-                    icon: "ear".to_string(),
-                    color: "amber".to_string(),
-                })
-                .expect("create theme");
-
-            let lesson_a = vault
-                .create_lesson(CreateLessonInput {
-                    title: "Texture Collage".to_string(),
-                    theme_ids: vec![theme.id.clone()],
-                })
-                .expect("create lesson a");
-            let lesson_b = vault
-                .create_lesson(CreateLessonInput {
-                    title: "Shake & Sing".to_string(),
-                    theme_ids: vec![],
-                })
-                .expect("create lesson b");
-
-            let tagged_a = vault
-                .attach_tag_to_lesson(&lesson_a.summary.id, "Craft")
-                .expect("attach craft to a");
-            let craft_id = tagged_a.summary.tags[0].id.clone();
-
-            vault
-                .attach_tag_to_lesson(&lesson_b.summary.id, "craft")
-                .expect("attach case-variant craft to b");
-            let tagged_b = vault
-                .attach_tag_to_lesson(&lesson_b.summary.id, "Songs/Tambourins")
-                .expect("attach songs to b");
-            let songs_id = tagged_b
-                .summary
-                .tags
-                .iter()
-                .find(|t| t.name == "Songs/Tambourins")
-                .expect("songs tag")
-                .id
-                .clone();
-
-            // Filtered query through Vault
-            let filtered = vault
-                .list_lessons(ListLessonsInput {
-                    filter: NavSelection::Theme {
-                        theme_id: theme.id.clone(),
-                    },
-                    tag_id: Some(craft_id.clone()),
-                    search_query: None,
-                })
-                .expect("list filtered");
-            assert_eq!(filtered.len(), 1);
-            assert_eq!(filtered[0].id, lesson_a.summary.id);
-
-            // Detach Songs/Tambourins -> pruned immediately
-            vault
-                .detach_tag_from_lesson(&lesson_b.summary.id, &songs_id)
-                .expect("detach songs");
-            let tags_after_prune = vault.list_tags().expect("list tags");
-            assert_eq!(tags_after_prune.len(), 1);
-            assert_eq!(tags_after_prune[0].id, craft_id);
-
-            (lesson_a.summary.id, lesson_b.summary.id, craft_id)
-        };
-
-        let reopened = Vault::open(&vault_root).expect("reopen vault");
-        let persisted_tags = reopened.list_tags().expect("list persisted tags");
-        assert_eq!(persisted_tags.len(), 1);
-        assert_eq!(persisted_tags[0].id, craft_tag_id);
-        assert_eq!(persisted_tags[0].name, "Craft");
-
-        let craft_lessons = reopened
-            .list_lessons(ListLessonsInput {
-                tag_id: Some(craft_tag_id),
-                ..Default::default()
-            })
-            .expect("list craft lessons");
-        assert_eq!(craft_lessons.len(), 2);
-        let ids: Vec<&str> = craft_lessons.iter().map(|l| l.id.as_str()).collect();
-        assert!(ids.contains(&lesson_a_id.as_str()));
-        assert!(ids.contains(&lesson_b_id.as_str()));
-    }
-
-    #[test]
     fn aims_markdown_round_trips_faithfully_across_vault_reopen() {
         let dir = TempDir::new().expect("temp dir");
         let vault_root = dir.path().join("MarkdownRoundTripVault");
@@ -1212,84 +960,6 @@ mod tests {
             .expect("list lessons");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].aims_markdown, markdown);
-    }
-
-    #[test]
-    fn props_crud_and_reorder_persist_across_vault_reopen() {
-        let dir = TempDir::new().expect("temp dir");
-        let vault_root = dir.path().join("PropsVault");
-
-        let lesson_id = {
-            let mut vault = Vault::create(&vault_root).expect("create vault");
-            let lesson = vault
-                .create_lesson(CreateLessonInput {
-                    title: "Rhythm Circle".to_string(),
-                    theme_ids: vec![],
-                })
-                .expect("create lesson");
-
-            let p1 = vault
-                .add_prop(&lesson.summary.id, "Tambourine")
-                .expect("add p1");
-            let p2 = vault
-                .add_prop(&lesson.summary.id, "Bongo Drums")
-                .expect("add p2");
-            let p3 = vault
-                .add_prop(&lesson.summary.id, "Blindfolds")
-                .expect("add p3");
-
-            let renamed = vault
-                .update_prop(&p2.id, "Hand Bongo Drums")
-                .expect("update p2");
-            assert_eq!(renamed.label, "Hand Bongo Drums");
-
-            let reordered = vault
-                .reorder_props(&lesson.summary.id, &[p3.id.clone(), p1.id.clone(), p2.id.clone()])
-                .expect("reorder props");
-            let labels: Vec<&str> = reordered.iter().map(|p| p.label.as_str()).collect();
-            assert_eq!(labels, vec!["Blindfolds", "Tambourine", "Hand Bongo Drums"]);
-
-            vault.delete_prop(&p1.id).expect("delete p1");
-
-            lesson.summary.id
-        };
-
-        let reopened = Vault::open(&vault_root).expect("reopen vault");
-        let detail = reopened.get_lesson(&lesson_id).expect("get lesson");
-        let labels: Vec<&str> = detail.props.iter().map(|p| p.label.as_str()).collect();
-        assert_eq!(labels, vec!["Blindfolds", "Hand Bongo Drums"]);
-    }
-
-    #[test]
-    fn deleting_lesson_through_vault_cascades_its_props() {
-        let dir = TempDir::new().expect("temp dir");
-        let vault_root = dir.path().join("CascadePropsVault");
-        let mut vault = Vault::create(&vault_root).expect("create vault");
-
-        let lesson = vault
-            .create_lesson(CreateLessonInput {
-                title: "Listening Walk".to_string(),
-                theme_ids: vec![],
-            })
-            .expect("create lesson");
-
-        vault
-            .add_prop(&lesson.summary.id, "Tambourine")
-            .expect("add p1");
-        vault
-            .add_prop(&lesson.summary.id, "Blindfolds")
-            .expect("add p2");
-
-        vault
-            .delete_lesson(&lesson.summary.id)
-            .expect("delete lesson");
-
-        let remaining_props: i64 = vault
-            .db()
-            .conn()
-            .query_row("SELECT COUNT(*) FROM props", [], |row| row.get(0))
-            .expect("count remaining props");
-        assert_eq!(remaining_props, 0);
     }
 
     #[test]

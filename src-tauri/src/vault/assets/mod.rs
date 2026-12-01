@@ -88,26 +88,6 @@ impl Vault {
         Ok(asset)
     }
 
-    pub fn attach_tag_to_asset(
-        &mut self,
-        asset_id: &str,
-        name: &str,
-    ) -> Result<Asset, VaultError> {
-        let mut asset = self.db.attach_tag_to_asset(asset_id, name)?;
-        self.hydrate_asset(&mut asset);
-        Ok(asset)
-    }
-
-    pub fn detach_tag_from_asset(
-        &mut self,
-        asset_id: &str,
-        tag_id: &str,
-    ) -> Result<Asset, VaultError> {
-        let mut asset = self.db.detach_tag_from_asset(asset_id, tag_id)?;
-        self.hydrate_asset(&mut asset);
-        Ok(asset)
-    }
-
     pub fn list_asset_lessons(&self, asset_id: &str) -> Result<Vec<LessonSummary>, VaultError> {
         let mut lessons = self.db.list_asset_lessons(asset_id)?;
         for summary in &mut lessons {

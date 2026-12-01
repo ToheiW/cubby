@@ -381,7 +381,6 @@ impl Vault {
         }
 
         let theme_names: HashMap<String, String> = self
-            .db
             .list_themes()?
             .into_iter()
             .map(|t| (t.id, t.name))
