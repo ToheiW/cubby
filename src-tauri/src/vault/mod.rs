@@ -1,3 +1,4 @@
+mod asset_groups;
 mod assets;
 mod bundle;
 pub mod config;
@@ -20,6 +21,9 @@ use thiserror::Error;
 
 use crate::vault::trash::{SystemTrashAdapter, TrashAdapter, TrashError};
 
+pub use asset_groups::{
+    AssetGroup, AssetLibraryItem, CreateAssetGroupInput, UpdateAssetGroupInput,
+};
 pub use assets::{
     Asset, AssetKind, BulkUpdateAssetMetadataInput, CreateTextAssetInput, ImportAssetsResult,
     ImportFileAssetsInput, ListAssetsInput, UpdateAssetInput,
@@ -228,9 +232,15 @@ impl Vault {
         let lesson_count: i64 =
             self.conn
                 .query_row("SELECT COUNT(*) FROM lessons", [], |row| row.get(0))?;
-        let asset_count: i64 =
+        let standalone_asset_count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM assets WHERE group_id IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        let asset_group_count: i64 =
             self.conn
-                .query_row("SELECT COUNT(*) FROM assets", [], |row| row.get(0))?;
+                .query_row("SELECT COUNT(*) FROM asset_groups", [], |row| row.get(0))?;
+        let asset_count = standalone_asset_count + asset_group_count;
 
         Ok(VaultStats {
             theme_count: theme_count as usize,
@@ -451,9 +461,9 @@ mod tests {
             .expect("set explicit cover");
         }
 
-        // Opening via Vault::open must run v2 migration cleanly with FK intact
+        // Opening via Vault::open must run v2 (and subsequent) migrations cleanly with FK intact
         let vault = Vault::open(&vault_root).expect("open and migrate to v2");
-        assert_eq!(vault.migration_version().expect("version"), 2);
+        assert!(vault.migration_version().expect("version") >= 2);
         assert!(vault
             .foreign_keys_enabled()
             .expect("fk enabled after migration"));
@@ -485,6 +495,91 @@ mod tests {
             )
             .expect("count backfilled asset_themes");
         assert_eq!(asset_theme_count, 2);
+    }
+
+    #[test]
+    fn migrates_v2_vault_to_v3_asset_groups_with_fk_integrity_and_unchanged_asset_paths() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("LegacyV2Vault");
+        std::fs::create_dir_all(vault_root.join(VAULT_ASSETS_DIRNAME).join("a1"))
+            .expect("create asset dir");
+        let asset_file = vault_root.join(VAULT_ASSETS_DIRNAME).join("a1").join("snowman.pdf");
+        std::fs::write(&asset_file, b"%PDF-1.4 snowman").expect("write asset file");
+        let db_path = vault_root.join(VAULT_DB_FILENAME);
+
+        // Build a genuine v2 database using 0001_initial.sql + 0002_reusable_assets.sql
+        {
+            let conn = Connection::open(&db_path).expect("open raw v2");
+            conn.pragma_update(None, "foreign_keys", "OFF")
+                .expect("fk off");
+            conn.execute_batch(
+                "CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    applied_at TEXT NOT NULL
+                );",
+            )
+            .expect("create schema_migrations");
+            conn.execute_batch(include_str!("migrations/0001_initial.sql"))
+                .expect("apply v1 sql");
+            conn.execute_batch(include_str!("migrations/0002_reusable_assets.sql"))
+                .expect("apply v2 sql");
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00Z'), (2, '2026-01-02T00:00:00Z')",
+                [],
+            )
+            .expect("record v1 and v2");
+            conn.pragma_update(None, "foreign_keys", "ON")
+                .expect("fk on");
+
+            conn.execute(
+                "INSERT INTO themes (id, name, icon, color, sort_order, created_at, updated_at)
+                 VALUES ('t1', 'Winter', 'snowflake', 'sky', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .expect("insert theme");
+            conn.execute(
+                "INSERT INTO assets (id, title, notes_markdown, filename, relative_path, mime_type, kind, size_bytes, created_at, updated_at)
+                 VALUES ('a1', 'Snowman Template', 'Cut on dashed lines', 'snowman.pdf', 'assets/a1/snowman.pdf', 'application/pdf', 'pdf', 16, '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z')",
+                [],
+            )
+            .expect("insert v2 asset");
+            conn.execute(
+                "INSERT INTO asset_themes (asset_id, theme_id) VALUES ('a1', 't1')",
+                [],
+            )
+            .expect("link asset theme");
+        }
+
+        let vault = Vault::open(&vault_root).expect("open and migrate v2 -> v3");
+        assert_eq!(vault.migration_version().expect("version"), 3);
+        assert!(vault.foreign_keys_enabled().expect("fk enabled"));
+
+        // Existing Asset & disk file are preserved at unchanged ADR-0003 path
+        let asset = vault.get_asset("a1").expect("get migrated asset");
+        assert_eq!(asset.title, "Snowman Template");
+        assert_eq!(asset.relative_path.as_deref(), Some("assets/a1/snowman.pdf"));
+        assert!(!asset.is_missing);
+        assert!(asset_file.is_file());
+        assert_eq!(asset.theme_ids, vec!["t1".to_string()]);
+
+        // New v3 columns exist on assets with expected defaults
+        let (group_id, group_sort_order): (Option<String>, i64) = vault
+            .conn()
+            .query_row(
+                "SELECT group_id, group_sort_order FROM assets WHERE id = 'a1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("query v3 asset columns");
+        assert_eq!(group_id, None);
+        assert_eq!(group_sort_order, 0);
+
+        // Foreign keys on new v3 tables are enforced
+        let bad_group_theme = vault.conn().execute(
+            "INSERT INTO asset_group_themes (group_id, theme_id) VALUES ('nonexistent-group', 't1')",
+            [],
+        );
+        assert!(bad_group_theme.is_err(), "expected FK violation on asset_group_themes");
     }
 
     #[test]

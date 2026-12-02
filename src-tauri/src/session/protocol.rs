@@ -2,10 +2,11 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::vault::{
-    Asset, AssetKind, BulkUpdateAssetMetadataInput, BundleExportResult, BundleSizeEstimate,
-    CreateLessonFromAssetsInput, CreateLessonInput, CreateTextAssetInput, CreateThemeInput,
-    ImportAssetsResult, ImportFileAssetsInput, LessonDetail, LessonSummary, ListAssetsInput,
-    ListLessonsInput, NavSelection, PropItem, Tag, Theme, UpdateAssetInput, UpdateLessonInput,
+    Asset, AssetGroup, AssetKind, AssetLibraryItem, BulkUpdateAssetMetadataInput,
+    BundleExportResult, BundleSizeEstimate, CreateAssetGroupInput, CreateLessonFromAssetsInput,
+    CreateLessonInput, CreateTextAssetInput, CreateThemeInput, ImportAssetsResult,
+    ImportFileAssetsInput, LessonDetail, LessonSummary, ListAssetsInput, ListLessonsInput,
+    NavSelection, PropItem, Tag, Theme, UpdateAssetGroupInput, UpdateAssetInput, UpdateLessonInput,
     UpdateThemeInput, VaultInfo,
 };
 
@@ -108,6 +109,9 @@ pub struct VaultSnapshotInput {
     pub inspected_asset_id: Option<String>,
     #[serde(default)]
     #[specta(optional)]
+    pub inspected_asset_group_id: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
     pub bundle_lesson_ids: Vec<String>,
 }
 
@@ -123,9 +127,12 @@ pub struct VaultSnapshot {
     pub scoped_asset_tags: Vec<Tag>,
     pub lessons: Vec<LessonSummary>,
     pub assets: Vec<Asset>,
+    pub asset_library_items: Vec<AssetLibraryItem>,
     pub active_lesson: Option<LessonDetail>,
     pub inspected_asset: Option<Asset>,
     pub inspected_asset_lessons: Vec<LessonSummary>,
+    pub inspected_asset_group: Option<AssetGroup>,
+    pub inspected_asset_group_lessons: Vec<LessonSummary>,
     pub bundle_items: Vec<LessonSummary>,
     pub bundle_estimate: BundleSizeEstimate,
 }
@@ -160,6 +167,20 @@ pub enum VaultQuery {
     #[serde(rename_all = "camelCase")]
     ListAssetLessons {
         asset_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetAssetGroup {
+        id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ListAssetLibraryItems {
+        #[serde(default)]
+        #[specta(optional)]
+        input: ListAssetsInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    ListAssetGroupLessons {
+        group_id: String,
     },
     #[serde(rename_all = "camelCase")]
     EstimateBundleSize {
@@ -202,6 +223,18 @@ pub enum VaultQueryReply {
     },
     #[serde(rename_all = "camelCase")]
     ListAssetLessons {
+        data: Vec<LessonSummary>,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetAssetGroup {
+        data: AssetGroup,
+    },
+    #[serde(rename_all = "camelCase")]
+    ListAssetLibraryItems {
+        data: Vec<AssetLibraryItem>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ListAssetGroupLessons {
         data: Vec<LessonSummary>,
     },
     #[serde(rename_all = "camelCase")]
@@ -349,6 +382,33 @@ pub enum VaultMutation {
         asset_id: String,
     },
 
+    // Asset Groups (5)
+    #[serde(rename_all = "camelCase")]
+    CreateAssetGroup {
+        #[serde(default)]
+        #[specta(optional)]
+        input: CreateAssetGroupInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateAssetGroup {
+        input: UpdateAssetGroupInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetAssetGroupThemes {
+        group_id: String,
+        theme_ids: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    AttachTagToAssetGroup {
+        group_id: String,
+        name: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    DetachTagFromAssetGroup {
+        group_id: String,
+        tag_id: String,
+    },
+
     // Bundle (1)
     #[serde(rename_all = "camelCase")]
     ExportBundleZip {
@@ -475,6 +535,28 @@ pub enum VaultMutationReply {
     #[serde(rename_all = "camelCase")]
     DeleteAsset {
         data: (),
+    },
+
+    // Asset Groups (5)
+    #[serde(rename_all = "camelCase")]
+    CreateAssetGroup {
+        data: AssetGroup,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateAssetGroup {
+        data: AssetGroup,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetAssetGroupThemes {
+        data: AssetGroup,
+    },
+    #[serde(rename_all = "camelCase")]
+    AttachTagToAssetGroup {
+        data: AssetGroup,
+    },
+    #[serde(rename_all = "camelCase")]
+    DetachTagFromAssetGroup {
+        data: AssetGroup,
     },
 
     // Bundle (1)

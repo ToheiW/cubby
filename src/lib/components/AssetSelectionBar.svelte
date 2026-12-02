@@ -1,9 +1,11 @@
 <script lang="ts">
-  import { BookPlus, Plus, Tags, X } from 'lucide-svelte';
+  import { BookPlus, Layers, Plus, Tags, X } from 'lucide-svelte';
 
   interface Props {
     selectedCount: number;
+    canGroup?: boolean;
     isBusy?: boolean;
+    onCreateGroup?: () => void | Promise<void>;
     onCreateLesson: () => void | Promise<void>;
     onOpenAddToLesson: () => void;
     onOpenBulkMeta: () => void;
@@ -12,7 +14,9 @@
 
   let {
     selectedCount,
+    canGroup = false,
     isBusy = false,
+    onCreateGroup,
     onCreateLesson,
     onOpenAddToLesson,
     onOpenBulkMeta,
@@ -35,6 +39,18 @@
       </span>
 
       <span class="h-4 w-px bg-white/15" aria-hidden="true"></span>
+
+      {#if canGroup && onCreateGroup}
+        <button
+          type="button"
+          disabled={isBusy}
+          onclick={() => void onCreateGroup()}
+          class="inline-flex items-center gap-1.5 rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-indigo-400 disabled:opacity-60"
+        >
+          <Layers class="h-3.5 w-3.5" />
+          <span>Group</span>
+        </button>
+      {/if}
 
       <button
         type="button"

@@ -1,6 +1,12 @@
 import type { VaultClient } from '$lib/adapter/vaultClient';
 import { formatError } from '$lib/store/storeUtils';
-import type { Asset, LessonSummary, UpdateAssetInput } from '$lib/types';
+import type {
+  Asset,
+  AssetGroup,
+  LessonSummary,
+  UpdateAssetGroupInput,
+  UpdateAssetInput,
+} from '$lib/types';
 
 export interface AssetInspectorDeps {
   vault: VaultClient;
@@ -12,6 +18,10 @@ export class AssetInspector {
   asset = $state<Asset | null>(null);
   lessons = $state<LessonSummary[]>([]);
   isLoadingLessons = $state(false);
+  group = $state<AssetGroup | null>(null);
+  groupLessons = $state<LessonSummary[]>([]);
+  isLoadingGroupLessons = $state(false);
+  shouldFocusTitle = $state(false);
   saveError = $state<string | null>(null);
   isSaving = $state(false);
 
@@ -19,6 +29,10 @@ export class AssetInspector {
 
   async open(asset: Asset): Promise<void> {
     this.saveError = null;
+    this.group = null;
+    this.groupLessons = [];
+    this.isLoadingGroupLessons = false;
+    this.shouldFocusTitle = false;
     this.asset = asset;
     this.lessons = [];
     this.isLoadingLessons = true;
@@ -33,6 +47,66 @@ export class AssetInspector {
     }
   }
 
+  async openGroup(group: AssetGroup, options: { focusTitle?: boolean } = {}): Promise<void> {
+    this.saveError = null;
+    this.asset = null;
+    this.lessons = [];
+    this.isLoadingLessons = false;
+    this.group = group;
+    this.groupLessons = [];
+    this.isLoadingGroupLessons = true;
+    this.shouldFocusTitle = options.focusTitle ?? false;
+    try {
+      await this.deps.syncSnapshot();
+    } catch (err) {
+      if (this.group?.id === group.id) {
+        this.groupLessons = [];
+        this.isLoadingGroupLessons = false;
+        this.saveError = formatError(err);
+      }
+    }
+  }
+
+  async inspectGroupMember(member: Asset): Promise<void> {
+    this.saveError = null;
+    this.shouldFocusTitle = false;
+    this.asset = member;
+    this.lessons = [];
+    this.isLoadingLessons = true;
+    try {
+      await this.deps.syncSnapshot();
+    } catch (err) {
+      if (this.asset?.id === member.id) {
+        this.lessons = [];
+        this.isLoadingLessons = false;
+        this.saveError = formatError(err);
+      }
+    }
+  }
+
+  async backToParentGroup(): Promise<void> {
+    this.saveError = null;
+    this.asset = null;
+    this.lessons = [];
+    this.isLoadingLessons = false;
+    this.shouldFocusTitle = false;
+    if (this.group) {
+      try {
+        await this.deps.syncSnapshot();
+      } catch (err) {
+        this.saveError = formatError(err);
+      }
+    }
+  }
+
+  consumeFocusTitle(): boolean {
+    if (!this.shouldFocusTitle) {
+      return false;
+    }
+    this.shouldFocusTitle = false;
+    return true;
+  }
+
   close(): void {
     this.reset();
   }
@@ -43,6 +117,21 @@ export class AssetInspector {
   }
 
   private async runAssetMutation(mutate: () => Promise<Asset>): Promise<Asset | null> {
+    this.saveError = null;
+    this.isSaving = true;
+    try {
+      const updated = await mutate();
+      await this.deps.syncSnapshot();
+      return updated;
+    } catch (err) {
+      this.saveError = formatError(err);
+      return null;
+    } finally {
+      this.isSaving = false;
+    }
+  }
+
+  private async runGroupMutation(mutate: () => Promise<AssetGroup>): Promise<AssetGroup | null> {
     this.saveError = null;
     this.isSaving = true;
     try {
@@ -93,6 +182,42 @@ export class AssetInspector {
     );
   }
 
+  updateAssetGroup(input: UpdateAssetGroupInput): Promise<AssetGroup | null> {
+    return this.runGroupMutation(() =>
+      this.deps.vault.mutate({ op: 'updateAssetGroup', input })
+    );
+  }
+
+  setGroupThemes(groupId: string, themeIds: string[]): Promise<AssetGroup | null> {
+    return this.runGroupMutation(() =>
+      this.deps.vault.mutate({
+        op: 'setAssetGroupThemes',
+        groupId,
+        themeIds,
+      })
+    );
+  }
+
+  attachGroupTag(groupId: string, name: string): Promise<AssetGroup | null> {
+    return this.runGroupMutation(() =>
+      this.deps.vault.mutate({
+        op: 'attachTagToAssetGroup',
+        groupId,
+        name,
+      })
+    );
+  }
+
+  detachGroupTag(groupId: string, tagId: string): Promise<AssetGroup | null> {
+    return this.runGroupMutation(() =>
+      this.deps.vault.mutate({
+        op: 'detachTagFromAssetGroup',
+        groupId,
+        tagId,
+      })
+    );
+  }
+
   clearSaveError(): void {
     this.saveError = null;
   }
@@ -100,17 +225,33 @@ export class AssetInspector {
   applySnapshot(
     requestedAssetId: string | null,
     asset: Asset | null,
-    lessons: LessonSummary[]
+    lessons: LessonSummary[],
+    requestedGroupId: string | null,
+    group: AssetGroup | null,
+    groupLessons: LessonSummary[]
   ): void {
-    if ((this.asset?.id ?? null) !== requestedAssetId) {
-      return;
+    if ((this.asset?.id ?? null) === requestedAssetId) {
+      if (asset) {
+        this.asset = asset;
+        this.lessons = lessons;
+        this.isLoadingLessons = false;
+      } else if (requestedAssetId !== null) {
+        this.asset = null;
+        this.lessons = [];
+        this.isLoadingLessons = false;
+      }
     }
-    if (asset) {
-      this.asset = asset;
-      this.lessons = lessons;
-      this.isLoadingLessons = false;
-    } else if (requestedAssetId !== null) {
-      this.reset();
+
+    if ((this.group?.id ?? null) === requestedGroupId) {
+      if (group) {
+        this.group = group;
+        this.groupLessons = groupLessons;
+        this.isLoadingGroupLessons = false;
+      } else if (requestedGroupId !== null) {
+        this.group = null;
+        this.groupLessons = [];
+        this.isLoadingGroupLessons = false;
+      }
     }
   }
 
@@ -118,6 +259,10 @@ export class AssetInspector {
     this.asset = null;
     this.lessons = [];
     this.isLoadingLessons = false;
+    this.group = null;
+    this.groupLessons = [];
+    this.isLoadingGroupLessons = false;
+    this.shouldFocusTitle = false;
     this.saveError = null;
     this.isSaving = false;
   }

@@ -2,6 +2,7 @@
   import {
     AlertCircle,
     AlertTriangle,
+    ArrowLeft,
     BookOpen,
     Check,
     ChevronLeft,
@@ -162,6 +163,12 @@
     inspector.close();
   }
 
+  function handleBackToParentGroup() {
+    titleInputRef?.flush();
+    notesEditorRef?.flush();
+    void inspector.backToParentGroup();
+  }
+
   async function handleConfirmDelete() {
     titleInputRef?.cancelPending();
     notesEditorRef?.cancelPending();
@@ -220,6 +227,17 @@
     <!-- Drawer header -->
     <header class="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
       <div class="min-w-0 flex-1">
+        {#if inspector.group}
+          <button
+            type="button"
+            onclick={handleBackToParentGroup}
+            class="mb-2 inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-50 hover:text-indigo-900"
+          >
+            <ArrowLeft class="h-3.5 w-3.5 shrink-0" />
+            <span class="truncate">Back to {inspector.group.title}</span>
+          </button>
+        {/if}
+
         <div class="mb-1.5 flex items-center gap-2">
           <span
             class="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide {asset.kind ===
@@ -459,25 +477,31 @@
 
       <!-- Themes & Shared Tags -->
       <section aria-label="Themes and Tags" class="space-y-3 border-t border-slate-100 pt-4">
-        <ThemePicker
-          themes={vaultStore.themes}
-          selectedThemeIds={asset.themeIds}
-          resetKey={asset.id}
-          onChange={async (nextThemeIds) => {
-            await inspector.setThemes(asset.id, nextThemeIds);
-          }}
-        />
+        {#if asset.groupId}
+          <p class="rounded-xl border border-indigo-100 bg-indigo-50/60 px-3.5 py-2.5 text-xs text-indigo-800">
+            Themes and Tags are managed on this Asset&rsquo;s parent Asset Group.
+          </p>
+        {:else}
+          <ThemePicker
+            themes={vaultStore.themes}
+            selectedThemeIds={asset.themeIds}
+            resetKey={asset.id}
+            onChange={async (nextThemeIds) => {
+              await inspector.setThemes(asset.id, nextThemeIds);
+            }}
+          />
 
-        <TagPicker
-          selectedTags={asset.tags}
-          allTags={vaultStore.tags}
-          onAddTag={async (name) => {
-            await inspector.attachTag(asset.id, name);
-          }}
-          onRemoveTag={async (tagId) => {
-            await inspector.detachTag(asset.id, tagId);
-          }}
-        />
+          <TagPicker
+            selectedTags={asset.tags}
+            allTags={vaultStore.tags}
+            onAddTag={async (name) => {
+              await inspector.attachTag(asset.id, name);
+            }}
+            onRemoveTag={async (tagId) => {
+              await inspector.detachTag(asset.id, tagId);
+            }}
+          />
+        {/if}
       </section>
 
       <!-- Used in Lessons -->

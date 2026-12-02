@@ -72,7 +72,10 @@ impl Vault {
         let mut stmt = self.conn.prepare(
             "SELECT t.id, t.name, t.icon, t.color, t.sort_order,
                     (SELECT COUNT(*) FROM lesson_themes lt WHERE lt.theme_id = t.id) AS lesson_count,
-                    (SELECT COUNT(*) FROM asset_themes at WHERE at.theme_id = t.id) AS asset_count,
+                    (
+                        (SELECT COUNT(*) FROM asset_themes at INNER JOIN assets a ON a.id = at.asset_id WHERE at.theme_id = t.id AND a.group_id IS NULL)
+                        + (SELECT COUNT(*) FROM asset_group_themes agt WHERE agt.theme_id = t.id)
+                    ) AS asset_count,
                     t.created_at, t.updated_at
              FROM themes t
              ORDER BY t.sort_order ASC, t.created_at ASC",
@@ -106,7 +109,10 @@ impl Vault {
             .query_row(
                 "SELECT t.id, t.name, t.icon, t.color, t.sort_order,
                         (SELECT COUNT(*) FROM lesson_themes lt WHERE lt.theme_id = t.id) AS lesson_count,
-                        (SELECT COUNT(*) FROM asset_themes at WHERE at.theme_id = t.id) AS asset_count,
+                        (
+                            (SELECT COUNT(*) FROM asset_themes at INNER JOIN assets a ON a.id = at.asset_id WHERE at.theme_id = t.id AND a.group_id IS NULL)
+                            + (SELECT COUNT(*) FROM asset_group_themes agt WHERE agt.theme_id = t.id)
+                        ) AS asset_count,
                         t.created_at, t.updated_at
                  FROM themes t
                  WHERE t.id = ?1",

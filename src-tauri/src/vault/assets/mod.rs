@@ -89,6 +89,7 @@ impl FromSql for AssetKind {
 #[serde(rename_all = "camelCase")]
 pub struct Asset {
     pub id: String,
+    pub group_id: Option<String>,
     pub title: String,
     pub notes_markdown: String,
     pub filename: Option<String>,
@@ -181,32 +182,34 @@ pub struct BulkUpdateAssetMetadataInput {
     pub theme_ids: Vec<String>,
 }
 
-struct AssetBaseRow {
-    id: String,
-    title: String,
-    notes_markdown: String,
-    filename: Option<String>,
-    relative_path: Option<String>,
-    mime_type: String,
-    kind: AssetKind,
-    size_bytes: i64,
-    created_at: String,
-    updated_at: String,
+pub(super) struct AssetBaseRow {
+    pub id: String,
+    pub group_id: Option<String>,
+    pub title: String,
+    pub notes_markdown: String,
+    pub filename: Option<String>,
+    pub relative_path: Option<String>,
+    pub mime_type: String,
+    pub kind: AssetKind,
+    pub size_bytes: i64,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
 impl AssetBaseRow {
-    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+    pub(super) fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             id: row.get(0)?,
-            title: row.get(1)?,
-            notes_markdown: row.get(2)?,
-            filename: row.get(3)?,
-            relative_path: row.get(4)?,
-            mime_type: row.get(5)?,
-            kind: row.get(6)?,
-            size_bytes: row.get(7)?,
-            created_at: row.get(8)?,
-            updated_at: row.get(9)?,
+            group_id: row.get(1)?,
+            title: row.get(2)?,
+            notes_markdown: row.get(3)?,
+            filename: row.get(4)?,
+            relative_path: row.get(5)?,
+            mime_type: row.get(6)?,
+            kind: row.get(7)?,
+            size_bytes: row.get(8)?,
+            created_at: row.get(9)?,
+            updated_at: row.get(10)?,
         })
     }
 }
@@ -264,7 +267,7 @@ impl Vault {
         Ok(())
     }
 
-    fn hydrate_asset_row(&self, base: AssetBaseRow) -> Result<Asset, VaultError> {
+    pub(super) fn hydrate_asset_row(&self, base: AssetBaseRow) -> Result<Asset, VaultError> {
         let theme_ids = self.list_asset_theme_ids(&base.id)?;
         let tags = self.list_asset_tags(&base.id)?;
         let lesson_ids = self.list_asset_lesson_ids(&base.id)?;
@@ -291,6 +294,7 @@ impl Vault {
 
         Ok(Asset {
             id: base.id,
+            group_id: base.group_id,
             title: base.title,
             notes_markdown: base.notes_markdown,
             filename: base.filename,
@@ -465,11 +469,11 @@ impl Vault {
 
     pub fn list_assets(&self, input: ListAssetsInput) -> Result<Vec<Asset>, VaultError> {
         let mut sql = String::from(
-            "SELECT a.id, a.title, a.notes_markdown, a.filename, a.relative_path,
+            "SELECT a.id, a.group_id, a.title, a.notes_markdown, a.filename, a.relative_path,
                     a.mime_type, a.kind, a.size_bytes, a.created_at, a.updated_at
              FROM assets a",
         );
-        let mut conditions: Vec<String> = Vec::new();
+        let mut conditions: Vec<String> = vec!["a.group_id IS NULL".to_string()];
         let mut bind_values: Vec<Value> = Vec::new();
 
         match input.filter {
@@ -550,32 +554,61 @@ impl Vault {
     }
 
     pub fn list_scoped_asset_tags(&self, filter: NavSelection) -> Result<Vec<Tag>, VaultError> {
-        let mut sql = String::from(
-            "SELECT DISTINCT t.id, t.name, t.created_at
-             FROM tags t
-             INNER JOIN asset_tags atag ON atag.tag_id = t.id
-             INNER JOIN assets a ON a.id = atag.asset_id",
-        );
-        let mut bind_values: Vec<Value> = Vec::new();
+        let (sql, bind_values): (&str, Vec<Value>) = match filter {
+            NavSelection::All => (
+                "SELECT id, name, created_at FROM (
+                    SELECT t.id, t.name, t.created_at
+                    FROM tags t
+                    INNER JOIN asset_tags atag ON atag.tag_id = t.id
+                    INNER JOIN assets a ON a.id = atag.asset_id
+                    WHERE a.group_id IS NULL
+                    UNION
+                    SELECT t.id, t.name, t.created_at
+                    FROM tags t
+                    INNER JOIN asset_group_tags agtag ON agtag.tag_id = t.id
+                 )
+                 ORDER BY name COLLATE NOCASE ASC, created_at ASC",
+                vec![],
+            ),
+            NavSelection::Unassigned => (
+                "SELECT id, name, created_at FROM (
+                    SELECT t.id, t.name, t.created_at
+                    FROM tags t
+                    INNER JOIN asset_tags atag ON atag.tag_id = t.id
+                    INNER JOIN assets a ON a.id = atag.asset_id
+                    WHERE a.group_id IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM asset_themes at WHERE at.asset_id = a.id)
+                    UNION
+                    SELECT t.id, t.name, t.created_at
+                    FROM tags t
+                    INNER JOIN asset_group_tags agtag ON agtag.tag_id = t.id
+                    INNER JOIN asset_groups ag ON ag.id = agtag.group_id
+                    WHERE NOT EXISTS (SELECT 1 FROM asset_group_themes agt WHERE agt.group_id = ag.id)
+                 )
+                 ORDER BY name COLLATE NOCASE ASC, created_at ASC",
+                vec![],
+            ),
+            NavSelection::Theme { theme_id } => (
+                "SELECT id, name, created_at FROM (
+                    SELECT t.id, t.name, t.created_at
+                    FROM tags t
+                    INNER JOIN asset_tags atag ON atag.tag_id = t.id
+                    INNER JOIN assets a ON a.id = atag.asset_id
+                    WHERE a.group_id IS NULL
+                      AND EXISTS (SELECT 1 FROM asset_themes at WHERE at.asset_id = a.id AND at.theme_id = ?1)
+                    UNION
+                    SELECT t.id, t.name, t.created_at
+                    FROM tags t
+                    INNER JOIN asset_group_tags agtag ON agtag.tag_id = t.id
+                    INNER JOIN asset_groups ag ON ag.id = agtag.group_id
+                    WHERE EXISTS (SELECT 1 FROM asset_group_themes agt WHERE agt.group_id = ag.id AND agt.theme_id = ?1)
+                 )
+                 ORDER BY name COLLATE NOCASE ASC, created_at ASC",
+                vec![Value::Text(theme_id)],
+            ),
+        };
 
-        match filter {
-            NavSelection::All => {}
-            NavSelection::Unassigned => {
-                sql.push_str(
-                    " WHERE NOT EXISTS (SELECT 1 FROM asset_themes at WHERE at.asset_id = a.id)",
-                );
-            }
-            NavSelection::Theme { theme_id } => {
-                bind_values.push(Value::Text(theme_id));
-                sql.push_str(
-                    " WHERE EXISTS (SELECT 1 FROM asset_themes at WHERE at.asset_id = a.id AND at.theme_id = ?1)",
-                );
-            }
-        }
-
-        sql.push_str(" ORDER BY t.name COLLATE NOCASE ASC, t.created_at ASC");
-
-        let mut stmt = self.conn.prepare(&sql)?;
+        let mut stmt = self.conn.prepare(sql)?;
         let rows = stmt.query_map(params_from_iter(bind_values), |row| {
             Ok(Tag {
                 id: row.get(0)?,
@@ -588,7 +621,7 @@ impl Vault {
 
     pub(super) fn list_lesson_assets(&self, lesson_id: &str) -> Result<Vec<Asset>, VaultError> {
         let mut stmt = self.conn.prepare(
-            "SELECT a.id, a.title, a.notes_markdown, a.filename, a.relative_path,
+            "SELECT a.id, a.group_id, a.title, a.notes_markdown, a.filename, a.relative_path,
                     a.mime_type, a.kind, a.size_bytes, a.created_at, a.updated_at
              FROM lesson_assets la
              INNER JOIN assets a ON a.id = la.asset_id
@@ -610,7 +643,7 @@ impl Vault {
         let base = self
             .conn
             .query_row(
-                "SELECT id, title, notes_markdown, filename, relative_path,
+                "SELECT id, group_id, title, notes_markdown, filename, relative_path,
                         mime_type, kind, size_bytes, created_at, updated_at
                  FROM assets
                  WHERE id = ?1",

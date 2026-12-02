@@ -6,6 +6,7 @@
   } from '$lib/context/appContext';
   import { setShellModals, type NewTextAssetContext } from '$lib/context/shellModals';
   import type { Theme } from '$lib/types';
+  import AssetGroupInspectorDrawer from './AssetGroupInspectorDrawer.svelte';
   import AssetInspectorDrawer from './AssetInspectorDrawer.svelte';
   import AssetsCanvas from './AssetsCanvas.svelte';
   import BundleDrawer from './BundleDrawer.svelte';
@@ -138,4 +139,6 @@
 
 {#if inspector.asset}
   <AssetInspectorDrawer asset={inspector.asset} />
+{:else if inspector.group}
+  <AssetGroupInspectorDrawer group={inspector.group} />
 {/if}

@@ -2,7 +2,8 @@ use std::collections::HashSet;
 
 use crate::session::{VaultSession, VaultSnapshot, VaultSnapshotInput};
 use crate::vault::{
-    estimate_bundle_size_for_lessons, ListAssetsInput, ListLessonsInput, NavSelection, VaultError,
+    estimate_bundle_size_for_lessons, AssetLibraryItem, ListAssetsInput, ListLessonsInput,
+    NavSelection, VaultError,
 };
 
 impl VaultSession {
@@ -46,13 +47,20 @@ impl VaultSession {
                 tag_id: effective_active_tag_id.clone(),
                 search_query: input.search_query.clone(),
             })?;
-            let assets = vault.list_assets(ListAssetsInput {
+            let asset_library_items = vault.list_asset_library_items(ListAssetsInput {
                 filter: effective_nav_selection.clone(),
                 tag_ids: effective_asset_filter_tag_ids.clone(),
                 kind: input.asset_filter_kind,
                 unused_only: input.asset_unused_only,
                 search_query: input.search_query.clone(),
             })?;
+            let assets = asset_library_items
+                .iter()
+                .filter_map(|item| match item {
+                    AssetLibraryItem::Asset { asset } => Some(asset.clone()),
+                    AssetLibraryItem::Group { .. } => None,
+                })
+                .collect();
 
             let active_lesson = match input.active_lesson_id.as_deref() {
                 Some(lesson_id) => match vault.get_lesson(lesson_id) {
@@ -69,6 +77,19 @@ impl VaultSession {
                         Ok(asset) => {
                             let linked_lessons = vault.list_asset_lessons(asset_id)?;
                             (Some(asset), linked_lessons)
+                        }
+                        Err(VaultError::NotFound(_)) => (None, Vec::new()),
+                        Err(err) => return Err(err),
+                    },
+                    None => (None, Vec::new()),
+                };
+
+            let (inspected_asset_group, inspected_asset_group_lessons) =
+                match input.inspected_asset_group_id.as_deref() {
+                    Some(group_id) => match vault.get_asset_group(group_id) {
+                        Ok(group) => {
+                            let linked_lessons = vault.list_asset_group_lessons(group_id)?;
+                            (Some(group), linked_lessons)
                         }
                         Err(VaultError::NotFound(_)) => (None, Vec::new()),
                         Err(err) => return Err(err),
@@ -105,9 +126,12 @@ impl VaultSession {
                 scoped_asset_tags,
                 lessons,
                 assets,
+                asset_library_items,
                 active_lesson,
                 inspected_asset,
                 inspected_asset_lessons,
+                inspected_asset_group,
+                inspected_asset_group_lessons,
                 bundle_items,
                 bundle_estimate,
             })

@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    FolderPlus,
     Hash,
     LayoutGrid,
     List,
@@ -122,7 +123,7 @@
 
     <span class="hidden text-xs text-slate-400 sm:inline">
       {#if vaultStore.activeTab === 'assets'}
-        ({vaultStore.assets.length} {vaultStore.assets.length === 1 ? 'Asset' : 'Assets'})
+        ({vaultStore.assetLibraryItems.length} {vaultStore.assetLibraryItems.length === 1 ? 'Asset' : 'Assets'})
       {:else}
         ({vaultStore.lessons.length} {vaultStore.lessons.length === 1 ? 'Lesson' : 'Lessons'})
       {/if}
@@ -224,6 +225,14 @@
       >
         <StickyNote class="h-3.5 w-3.5 text-amber-600" />
         <span>New Text Asset</span>
+      </button>
+      <button
+        type="button"
+        onclick={() => void vaultStore.createNewAssetGroup()}
+        class="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/80 px-3 py-1.5 text-xs font-semibold text-indigo-900 shadow-2xs transition hover:border-indigo-300 hover:bg-indigo-50"
+      >
+        <FolderPlus class="h-3.5 w-3.5 text-indigo-600" />
+        <span>New Group</span>
       </button>
     {:else}
       <button

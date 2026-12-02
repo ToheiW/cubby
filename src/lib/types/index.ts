@@ -3,10 +3,13 @@ import type { ListAssetsInput } from '$lib/bindings';
 // Domain DTOs & wire input types generated from Rust via `tauri-specta` v2.
 export type {
   Asset,
+  AssetGroup,
   AssetKind,
+  AssetLibraryItem,
   BulkUpdateAssetMetadataInput,
   BundleExportResult,
   BundleSizeEstimate,
+  CreateAssetGroupInput,
   CreateLessonFromAssetsInput,
   CreateLessonInput,
   CreateTextAssetInput,
@@ -23,6 +26,7 @@ export type {
   StartupVaultState,
   Tag,
   Theme,
+  UpdateAssetGroupInput,
   UpdateAssetInput,
   UpdateLessonInput,
   UpdateThemeInput,

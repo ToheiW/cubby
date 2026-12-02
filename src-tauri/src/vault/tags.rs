@@ -55,7 +55,8 @@ pub(super) fn prune_orphan_tags(conn: &Connection) -> Result<(), VaultError> {
     conn.execute(
         "DELETE FROM tags
          WHERE NOT EXISTS (SELECT 1 FROM lesson_tags WHERE tag_id = tags.id)
-           AND NOT EXISTS (SELECT 1 FROM asset_tags WHERE tag_id = tags.id)",
+           AND NOT EXISTS (SELECT 1 FROM asset_tags WHERE tag_id = tags.id)
+           AND NOT EXISTS (SELECT 1 FROM asset_group_tags WHERE tag_id = tags.id)",
         [],
     )?;
     Ok(())

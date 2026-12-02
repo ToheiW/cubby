@@ -1,3 +1,4 @@
+mod asset_groups;
 mod assets;
 mod bundle;
 mod lessons;
@@ -79,6 +80,15 @@ impl VaultSession {
             VaultQuery::ListAssetLessons { asset_id } => self
                 .list_asset_lessons(&asset_id)
                 .map(|data| VaultQueryReply::ListAssetLessons { data }),
+            VaultQuery::GetAssetGroup { id } => self
+                .get_asset_group(&id)
+                .map(|data| VaultQueryReply::GetAssetGroup { data }),
+            VaultQuery::ListAssetLibraryItems { input } => self
+                .list_asset_library_items(input)
+                .map(|data| VaultQueryReply::ListAssetLibraryItems { data }),
+            VaultQuery::ListAssetGroupLessons { group_id } => self
+                .list_asset_group_lessons(&group_id)
+                .map(|data| VaultQueryReply::ListAssetGroupLessons { data }),
             VaultQuery::EstimateBundleSize { lesson_ids } => self
                 .estimate_bundle_size(&lesson_ids)
                 .map(|data| VaultQueryReply::EstimateBundleSize { data }),
@@ -193,6 +203,25 @@ impl VaultSession {
             VaultMutation::DeleteAsset { asset_id } => self
                 .delete_asset(&asset_id)
                 .map(|data| VaultMutationReply::DeleteAsset { data }),
+
+            VaultMutation::CreateAssetGroup { input } => self
+                .create_asset_group(input)
+                .map(|data| VaultMutationReply::CreateAssetGroup { data }),
+            VaultMutation::UpdateAssetGroup { input } => self
+                .update_asset_group(input)
+                .map(|data| VaultMutationReply::UpdateAssetGroup { data }),
+            VaultMutation::SetAssetGroupThemes {
+                group_id,
+                theme_ids,
+            } => self
+                .set_asset_group_themes(&group_id, &theme_ids)
+                .map(|data| VaultMutationReply::SetAssetGroupThemes { data }),
+            VaultMutation::AttachTagToAssetGroup { group_id, name } => self
+                .attach_tag_to_asset_group(&group_id, &name)
+                .map(|data| VaultMutationReply::AttachTagToAssetGroup { data }),
+            VaultMutation::DetachTagFromAssetGroup { group_id, tag_id } => self
+                .detach_tag_from_asset_group(&group_id, &tag_id)
+                .map(|data| VaultMutationReply::DetachTagFromAssetGroup { data }),
 
             VaultMutation::ExportBundleZip { lesson_ids } => self
                 .export_bundle_zip(&lesson_ids)

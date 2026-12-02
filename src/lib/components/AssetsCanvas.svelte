@@ -88,25 +88,31 @@
     assetImport.importFiles({ lessonId: null, sourcePaths: paths, moveOriginals })}
 />
 
-{#if vaultStore.assets.length > 0}
+{#if vaultStore.assetLibraryItems.length > 0}
   {#if vaultStore.viewMode === 'grid'}
     <AssetGrid
-      assets={vaultStore.assets}
+      items={vaultStore.assetLibraryItems}
       themes={vaultStore.themes}
       selectedAssetIds={vaultStore.selectedAssetIds}
+      selectedGroupIds={vaultStore.selectedAssetGroupIds}
       onToggleAssetSelection={(assetId) => vaultStore.toggleAssetSelection(assetId)}
+      onToggleGroupSelection={(groupId) => vaultStore.toggleAssetGroupSelection(groupId)}
       resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
       onInspectAsset={(asset) => void inspector.open(asset)}
+      onInspectGroup={(group) => void inspector.openGroup(group)}
       onRequestDeleteAsset={(asset) => void requestDeleteAssetFromList(asset)}
     />
   {:else}
     <AssetList
-      assets={vaultStore.assets}
+      items={vaultStore.assetLibraryItems}
       themes={vaultStore.themes}
       selectedAssetIds={vaultStore.selectedAssetIds}
+      selectedGroupIds={vaultStore.selectedAssetGroupIds}
       onToggleAssetSelection={(assetId) => vaultStore.toggleAssetSelection(assetId)}
+      onToggleGroupSelection={(groupId) => vaultStore.toggleAssetGroupSelection(groupId)}
       resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
       onInspectAsset={(asset) => void inspector.open(asset)}
+      onInspectGroup={(group) => void inspector.openGroup(group)}
       onRequestDeleteAsset={(asset) => void requestDeleteAssetFromList(asset)}
     />
   {/if}
@@ -193,8 +199,10 @@
 {/if}
 
 <AssetSelectionBar
-  selectedCount={vaultStore.selectedAssetIds.length}
+  selectedCount={vaultStore.selectedAssetIds.length + vaultStore.selectedAssetGroupIds.length}
+  canGroup={vaultStore.selectedAssetIds.length >= 2 && vaultStore.selectedAssetGroupIds.length === 0}
   isBusy={vaultStore.isRunningBulkAction}
+  onCreateGroup={() => void vaultStore.createAssetGroupFromSelected()}
   onCreateLesson={() => void vaultStore.createLessonFromSelectedAssets()}
   onOpenAddToLesson={() => void openAddToLessonModal()}
   onOpenBulkMeta={() => (bulkMetaModalOpen = true)}

@@ -25,6 +25,14 @@
   }: Props = $props();
 
   let draftTitle = $state(untrack(() => title));
+  let inputEl: HTMLInputElement | null = $state(null);
+
+  export function focus(select = true) {
+    inputEl?.focus();
+    if (select) {
+      inputEl?.select();
+    }
+  }
 
   // Sync & debounce state (non-reactive internal tracking)
   let lastSyncedDocumentId: string | null = null;
@@ -108,6 +116,7 @@
 </script>
 
 <input
+  bind:this={inputEl}
   type="text"
   aria-label={ariaLabel}
   value={draftTitle}

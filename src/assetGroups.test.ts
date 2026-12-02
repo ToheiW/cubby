@@ -1,0 +1,287 @@
+import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetPdfRenderer, setPdfRenderer, type PdfRenderer } from '$lib/pdf/pdfRenderer';
+import App from './App.svelte';
+import { renderApp } from './test/testVaultHarness';
+
+beforeEach(() => {
+  const renderer: PdfRenderer = {
+    renderThumbnail: vi.fn(
+      async (url: string) => `data:image/png;base64,pdf-thumb-${encodeURIComponent(url)}`
+    ),
+    getPageCount: vi.fn(async () => 2),
+    renderPageToCanvas: vi.fn(async (_url: string, pageNumber: number, canvas: HTMLCanvasElement) => {
+      canvas.dataset.renderedPage = String(pageNumber);
+      return { width: 640, height: 820 };
+    }),
+    clearCache: vi.fn(),
+  };
+  setPdfRenderer(renderer);
+});
+
+afterEach(() => {
+  resetPdfRenderer();
+});
+
+describe('Asset Groups — Tracer Bullet (Create, Display & Inspect)', () => {
+  it('groups 2+ selected standalone Assets, renders stacked Grid card, autosaves title/notes, drills into member with Back button, and reconciles counts', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'GroupsVault',
+      seed: {
+        themes: [
+          { key: 'winter', name: 'Winter', icon: 'snowflake', color: 'sky' },
+          { key: 'art', name: 'Art', icon: 'palette', color: 'rose' },
+        ],
+        fileAssets: [
+          {
+            key: 'template',
+            filename: 'template.pdf',
+            title: 'Snowman Template',
+            themeKeys: ['winter'],
+            tagNames: ['Craft'],
+          },
+          {
+            key: 'example',
+            filename: 'example.png',
+            title: 'Example Photo',
+            themeKeys: ['art'],
+            tagNames: ['Printable'],
+          },
+        ],
+        textAssets: [
+          {
+            key: 'song',
+            title: 'Snow Song',
+            notesMarkdown: 'Sing along together.',
+            themeKeys: ['winter'],
+            tagNames: ['Songs'],
+          },
+        ],
+      },
+    });
+
+    // Switch to Assets tab
+    await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
+    await screen.findByText('Snowman Template');
+    await screen.findByText('Example Photo');
+    await screen.findByText('Snow Song');
+
+    // Select 2 standalone Assets -> Group button appears in selection bar
+    await user.click(screen.getByRole('checkbox', { name: /select snowman template/i }));
+    await user.click(screen.getByRole('checkbox', { name: /select example photo/i }));
+
+    const selectionBar = await screen.findByTestId('asset-selection-bar');
+    const groupBtn = within(selectionBar).getByRole('button', { name: /^group$/i });
+    await user.click(groupBtn);
+
+    // Asset Group Inspector opens with title focused
+    const groupDrawer = await screen.findByTestId('asset-group-inspector-drawer');
+    const titleInput = within(groupDrawer).getByLabelText(/asset group title/i);
+    await waitFor(() => {
+      expect(titleInput).toHaveFocus();
+    });
+    expect(titleInput).toHaveValue('Untitled Group');
+
+    // Union of member Themes and Tags inherited
+    expect(within(groupDrawer).getByText('Winter')).toBeInTheDocument();
+    expect(within(groupDrawer).getByText('Art')).toBeInTheDocument();
+    expect(within(groupDrawer).getByText('Craft')).toBeInTheDocument();
+    expect(within(groupDrawer).getByText('Printable')).toBeInTheDocument();
+
+    // Edit title and Markdown notes with autosave
+    await user.clear(titleInput);
+    await user.type(titleInput, 'Snowman Craft');
+    fireEvent.blur(titleInput);
+
+    await waitFor(
+      () => {
+        expect(within(screen.getByTestId('asset-grid')).getByText('Snowman Craft')).toBeInTheDocument();
+      },
+      { timeout: 2500 }
+    );
+
+    const notesBox = within(groupDrawer).getByRole('textbox', { name: /asset group notes/i });
+    fireEvent.focus(notesBox);
+    notesBox.innerHTML = '<p>Print 2 copies on blue cardstock.</p>';
+    fireEvent.input(notesBox);
+    fireEvent.blur(notesBox);
+
+    await waitFor(
+      async () => {
+        const items = await ctx.vault.query({ op: 'listAssetLibraryItems' });
+        const groupItem = items.find((item) => item.itemKind === 'group');
+        expect(groupItem?.itemKind).toBe('group');
+        if (groupItem?.itemKind === 'group') {
+          expect(groupItem.group.notesMarkdown).toContain('Print 2 copies on blue cardstock.');
+        }
+      },
+      { timeout: 2500 }
+    );
+
+    // Drill into a member Asset and verify Back to <Group Title> navigation
+    const membersList = within(groupDrawer).getByTestId('group-inspector-members');
+    await user.click(within(membersList).getByRole('button', { name: /inspect snowman template/i }));
+
+    const assetDrawer = await screen.findByTestId('asset-inspector-drawer');
+    expect(within(assetDrawer).getByLabelText(/asset title/i)).toHaveValue('Snowman Template');
+    expect(
+      within(assetDrawer).getByText(/themes and tags are managed on this asset/i)
+    ).toBeInTheDocument();
+
+    const backBtn = within(assetDrawer).getByRole('button', { name: /back to snowman craft/i });
+    await user.click(backBtn);
+
+    // Back in Asset Group Inspector
+    expect(await screen.findByTestId('asset-group-inspector-drawer')).toBeInTheDocument();
+
+    // Close drawer and verify stacked Grid card + hidden members + top-level counts
+    await user.click(screen.getByRole('button', { name: /close asset group inspector/i }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('asset-group-inspector-drawer')).not.toBeInTheDocument();
+    });
+
+    const grid = screen.getByTestId('asset-grid');
+    // Grouped members are hidden from top-level Grid
+    expect(within(grid).queryByTestId(`asset-card-${ctx.assets.template.id}`)).not.toBeInTheDocument();
+    expect(within(grid).queryByTestId(`asset-card-${ctx.assets.example.id}`)).not.toBeInTheDocument();
+    // Standalone Snow Song remains visible
+    expect(within(grid).getByTestId(`asset-card-${ctx.assets.song.id}`)).toBeInTheDocument();
+
+    // Stacked Asset Group card shows badge, title, Themes, Tags, Notes indicator, Unused, checkbox
+    const items = await ctx.vault.query({ op: 'listAssetLibraryItems' });
+    const groupItem = items.find((item) => item.itemKind === 'group');
+    expect(groupItem?.itemKind).toBe('group');
+    const groupId = groupItem!.itemKind === 'group' ? groupItem!.group.id : '';
+
+    const groupCard = within(grid).getByTestId(`asset-group-card-${groupId}`);
+    expect(within(groupCard).getByText(/group · 2/i)).toBeInTheDocument();
+    expect(within(groupCard).getByText('Snowman Craft')).toBeInTheDocument();
+    expect(within(groupCard).getByText('Winter')).toBeInTheDocument();
+    expect(within(groupCard).getByText('Art')).toBeInTheDocument();
+    expect(within(groupCard).getByText('Craft')).toBeInTheDocument();
+    expect(within(groupCard).getByText('Printable')).toBeInTheDocument();
+    expect(within(groupCard).getByLabelText(/has notes/i)).toBeInTheDocument();
+    expect(within(groupCard).getByText('Unused')).toBeInTheDocument();
+    expect(within(groupCard).getByRole('checkbox', { name: /select snowman craft/i })).toBeInTheDocument();
+
+    // Unlink a member file on disk -> Missing file warning appears on group card after refresh
+    await ctx.unlinkAssetFile(ctx.assets.template);
+    await user.click(screen.getByRole('tab', { name: /^lessons$/i }));
+    await user.click(screen.getByRole('tab', { name: /^assets$/i }));
+    const refreshedCard = await screen.findByTestId(`asset-group-card-${groupId}`);
+    expect(within(refreshedCard).getByText(/missing file/i)).toBeInTheDocument();
+  });
+
+  it('creates an empty group via New Group inheriting active Theme and Tag filter and surfaces save errors', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'NewGroupVault',
+      seed: {
+        themes: [{ key: 'winter', name: 'Winter', icon: 'snowflake', color: 'sky' }],
+        textAssets: [
+          {
+            key: 'idea',
+            title: 'Snow Idea',
+            themeKeys: ['winter'],
+            tagNames: ['Craft'],
+          },
+        ],
+      },
+    });
+
+    // Navigate to Winter Theme, switch to Assets tab, activate Craft Tag filter
+    await user.click(await screen.findByRole('button', { name: /^winter/i }));
+    await user.click(screen.getByRole('tab', { name: /^assets$/i }));
+
+    const filterBar = await screen.findByTestId('asset-filter-bar');
+    await user.click(within(filterBar).getByRole('button', { name: /craft/i }));
+
+    // Click New Group in top bar
+    await user.click(screen.getByRole('button', { name: /new group/i }));
+
+    const drawer = await screen.findByTestId('asset-group-inspector-drawer');
+    const titleInput = within(drawer).getByLabelText(/asset group title/i);
+    await waitFor(() => {
+      expect(titleInput).toHaveFocus();
+    });
+    expect(within(drawer).getByText(/group · 0 items/i)).toBeInTheDocument();
+    expect(within(drawer).getByText('Winter')).toBeInTheDocument();
+    expect(within(drawer).getByText('Craft')).toBeInTheDocument();
+    expect(within(drawer).getByText(/no assets in this group yet/i)).toBeInTheDocument();
+
+    // Attach a new group-only Tag -> appears in scoped Asset Tags via snapshot reconciliation
+    const tagInput = within(drawer).getByRole('combobox', { name: /add tag/i });
+    await user.type(tagInput, 'Sensory{Enter}');
+    await waitFor(() => {
+      expect(within(drawer).getByText('Sensory')).toBeInTheDocument();
+    });
+    expect(within(screen.getByTestId('asset-filter-bar')).getByText('Sensory')).toBeInTheDocument();
+
+    // Persistence failure surfaces visible save error alert
+    ctx.vault.setFault('updateAssetGroup', 'Disk is read-only');
+    await user.type(titleInput, ' Updated');
+
+    const alert = await within(drawer).findByRole('alert', {}, { timeout: 2000 });
+    expect(alert).toHaveTextContent(/disk is read-only/i);
+  });
+
+  it('renders Asset Groups collapsed by default in Assets List view with inline expand/collapse and member inspection', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'ListGroupVault',
+      seed: {
+        fileAssets: [
+          { key: 'a1', filename: 'hat.pdf', title: 'Hat Template' },
+          { key: 'a2', filename: 'scarf.png', title: 'Scarf Photo' },
+        ],
+      },
+    });
+
+    // Create a group via Rust IPC before switching to Assets List view
+    const group = await ctx.bridge.mutate({
+      op: 'createAssetGroup',
+      input: {
+        title: 'Snowman Craft',
+        assetIds: [ctx.assets.a1.id, ctx.assets.a2.id],
+      },
+    });
+
+    await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
+    await user.click(screen.getByRole('button', { name: /list view/i }));
+
+    const list = await screen.findByTestId('asset-list');
+    const groupRow = within(list).getByTestId(`asset-group-row-${group.id}`);
+    expect(within(groupRow).getByText('Snowman Craft')).toBeInTheDocument();
+    expect(within(groupRow).getByText('2 items')).toBeInTheDocument();
+
+    // Collapsed by default -> members list not in DOM
+    const expandBtn = within(groupRow).getByRole('button', { name: /expand snowman craft/i });
+    expect(expandBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(within(groupRow).queryByTestId(`asset-group-members-${group.id}`)).not.toBeInTheDocument();
+
+    // Expand inline -> ordered member rows appear
+    await user.click(expandBtn);
+    expect(
+      within(groupRow).getByRole('button', { name: /collapse snowman craft/i })
+    ).toHaveAttribute('aria-expanded', 'true');
+    const membersList = within(groupRow).getByTestId(`asset-group-members-${group.id}`);
+    const memberButtons = within(membersList).getAllByRole('button');
+    expect(memberButtons.map((b) => b.getAttribute('aria-label'))).toEqual([
+      'Inspect Hat Template',
+      'Inspect Scarf Photo',
+    ]);
+
+    // Clicking an expanded member opens that member's preview drawer
+    await user.click(memberButtons[0]);
+    const assetDrawer = await screen.findByTestId('asset-inspector-drawer');
+    expect(within(assetDrawer).getByLabelText(/asset title/i)).toHaveValue('Hat Template');
+    await user.click(within(assetDrawer).getByRole('button', { name: /close preview/i }));
+
+    // Clicking the group row opens the Asset Group Inspector
+    await user.click(within(groupRow).getByRole('button', { name: /inspect snowman craft/i }));
+    const groupDrawer = await screen.findByTestId('asset-group-inspector-drawer');
+    expect(within(groupDrawer).getByLabelText(/asset group title/i)).toHaveValue('Snowman Craft');
+  });
+});
