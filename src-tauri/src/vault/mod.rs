@@ -2,6 +2,7 @@ mod asset_groups;
 mod assets;
 mod bundle;
 pub mod config;
+mod invariants;
 mod lessons;
 mod migrations;
 mod props;
@@ -878,6 +879,356 @@ mod tests {
         assert_eq!(
             store.load_last_vault_path().expect("load saved"),
             Some(target)
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_theme_ids_with_not_found_across_all_theme_writes() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("ThemeCheckVault")).expect("create vault");
+        let theme = vault
+            .create_theme(CreateThemeInput {
+                name: "Winter".to_string(),
+                icon: String::new(),
+                color: String::new(),
+            })
+            .expect("create theme");
+        let missing = "nonexistent-theme".to_string();
+
+        // create_lesson
+        let err = vault
+            .create_lesson(CreateLessonInput {
+                title: "Snow".to_string(),
+                theme_ids: vec![theme.id.clone(), missing.clone()],
+            })
+            .expect_err("create_lesson should reject unknown theme");
+        assert!(matches!(err, VaultError::NotFound(_)), "got: {err:?}");
+
+        // Valid baseline entities
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Snow".to_string(),
+                theme_ids: vec![theme.id.clone()],
+            })
+            .expect("create valid lesson");
+        let asset = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Song".to_string(),
+                notes_markdown: String::new(),
+                theme_ids: Some(vec![theme.id.clone()]),
+                tag_names: vec![],
+                lesson_id: None,
+                group_id: None,
+            })
+            .expect("create valid asset");
+        let group = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Craft Pack".to_string()),
+                asset_ids: vec![],
+                theme_ids: vec![theme.id.clone()],
+                tag_names: vec![],
+            })
+            .expect("create valid group");
+
+        // set_lesson_themes
+        let err = vault
+            .set_lesson_themes(&lesson.summary.id, &[theme.id.clone(), missing.clone()])
+            .expect_err("set_lesson_themes should reject unknown theme");
+        assert!(matches!(err, VaultError::NotFound(_)), "got: {err:?}");
+        assert_eq!(
+            vault.get_lesson(&lesson.summary.id).unwrap().summary.theme_ids,
+            vec![theme.id.clone()]
+        );
+
+        // create_lesson_from_assets
+        let err = vault
+            .create_lesson_from_assets(CreateLessonFromAssetsInput {
+                asset_ids: vec![asset.id.clone()],
+                asset_group_ids: vec![],
+                theme_ids: Some(vec![theme.id.clone(), missing.clone()]),
+            })
+            .expect_err("create_lesson_from_assets should reject unknown theme");
+        assert!(matches!(err, VaultError::NotFound(_)), "got: {err:?}");
+
+        // create_text_asset
+        let err = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Bad".to_string(),
+                notes_markdown: String::new(),
+                theme_ids: Some(vec![missing.clone()]),
+                tag_names: vec![],
+                lesson_id: None,
+                group_id: None,
+            })
+            .expect_err("create_text_asset should reject unknown theme");
+        assert!(matches!(err, VaultError::NotFound(_)), "got: {err:?}");
+
+        // import_file_assets
+        let src_file = dir.path().join("flake.pdf");
+        fs::write(&src_file, b"%PDF-1.4 flake").expect("write source file");
+        let err = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![src_file.to_string_lossy().into_owned()],
+                theme_ids: vec![missing.clone()],
+                tag_names: vec![],
+                lesson_id: None,
+                group_id: None,
+                move_originals: false,
+            })
+            .expect_err("import_file_assets should reject unknown theme");
+        assert!(matches!(err, VaultError::NotFound(_)), "got: {err:?}");
+
+        // set_asset_themes
+        let err = vault
+            .set_asset_themes(&asset.id, &[theme.id.clone(), missing.clone()])
+            .expect_err("set_asset_themes should reject unknown theme");
+        assert!(matches!(err, VaultError::NotFound(_)), "got: {err:?}");
+        assert_eq!(
+            vault.get_asset(&asset.id).unwrap().theme_ids,
+            vec![theme.id.clone()]
+        );
+
+        // create_asset_group
+        let err = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Bad Group".to_string()),
+                asset_ids: vec![],
+                theme_ids: vec![missing.clone()],
+                tag_names: vec![],
+            })
+            .expect_err("create_asset_group should reject unknown theme");
+        assert!(matches!(err, VaultError::NotFound(_)), "got: {err:?}");
+
+        // set_asset_group_themes
+        let err = vault
+            .set_asset_group_themes(&group.id, &[theme.id.clone(), missing.clone()])
+            .expect_err("set_asset_group_themes should reject unknown theme");
+        assert!(matches!(err, VaultError::NotFound(_)), "got: {err:?}");
+        assert_eq!(
+            vault.get_asset_group(&group.id).unwrap().theme_ids,
+            vec![theme.id.clone()]
+        );
+
+        // bulk_update_asset_metadata
+        let err = vault
+            .bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
+                asset_ids: vec![asset.id.clone()],
+                asset_group_ids: vec![group.id.clone()],
+                tag_names: vec![],
+                theme_ids: vec![theme.id.clone(), missing],
+            })
+            .expect_err("bulk_update_asset_metadata should reject unknown theme");
+        assert!(matches!(err, VaultError::NotFound(_)), "got: {err:?}");
+    }
+
+    #[test]
+    fn updating_grouped_asset_touches_parent_group_without_cascading_to_linked_lessons() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("TouchBoundaryVault")).expect("create vault");
+        let theme = vault
+            .create_theme(CreateThemeInput {
+                name: "Seasons".to_string(),
+                icon: String::new(),
+                color: String::new(),
+            })
+            .expect("create theme");
+        let member = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Leaf Notes".to_string(),
+                notes_markdown: "Collect leaves".to_string(),
+                theme_ids: Some(vec![theme.id.clone()]),
+                tag_names: vec![],
+                lesson_id: None,
+                group_id: None,
+            })
+            .expect("create member");
+        let group = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Autumn Pack".to_string()),
+                asset_ids: vec![member.id.clone()],
+                theme_ids: vec![theme.id.clone()],
+                tag_names: vec![],
+            })
+            .expect("create group");
+        let lesson = vault
+            .create_lesson_from_assets(CreateLessonFromAssetsInput {
+                asset_ids: vec![],
+                asset_group_ids: vec![group.id.clone()],
+                theme_ids: Some(vec![theme.id.clone()]),
+            })
+            .expect("create lesson from group");
+
+        let before_group_updated = vault.get_asset_group(&group.id).unwrap().updated_at;
+        let before_lesson_updated = vault.get_lesson(&lesson.summary.id).unwrap().summary.updated_at;
+
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let updated_member = vault
+            .update_asset(UpdateAssetInput {
+                id: member.id.clone(),
+                title: Some("Autumn Leaf Notes".to_string()),
+                notes_markdown: None,
+            })
+            .expect("update grouped asset");
+
+        let after_group_updated = vault.get_asset_group(&group.id).unwrap().updated_at;
+        let after_lesson_updated = vault.get_lesson(&lesson.summary.id).unwrap().summary.updated_at;
+
+        assert_ne!(updated_member.updated_at, member.updated_at);
+        assert_ne!(
+            after_group_updated, before_group_updated,
+            "editing a grouped Asset should touch its parent Asset Group"
+        );
+        assert_eq!(
+            after_lesson_updated, before_lesson_updated,
+            "editing a grouped Asset should not cascade updated_at to linked Lessons"
+        );
+
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        vault.delete_theme(&theme.id).expect("delete theme");
+        assert_eq!(
+            vault.get_asset_group(&group.id).unwrap().updated_at,
+            after_group_updated,
+            "deleting a Theme should not scramble Asset Group updated_at"
+        );
+        assert_eq!(
+            vault.get_lesson(&lesson.summary.id).unwrap().summary.updated_at,
+            after_lesson_updated,
+            "deleting a Theme should not scramble Lesson updated_at"
+        );
+    }
+
+    #[test]
+    fn lesson_cover_rejects_missing_file_on_explicit_set_and_clears_when_removed_from_group() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("CoverRulesVault")).expect("create vault");
+
+        let img1_src = dir.path().join("cover1.png");
+        let img2_src = dir.path().join("cover2.png");
+        fs::write(&img1_src, b"\x89PNG\r\n\x1a\ncover1").expect("write img1");
+        fs::write(&img2_src, b"\x89PNG\r\n\x1a\ncover2").expect("write img2");
+
+        let imported = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![
+                    img1_src.to_string_lossy().into_owned(),
+                    img2_src.to_string_lossy().into_owned(),
+                ],
+                theme_ids: vec![],
+                tag_names: vec![],
+                lesson_id: None,
+                group_id: None,
+                move_originals: false,
+            })
+            .expect("import images");
+        let img1 = &imported.assets[0];
+        let img2 = &imported.assets[1];
+
+        let group = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Craft Photos".to_string()),
+                asset_ids: vec![img1.id.clone(), img2.id.clone()],
+                theme_ids: vec![],
+                tag_names: vec![],
+            })
+            .expect("create group");
+
+        let lesson = vault
+            .create_lesson_from_assets(CreateLessonFromAssetsInput {
+                asset_ids: vec![],
+                asset_group_ids: vec![group.id.clone()],
+                theme_ids: None,
+            })
+            .expect("create lesson from group");
+
+        // Explicitly select img2 as the Lesson cover
+        let lesson = vault
+            .set_lesson_cover_asset(&lesson.summary.id, Some(&img2.id))
+            .expect("set lesson cover to img2");
+        assert_eq!(lesson.summary.cover_asset_id.as_deref(), Some(img2.id.as_str()));
+
+        // Removing img2 from the group must clear lessons.cover_asset_id (not directly linked)
+        vault
+            .remove_asset_from_group(&group.id, &img2.id)
+            .expect("remove img2 from group");
+        let refreshed = vault.get_lesson(&lesson.summary.id).expect("get lesson");
+        assert_eq!(
+            refreshed.summary.cover_asset_id, None,
+            "removing group member used as Lesson cover must clear lessons.cover_asset_id"
+        );
+        assert_eq!(
+            refreshed.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(img1.id.as_str()),
+            "fallback cover should resolve to remaining group member img1"
+        );
+
+        // Delete img1 from disk so it becomes is_missing == true
+        let img1_disk = vault.root().join(img1.relative_path.as_ref().unwrap());
+        fs::remove_file(&img1_disk).expect("delete img1 on disk");
+
+        // Fallback cover still surfaces the missing visual Asset
+        let with_missing_fallback = vault.get_lesson(&lesson.summary.id).expect("get lesson");
+        assert_eq!(
+            with_missing_fallback
+                .summary
+                .cover_asset
+                .as_ref()
+                .map(|a| (a.id.as_str(), a.is_missing)),
+            Some((img1.id.as_str(), true))
+        );
+
+        // Explicit set_lesson_cover_asset must reject missing files (matching set_asset_group_cover)
+        let err = vault
+            .set_lesson_cover_asset(&lesson.summary.id, Some(&img1.id))
+            .expect_err("explicitly setting a missing file as Lesson cover must fail");
+        assert!(matches!(err, VaultError::Validation(_)), "got: {err:?}");
+    }
+
+    #[test]
+    fn read_hydration_and_snapshots_are_strictly_read_only_when_disk_size_changes() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("ReadPurityVault")).expect("create vault");
+
+        let src = dir.path().join("sheet.pdf");
+        fs::write(&src, b"12345").expect("write 5 bytes");
+        let imported = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![src.to_string_lossy().into_owned()],
+                theme_ids: vec![],
+                tag_names: vec![],
+                lesson_id: None,
+                group_id: None,
+                move_originals: false,
+            })
+            .expect("import pdf");
+        let asset = &imported.assets[0];
+        assert_eq!(asset.size_bytes, 5);
+
+        // Grow file on disk externally to 16 bytes
+        let disk_path = vault.root().join(asset.relative_path.as_ref().unwrap());
+        fs::write(&disk_path, b"0123456789abcdef").expect("grow to 16 bytes");
+
+        // Hydrating via get_asset and get_vault_snapshot must return live 16 bytes
+        // without mutating assets.size_bytes in SQLite.
+        let hydrated = vault.get_asset(&asset.id).expect("get_asset");
+        assert_eq!(hydrated.size_bytes, 16);
+        assert!(!hydrated.is_missing);
+
+        let snap = vault
+            .get_vault_snapshot(VaultSnapshotInput::default())
+            .expect("get_vault_snapshot");
+        assert_eq!(snap.assets[0].size_bytes, 16);
+
+        let stored_size: i64 = vault
+            .conn()
+            .query_row(
+                "SELECT size_bytes FROM assets WHERE id = ?1",
+                rusqlite::params![asset.id],
+                |row| row.get(0),
+            )
+            .expect("stored size_bytes");
+        assert_eq!(
+            stored_size, 5,
+            "read hydration must not perform silent UPDATE assets SET size_bytes writes"
         );
     }
 }

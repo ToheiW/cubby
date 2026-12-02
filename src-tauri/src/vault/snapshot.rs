@@ -202,18 +202,7 @@ impl Vault {
                 None => (None, Vec::new()),
             };
 
-        let mut seen_bundle_ids = HashSet::new();
-        let mut surviving_bundle_details = Vec::with_capacity(input.bundle_lesson_ids.len());
-        for lesson_id in &input.bundle_lesson_ids {
-            if !seen_bundle_ids.insert(lesson_id.as_str()) {
-                continue;
-            }
-            match self.get_lesson(lesson_id) {
-                Ok(detail) => surviving_bundle_details.push(detail),
-                Err(VaultError::NotFound(_)) => continue,
-                Err(err) => return Err(err),
-            }
-        }
+        let surviving_bundle_details = self.get_lessons_batch(&input.bundle_lesson_ids, true)?;
 
         let bundle_estimate = estimate_bundle_size_for_lessons(&surviving_bundle_details);
         let bundle_items = surviving_bundle_details

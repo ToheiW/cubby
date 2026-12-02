@@ -1,5 +1,6 @@
 mod import;
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::path::PathBuf;
@@ -15,6 +16,10 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use uuid::Uuid;
 
+use crate::vault::invariants::{
+    ensure_themes_exist, sql_placeholders, touch_asset_groups, touch_assets, touch_lessons,
+    SQLITE_IN_CHUNK_SIZE,
+};
 use crate::vault::lessons::{dedup_ids, escape_like_pattern};
 use crate::vault::tags::{prune_orphan_tags, upsert_tag_in_tx};
 use crate::vault::{LessonDetail, LessonSummary, NavSelection, Tag, Vault, VaultError};
@@ -248,19 +253,6 @@ impl AssetBaseRow {
 }
 
 impl Vault {
-    fn list_asset_theme_ids(&self, asset_id: &str) -> Result<Vec<String>, VaultError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT t.id
-             FROM asset_themes at
-             INNER JOIN themes t ON t.id = at.theme_id
-             WHERE at.asset_id = ?1
-             ORDER BY t.sort_order ASC, t.created_at ASC",
-        )?;
-        let rows = stmt.query_map(params![asset_id], |row| row.get(0))?;
-        rows.collect::<Result<Vec<String>, _>>()
-            .map_err(VaultError::from)
-    }
-
     fn list_asset_lesson_ids(&self, asset_id: &str) -> Result<Vec<String>, VaultError> {
         let mut stmt = self.conn.prepare(
             "SELECT la.lesson_id
@@ -272,17 +264,6 @@ impl Vault {
         let rows = stmt.query_map(params![asset_id], |row| row.get(0))?;
         rows.collect::<Result<Vec<String>, _>>()
             .map_err(VaultError::from)
-    }
-
-    fn update_asset_size(&self, asset_id: &str, size_bytes: i64) -> Result<(), VaultError> {
-        let changed = self.conn.execute(
-            "UPDATE assets SET size_bytes = ?1 WHERE id = ?2",
-            params![size_bytes, asset_id],
-        )?;
-        if changed == 0 {
-            return Err(VaultError::NotFound(format!("Asset not found: {asset_id}")));
-        }
-        Ok(())
     }
 
     fn update_asset_relative_path(
@@ -300,48 +281,183 @@ impl Vault {
         Ok(())
     }
 
-    pub(super) fn hydrate_asset_row(&self, base: AssetBaseRow) -> Result<Asset, VaultError> {
-        let theme_ids = self.list_asset_theme_ids(&base.id)?;
-        let tags = self.list_asset_tags(&base.id)?;
-        let lesson_ids = self.list_asset_lesson_ids(&base.id)?;
+    pub(super) fn hydrate_assets_batch(
+        &self,
+        base_rows: Vec<AssetBaseRow>,
+    ) -> Result<Vec<Asset>, VaultError> {
+        if base_rows.is_empty() {
+            return Ok(Vec::new());
+        }
 
-        let mut size_bytes = base.size_bytes;
-        let is_missing = if base.kind == AssetKind::Text {
-            false
-        } else if let Some(ref relative_path) = base.relative_path {
-            let full_path = self.root.join(relative_path);
-            match fs::metadata(&full_path) {
-                Ok(meta) if meta.is_file() => {
-                    let disk_size = meta.len() as i64;
-                    if disk_size != size_bytes {
-                        size_bytes = disk_size;
-                        let _ = self.update_asset_size(&base.id, disk_size);
-                    }
-                    false
+        let unique_ids: Vec<&str> = {
+            let mut seen = std::collections::HashSet::with_capacity(base_rows.len());
+            let mut ids = Vec::with_capacity(base_rows.len());
+            for row in &base_rows {
+                if seen.insert(row.id.as_str()) {
+                    ids.push(row.id.as_str());
                 }
-                _ => true,
             }
-        } else {
-            false
+            ids
         };
 
-        Ok(Asset {
-            id: base.id,
-            group_id: base.group_id,
-            title: base.title,
-            notes_markdown: base.notes_markdown,
-            filename: base.filename,
-            relative_path: base.relative_path,
-            mime_type: base.mime_type,
-            kind: base.kind,
-            size_bytes,
-            is_missing,
-            theme_ids,
-            tags,
-            lesson_ids,
-            created_at: base.created_at,
-            updated_at: base.updated_at,
-        })
+        let mut theme_ids_by_asset: HashMap<String, Vec<String>> =
+            HashMap::with_capacity(unique_ids.len());
+        let mut tags_by_asset: HashMap<String, Vec<Tag>> =
+            HashMap::with_capacity(unique_ids.len());
+        let mut lesson_ids_by_asset: HashMap<String, Vec<String>> =
+            HashMap::with_capacity(unique_ids.len());
+
+        for chunk in unique_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+            let placeholders = sql_placeholders(chunk.len());
+
+            {
+                let sql = format!(
+                    "SELECT at.asset_id, t.id
+                     FROM asset_themes at
+                     INNER JOIN themes t ON t.id = at.theme_id
+                     WHERE at.asset_id IN ({placeholders})
+                     ORDER BY t.sort_order ASC, t.created_at ASC"
+                );
+                let mut stmt = self.conn.prepare(&sql)?;
+                let rows = stmt.query_map(params_from_iter(chunk.iter()), |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                for row in rows {
+                    let (asset_id, theme_id) = row?;
+                    theme_ids_by_asset
+                        .entry(asset_id)
+                        .or_default()
+                        .push(theme_id);
+                }
+            }
+
+            {
+                let sql = format!(
+                    "SELECT atag.asset_id, t.id, t.name, t.created_at
+                     FROM asset_tags atag
+                     INNER JOIN tags t ON t.id = atag.tag_id
+                     WHERE atag.asset_id IN ({placeholders})
+                     ORDER BY t.name COLLATE NOCASE ASC, t.created_at ASC"
+                );
+                let mut stmt = self.conn.prepare(&sql)?;
+                let rows = stmt.query_map(params_from_iter(chunk.iter()), |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        Tag {
+                            id: row.get(1)?,
+                            name: row.get(2)?,
+                            created_at: row.get(3)?,
+                        },
+                    ))
+                })?;
+                for row in rows {
+                    let (asset_id, tag) = row?;
+                    tags_by_asset.entry(asset_id).or_default().push(tag);
+                }
+            }
+
+            {
+                let sql = format!(
+                    "SELECT la.asset_id, la.lesson_id
+                     FROM lesson_assets la
+                     INNER JOIN lessons l ON l.id = la.lesson_id
+                     WHERE la.asset_id IN ({placeholders})
+                     ORDER BY l.updated_at DESC, l.created_at DESC"
+                );
+                let mut stmt = self.conn.prepare(&sql)?;
+                let rows = stmt.query_map(params_from_iter(chunk.iter()), |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                for row in rows {
+                    let (asset_id, lesson_id) = row?;
+                    lesson_ids_by_asset
+                        .entry(asset_id)
+                        .or_default()
+                        .push(lesson_id);
+                }
+            }
+        }
+
+        let mut assets = Vec::with_capacity(base_rows.len());
+        for base in base_rows {
+            let mut size_bytes = base.size_bytes;
+            let is_missing = if base.kind == AssetKind::Text {
+                false
+            } else if let Some(ref relative_path) = base.relative_path {
+                let full_path = self.root.join(relative_path);
+                match fs::metadata(&full_path) {
+                    Ok(meta) if meta.is_file() => {
+                        size_bytes = meta.len() as i64;
+                        false
+                    }
+                    _ => true,
+                }
+            } else {
+                false
+            };
+
+            let theme_ids = theme_ids_by_asset
+                .get(&base.id)
+                .cloned()
+                .unwrap_or_default();
+            let tags = tags_by_asset.get(&base.id).cloned().unwrap_or_default();
+            let lesson_ids = lesson_ids_by_asset
+                .get(&base.id)
+                .cloned()
+                .unwrap_or_default();
+
+            assets.push(Asset {
+                id: base.id,
+                group_id: base.group_id,
+                title: base.title,
+                notes_markdown: base.notes_markdown,
+                filename: base.filename,
+                relative_path: base.relative_path,
+                mime_type: base.mime_type,
+                kind: base.kind,
+                size_bytes,
+                is_missing,
+                theme_ids,
+                tags,
+                lesson_ids,
+                created_at: base.created_at,
+                updated_at: base.updated_at,
+            });
+        }
+
+        Ok(assets)
+    }
+
+    pub(super) fn get_assets_by_ids(
+        &self,
+        asset_ids: &[String],
+    ) -> Result<HashMap<String, Asset>, VaultError> {
+        let unique_ids = dedup_ids(asset_ids);
+        if unique_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let mut base_rows = Vec::with_capacity(unique_ids.len());
+        for chunk in unique_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+            let placeholders = sql_placeholders(chunk.len());
+            let sql = format!(
+                "SELECT id, group_id, title, notes_markdown, filename, relative_path,
+                        mime_type, kind, size_bytes, created_at, updated_at
+                 FROM assets
+                 WHERE id IN ({placeholders})"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(chunk.iter()), AssetBaseRow::from_row)?;
+            for row in rows {
+                base_rows.push(row?);
+            }
+        }
+
+        let hydrated = self.hydrate_assets_batch(base_rows)?;
+        Ok(hydrated
+            .into_iter()
+            .map(|asset| (asset.id.clone(), asset))
+            .collect())
     }
 
     fn insert_asset(&mut self, input: CreateAssetInput) -> Result<Asset, VaultError> {
@@ -406,6 +522,9 @@ impl Vault {
         let unique_theme_ids = dedup_ids(&input.theme_ids);
 
         let tx = self.conn.transaction()?;
+        if input.group_id.is_none() {
+            ensure_themes_exist(&tx, &unique_theme_ids)?;
+        }
         let group_sort_order: i64 = if let Some(ref group_id) = input.group_id {
             tx.query_row(
                 "SELECT COALESCE(MAX(group_sort_order) + 1, 0) FROM assets WHERE group_id = ?1",
@@ -439,10 +558,7 @@ impl Vault {
         )?;
 
         if let Some(ref group_id) = input.group_id {
-            tx.execute(
-                "UPDATE asset_groups SET updated_at = ?1 WHERE id = ?2",
-                params![now, group_id],
-            )?;
+            touch_asset_groups(&tx, &[group_id], &now)?;
         } else {
             for theme_id in &unique_theme_ids {
                 tx.execute(
@@ -475,10 +591,7 @@ impl Vault {
                  VALUES (?1, ?2, ?3, ?4)",
                 params![lesson_id, id, next_sort, now],
             )?;
-            tx.execute(
-                "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
-                params![now, lesson_id],
-            )?;
+            touch_lessons(&tx, &[lesson_id], &now)?;
         }
 
         tx.commit()?;
@@ -618,11 +731,7 @@ impl Vault {
         let rows = stmt.query_map(params_from_iter(bind_values), AssetBaseRow::from_row)?;
         let base_rows = rows.collect::<Result<Vec<_>, _>>()?;
 
-        let mut assets = Vec::with_capacity(base_rows.len());
-        for base in base_rows {
-            assets.push(self.hydrate_asset_row(base)?);
-        }
-        Ok(assets)
+        self.hydrate_assets_batch(base_rows)
     }
 
     pub fn list_scoped_asset_tags(&self, filter: NavSelection) -> Result<Vec<Tag>, VaultError> {
@@ -705,24 +814,58 @@ impl Vault {
         rows.collect::<Result<Vec<Tag>, _>>().map_err(VaultError::from)
     }
 
-    pub(super) fn list_lesson_assets(&self, lesson_id: &str) -> Result<Vec<Asset>, VaultError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT a.id, a.group_id, a.title, a.notes_markdown, a.filename, a.relative_path,
-                    a.mime_type, a.kind, a.size_bytes, a.created_at, a.updated_at
-             FROM lesson_assets la
-             INNER JOIN assets a ON a.id = la.asset_id
-             WHERE la.lesson_id = ?1
-             ORDER BY la.sort_order ASC, la.created_at ASC, la.rowid ASC",
-        )?;
-
-        let rows = stmt.query_map(params![lesson_id], AssetBaseRow::from_row)?;
-        let base_rows = rows.collect::<Result<Vec<_>, _>>()?;
-
-        let mut assets = Vec::with_capacity(base_rows.len());
-        for base in base_rows {
-            assets.push(self.hydrate_asset_row(base)?);
+    pub(super) fn list_lessons_assets_batch(
+        &self,
+        lesson_ids: &[&str],
+    ) -> Result<HashMap<String, Vec<Asset>>, VaultError> {
+        if lesson_ids.is_empty() {
+            return Ok(HashMap::new());
         }
-        Ok(assets)
+
+        let mut pairs: Vec<(String, AssetBaseRow)> = Vec::new();
+        for chunk in lesson_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+            let placeholders = sql_placeholders(chunk.len());
+            let sql = format!(
+                "SELECT la.lesson_id,
+                        a.id, a.group_id, a.title, a.notes_markdown, a.filename, a.relative_path,
+                        a.mime_type, a.kind, a.size_bytes, a.created_at, a.updated_at
+                 FROM lesson_assets la
+                 INNER JOIN assets a ON a.id = la.asset_id
+                 WHERE la.lesson_id IN ({placeholders})
+                 ORDER BY la.sort_order ASC, la.created_at ASC, la.rowid ASC"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(chunk.iter()), |row| {
+                let lesson_id: String = row.get(0)?;
+                let base = AssetBaseRow {
+                    id: row.get(1)?,
+                    group_id: row.get(2)?,
+                    title: row.get(3)?,
+                    notes_markdown: row.get(4)?,
+                    filename: row.get(5)?,
+                    relative_path: row.get(6)?,
+                    mime_type: row.get(7)?,
+                    kind: row.get(8)?,
+                    size_bytes: row.get(9)?,
+                    created_at: row.get(10)?,
+                    updated_at: row.get(11)?,
+                };
+                Ok((lesson_id, base))
+            })?;
+            for row in rows {
+                pairs.push(row?);
+            }
+        }
+
+        let (owner_lesson_ids, base_rows): (Vec<String>, Vec<AssetBaseRow>) =
+            pairs.into_iter().unzip();
+        let hydrated = self.hydrate_assets_batch(base_rows)?;
+
+        let mut by_lesson: HashMap<String, Vec<Asset>> = HashMap::with_capacity(lesson_ids.len());
+        for (lesson_id, asset) in owner_lesson_ids.into_iter().zip(hydrated) {
+            by_lesson.entry(lesson_id).or_default().push(asset);
+        }
+        Ok(by_lesson)
     }
 
     pub fn get_asset(&self, asset_id: &str) -> Result<Asset, VaultError> {
@@ -739,7 +882,11 @@ impl Vault {
             .optional()?
             .ok_or_else(|| VaultError::NotFound(format!("Asset not found: {asset_id}")))?;
 
-        self.hydrate_asset_row(base)
+        Ok(self
+            .hydrate_assets_batch(vec![base])?
+            .into_iter()
+            .next()
+            .expect("single AssetBaseRow hydrates to one Asset"))
     }
 
     pub fn update_asset(&self, input: UpdateAssetInput) -> Result<Asset, VaultError> {
@@ -758,11 +905,15 @@ impl Vault {
         };
         let next_notes = input.notes_markdown.unwrap_or(existing.notes_markdown);
         let now = Utc::now().to_rfc3339();
-
-        self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
             "UPDATE assets SET title = ?1, notes_markdown = ?2, updated_at = ?3 WHERE id = ?4",
             params![next_title, next_notes, now, input.id],
         )?;
+        if let Some(ref group_id) = existing.group_id {
+            touch_asset_groups(&tx, &[group_id], &now)?;
+        }
+        tx.commit()?;
 
         self.get_asset(&input.id)
     }
@@ -783,20 +934,18 @@ impl Vault {
         let now = Utc::now().to_rfc3339();
 
         let tx = self.conn.transaction()?;
+        ensure_themes_exist(&tx, &unique_theme_ids)?;
         tx.execute(
             "DELETE FROM asset_themes WHERE asset_id = ?1",
             params![asset_id],
         )?;
         for theme_id in &unique_theme_ids {
             tx.execute(
-                "INSERT OR IGNORE INTO asset_themes (asset_id, theme_id) VALUES (?1, ?2)",
+                "INSERT INTO asset_themes (asset_id, theme_id) VALUES (?1, ?2)",
                 params![asset_id, theme_id],
             )?;
         }
-        tx.execute(
-            "UPDATE assets SET updated_at = ?1 WHERE id = ?2",
-            params![now, asset_id],
-        )?;
+        touch_assets(&tx, &[asset_id], &now)?;
         tx.commit()?;
 
         self.get_asset(asset_id)
@@ -805,12 +954,7 @@ impl Vault {
     pub fn list_asset_lessons(&self, asset_id: &str) -> Result<Vec<LessonSummary>, VaultError> {
         let _ = self.get_asset(asset_id)?;
         let lesson_ids = self.list_asset_lesson_ids(asset_id)?;
-        let mut lessons = Vec::with_capacity(lesson_ids.len());
-        for lesson_id in lesson_ids {
-            let detail = self.get_lesson(&lesson_id)?;
-            lessons.push(detail.summary);
-        }
-        Ok(lessons)
+        self.get_lesson_summaries_by_ids(&lesson_ids)
     }
 
     pub fn bulk_update_asset_metadata(
@@ -892,18 +1036,7 @@ impl Vault {
             }
         }
 
-        for theme_id in &unique_theme_ids {
-            let exists: Option<i64> = tx
-                .query_row(
-                    "SELECT 1 FROM themes WHERE id = ?1",
-                    params![theme_id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if exists.is_none() {
-                return Err(VaultError::NotFound(format!("Theme not found: {theme_id}")));
-            }
-        }
+        ensure_themes_exist(&tx, &unique_theme_ids)?;
 
         let mut resolved_tag_ids = Vec::with_capacity(normalized_tags.len());
         for name in &normalized_tags {
@@ -926,11 +1059,8 @@ impl Vault {
                     params![asset_id, theme_id],
                 )?;
             }
-            tx.execute(
-                "UPDATE assets SET updated_at = ?1 WHERE id = ?2",
-                params![now, asset_id],
-            )?;
         }
+        touch_assets(&tx, &unique_asset_ids, &now)?;
 
         for group_id in &unique_group_ids {
             for tag_id in &resolved_tag_ids {
@@ -947,17 +1077,19 @@ impl Vault {
                     params![group_id, theme_id],
                 )?;
             }
-            tx.execute(
-                "UPDATE asset_groups SET updated_at = ?1 WHERE id = ?2",
-                params![now, group_id],
-            )?;
         }
+        touch_asset_groups(&tx, &unique_group_ids, &now)?;
 
         tx.commit()?;
 
+        let by_id = self.get_assets_by_ids(&unique_asset_ids)?;
         let mut updated = Vec::with_capacity(unique_asset_ids.len());
         for asset_id in &unique_asset_ids {
-            updated.push(self.get_asset(asset_id)?);
+            let asset = by_id
+                .get(asset_id)
+                .cloned()
+                .ok_or_else(|| VaultError::NotFound(format!("Asset not found: {asset_id}")))?;
+            updated.push(asset);
         }
         Ok(updated)
     }
@@ -1023,10 +1155,7 @@ impl Vault {
                 params![cover_id, now, lesson_id],
             )?;
         } else if linked_any {
-            tx.execute(
-                "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
-                params![now, lesson_id],
-            )?;
+            touch_lessons(&tx, &[lesson_id], &now)?;
         }
         tx.commit()?;
 
@@ -1052,10 +1181,7 @@ impl Vault {
                 params![now, lesson_id],
             )?;
         } else {
-            tx.execute(
-                "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
-                params![now, lesson_id],
-            )?;
+            touch_lessons(&tx, &[lesson_id], &now)?;
         }
         tx.commit()?;
 
@@ -1083,17 +1209,9 @@ impl Vault {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM assets WHERE id = ?1", params![asset_id])?;
         prune_orphan_tags(&tx)?;
-        for lesson_id in &existing.lesson_ids {
-            tx.execute(
-                "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
-                params![now, lesson_id],
-            )?;
-        }
+        touch_lessons(&tx, &existing.lesson_ids, &now)?;
         if let Some(ref group_id) = existing.group_id {
-            tx.execute(
-                "UPDATE asset_groups SET updated_at = ?1 WHERE id = ?2",
-                params![now, group_id],
-            )?;
+            touch_asset_groups(&tx, &[group_id], &now)?;
         }
         tx.commit()?;
 
@@ -1166,7 +1284,7 @@ mod tests {
         assert!(!detail.assets[1].is_missing);
         assert_eq!(detail.assets[1].size_bytes, 16);
 
-        // Lazy SQLite write-back persisted the refreshed disk size
+        // Read-only hydration reflects live disk size without mutating SQLite
         let persisted_size: i64 = vault
             .conn()
             .query_row(
@@ -1175,7 +1293,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("persisted size_bytes");
-        assert_eq!(persisted_size, 16);
+        assert_eq!(persisted_size, asset_b.size_bytes);
 
         // Resolving missing asset path returns AssetFileMissing
         assert!(matches!(

@@ -1,9 +1,12 @@
+use std::collections::HashMap;
+
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use uuid::Uuid;
 
+use super::invariants::{sql_placeholders, touch_lessons, SQLITE_IN_CHUNK_SIZE};
 use super::{Vault, VaultError};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -65,6 +68,45 @@ impl Vault {
             .map_err(VaultError::from)
     }
 
+    pub(super) fn list_lessons_props_batch(
+        &self,
+        lesson_ids: &[&str],
+    ) -> Result<HashMap<String, Vec<PropItem>>, VaultError> {
+        if lesson_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let mut by_lesson: HashMap<String, Vec<PropItem>> =
+            HashMap::with_capacity(lesson_ids.len());
+        for chunk in lesson_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+            let placeholders = sql_placeholders(chunk.len());
+            let sql = format!(
+                "SELECT id, lesson_id, label, sort_order, created_at
+                 FROM props
+                 WHERE lesson_id IN ({placeholders})
+                 ORDER BY sort_order ASC, created_at ASC"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(chunk.iter()), |row| {
+                Ok(PropItem {
+                    id: row.get(0)?,
+                    lesson_id: row.get(1)?,
+                    label: row.get(2)?,
+                    sort_order: row.get(3)?,
+                    created_at: row.get(4)?,
+                })
+            })?;
+            for row in rows {
+                let prop = row?;
+                by_lesson
+                    .entry(prop.lesson_id.clone())
+                    .or_default()
+                    .push(prop);
+            }
+        }
+        Ok(by_lesson)
+    }
+
     pub fn add_prop(&self, lesson_id: &str, label: &str) -> Result<PropItem, VaultError> {
         let label = normalize_label(label)?;
         ensure_lesson_exists(&self.conn, lesson_id)?;
@@ -82,10 +124,7 @@ impl Vault {
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![id, lesson_id, label, next_order, now],
         )?;
-        self.conn.execute(
-            "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
-            params![now, lesson_id],
-        )?;
+        touch_lessons(&self.conn, &[&lesson_id], &now)?;
 
         Ok(PropItem {
             id,
@@ -123,10 +162,7 @@ impl Vault {
             "UPDATE props SET label = ?1 WHERE id = ?2",
             params![label, id],
         )?;
-        self.conn.execute(
-            "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
-            params![now, lesson_id],
-        )?;
+        touch_lessons(&self.conn, &[&lesson_id], &now)?;
 
         Ok(PropItem {
             id,
@@ -172,10 +208,7 @@ impl Vault {
                 params![idx as i64, id, lesson_id],
             )?;
         }
-        tx.execute(
-            "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
-            params![now, lesson_id],
-        )?;
+        touch_lessons(&tx, &[lesson_id], &now)?;
         tx.commit()?;
 
         self.list_props(lesson_id)
@@ -199,10 +232,7 @@ impl Vault {
             .execute("DELETE FROM props WHERE id = ?1", params![id])?;
 
         let now = Utc::now().to_rfc3339();
-        self.conn.execute(
-            "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
-            params![now, lesson_id],
-        )?;
+        touch_lessons(&self.conn, &[&lesson_id], &now)?;
 
         Ok(())
     }

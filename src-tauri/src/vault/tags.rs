@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use uuid::Uuid;
 
+use super::invariants::{touch_assets, touch_lessons};
 use super::{Asset, LessonDetail, Vault, VaultError};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -63,44 +64,6 @@ pub(super) fn prune_orphan_tags(conn: &Connection) -> Result<(), VaultError> {
 }
 
 impl Vault {
-    pub(super) fn list_lesson_tags(&self, lesson_id: &str) -> Result<Vec<Tag>, VaultError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT t.id, t.name, t.created_at
-             FROM lesson_tags lt
-             INNER JOIN tags t ON t.id = lt.tag_id
-             WHERE lt.lesson_id = ?1
-             ORDER BY t.name COLLATE NOCASE ASC, t.created_at ASC",
-        )?;
-        let rows = stmt.query_map(params![lesson_id], |row| {
-            Ok(Tag {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                created_at: row.get(2)?,
-            })
-        })?;
-        rows.collect::<Result<Vec<Tag>, _>>()
-            .map_err(VaultError::from)
-    }
-
-    pub(super) fn list_asset_tags(&self, asset_id: &str) -> Result<Vec<Tag>, VaultError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT t.id, t.name, t.created_at
-             FROM asset_tags at
-             INNER JOIN tags t ON t.id = at.tag_id
-             WHERE at.asset_id = ?1
-             ORDER BY t.name COLLATE NOCASE ASC, t.created_at ASC",
-        )?;
-        let rows = stmt.query_map(params![asset_id], |row| {
-            Ok(Tag {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                created_at: row.get(2)?,
-            })
-        })?;
-        rows.collect::<Result<Vec<Tag>, _>>()
-            .map_err(VaultError::from)
-    }
-
     pub fn list_tags(&self) -> Result<Vec<Tag>, VaultError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, created_at
@@ -131,10 +94,7 @@ impl Vault {
             "INSERT OR IGNORE INTO lesson_tags (lesson_id, tag_id) VALUES (?1, ?2)",
             params![lesson_id, tag_id],
         )?;
-        tx.execute(
-            "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
-            params![now, lesson_id],
-        )?;
+        touch_lessons(&tx, &[lesson_id], &now)?;
         tx.commit()?;
         self.get_lesson(lesson_id)
     }
@@ -153,10 +113,7 @@ impl Vault {
             params![lesson_id, tag_id],
         )?;
         prune_orphan_tags(&tx)?;
-        tx.execute(
-            "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
-            params![now, lesson_id],
-        )?;
+        touch_lessons(&tx, &[lesson_id], &now)?;
         tx.commit()?;
 
         self.get_lesson(lesson_id)
@@ -178,10 +135,7 @@ impl Vault {
             "INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) VALUES (?1, ?2)",
             params![asset_id, tag_id],
         )?;
-        tx.execute(
-            "UPDATE assets SET updated_at = ?1 WHERE id = ?2",
-            params![now, asset_id],
-        )?;
+        touch_assets(&tx, &[asset_id], &now)?;
         tx.commit()?;
 
         self.get_asset(asset_id)
@@ -207,10 +161,7 @@ impl Vault {
             params![asset_id, tag_id],
         )?;
         prune_orphan_tags(&tx)?;
-        tx.execute(
-            "UPDATE assets SET updated_at = ?1 WHERE id = ?2",
-            params![now, asset_id],
-        )?;
+        touch_assets(&tx, &[asset_id], &now)?;
         tx.commit()?;
 
         self.get_asset(asset_id)

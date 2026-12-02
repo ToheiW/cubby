@@ -7,6 +7,8 @@ use specta::Type;
 use uuid::Uuid;
 
 use super::{Asset, AssetKind, CreateAssetInput};
+use crate::vault::invariants::ensure_themes_exist;
+use crate::vault::lessons::dedup_ids;
 use crate::vault::{Vault, VaultError, VAULT_ASSETS_DIRNAME};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -202,6 +204,8 @@ impl Vault {
                     }
                 }
             }
+            let merged_theme_ids = dedup_ids(&merged_theme_ids);
+            ensure_themes_exist(&self.conn, &merged_theme_ids)?;
             (merged_theme_ids, input.tag_names.clone())
         };
 

@@ -1,9 +1,14 @@
+use std::collections::{HashMap, HashSet};
+
 use chrono::Utc;
 use rusqlite::{params, params_from_iter, types::Value, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use uuid::Uuid;
 
+use super::invariants::{
+    ensure_themes_exist, sql_placeholders, touch_lessons, SQLITE_IN_CHUNK_SIZE,
+};
 use super::tags::prune_orphan_tags;
 use super::{Asset, AssetGroup, NavSelection, PropItem, Tag, Vault, VaultError};
 
@@ -101,34 +106,107 @@ fn normalize_update_title(title: &str) -> Result<String, VaultError> {
     Ok(trimmed.to_string())
 }
 
+struct LessonBaseRow {
+    id: String,
+    title: String,
+    aims_markdown: String,
+    cover_asset_id: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+impl LessonBaseRow {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            aims_markdown: row.get(2)?,
+            cover_asset_id: row.get(3)?,
+            created_at: row.get(4)?,
+            updated_at: row.get(5)?,
+        })
+    }
+}
+
+/// Single canonical Lesson cover rule shared by both LessonDetail and LessonSummary hydration:
+/// 1. Explicit `cover_asset_id` if it is a visual Asset linked directly or via a linked Asset Group.
+/// 2. First directly linked visual Asset (in lesson_assets order).
+/// 3. First linked Asset Group's cover visual Asset (in lesson_asset_groups order).
+fn pick_lesson_cover_asset_id<'a>(
+    explicit_cover_id: Option<&'a str>,
+    direct_visual_ids: &'a [String],
+    group_covers: &'a [(Option<&'a str>, &'a [String])],
+) -> Option<&'a str> {
+    if let Some(explicit_id) = explicit_cover_id {
+        if direct_visual_ids.iter().any(|id| id == explicit_id) {
+            return Some(explicit_id);
+        }
+        if group_covers
+            .iter()
+            .any(|(_, member_visual_ids)| member_visual_ids.iter().any(|id| id == explicit_id))
+        {
+            return Some(explicit_id);
+        }
+    }
+
+    if let Some(first_direct) = direct_visual_ids.first() {
+        return Some(first_direct.as_str());
+    }
+
+    for (group_explicit_cover_id, member_visual_ids) in group_covers {
+        if let Some(group_cover_id) = group_explicit_cover_id {
+            if member_visual_ids.iter().any(|id| id == group_cover_id) {
+                return Some(group_cover_id);
+            }
+        }
+        if let Some(first_member) = member_visual_ids.first() {
+            return Some(first_member.as_str());
+        }
+    }
+
+    None
+}
+
 fn pick_cover_asset(
     assets: &[Asset],
     asset_groups: &[AssetGroup],
     cover_asset_id: Option<&str>,
 ) -> Option<Asset> {
-    if let Some(explicit_id) = cover_asset_id {
-        if let Some(found) = assets
-            .iter()
-            .find(|asset| asset.id == explicit_id && asset.kind.is_visual())
-        {
-            return Some(found.clone());
-        }
-        for group in asset_groups {
-            if let Some(found) = group
+    let direct_visual_ids: Vec<String> = assets
+        .iter()
+        .filter(|asset| asset.kind.is_visual())
+        .map(|asset| asset.id.clone())
+        .collect();
+    let group_visual_lists: Vec<(Option<&str>, Vec<String>)> = asset_groups
+        .iter()
+        .map(|group| {
+            let ids = group
                 .assets
                 .iter()
-                .find(|asset| asset.id == explicit_id && asset.kind.is_visual())
-            {
-                return Some(found.clone());
-            }
-        }
-    }
-    if let Some(found) = assets.iter().find(|asset| asset.kind.is_visual()) {
-        return Some(found.clone());
-    }
-    asset_groups
+                .filter(|asset| asset.kind.is_visual())
+                .map(|asset| asset.id.clone())
+                .collect();
+            (group.cover_asset_id.as_deref(), ids)
+        })
+        .collect();
+    let group_cover_slices: Vec<(Option<&str>, &[String])> = group_visual_lists
         .iter()
-        .find_map(|group| group.cover_asset.clone())
+        .map(|(explicit, ids)| (*explicit, ids.as_slice()))
+        .collect();
+
+    let chosen_id =
+        pick_lesson_cover_asset_id(cover_asset_id, &direct_visual_ids, &group_cover_slices)?;
+
+    assets
+        .iter()
+        .find(|asset| asset.id == chosen_id)
+        .or_else(|| {
+            asset_groups
+                .iter()
+                .flat_map(|group| group.assets.iter())
+                .find(|asset| asset.id == chosen_id)
+        })
+        .cloned()
 }
 
 pub(super) fn dedup_ids(ids: &[String]) -> Vec<String> {
@@ -157,17 +235,66 @@ pub(super) fn escape_like_pattern(raw: &str) -> String {
 }
 
 impl Vault {
-    fn list_lesson_theme_ids(&self, lesson_id: &str) -> Result<Vec<String>, VaultError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT t.id
-             FROM lesson_themes lt
-             INNER JOIN themes t ON t.id = lt.theme_id
-             WHERE lt.lesson_id = ?1
-             ORDER BY t.sort_order ASC, t.created_at ASC",
-        )?;
-        let rows = stmt.query_map(params![lesson_id], |row| row.get(0))?;
-        rows.collect::<Result<Vec<String>, _>>()
-            .map_err(VaultError::from)
+    fn list_lessons_themes_and_tags_batch(
+        &self,
+        lesson_ids: &[&str],
+    ) -> Result<(HashMap<String, Vec<String>>, HashMap<String, Vec<Tag>>), VaultError> {
+        let mut theme_ids_by_lesson: HashMap<String, Vec<String>> =
+            HashMap::with_capacity(lesson_ids.len());
+        let mut tags_by_lesson: HashMap<String, Vec<Tag>> =
+            HashMap::with_capacity(lesson_ids.len());
+
+        for chunk in lesson_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+            let placeholders = sql_placeholders(chunk.len());
+
+            {
+                let sql = format!(
+                    "SELECT lt.lesson_id, t.id
+                     FROM lesson_themes lt
+                     INNER JOIN themes t ON t.id = lt.theme_id
+                     WHERE lt.lesson_id IN ({placeholders})
+                     ORDER BY t.sort_order ASC, t.created_at ASC"
+                );
+                let mut stmt = self.conn.prepare(&sql)?;
+                let rows = stmt.query_map(params_from_iter(chunk.iter()), |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                for row in rows {
+                    let (lesson_id, theme_id) = row?;
+                    theme_ids_by_lesson
+                        .entry(lesson_id)
+                        .or_default()
+                        .push(theme_id);
+                }
+            }
+
+            {
+                let sql = format!(
+                    "SELECT lt.lesson_id, t.id, t.name, t.created_at
+                     FROM lesson_tags lt
+                     INNER JOIN tags t ON t.id = lt.tag_id
+                     WHERE lt.lesson_id IN ({placeholders})
+                     ORDER BY t.name COLLATE NOCASE ASC, t.created_at ASC"
+                );
+                let mut stmt = self.conn.prepare(&sql)?;
+                let rows = stmt.query_map(params_from_iter(chunk.iter()), |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        Tag {
+                            id: row.get(1)?,
+                            name: row.get(2)?,
+                            created_at: row.get(3)?,
+                        },
+                    ))
+                })?;
+                for row in rows {
+                    let (lesson_id, tag) = row?;
+                    tags_by_lesson.entry(lesson_id).or_default().push(tag);
+                }
+            }
+        }
+
+        Ok((theme_ids_by_lesson, tags_by_lesson))
     }
 
     pub fn create_lesson(&mut self, input: CreateLessonInput) -> Result<LessonDetail, VaultError> {
@@ -177,6 +304,7 @@ impl Vault {
         let now = Utc::now().to_rfc3339();
 
         let tx = self.conn.transaction()?;
+        ensure_themes_exist(&tx, &theme_ids)?;
         tx.execute(
             "INSERT INTO lessons (id, title, aims_markdown, cover_asset_id, created_at, updated_at)
              VALUES (?1, ?2, '', NULL, ?3, ?4)",
@@ -281,6 +409,7 @@ impl Vault {
         let now = Utc::now().to_rfc3339();
 
         let tx = self.conn.transaction()?;
+        ensure_themes_exist(&tx, &resolved_theme_ids)?;
         tx.execute(
             "INSERT INTO lessons (id, title, aims_markdown, cover_asset_id, created_at, updated_at)
              VALUES (?1, ?2, '', ?3, ?4, ?5)",
@@ -289,7 +418,7 @@ impl Vault {
 
         for theme_id in &resolved_theme_ids {
             tx.execute(
-                "INSERT OR IGNORE INTO lesson_themes (lesson_id, theme_id) VALUES (?1, ?2)",
+                "INSERT INTO lesson_themes (lesson_id, theme_id) VALUES (?1, ?2)",
                 params![lesson_id, theme_id],
             )?;
         }
@@ -323,53 +452,277 @@ impl Vault {
     }
 
     pub fn get_lesson(&self, id: &str) -> Result<LessonDetail, VaultError> {
-        let row = self
-            .conn
-            .query_row(
+        self.get_lessons_batch(&[id.to_string()], false)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| VaultError::NotFound(format!("Lesson not found: {id}")))
+    }
+
+    fn fetch_lesson_base_rows_by_ids(
+        &self,
+        unique_ids: &[String],
+    ) -> Result<HashMap<String, LessonBaseRow>, VaultError> {
+        let mut base_by_id: HashMap<String, LessonBaseRow> =
+            HashMap::with_capacity(unique_ids.len());
+        for chunk in unique_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+            let placeholders = sql_placeholders(chunk.len());
+            let sql = format!(
                 "SELECT id, title, aims_markdown, cover_asset_id, created_at, updated_at
                  FROM lessons
-                 WHERE id = ?1",
-                params![id],
-                |row| {
+                 WHERE id IN ({placeholders})"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(chunk.iter()), LessonBaseRow::from_row)?;
+            for row in rows {
+                let base = row?;
+                base_by_id.insert(base.id.clone(), base);
+            }
+        }
+        Ok(base_by_id)
+    }
+
+    pub(super) fn get_lessons_batch(
+        &self,
+        lesson_ids: &[String],
+        ignore_missing: bool,
+    ) -> Result<Vec<LessonDetail>, VaultError> {
+        let unique_ids = dedup_ids(lesson_ids);
+        if unique_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut base_by_id = self.fetch_lesson_base_rows_by_ids(&unique_ids)?;
+
+        let mut ordered_bases = Vec::with_capacity(unique_ids.len());
+        for id in &unique_ids {
+            match base_by_id.remove(id) {
+                Some(base) => ordered_bases.push(base),
+                None if ignore_missing => continue,
+                None => return Err(VaultError::NotFound(format!("Lesson not found: {id}"))),
+            }
+        }
+
+        if ordered_bases.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let surviving_ids: Vec<&str> = ordered_bases.iter().map(|b| b.id.as_str()).collect();
+        let (mut theme_ids_by_lesson, mut tags_by_lesson) =
+            self.list_lessons_themes_and_tags_batch(&surviving_ids)?;
+        let mut props_by_lesson = self.list_lessons_props_batch(&surviving_ids)?;
+        let mut assets_by_lesson = self.list_lessons_assets_batch(&surviving_ids)?;
+        let mut groups_by_lesson = self.list_lessons_asset_groups_batch(&surviving_ids)?;
+
+        let mut details = Vec::with_capacity(ordered_bases.len());
+        for base in ordered_bases {
+            let theme_ids = theme_ids_by_lesson.remove(&base.id).unwrap_or_default();
+            let tags = tags_by_lesson.remove(&base.id).unwrap_or_default();
+            let props = props_by_lesson.remove(&base.id).unwrap_or_default();
+            let assets = assets_by_lesson.remove(&base.id).unwrap_or_default();
+            let asset_groups = groups_by_lesson.remove(&base.id).unwrap_or_default();
+            let cover_asset =
+                pick_cover_asset(&assets, &asset_groups, base.cover_asset_id.as_deref());
+
+            details.push(LessonDetail {
+                summary: LessonSummary {
+                    id: base.id,
+                    title: base.title,
+                    aims_markdown: base.aims_markdown,
+                    cover_asset_id: base.cover_asset_id,
+                    cover_asset,
+                    theme_ids,
+                    tags,
+                    created_at: base.created_at,
+                    updated_at: base.updated_at,
+                },
+                props,
+                assets,
+                asset_groups,
+            });
+        }
+
+        Ok(details)
+    }
+
+    pub(super) fn get_lesson_summaries_by_ids(
+        &self,
+        lesson_ids: &[String],
+    ) -> Result<Vec<LessonSummary>, VaultError> {
+        let unique_ids = dedup_ids(lesson_ids);
+        if unique_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut base_by_id = self.fetch_lesson_base_rows_by_ids(&unique_ids)?;
+
+        let mut ordered_bases = Vec::with_capacity(unique_ids.len());
+        for id in &unique_ids {
+            if let Some(base) = base_by_id.remove(id) {
+                ordered_bases.push(base);
+            }
+        }
+
+        self.hydrate_lesson_summaries_batch(ordered_bases)
+    }
+
+    fn hydrate_lesson_summaries_batch(
+        &self,
+        base_rows: Vec<LessonBaseRow>,
+    ) -> Result<Vec<LessonSummary>, VaultError> {
+        if base_rows.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let lesson_ids: Vec<&str> = base_rows.iter().map(|b| b.id.as_str()).collect();
+        let (mut theme_ids_by_lesson, mut tags_by_lesson) =
+            self.list_lessons_themes_and_tags_batch(&lesson_ids)?;
+
+        let mut direct_visual_ids_by_lesson: HashMap<String, Vec<String>> =
+            HashMap::with_capacity(lesson_ids.len());
+        let mut linked_groups_by_lesson: HashMap<String, Vec<(String, Option<String>)>> =
+            HashMap::with_capacity(lesson_ids.len());
+        let mut all_group_ids: Vec<String> = Vec::new();
+        let mut seen_group_ids: HashSet<String> = HashSet::new();
+
+        for chunk in lesson_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+            let placeholders = sql_placeholders(chunk.len());
+
+            {
+                let sql = format!(
+                    "SELECT la.lesson_id, a.id
+                     FROM lesson_assets la
+                     INNER JOIN assets a ON a.id = la.asset_id
+                     WHERE la.lesson_id IN ({placeholders}) AND a.kind IN ('image', 'pdf')
+                     ORDER BY la.sort_order ASC, la.created_at ASC, la.rowid ASC"
+                );
+                let mut stmt = self.conn.prepare(&sql)?;
+                let rows = stmt.query_map(params_from_iter(chunk.iter()), |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                for row in rows {
+                    let (lesson_id, asset_id) = row?;
+                    direct_visual_ids_by_lesson
+                        .entry(lesson_id)
+                        .or_default()
+                        .push(asset_id);
+                }
+            }
+
+            {
+                let sql = format!(
+                    "SELECT lag.lesson_id, ag.id, ag.cover_asset_id
+                     FROM lesson_asset_groups lag
+                     INNER JOIN asset_groups ag ON ag.id = lag.group_id
+                     WHERE lag.lesson_id IN ({placeholders})
+                     ORDER BY lag.sort_order ASC, lag.created_at ASC, lag.rowid ASC"
+                );
+                let mut stmt = self.conn.prepare(&sql)?;
+                let rows = stmt.query_map(params_from_iter(chunk.iter()), |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, String>(5)?,
+                        row.get::<_, Option<String>>(2)?,
                     ))
-                },
+                })?;
+                for row in rows {
+                    let (lesson_id, group_id, group_cover_id) = row?;
+                    if seen_group_ids.insert(group_id.clone()) {
+                        all_group_ids.push(group_id.clone());
+                    }
+                    linked_groups_by_lesson
+                        .entry(lesson_id)
+                        .or_default()
+                        .push((group_id, group_cover_id));
+                }
+            }
+        }
+
+        let mut visual_members_by_group: HashMap<String, Vec<String>> =
+            HashMap::with_capacity(all_group_ids.len());
+        for chunk in all_group_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+            let placeholders = sql_placeholders(chunk.len());
+            let sql = format!(
+                "SELECT a.group_id, a.id
+                 FROM assets a
+                 WHERE a.group_id IN ({placeholders}) AND a.kind IN ('image', 'pdf')
+                 ORDER BY a.group_sort_order ASC, a.created_at ASC, a.rowid ASC"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(chunk.iter()), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (group_id, asset_id) = row?;
+                visual_members_by_group
+                    .entry(group_id)
+                    .or_default()
+                    .push(asset_id);
+            }
+        }
+
+        let empty_ids: Vec<String> = Vec::new();
+        let mut chosen_cover_ids: Vec<Option<String>> = Vec::with_capacity(base_rows.len());
+        let mut unique_cover_asset_ids: Vec<String> = Vec::new();
+        let mut seen_cover_asset_ids: HashSet<String> = HashSet::new();
+
+        for base in &base_rows {
+            let direct_visuals = direct_visual_ids_by_lesson
+                .get(&base.id)
+                .map(Vec::as_slice)
+                .unwrap_or(&empty_ids);
+            let group_covers: Vec<(Option<&str>, &[String])> = linked_groups_by_lesson
+                .get(&base.id)
+                .map(|groups| {
+                    groups
+                        .iter()
+                        .map(|(gid, explicit_cover)| {
+                            let members = visual_members_by_group
+                                .get(gid)
+                                .map(Vec::as_slice)
+                                .unwrap_or(&empty_ids);
+                            (explicit_cover.as_deref(), members)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let chosen = pick_lesson_cover_asset_id(
+                base.cover_asset_id.as_deref(),
+                direct_visuals,
+                &group_covers,
             )
-            .optional()?;
+            .map(str::to_string);
 
-        let Some((id, title, aims_markdown, cover_asset_id, created_at, updated_at)) = row else {
-            return Err(VaultError::NotFound(format!("Lesson not found: {id}")));
-        };
+            if let Some(ref cid) = chosen {
+                if seen_cover_asset_ids.insert(cid.clone()) {
+                    unique_cover_asset_ids.push(cid.clone());
+                }
+            }
+            chosen_cover_ids.push(chosen);
+        }
 
-        let theme_ids = self.list_lesson_theme_ids(&id)?;
-        let tags = self.list_lesson_tags(&id)?;
-        let props = self.list_props(&id)?;
-        let assets = self.list_lesson_assets(&id)?;
-        let asset_groups = self.list_lesson_asset_groups(&id)?;
-        let cover_asset = pick_cover_asset(&assets, &asset_groups, cover_asset_id.as_deref());
+        let cover_assets_by_id = self.get_assets_by_ids(&unique_cover_asset_ids)?;
 
-        Ok(LessonDetail {
-            summary: LessonSummary {
-                id,
-                title,
-                aims_markdown,
-                cover_asset_id,
+        let mut summaries = Vec::with_capacity(base_rows.len());
+        for (base, chosen_cover_id) in base_rows.into_iter().zip(chosen_cover_ids) {
+            let theme_ids = theme_ids_by_lesson.remove(&base.id).unwrap_or_default();
+            let tags = tags_by_lesson.remove(&base.id).unwrap_or_default();
+            let cover_asset = chosen_cover_id.and_then(|cid| cover_assets_by_id.get(&cid).cloned());
+
+            summaries.push(LessonSummary {
+                id: base.id,
+                title: base.title,
+                aims_markdown: base.aims_markdown,
+                cover_asset_id: base.cover_asset_id,
                 cover_asset,
                 theme_ids,
                 tags,
-                created_at,
-                updated_at,
-            },
-            props,
-            assets,
-            asset_groups,
-        })
+                created_at: base.created_at,
+                updated_at: base.updated_at,
+            });
+        }
+
+        Ok(summaries)
     }
 
     fn is_asset_linked_to_lesson(
@@ -394,43 +747,6 @@ impl Vault {
             }
         }
         Ok(false)
-    }
-
-    fn resolve_lesson_cover_asset(
-        &self,
-        lesson_id: &str,
-        cover_asset_id: Option<&str>,
-    ) -> Result<Option<Asset>, VaultError> {
-        if let Some(explicit_id) = cover_asset_id {
-            if let Ok(asset) = self.get_asset(explicit_id) {
-                if self.is_asset_linked_to_lesson(lesson_id, &asset)? && asset.kind.is_visual() {
-                    return Ok(Some(asset));
-                }
-            }
-        }
-
-        let fallback_id: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT a.id
-                 FROM lesson_assets la
-                 INNER JOIN assets a ON a.id = la.asset_id
-                 WHERE la.lesson_id = ?1 AND a.kind IN ('image', 'pdf')
-                 ORDER BY la.sort_order ASC, la.created_at ASC, la.rowid ASC
-                 LIMIT 1",
-                params![lesson_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-
-        if let Some(id) = fallback_id {
-            return Ok(Some(self.get_asset(&id)?));
-        }
-
-        let linked_groups = self.list_lesson_asset_groups(lesson_id)?;
-        Ok(linked_groups
-            .into_iter()
-            .find_map(|group| group.cover_asset))
     }
 
     pub fn list_lessons(&self, input: ListLessonsInput) -> Result<Vec<LessonSummary>, VaultError> {
@@ -527,36 +843,10 @@ impl Vault {
         sql.push_str(" ORDER BY l.updated_at DESC, l.created_at DESC");
 
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(bind_values), |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-            ))
-        })?;
+        let rows = stmt.query_map(params_from_iter(bind_values), LessonBaseRow::from_row)?;
         let base_rows = rows.collect::<Result<Vec<_>, _>>()?;
 
-        let mut summaries = Vec::with_capacity(base_rows.len());
-        for (id, title, aims_markdown, cover_asset_id, created_at, updated_at) in base_rows {
-            let theme_ids = self.list_lesson_theme_ids(&id)?;
-            let cover_asset = self.resolve_lesson_cover_asset(&id, cover_asset_id.as_deref())?;
-            let tags = self.list_lesson_tags(&id)?;
-            summaries.push(LessonSummary {
-                id,
-                title,
-                aims_markdown,
-                cover_asset_id,
-                cover_asset,
-                theme_ids,
-                tags,
-                created_at,
-                updated_at,
-            });
-        }
-        Ok(summaries)
+        self.hydrate_lesson_summaries_batch(base_rows)
     }
 
     pub fn update_lesson(&self, input: UpdateLessonInput) -> Result<LessonDetail, VaultError> {
@@ -589,6 +879,7 @@ impl Vault {
         let now = Utc::now().to_rfc3339();
 
         let tx = self.conn.transaction()?;
+        ensure_themes_exist(&tx, &unique_theme_ids)?;
         tx.execute(
             "DELETE FROM lesson_themes WHERE lesson_id = ?1",
             params![lesson_id],
@@ -599,10 +890,7 @@ impl Vault {
                 params![lesson_id, theme_id],
             )?;
         }
-        tx.execute(
-            "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
-            params![now, lesson_id],
-        )?;
+        touch_lessons(&tx, &[lesson_id], &now)?;
         tx.commit()?;
 
         self.get_lesson(lesson_id)
@@ -629,6 +917,11 @@ impl Vault {
                     "Only image and PDF Assets can be set as a Lesson cover.".to_string(),
                 ));
             }
+            if target_asset.is_missing {
+                return Err(VaultError::Validation(
+                    "Missing Assets cannot be set as a Lesson cover.".to_string(),
+                ));
+            }
         }
 
         let now = Utc::now().to_rfc3339();
@@ -641,16 +934,16 @@ impl Vault {
 
     pub fn delete_lesson(&self, id: &str) -> Result<(), VaultError> {
         // Per ADR-0003, deleting a Lesson NEVER touches Asset files on disk.
-        let changed = self
-            .conn
-            .execute("DELETE FROM lessons WHERE id = ?1", params![id])?;
+        let tx = self.conn.unchecked_transaction()?;
+        let changed = tx.execute("DELETE FROM lessons WHERE id = ?1", params![id])?;
 
         if changed == 0 {
             return Err(VaultError::NotFound(format!("Lesson not found: {id}")));
         }
 
-        // Automatically prune any Tags orphaned across both Lessons and Assets
-        prune_orphan_tags(&self.conn)?;
+        // Automatically prune any Tags orphaned across Lessons, Assets, and Asset Groups
+        prune_orphan_tags(&tx)?;
+        tx.commit()?;
 
         Ok(())
     }

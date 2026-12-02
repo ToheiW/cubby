@@ -475,16 +475,7 @@ impl Vault {
         &self,
         lesson_ids: &[String],
     ) -> Result<BundleSizeEstimate, VaultError> {
-        let mut seen = HashSet::new();
-        let mut lessons = Vec::with_capacity(lesson_ids.len());
-
-        for lesson_id in lesson_ids {
-            if !seen.insert(lesson_id.as_str()) {
-                continue;
-            }
-            lessons.push(self.get_lesson(lesson_id)?);
-        }
-
+        let lessons = self.get_lessons_batch(lesson_ids, false)?;
         Ok(estimate_bundle_size_for_lessons(&lessons))
     }
 
@@ -494,13 +485,7 @@ impl Vault {
         output_dir: &Path,
         date_str: &str,
     ) -> Result<BundleExportResult, VaultError> {
-        let mut seen = HashSet::new();
-        let mut lessons = Vec::new();
-        for lesson_id in lesson_ids {
-            if seen.insert(lesson_id.as_str()) {
-                lessons.push(self.get_lesson(lesson_id)?);
-            }
-        }
+        let lessons = self.get_lessons_batch(lesson_ids, false)?;
 
         if lessons.is_empty() {
             return Err(VaultError::EmptyBundle);
