@@ -12,7 +12,7 @@ use crate::vault::assets::AssetBaseRow;
 use crate::vault::lessons::{dedup_ids, escape_like_pattern};
 use crate::vault::tags::{prune_orphan_tags, upsert_tag_in_tx};
 use crate::vault::{
-    Asset, LessonSummary, ListAssetsInput, NavSelection, Tag, Vault, VaultError,
+    Asset, LessonDetail, LessonSummary, ListAssetsInput, NavSelection, Tag, Vault, VaultError,
 };
 
 const DEFAULT_GROUP_TITLE: &str = "Untitled Group";
@@ -773,6 +773,142 @@ impl Vault {
             lessons.push(detail.summary);
         }
         Ok(lessons)
+    }
+
+    pub(super) fn list_lesson_asset_groups(
+        &self,
+        lesson_id: &str,
+    ) -> Result<Vec<AssetGroup>, VaultError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT ag.id, ag.title, ag.notes_markdown, ag.cover_asset_id, ag.created_at, ag.updated_at
+             FROM lesson_asset_groups lag
+             INNER JOIN asset_groups ag ON ag.id = lag.group_id
+             WHERE lag.lesson_id = ?1
+             ORDER BY lag.sort_order ASC, lag.created_at ASC, lag.rowid ASC",
+        )?;
+        let rows = stmt.query_map(params![lesson_id], AssetGroupBaseRow::from_row)?;
+        let base_rows = rows.collect::<Result<Vec<_>, _>>()?;
+
+        let mut groups = Vec::with_capacity(base_rows.len());
+        for base in base_rows {
+            groups.push(self.hydrate_asset_group_row(base, None)?);
+        }
+        Ok(groups)
+    }
+
+    pub fn link_asset_groups_to_lesson(
+        &mut self,
+        lesson_id: &str,
+        group_ids: &[String],
+    ) -> Result<LessonDetail, VaultError> {
+        let existing_lesson = self.get_lesson(lesson_id)?;
+        let unique_group_ids = dedup_ids(group_ids);
+        if unique_group_ids.is_empty() {
+            return Ok(existing_lesson);
+        }
+
+        let mut selected_groups = Vec::with_capacity(unique_group_ids.len());
+        for group_id in &unique_group_ids {
+            selected_groups.push(self.get_asset_group(group_id)?);
+        }
+
+        let new_cover_asset_id = if existing_lesson.summary.cover_asset.is_none() {
+            selected_groups
+                .iter()
+                .find_map(|g| g.cover_asset.as_ref().map(|a| a.id.clone()))
+        } else {
+            None
+        };
+
+        let now = Utc::now().to_rfc3339();
+        let tx = self.conn.transaction()?;
+        let mut next_sort: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM lesson_asset_groups WHERE lesson_id = ?1",
+            params![lesson_id],
+            |row| row.get(0),
+        )?;
+
+        let mut changed = false;
+        for group_id in &unique_group_ids {
+            let inserted = tx.execute(
+                "INSERT OR IGNORE INTO lesson_asset_groups (lesson_id, group_id, sort_order, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![lesson_id, group_id, next_sort, now],
+            )?;
+            if inserted > 0 {
+                next_sort += 1;
+                changed = true;
+            }
+
+            // Replace any redundant individual member links in this Lesson with the single group link
+            // while leaving lessons.cover_asset_id intact if it points to a visual member of this group.
+            let removed_redundant = tx.execute(
+                "DELETE FROM lesson_assets
+                 WHERE lesson_id = ?1
+                   AND asset_id IN (SELECT id FROM assets WHERE group_id = ?2)",
+                params![lesson_id, group_id],
+            )?;
+            if removed_redundant > 0 {
+                changed = true;
+            }
+        }
+
+        if let Some(ref cover_id) = new_cover_asset_id {
+            tx.execute(
+                "UPDATE lessons SET cover_asset_id = ?1, updated_at = ?2 WHERE id = ?3",
+                params![cover_id, now, lesson_id],
+            )?;
+        } else if changed {
+            tx.execute(
+                "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
+                params![now, lesson_id],
+            )?;
+        }
+
+        tx.commit()?;
+
+        self.get_lesson(lesson_id)
+    }
+
+    pub fn unlink_asset_group_from_lesson(
+        &mut self,
+        lesson_id: &str,
+        group_id: &str,
+    ) -> Result<LessonDetail, VaultError> {
+        let existing_lesson = self.get_lesson(lesson_id)?;
+        let should_clear_cover = match existing_lesson.summary.cover_asset_id.as_deref() {
+            Some(cover_id) => {
+                let belongs_to_group = existing_lesson
+                    .asset_groups
+                    .iter()
+                    .find(|g| g.id == group_id)
+                    .is_some_and(|g| g.assets.iter().any(|a| a.id == cover_id));
+                let is_directly_linked = existing_lesson.assets.iter().any(|a| a.id == cover_id);
+                belongs_to_group && !is_directly_linked
+            }
+            None => false,
+        };
+
+        let now = Utc::now().to_rfc3339();
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM lesson_asset_groups WHERE lesson_id = ?1 AND group_id = ?2",
+            params![lesson_id, group_id],
+        )?;
+        if should_clear_cover {
+            tx.execute(
+                "UPDATE lessons SET cover_asset_id = NULL, updated_at = ?1 WHERE id = ?2",
+                params![now, lesson_id],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE lessons SET updated_at = ?1 WHERE id = ?2",
+                params![now, lesson_id],
+            )?;
+        }
+        tx.commit()?;
+
+        self.get_lesson(lesson_id)
     }
 
     pub fn list_asset_groups(&self, input: ListAssetsInput) -> Result<Vec<AssetGroup>, VaultError> {

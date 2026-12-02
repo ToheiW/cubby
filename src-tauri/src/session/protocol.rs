@@ -382,7 +382,7 @@ pub enum VaultMutation {
         asset_id: String,
     },
 
-    // Asset Groups (10)
+    // Asset Groups (12)
     #[serde(rename_all = "camelCase")]
     CreateAssetGroup {
         #[serde(default)]
@@ -433,6 +433,16 @@ pub enum VaultMutation {
     DeleteAssetGroup {
         group_id: String,
         delete_assets: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    LinkAssetGroupsToLesson {
+        lesson_id: String,
+        group_ids: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    UnlinkAssetGroupFromLesson {
+        lesson_id: String,
+        group_id: String,
     },
 
     // Bundle (1)
@@ -563,7 +573,7 @@ pub enum VaultMutationReply {
         data: (),
     },
 
-    // Asset Groups (10)
+    // Asset Groups (12)
     #[serde(rename_all = "camelCase")]
     CreateAssetGroup {
         data: AssetGroup,
@@ -603,6 +613,14 @@ pub enum VaultMutationReply {
     #[serde(rename_all = "camelCase")]
     DeleteAssetGroup {
         data: (),
+    },
+    #[serde(rename_all = "camelCase")]
+    LinkAssetGroupsToLesson {
+        data: LessonDetail,
+    },
+    #[serde(rename_all = "camelCase")]
+    UnlinkAssetGroupFromLesson {
+        data: LessonDetail,
     },
 
     // Bundle (1)

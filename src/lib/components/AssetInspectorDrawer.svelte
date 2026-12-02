@@ -52,7 +52,9 @@
 
   const activeLesson = $derived(vaultStore.activeLesson);
   const canSetAsCoverInActiveLesson = $derived(
-    activeLesson !== null && activeLesson.assets.some((a) => a.id === asset.id)
+    activeLesson !== null &&
+      (activeLesson.assets.some((a) => a.id === asset.id) ||
+        activeLesson.assetGroups.some((g) => g.assets.some((a) => a.id === asset.id)))
   );
   const isCoverInActiveLesson = $derived(
     activeLesson !== null && activeLesson.coverAsset?.id === asset.id

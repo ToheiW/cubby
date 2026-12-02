@@ -838,7 +838,16 @@ impl Vault {
 
         let mut selected_assets = Vec::with_capacity(unique_asset_ids.len());
         for asset_id in &unique_asset_ids {
-            selected_assets.push(self.get_asset(asset_id)?);
+            let asset = self.get_asset(asset_id)?;
+            let covered_by_linked_group = asset.group_id.as_deref().is_some_and(|gid| {
+                existing_lesson.asset_groups.iter().any(|g| g.id == gid)
+            });
+            if !covered_by_linked_group {
+                selected_assets.push(asset);
+            }
+        }
+        if selected_assets.is_empty() {
+            return Ok(existing_lesson);
         }
 
         let new_cover_asset_id = if existing_lesson.summary.cover_asset.is_none() {
@@ -859,11 +868,11 @@ impl Vault {
         )?;
 
         let mut linked_any = false;
-        for asset_id in &unique_asset_ids {
+        for asset in &selected_assets {
             let inserted = tx.execute(
                 "INSERT OR IGNORE INTO lesson_assets (lesson_id, asset_id, sort_order, created_at)
                  VALUES (?1, ?2, ?3, ?4)",
-                params![lesson_id, asset_id, next_sort, now],
+                params![lesson_id, asset.id, next_sort, now],
             )?;
             if inserted > 0 {
                 next_sort += 1;
@@ -1248,6 +1257,7 @@ mod tests {
             let created = vault
                 .create_lesson_from_assets(CreateLessonFromAssetsInput {
                     asset_ids: vec![text_asset.id.clone(), pdf_asset.id.clone()],
+                    asset_group_ids: vec![],
                     theme_ids: None,
                 })
                 .expect("create lesson from assets");
