@@ -4,11 +4,11 @@
 
 **Blocked by:** 01: Transactional Vault snapshot and GetAssetPickerItems query
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] `VaultStore` replaces `listAssetsForPicker`, `listAssetLibraryItemsForPicker`, and `listScopedAssetTagsForPicker` with a single `queryAssetPicker` method backed by `GetAssetPickerItems` (returning empty `{ scopedTags, effectiveTagIds, items }` when no **Vault** is active).
-- [ ] `AssetFilterBar` accepts optional props (`showGroupsFilter`, `showUnusedToggle`, `hasExtraActiveFilters`, `embedded`) with defaults that preserve existing main-canvas behavior unchanged.
-- [ ] `LinkExistingAssetModal` replaces its two query props, two reactive `$effect` loops, and two request counters with one `onQueryPicker` callback, an `includeGroups` prop (default `true`), and one request counter, synchronizing server-pruned `effectiveTagIds` back into modal state without triggering a redundant second IPC round-trip.
-- [ ] `LinkExistingAssetModal` embeds `AssetFilterBar` with `showGroupsFilter={includeGroups}`, `showUnusedToggle={false}`, `hasExtraActiveFilters` reflecting active search text, and `embedded={true}`, so clicking **Clear filters** resets search, kind, and **Tag** filters together.
-- [ ] **Lesson** linking passes `includeGroups={true}` (exposing the **Groups** kind pill and returning **Assets** + **Asset Groups**), while **Asset Group** member adding passes `includeGroups={false}` (hiding the **Groups** kind pill and excluding **Asset Groups** from both results and scoped **Tag** pills).
-- [ ] Frontend integration tests over the real Rust bridge verify both picker workflows, single-query stale-**Tag** pruning on **Theme** scope switch, **Groups** pill visibility/filtering, and **Clear filters** behavior, and the full test suite passes green.
+- [x] `VaultStore` replaces `listAssetsForPicker`, `listAssetLibraryItemsForPicker`, and `listScopedAssetTagsForPicker` with a single `queryAssetPicker` method backed by `GetAssetPickerItems` (returning empty `{ scopedTags, effectiveTagIds, items }` when no **Vault** is active).
+- [x] `AssetFilterBar` accepts optional props (`showGroupsFilter`, `showUnusedToggle`, `hasExtraActiveFilters`, `embedded`) with defaults that preserve existing main-canvas behavior unchanged.
+- [x] `LinkExistingAssetModal` replaces its two query props, two reactive `$effect` loops, and two request counters with one `onQueryPicker` callback, an `includeGroups` prop (default `true`), and one request counter, synchronizing server-pruned `effectiveTagIds` back into modal state without triggering a redundant second IPC round-trip.
+- [x] `LinkExistingAssetModal` embeds `AssetFilterBar` with `showGroupsFilter={includeGroups}`, `showUnusedToggle={false}`, `hasExtraActiveFilters` reflecting active search text, and `embedded={true}`, so clicking **Clear filters** resets search, kind, and **Tag** filters together.
+- [x] **Lesson** linking passes `includeGroups={true}` (exposing the **Groups** kind pill and returning **Assets** + **Asset Groups**), while **Asset Group** member adding passes `includeGroups={false}` (hiding the **Groups** kind pill and excluding **Asset Groups** from both results and scoped **Tag** pills).
+- [x] Frontend integration tests over the real Rust bridge verify both picker workflows, single-query stale-**Tag** pruning on **Theme** scope switch, **Groups** pill visibility/filtering, and **Clear filters** behavior, and the full test suite passes green.

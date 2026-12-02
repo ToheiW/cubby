@@ -4,11 +4,11 @@
 
 **Blocked by:** 03: Prune unused VaultQuery variants and migrate frontend tests
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] The 8 shallow `VaultSession` submodules (`themes`, `lessons`, `tags`, `props`, `assets`, `asset_groups`, `bundle`, `snapshot`) are deleted, leaving `VaultSession` with only its core dispatch module, lifecycle module, and wire protocol module.
-- [ ] `VaultSession` dispatches all 6 `VaultQuery` variants and all `VaultMutation` variants directly to `Vault` via `with_vault` (with the small **Bundle** export helper applying `export_date_override` and `export_dir` in the core session module).
-- [ ] Every existing domain test in `VaultSession` is audited against `Vault` domain unit tests before removal so zero unique domain edge-case coverage is lost (relocating any unique edge-case assertion into `Vault` tests if found).
-- [ ] `VaultSession` unit tests cover session-owned responsibilities concisely: startup (`None`, `Opened`, `Missing`, `Error`), create/open/switch active **Vault**, `NoActiveVault` guard, `export_date_override` / `export_dir` **Bundle** export, `resolve_asset_path`, and representative `execute()` wire round-trips across session, all 6 queries, and mutations.
-- [ ] The `Rust backend modules` section of `AGENTS.md` removes `src-tauri/src/session/` from the domain-split list while preserving `src-tauri/src/tauri_cmd/` and `src-tauri/src/vault/`.
-- [ ] Full Rust and frontend checks (`cargo test`, `pnpm check`, `pnpm test`) pass green.
+- [x] The 8 shallow `VaultSession` submodules (`themes`, `lessons`, `tags`, `props`, `assets`, `asset_groups`, `bundle`, `snapshot`) are deleted, leaving `VaultSession` with only its core dispatch module, lifecycle module, and wire protocol module.
+- [x] `VaultSession` dispatches all 6 `VaultQuery` variants and all `VaultMutation` variants directly to `Vault` via `with_vault` (with the small **Bundle** export helper applying `export_date_override` and `export_dir` in the core session module).
+- [x] Every existing domain test in `VaultSession` is audited against `Vault` domain unit tests before removal so zero unique domain edge-case coverage is lost (relocating any unique edge-case assertion into `Vault` tests if found).
+- [x] `VaultSession` unit tests cover session-owned responsibilities concisely: startup (`None`, `Opened`, `Missing`, `Error`), create/open/switch active **Vault**, `NoActiveVault` guard, `export_date_override` / `export_dir` **Bundle** export, `resolve_asset_path`, and representative `execute()` wire round-trips across session, all 6 queries, and mutations.
+- [x] The `Rust backend modules` section of `AGENTS.md` removes `src-tauri/src/session/` from the domain-split list while preserving `src-tauri/src/tauri_cmd/` and `src-tauri/src/vault/`.
+- [x] Full Rust and frontend checks (`cargo test`, `pnpm check`, `pnpm test`) pass green.

@@ -1,6 +1,6 @@
 # Collapse VaultSession Pass-Throughs, Move Snapshot Assembly into Vault, and Unify the Asset Picker Query — Specification
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
