@@ -634,90 +634,67 @@ impl Vault {
         filter: NavSelection,
         include_groups: bool,
     ) -> Result<Vec<Tag>, VaultError> {
-        let (sql, bind_values): (&str, Vec<Value>) = match (filter, include_groups) {
-            (NavSelection::All, true) => (
-                "SELECT id, name, created_at FROM (
-                    SELECT t.id, t.name, t.created_at
-                    FROM tags t
-                    INNER JOIN asset_tags atag ON atag.tag_id = t.id
-                    INNER JOIN assets a ON a.id = atag.asset_id
-                    WHERE a.group_id IS NULL
-                    UNION
-                    SELECT t.id, t.name, t.created_at
-                    FROM tags t
-                    INNER JOIN asset_group_tags agtag ON agtag.tag_id = t.id
-                 )
-                 ORDER BY name COLLATE NOCASE ASC, created_at ASC",
+        let (standalone_sql, group_sql, bind_values): (&str, &str, Vec<Value>) = match filter {
+            NavSelection::All => (
+                "SELECT t.id, t.name, t.created_at
+                 FROM tags t
+                 INNER JOIN asset_tags atag ON atag.tag_id = t.id
+                 INNER JOIN assets a ON a.id = atag.asset_id
+                 WHERE a.group_id IS NULL",
+                "SELECT t.id, t.name, t.created_at
+                 FROM tags t
+                 INNER JOIN asset_group_tags agtag ON agtag.tag_id = t.id",
                 vec![],
             ),
-            (NavSelection::All, false) => (
-                "SELECT DISTINCT t.id, t.name, t.created_at
+            NavSelection::Unassigned => (
+                "SELECT t.id, t.name, t.created_at
                  FROM tags t
                  INNER JOIN asset_tags atag ON atag.tag_id = t.id
                  INNER JOIN assets a ON a.id = atag.asset_id
                  WHERE a.group_id IS NULL
-                 ORDER BY t.name COLLATE NOCASE ASC, t.created_at ASC",
+                   AND NOT EXISTS (SELECT 1 FROM asset_themes at WHERE at.asset_id = a.id)",
+                "SELECT t.id, t.name, t.created_at
+                 FROM tags t
+                 INNER JOIN asset_group_tags agtag ON agtag.tag_id = t.id
+                 INNER JOIN asset_groups ag ON ag.id = agtag.group_id
+                 WHERE NOT EXISTS (SELECT 1 FROM asset_group_themes agt WHERE agt.group_id = ag.id)",
                 vec![],
             ),
-            (NavSelection::Unassigned, true) => (
-                "SELECT id, name, created_at FROM (
-                    SELECT t.id, t.name, t.created_at
-                    FROM tags t
-                    INNER JOIN asset_tags atag ON atag.tag_id = t.id
-                    INNER JOIN assets a ON a.id = atag.asset_id
-                    WHERE a.group_id IS NULL
-                      AND NOT EXISTS (SELECT 1 FROM asset_themes at WHERE at.asset_id = a.id)
-                    UNION
-                    SELECT t.id, t.name, t.created_at
-                    FROM tags t
-                    INNER JOIN asset_group_tags agtag ON agtag.tag_id = t.id
-                    INNER JOIN asset_groups ag ON ag.id = agtag.group_id
-                    WHERE NOT EXISTS (SELECT 1 FROM asset_group_themes agt WHERE agt.group_id = ag.id)
-                 )
-                 ORDER BY name COLLATE NOCASE ASC, created_at ASC",
-                vec![],
-            ),
-            (NavSelection::Unassigned, false) => (
-                "SELECT DISTINCT t.id, t.name, t.created_at
+            NavSelection::Theme { theme_id } => (
+                "SELECT t.id, t.name, t.created_at
                  FROM tags t
                  INNER JOIN asset_tags atag ON atag.tag_id = t.id
                  INNER JOIN assets a ON a.id = atag.asset_id
                  WHERE a.group_id IS NULL
-                   AND NOT EXISTS (SELECT 1 FROM asset_themes at WHERE at.asset_id = a.id)
-                 ORDER BY t.name COLLATE NOCASE ASC, t.created_at ASC",
-                vec![],
-            ),
-            (NavSelection::Theme { theme_id }, true) => (
-                "SELECT id, name, created_at FROM (
-                    SELECT t.id, t.name, t.created_at
-                    FROM tags t
-                    INNER JOIN asset_tags atag ON atag.tag_id = t.id
-                    INNER JOIN assets a ON a.id = atag.asset_id
-                    WHERE a.group_id IS NULL
-                      AND EXISTS (SELECT 1 FROM asset_themes at WHERE at.asset_id = a.id AND at.theme_id = ?1)
-                    UNION
-                    SELECT t.id, t.name, t.created_at
-                    FROM tags t
-                    INNER JOIN asset_group_tags agtag ON agtag.tag_id = t.id
-                    INNER JOIN asset_groups ag ON ag.id = agtag.group_id
-                    WHERE EXISTS (SELECT 1 FROM asset_group_themes agt WHERE agt.group_id = ag.id AND agt.theme_id = ?1)
-                 )
-                 ORDER BY name COLLATE NOCASE ASC, created_at ASC",
-                vec![Value::Text(theme_id)],
-            ),
-            (NavSelection::Theme { theme_id }, false) => (
-                "SELECT DISTINCT t.id, t.name, t.created_at
+                   AND EXISTS (SELECT 1 FROM asset_themes at WHERE at.asset_id = a.id AND at.theme_id = ?1)",
+                "SELECT t.id, t.name, t.created_at
                  FROM tags t
-                 INNER JOIN asset_tags atag ON atag.tag_id = t.id
-                 INNER JOIN assets a ON a.id = atag.asset_id
-                 WHERE a.group_id IS NULL
-                   AND EXISTS (SELECT 1 FROM asset_themes at WHERE at.asset_id = a.id AND at.theme_id = ?1)
-                 ORDER BY t.name COLLATE NOCASE ASC, t.created_at ASC",
+                 INNER JOIN asset_group_tags agtag ON agtag.tag_id = t.id
+                 INNER JOIN asset_groups ag ON ag.id = agtag.group_id
+                 WHERE EXISTS (SELECT 1 FROM asset_group_themes agt WHERE agt.group_id = ag.id AND agt.theme_id = ?1)",
                 vec![Value::Text(theme_id)],
             ),
         };
 
-        let mut stmt = self.conn.prepare(sql)?;
+        let sql = if include_groups {
+            format!(
+                "SELECT id, name, created_at FROM (
+                    {standalone_sql}
+                    UNION
+                    {group_sql}
+                 )
+                 ORDER BY name COLLATE NOCASE ASC, created_at ASC"
+            )
+        } else {
+            format!(
+                "SELECT DISTINCT id, name, created_at FROM (
+                    {standalone_sql}
+                 )
+                 ORDER BY name COLLATE NOCASE ASC, created_at ASC"
+            )
+        };
+
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(bind_values), |row| {
             Ok(Tag {
                 id: row.get(0)?,
