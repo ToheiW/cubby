@@ -118,6 +118,7 @@ struct CreateAssetInput {
     pub theme_ids: Vec<String>,
     pub tag_names: Vec<String>,
     pub lesson_id: Option<String>,
+    pub group_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -156,6 +157,9 @@ pub struct CreateTextAssetInput {
     #[serde(default)]
     #[specta(optional)]
     pub lesson_id: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub group_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -373,14 +377,26 @@ impl Vault {
         let unique_theme_ids = dedup_ids(&input.theme_ids);
 
         let tx = self.conn.transaction()?;
+        let group_sort_order: i64 = if let Some(ref group_id) = input.group_id {
+            tx.query_row(
+                "SELECT COALESCE(MAX(group_sort_order) + 1, 0) FROM assets WHERE group_id = ?1",
+                params![group_id],
+                |row| row.get(0),
+            )?
+        } else {
+            0
+        };
+
         tx.execute(
             "INSERT INTO assets (
-                id, title, notes_markdown, filename, relative_path,
+                id, group_id, group_sort_order, title, notes_markdown, filename, relative_path,
                 mime_type, kind, size_bytes, created_at, updated_at
              )
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 id,
+                input.group_id,
+                group_sort_order,
                 title,
                 input.notes_markdown,
                 filename,
@@ -393,23 +409,30 @@ impl Vault {
             ],
         )?;
 
-        for theme_id in &unique_theme_ids {
+        if let Some(ref group_id) = input.group_id {
             tx.execute(
-                "INSERT OR IGNORE INTO asset_themes (asset_id, theme_id) VALUES (?1, ?2)",
-                params![id, theme_id],
+                "UPDATE asset_groups SET updated_at = ?1 WHERE id = ?2",
+                params![now, group_id],
             )?;
-        }
-
-        for raw_tag_name in &input.tag_names {
-            let trimmed_tag = raw_tag_name.trim();
-            if trimmed_tag.is_empty() {
-                continue;
+        } else {
+            for theme_id in &unique_theme_ids {
+                tx.execute(
+                    "INSERT OR IGNORE INTO asset_themes (asset_id, theme_id) VALUES (?1, ?2)",
+                    params![id, theme_id],
+                )?;
             }
-            let tag_id = upsert_tag_in_tx(&tx, trimmed_tag, &now)?;
-            tx.execute(
-                "INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) VALUES (?1, ?2)",
-                params![id, tag_id],
-            )?;
+
+            for raw_tag_name in &input.tag_names {
+                let trimmed_tag = raw_tag_name.trim();
+                if trimmed_tag.is_empty() {
+                    continue;
+                }
+                let tag_id = upsert_tag_in_tx(&tx, trimmed_tag, &now)?;
+                tx.execute(
+                    "INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) VALUES (?1, ?2)",
+                    params![id, tag_id],
+                )?;
+            }
         }
 
         if let Some(ref lesson_id) = input.lesson_id {
@@ -444,12 +467,24 @@ impl Vault {
                 "Asset title cannot be empty.".to_string(),
             ));
         }
+        if input.group_id.is_some() && input.lesson_id.is_some() {
+            return Err(VaultError::Validation(
+                "Cannot create a Text Asset in both a Lesson and an Asset Group at the same time."
+                    .to_string(),
+            ));
+        }
 
-        let resolved_theme_ids = if let Some(ref lesson_id) = input.lesson_id {
+        let (resolved_theme_ids, resolved_tag_names) = if let Some(ref group_id) = input.group_id {
+            let _ = self.get_asset_group(group_id)?;
+            (Vec::new(), Vec::new())
+        } else if let Some(ref lesson_id) = input.lesson_id {
             let lesson = self.get_lesson(lesson_id)?;
-            input.theme_ids.unwrap_or(lesson.summary.theme_ids)
+            (
+                input.theme_ids.unwrap_or(lesson.summary.theme_ids),
+                input.tag_names,
+            )
         } else {
-            input.theme_ids.unwrap_or_default()
+            (input.theme_ids.unwrap_or_default(), input.tag_names)
         };
 
         self.insert_asset(CreateAssetInput {
@@ -462,8 +497,9 @@ impl Vault {
             kind: AssetKind::Text,
             size_bytes: 0,
             theme_ids: resolved_theme_ids,
-            tag_names: input.tag_names,
+            tag_names: resolved_tag_names,
             lesson_id: input.lesson_id,
+            group_id: input.group_id,
         })
     }
 
@@ -1223,6 +1259,7 @@ mod tests {
                     theme_ids: Some(vec![]),
                     tag_names: vec![],
                     lesson_id: None,
+                    group_id: None,
                 })
                 .expect("create text asset");
 
@@ -1380,6 +1417,7 @@ mod tests {
             theme_ids: Some(vec![]),
             tag_names: vec![],
             lesson_id: None,
+            group_id: None,
         });
         assert!(matches!(blank_err, Err(VaultError::Validation(_))));
 
@@ -1395,6 +1433,7 @@ mod tests {
                     "game".to_string(),
                 ],
                 lesson_id: None,
+                group_id: None,
             })
             .expect("create standalone text asset");
 
@@ -1431,6 +1470,7 @@ mod tests {
                 theme_ids: None,
                 tag_names: vec!["GAME".to_string(), "Warmup".to_string()],
                 lesson_id: Some(lesson.summary.id.clone()),
+                group_id: None,
             })
             .expect("create lesson text asset");
 
@@ -1449,6 +1489,7 @@ mod tests {
                 theme_ids: Some(vec![]),
                 tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
+                group_id: None,
             })
             .expect("create explicit-empty-themes text asset");
         assert!(explicit_empty.theme_ids.is_empty());
@@ -1552,6 +1593,7 @@ mod tests {
                     theme_ids: Some(vec![christmas.id.clone()]),
                     tag_names: vec![],
                     lesson_id: None,
+                    group_id: None,
                 })
                 .expect("create text asset");
             let updated_text = vault
@@ -1736,6 +1778,7 @@ mod tests {
                 theme_ids: None,
                 tag_names: vec!["TextOnlyTag".to_string()],
                 lesson_id: Some(lesson_b.summary.id.clone()),
+                group_id: None,
             })
             .expect("create text asset");
         let trash_count_before = fake_trash.trashed_paths().len();
@@ -1790,6 +1833,7 @@ mod tests {
                     theme_ids: vec![],
                     tag_names: vec![],
                     lesson_id: None,
+                    group_id: None,
                     move_originals: false,
                 })
                 .expect("import files");
@@ -1802,6 +1846,7 @@ mod tests {
                     theme_ids: None,
                     tag_names: vec![],
                     lesson_id: None,
+                    group_id: None,
                 })
                 .expect("create text asset");
 
@@ -1940,6 +1985,7 @@ mod tests {
             theme_ids: vec![],
             tag_names: vec![],
             lesson_id: Some(lesson.summary.id.clone()),
+            group_id: None,
         });
         assert!(matches!(blank_name, Err(VaultError::Validation(_))));
 
@@ -1955,6 +2001,7 @@ mod tests {
             theme_ids: vec![],
             tag_names: vec![],
             lesson_id: None,
+            group_id: None,
         });
         assert!(matches!(text_with_file, Err(VaultError::Validation(_))));
 
@@ -1970,6 +2017,7 @@ mod tests {
             theme_ids: vec![],
             tag_names: vec![],
             lesson_id: Some("nonexistent-lesson".to_string()),
+            group_id: None,
         });
         assert!(matches!(missing_lesson, Err(VaultError::Sqlite(_))));
     }
@@ -2018,6 +2066,7 @@ mod tests {
                 theme_ids: vec![christmas.id.clone()],
                 tag_names: vec!["Worksheet".to_string(), "craft".to_string()],
                 lesson_id: None,
+                group_id: None,
                 move_originals: false,
             })
             .expect("import xmas pdf");
@@ -2028,6 +2077,7 @@ mod tests {
                 theme_ids: Some(vec![christmas.id.clone()]),
                 tag_names: vec!["Game".to_string(), "craft".to_string()],
                 lesson_id: None,
+                group_id: None,
             })
             .expect("create xmas text");
         vault
@@ -2036,6 +2086,7 @@ mod tests {
                 theme_ids: vec![weather.id.clone()],
                 tag_names: vec!["Song".to_string()],
                 lesson_id: None,
+                group_id: None,
                 move_originals: false,
             })
             .expect("import weather audio");
@@ -2046,6 +2097,7 @@ mod tests {
                 theme_ids: Some(vec![]),
                 tag_names: vec!["Draft".to_string()],
                 lesson_id: None,
+                group_id: None,
             })
             .expect("create unassigned text");
 
@@ -2122,6 +2174,7 @@ mod tests {
                 theme_ids: vec![christmas.id.clone()],
                 tag_names: vec!["Craft".to_string(), "Preschool".to_string()],
                 lesson_id: Some(lesson.summary.id.clone()),
+                group_id: None,
                 move_originals: false,
             })
             .expect("import pdf_linked")
@@ -2143,6 +2196,7 @@ mod tests {
                 theme_ids: Some(vec![christmas.id.clone()]),
                 tag_names: vec!["Craft".to_string(), "Game_Indoor".to_string()],
                 lesson_id: None,
+                group_id: None,
             })
             .expect("create text_unused");
 
@@ -2153,6 +2207,7 @@ mod tests {
                 theme_ids: vec![weather.id.clone()],
                 tag_names: vec!["Preschool".to_string()],
                 lesson_id: None,
+                group_id: None,
                 move_originals: false,
             })
             .expect("import img_weather")
@@ -2296,6 +2351,7 @@ mod tests {
                 theme_ids: Some(vec![]),
                 tag_names: vec![],
                 lesson_id: None,
+                group_id: None,
             })
             .expect("create text");
         let imported = vault
@@ -2396,6 +2452,7 @@ mod tests {
                 theme_ids: vec![christmas.id.clone()],
                 tag_names: vec!["Craft".to_string()],
                 lesson_id: None,
+                group_id: None,
                 move_originals: false,
             })
             .expect("import a1")
@@ -2408,6 +2465,7 @@ mod tests {
                 theme_ids: Some(vec![]),
                 tag_names: vec![],
                 lesson_id: None,
+                group_id: None,
             })
             .expect("create a2");
 
@@ -2503,6 +2561,7 @@ mod tests {
                 theme_ids: Some(vec![]),
                 tag_names: vec![],
                 lesson_id: None,
+                group_id: None,
             })
             .expect("create asset");
 

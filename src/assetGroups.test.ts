@@ -285,3 +285,254 @@ describe('Asset Groups — Tracer Bullet (Create, Display & Inspect)', () => {
     expect(within(groupDrawer).getByLabelText(/asset group title/i)).toHaveValue('Snowman Craft');
   });
 });
+
+describe('Asset Groups — Add, Import, Finder-Drop & Create Text Assets (Ticket 02)', () => {
+  it('adds standalone Assets to an existing group via selection bar Add to Group… and Inspector Add Existing Assets… while preserving Lesson links', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'AddExistingVault',
+      seed: {
+        themes: [
+          { key: 'winter', name: 'Winter', icon: 'snowflake', color: 'sky' },
+          { key: 'art', name: 'Art', icon: 'palette', color: 'rose' },
+        ],
+        lessons: [{ key: 'older', title: 'Older Winter Lesson', themeKeys: ['winter'] }],
+        fileAssets: [
+          {
+            key: 'base',
+            filename: 'base.pdf',
+            title: 'Base Template',
+            themeKeys: ['winter'],
+            tagNames: ['Craft'],
+          },
+          {
+            key: 'hat',
+            filename: 'hat.pdf',
+            title: 'Hat Cutout',
+            themeKeys: ['art'],
+            tagNames: ['ExtraTag'],
+            lessonKeys: ['older'],
+          },
+          {
+            key: 'scarf',
+            filename: 'scarf.png',
+            title: 'Scarf Photo',
+            themeKeys: ['winter'],
+          },
+        ],
+      },
+    });
+
+    const snowmanGroup = await ctx.bridge.mutate({
+      op: 'createAssetGroup',
+      input: {
+        title: 'Snowman Craft',
+        assetIds: [ctx.assets.base.id],
+      },
+    });
+    const reindeerGroup = await ctx.bridge.mutate({
+      op: 'createAssetGroup',
+      input: {
+        title: 'Reindeer Craft',
+        assetIds: [],
+      },
+    });
+
+    await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
+    await screen.findByText('Hat Cutout');
+    await screen.findByText('Scarf Photo');
+
+    // Selecting 1 standalone Asset enables Add to Group… (while Group requires 2+)
+    await user.click(screen.getByRole('checkbox', { name: /select hat cutout/i }));
+    const selectionBar = await screen.findByTestId('asset-selection-bar');
+    expect(within(selectionBar).queryByRole('button', { name: /^group$/i })).not.toBeInTheDocument();
+    expect(within(selectionBar).getByRole('button', { name: /add to group/i })).toBeInTheDocument();
+
+    // Selecting an Asset Group hides Add to Group…
+    await user.click(screen.getByRole('checkbox', { name: /select reindeer craft/i }));
+    expect(within(selectionBar).queryByRole('button', { name: /add to group/i })).not.toBeInTheDocument();
+    // Unselect the group so only Hat Cutout is selected
+    await user.click(screen.getByRole('checkbox', { name: /select reindeer craft/i }));
+
+    await user.click(within(selectionBar).getByRole('button', { name: /add to group/i }));
+
+    // Searchable picker of existing Asset Groups opens
+    const pickerDialog = await screen.findByRole('dialog', { name: /add to group/i });
+    const searchInput = within(pickerDialog).getByRole('searchbox', { name: /search asset groups/i });
+    await user.type(searchInput, 'Snowman');
+    expect(within(pickerDialog).queryByText('Reindeer Craft')).not.toBeInTheDocument();
+    await user.click(within(pickerDialog).getByRole('button', { name: /snowman craft/i }));
+
+    // Hat Cutout disappears from top-level Grid and Snowman Craft updates to 2 items
+    await waitFor(() => {
+      expect(screen.queryByTestId(`asset-card-${ctx.assets.hat.id}`)).not.toBeInTheDocument();
+    });
+    const groupCard = await screen.findByTestId(`asset-group-card-${snowmanGroup.id}`);
+    expect(within(groupCard).getByText(/group · 2/i)).toBeInTheDocument();
+
+    // Verify member-level Themes/Tags were cleared and pre-existing Lesson link is untouched
+    const olderLesson = await ctx.vault.query({ op: 'getLesson', id: ctx.lessons.older.id });
+    expect(olderLesson.assets.map((a) => a.id)).toEqual([ctx.assets.hat.id]);
+
+    // Open Snowman Craft Inspector and add Scarf Photo via Add Existing Assets…
+    await user.click(within(groupCard).getByRole('button', { name: /inspect snowman craft/i }));
+    const groupDrawer = await screen.findByTestId('asset-group-inspector-drawer');
+
+    await user.click(within(groupDrawer).getByRole('button', { name: /add existing assets/i }));
+    const existingPicker = await screen.findByRole('dialog', { name: /add existing assets/i });
+
+    const assetSearch = within(existingPicker).getByRole('searchbox', { name: /search assets/i });
+    await user.type(assetSearch, 'Scarf');
+    await user.click(await within(existingPicker).findByRole('checkbox', { name: /select scarf photo/i }));
+    await user.click(within(existingPicker).getByRole('button', { name: /add 1 asset/i }));
+
+    // Scarf Photo is appended to the end of Snowman Craft's member list
+    await waitFor(() => {
+      const membersList = within(groupDrawer).getByTestId('group-inspector-members');
+      const labels = within(membersList)
+        .getAllByRole('button')
+        .map((btn) => btn.getAttribute('aria-label'));
+      expect(labels).toEqual([
+        'Inspect Base Template',
+        'Inspect Hat Cutout',
+        'Inspect Scarf Photo',
+      ]);
+    });
+    expect(reindeerGroup.id).toBeTruthy();
+  });
+
+  it('imports files via Inspector Add Files split button (Copy + opt-in trash & ⌘ Move) and creates Text Assets inside the group', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'InspectorImportVault',
+    });
+
+    const copyFile = await ctx.createFixtureFile('cutout.pdf', { content: '%PDF-1.4 cutout' });
+    const moveFile = await ctx.createFixtureFile('example.png', { content: 'png-bytes' });
+
+    const group = await ctx.bridge.mutate({
+      op: 'createAssetGroup',
+      input: { title: 'Snowman Craft' },
+    });
+
+    await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
+    const groupCard = await screen.findByTestId(`asset-group-card-${group.id}`);
+    await user.click(within(groupCard).getByRole('button', { name: /inspect snowman craft/i }));
+
+    const groupDrawer = await screen.findByTestId('asset-group-inspector-drawer');
+
+    // 1. Add Files in default Copy mode -> imports into group & shows opt-in trash toast
+    ctx.shell.queueFileResponse([copyFile]);
+    await user.click(within(groupDrawer).getByRole('button', { name: /^add files$/i }));
+
+    await waitFor(() => {
+      const members = within(groupDrawer).getByTestId('group-inspector-members');
+      expect(within(members).getByText('cutout.pdf')).toBeInTheDocument();
+    });
+
+    // Opt-in trash toast appears; clicking it trashes the original
+    const trashBtn = await screen.findByRole('button', { name: /move originals to trash/i });
+    await user.click(trashBtn);
+    await waitFor(async () => {
+      expect((await ctx.trashedPaths()).length).toBe(1);
+    });
+
+    // 2. Add Files via split menu in Move mode -> imports & immediately trashes original
+    ctx.shell.queueFileResponse([moveFile]);
+    await user.click(within(groupDrawer).getByRole('button', { name: /more file import options/i }));
+    await user.click(
+      within(groupDrawer).getByRole('menuitem', { name: /move files into vault/i })
+    );
+
+    await waitFor(() => {
+      const members = within(groupDrawer).getByTestId('group-inspector-members');
+      expect(within(members).getByText('example.png')).toBeInTheDocument();
+    });
+    expect(await screen.findByTestId('import-move-toast')).toBeInTheDocument();
+    expect((await ctx.trashedPaths()).length).toBe(2);
+
+    // Verify files live at standard asset-scoped disk paths and do NOT leak to top-level standalone list
+    const updatedGroup = await ctx.vault.query({ op: 'getAssetGroup', id: group.id });
+    expect(updatedGroup.assets.map((a) => a.filename)).toEqual(['cutout.pdf', 'example.png']);
+    for (const member of updatedGroup.assets) {
+      expect(member.relativePath).toBe(`assets/${member.id}/${member.filename}`);
+    }
+    expect(await ctx.vault.query({ op: 'listAssets' })).toEqual([]);
+
+    // 3. New Text Asset -> Cancel leaves no placeholder record
+    await user.click(within(groupDrawer).getByRole('button', { name: /new text asset/i }));
+    const textDialog = await screen.findByRole('dialog', { name: /new text asset/i });
+    expect(within(textDialog).getByText(/snowman craft/i)).toBeInTheDocument();
+    await user.click(within(textDialog).getByRole('button', { name: /cancel/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /new text asset/i })).not.toBeInTheDocument();
+    });
+    expect((await ctx.vault.query({ op: 'getAssetGroup', id: group.id })).assets.length).toBe(2);
+
+    // 4. New Text Asset -> Submit creates text-only Asset directly inside the group
+    await user.click(within(groupDrawer).getByRole('button', { name: /new text asset/i }));
+    const textDialog2 = await screen.findByRole('dialog', { name: /new text asset/i });
+    await user.type(within(textDialog2).getByLabelText(/asset title/i), 'Cardstock Prep');
+    await user.type(
+      within(textDialog2).getByLabelText(/notes & instructions/i),
+      'Cut 20 circles before class.'
+    );
+    await user.click(within(textDialog2).getByRole('button', { name: /create text asset/i }));
+
+    await waitFor(() => {
+      const members = within(groupDrawer).getByTestId('group-inspector-members');
+      expect(within(members).getByText('Cardstock Prep')).toBeInTheDocument();
+    });
+    expect(await ctx.vault.query({ op: 'listAssets' })).toEqual([]);
+  });
+
+  it('routes Finder file drops into the open Asset Group Inspector with live Copy/⌘ Move overlay while pausing background canvas drops', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'FinderDropGroupVault',
+    });
+
+    const droppedFile = await ctx.createFixtureFile('snowflake.pdf', {
+      content: '%PDF-1.4 snowflake',
+    });
+
+    const group = await ctx.bridge.mutate({
+      op: 'createAssetGroup',
+      input: { title: 'Winter Window Craft' },
+    });
+
+    await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
+    const groupCard = await screen.findByTestId(`asset-group-card-${group.id}`);
+    await user.click(within(groupCard).getByRole('button', { name: /inspect winter window craft/i }));
+    const groupDrawer = await screen.findByTestId('asset-group-inspector-drawer');
+
+    // Drag-enter from Finder -> exactly ONE overlay targeting the open Asset Group by title in Copy mode
+    ctx.shell.setCommandKeyPressed(false);
+    ctx.shell.emitFileDrop({ type: 'enter', paths: [droppedFile] });
+
+    const overlays = await screen.findAllByTestId('file-drop-overlay');
+    expect(overlays).toHaveLength(1);
+    expect(overlays[0]).toHaveAttribute('data-mode', 'copy');
+    expect(overlays[0]).toHaveTextContent(/winter window craft/i);
+
+    // Holding ⌘ flips overlay live to Move mode
+    ctx.shell.setCommandKeyPressed(true);
+    await waitFor(() => {
+      expect(screen.getByTestId('file-drop-overlay')).toHaveAttribute('data-mode', 'move');
+    });
+
+    // Drop with ⌘ held -> imports directly into the open Asset Group (and trashes original)
+    ctx.shell.emitFileDrop({ type: 'drop', paths: [droppedFile] });
+
+    await waitFor(() => {
+      const members = within(groupDrawer).getByTestId('group-inspector-members');
+      expect(within(members).getByText('snowflake.pdf')).toBeInTheDocument();
+    });
+
+    // Background canvas listener did NOT double-import as a standalone Asset
+    expect(await ctx.vault.query({ op: 'listAssets' })).toEqual([]);
+    const refreshedGroup = await ctx.vault.query({ op: 'getAssetGroup', id: group.id });
+    expect(refreshedGroup.assets).toHaveLength(1);
+    expect((await ctx.trashedPaths()).length).toBe(1);
+  });
+});

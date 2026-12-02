@@ -6,13 +6,19 @@
     ChevronRight,
     FileText,
     Layers,
+    Link2,
+    StickyNote,
     X,
   } from 'lucide-svelte';
-  import { useAssetInspector, useVaultStore } from '$lib/context/appContext';
+  import { useAssetImport, useAssetInspector, useVaultStore } from '$lib/context/appContext';
+  import { useShellModals } from '$lib/context/shellModals';
   import type { AssetGroup } from '$lib/types';
   import { formatAssetKindLabel } from '$lib/utils/assetDisplay';
+  import AddFilesSplitButton from './AddFilesSplitButton.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import AutosaveTitle from './AutosaveTitle.svelte';
+  import FileDropOverlay from './FileDropOverlay.svelte';
+  import LinkExistingAssetModal from './LinkExistingAssetModal.svelte';
   import NotesEditor from './NotesEditor.svelte';
   import TagPicker from './TagPicker.svelte';
   import ThemePicker from './ThemePicker.svelte';
@@ -25,9 +31,12 @@
 
   const inspector = useAssetInspector();
   const vaultStore = useVaultStore();
+  const assetImport = useAssetImport();
+  const shellModals = useShellModals();
 
   let titleInputRef: AutosaveTitle | null = $state(null);
   let notesEditorRef: NotesEditor | null = $state(null);
+  let addExistingModalOpen = $state(false);
 
   // Auto-focus title input when opening a newly created Asset Group
   $effect(() => {
@@ -51,6 +60,17 @@
     await inspector.updateAssetGroup({ id: groupId, notesMarkdown });
   }
 
+  function handleOpenNewTextAsset() {
+    shellModals.openNewTextAsset({
+      themeIds: [],
+      tagNames: [],
+      lessonId: null,
+      lessonTitle: null,
+      groupId: group.id,
+      groupTitle: group.title,
+    });
+  }
+
   function handleClose() {
     titleInputRef?.flush();
     notesEditorRef?.flush();
@@ -58,6 +78,9 @@
   }
 
   function handleWindowKeydown(event: KeyboardEvent) {
+    if (addExistingModalOpen || event.defaultPrevented) {
+      return;
+    }
     if (event.key === 'Escape') {
       event.preventDefault();
       handleClose();
@@ -66,6 +89,12 @@
 </script>
 
 <svelte:window onkeydown={handleWindowKeydown} />
+
+<FileDropOverlay
+  scopeLabel={group.title}
+  onDropFiles={(paths, moveOriginals) =>
+    assetImport.importFiles({ groupId: group.id, sourcePaths: paths, moveOriginals })}
+/>
 
 <div
   class="fixed inset-0 z-40 flex justify-end bg-slate-950/30 backdrop-blur-[1px]"
@@ -190,17 +219,48 @@
 
       <!-- Ordered Members -->
       <section aria-labelledby="group-inspector-members-heading" class="border-t border-slate-100 pt-4">
-        <div class="mb-2.5 flex items-center gap-2">
-          <Layers class="h-4 w-4 text-slate-400" />
-          <h3
-            id="group-inspector-members-heading"
-            class="text-xs font-semibold uppercase tracking-wider text-slate-500"
-          >
-            Members
-          </h3>
-          <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
-            {group.assets.length}
-          </span>
+        <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <Layers class="h-4 w-4 text-slate-400" />
+            <h3
+              id="group-inspector-members-heading"
+              class="text-xs font-semibold uppercase tracking-wider text-slate-500"
+            >
+              Members
+            </h3>
+            <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
+              {group.assets.length}
+            </span>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={assetImport.isImporting}
+              onclick={() => (addExistingModalOpen = true)}
+              class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-60"
+            >
+              <Link2 class="h-3.5 w-3.5" />
+              <span>Add Existing Assets…</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={assetImport.isImporting}
+              onclick={handleOpenNewTextAsset}
+              class="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1.5 text-xs font-semibold text-amber-900 shadow-2xs transition hover:border-amber-300 hover:bg-amber-50 disabled:opacity-60"
+            >
+              <StickyNote class="h-3.5 w-3.5 text-amber-600" />
+              <span>New Text Asset</span>
+            </button>
+
+            <AddFilesSplitButton
+              disabled={assetImport.isImporting}
+              variant="secondary"
+              onPickFiles={(moveOriginals) =>
+                assetImport.pickAndImport({ groupId: group.id, moveOriginals })}
+            />
+          </div>
         </div>
 
         {#if group.assets.length === 0}
@@ -325,3 +385,23 @@
     </footer>
   </div>
 </div>
+
+{#if addExistingModalOpen}
+  <LinkExistingAssetModal
+    themes={vaultStore.themes}
+    defaultThemeId={group.themeIds[0] ?? null}
+    linkedAssetIds={[]}
+    title="Add Existing Assets"
+    confirmVerb="Add"
+    submittingLabel="Adding…"
+    selectionHint="Select one or more standalone Assets to add to this group"
+    resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
+    onListAssets={(options) => vaultStore.listAssetsForPicker(options)}
+    onListScopedAssetTags={(filter) => vaultStore.listScopedAssetTagsForPicker(filter)}
+    onConfirm={async (assetIds) => {
+      const updated = await vaultStore.addAssetsToGroup(group.id, assetIds);
+      return updated !== null;
+    }}
+    onClose={() => (addExistingModalOpen = false)}
+  />
+{/if}

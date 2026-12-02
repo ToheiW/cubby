@@ -5,12 +5,13 @@
     useAssetInspector,
     useVaultStore,
   } from '$lib/context/appContext';
-  import type { Asset, LessonSummary } from '$lib/types';
+  import type { Asset, AssetGroup, LessonSummary } from '$lib/types';
   import {
     getActiveScopeLabel,
     getSectionHeading,
     isAssetScopedFilter,
   } from '$lib/utils/vaultScope';
+  import AddToGroupModal from './AddToGroupModal.svelte';
   import AddToLessonModal from './AddToLessonModal.svelte';
   import AssetGrid from './AssetGrid.svelte';
   import AssetList from './AssetList.svelte';
@@ -25,6 +26,8 @@
 
   let addToLessonModalOpen = $state(false);
   let pickerLessons = $state<LessonSummary[]>([]);
+  let addToGroupModalOpen = $state(false);
+  let pickerGroups = $state<AssetGroup[]>([]);
   let bulkMetaModalOpen = $state(false);
   let deletingAsset = $state<Asset | null>(null);
   let deletingAssetLessons = $state<LessonSummary[]>([]);
@@ -39,6 +42,18 @@
     isAssetScopedFilter(vaultStore.navSelection, vaultStore.hasActiveAssetFilters)
   );
   const activeScopeLabel = $derived(getActiveScopeLabel(vaultStore, 'assets'));
+
+  async function openAddToGroupModal() {
+    pickerGroups = await vaultStore.listAllAssetGroups();
+    addToGroupModalOpen = true;
+  }
+
+  async function handleAddToExistingGroup(groupId: string) {
+    const updated = await vaultStore.addSelectedAssetsToGroup(groupId);
+    if (updated) {
+      addToGroupModalOpen = false;
+    }
+  }
 
   async function openAddToLessonModal() {
     pickerLessons = await vaultStore.listAllLessons();
@@ -82,11 +97,13 @@
   }
 </script>
 
-<FileDropOverlay
-  scopeLabel={sectionHeading}
-  onDropFiles={(paths, moveOriginals) =>
-    assetImport.importFiles({ lessonId: null, sourcePaths: paths, moveOriginals })}
-/>
+{#if !inspector.group}
+  <FileDropOverlay
+    scopeLabel={sectionHeading}
+    onDropFiles={(paths, moveOriginals) =>
+      assetImport.importFiles({ lessonId: null, sourcePaths: paths, moveOriginals })}
+  />
+{/if}
 
 {#if vaultStore.assetLibraryItems.length > 0}
   {#if vaultStore.viewMode === 'grid'}
@@ -201,13 +218,27 @@
 <AssetSelectionBar
   selectedCount={vaultStore.selectedAssetIds.length + vaultStore.selectedAssetGroupIds.length}
   canGroup={vaultStore.selectedAssetIds.length >= 2 && vaultStore.selectedAssetGroupIds.length === 0}
+  canAddToGroup={vaultStore.selectedAssetIds.length >= 1 &&
+    vaultStore.selectedAssetGroupIds.length === 0}
   isBusy={vaultStore.isRunningBulkAction}
   onCreateGroup={() => void vaultStore.createAssetGroupFromSelected()}
+  onOpenAddToGroup={() => void openAddToGroupModal()}
   onCreateLesson={() => void vaultStore.createLessonFromSelectedAssets()}
   onOpenAddToLesson={() => void openAddToLessonModal()}
   onOpenBulkMeta={() => (bulkMetaModalOpen = true)}
   onClearSelection={() => vaultStore.clearSelectedAssets()}
 />
+
+{#if addToGroupModalOpen && vaultStore.selectedAssetIds.length > 0}
+  <AddToGroupModal
+    selectedCount={vaultStore.selectedAssetIds.length}
+    groups={pickerGroups}
+    themes={vaultStore.themes}
+    isSubmitting={vaultStore.isRunningBulkAction}
+    onSelectGroup={handleAddToExistingGroup}
+    onClose={() => (addToGroupModalOpen = false)}
+  />
+{/if}
 
 {#if addToLessonModalOpen && vaultStore.selectedAssetIds.length > 0}
   <AddToLessonModal

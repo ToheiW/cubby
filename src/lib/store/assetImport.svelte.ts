@@ -40,24 +40,30 @@ export class AssetImport {
 
   async pickAndImport(options: {
     lessonId?: string | null;
+    groupId?: string | null;
     moveOriginals?: boolean;
   } = {}): Promise<ImportAssetsResult | null> {
     this.deps.setError(null);
     const moveOriginals = Boolean(options.moveOriginals);
     try {
       const title = moveOriginals
-        ? options.lessonId
-          ? 'Choose files to move into this Lesson (originals → Trash)'
-          : 'Choose files to move into Vault (originals → Trash)'
-        : options.lessonId
-          ? 'Choose files to copy into this Lesson'
-          : 'Choose files to copy into Vault';
+        ? options.groupId
+          ? 'Choose files to move into this Asset Group (originals → Trash)'
+          : options.lessonId
+            ? 'Choose files to move into this Lesson (originals → Trash)'
+            : 'Choose files to move into Vault (originals → Trash)'
+        : options.groupId
+          ? 'Choose files to copy into this Asset Group'
+          : options.lessonId
+            ? 'Choose files to copy into this Lesson'
+            : 'Choose files to copy into Vault';
       const selectedPaths = await this.deps.shell.pickFiles({ title });
       if (selectedPaths.length === 0) {
         return null;
       }
       return await this.importFiles({
         lessonId: options.lessonId ?? null,
+        groupId: options.groupId ?? null,
         sourcePaths: selectedPaths,
         moveOriginals,
       });
@@ -69,6 +75,7 @@ export class AssetImport {
 
   async importFiles(options: {
     lessonId?: string | null;
+    groupId?: string | null;
     sourcePaths: string[];
     moveOriginals?: boolean;
   }): Promise<ImportAssetsResult | null> {
@@ -77,11 +84,12 @@ export class AssetImport {
     }
 
     const lessonId = options.lessonId ?? null;
+    const groupId = options.groupId ?? null;
     const moveOriginals = Boolean(options.moveOriginals);
     const generation = this.generation;
 
     const defaults =
-      lessonId === null
+      lessonId === null && groupId === null
         ? this.deps.getStandaloneImportDefaults()
         : { themeIds: [], tagNames: [] };
 
@@ -95,6 +103,7 @@ export class AssetImport {
           themeIds: defaults.themeIds,
           tagNames: defaults.tagNames,
           lessonId,
+          groupId,
           moveOriginals,
         },
       });

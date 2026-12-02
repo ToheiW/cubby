@@ -447,6 +447,7 @@ mod tests {
                     theme_ids: Some(vec![senses.id.clone()]),
                     tag_names: vec![],
                     lesson_id: None,
+                    group_id: None,
                 })
                 .expect("create text asset");
         }

@@ -83,6 +83,9 @@ impl VaultSession {
             VaultQuery::GetAssetGroup { id } => self
                 .get_asset_group(&id)
                 .map(|data| VaultQueryReply::GetAssetGroup { data }),
+            VaultQuery::ListAssetGroups { input } => self
+                .list_asset_groups(input)
+                .map(|data| VaultQueryReply::ListAssetGroups { data }),
             VaultQuery::ListAssetLibraryItems { input } => self
                 .list_asset_library_items(input)
                 .map(|data| VaultQueryReply::ListAssetLibraryItems { data }),
@@ -222,6 +225,12 @@ impl VaultSession {
             VaultMutation::DetachTagFromAssetGroup { group_id, tag_id } => self
                 .detach_tag_from_asset_group(&group_id, &tag_id)
                 .map(|data| VaultMutationReply::DetachTagFromAssetGroup { data }),
+            VaultMutation::AddAssetsToGroup {
+                group_id,
+                asset_ids,
+            } => self
+                .add_assets_to_group(&group_id, &asset_ids)
+                .map(|data| VaultMutationReply::AddAssetsToGroup { data }),
 
             VaultMutation::ExportBundleZip { lesson_ids } => self
                 .export_bundle_zip(&lesson_ids)
@@ -1547,6 +1556,7 @@ mod tests {
                 input: ImportFileAssetsInput {
                     source_paths: vec![src_file.to_string_lossy().into_owned()],
                     lesson_id: Some(lesson.summary.id.clone()),
+                    group_id: None,
                     theme_ids: vec![weather.id.clone()],
                     tag_names: vec![],
                     move_originals: false,
@@ -1662,6 +1672,7 @@ mod tests {
                 input: ImportFileAssetsInput {
                     source_paths: vec![present_src.to_string_lossy().into_owned()],
                     lesson_id: Some(second.summary.id.clone()),
+                    group_id: None,
                     theme_ids: vec![],
                     tag_names: vec![],
                     move_originals: false,
@@ -1673,6 +1684,7 @@ mod tests {
                 input: ImportFileAssetsInput {
                     source_paths: vec![missing_src.to_string_lossy().into_owned()],
                     lesson_id: Some(first.summary.id.clone()),
+                    group_id: None,
                     theme_ids: vec![],
                     tag_names: vec![],
                     move_originals: false,

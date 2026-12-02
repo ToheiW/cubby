@@ -523,6 +523,76 @@ impl Vault {
         self.get_asset_group(group_id)
     }
 
+    pub fn add_assets_to_group(
+        &mut self,
+        group_id: &str,
+        asset_ids: &[String],
+    ) -> Result<AssetGroup, VaultError> {
+        let _ = self.get_asset_group(group_id)?;
+        let unique_asset_ids = dedup_ids(asset_ids);
+        if unique_asset_ids.is_empty() {
+            return self.get_asset_group(group_id);
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let tx = self.conn.transaction()?;
+
+        for asset_id in &unique_asset_ids {
+            let existing_group_id: Option<Option<String>> = tx
+                .query_row(
+                    "SELECT group_id FROM assets WHERE id = ?1",
+                    params![asset_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match existing_group_id {
+                None => {
+                    return Err(VaultError::NotFound(format!(
+                        "Asset not found: {asset_id}"
+                    )));
+                }
+                Some(Some(_)) => {
+                    return Err(VaultError::Validation(format!(
+                        "Asset '{asset_id}' already belongs to an Asset Group."
+                    )));
+                }
+                Some(None) => {}
+            }
+        }
+
+        let next_sort: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(group_sort_order) + 1, 0) FROM assets WHERE group_id = ?1",
+            params![group_id],
+            |row| row.get(0),
+        )?;
+
+        for (offset, asset_id) in unique_asset_ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE assets
+                 SET group_id = ?1, group_sort_order = ?2, updated_at = ?3
+                 WHERE id = ?4",
+                params![group_id, next_sort + offset as i64, now, asset_id],
+            )?;
+            tx.execute(
+                "DELETE FROM asset_themes WHERE asset_id = ?1",
+                params![asset_id],
+            )?;
+            tx.execute(
+                "DELETE FROM asset_tags WHERE asset_id = ?1",
+                params![asset_id],
+            )?;
+        }
+
+        prune_orphan_tags(&tx)?;
+        tx.execute(
+            "UPDATE asset_groups SET updated_at = ?1 WHERE id = ?2",
+            params![now, group_id],
+        )?;
+        tx.commit()?;
+
+        self.get_asset_group(group_id)
+    }
+
     pub fn list_asset_group_lessons(
         &self,
         group_id: &str,
@@ -772,6 +842,7 @@ mod tests {
                 theme_ids: Some(vec![winter.id.clone()]),
                 tag_names: vec!["Songs".to_string()],
                 lesson_id: None,
+                group_id: None,
             })
             .expect("create standalone");
 
@@ -936,6 +1007,7 @@ mod tests {
                     theme_ids: None,
                     tag_names: vec!["Craft".to_string()],
                     lesson_id: None,
+                    group_id: None,
                 })
                 .expect("create temp asset");
             vault.delete_asset(&temp_asset.id).expect("delete temp asset");
@@ -957,5 +1029,330 @@ mod tests {
             .expect("detach tag");
         assert!(detached.tags.is_empty());
         assert!(reopened.list_tags().expect("tags pruned").is_empty());
+    }
+
+    #[test]
+    fn add_assets_to_group_appends_members_clears_member_metadata_and_preserves_lesson_links() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("AddToGroupVault")).expect("create vault");
+
+        let winter = vault
+            .create_theme(CreateThemeInput {
+                name: "Winter".to_string(),
+                icon: "snowflake".to_string(),
+                color: "sky".to_string(),
+            })
+            .expect("create winter");
+        let art = vault
+            .create_theme(CreateThemeInput {
+                name: "Art".to_string(),
+                icon: "palette".to_string(),
+                color: "rose".to_string(),
+            })
+            .expect("create art");
+
+        let first = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "First Step".to_string(),
+                notes_markdown: String::new(),
+                theme_ids: Some(vec![winter.id.clone()]),
+                tag_names: vec!["Craft".to_string()],
+                lesson_id: None,
+                group_id: None,
+            })
+            .expect("first");
+
+        let group = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Snowman Craft".to_string()),
+                asset_ids: vec![first.id.clone()],
+                ..Default::default()
+            })
+            .expect("create group");
+
+        let older_lesson = vault
+            .create_lesson(crate::vault::CreateLessonInput {
+                title: "Older Lesson".to_string(),
+                theme_ids: vec![winter.id.clone()],
+            })
+            .expect("create lesson");
+
+        let second = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Second Step".to_string(),
+                notes_markdown: String::new(),
+                theme_ids: Some(vec![art.id.clone()]),
+                tag_names: vec!["OrphanOnlyTag".to_string()],
+                lesson_id: Some(older_lesson.summary.id.clone()),
+                group_id: None,
+            })
+            .expect("second");
+
+        let third = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Third Step".to_string(),
+                notes_markdown: String::new(),
+                theme_ids: Some(vec![art.id.clone()]),
+                tag_names: vec!["Craft".to_string()],
+                lesson_id: None,
+                group_id: None,
+            })
+            .expect("third");
+
+        let updated = vault
+            .add_assets_to_group(&group.id, &[second.id.clone(), third.id.clone()])
+            .expect("add assets to group");
+
+        let member_ids: Vec<&str> = updated.assets.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(
+            member_ids,
+            vec![first.id.as_str(), second.id.as_str(), third.id.as_str()]
+        );
+
+        // Member-level Themes and Tags are cleared while grouped
+        assert!(updated.assets[1].theme_ids.is_empty());
+        assert!(updated.assets[1].tags.is_empty());
+        assert!(updated.assets[2].theme_ids.is_empty());
+        assert!(updated.assets[2].tags.is_empty());
+
+        // Group's own Themes/Tags are unchanged; OrphanOnlyTag is pruned
+        assert_eq!(updated.theme_ids, vec![winter.id.clone()]);
+        let all_tag_names: Vec<String> = vault
+            .list_tags()
+            .expect("list tags")
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert_eq!(all_tag_names, vec!["Craft".to_string()]);
+
+        // Top-level list_assets hides all grouped members
+        assert!(vault.list_assets(ListAssetsInput::default()).expect("list").is_empty());
+
+        // Pre-existing individual Lesson link on `second` is left untouched
+        let lesson_detail = vault
+            .get_lesson(&older_lesson.summary.id)
+            .expect("get older lesson");
+        let lesson_asset_ids: Vec<&str> = lesson_detail
+            .assets
+            .iter()
+            .map(|a| a.id.as_str())
+            .collect();
+        assert_eq!(lesson_asset_ids, vec![second.id.as_str()]);
+    }
+
+    #[test]
+    fn add_assets_to_group_enforces_exclusive_membership_atomically() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("ExclusiveVault")).expect("create vault");
+
+        let a1 = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "A1".to_string(),
+                notes_markdown: String::new(),
+                theme_ids: None,
+                tag_names: vec![],
+                lesson_id: None,
+                group_id: None,
+            })
+            .expect("a1");
+        let a2 = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "A2".to_string(),
+                notes_markdown: String::new(),
+                theme_ids: None,
+                tag_names: vec![],
+                lesson_id: None,
+                group_id: None,
+            })
+            .expect("a2");
+
+        let group_a = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Group A".to_string()),
+                asset_ids: vec![a1.id.clone()],
+                ..Default::default()
+            })
+            .expect("group A");
+        let group_b = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Group B".to_string()),
+                asset_ids: vec![],
+                ..Default::default()
+            })
+            .expect("group B");
+
+        // Trying to add [a2 (standalone), a1 (already in Group A)] to Group B must fail atomically
+        let err = vault
+            .add_assets_to_group(&group_b.id, &[a2.id.clone(), a1.id.clone()])
+            .expect_err("must reject already grouped asset");
+        assert!(matches!(err, VaultError::Validation(_)));
+
+        // a2 must still be standalone and Group B must still be empty
+        assert_eq!(vault.get_asset(&a2.id).expect("a2").group_id, None);
+        assert!(vault.get_asset_group(&group_b.id).expect("group B").assets.is_empty());
+        assert_eq!(
+            vault.get_asset(&a1.id).expect("a1").group_id.as_deref(),
+            Some(group_a.id.as_str())
+        );
+
+        // Nonexistent group or asset returns NotFound
+        assert!(matches!(
+            vault.add_assets_to_group("missing-group", &[a2.id.clone()]),
+            Err(VaultError::NotFound(_))
+        ));
+        assert!(matches!(
+            vault.add_assets_to_group(&group_b.id, &["missing-asset".to_string()]),
+            Err(VaultError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn imports_files_into_asset_group_in_copy_and_move_modes_at_asset_scoped_paths() {
+        use std::sync::Arc;
+        use crate::vault::trash::FakeTrashAdapter;
+
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("GroupImportVault");
+        let source_dir = dir.path().join("Desktop");
+        fs::create_dir_all(&source_dir).expect("source dir");
+
+        let copy_pdf = source_dir.join("hat.pdf");
+        let move_png = source_dir.join("snowman.png");
+        fs::write(&copy_pdf, b"%PDF-1.4 hat").expect("write hat");
+        fs::write(&move_png, b"fake-png-snowman").expect("write snowman");
+
+        let fake_trash = Arc::new(FakeTrashAdapter::new());
+        let mut vault = Vault::create(&vault_root)
+            .expect("create vault")
+            .with_trash_adapter(fake_trash.clone());
+
+        let winter = vault
+            .create_theme(CreateThemeInput {
+                name: "Winter".to_string(),
+                icon: "snowflake".to_string(),
+                color: "sky".to_string(),
+            })
+            .expect("create winter");
+
+        let group = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Snowman Craft".to_string()),
+                asset_ids: vec![],
+                theme_ids: vec![winter.id.clone()],
+                tag_names: vec!["Craft".to_string()],
+            })
+            .expect("create group");
+
+        // Copy mode into group
+        let copy_res = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![copy_pdf.to_string_lossy().into_owned()],
+                theme_ids: vec![winter.id.clone()],
+                tag_names: vec!["IgnoredMemberTag".to_string()],
+                lesson_id: None,
+                group_id: Some(group.id.clone()),
+                move_originals: false,
+            })
+            .expect("copy import into group");
+
+        assert_eq!(copy_res.assets.len(), 1);
+        assert_eq!(copy_res.trashed_original_count, 0);
+        assert_eq!(copy_res.verified_original_paths.len(), 1);
+        assert!(copy_pdf.exists(), "copy mode leaves original untouched");
+        assert!(fake_trash.trashed_paths().is_empty());
+
+        let hat = &copy_res.assets[0];
+        assert_eq!(hat.group_id.as_deref(), Some(group.id.as_str()));
+        assert_eq!(
+            hat.relative_path.as_deref(),
+            Some(format!("assets/{}/hat.pdf", hat.id).as_str())
+        );
+        assert!(vault.root().join(hat.relative_path.as_deref().unwrap()).is_file());
+        assert!(hat.theme_ids.is_empty(), "grouped member holds no member themes");
+        assert!(hat.tags.is_empty(), "grouped member holds no member tags");
+
+        // Move mode into group
+        let move_res = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![move_png.to_string_lossy().into_owned()],
+                theme_ids: vec![],
+                tag_names: vec![],
+                lesson_id: None,
+                group_id: Some(group.id.clone()),
+                move_originals: true,
+            })
+            .expect("move import into group");
+
+        assert_eq!(move_res.assets.len(), 1);
+        assert_eq!(move_res.trashed_original_count, 1);
+        assert!(move_res.verified_original_paths.is_empty());
+        assert!(!move_png.exists(), "move mode trashes external original");
+        assert_eq!(fake_trash.trashed_paths().len(), 1);
+
+        let snowman = &move_res.assets[0];
+        assert_eq!(snowman.group_id.as_deref(), Some(group.id.as_str()));
+        assert_eq!(
+            snowman.relative_path.as_deref(),
+            Some(format!("assets/{}/snowman.png", snowman.id).as_str())
+        );
+
+        // Group now has both members in appended order and top-level list_assets is empty
+        let reloaded = vault.get_asset_group(&group.id).expect("get group");
+        let member_ids: Vec<&str> = reloaded.assets.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(member_ids, vec![hat.id.as_str(), snowman.id.as_str()]);
+        assert!(vault.list_assets(ListAssetsInput::default()).expect("list").is_empty());
+
+        // Invalid group_id fails before touching disk
+        let bad_err = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![copy_pdf.to_string_lossy().into_owned()],
+                group_id: Some("missing-group".to_string()),
+                ..Default::default()
+            })
+            .expect_err("missing group must fail");
+        assert!(matches!(bad_err, VaultError::NotFound(_)));
+    }
+
+    #[test]
+    fn creates_text_asset_directly_inside_asset_group() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("GroupTextVault")).expect("create vault");
+
+        let group = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Craft Instructions".to_string()),
+                ..Default::default()
+            })
+            .expect("create group");
+
+        let note = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Prep Checklist".to_string(),
+                notes_markdown: "Cut blue cardstock ahead of time.".to_string(),
+                theme_ids: None,
+                tag_names: vec!["ShouldNotAttachToMember".to_string()],
+                lesson_id: None,
+                group_id: Some(group.id.clone()),
+            })
+            .expect("create text asset in group");
+
+        assert_eq!(note.group_id.as_deref(), Some(group.id.as_str()));
+        assert!(note.theme_ids.is_empty());
+        assert!(note.tags.is_empty());
+        assert!(vault.list_assets(ListAssetsInput::default()).expect("list").is_empty());
+
+        let reloaded = vault.get_asset_group(&group.id).expect("get group");
+        assert_eq!(reloaded.assets.len(), 1);
+        assert_eq!(reloaded.assets[0].id, note.id);
+
+        // Nonexistent group returns NotFound
+        let err = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Orphan".to_string(),
+                group_id: Some("missing-group".to_string()),
+                ..Default::default()
+            })
+            .expect_err("missing group");
+        assert!(matches!(err, VaultError::NotFound(_)));
     }
 }

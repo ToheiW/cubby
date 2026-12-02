@@ -760,6 +760,7 @@ describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
 
     // Open Lesson 1
     await user.click(await screen.findByText('Sound Safari'));
+    await screen.findByRole('textbox', { name: /learning aims & notes/i });
     const aimsSlot1 = container.querySelector('[data-slot="lesson-aims"]') as HTMLElement;
     await within(aimsSlot1).findByRole('textbox', { name: /learning aims & notes/i });
     expect(aimsSlot1).toHaveTextContent('Shake tambourine');
@@ -777,6 +778,7 @@ describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
     // Go back and open Lesson 2
     await user.click(screen.getByRole('button', { name: /back to all/i }));
     await user.click(await screen.findByText('Texture Mystery Box'));
+    await screen.findByRole('textbox', { name: /learning aims & notes/i });
 
     const aimsSlot2 = container.querySelector('[data-slot="lesson-aims"]') as HTMLElement;
     await within(aimsSlot2).findByRole('textbox', { name: /learning aims & notes/i });

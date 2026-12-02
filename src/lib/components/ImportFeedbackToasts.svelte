@@ -18,7 +18,7 @@
     role="status"
     aria-live="polite"
     data-testid="import-move-toast"
-    class="fixed bottom-5 right-5 z-40 flex max-w-md items-center gap-3 rounded-2xl border border-amber-500/30 bg-slate-900 px-4 py-3 text-white shadow-xl"
+    class="fixed bottom-5 right-5 z-50 flex max-w-md items-center gap-3 rounded-2xl border border-amber-500/30 bg-slate-900 px-4 py-3 text-white shadow-xl"
   >
     <CheckCircle2 class="h-5 w-5 shrink-0 text-amber-400" />
     <div class="min-w-0 flex-1">

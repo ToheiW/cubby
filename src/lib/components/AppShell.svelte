@@ -122,7 +122,11 @@
   />
 {/if}
 
-<ImportFeedbackToasts />
+{#if inspector.asset}
+  <AssetInspectorDrawer asset={inspector.asset} />
+{:else if inspector.group}
+  <AssetGroupInspectorDrawer group={inspector.group} />
+{/if}
 
 {#if newTextAssetContext}
   <NewTextAssetModal
@@ -132,13 +136,11 @@
     initialTagNames={newTextAssetContext.tagNames}
     lessonId={newTextAssetContext.lessonId}
     lessonTitle={newTextAssetContext.lessonTitle}
+    groupId={newTextAssetContext.groupId ?? null}
+    groupTitle={newTextAssetContext.groupTitle ?? null}
     onSubmit={(input) => vaultStore.createTextAsset(input)}
     onClose={() => (newTextAssetContext = null)}
   />
 {/if}
 
-{#if inspector.asset}
-  <AssetInspectorDrawer asset={inspector.asset} />
-{:else if inspector.group}
-  <AssetGroupInspectorDrawer group={inspector.group} />
-{/if}
+<ImportFeedbackToasts />

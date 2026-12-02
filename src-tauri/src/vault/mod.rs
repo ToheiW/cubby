@@ -813,6 +813,7 @@ mod tests {
                 theme_ids: None,
                 tag_names: vec![],
                 lesson_id: None,
+                group_id: None,
             }
         );
         let create_text_full: CreateTextAssetInput = serde_json::from_str(

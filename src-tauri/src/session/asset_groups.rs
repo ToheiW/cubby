@@ -9,6 +9,13 @@ impl VaultSession {
         self.with_vault(|vault| vault.get_asset_group(id))
     }
 
+    pub(super) fn list_asset_groups(
+        &self,
+        input: ListAssetsInput,
+    ) -> Result<Vec<AssetGroup>, VaultError> {
+        self.with_vault(|vault| vault.list_asset_groups(input))
+    }
+
     pub(super) fn list_asset_library_items(
         &self,
         input: ListAssetsInput,
@@ -59,5 +66,13 @@ impl VaultSession {
         tag_id: &str,
     ) -> Result<AssetGroup, VaultError> {
         self.with_vault_mut(|vault| vault.detach_tag_from_asset_group(group_id, tag_id))
+    }
+
+    pub(super) fn add_assets_to_group(
+        &self,
+        group_id: &str,
+        asset_ids: &[String],
+    ) -> Result<AssetGroup, VaultError> {
+        self.with_vault_mut(|vault| vault.add_assets_to_group(group_id, asset_ids))
     }
 }

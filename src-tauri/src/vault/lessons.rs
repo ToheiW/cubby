@@ -987,6 +987,7 @@ mod tests {
                     theme_ids: None,
                     tag_names: vec![],
                     lesson_id: Some(l3.summary.id.clone()),
+                    group_id: None,
                 })
                 .expect("create l3 text asset");
 
@@ -1187,6 +1188,7 @@ mod tests {
                 theme_ids: None,
                 tag_names: vec![],
                 lesson_id: Some(l_text.summary.id.clone()),
+                group_id: None,
             })
             .expect("create text asset");
 
@@ -1466,6 +1468,7 @@ mod tests {
                 theme_ids: Some(vec![christmas.id.clone(), winter.id.clone()]),
                 tag_names: vec!["Game".to_string()],
                 lesson_id: None,
+                group_id: None,
             })
             .expect("create text game");
 

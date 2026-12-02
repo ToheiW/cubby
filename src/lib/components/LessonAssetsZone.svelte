@@ -138,11 +138,13 @@
     </div>
   </div>
 
-  <FileDropOverlay
-    scopeLabel="this Lesson"
-    onDropFiles={(paths, moveOriginals) =>
-      assetImport.importFiles({ lessonId: lesson.id, sourcePaths: paths, moveOriginals })}
-  />
+  {#if !inspector.group}
+    <FileDropOverlay
+      scopeLabel="this Lesson"
+      onDropFiles={(paths, moveOriginals) =>
+        assetImport.importFiles({ lessonId: lesson.id, sourcePaths: paths, moveOriginals })}
+    />
+  {/if}
 
   <!-- Asset tiles grid -->
   {#if lesson.assets.length > 0}

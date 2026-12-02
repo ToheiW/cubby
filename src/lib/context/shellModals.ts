@@ -6,6 +6,8 @@ export interface NewTextAssetContext {
   tagNames: string[];
   lessonId: string | null;
   lessonTitle: string | null;
+  groupId?: string | null;
+  groupTitle?: string | null;
 }
 
 export interface ShellModals {

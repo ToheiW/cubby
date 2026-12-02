@@ -24,6 +24,9 @@ pub struct ImportFileAssetsInput {
     pub lesson_id: Option<String>,
     #[serde(default)]
     #[specta(optional)]
+    pub group_id: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
     pub move_originals: bool,
 }
 
@@ -177,16 +180,30 @@ impl Vault {
         input: ImportFileAssetsInput,
     ) -> Result<ImportAssetsResult, VaultError> {
         let source_paths: Vec<PathBuf> = input.source_paths.iter().map(PathBuf::from).collect();
-        let mut merged_theme_ids = input.theme_ids.clone();
-        if let Some(ref lesson_id) = input.lesson_id {
-            // Verify Lesson exists and snapshot its current Themes before touching disk
-            let lesson = self.get_lesson(lesson_id)?;
-            for theme_id in lesson.summary.theme_ids {
-                if !merged_theme_ids.contains(&theme_id) {
-                    merged_theme_ids.push(theme_id);
+        if input.group_id.is_some() && input.lesson_id.is_some() {
+            return Err(VaultError::Validation(
+                "Cannot import files into both a Lesson and an Asset Group at the same time."
+                    .to_string(),
+            ));
+        }
+
+        let (merged_theme_ids, resolved_tag_names) = if let Some(ref group_id) = input.group_id {
+            // Verify Asset Group exists before touching disk; grouped members own no member-level Themes/Tags
+            let _ = self.get_asset_group(group_id)?;
+            (Vec::new(), Vec::new())
+        } else {
+            let mut merged_theme_ids = input.theme_ids.clone();
+            if let Some(ref lesson_id) = input.lesson_id {
+                // Verify Lesson exists and snapshot its current Themes before touching disk
+                let lesson = self.get_lesson(lesson_id)?;
+                for theme_id in lesson.summary.theme_ids {
+                    if !merged_theme_ids.contains(&theme_id) {
+                        merged_theme_ids.push(theme_id);
+                    }
                 }
             }
-        }
+            (merged_theme_ids, input.tag_names.clone())
+        };
 
         if source_paths.is_empty() {
             return Ok(ImportAssetsResult {
@@ -269,8 +286,9 @@ impl Vault {
                 kind,
                 size_bytes,
                 theme_ids: merged_theme_ids.clone(),
-                tag_names: input.tag_names.clone(),
+                tag_names: resolved_tag_names.clone(),
                 lesson_id: input.lesson_id.clone(),
+                group_id: input.group_id.clone(),
             }) {
                 Ok(asset) => asset,
                 Err(err) => {
@@ -735,6 +753,7 @@ mod tests {
                     "Game".to_string(),
                 ],
                 lesson_id: None,
+                group_id: None,
                 move_originals: false,
             })
             .expect("standalone copy import");
@@ -786,6 +805,7 @@ mod tests {
                 theme_ids: vec![],
                 tag_names: vec!["Craft".to_string()],
                 lesson_id: None,
+                group_id: None,
                 move_originals: true,
             })
             .expect("move mode import");
@@ -841,6 +861,7 @@ mod tests {
                 theme_ids: vec![],
                 tag_names: vec![],
                 lesson_id: None,
+                group_id: None,
                 move_originals: true,
             })
             .err()
@@ -868,6 +889,7 @@ mod tests {
                 theme_ids: vec![],
                 tag_names: vec![],
                 lesson_id: None,
+                group_id: None,
                 move_originals: false,
             }
         );
@@ -883,6 +905,7 @@ mod tests {
                 theme_ids: vec!["t1".to_string()],
                 tag_names: vec!["Craft".to_string()],
                 lesson_id: Some("l1".to_string()),
+                group_id: None,
                 move_originals: true,
             }
         );

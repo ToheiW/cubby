@@ -10,6 +10,10 @@
     themes: Theme[];
     defaultThemeId: string | null;
     linkedAssetIds: string[];
+    title?: string;
+    confirmVerb?: string;
+    submittingLabel?: string;
+    selectionHint?: string;
     resolveAssetUrl: (relativePath: string) => string;
     onListAssets: (options: ListAssetsOptions) => Promise<Asset[]>;
     onListScopedAssetTags: (filter: NavSelection) => Promise<Tag[]>;
@@ -21,6 +25,10 @@
     themes,
     defaultThemeId,
     linkedAssetIds,
+    title = 'Link Existing Assets',
+    confirmVerb = 'Link',
+    submittingLabel = 'Linking…',
+    selectionHint = 'Select one or more Assets to link',
     resolveAssetUrl,
     onListAssets,
     onListScopedAssetTags,
@@ -167,18 +175,19 @@
 
   function handleKeydown(event: KeyboardEvent) {
     if (event.key === 'Escape' && !isSubmitting) {
+      event.preventDefault();
       onClose();
     }
   }
 
   const confirmLabel = $derived(
     isSubmitting
-      ? 'Linking…'
+      ? submittingLabel
       : selectedAssetIds.length === 1
-        ? 'Link 1 Asset'
+        ? `${confirmVerb} 1 Asset`
         : selectedAssetIds.length > 1
-          ? `Link ${selectedAssetIds.length} Assets`
-          : 'Link Assets'
+          ? `${confirmVerb} ${selectedAssetIds.length} Assets`
+          : `${confirmVerb} Assets`
   );
 </script>
 
@@ -201,7 +210,7 @@
           id="link-existing-asset-modal-title"
           class="text-base font-semibold text-slate-900"
         >
-          Link Existing Assets
+          {title}
         </h2>
       </div>
       <button
@@ -428,7 +437,7 @@
           <span class="font-semibold text-slate-800">{selectedAssetIds.length}</span>
           {selectedAssetIds.length === 1 ? 'Asset' : 'Assets'} selected
         {:else}
-          Select one or more Assets to link
+          {selectionHint}
         {/if}
       </span>
 
