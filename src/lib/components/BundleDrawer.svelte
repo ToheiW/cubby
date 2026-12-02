@@ -4,6 +4,7 @@
     BookOpen,
     CheckCircle2,
     Download,
+    FolderOpen,
     GripVertical,
     Loader2,
     Package,
@@ -261,8 +262,20 @@
               Exported {bundle.lastExport.zipFilename}
             </div>
             <div class="text-[11px] text-emerald-700">
-              Saved to Downloads &amp; revealed in Finder.
+              {#if bundle.lastExportRevealed}
+                Saved to Downloads &amp; revealed in Finder.
+              {:else}
+                Saved to Downloads.
+              {/if}
             </div>
+            <button
+              type="button"
+              onclick={() => void bundle.revealLastExport()}
+              class="mt-1.5 inline-flex items-center gap-1 rounded-md border border-emerald-300/80 bg-white px-2 py-0.5 text-[11px] font-medium text-emerald-800 transition hover:bg-emerald-100/60"
+            >
+              <FolderOpen class="h-3 w-3 shrink-0" />
+              <span>Reveal in Finder</span>
+            </button>
           </div>
         </div>
         <button

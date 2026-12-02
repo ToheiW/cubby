@@ -4,7 +4,9 @@ import type { Component } from 'svelte';
 import type { Asset, LessonDetail, Theme, VaultInfo } from '$lib/bindings';
 import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
 import type { VaultClient } from '$lib/adapter/vaultClient';
+import type { PdfRenderer } from '$lib/pdf/pdfRenderer';
 import { MockDesktopShellAdapter, type MockDesktopShellOptions } from './mockDesktopShell';
+import { MockPdfRenderer, type MockPdfRendererOptions } from './mockPdfRenderer';
 import {
   getSharedStdioVaultClient,
   type BridgeSessionPaths,
@@ -82,6 +84,8 @@ export interface CreateTestVaultOptions {
   faults?: VaultFaultMap;
   /** Initial OS mock options for `MockDesktopShellAdapter`. */
   shellOptions?: MockDesktopShellOptions;
+  /** Initial mock options for `MockPdfRenderer`. */
+  pdfOptions?: MockPdfRendererOptions;
   /** Override the `StdioVaultClient` (defaults to the persistent per-worker bridge). */
   client?: StdioVaultClient;
 }
@@ -90,6 +94,7 @@ export interface TestVaultContext {
   bridge: StdioVaultClient;
   vault: FaultControllableVaultClient;
   shell: MockDesktopShellAdapter;
+  pdf: MockPdfRenderer;
   paths: BridgeSessionPaths;
   vaultInfo: VaultInfo | null;
   themes: Record<string, Theme>;
@@ -144,6 +149,7 @@ export async function createTestVault(
   const bridge = options.client ?? getSharedStdioVaultClient();
   const paths = await bridge.resetSession({ exportDate: options.exportDate ?? null });
   const shell = new MockDesktopShellAdapter(options.shellOptions);
+  const pdf = new MockPdfRenderer(options.pdfOptions);
   const shouldCreateVault = options.createVault ?? true;
 
   let vaultInfo: VaultInfo | null = null;
@@ -320,6 +326,7 @@ export async function createTestVault(
     bridge,
     vault,
     shell,
+    pdf,
     paths,
     vaultInfo,
     themes,
@@ -354,6 +361,7 @@ export async function createTestVault(
 export interface AppSeamProps {
   vault?: VaultClient;
   shell?: DesktopShellAdapter;
+  pdf?: PdfRenderer;
 }
 
 export interface RenderedTestApp extends TestVaultContext {
@@ -362,7 +370,7 @@ export interface RenderedTestApp extends TestVaultContext {
 
 /**
  * Seeds a real Rust Vault in `TempDir` and mounts a Svelte root component receiving
- * `{ vault, shell }` over the `VaultClient` and `DesktopShellAdapter` seams.
+ * `{ vault, shell, pdf }` over the `VaultClient`, `DesktopShellAdapter`, and `PdfRenderer` seams.
  */
 export async function renderApp(
   component: Component<AppSeamProps>,
@@ -373,6 +381,7 @@ export async function renderApp(
     props: {
       vault: ctx.vault,
       shell: ctx.shell,
+      pdf: ctx.pdf,
     },
   });
   return { ...ctx, view };

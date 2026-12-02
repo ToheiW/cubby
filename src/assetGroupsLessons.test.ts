@@ -1,28 +1,8 @@
 import { screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { resetPdfRenderer, setPdfRenderer, type PdfRenderer } from '$lib/pdf/pdfRenderer';
+import { describe, expect, it } from 'vitest';
 import App from './App.svelte';
 import { renderApp } from './test/testVaultHarness';
-
-beforeEach(() => {
-  const renderer: PdfRenderer = {
-    renderThumbnail: vi.fn(
-      async (url: string) => `data:image/png;base64,pdf-thumb-${encodeURIComponent(url)}`
-    ),
-    getPageCount: vi.fn(async () => 2),
-    renderPageToCanvas: vi.fn(async (_url: string, pageNumber: number, canvas: HTMLCanvasElement) => {
-      canvas.dataset.renderedPage = String(pageNumber);
-      return { width: 640, height: 820 };
-    }),
-    clearCache: vi.fn(),
-  };
-  setPdfRenderer(renderer);
-});
-
-afterEach(() => {
-  resetPdfRenderer();
-});
 
 describe('Asset Groups — Lessons Integration, Covers & Lesson Search (Ticket 06)', () => {
   it('creates a Lesson and adds to an existing Lesson from mixed Asset + Asset Group selections, supports Used in Lessons jump, and searches Lessons by group & member fields', async () => {

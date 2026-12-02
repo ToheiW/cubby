@@ -17,8 +17,7 @@
     Trash2,
     X,
   } from 'lucide-svelte';
-  import { useAssetInspector, useVaultStore } from '$lib/context/appContext';
-  import { getPdfRenderer } from '$lib/pdf/pdfRenderer';
+  import { useAssetInspector, usePdfRenderer, useVaultStore } from '$lib/context/appContext';
   import type { Asset } from '$lib/types';
   import { formatAssetKindLabel } from '$lib/utils/assetDisplay';
   import { formatBytes } from '$lib/utils/format';
@@ -36,6 +35,7 @@
 
   const inspector = useAssetInspector();
   const vaultStore = useVaultStore();
+  const pdfRenderer = usePdfRenderer();
 
   let lastAssetId = $state<string | null>(null);
   let deleteDialogOpen = $state(false);
@@ -91,7 +91,7 @@
     let cancelled = false;
     isLoadingPdf = true;
 
-    void getPdfRenderer()
+    void pdfRenderer
       .getPageCount(url)
       .then((count) => {
         if (!cancelled) {
@@ -125,7 +125,7 @@
     let cancelled = false;
     pdfError = null;
 
-    void getPdfRenderer()
+    void pdfRenderer
       .renderPageToCanvas(url, page, canvas)
       .catch((err) => {
         if (!cancelled) {

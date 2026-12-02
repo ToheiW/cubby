@@ -24,4 +24,4 @@ Strongly prefer splitting domain-heavy Rust backend modules (such as `src-tauri/
 
 ### Testing adapters
 
-Back frontend **Vault** tests with the real Rust `Vault` stdio bridge (`local-substitutable`), and mock only OS-only seams (`DesktopShellAdapter`, `TrashAdapter`). Never create in-memory fake adapters that re-implement **Vault** or domain logic in TypeScript. See `docs/adr/0004-specta-ipc-contract-and-rust-backed-tests.md`.
+Back frontend **Vault** tests with the real Rust `Vault` stdio bridge (`local-substitutable`), and mock only OS/rendering side-effect seams (`DesktopShellAdapter`, `PdfRenderer`, `TrashAdapter`). Never create in-memory fake adapters that re-implement **Vault** or domain logic in TypeScript. See `docs/adr/0004-specta-ipc-contract-and-rust-backed-tests.md`.

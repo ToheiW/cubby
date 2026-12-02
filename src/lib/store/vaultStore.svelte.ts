@@ -2,7 +2,6 @@ import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
 import { createTauriDesktopShellAdapter } from '$lib/adapter/tauriDesktopShell';
 import { createTauriVaultClient } from '$lib/adapter/tauriVaultClient';
 import type { VaultClient } from '$lib/adapter/vaultClient';
-import { getPdfRenderer } from '$lib/pdf/pdfRenderer';
 import { AssetImport } from '$lib/store/assetImport.svelte';
 import { AssetInspector } from '$lib/store/assetInspector.svelte';
 import { BundleQueue } from '$lib/store/bundleQueue.svelte';
@@ -63,9 +62,13 @@ export class VaultStore {
 
   readonly inspector: AssetInspector;
 
-  private vaultGeneration = 0;
+  private _vaultGeneration = $state(0);
   private syncSeq = 0;
   private activeLessonId: string | null = null;
+
+  get vaultGeneration(): number {
+    return this._vaultGeneration;
+  }
 
   activeTheme = $derived.by(() => {
     if (this.navSelection.kind !== 'theme') {
@@ -90,11 +93,11 @@ export class VaultStore {
 
   constructor(
     private readonly vault: VaultClient,
-    private readonly shell: DesktopShellAdapter,
-    private readonly onVaultReset: () => void = () => getPdfRenderer().clearCache()
+    private readonly shell: DesktopShellAdapter
   ) {
     this.bundle = new BundleQueue({
       vault: this.vault,
+      shell: this.shell,
       syncSnapshot: () => this.syncSnapshot(),
       getVaultGeneration: () => this.vaultGeneration,
     });
@@ -227,7 +230,7 @@ export class VaultStore {
   }
 
   private resetForVaultSwitch(): void {
-    this.vaultGeneration += 1;
+    this._vaultGeneration += 1;
     this.syncSeq += 1;
     this.activeLessonId = null;
     this.activeVault = null;
@@ -254,7 +257,6 @@ export class VaultStore {
     this.import.reset();
     this.inspector.reset();
     this.bundle.reset();
-    this.onVaultReset();
   }
 
   async initialize(): Promise<void> {
@@ -1173,13 +1175,11 @@ export class VaultStore {
 export interface VaultStoreDependencies {
   vault?: VaultClient;
   shell?: DesktopShellAdapter;
-  onVaultReset?: () => void;
 }
 
 export function createVaultStore(deps?: VaultStoreDependencies): VaultStore {
   return new VaultStore(
     deps?.vault ?? createTauriVaultClient(),
-    deps?.shell ?? createTauriDesktopShellAdapter(),
-    deps?.onVaultReset
+    deps?.shell ?? createTauriDesktopShellAdapter()
   );
 }

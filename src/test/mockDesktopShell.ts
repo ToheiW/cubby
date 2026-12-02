@@ -23,6 +23,8 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
   private readonly dropHandlers = new Set<(event: FileDropEvent) => void>();
   private readonly openedAssetIds: string[] = [];
   private readonly revealedAssetIds: string[] = [];
+  private readonly revealedPaths: string[] = [];
+  private revealPathError: string | null = null;
   private commandKeyPressed: boolean;
 
   constructor(options: MockDesktopShellOptions = {}) {
@@ -59,9 +61,18 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     return [...this.revealedAssetIds];
   }
 
+  getRevealedPaths(): string[] {
+    return [...this.revealedPaths];
+  }
+
+  setRevealPathError(error: string | null): void {
+    this.revealPathError = error;
+  }
+
   clearRecordedActions(): void {
     this.openedAssetIds.length = 0;
     this.revealedAssetIds.length = 0;
+    this.revealedPaths.length = 0;
   }
 
   async pickFolder(_options?: PickFolderOptions): Promise<string | null> {
@@ -106,5 +117,12 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
 
   async revealAssetInFinder(assetId: string): Promise<void> {
     this.revealedAssetIds.push(assetId);
+  }
+
+  async revealPathInFinder(filePath: string): Promise<void> {
+    if (this.revealPathError !== null) {
+      throw new Error(this.revealPathError);
+    }
+    this.revealedPaths.push(filePath);
   }
 }

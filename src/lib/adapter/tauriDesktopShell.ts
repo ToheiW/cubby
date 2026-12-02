@@ -1,6 +1,7 @@
 import { convertFileSrc as tauriConvertFileSrc } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
+import { revealItemInDir as tauriRevealItemInDir } from '@tauri-apps/plugin-opener';
 import { commands, type Result } from '$lib/bindings';
 import type { FileDropEvent } from '$lib/types';
 import {
@@ -16,6 +17,7 @@ export interface TauriDesktopShellDeps {
   isCommandKeyPressed?: () => Promise<boolean>;
   openAssetInDefaultApp?: (assetId: string) => Promise<Result<null, string>>;
   revealAssetInFinder?: (assetId: string) => Promise<Result<null, string>>;
+  revealItemInDir?: (filePath: string) => Promise<void>;
 }
 
 export function createTauriDesktopShellAdapter(
@@ -25,6 +27,7 @@ export function createTauriDesktopShellAdapter(
   const checkCommandKey = deps.isCommandKeyPressed ?? commands.isCommandKeyPressed;
   const openAsset = deps.openAssetInDefaultApp ?? commands.openAssetInDefaultApp;
   const revealAsset = deps.revealAssetInFinder ?? commands.revealAssetInFinder;
+  const revealPath = deps.revealItemInDir ?? tauriRevealItemInDir;
 
   return {
     async pickFolder(options?: PickFolderOptions): Promise<string | null> {
@@ -88,6 +91,10 @@ export function createTauriDesktopShellAdapter(
 
     async revealAssetInFinder(assetId: string): Promise<void> {
       unwrapSpectaResult(await revealAsset(assetId));
+    },
+
+    async revealPathInFinder(filePath: string): Promise<void> {
+      await revealPath(filePath);
     },
   };
 }

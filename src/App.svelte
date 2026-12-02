@@ -6,18 +6,30 @@
   import AppShell from '$lib/components/AppShell.svelte';
   import VaultPicker from '$lib/components/VaultPicker.svelte';
   import { setAppContext } from '$lib/context/appContext';
+  import { createPdfJsRenderer, type PdfRenderer } from '$lib/pdf/pdfRenderer';
   import { createVaultStore } from '$lib/store/vaultStore.svelte';
 
   interface Props {
     vault?: VaultClient;
     shell?: DesktopShellAdapter;
+    pdf?: PdfRenderer;
   }
 
-  let { vault, shell }: Props = $props();
+  let { vault, shell, pdf }: Props = $props();
 
   const effectiveShell = (() => shell ?? createTauriDesktopShellAdapter())();
+  const effectivePdf = (() => pdf ?? createPdfJsRenderer())();
   const vaultStore = (() => createVaultStore({ vault, shell: effectiveShell }))();
-  setAppContext({ store: vaultStore, shell: effectiveShell });
+  setAppContext({ store: vaultStore, shell: effectiveShell, pdf: effectivePdf });
+
+  let lastClearedGeneration = 0;
+  $effect(() => {
+    const generation = vaultStore.vaultGeneration;
+    if (generation > lastClearedGeneration) {
+      lastClearedGeneration = generation;
+      effectivePdf.clearCache();
+    }
+  });
 
   onMount(() => {
     void vaultStore.initialize();

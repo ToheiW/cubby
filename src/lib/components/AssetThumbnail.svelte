@@ -1,6 +1,6 @@
 <script lang="ts">
   import { AlertTriangle, File, FileAudio, FileImage, FileText, StickyNote } from 'lucide-svelte';
-  import { getPdfRenderer } from '$lib/pdf/pdfRenderer';
+  import { usePdfRenderer } from '$lib/context/appContext';
   import type { Asset } from '$lib/types';
 
   interface Props {
@@ -11,6 +11,8 @@
   }
 
   let { asset, resolveAssetUrl, variant = 'tile', maxWidth = 360 }: Props = $props();
+
+  const pdfRenderer = usePdfRenderer();
 
   let pdfDataUrl = $state<string | null>(null);
   let imageError = $state(false);
@@ -37,7 +39,7 @@
     let cancelled = false;
     pdfDataUrl = null;
 
-    void getPdfRenderer()
+    void pdfRenderer
       .renderThumbnail(currentUrl, targetWidth)
       .then((dataUrl) => {
         if (!cancelled) {

@@ -2,42 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { resetPdfRenderer, setPdfRenderer, type PdfRenderer } from '$lib/pdf/pdfRenderer';
+import { describe, expect, it, vi } from 'vitest';
 import { createTestVault, renderApp } from './test/testVaultHarness';
 import { readZipEntryNames } from './test/zipUtils';
 import App from './App.svelte';
-
-function installStubPdfRenderer(pageCount = 3) {
-  const renderThumbnail = vi.fn(
-    async (url: string) => `data:image/png;base64,pdf-thumb-${encodeURIComponent(url)}`
-  );
-  const getPageCount = vi.fn(async () => pageCount);
-  const renderPageToCanvas = vi.fn(
-    async (_url: string, pageNumber: number, canvas: HTMLCanvasElement) => {
-      canvas.dataset.renderedPage = String(pageNumber);
-      return { width: 640, height: 820 };
-    }
-  );
-  const clearCache = vi.fn();
-
-  const renderer: PdfRenderer = {
-    renderThumbnail,
-    getPageCount,
-    renderPageToCanvas,
-    clearCache,
-  };
-  setPdfRenderer(renderer);
-  return { renderer, renderThumbnail, getPageCount, renderPageToCanvas, clearCache };
-}
-
-beforeEach(() => {
-  installStubPdfRenderer();
-});
-
-afterEach(() => {
-  resetPdfRenderer();
-});
 
 describe('App walking skeleton & Vault picker flows', () => {
   it('shows the Vault picker on first launch and opens a new empty Vault when created', async () => {
@@ -75,7 +43,7 @@ describe('App walking skeleton & Vault picker flows', () => {
     const missingPath = path.join(ctx.paths.vaultsDir, 'DeletedVault');
     await ctx.bridge.setLastVaultPath(missingPath);
 
-    render(App, { props: { vault: ctx.vault, shell: ctx.shell } });
+    render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
 
     expect(await screen.findByRole('button', { name: /create new vault/i })).toBeInTheDocument();
     expect(screen.getByText(/could not be found/i)).toBeInTheDocument();
@@ -87,7 +55,7 @@ describe('App walking skeleton & Vault picker flows', () => {
     const brokenPath = await ctx.bridge.writeCorruptVault('BrokenVault', 'missingDb');
     await ctx.bridge.setLastVaultPath(brokenPath);
 
-    render(App, { props: { vault: ctx.vault, shell: ctx.shell } });
+    render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
 
     expect(await screen.findByRole('button', { name: /create new vault/i })).toBeInTheDocument();
     expect(screen.queryByText(/could not be found/i)).not.toBeInTheDocument();
@@ -112,10 +80,11 @@ describe('App walking skeleton & Vault picker flows', () => {
     });
     ctx.shell.queueFolderResponse(vaultTwo.path);
 
-    render(App, { props: { vault: ctx.vault, shell: ctx.shell } });
+    render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
 
     const switcher = await screen.findByRole('button', { name: /switch vault/i });
     expect(switcher).toHaveTextContent('VaultOne');
+    const clearCountBeforeSwitch = ctx.pdf.clearCache.mock.calls.length;
 
     await user.click(switcher);
     await user.click(screen.getByRole('menuitem', { name: /open existing vault/i }));
@@ -123,6 +92,7 @@ describe('App walking skeleton & Vault picker flows', () => {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /switch vault/i })).toHaveTextContent('VaultTwo');
     });
+    expect(ctx.pdf.clearCache.mock.calls.length).toBeGreaterThan(clearCountBeforeSwitch);
 
     // Verify VaultTwo was persisted as last_vault_path in real config.json
     const nextStartup = await ctx.vault.session({ op: 'startup' });
@@ -153,7 +123,7 @@ describe('App walking skeleton & Vault picker flows', () => {
         })
     );
 
-    render(App, { props: { vault: ctx.vault, shell: ctx.shell } });
+    render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
 
     const switcher = await screen.findByRole('button', { name: /switch vault/i });
     expect(switcher).toHaveTextContent('VaultOne');
@@ -937,7 +907,7 @@ describe('Stateless Props list on Lessons', () => {
 
     // Unmount and remount App against the same real Rust VaultSession to verify SQLite persistence
     ctx.view.unmount();
-    render(App, { props: { vault: ctx.vault, shell: ctx.shell } });
+    render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
 
     await user.click(await screen.findByText('Rhythm Circle'));
     await screen.findByLabelText(/lesson title/i);
@@ -1286,14 +1256,13 @@ describe('Thumbnails, Cover selection & Quick Preview modal', () => {
 
   it('auto-selects earliest visual Asset as Lesson grid cover, supports Set as Cover, and falls back on unlink', async () => {
     const user = userEvent.setup();
-    const pdfStub = installStubPdfRenderer(3);
     const ctx = await renderForVisualPreview();
 
     // Grid card should auto-select the earliest visual Asset (worksheet.pdf) and render its PDF thumbnail
     const grid = await screen.findByTestId('lesson-grid');
     const coverImg = await within(grid).findByRole('img', { name: /worksheet\.pdf/i });
     expect(coverImg.getAttribute('src')).toContain('data:image/png;base64,pdf-thumb-');
-    expect(pdfStub.renderThumbnail).toHaveBeenCalled();
+    expect(ctx.pdf.renderThumbnail).toHaveBeenCalled();
 
     // Open Lesson detail -> PDF and image tiles render real thumbnails, audio/other show icons
     await user.click(screen.getByText('Visual Senses Pack'));
@@ -1348,7 +1317,6 @@ describe('Thumbnails, Cover selection & Quick Preview modal', () => {
 
   it('opens Quick Preview modal for image, page-navigable PDF, inline audio, and generic Assets with actions', async () => {
     const user = userEvent.setup();
-    const pdfStub = installStubPdfRenderer(3);
     const ctx = await renderForVisualPreview();
 
     await user.click(await screen.findByText('Visual Senses Pack'));
@@ -1385,8 +1353,8 @@ describe('Thumbnails, Cover selection & Quick Preview modal', () => {
     );
     const pdfModal = await screen.findByRole('dialog', { name: /worksheet\.pdf/i });
     expect(await within(pdfModal).findByText(/page 1 of 3/i)).toBeInTheDocument();
-    expect(pdfStub.getPageCount).toHaveBeenCalled();
-    expect(pdfStub.renderPageToCanvas).toHaveBeenCalledWith(
+    expect(ctx.pdf.getPageCount).toHaveBeenCalled();
+    expect(ctx.pdf.renderPageToCanvas).toHaveBeenCalledWith(
       expect.stringContaining('worksheet.pdf'),
       1,
       expect.any(HTMLCanvasElement)
@@ -1394,7 +1362,7 @@ describe('Thumbnails, Cover selection & Quick Preview modal', () => {
 
     await user.click(within(pdfModal).getByRole('button', { name: /next page/i }));
     expect(await within(pdfModal).findByText(/page 2 of 3/i)).toBeInTheDocument();
-    expect(pdfStub.renderPageToCanvas).toHaveBeenCalledWith(
+    expect(ctx.pdf.renderPageToCanvas).toHaveBeenCalledWith(
       expect.stringContaining('worksheet.pdf'),
       2,
       expect.any(HTMLCanvasElement)
@@ -1563,6 +1531,7 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
     // Verify the real .zip archive written by Rust on disk reflects the reordered teaching sequence
     const exportedZipPath = path.join(ctx.paths.exportsDir, 'Week_Prep_2026-11-30.zip');
     expect(fs.existsSync(exportedZipPath)).toBe(true);
+    expect(ctx.shell.getRevealedPaths()).toEqual([exportedZipPath]);
     expect(readZipEntryNames(exportedZipPath)).toEqual([
       '00_Weekly_Prop_Checklist.txt',
       '01_Seasons_Giant_Pack/00_Lesson_Notes.txt',
@@ -1609,6 +1578,50 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
     expect(within(drawer).queryByTestId('bundle-export-success')).not.toBeInTheDocument();
 
     await user.click(within(alert).getByRole('button', { name: /dismiss/i }));
+    expect(within(drawer).queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('keeps Bundle export succeeded when Finder reveal fails and lets the user retry Reveal in Finder', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'BundleRevealUiVault',
+      exportDate: '2026-11-30',
+      seed: {
+        lessons: [{ key: 'senses', title: 'Sound Matching' }],
+        fileAssets: [
+          { key: 'poster', filename: 'poster.png', content: 'png-bytes', lessonKey: 'senses' },
+        ],
+      },
+    });
+
+    await screen.findByText('Sound Matching');
+    await user.click(screen.getByRole('button', { name: /add sound matching to bundle/i }));
+    await user.click(screen.getByRole('button', { name: /toggle bundle drawer/i }));
+    const drawer = await screen.findByTestId('bundle-drawer');
+
+    ctx.shell.setRevealPathError('Finder permission denied');
+    await user.click(within(drawer).getByRole('button', { name: /export \.zip for wechat/i }));
+
+    const successCard = await within(drawer).findByTestId('bundle-export-success');
+    expect(successCard).toHaveTextContent(/Week_Prep_2026-11-30\.zip/);
+    expect(successCard).toHaveTextContent(/saved to downloads\./i);
+    expect(successCard).not.toHaveTextContent(/revealed in finder/i);
+
+    const alert = await within(drawer).findByRole('alert');
+    expect(alert).toHaveTextContent(/finder permission denied/i);
+
+    const exportedZipPath = path.join(ctx.paths.exportsDir, 'Week_Prep_2026-11-30.zip');
+    expect(fs.existsSync(exportedZipPath)).toBe(true);
+    expect(ctx.shell.getRevealedPaths()).toEqual([]);
+
+    // Retry Reveal in Finder from the success card
+    ctx.shell.setRevealPathError(null);
+    await user.click(within(successCard).getByRole('button', { name: /reveal in finder/i }));
+
+    await waitFor(() => {
+      expect(ctx.shell.getRevealedPaths()).toEqual([exportedZipPath]);
+    });
+    expect(successCard).toHaveTextContent(/saved to downloads & revealed in finder\./i);
     expect(within(drawer).queryByRole('alert')).not.toBeInTheDocument();
   });
 

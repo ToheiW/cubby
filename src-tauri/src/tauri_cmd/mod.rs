@@ -5,12 +5,10 @@ use std::path::{Path, PathBuf};
 
 use specta_typescript::{BigIntExportBehavior, Typescript};
 use tauri::{AppHandle, Manager, State};
-use tauri_plugin_opener::OpenerExt;
 use tauri_specta::{collect_commands, Builder};
 
 use crate::session::{
-    StartupVaultState, VaultMutationReply, VaultReply, VaultRequest, VaultSession,
-    VaultSessionReply,
+    StartupVaultState, VaultReply, VaultRequest, VaultSession, VaultSessionReply,
 };
 
 pub use modifiers::is_command_key_pressed;
@@ -31,27 +29,15 @@ pub fn vault_execute(
 ) -> Result<VaultReply, String> {
     let reply = session.execute(request).map_err(|e| e.to_string())?;
 
-    match &reply {
-        VaultReply::Session(
-            VaultSessionReply::Startup {
-                data: StartupVaultState::Opened { vault },
-            }
-            | VaultSessionReply::CreateVault { data: vault }
-            | VaultSessionReply::OpenVault { data: vault },
-        ) => {
-            scope_asset_protocol(&app, Path::new(&vault.path))?;
+    if let VaultReply::Session(
+        VaultSessionReply::Startup {
+            data: StartupVaultState::Opened { vault },
         }
-        VaultReply::Mutate(VaultMutationReply::ExportBundleZip { data: result }) => {
-            app.opener()
-                .reveal_item_in_dir(&result.zip_path)
-                .map_err(|e| {
-                    format!(
-                        "Exported Bundle to {}, but failed to reveal in Finder: {e}",
-                        result.zip_path
-                    )
-                })?;
-        }
-        _ => {}
+        | VaultSessionReply::CreateVault { data: vault }
+        | VaultSessionReply::OpenVault { data: vault },
+    ) = &reply
+    {
+        scope_asset_protocol(&app, Path::new(&vault.path))?;
     }
 
     Ok(reply)

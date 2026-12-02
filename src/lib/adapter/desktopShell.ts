@@ -21,6 +21,7 @@ export interface DesktopShellAdapter {
   resolveAssetUrl(vaultRoot: string, relativePath: string): string;
   openAssetInDefaultApp(assetId: string): Promise<void>;
   revealAssetInFinder(assetId: string): Promise<void>;
+  revealPathInFinder(filePath: string): Promise<void>;
 }
 
 export function joinVaultPath(vaultRoot: string, relativePath: string): string {

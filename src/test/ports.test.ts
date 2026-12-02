@@ -88,6 +88,7 @@ describe('TauriVaultClient', () => {
 
 describe('TauriDesktopShellAdapter', () => {
   it('resolves Asset URLs statelessly from explicit vaultRoot and unwraps opener errors', async () => {
+    const revealedPaths: string[] = [];
     const shell = createTauriDesktopShellAdapter({
       convertFileSrc: (filePath) => `asset://localhost/${encodeURIComponent(filePath)}`,
       isCommandKeyPressed: async () => true,
@@ -96,6 +97,12 @@ describe('TauriDesktopShellAdapter', () => {
         status: 'error',
         error: 'Asset file is missing from disk',
       }),
+      revealItemInDir: async (filePath) => {
+        if (filePath.includes('missing')) {
+          throw new Error('Finder could not locate path');
+        }
+        revealedPaths.push(filePath);
+      },
     });
 
     expect(shell.resolveAssetUrl('/VaultA/', '/assets/a1/card.pdf')).toBe(
@@ -111,6 +118,13 @@ describe('TauriDesktopShellAdapter', () => {
     await expect(shell.openAssetInDefaultApp('a1')).resolves.toBeUndefined();
     await expect(shell.revealAssetInFinder('a1')).rejects.toThrow(
       'Asset file is missing from disk'
+    );
+    await expect(
+      shell.revealPathInFinder('/Users/me/Downloads/Week_Prep_2026-11-30.zip')
+    ).resolves.toBeUndefined();
+    expect(revealedPaths).toEqual(['/Users/me/Downloads/Week_Prep_2026-11-30.zip']);
+    await expect(shell.revealPathInFinder('/Users/me/Downloads/missing.zip')).rejects.toThrow(
+      'Finder could not locate path'
     );
   });
 });
@@ -157,8 +171,18 @@ describe('MockDesktopShellAdapter', () => {
 
     await shell.openAssetInDefaultApp('asset-1');
     await shell.revealAssetInFinder('asset-2');
+    await shell.revealPathInFinder('/tmp/Week_Prep_2026-11-30.zip');
     expect(shell.getOpenedAssetIds()).toEqual(['asset-1']);
     expect(shell.getRevealedAssetIds()).toEqual(['asset-2']);
+    expect(shell.getRevealedPaths()).toEqual(['/tmp/Week_Prep_2026-11-30.zip']);
+
+    shell.setRevealPathError('Finder unavailable');
+    await expect(shell.revealPathInFinder('/tmp/fail.zip')).rejects.toThrow('Finder unavailable');
+    expect(shell.getRevealedPaths()).toEqual(['/tmp/Week_Prep_2026-11-30.zip']);
+
+    shell.setRevealPathError(null);
+    shell.clearRecordedActions();
+    expect(shell.getRevealedPaths()).toEqual([]);
   });
 });
 

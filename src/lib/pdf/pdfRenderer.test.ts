@@ -1,17 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  createCachedPdfRenderer,
-  getPdfRenderer,
-  resetPdfRenderer,
-  setPdfRenderer,
-  type PdfRenderer,
-} from './pdfRenderer';
+import { describe, expect, it, vi } from 'vitest';
+import { createCachedPdfRenderer, createPdfJsRenderer } from './pdfRenderer';
 
 describe('PdfRenderer seam & session cache', () => {
-  afterEach(() => {
-    resetPdfRenderer();
-  });
-
   it('caches thumbnail data URLs per session and deduplicates concurrent requests', async () => {
     const renderThumbnail = vi.fn(
       async (url: string, maxWidth?: number) => `data:image/png;base64,thumb:${url}:${maxWidth ?? 360}`
@@ -43,19 +33,14 @@ describe('PdfRenderer seam & session cache', () => {
     expect(renderThumbnail).toHaveBeenCalledTimes(2);
   });
 
-  it('allows swapping and resetting the active PdfRenderer for tests', async () => {
-    const stub: PdfRenderer = {
-      renderThumbnail: async () => 'data:image/png;base64,stub',
-      getPageCount: async () => 5,
-      renderPageToCanvas: async () => ({ width: 500, height: 700 }),
-      clearCache: () => {},
-    };
+  it('creates independent PdfJsRenderer instances per App mount instead of a global singleton', () => {
+    const first = createPdfJsRenderer();
+    const second = createPdfJsRenderer();
 
-    setPdfRenderer(stub);
-    expect(getPdfRenderer()).toBe(stub);
-    expect(await getPdfRenderer().getPageCount('asset://localhost/a.pdf')).toBe(5);
-
-    resetPdfRenderer();
-    expect(getPdfRenderer()).not.toBe(stub);
+    expect(first).not.toBe(second);
+    expect(typeof first.renderThumbnail).toBe('function');
+    expect(typeof first.getPageCount).toBe('function');
+    expect(typeof first.renderPageToCanvas).toBe('function');
+    expect(typeof first.clearCache).toBe('function');
   });
 });

@@ -1,5 +1,6 @@
 import { getContext, setContext } from 'svelte';
 import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
+import type { PdfRenderer } from '$lib/pdf/pdfRenderer';
 import type { AssetImport } from '$lib/store/assetImport.svelte';
 import type { AssetInspector } from '$lib/store/assetInspector.svelte';
 import type { BundleQueue } from '$lib/store/bundleQueue.svelte';
@@ -8,6 +9,7 @@ import type { VaultStore } from '$lib/store/vaultStore.svelte';
 export interface AppContext {
   readonly store: VaultStore;
   readonly shell: DesktopShellAdapter;
+  readonly pdf: PdfRenderer;
 }
 
 const APP_CONTEXT_KEY = Symbol('lesson-vault:app-context');
@@ -42,4 +44,8 @@ export function useAssetImport(): AssetImport {
 
 export function useDesktopShell(): DesktopShellAdapter {
   return requireAppContext('useDesktopShell').shell;
+}
+
+export function usePdfRenderer(): PdfRenderer {
+  return requireAppContext('usePdfRenderer').pdf;
 }

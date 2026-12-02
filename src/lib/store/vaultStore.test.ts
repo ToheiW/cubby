@@ -984,6 +984,8 @@ describe('VaultStore', () => {
     expect(exported?.assetCount).toBe(3);
     expect(exported?.missingAssets).toHaveLength(1);
     expect(store.bundle.lastExport?.zipFilename).toBe('Week_Prep_2026-11-30.zip');
+    expect(store.bundle.lastExportRevealed).toBe(true);
+    expect(ctx.shell.getRevealedPaths()).toEqual([exported!.zipPath]);
     expect(fs.existsSync(exported!.zipPath)).toBe(true);
     expect(readZipEntryNames(exported!.zipPath)).toEqual([
       '00_Weekly_Prop_Checklist.txt',
@@ -1003,9 +1005,61 @@ describe('VaultStore', () => {
     expect(store.bundle.drawerOpen).toBe(false);
     expect(store.bundle.estimate.totalBytes).toBe(0);
     expect(store.bundle.lastExport).toBeNull();
+    expect(store.bundle.lastExportRevealed).toBe(false);
     expect(store.resolveAssetUrl('assets/example/test.pdf')).toContain(
       encodeURIComponent(`${fallVaultInfo.path}/assets/example/test.pdf`)
     );
+  });
+
+  it('keeps Bundle export succeeded when Finder reveal fails and allows manual retry via DesktopShellAdapter', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'BundleRevealRetryVault',
+      exportDate: '2026-11-30',
+      seed: {
+        lessons: [{ key: 'senses', title: 'Listening Walk' }],
+        fileAssets: [
+          { key: 'card', filename: 'card.pdf', content: 'pdf-bytes', lessonKey: 'senses' },
+        ],
+      },
+    });
+
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
+    await store.initialize();
+    await store.bundle.toggleLesson(store.lessons[0]);
+
+    ctx.shell.setRevealPathError('Finder process is not responding');
+    const exported = await store.bundle.exportZip();
+
+    // ZIP succeeded on disk and lastExport remains populated despite Finder failure
+    expect(exported).not.toBeNull();
+    expect(fs.existsSync(exported!.zipPath)).toBe(true);
+    expect(store.bundle.lastExport?.zipFilename).toBe('Week_Prep_2026-11-30.zip');
+    expect(store.bundle.lastExportRevealed).toBe(false);
+    expect(store.bundle.exportError).toMatch(/Week_Prep_2026-11-30\.zip/);
+    expect(store.bundle.exportError).toMatch(/Finder process is not responding/);
+    expect(ctx.shell.getRevealedPaths()).toEqual([]);
+
+    // Manual retry succeeds once Finder recovers
+    ctx.shell.setRevealPathError(null);
+    await store.bundle.revealLastExport();
+    expect(ctx.shell.getRevealedPaths()).toEqual([exported!.zipPath]);
+    expect(store.bundle.lastExportRevealed).toBe(true);
+    expect(store.bundle.exportError).toBeNull();
+
+    // Dismissing the export card while a manual reveal is in flight must not surface a stale error
+    let rejectReveal!: (err: Error) => void;
+    vi.spyOn(ctx.shell, 'revealPathInFinder').mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectReveal = reject;
+        })
+    );
+    const pendingReveal = store.bundle.revealLastExport();
+    store.bundle.dismissExportResult();
+    rejectReveal(new Error('Stale Finder error'));
+    await pendingReveal;
+    expect(store.bundle.lastExport).toBeNull();
+    expect(store.bundle.exportError).toBeNull();
   });
 
   it('updates queued Bundle item thumbnail when Lesson Cover Asset changes', async () => {
@@ -2049,7 +2103,7 @@ describe('VaultStore', () => {
     expect(querySpy).toHaveBeenCalledWith(expect.objectContaining({ op: 'getVaultSnapshot' }));
   });
 
-  it('invokes onVaultReset and resets all state consistently on initialize() and Vault switching', async () => {
+  it('advances vaultGeneration and resets all state consistently on initialize() and Vault switching', async () => {
     const ctx = await createTestVault({
       vaultName: 'ResetVaultA',
       seed: {
@@ -2060,15 +2114,15 @@ describe('VaultStore', () => {
     });
     const vaultB = await createSecondaryVault(ctx, 'ResetVaultB');
 
-    const onVaultReset = vi.fn();
     const store = createVaultStore({
       vault: ctx.vault,
       shell: ctx.shell,
-      onVaultReset,
     });
+    expect(store.vaultGeneration).toBe(0);
 
     await store.initialize();
-    expect(onVaultReset).toHaveBeenCalledTimes(1);
+    const genAfterInit = store.vaultGeneration;
+    expect(genAfterInit).toBeGreaterThan(0);
     expect(store.status).toBe('ready');
 
     // Dirty every slice of state
@@ -2082,11 +2136,12 @@ describe('VaultStore', () => {
     expect(store.bundle.items).toHaveLength(1);
     expect(store.inspector.asset).not.toBeNull();
 
-    // Switch to Vault B -> onVaultReset fires and all state resets
+    // Switch to Vault B -> vaultGeneration advances and all state resets
     ctx.shell.queueFolderResponse(vaultB.path);
     const switched = await store.openExistingVault();
     expect(switched).toBe(true);
-    expect(onVaultReset).toHaveBeenCalledTimes(2);
+    const genAfterSwitch = store.vaultGeneration;
+    expect(genAfterSwitch).toBeGreaterThan(genAfterInit);
     expect(store.activeVault?.name).toBe('ResetVaultB');
     expect(store.navSelection).toEqual({ kind: 'all' });
     expect(store.activeTab).toBe('lessons');
@@ -2096,14 +2151,13 @@ describe('VaultStore', () => {
     expect(store.inspector.asset).toBeNull();
     expect(store.bundle.items).toEqual([]);
 
-    // Re-initialize with a missing saved vault -> resets all state and fires onVaultReset
+    // Re-initialize with a missing saved vault -> resets all state and advances vaultGeneration
     const missingPath = await ctx.bridge.setLastVaultPath('MissingVault');
     await store.setActiveTab('assets');
     await store.setSearchQuery('stale');
-    onVaultReset.mockClear();
 
     await store.initialize();
-    expect(onVaultReset).toHaveBeenCalled();
+    expect(store.vaultGeneration).toBeGreaterThan(genAfterSwitch);
     expect(store.status).toBe('picker');
     expect(store.missingVaultPath).toBe(missingPath);
     expect(store.activeVault).toBeNull();

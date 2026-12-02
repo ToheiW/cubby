@@ -90,7 +90,7 @@ async function loadPdfJs(): Promise<PdfJsModule> {
   return pdfjsPromise;
 }
 
-function createPdfJsRenderer(): PdfRenderer {
+export function createPdfJsRenderer(): PdfRenderer {
   const raw: PdfRenderer = {
     async renderThumbnail(url: string, maxWidth = DEFAULT_THUMBNAIL_WIDTH): Promise<string> {
       const pdfjs = await loadPdfJs();
@@ -172,22 +172,4 @@ function createPdfJsRenderer(): PdfRenderer {
   };
 
   return createCachedPdfRenderer(raw);
-}
-
-let activeRenderer: PdfRenderer | null = null;
-
-export function getPdfRenderer(): PdfRenderer {
-  if (!activeRenderer) {
-    activeRenderer = createPdfJsRenderer();
-  }
-  return activeRenderer;
-}
-
-export function setPdfRenderer(renderer: PdfRenderer): void {
-  activeRenderer = renderer;
-}
-
-export function resetPdfRenderer(): void {
-  activeRenderer?.clearCache();
-  activeRenderer = null;
 }
