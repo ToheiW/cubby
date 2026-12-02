@@ -21,7 +21,7 @@ A physical classroom item required to teach a **Lesson** (such as a tambourine o
 _Avoid_: Supply, classroom item, physical material
 
 **Asset**:
-A reusable teaching item stored in the **Vault**—either a digital file (PDF, image, audio clip, craft template) with optional notes, or a text-only note/activity idea—organized under **Themes** and **Tags**, that can exist standalone, belong to an **Asset Group**, or be linked to one or more **Lessons**.
+A reusable teaching item stored in the **Vault**—either a digital file (PDF, Office document, image, audio clip, craft template) with optional notes, or a text-only note/activity idea—organized under **Themes** and **Tags**, that can exist standalone, belong to an **Asset Group**, or be linked to one or more **Lessons**.
 _Avoid_: Attachment, resource, file, material
 
 **Asset Group**:
