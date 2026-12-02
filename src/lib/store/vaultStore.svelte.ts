@@ -563,7 +563,7 @@ export class VaultStore {
   }
 
   async createLessonFromSelectedAssets(): Promise<LessonDetail | null> {
-    if (this.selectedAssetIds.length === 0) {
+    if (this.selectedAssetIds.length === 0 && this.selectedAssetGroupIds.length === 0) {
       return null;
     }
     this.errorMessage = null;
@@ -579,12 +579,17 @@ export class VaultStore {
             : null;
       const created = await this.vault.mutate({
         op: 'createLessonFromAssets',
-        input: { assetIds: this.selectedAssetIds, themeIds },
+        input: {
+          assetIds: this.selectedAssetIds,
+          assetGroupIds: this.selectedAssetGroupIds,
+          themeIds,
+        },
       });
       if (generation !== this.vaultGeneration) {
         return created;
       }
       this.selectedAssetIds = [];
+      this.selectedAssetGroupIds = [];
       this.activeLesson = created;
       this.activeLessonId = created.id;
       await this.syncSnapshot();
@@ -598,22 +603,33 @@ export class VaultStore {
   }
 
   async linkSelectedAssetsToLesson(lessonId: string): Promise<LessonDetail | null> {
-    if (this.selectedAssetIds.length === 0) {
+    if (this.selectedAssetIds.length === 0 && this.selectedAssetGroupIds.length === 0) {
       return null;
     }
     this.errorMessage = null;
     this.isRunningBulkAction = true;
     const generation = this.vaultGeneration;
     try {
-      const updated = await this.vault.mutate({
-        op: 'linkAssetsToLesson',
-        lessonId,
-        assetIds: this.selectedAssetIds,
-      });
+      let updated: LessonDetail | null = null;
+      if (this.selectedAssetIds.length > 0) {
+        updated = await this.vault.mutate({
+          op: 'linkAssetsToLesson',
+          lessonId,
+          assetIds: this.selectedAssetIds,
+        });
+      }
+      if (this.selectedAssetGroupIds.length > 0) {
+        updated = await this.vault.mutate({
+          op: 'linkAssetGroupsToLesson',
+          lessonId,
+          groupIds: this.selectedAssetGroupIds,
+        });
+      }
       if (generation !== this.vaultGeneration) {
         return updated;
       }
       this.selectedAssetIds = [];
+      this.selectedAssetGroupIds = [];
       await this.syncSnapshot();
       return updated;
     } catch (err) {
@@ -958,6 +974,13 @@ export class VaultStore {
     return this.vault.query({ op: 'listAssets', input: options });
   }
 
+  async listAssetLibraryItemsForPicker(options: ListAssetsOptions): Promise<AssetLibraryItem[]> {
+    if (!this.activeVault) {
+      return [];
+    }
+    return this.vault.query({ op: 'listAssetLibraryItems', input: options });
+  }
+
   async listScopedAssetTagsForPicker(filter: NavSelection): Promise<Tag[]> {
     if (!this.activeVault) {
       return [];
@@ -984,6 +1007,39 @@ export class VaultStore {
     }
   }
 
+  async linkLibraryItemsToLesson(
+    lessonId: string,
+    assetIds: string[],
+    groupIds: string[]
+  ): Promise<LessonDetail | null> {
+    if (assetIds.length === 0 && groupIds.length === 0) {
+      return this.activeLesson?.id === lessonId ? this.activeLesson : null;
+    }
+    this.errorMessage = null;
+    try {
+      let updated: LessonDetail | null = null;
+      if (assetIds.length > 0) {
+        updated = await this.vault.mutate({
+          op: 'linkAssetsToLesson',
+          lessonId,
+          assetIds,
+        });
+      }
+      if (groupIds.length > 0) {
+        updated = await this.vault.mutate({
+          op: 'linkAssetGroupsToLesson',
+          lessonId,
+          groupIds,
+        });
+      }
+      await this.syncSnapshot();
+      return updated;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return null;
+    }
+  }
+
   async unlinkAssetFromLesson(lessonId: string, assetId: string): Promise<boolean> {
     this.errorMessage = null;
     try {
@@ -991,6 +1047,22 @@ export class VaultStore {
         op: 'unlinkAssetFromLesson',
         lessonId,
         assetId,
+      });
+      await this.syncSnapshot();
+      return true;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return false;
+    }
+  }
+
+  async unlinkAssetGroupFromLesson(lessonId: string, groupId: string): Promise<boolean> {
+    this.errorMessage = null;
+    try {
+      await this.vault.mutate({
+        op: 'unlinkAssetGroupFromLesson',
+        lessonId,
+        groupId,
       });
       await this.syncSnapshot();
       return true;

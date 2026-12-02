@@ -268,9 +268,9 @@
   />
 {/if}
 
-{#if addToLessonModalOpen && vaultStore.selectedAssetIds.length > 0}
+{#if addToLessonModalOpen && vaultStore.selectedAssetIds.length + vaultStore.selectedAssetGroupIds.length > 0}
   <AddToLessonModal
-    selectedCount={vaultStore.selectedAssetIds.length}
+    selectedCount={vaultStore.selectedAssetIds.length + vaultStore.selectedAssetGroupIds.length}
     lessons={pickerLessons}
     themes={vaultStore.themes}
     isSubmitting={vaultStore.isRunningBulkAction}

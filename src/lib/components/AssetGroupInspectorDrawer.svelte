@@ -525,7 +525,11 @@
     submittingLabel="Adding…"
     selectionHint="Select one or more standalone Assets to add to this group"
     resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
-    onListAssets={(options) => vaultStore.listAssetsForPicker(options)}
+    onListLibraryItems={async (options) =>
+      (await vaultStore.listAssetsForPicker(options)).map((asset) => ({
+        itemKind: 'asset' as const,
+        asset,
+      }))}
     onListScopedAssetTags={(filter) => vaultStore.listScopedAssetTagsForPicker(filter)}
     onConfirm={async (assetIds) => {
       const updated = await vaultStore.addAssetsToGroup(group.id, assetIds);

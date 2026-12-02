@@ -5,7 +5,7 @@ use specta::Type;
 use uuid::Uuid;
 
 use super::tags::prune_orphan_tags;
-use super::{Asset, NavSelection, PropItem, Tag, Vault, VaultError};
+use super::{Asset, AssetGroup, NavSelection, PropItem, Tag, Vault, VaultError};
 
 const DEFAULT_LESSON_TITLE: &str = "Untitled Lesson";
 
@@ -30,6 +30,7 @@ pub struct LessonDetail {
     pub summary: LessonSummary,
     pub props: Vec<PropItem>,
     pub assets: Vec<Asset>,
+    pub asset_groups: Vec<AssetGroup>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -58,7 +59,12 @@ pub struct CreateLessonInput {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateLessonFromAssetsInput {
+    #[serde(default)]
+    #[specta(optional)]
     pub asset_ids: Vec<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub asset_group_ids: Vec<String>,
     #[serde(default)]
     #[specta(optional)]
     pub theme_ids: Option<Vec<String>>,
@@ -95,7 +101,11 @@ fn normalize_update_title(title: &str) -> Result<String, VaultError> {
     Ok(trimmed.to_string())
 }
 
-fn pick_cover_asset(assets: &[Asset], cover_asset_id: Option<&str>) -> Option<Asset> {
+fn pick_cover_asset(
+    assets: &[Asset],
+    asset_groups: &[AssetGroup],
+    cover_asset_id: Option<&str>,
+) -> Option<Asset> {
     if let Some(explicit_id) = cover_asset_id {
         if let Some(found) = assets
             .iter()
@@ -103,11 +113,22 @@ fn pick_cover_asset(assets: &[Asset], cover_asset_id: Option<&str>) -> Option<As
         {
             return Some(found.clone());
         }
+        for group in asset_groups {
+            if let Some(found) = group
+                .assets
+                .iter()
+                .find(|asset| asset.id == explicit_id && asset.kind.is_visual())
+            {
+                return Some(found.clone());
+            }
+        }
     }
-    assets
+    if let Some(found) = assets.iter().find(|asset| asset.kind.is_visual()) {
+        return Some(found.clone());
+    }
+    asset_groups
         .iter()
-        .find(|asset| asset.kind.is_visual())
-        .cloned()
+        .find_map(|group| group.cover_asset.clone())
 }
 
 pub(super) fn dedup_ids(ids: &[String]) -> Vec<String> {
@@ -178,43 +199,78 @@ impl Vault {
         input: CreateLessonFromAssetsInput,
     ) -> Result<LessonDetail, VaultError> {
         let unique_asset_ids = dedup_ids(&input.asset_ids);
-        if unique_asset_ids.is_empty() {
+        let unique_group_ids = dedup_ids(&input.asset_group_ids);
+        if unique_asset_ids.is_empty() && unique_group_ids.is_empty() {
             return Err(VaultError::Validation(
-                "Select at least one Asset to create a Lesson.".to_string(),
+                "Select at least one Asset or Asset Group to create a Lesson.".to_string(),
             ));
+        }
+
+        let mut selected_groups = Vec::with_capacity(unique_group_ids.len());
+        for group_id in &unique_group_ids {
+            selected_groups.push(self.get_asset_group(group_id)?);
         }
 
         let mut selected_assets = Vec::with_capacity(unique_asset_ids.len());
         for asset_id in &unique_asset_ids {
-            selected_assets.push(self.get_asset(asset_id)?);
+            let asset = self.get_asset(asset_id)?;
+            let covered_by_selected_group = asset
+                .group_id
+                .as_deref()
+                .is_some_and(|gid| unique_group_ids.iter().any(|id| id == gid));
+            if !covered_by_selected_group {
+                selected_assets.push(asset);
+            }
         }
 
         let resolved_theme_ids = match input.theme_ids {
             Some(ref explicit) => dedup_ids(explicit),
             None => {
-                // Compute shared Themes (intersection) across all selected Assets,
-                // preserving the first Asset's Theme sort order.
-                let first_themes = &selected_assets[0].theme_ids;
-                first_themes
-                    .iter()
-                    .filter(|tid| {
-                        selected_assets[1..]
-                            .iter()
-                            .all(|asset| asset.theme_ids.iter().any(|other| other == *tid))
-                    })
-                    .cloned()
-                    .collect()
+                // Compute shared Themes (intersection) across all selected Assets & Asset Groups,
+                // preserving the first item's Theme sort order.
+                let mut theme_lists: Vec<&[String]> =
+                    Vec::with_capacity(selected_assets.len() + selected_groups.len());
+                for asset in &selected_assets {
+                    theme_lists.push(&asset.theme_ids);
+                }
+                for group in &selected_groups {
+                    theme_lists.push(&group.theme_ids);
+                }
+                if let Some((first, rest)) = theme_lists.split_first() {
+                    first
+                        .iter()
+                        .filter(|tid| {
+                            rest.iter()
+                                .all(|list| list.iter().any(|other| other == *tid))
+                        })
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                }
             }
         };
 
         let cover_asset_id = selected_assets
             .iter()
             .find(|asset| asset.kind.is_visual())
-            .map(|asset| asset.id.clone());
+            .map(|asset| asset.id.clone())
+            .or_else(|| {
+                selected_groups
+                    .iter()
+                    .find_map(|group| group.cover_asset.as_ref().map(|asset| asset.id.clone()))
+            });
 
         let mut union_tag_ids: Vec<String> = Vec::new();
         for asset in &selected_assets {
             for tag in &asset.tags {
+                if !union_tag_ids.contains(&tag.id) {
+                    union_tag_ids.push(tag.id.clone());
+                }
+            }
+        }
+        for group in &selected_groups {
+            for tag in &group.tags {
                 if !union_tag_ids.contains(&tag.id) {
                     union_tag_ids.push(tag.id.clone());
                 }
@@ -238,11 +294,19 @@ impl Vault {
             )?;
         }
 
-        for (idx, asset_id) in unique_asset_ids.iter().enumerate() {
+        for (idx, asset) in selected_assets.iter().enumerate() {
             tx.execute(
                 "INSERT INTO lesson_assets (lesson_id, asset_id, sort_order, created_at)
                  VALUES (?1, ?2, ?3, ?4)",
-                params![lesson_id, asset_id, idx as i64, now],
+                params![lesson_id, asset.id, idx as i64, now],
+            )?;
+        }
+
+        for (idx, group) in selected_groups.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO lesson_asset_groups (lesson_id, group_id, sort_order, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![lesson_id, group.id, idx as i64, now],
             )?;
         }
 
@@ -287,7 +351,8 @@ impl Vault {
         let tags = self.list_lesson_tags(&id)?;
         let props = self.list_props(&id)?;
         let assets = self.list_lesson_assets(&id)?;
-        let cover_asset = pick_cover_asset(&assets, cover_asset_id.as_deref());
+        let asset_groups = self.list_lesson_asset_groups(&id)?;
+        let cover_asset = pick_cover_asset(&assets, &asset_groups, cover_asset_id.as_deref());
 
         Ok(LessonDetail {
             summary: LessonSummary {
@@ -303,7 +368,32 @@ impl Vault {
             },
             props,
             assets,
+            asset_groups,
         })
+    }
+
+    fn is_asset_linked_to_lesson(
+        &self,
+        lesson_id: &str,
+        asset: &Asset,
+    ) -> Result<bool, VaultError> {
+        if asset.lesson_ids.iter().any(|id| id == lesson_id) {
+            return Ok(true);
+        }
+        if let Some(ref group_id) = asset.group_id {
+            let linked_via_group: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT 1 FROM lesson_asset_groups WHERE lesson_id = ?1 AND group_id = ?2",
+                    params![lesson_id, group_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if linked_via_group.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn resolve_lesson_cover_asset(
@@ -313,7 +403,7 @@ impl Vault {
     ) -> Result<Option<Asset>, VaultError> {
         if let Some(explicit_id) = cover_asset_id {
             if let Ok(asset) = self.get_asset(explicit_id) {
-                if asset.lesson_ids.iter().any(|id| id == lesson_id) && asset.kind.is_visual() {
+                if self.is_asset_linked_to_lesson(lesson_id, &asset)? && asset.kind.is_visual() {
                     return Ok(Some(asset));
                 }
             }
@@ -333,10 +423,14 @@ impl Vault {
             )
             .optional()?;
 
-        match fallback_id {
-            Some(id) => Ok(Some(self.get_asset(&id)?)),
-            None => Ok(None),
+        if let Some(id) = fallback_id {
+            return Ok(Some(self.get_asset(&id)?));
         }
+
+        let linked_groups = self.list_lesson_asset_groups(lesson_id)?;
+        Ok(linked_groups
+            .into_iter()
+            .find_map(|group| group.cover_asset))
     }
 
     pub fn list_lessons(&self, input: ListLessonsInput) -> Result<Vec<LessonSummary>, VaultError> {
@@ -402,6 +496,24 @@ impl Vault {
                               LOWER(a.title) LIKE ?{idx} ESCAPE '\\'
                               OR LOWER(COALESCE(a.filename, '')) LIKE ?{idx} ESCAPE '\\'
                               OR LOWER(a.notes_markdown) LIKE ?{idx} ESCAPE '\\'
+                          )
+                    )
+                    OR EXISTS (
+                        SELECT 1 FROM lesson_asset_groups lag
+                        INNER JOIN asset_groups ag ON ag.id = lag.group_id
+                        WHERE lag.lesson_id = l.id
+                          AND (
+                              LOWER(ag.title) LIKE ?{idx} ESCAPE '\\'
+                              OR LOWER(ag.notes_markdown) LIKE ?{idx} ESCAPE '\\'
+                              OR EXISTS (
+                                  SELECT 1 FROM assets m
+                                  WHERE m.group_id = ag.id
+                                    AND (
+                                        LOWER(m.title) LIKE ?{idx} ESCAPE '\\'
+                                        OR LOWER(COALESCE(m.filename, '')) LIKE ?{idx} ESCAPE '\\'
+                                        OR LOWER(m.notes_markdown) LIKE ?{idx} ESCAPE '\\'
+                                    )
+                              )
                           )
                     )
                 )"
@@ -507,7 +619,7 @@ impl Vault {
             None => None,
         };
         if let Some(ref target_asset) = target_asset {
-            if !target_asset.lesson_ids.iter().any(|id| id == lesson_id) {
+            if !self.is_asset_linked_to_lesson(lesson_id, target_asset)? {
                 return Err(VaultError::Validation(
                     "Cover Asset must be linked to the same Lesson.".to_string(),
                 ));
@@ -1498,6 +1610,7 @@ mod tests {
         assert!(matches!(
             vault.create_lesson_from_assets(CreateLessonFromAssetsInput {
                 asset_ids: vec![],
+                asset_group_ids: vec![],
                 theme_ids: None,
             }),
             Err(VaultError::Validation(_))
@@ -1507,6 +1620,7 @@ mod tests {
         assert!(matches!(
             vault.create_lesson_from_assets(CreateLessonFromAssetsInput {
                 asset_ids: vec!["nonexistent".to_string()],
+                asset_group_ids: vec![],
                 theme_ids: None,
             }),
             Err(VaultError::NotFound(_))
@@ -1520,6 +1634,7 @@ mod tests {
                     img_craft.id.clone(),
                     pdf_sheet.id.clone(),
                 ],
+                asset_group_ids: vec![],
                 theme_ids: Some(vec![winter.id.clone()]),
             })
             .expect("create with explicit theme");
@@ -1565,6 +1680,7 @@ mod tests {
         let shared_lesson = vault
             .create_lesson_from_assets(CreateLessonFromAssetsInput {
                 asset_ids: vec![text_game.id.clone(), pdf_sheet.id.clone()],
+                asset_group_ids: vec![],
                 theme_ids: None,
             })
             .expect("create with shared themes");
@@ -1581,11 +1697,335 @@ mod tests {
         let unassigned_lesson = vault
             .create_lesson_from_assets(CreateLessonFromAssetsInput {
                 asset_ids: vec![text_game.id.clone()],
+                asset_group_ids: vec![],
                 theme_ids: Some(vec![]),
             })
             .expect("create unassigned");
         assert!(unassigned_lesson.summary.theme_ids.is_empty());
         assert_eq!(unassigned_lesson.summary.cover_asset_id, None);
         assert_eq!(unassigned_lesson.summary.cover_asset, None);
+    }
+
+    #[test]
+    fn link_and_unlink_asset_groups_deduplicates_members_resolves_covers_and_live_syncs() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("GroupLessonIntegrationVault");
+        let src_dir = dir.path().join("Desktop");
+        fs::create_dir_all(&src_dir).expect("source dir");
+
+        let pdf_a = src_dir.join("hat_template.pdf");
+        let img_b = src_dir.join("snowman_photo.png");
+        let img_standalone = src_dir.join("banner.png");
+        fs::write(&pdf_a, b"%PDF-1.4 hat").expect("write pdf");
+        fs::write(&img_b, b"fake-png-snowman").expect("write png b");
+        fs::write(&img_standalone, b"fake-png-banner").expect("write png standalone");
+
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+
+        let hat = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![pdf_a.to_string_lossy().into_owned()],
+                ..Default::default()
+            })
+            .expect("import hat")
+            .assets
+            .remove(0);
+        let photo = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![img_b.to_string_lossy().into_owned()],
+                ..Default::default()
+            })
+            .expect("import photo")
+            .assets
+            .remove(0);
+        let banner = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![img_standalone.to_string_lossy().into_owned()],
+                ..Default::default()
+            })
+            .expect("import banner")
+            .assets
+            .remove(0);
+
+        // Lesson A has hat linked individually and explicitly set as cover BEFORE grouping
+        let lesson_a = vault
+            .create_lesson(CreateLessonInput {
+                title: "Winter Craft".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson a");
+        vault
+            .link_assets_to_lesson(&lesson_a.summary.id, &[hat.id.clone(), banner.id.clone()])
+            .expect("link hat & banner");
+        let lesson_a = vault
+            .set_lesson_cover_asset(&lesson_a.summary.id, Some(&hat.id))
+            .expect("set hat as explicit cover");
+        assert_eq!(lesson_a.summary.cover_asset_id.as_deref(), Some(hat.id.as_str()));
+
+        // Group hat + photo into Snowman Craft
+        let group = vault
+            .create_asset_group(crate::vault::CreateAssetGroupInput {
+                title: Some("Snowman Craft".to_string()),
+                asset_ids: vec![hat.id.clone(), photo.id.clone()],
+                ..Default::default()
+            })
+            .expect("create group");
+
+        // Linking group to Lesson A deduplicates redundant individual hat link
+        // while keeping banner and preserving Lesson A's explicit cover (hat)!
+        let linked_a = vault
+            .link_asset_groups_to_lesson(&lesson_a.summary.id, &[group.id.clone()])
+            .expect("link group to lesson a");
+        assert_eq!(linked_a.asset_groups.len(), 1);
+        assert_eq!(linked_a.asset_groups[0].id, group.id);
+        assert_eq!(
+            linked_a.assets.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            vec![banner.id.as_str()],
+            "redundant individual member link should be removed"
+        );
+        assert_eq!(
+            linked_a.summary.cover_asset_id.as_deref(),
+            Some(hat.id.as_str()),
+            "explicit cover pointing to group member should be preserved"
+        );
+        assert_eq!(
+            linked_a.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(hat.id.as_str())
+        );
+
+        // Can explicitly set another visual member inside the linked group (photo) as cover
+        let covered_a = vault
+            .set_lesson_cover_asset(&lesson_a.summary.id, Some(&photo.id))
+            .expect("set group member photo as cover");
+        assert_eq!(covered_a.summary.cover_asset_id.as_deref(), Some(photo.id.as_str()));
+        assert_eq!(
+            covered_a.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(photo.id.as_str())
+        );
+
+        // Lesson B has ONLY the linked group (no direct assets) -> auto-cover resolves from group
+        let lesson_b = vault
+            .create_lesson(CreateLessonInput {
+                title: "Snowman Only".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson b");
+        let linked_b = vault
+            .link_asset_groups_to_lesson(&lesson_b.summary.id, &[group.id.clone()])
+            .expect("link group to lesson b");
+        assert_eq!(
+            linked_b.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(hat.id.as_str())
+        );
+        // list_lessons also resolves LessonSummary.cover_asset from the linked group
+        let listed = vault
+            .list_lessons(ListLessonsInput::default())
+            .expect("list lessons");
+        let summary_b = listed
+            .iter()
+            .find(|l| l.id == lesson_b.summary.id)
+            .expect("summary b");
+        assert_eq!(
+            summary_b.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(hat.id.as_str())
+        );
+
+        // Used in Lessons lists both Lesson A and Lesson B
+        let used_in = vault
+            .list_asset_group_lessons(&group.id)
+            .expect("list group lessons");
+        assert_eq!(used_in.len(), 2);
+
+        // Live sync: editing group title & notes immediately reflects in both linked Lessons
+        vault
+            .update_asset_group(crate::vault::UpdateAssetGroupInput {
+                id: group.id.clone(),
+                title: Some("Winter Snowman Craft".to_string()),
+                notes_markdown: Some("Print on heavy cardstock.".to_string()),
+            })
+            .expect("update group");
+        let synced_a = vault.get_lesson(&lesson_a.summary.id).expect("get lesson a");
+        let synced_b = vault.get_lesson(&lesson_b.summary.id).expect("get lesson b");
+        assert_eq!(synced_a.asset_groups[0].title, "Winter Snowman Craft");
+        assert_eq!(synced_b.asset_groups[0].title, "Winter Snowman Craft");
+        assert_eq!(synced_b.asset_groups[0].notes_markdown, "Print on heavy cardstock.");
+
+        // Unlinking group from Lesson A clears explicit cover (photo) and falls back to banner,
+        // while leaving the group intact in Vault and still linked to Lesson B
+        let unlinked_a = vault
+            .unlink_asset_group_from_lesson(&lesson_a.summary.id, &group.id)
+            .expect("unlink group from lesson a");
+        assert!(unlinked_a.asset_groups.is_empty());
+        assert_eq!(unlinked_a.summary.cover_asset_id, None);
+        assert_eq!(
+            unlinked_a.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(banner.id.as_str())
+        );
+
+        // Lesson B still has the group intact
+        let still_b = vault.get_lesson(&lesson_b.summary.id).expect("get lesson b");
+        assert_eq!(still_b.asset_groups.len(), 1);
+        assert_eq!(vault.list_asset_group_lessons(&group.id).expect("group lessons").len(), 1);
+    }
+
+    #[test]
+    fn create_lesson_from_mixed_selection_and_search_lessons_by_group_and_member_fields() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("MixedLessonSearchVault");
+        let src_dir = dir.path().join("Desktop");
+        fs::create_dir_all(&src_dir).expect("source dir");
+
+        let pdf_src = src_dir.join("carrot_nose.pdf");
+        let img_src = src_dir.join("finished_craft.png");
+        fs::write(&pdf_src, b"%PDF-1.4 carrot").expect("write pdf");
+        fs::write(&img_src, b"fake-png").expect("write png");
+
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+        let winter = vault
+            .create_theme(CreateThemeInput {
+                name: "Winter".to_string(),
+                icon: "snowflake".to_string(),
+                color: "sky".to_string(),
+            })
+            .expect("create winter");
+        let art = vault
+            .create_theme(CreateThemeInput {
+                name: "Art".to_string(),
+                icon: "palette".to_string(),
+                color: "rose".to_string(),
+            })
+            .expect("create art");
+
+        let carrot = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![pdf_src.to_string_lossy().into_owned()],
+                theme_ids: vec![winter.id.clone(), art.id.clone()],
+                tag_names: vec!["Printable".to_string()],
+                ..Default::default()
+            })
+            .expect("import carrot")
+            .assets
+            .remove(0);
+        vault
+            .update_asset(UpdateAssetInput {
+                id: carrot.id.clone(),
+                title: Some("Orange Nose Cutout".to_string()),
+                notes_markdown: Some("Use safety scissors for toddlers.".to_string()),
+            })
+            .expect("update carrot");
+
+        let photo = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![img_src.to_string_lossy().into_owned()],
+                theme_ids: vec![winter.id.clone()],
+                tag_names: vec!["Craft".to_string()],
+                ..Default::default()
+            })
+            .expect("import photo")
+            .assets
+            .remove(0);
+
+        let group = vault
+            .create_asset_group(crate::vault::CreateAssetGroupInput {
+                title: Some("Frosty Craft Pack".to_string()),
+                asset_ids: vec![carrot.id.clone(), photo.id.clone()],
+                ..Default::default()
+            })
+            .expect("create group");
+        vault
+            .update_asset_group(crate::vault::UpdateAssetGroupInput {
+                id: group.id.clone(),
+                title: None,
+                notes_markdown: Some("Pre-cut cotton balls before circle time.".to_string()),
+            })
+            .expect("update group notes");
+
+        let song = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Snowflake Song".to_string(),
+                notes_markdown: "Clap along.".to_string(),
+                theme_ids: Some(vec![winter.id.clone()]),
+                tag_names: vec!["Music".to_string()],
+                lesson_id: None,
+                group_id: None,
+            })
+            .expect("create song");
+
+        // Create Lesson from mixed selection (group + standalone text asset) with shared Theme intersection
+        let mixed = vault
+            .create_lesson_from_assets(CreateLessonFromAssetsInput {
+                asset_ids: vec![song.id.clone()],
+                asset_group_ids: vec![group.id.clone()],
+                theme_ids: None,
+            })
+            .expect("create mixed lesson");
+
+        // Shared theme between group (Winter, Art) and song (Winter) is Winter
+        assert_eq!(mixed.summary.theme_ids, vec![winter.id.clone()]);
+        // Union of tags across group (Craft, Printable) and song (Music)
+        assert_eq!(
+            mixed
+                .summary
+                .tags
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Craft", "Music", "Printable"]
+        );
+        assert_eq!(mixed.assets.len(), 1);
+        assert_eq!(mixed.assets[0].id, song.id);
+        assert_eq!(mixed.asset_groups.len(), 1);
+        assert_eq!(mixed.asset_groups[0].id, group.id);
+        // Auto-cover picked from group's first visual (carrot) since song is text
+        assert_eq!(
+            mixed.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(carrot.id.as_str())
+        );
+
+        // Create Lesson from Asset Group ONLY
+        let group_only = vault
+            .create_lesson_from_assets(CreateLessonFromAssetsInput {
+                asset_ids: vec![],
+                asset_group_ids: vec![group.id.clone()],
+                theme_ids: Some(vec![art.id.clone()]),
+            })
+            .expect("create group-only lesson");
+        assert_eq!(group_only.summary.theme_ids, vec![art.id.clone()]);
+        assert!(group_only.assets.is_empty());
+        assert_eq!(group_only.asset_groups.len(), 1);
+        assert_eq!(
+            group_only.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(carrot.id.as_str())
+        );
+
+        // Search Lessons by group title, group notes, member title, member filename, and member notes
+        for query in [
+            "Frosty Craft",
+            "cotton balls",
+            "Orange Nose",
+            "carrot_nose.pdf",
+            "safety scissors",
+        ] {
+            let found = vault
+                .list_lessons(ListLessonsInput {
+                    search_query: Some(query.to_string()),
+                    ..Default::default()
+                })
+                .expect("search lessons");
+            assert_eq!(
+                found.len(),
+                2,
+                "expected query '{query}' to match both lessons linked to the group"
+            );
+        }
+
+        // Unrelated query returns empty
+        let none = vault
+            .list_lessons(ListLessonsInput {
+                search_query: Some("dinosaurs".to_string()),
+                ..Default::default()
+            })
+            .expect("search unmatched");
+        assert!(none.is_empty());
     }
 }

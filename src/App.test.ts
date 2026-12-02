@@ -416,7 +416,7 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
     });
 
     // Remove one Theme chip
-    await user.click(screen.getByRole('button', { name: /remove theme music/i }));
+    await user.click(await screen.findByRole('button', { name: /remove theme music/i }));
     await waitFor(async () => {
       const persisted = await ctx.vault.query({ op: 'getLesson', id: looseId });
       expect(persisted.themeIds).toEqual([ctx.themes.senses.id]);

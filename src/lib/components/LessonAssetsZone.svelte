@@ -1,10 +1,13 @@
 <script lang="ts">
   import {
     AlertTriangle,
+    ChevronDown,
+    ChevronRight,
     ExternalLink,
     FileText,
     FolderOpen,
     Image,
+    Layers,
     Link2,
     StickyNote,
     Unlink,
@@ -38,20 +41,30 @@
   const coverAssetId = $derived(lesson.coverAsset?.id ?? null);
 
   let unlinkingAssetId = $state<string | null>(null);
+  let unlinkingGroupId = $state<string | null>(null);
   let settingCoverAssetId = $state<string | null>(null);
+  let expandedGroupIds = $state<Record<string, boolean>>({});
   let linkModalOpen = $state(false);
   let lastLessonId = $state<string | null>(null);
 
-  // Close link modal when navigating to a different Lesson
+  // Close link modal and reset expanded group state when navigating to a different Lesson
   $effect(() => {
     if (lesson.id !== lastLessonId) {
       lastLessonId = lesson.id;
       linkModalOpen = false;
+      expandedGroupIds = {};
     }
   });
 
   function isVisualAsset(asset: Asset): boolean {
     return asset.kind === 'image' || asset.kind === 'pdf';
+  }
+
+  function toggleGroupExpand(groupId: string) {
+    expandedGroupIds = {
+      ...expandedGroupIds,
+      [groupId]: !expandedGroupIds[groupId],
+    };
   }
 
   async function handleSetCover(assetId: string) {
@@ -69,6 +82,15 @@
       await vaultStore.unlinkAssetFromLesson(lesson.id, assetId);
     } finally {
       unlinkingAssetId = null;
+    }
+  }
+
+  async function handleUnlinkGroup(groupId: string) {
+    unlinkingGroupId = groupId;
+    try {
+      await vaultStore.unlinkAssetGroupFromLesson(lesson.id, groupId);
+    } finally {
+      unlinkingGroupId = null;
     }
   }
 
@@ -144,6 +166,244 @@
       onDropFiles={(paths, moveOriginals) =>
         assetImport.importFiles({ lessonId: lesson.id, sourcePaths: paths, moveOriginals })}
     />
+  {/if}
+
+  <!-- Linked Asset Groups (collapsed by default with inline member expansion) -->
+  {#if lesson.assetGroups.length > 0}
+    <ul class="space-y-2.5" data-testid="lesson-asset-groups">
+      {#each lesson.assetGroups as group (group.id)}
+        {@const isExpanded = Boolean(expandedGroupIds[group.id])}
+        {@const groupHasNotes = group.notesMarkdown.trim().length > 0}
+        {@const groupHasActiveCover =
+          coverAssetId !== null && group.assets.some((m) => m.id === coverAssetId && !m.isMissing)}
+        <li
+          data-testid="lesson-asset-group-{group.id}"
+          class="overflow-hidden rounded-xl border bg-white shadow-2xs transition {group.hasMissingFiles
+            ? 'border-amber-200 bg-amber-50/20'
+            : 'border-indigo-200/80 hover:border-indigo-300'}"
+        >
+          <div class="flex items-center justify-between gap-3 px-3.5 py-3">
+            <div class="flex min-w-0 flex-1 items-center gap-2.5">
+              <button
+                type="button"
+                aria-expanded={isExpanded}
+                aria-label={isExpanded ? `Collapse ${group.title}` : `Expand ${group.title}`}
+                onclick={() => toggleGroupExpand(group.id)}
+                class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-indigo-50 hover:text-indigo-700"
+              >
+                {#if isExpanded}
+                  <ChevronDown class="h-4 w-4" />
+                {:else}
+                  <ChevronRight class="h-4 w-4" />
+                {/if}
+              </button>
+
+              <button
+                type="button"
+                aria-label="Inspect {group.title}"
+                onclick={() => void inspector.openGroup(group)}
+                class="flex min-w-0 flex-1 items-center gap-3 text-left focus:outline-none"
+              >
+                <div
+                  class="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-indigo-50 text-indigo-600 ring-1 ring-indigo-200/70"
+                >
+                  {#if group.coverAsset}
+                    <AssetThumbnail
+                      asset={group.coverAsset}
+                      resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
+                      variant="tile"
+                      maxWidth={160}
+                    />
+                  {:else}
+                    <Layers class="h-5 w-5" />
+                  {/if}
+                </div>
+
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span
+                      class="inline-flex shrink-0 items-center gap-1 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-indigo-700 ring-1 ring-indigo-200/70"
+                    >
+                      <Layers class="h-2.5 w-2.5" />
+                      <span>GROUP</span>
+                    </span>
+                    <span class="truncate text-sm font-semibold text-slate-900" title={group.title}>
+                      {group.title}
+                    </span>
+                    <span class="text-xs text-slate-500">
+                      · {group.assets.length} {group.assets.length === 1 ? 'item' : 'items'}
+                    </span>
+                    {#if groupHasNotes}
+                      <span
+                        title="Has group notes"
+                        aria-label="Has notes"
+                        class="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-amber-200/70"
+                      >
+                        <FileText class="h-2.5 w-2.5" />
+                        <span>Notes</span>
+                      </span>
+                    {/if}
+                    {#if groupHasActiveCover}
+                      <span
+                        class="inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200/70"
+                      >
+                        Cover
+                      </span>
+                    {/if}
+                    {#if group.hasMissingFiles}
+                      <span
+                        class="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800"
+                      >
+                        <AlertTriangle class="h-3 w-3 shrink-0" />
+                        <span>Missing file</span>
+                      </span>
+                    {/if}
+                  </div>
+                </div>
+              </button>
+            </div>
+
+            <div class="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                disabled={unlinkingGroupId === group.id}
+                aria-label="Unlink {group.title} from Lesson"
+                title="Unlink Asset Group from Lesson"
+                onclick={() => void handleUnlinkGroup(group.id)}
+                class="rounded-lg p-1.5 text-slate-400 transition hover:bg-amber-50 hover:text-amber-700 disabled:opacity-40"
+              >
+                <Unlink class="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          {#if isExpanded}
+            <div class="border-t border-slate-100 bg-slate-50/60 px-4 py-2.5 pl-12">
+              {#if group.assets.length === 0}
+                <p class="py-1 text-xs text-slate-500">No Assets in this group yet.</p>
+              {:else}
+                <ul
+                  class="divide-y divide-slate-200/60"
+                  data-testid="lesson-asset-group-members-{group.id}"
+                >
+                  {#each group.assets as member (member.id)}
+                    {@const memberName = member.title || member.filename || 'Asset'}
+                    {@const memberHasNotes = member.notesMarkdown.trim().length > 0}
+                    {@const isMemberCover = coverAssetId === member.id}
+                    {@const canSetMemberCover =
+                      isVisualAsset(member) && !member.isMissing && !isMemberCover}
+                    <li
+                      data-testid="lesson-group-member-{member.id}"
+                      class="flex items-center justify-between gap-3 py-2 first:pt-0.5 last:pb-0.5"
+                    >
+                      <button
+                        type="button"
+                        aria-label="Preview {memberName}"
+                        onclick={() => void inspector.open(member)}
+                        class="flex min-w-0 flex-1 items-center gap-2.5 text-left focus:outline-none"
+                      >
+                        <div class="h-9 w-9 shrink-0 overflow-hidden rounded-lg">
+                          <AssetThumbnail
+                            asset={member}
+                            resolveAssetUrl={(relativePath) =>
+                              vaultStore.resolveAssetUrl(relativePath)}
+                            variant="tile"
+                            maxWidth={120}
+                          />
+                        </div>
+                        <div class="min-w-0 flex-1">
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <span
+                              class="truncate text-xs font-medium text-slate-900"
+                              title={memberName}
+                            >
+                              {memberName}
+                            </span>
+                            {#if member.kind !== 'text' && memberHasNotes}
+                              <span
+                                title="Has notes"
+                                aria-label="Has notes"
+                                class="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-amber-200/70"
+                              >
+                                <FileText class="h-2.5 w-2.5" />
+                                <span>Notes</span>
+                              </span>
+                            {/if}
+                            {#if isMemberCover && !member.isMissing}
+                              <span
+                                class="inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200/70"
+                              >
+                                Cover
+                              </span>
+                            {/if}
+                            {#if member.isMissing}
+                              <span
+                                class="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800"
+                              >
+                                <AlertTriangle class="h-2.5 w-2.5 shrink-0" />
+                                <span>Missing file</span>
+                              </span>
+                            {/if}
+                          </div>
+                          <div class="mt-0.5 text-[11px] text-slate-500">
+                            {#if member.kind === 'text'}
+                              <span>Activity note</span>
+                            {:else}
+                              <span>{formatBytes(member.sizeBytes)}</span>
+                            {/if}
+                          </div>
+                        </div>
+                      </button>
+
+                      <div class="flex shrink-0 items-center gap-1">
+                        {#if canSetMemberCover}
+                          <button
+                            type="button"
+                            disabled={settingCoverAssetId === member.id}
+                            aria-label="Set {memberName} as Cover"
+                            title="Set as Cover"
+                            onclick={() => void handleSetCover(member.id)}
+                            class="rounded-lg p-1.5 text-slate-500 transition hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-40"
+                          >
+                            <Image class="h-3.5 w-3.5" />
+                          </button>
+                        {/if}
+                        {#if member.kind !== 'text'}
+                          <button
+                            type="button"
+                            disabled={member.isMissing || !member.relativePath}
+                            aria-label="Open {memberName} in Default App"
+                            title={member.isMissing
+                              ? 'File is missing from disk'
+                              : 'Open in Default App'}
+                            onclick={() => void vaultStore.openAssetInDefaultApp(member.id)}
+                            class="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-200/70 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            <ExternalLink class="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={member.isMissing || !member.relativePath}
+                            aria-label="Reveal {memberName} in Finder"
+                            title={member.isMissing
+                              ? 'File is missing from disk'
+                              : 'Reveal in Finder'}
+                            onclick={() => void vaultStore.revealAssetInFinder(member.id)}
+                            class="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-200/70 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            <FolderOpen class="h-3.5 w-3.5" />
+                          </button>
+                        {/if}
+                      </div>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            </div>
+          {/if}
+        </li>
+      {/each}
+    </ul>
   {/if}
 
   <!-- Asset tiles grid -->
@@ -277,11 +537,12 @@
     themes={vaultStore.themes}
     defaultThemeId={lesson.themeIds[0] ?? null}
     linkedAssetIds={lesson.assets.map((asset) => asset.id)}
+    linkedGroupIds={lesson.assetGroups.map((group) => group.id)}
     resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
-    onListAssets={(options) => vaultStore.listAssetsForPicker(options)}
+    onListLibraryItems={(options) => vaultStore.listAssetLibraryItemsForPicker(options)}
     onListScopedAssetTags={(filter) => vaultStore.listScopedAssetTagsForPicker(filter)}
-    onConfirm={async (assetIds) => {
-      const updated = await vaultStore.linkAssetsToLesson(lesson.id, assetIds);
+    onConfirm={async (assetIds, groupIds) => {
+      const updated = await vaultStore.linkLibraryItemsToLesson(lesson.id, assetIds, groupIds);
       return updated !== null;
     }}
     onClose={() => (linkModalOpen = false)}
