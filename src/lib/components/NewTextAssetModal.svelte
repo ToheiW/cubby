@@ -12,6 +12,8 @@
     initialTagNames: string[];
     lessonId: string | null;
     lessonTitle?: string | null;
+    groupId?: string | null;
+    groupTitle?: string | null;
     onSubmit: (input: CreateTextAssetInput) => Promise<Asset | null>;
     onClose: () => void;
   }
@@ -23,6 +25,8 @@
     initialTagNames,
     lessonId,
     lessonTitle = null,
+    groupId = null,
+    groupTitle = null,
     onSubmit,
     onClose,
   }: Props = $props();
@@ -81,9 +85,10 @@
       const created = await onSubmit({
         title: trimmedTitle,
         notesMarkdown,
-        themeIds: selectedThemeIds,
-        tagNames: selectedTagNames,
+        themeIds: groupId ? [] : selectedThemeIds,
+        tagNames: groupId ? [] : selectedTagNames,
         lessonId,
+        groupId,
       });
       if (created) {
         onClose();
@@ -121,7 +126,9 @@
         <div>
           <h2 class="text-sm font-semibold text-slate-900">New Text Asset</h2>
           <p class="text-xs text-slate-500">
-            {#if lessonTitle}
+            {#if groupTitle}
+              Will be added to <span class="font-medium text-slate-700">{groupTitle}</span>
+            {:else if lessonTitle}
               Will be linked to <span class="font-medium text-slate-700">{lessonTitle}</span>
             {:else}
               Capture a reusable physical game or activity idea
@@ -177,31 +184,37 @@
           ></textarea>
         </div>
 
-        <!-- Themes -->
-        <ThemePicker
-          {themes}
-          {selectedThemeIds}
-          onChange={(nextThemeIds) => {
-            selectedThemeIds = nextThemeIds;
-          }}
-          label="Themes"
-          labelLayout="stacked"
-          menuLabel="Select Themes"
-          emptyMessage="No Themes yet."
-        />
+        {#if groupId}
+          <p class="rounded-xl border border-indigo-100 bg-indigo-50/60 px-3.5 py-2.5 text-xs text-indigo-800">
+            Themes and Tags are managed on this Asset Group.
+          </p>
+        {:else}
+          <!-- Themes -->
+          <ThemePicker
+            {themes}
+            {selectedThemeIds}
+            onChange={(nextThemeIds) => {
+              selectedThemeIds = nextThemeIds;
+            }}
+            label="Themes"
+            labelLayout="stacked"
+            menuLabel="Select Themes"
+            emptyMessage="No Themes yet."
+          />
 
-        <!-- Tags -->
-        <TagPicker
-          selectedTags={selectedTagItems}
-          {allTags}
-          bind:inputValue={tagInput}
-          commitOnComma
-          label="Tags"
-          labelLayout="stacked"
-          placeholder="Add tag… (Enter)"
-          onAddTag={addTagName}
-          onRemoveTag={removeTagName}
-        />
+          <!-- Tags -->
+          <TagPicker
+            selectedTags={selectedTagItems}
+            {allTags}
+            bind:inputValue={tagInput}
+            commitOnComma
+            label="Tags"
+            labelLayout="stacked"
+            placeholder="Add tag… (Enter)"
+            onAddTag={addTagName}
+            onRemoveTag={removeTagName}
+          />
+        {/if}
       </div>
 
       <footer class="mt-6 flex items-center justify-end gap-2 border-t border-slate-100 pt-4">

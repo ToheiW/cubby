@@ -173,6 +173,12 @@ pub enum VaultQuery {
         id: String,
     },
     #[serde(rename_all = "camelCase")]
+    ListAssetGroups {
+        #[serde(default)]
+        #[specta(optional)]
+        input: ListAssetsInput,
+    },
+    #[serde(rename_all = "camelCase")]
     ListAssetLibraryItems {
         #[serde(default)]
         #[specta(optional)]
@@ -228,6 +234,10 @@ pub enum VaultQueryReply {
     #[serde(rename_all = "camelCase")]
     GetAssetGroup {
         data: AssetGroup,
+    },
+    #[serde(rename_all = "camelCase")]
+    ListAssetGroups {
+        data: Vec<AssetGroup>,
     },
     #[serde(rename_all = "camelCase")]
     ListAssetLibraryItems {
@@ -407,6 +417,11 @@ pub enum VaultMutation {
     DetachTagFromAssetGroup {
         group_id: String,
         tag_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    AddAssetsToGroup {
+        group_id: String,
+        asset_ids: Vec<String>,
     },
     #[serde(rename_all = "camelCase")]
     ReorderAssetGroupMembers {
@@ -592,6 +607,10 @@ pub enum VaultMutationReply {
     },
     #[serde(rename_all = "camelCase")]
     DetachTagFromAssetGroup {
+        data: AssetGroup,
+    },
+    #[serde(rename_all = "camelCase")]
+    AddAssetsToGroup {
         data: AssetGroup,
     },
     #[serde(rename_all = "camelCase")]

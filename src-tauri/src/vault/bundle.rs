@@ -1127,6 +1127,7 @@ mod tests {
                 theme_ids: Some(vec![]),
                 tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
+                group_id: None,
             })
             .expect("insert short text asset");
 
@@ -1151,6 +1152,7 @@ mod tests {
                 theme_ids: Some(vec![]),
                 tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
+                group_id: None,
             })
             .expect("insert long text asset");
 
@@ -1214,6 +1216,7 @@ mod tests {
                 theme_ids: Some(vec![]),
                 tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
+                group_id: None,
             })
             .expect("insert text asset");
 
@@ -1225,6 +1228,7 @@ mod tests {
                 theme_ids: Some(vec![]),
                 tag_names: vec![],
                 lesson_id: Some(lesson.summary.id.clone()),
+                group_id: None,
             })
             .expect("insert empty text asset");
 
@@ -1424,6 +1428,7 @@ mod tests {
                 theme_ids: Some(vec![]),
                 tag_names: vec![],
                 lesson_id: Some(morning.summary.id.clone()),
+                group_id: None,
             })
             .expect("insert shared text asset");
 

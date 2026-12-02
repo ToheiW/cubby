@@ -160,11 +160,13 @@
     </div>
   </div>
 
-  <FileDropOverlay
-    scopeLabel="this Lesson"
-    onDropFiles={(paths, moveOriginals) =>
-      assetImport.importFiles({ lessonId: lesson.id, sourcePaths: paths, moveOriginals })}
-  />
+  {#if !inspector.group}
+    <FileDropOverlay
+      scopeLabel="this Lesson"
+      onDropFiles={(paths, moveOriginals) =>
+        assetImport.importFiles({ lessonId: lesson.id, sourcePaths: paths, moveOriginals })}
+    />
+  {/if}
 
   <!-- Linked Asset Groups (collapsed by default with inline member expansion) -->
   {#if lesson.assetGroups.length > 0}

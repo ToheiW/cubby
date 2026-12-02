@@ -240,6 +240,7 @@ mod tests {
                     theme_ids: None,
                     tag_names: vec![],
                     lesson_id: None,
+                    group_id: None,
                 })
                 .expect("create text asset");
 
@@ -487,6 +488,7 @@ mod tests {
                 theme_ids: None,
                 tag_names: vec![],
                 lesson_id: None,
+                group_id: None,
             })
             .expect("create text asset");
 

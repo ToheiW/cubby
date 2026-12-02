@@ -777,6 +777,7 @@ describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
     // Go back and open Lesson 2
     await user.click(screen.getByRole('button', { name: /back to all/i }));
     await user.click(await screen.findByText('Texture Mystery Box'));
+    await screen.findByRole('textbox', { name: /learning aims & notes/i });
 
     await screen.findByRole('textbox', { name: /learning aims & notes/i });
     const aimsSlot2 = container.querySelector('[data-slot="lesson-aims"]') as HTMLElement;

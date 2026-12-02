@@ -477,6 +477,76 @@ export class VaultStore {
     }
   }
 
+  async listAllAssetGroups(): Promise<AssetGroup[]> {
+    if (!this.activeVault) {
+      return [];
+    }
+    try {
+      return await this.vault.query({
+        op: 'listAssetGroups',
+        input: { filter: { kind: 'all' } },
+      });
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return [];
+    }
+  }
+
+  async addSelectedAssetsToGroup(groupId: string): Promise<AssetGroup | null> {
+    if (this.selectedAssetIds.length === 0 || this.selectedAssetGroupIds.length > 0) {
+      return null;
+    }
+    this.errorMessage = null;
+    this.isRunningBulkAction = true;
+    const generation = this.vaultGeneration;
+    try {
+      const updated = await this.vault.mutate({
+        op: 'addAssetsToGroup',
+        groupId,
+        assetIds: this.selectedAssetIds,
+      });
+      if (generation !== this.vaultGeneration) {
+        return updated;
+      }
+      this.selectedAssetIds = [];
+      this.selectedAssetGroupIds = [];
+      await this.syncSnapshot();
+      return updated;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return null;
+    } finally {
+      this.isRunningBulkAction = false;
+    }
+  }
+
+  async addAssetsToGroup(groupId: string, assetIds: string[]): Promise<AssetGroup | null> {
+    if (assetIds.length === 0) {
+      return null;
+    }
+    this.errorMessage = null;
+    const generation = this.vaultGeneration;
+    try {
+      const updated = await this.vault.mutate({
+        op: 'addAssetsToGroup',
+        groupId,
+        assetIds,
+      });
+      if (generation !== this.vaultGeneration) {
+        return updated;
+      }
+      const addedSet = new Set(assetIds);
+      if (this.selectedAssetIds.some((id) => addedSet.has(id))) {
+        this.selectedAssetIds = this.selectedAssetIds.filter((id) => !addedSet.has(id));
+      }
+      await this.syncSnapshot();
+      return updated;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return null;
+    }
+  }
+
   async listAllLessons(): Promise<LessonSummary[]> {
     if (!this.activeVault) {
       return [];

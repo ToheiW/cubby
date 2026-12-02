@@ -5,8 +5,10 @@
     selectedCount: number;
     selectedGroupCount?: number;
     canGroup?: boolean;
+    canAddToGroup?: boolean;
     isBusy?: boolean;
     onCreateGroup?: () => void | Promise<void>;
+    onOpenAddToGroup?: () => void;
     onCreateLesson: () => void | Promise<void>;
     onOpenAddToLesson: () => void;
     onOpenBulkMeta: () => void;
@@ -17,8 +19,10 @@
     selectedCount,
     selectedGroupCount = 0,
     canGroup = false,
+    canAddToGroup = false,
     isBusy = false,
     onCreateGroup,
+    onOpenAddToGroup,
     onCreateLesson,
     onOpenAddToLesson,
     onOpenBulkMeta,
@@ -61,6 +65,18 @@
         >
           <Layers class="h-3.5 w-3.5" />
           <span>Group</span>
+        </button>
+      {/if}
+
+      {#if canAddToGroup && onOpenAddToGroup}
+        <button
+          type="button"
+          disabled={isBusy}
+          onclick={onOpenAddToGroup}
+          class="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-white/20 disabled:opacity-60"
+        >
+          <Layers class="h-3.5 w-3.5 text-indigo-300" />
+          <span>Add to Group…</span>
         </button>
       {/if}
 

@@ -18,6 +18,10 @@
     defaultThemeId: string | null;
     linkedAssetIds: string[];
     linkedGroupIds?: string[];
+    title?: string;
+    confirmVerb?: string;
+    submittingLabel?: string;
+    selectionHint?: string;
     resolveAssetUrl: (relativePath: string) => string;
     onListLibraryItems: (options: ListAssetsOptions) => Promise<AssetLibraryItem[]>;
     onListScopedAssetTags: (filter: NavSelection) => Promise<Tag[]>;
@@ -30,6 +34,10 @@
     defaultThemeId,
     linkedAssetIds,
     linkedGroupIds = [],
+    title = 'Link Existing Assets',
+    confirmVerb = 'Link',
+    submittingLabel = 'Linking…',
+    selectionHint = 'Select one or more Assets or Groups to link',
     resolveAssetUrl,
     onListLibraryItems,
     onListScopedAssetTags,
@@ -190,28 +198,29 @@
 
   function handleKeydown(event: KeyboardEvent) {
     if (event.key === 'Escape' && !isSubmitting) {
+      event.preventDefault();
       onClose();
     }
   }
 
   const confirmLabel = $derived.by(() => {
     if (isSubmitting) {
-      return 'Linking…';
+      return submittingLabel;
     }
     if (totalSelectedCount === 0) {
-      return 'Link Assets';
+      return `${confirmVerb} Assets`;
     }
     if (selectedGroupIds.length === 0) {
       return selectedAssetIds.length === 1
-        ? 'Link 1 Asset'
-        : `Link ${selectedAssetIds.length} Assets`;
+        ? `${confirmVerb} 1 Asset`
+        : `${confirmVerb} ${selectedAssetIds.length} Assets`;
     }
     if (selectedAssetIds.length === 0) {
       return selectedGroupIds.length === 1
-        ? 'Link 1 Group'
-        : `Link ${selectedGroupIds.length} Groups`;
+        ? `${confirmVerb} 1 Group`
+        : `${confirmVerb} ${selectedGroupIds.length} Groups`;
     }
-    return `Link ${totalSelectedCount} Items`;
+    return `${confirmVerb} ${totalSelectedCount} Items`;
   });
 </script>
 
@@ -234,7 +243,7 @@
           id="link-existing-asset-modal-title"
           class="text-base font-semibold text-slate-900"
         >
-          Link Existing Assets
+          {title}
         </h2>
       </div>
       <button
@@ -557,7 +566,7 @@
           <span class="font-semibold text-slate-800">{totalSelectedCount}</span>
           {totalSelectedCount === 1 ? 'item' : 'items'} selected
         {:else}
-          Select one or more Assets or Groups to link
+          {selectionHint}
         {/if}
       </span>
 
