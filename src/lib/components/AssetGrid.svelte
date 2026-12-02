@@ -68,7 +68,7 @@
         type="button"
         aria-label="Inspect {asset.title}"
         onclick={() => onInspectAsset(asset)}
-        class="flex flex-1 flex-col text-left focus:outline-none"
+        class="flex w-full min-w-0 flex-1 flex-col text-left focus:outline-none"
       >
         <!-- Visual preview or text-note card header -->
         <div class="relative h-36 w-full overflow-hidden border-b border-slate-100 bg-slate-50">
@@ -116,7 +116,7 @@
         </div>
 
         <!-- Card body -->
-        <div class="flex flex-1 flex-col p-3.5 pb-2.5">
+        <div class="flex w-full min-w-0 flex-1 flex-col p-3.5 pb-2.5">
           <h3 class="truncate text-sm font-semibold text-slate-900" title={asset.title}>
             {asset.title}
           </h3>

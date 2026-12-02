@@ -373,8 +373,10 @@
                 >
                   <File class="h-6 w-6" />
                 </div>
-                <div>
-                  <p class="text-sm font-semibold text-slate-900">{displayName}</p>
+                <div class="w-full min-w-0">
+                  <p class="truncate text-sm font-semibold text-slate-900" title={displayName}>
+                    {displayName}
+                  </p>
                   <p class="mt-1 text-xs text-slate-500">
                     Preview not available in-app for this file type ({asset.mimeType}). Use Open in
                     Default App to view or edit it.
