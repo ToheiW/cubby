@@ -50,6 +50,30 @@ impl AssetKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum AssetFilterKind {
+    Group,
+    Image,
+    Pdf,
+    Audio,
+    Text,
+    Other,
+}
+
+impl AssetFilterKind {
+    pub const fn as_asset_kind(self) -> Option<AssetKind> {
+        match self {
+            Self::Group => None,
+            Self::Image => Some(AssetKind::Image),
+            Self::Pdf => Some(AssetKind::Pdf),
+            Self::Audio => Some(AssetKind::Audio),
+            Self::Text => Some(AssetKind::Text),
+            Self::Other => Some(AssetKind::Other),
+        }
+    }
+}
+
 impl fmt::Display for AssetKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
@@ -131,7 +155,7 @@ pub struct ListAssetsInput {
     pub tag_ids: Vec<String>,
     #[serde(default)]
     #[specta(optional)]
-    pub kind: Option<AssetKind>,
+    pub kind: Option<AssetFilterKind>,
     #[serde(default)]
     #[specta(optional)]
     pub unused_only: bool,
@@ -173,7 +197,12 @@ pub struct UpdateAssetInput {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BulkUpdateAssetMetadataInput {
+    #[serde(default)]
+    #[specta(optional)]
     pub asset_ids: Vec<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub asset_group_ids: Vec<String>,
     #[serde(default)]
     #[specta(optional)]
     pub tag_names: Vec<String>,
@@ -501,10 +530,17 @@ impl Vault {
             ));
         }
 
-        if let Some(k) = input.kind {
-            bind_values.push(Value::Text(k.as_str().to_string()));
-            let idx = bind_values.len();
-            conditions.push(format!("a.kind = ?{idx}"));
+        if let Some(filter_kind) = input.kind {
+            match filter_kind.as_asset_kind() {
+                Some(k) => {
+                    bind_values.push(Value::Text(k.as_str().to_string()));
+                    let idx = bind_values.len();
+                    conditions.push(format!("a.kind = ?{idx}"));
+                }
+                None => {
+                    return Ok(Vec::new());
+                }
+            }
         }
 
         if input.unused_only {
@@ -726,9 +762,10 @@ impl Vault {
         input: BulkUpdateAssetMetadataInput,
     ) -> Result<Vec<Asset>, VaultError> {
         let unique_asset_ids = dedup_ids(&input.asset_ids);
-        if unique_asset_ids.is_empty() {
+        let unique_group_ids = dedup_ids(&input.asset_group_ids);
+        if unique_asset_ids.is_empty() && unique_group_ids.is_empty() {
             return Err(VaultError::Validation(
-                "Select at least one Asset to update.".to_string(),
+                "Select at least one Asset or Asset Group to update.".to_string(),
             ));
         }
 
@@ -776,6 +813,21 @@ impl Vault {
             }
         }
 
+        for group_id in &unique_group_ids {
+            let exists: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM asset_groups WHERE id = ?1",
+                    params![group_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if exists.is_none() {
+                return Err(VaultError::NotFound(format!(
+                    "Asset Group not found: {group_id}"
+                )));
+            }
+        }
+
         for theme_id in &unique_theme_ids {
             let exists: Option<i64> = tx
                 .query_row(
@@ -813,6 +865,27 @@ impl Vault {
             tx.execute(
                 "UPDATE assets SET updated_at = ?1 WHERE id = ?2",
                 params![now, asset_id],
+            )?;
+        }
+
+        for group_id in &unique_group_ids {
+            for tag_id in &resolved_tag_ids {
+                tx.execute(
+                    "INSERT INTO asset_group_tags (group_id, tag_id) VALUES (?1, ?2)
+                     ON CONFLICT(group_id, tag_id) DO NOTHING",
+                    params![group_id, tag_id],
+                )?;
+            }
+            for theme_id in &unique_theme_ids {
+                tx.execute(
+                    "INSERT INTO asset_group_themes (group_id, theme_id) VALUES (?1, ?2)
+                     ON CONFLICT(group_id, theme_id) DO NOTHING",
+                    params![group_id, theme_id],
+                )?;
+            }
+            tx.execute(
+                "UPDATE asset_groups SET updated_at = ?1 WHERE id = ?2",
+                params![now, group_id],
             )?;
         }
 
@@ -1247,6 +1320,7 @@ mod tests {
                     asset_ids: vec![pdf_asset.id.clone(), text_asset.id.clone()],
                     tag_names: vec!["Worksheet".to_string(), "Game".to_string()],
                     theme_ids: vec![christmas.id.clone()],
+                    ..Default::default()
                 })
                 .expect("bulk update asset metadata");
             assert_eq!(updated.len(), 2);
@@ -1834,6 +1908,7 @@ mod tests {
                 asset_ids: vec![present.id.clone(), missing.id.clone()],
                 tag_names: vec!["RolledBack".to_string()],
                 theme_ids: vec![theme.id.clone(), "nonexistent-theme".to_string()],
+                ..Default::default()
             });
             assert!(matches!(err, Err(VaultError::NotFound(_))));
             assert!(vault.list_tags().expect("tags").is_empty());
@@ -1848,6 +1923,7 @@ mod tests {
                         "Craft".to_string(),
                     ],
                     theme_ids: vec![theme.id.clone()],
+                    ..Default::default()
                 })
                 .expect("bulk update");
             assert_eq!(updated.len(), 3);
@@ -2219,7 +2295,7 @@ mod tests {
         // Kind filter: text -> ONLY text_unused
         let text_only = vault
             .list_assets(ListAssetsInput {
-                kind: Some(AssetKind::Text),
+                kind: Some(AssetFilterKind::Text),
                 ..Default::default()
             })
             .expect("text only");
@@ -2439,6 +2515,7 @@ mod tests {
                     "   ".to_string(),
                 ],
                 theme_ids: vec![christmas.id.clone(), winter.id.clone(), christmas.id.clone()],
+                ..Default::default()
             })
             .expect("bulk update both tags and themes");
 
@@ -2468,6 +2545,7 @@ mod tests {
                 asset_ids: vec![a2.id.clone()],
                 tag_names: vec!["Games".to_string()],
                 theme_ids: vec![],
+                ..Default::default()
             })
             .expect("tags-only bulk update");
         assert_eq!(
@@ -2492,6 +2570,7 @@ mod tests {
                 asset_ids: vec![a1.id.clone()],
                 tag_names: vec![],
                 theme_ids: vec![spring.id.clone()],
+                ..Default::default()
             })
             .expect("themes-only bulk update");
         assert_eq!(
@@ -2522,12 +2601,13 @@ mod tests {
             })
             .expect("create asset");
 
-        // Empty asset_ids
+        // Empty asset_ids and asset_group_ids
         assert!(matches!(
             vault.bulk_update_asset_metadata(BulkUpdateAssetMetadataInput {
                 asset_ids: vec![],
                 tag_names: vec!["Songs".to_string()],
                 theme_ids: vec![theme.id.clone()],
+                ..Default::default()
             }),
             Err(VaultError::Validation(_))
         ));
@@ -2538,6 +2618,7 @@ mod tests {
                 asset_ids: vec![asset.id.clone()],
                 tag_names: vec![],
                 theme_ids: vec![],
+                ..Default::default()
             }),
             Err(VaultError::Validation(_))
         ));
@@ -2548,6 +2629,7 @@ mod tests {
                 asset_ids: vec![asset.id.clone()],
                 tag_names: vec!["   ".to_string(), "\t".to_string()],
                 theme_ids: vec![],
+                ..Default::default()
             }),
             Err(VaultError::Validation(_))
         ));
@@ -2558,6 +2640,7 @@ mod tests {
                 asset_ids: vec![asset.id.clone()],
                 tag_names: vec![],
                 theme_ids: vec!["   ".to_string()],
+                ..Default::default()
             }),
             Err(VaultError::Validation(_))
         ));
@@ -2568,6 +2651,7 @@ mod tests {
                 asset_ids: vec![asset.id.clone()],
                 tag_names: vec!["  ".to_string()],
                 theme_ids: vec!["   ".to_string(), "\t".to_string()],
+                ..Default::default()
             }),
             Err(VaultError::Validation(_))
         ));
@@ -2606,6 +2690,7 @@ mod tests {
             asset_ids: vec![asset.id.clone()],
             tag_names: vec!["NeverCommittedTag".to_string()],
             theme_ids: vec![christmas.id.clone(), "missing-theme".to_string()],
+            ..Default::default()
         });
         assert!(matches!(bad_theme_err, Err(VaultError::NotFound(_))));
         assert!(vault.list_tags().expect("tags").is_empty());
@@ -2619,6 +2704,7 @@ mod tests {
             asset_ids: vec![asset.id.clone(), "missing-asset".to_string()],
             tag_names: vec!["NeverCommittedTag2".to_string()],
             theme_ids: vec![christmas.id.clone()],
+            ..Default::default()
         });
         assert!(matches!(bad_asset_err, Err(VaultError::NotFound(_))));
         assert!(vault.list_tags().expect("tags").is_empty());
@@ -2645,6 +2731,7 @@ mod tests {
             asset_ids: vec![asset.id.clone()],
             tag_names: vec!["RolledBackMidTx".to_string()],
             theme_ids: vec![christmas.id.clone()],
+            ..Default::default()
         });
         assert!(matches!(mid_tx_err, Err(VaultError::Sqlite(_))));
         assert!(

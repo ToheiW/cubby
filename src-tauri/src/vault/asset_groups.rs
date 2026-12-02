@@ -944,7 +944,7 @@ impl Vault {
             ));
         }
 
-        if let Some(k) = input.kind {
+        if let Some(k) = input.kind.and_then(crate::vault::AssetFilterKind::as_asset_kind) {
             bind_values.push(Value::Text(k.as_str().to_string()));
             let idx = bind_values.len();
             conditions.push(format!(
@@ -1054,8 +1054,8 @@ mod tests {
     use super::*;
     use crate::vault::trash::FakeTrashAdapter;
     use crate::vault::{
-        CreateLessonInput, CreateTextAssetInput, CreateThemeInput, ImportFileAssetsInput,
-        ListAssetsInput, NavSelection,
+        AssetFilterKind, CreateLessonInput, CreateTextAssetInput, CreateThemeInput,
+        ImportFileAssetsInput, ListAssetsInput, NavSelection,
     };
 
     #[test]
@@ -1880,5 +1880,518 @@ mod tests {
             .map(|t| t.name)
             .collect();
         assert_eq!(remaining_tags, vec!["KeepTag".to_string()]);
+    }
+
+    #[test]
+    fn kind_filter_groups_shows_only_groups_while_specific_kinds_include_matching_groups() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("KindFilterVault")).expect("create vault");
+
+        let pdf_a_path = dir.path().join("standalone.pdf");
+        let pdf_b_path = dir.path().join("snowman_body.pdf");
+        let png_a_path = dir.path().join("standalone.png");
+        let png_b_path = dir.path().join("snowman_photo.png");
+        fs::write(&pdf_a_path, b"%PDF-1.4 a").expect("write pdf a");
+        fs::write(&pdf_b_path, b"%PDF-1.4 b").expect("write pdf b");
+        fs::write(&png_a_path, b"fake-png-a").expect("write png a");
+        fs::write(&png_b_path, b"fake-png-b").expect("write png b");
+
+        let standalone_pdf = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![pdf_a_path.to_string_lossy().into_owned()],
+                ..Default::default()
+            })
+            .expect("import standalone pdf")
+            .assets
+            .remove(0);
+
+        let standalone_png = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![png_a_path.to_string_lossy().into_owned()],
+                ..Default::default()
+            })
+            .expect("import standalone png")
+            .assets
+            .remove(0);
+
+        let standalone_text = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Circle Song".to_string(),
+                notes_markdown: "Clap along".to_string(),
+                theme_ids: None,
+                tag_names: vec![],
+                lesson_id: None,
+            })
+            .expect("create standalone text");
+
+        let group_pdf_member = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![pdf_b_path.to_string_lossy().into_owned()],
+                ..Default::default()
+            })
+            .expect("import group pdf")
+            .assets
+            .remove(0);
+
+        let group_png_member = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![png_b_path.to_string_lossy().into_owned()],
+                ..Default::default()
+            })
+            .expect("import group png")
+            .assets
+            .remove(0);
+
+        let craft_group = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Snowman Craft".to_string()),
+                asset_ids: vec![group_pdf_member.id.clone(), group_png_member.id.clone()],
+                ..Default::default()
+            })
+            .expect("create craft group");
+
+        let text_member = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Lyric Sheet".to_string(),
+                notes_markdown: "Verse 1".to_string(),
+                theme_ids: None,
+                tag_names: vec![],
+                lesson_id: None,
+            })
+            .expect("create text member");
+
+        let text_group = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Song Pack".to_string()),
+                asset_ids: vec![text_member.id.clone()],
+                ..Default::default()
+            })
+            .expect("create text group");
+
+        let empty_group = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Empty Pack".to_string()),
+                ..Default::default()
+            })
+            .expect("create empty group");
+
+        // Filter: Groups -> only the 3 Asset Groups (no standalone Assets)
+        let groups_only = vault
+            .list_asset_library_items(ListAssetsInput {
+                kind: Some(AssetFilterKind::Group),
+                ..Default::default()
+            })
+            .expect("list groups only");
+        assert_eq!(groups_only.len(), 3);
+        let group_ids: Vec<&str> = groups_only
+            .iter()
+            .filter_map(|item| match item {
+                AssetLibraryItem::Group { group } => Some(group.id.as_str()),
+                AssetLibraryItem::Asset { .. } => None,
+            })
+            .collect();
+        assert_eq!(group_ids.len(), 3);
+        assert!(group_ids.contains(&craft_group.id.as_str()));
+        assert!(group_ids.contains(&text_group.id.as_str()));
+        assert!(group_ids.contains(&empty_group.id.as_str()));
+
+        // Filter: PDF -> standalone PDF + craft_group (which contains a PDF member)
+        let pdf_items = vault
+            .list_asset_library_items(ListAssetsInput {
+                kind: Some(AssetFilterKind::Pdf),
+                ..Default::default()
+            })
+            .expect("list pdf items");
+        assert_eq!(pdf_items.len(), 2);
+        assert!(pdf_items.iter().any(|item| matches!(item, AssetLibraryItem::Asset { asset } if asset.id == standalone_pdf.id)));
+        assert!(pdf_items.iter().any(|item| matches!(item, AssetLibraryItem::Group { group } if group.id == craft_group.id)));
+
+        // Filter: Image -> standalone PNG + craft_group (which contains an Image member)
+        let image_items = vault
+            .list_asset_library_items(ListAssetsInput {
+                kind: Some(AssetFilterKind::Image),
+                ..Default::default()
+            })
+            .expect("list image items");
+        assert_eq!(image_items.len(), 2);
+        assert!(image_items.iter().any(|item| matches!(item, AssetLibraryItem::Asset { asset } if asset.id == standalone_png.id)));
+        assert!(image_items.iter().any(|item| matches!(item, AssetLibraryItem::Group { group } if group.id == craft_group.id)));
+
+        // Filter: Text -> standalone text + text_group
+        let text_items = vault
+            .list_asset_library_items(ListAssetsInput {
+                kind: Some(AssetFilterKind::Text),
+                ..Default::default()
+            })
+            .expect("list text items");
+        assert_eq!(text_items.len(), 2);
+        assert!(text_items.iter().any(|item| matches!(item, AssetLibraryItem::Asset { asset } if asset.id == standalone_text.id)));
+        assert!(text_items.iter().any(|item| matches!(item, AssetLibraryItem::Group { group } if group.id == text_group.id)));
+    }
+
+    #[test]
+    fn search_matches_group_fields_and_member_fields_with_match_hints() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("SearchHintVault")).expect("create vault");
+
+        let hat_path = dir.path().join("hat.pdf");
+        fs::write(&hat_path, b"%PDF-1.4 hat").expect("write hat pdf");
+
+        let hat_asset = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![hat_path.to_string_lossy().into_owned()],
+                ..Default::default()
+            })
+            .expect("import hat")
+            .assets
+            .remove(0);
+
+        vault
+            .update_asset(crate::vault::UpdateAssetInput {
+                id: hat_asset.id.clone(),
+                title: Some("Topper Cutout".to_string()),
+                notes_markdown: Some("Print on black cardstock".to_string()),
+            })
+            .expect("update hat");
+
+        let scarf_asset = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Scarf Instructions".to_string(),
+                notes_markdown: "Cut red felt strips".to_string(),
+                theme_ids: None,
+                tag_names: vec![],
+                lesson_id: None,
+            })
+            .expect("create scarf");
+
+        let group = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Snowman Craft".to_string()),
+                asset_ids: vec![hat_asset.id.clone(), scarf_asset.id.clone()],
+                tag_names: vec!["WinterArt".to_string()],
+                ..Default::default()
+            })
+            .expect("create group");
+
+        vault
+            .update_asset_group(UpdateAssetGroupInput {
+                id: group.id.clone(),
+                title: None,
+                notes_markdown: Some("Prepare glue sticks ahead of time".to_string()),
+            })
+            .expect("update group notes");
+
+        // 1. Group title match -> no search_match_hint
+        let by_title = vault
+            .list_asset_groups(ListAssetsInput {
+                search_query: Some("snowman".to_string()),
+                ..Default::default()
+            })
+            .expect("search title");
+        assert_eq!(by_title.len(), 1);
+        assert_eq!(by_title[0].search_match_hint, None);
+
+        // 2. Group notes match -> no search_match_hint
+        let by_notes = vault
+            .list_asset_groups(ListAssetsInput {
+                search_query: Some("glue sticks".to_string()),
+                ..Default::default()
+            })
+            .expect("search notes");
+        assert_eq!(by_notes.len(), 1);
+        assert_eq!(by_notes[0].search_match_hint, None);
+
+        // 3. Group tag match -> no search_match_hint
+        let by_tag = vault
+            .list_asset_groups(ListAssetsInput {
+                search_query: Some("winterart".to_string()),
+                ..Default::default()
+            })
+            .expect("search tag");
+        assert_eq!(by_tag.len(), 1);
+        assert_eq!(by_tag[0].search_match_hint, None);
+
+        // 4. Member filename match -> search_match_hint is filename ("hat.pdf")
+        let by_member_filename = vault
+            .list_asset_groups(ListAssetsInput {
+                search_query: Some("hat.pdf".to_string()),
+                ..Default::default()
+            })
+            .expect("search member filename");
+        assert_eq!(by_member_filename.len(), 1);
+        assert_eq!(
+            by_member_filename[0].search_match_hint.as_deref(),
+            Some("hat.pdf")
+        );
+
+        // 5. Member title match -> search_match_hint is member title
+        let by_member_title = vault
+            .list_asset_groups(ListAssetsInput {
+                search_query: Some("Topper".to_string()),
+                ..Default::default()
+            })
+            .expect("search member title");
+        assert_eq!(by_member_title.len(), 1);
+        assert_eq!(
+            by_member_title[0].search_match_hint.as_deref(),
+            Some("Topper Cutout")
+        );
+
+        // 6. Member notes match -> search_match_hint is member title
+        let by_member_notes = vault
+            .list_asset_groups(ListAssetsInput {
+                search_query: Some("red felt".to_string()),
+                ..Default::default()
+            })
+            .expect("search member notes");
+        assert_eq!(by_member_notes.len(), 1);
+        assert_eq!(
+            by_member_notes[0].search_match_hint.as_deref(),
+            Some("Scarf Instructions")
+        );
+    }
+
+    #[test]
+    fn scoped_tags_and_multi_tag_and_matching_and_unused_filter_cover_groups_and_members() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("ScopedTagUnusedVault")).expect("create vault");
+
+        let winter = vault
+            .create_theme(CreateThemeInput {
+                name: "Winter".to_string(),
+                icon: "snowflake".to_string(),
+                color: "sky".to_string(),
+            })
+            .expect("create winter");
+        let spring = vault
+            .create_theme(CreateThemeInput {
+                name: "Spring".to_string(),
+                icon: "flower".to_string(),
+                color: "emerald".to_string(),
+            })
+            .expect("create spring");
+
+        // Standalone asset in Winter with #Craft + #Preschool
+        let standalone_both = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Snowflake Poem".to_string(),
+                notes_markdown: String::new(),
+                theme_ids: Some(vec![winter.id.clone()]),
+                tag_names: vec!["Craft".to_string(), "Preschool".to_string()],
+                lesson_id: None,
+            })
+            .expect("create standalone_both");
+
+        // Asset Group in Winter with #Craft + #Preschool + #GroupOnly
+        let group_both = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Snowman Craft".to_string()),
+                theme_ids: vec![winter.id.clone()],
+                tag_names: vec![
+                    "Craft".to_string(),
+                    "Preschool".to_string(),
+                    "GroupOnly".to_string(),
+                ],
+                ..Default::default()
+            })
+            .expect("create group_both");
+
+        // Asset Group in Winter with only #Craft
+        let group_one_tag = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Mitten Craft".to_string()),
+                theme_ids: vec![winter.id.clone()],
+                tag_names: vec!["Craft".to_string()],
+                ..Default::default()
+            })
+            .expect("create group_one_tag");
+
+        // Asset Group in Spring with #SpringTag
+        let _spring_group = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Flower Pack".to_string()),
+                theme_ids: vec![spring.id.clone()],
+                tag_names: vec!["SpringTag".to_string()],
+                ..Default::default()
+            })
+            .expect("create spring group");
+
+        // Scoped tags in Winter include both standalone and group tags, excluding SpringTag
+        let winter_tags = vault
+            .list_scoped_asset_tags(NavSelection::Theme {
+                theme_id: winter.id.clone(),
+            })
+            .expect("winter scoped tags");
+        let winter_tag_names: Vec<&str> = winter_tags.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(winter_tag_names, vec!["Craft", "GroupOnly", "Preschool"]);
+
+        let craft_id = winter_tags.iter().find(|t| t.name == "Craft").unwrap().id.clone();
+        let preschool_id = winter_tags
+            .iter()
+            .find(|t| t.name == "Preschool")
+            .unwrap()
+            .id
+            .clone();
+
+        // AND matching across #Craft + #Preschool in Winter -> standalone_both + group_both (NOT group_one_tag)
+        let and_items = vault
+            .list_asset_library_items(ListAssetsInput {
+                filter: NavSelection::Theme {
+                    theme_id: winter.id.clone(),
+                },
+                tag_ids: vec![craft_id, preschool_id],
+                ..Default::default()
+            })
+            .expect("and tag filter");
+        assert_eq!(and_items.len(), 2);
+        assert!(and_items.iter().any(|item| matches!(item, AssetLibraryItem::Asset { asset } if asset.id == standalone_both.id)));
+        assert!(and_items.iter().any(|item| matches!(item, AssetLibraryItem::Group { group } if group.id == group_both.id)));
+
+        // Unused filter:
+        // 1) Link group_both directly to a Lesson via lesson_asset_groups -> excluded from unused
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Winter Lesson".to_string(),
+                theme_ids: vec![winter.id.clone()],
+            })
+            .expect("create lesson");
+        vault
+            .conn()
+            .execute(
+                "INSERT INTO lesson_asset_groups (lesson_id, group_id, sort_order, created_at)
+                 VALUES (?1, ?2, 0, '2026-01-01T00:00:00Z')",
+                params![lesson.summary.id, group_both.id],
+            )
+            .expect("link group to lesson");
+
+        // 2) Create a member linked to a Lesson via lesson_assets, then group it -> group excluded from unused
+        let linked_member = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Linked Member".to_string(),
+                notes_markdown: String::new(),
+                theme_ids: Some(vec![winter.id.clone()]),
+                tag_names: vec![],
+                lesson_id: Some(lesson.summary.id.clone()),
+            })
+            .expect("create linked member");
+        let group_with_linked_member = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Group With Linked Member".to_string()),
+                asset_ids: vec![linked_member.id.clone()],
+                ..Default::default()
+            })
+            .expect("create group with linked member");
+
+        let unused_groups = vault
+            .list_asset_groups(ListAssetsInput {
+                filter: NavSelection::Theme {
+                    theme_id: winter.id.clone(),
+                },
+                unused_only: true,
+                ..Default::default()
+            })
+            .expect("unused winter groups");
+        let unused_ids: Vec<&str> = unused_groups.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(unused_ids, vec![group_one_tag.id.as_str()]);
+        assert!(!unused_ids.contains(&group_both.id.as_str()));
+        assert!(!unused_ids.contains(&group_with_linked_member.id.as_str()));
+    }
+
+    #[test]
+    fn bulk_update_asset_metadata_applies_atomically_to_mixed_assets_and_asset_groups() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("MixedBulkMetaVault")).expect("create vault");
+
+        let winter = vault
+            .create_theme(CreateThemeInput {
+                name: "Winter".to_string(),
+                icon: "snowflake".to_string(),
+                color: "sky".to_string(),
+            })
+            .expect("create winter");
+        let art = vault
+            .create_theme(CreateThemeInput {
+                name: "Art".to_string(),
+                icon: "palette".to_string(),
+                color: "rose".to_string(),
+            })
+            .expect("create art");
+
+        let standalone = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Snow Song".to_string(),
+                notes_markdown: String::new(),
+                theme_ids: None,
+                tag_names: vec![],
+                lesson_id: None,
+            })
+            .expect("create standalone");
+
+        let group = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Snowman Craft".to_string()),
+                ..Default::default()
+            })
+            .expect("create group");
+
+        // 1. Mixed selection: standalone Asset + Asset Group in a single atomic call
+        let updated_assets = vault
+            .bulk_update_asset_metadata(crate::vault::BulkUpdateAssetMetadataInput {
+                asset_ids: vec![standalone.id.clone()],
+                asset_group_ids: vec![group.id.clone()],
+                tag_names: vec!["Holiday".to_string(), "holiday".to_string()],
+                theme_ids: vec![winter.id.clone()],
+            })
+            .expect("mixed bulk metadata");
+
+        assert_eq!(updated_assets.len(), 1);
+        assert_eq!(updated_assets[0].theme_ids, vec![winter.id.clone()]);
+        assert_eq!(updated_assets[0].tags.len(), 1);
+        assert_eq!(updated_assets[0].tags[0].name, "Holiday");
+
+        let refreshed_group = vault.get_asset_group(&group.id).expect("refetch group");
+        assert_eq!(refreshed_group.theme_ids, vec![winter.id.clone()]);
+        assert_eq!(refreshed_group.tags.len(), 1);
+        assert_eq!(refreshed_group.tags[0].name, "Holiday");
+
+        // 2. Groups-only selection (empty asset_ids)
+        let updated_empty_assets = vault
+            .bulk_update_asset_metadata(crate::vault::BulkUpdateAssetMetadataInput {
+                asset_ids: vec![],
+                asset_group_ids: vec![group.id.clone()],
+                tag_names: vec!["Craft".to_string()],
+                theme_ids: vec![art.id.clone()],
+            })
+            .expect("groups-only bulk metadata");
+        assert!(updated_empty_assets.is_empty());
+
+        let refreshed_group2 = vault.get_asset_group(&group.id).expect("refetch group 2");
+        assert_eq!(
+            refreshed_group2.theme_ids,
+            vec![winter.id.clone(), art.id.clone()]
+        );
+        let group_tag_names: Vec<&str> = refreshed_group2.tags.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(group_tag_names, vec!["Craft", "Holiday"]);
+
+        // 3. Atomic rollback when an asset_group_id does not exist: neither standalone nor group nor tags change
+        let err = vault.bulk_update_asset_metadata(crate::vault::BulkUpdateAssetMetadataInput {
+            asset_ids: vec![standalone.id.clone()],
+            asset_group_ids: vec![group.id.clone(), "nonexistent-group".to_string()],
+            tag_names: vec!["ShouldRollback".to_string()],
+            theme_ids: vec![art.id.clone()],
+        });
+        assert!(matches!(err, Err(VaultError::NotFound(_))));
+
+        let standalone_after = vault.get_asset(&standalone.id).expect("get standalone");
+        assert_eq!(standalone_after.theme_ids, vec![winter.id.clone()]);
+        assert!(standalone_after
+            .tags
+            .iter()
+            .all(|t| t.name != "ShouldRollback"));
+        assert!(vault
+            .list_tags()
+            .expect("list tags")
+            .iter()
+            .all(|t| t.name != "ShouldRollback"));
     }
 }

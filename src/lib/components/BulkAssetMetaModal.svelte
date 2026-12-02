@@ -6,6 +6,7 @@
 
   interface Props {
     selectedCount: number;
+    selectedGroupCount?: number;
     allTags: Tag[];
     themes: Theme[];
     isSubmitting?: boolean;
@@ -15,12 +16,23 @@
 
   let {
     selectedCount,
+    selectedGroupCount = 0,
     allTags,
     themes,
     isSubmitting = false,
     onApply,
     onClose,
   }: Props = $props();
+
+  const targetNoun = $derived.by(() => {
+    if (selectedGroupCount === 0) {
+      return selectedCount === 1 ? 'Asset' : 'Assets';
+    }
+    if (selectedGroupCount === selectedCount) {
+      return selectedCount === 1 ? 'Group' : 'Groups';
+    }
+    return 'items';
+  });
 
   let tagInput = $state('');
   let pendingTagNames = $state<string[]>([]);
@@ -118,8 +130,7 @@
       <div>
         <h2 class="text-base font-semibold text-slate-900">Add Tags &amp; Themes</h2>
         <p class="mt-0.5 text-xs text-slate-500">
-          Attach Tags or Themes to all {selectedCount} selected
-          {selectedCount === 1 ? 'Asset' : 'Assets'} at once.
+          Attach Tags or Themes to all {selectedCount} selected {targetNoun} at once.
         </p>
       </div>
       <button
@@ -243,7 +254,7 @@
         disabled={!canSubmit || isSubmitting}
         class="rounded-xl bg-slate-900 px-4 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-slate-800 disabled:opacity-50"
       >
-        Apply to {selectedCount} {selectedCount === 1 ? 'Asset' : 'Assets'}
+        Apply to {selectedCount} {targetNoun}
       </button>
     </div>
     </form>
