@@ -18,7 +18,11 @@
   import { useAssetImport, useAssetInspector, useVaultStore } from '$lib/context/appContext';
   import { useShellModals } from '$lib/context/shellModals';
   import type { AssetGroup } from '$lib/types';
-  import { formatAssetKindLabel } from '$lib/utils/assetDisplay';
+  import {
+    formatAssetBadgeLabel,
+    getOfficeFormatMeta,
+    isVisualAssetKind,
+  } from '$lib/utils/assetDisplay';
   import { createDragReorder } from '$lib/utils/dragReorder.svelte';
   import AddFilesSplitButton from './AddFilesSplitButton.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
@@ -320,7 +324,8 @@
           <ul class="space-y-1.5" data-testid="group-inspector-members">
             {#each group.assets as member (member.id)}
               {@const memberHasNotes = member.notesMarkdown.trim().length > 0}
-              {@const isVisual = member.kind === 'image' || member.kind === 'pdf'}
+              {@const isVisual = isVisualAssetKind(member.kind)}
+              {@const memberOfficeMeta = getOfficeFormatMeta(member)}
               {@const isExplicitCover = group.coverAssetId === member.id}
               <li
                 data-testid="group-member-item-{member.id}"
@@ -368,9 +373,11 @@
                         {member.title}
                       </span>
                       <span
-                        class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-600"
+                        class="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase {memberOfficeMeta
+                          ? memberOfficeMeta.pillClasses
+                          : 'bg-slate-100 text-slate-600'}"
                       >
-                        {formatAssetKindLabel(member.kind)}
+                        {formatAssetBadgeLabel(member)}
                       </span>
                       {#if memberHasNotes}
                         <span

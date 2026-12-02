@@ -34,6 +34,7 @@ pub(super) use import::import_lesson_files;
 pub enum AssetKind {
     Image,
     Pdf,
+    Office,
     Audio,
     Text,
     Other,
@@ -44,6 +45,7 @@ impl AssetKind {
         match self {
             Self::Image => "image",
             Self::Pdf => "pdf",
+            Self::Office => "office",
             Self::Audio => "audio",
             Self::Text => "text",
             Self::Other => "other",
@@ -51,7 +53,7 @@ impl AssetKind {
     }
 
     pub const fn is_visual(self) -> bool {
-        matches!(self, Self::Image | Self::Pdf)
+        matches!(self, Self::Image | Self::Pdf | Self::Office)
     }
 }
 
@@ -61,6 +63,7 @@ pub enum AssetFilterKind {
     Group,
     Image,
     Pdf,
+    Office,
     Audio,
     Text,
     Other,
@@ -72,6 +75,7 @@ impl AssetFilterKind {
             Self::Group => None,
             Self::Image => Some(AssetKind::Image),
             Self::Pdf => Some(AssetKind::Pdf),
+            Self::Office => Some(AssetKind::Office),
             Self::Audio => Some(AssetKind::Audio),
             Self::Text => Some(AssetKind::Text),
             Self::Other => Some(AssetKind::Other),
@@ -92,6 +96,7 @@ impl FromStr for AssetKind {
         match s {
             "image" => Ok(Self::Image),
             "pdf" => Ok(Self::Pdf),
+            "office" => Ok(Self::Office),
             "audio" => Ok(Self::Audio),
             "text" => Ok(Self::Text),
             "other" => Ok(Self::Other),
@@ -2154,10 +2159,17 @@ mod tests {
         let cases = [
             (AssetKind::Image, "image", true),
             (AssetKind::Pdf, "pdf", true),
+            (AssetKind::Office, "office", true),
             (AssetKind::Audio, "audio", false),
             (AssetKind::Text, "text", false),
             (AssetKind::Other, "other", false),
         ];
+
+        assert_eq!(AssetFilterKind::Office.as_asset_kind(), Some(AssetKind::Office));
+        assert_eq!(
+            serde_json::to_value(AssetFilterKind::Office).expect("serialize filter"),
+            serde_json::Value::String("office".to_string())
+        );
 
         for (kind, wire, visual) in cases {
             assert_eq!(kind.as_str(), wire);

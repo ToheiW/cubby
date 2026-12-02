@@ -2,7 +2,12 @@
   import { AlertTriangle, FileText, Hash, Layers, StickyNote, Trash2 } from 'lucide-svelte';
   import type { Asset, AssetGroup, AssetLibraryItem, Theme } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
-  import { formatAssetKindLabel, getThemesForAsset, notesExcerpt } from '$lib/utils/assetDisplay';
+  import {
+    formatAssetBadgeLabel,
+    getThemesForAsset,
+    isVisualAssetKind,
+    notesExcerpt,
+  } from '$lib/utils/assetDisplay';
   import { createAssetDragGrouping } from '$lib/utils/dragGroup.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import ThemeIcon from './ThemeIcon.svelte';
@@ -49,7 +54,7 @@
   const selectedGroupSet = $derived(new Set(selectedGroupIds));
 
   function getVisualMembers(group: AssetGroup): Asset[] {
-    return group.assets.filter((a) => a.kind === 'image' || a.kind === 'pdf');
+    return group.assets.filter((a) => isVisualAssetKind(a.kind));
   }
 </script>
 
@@ -125,7 +130,7 @@
             <span
               class="absolute left-9 top-2.5 rounded-md bg-white/90 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-700 shadow-2xs ring-1 ring-slate-200/80 backdrop-blur-xs"
             >
-              {formatAssetKindLabel(asset.kind)}
+              {formatAssetBadgeLabel(asset)}
             </span>
 
             <!-- Notes indicator on file Assets -->

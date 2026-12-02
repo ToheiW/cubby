@@ -863,7 +863,7 @@ describe('VaultStore', () => {
     // Rejects setting non-visual audio asset as cover
     const rejected = await store.setLessonCoverAsset(lesson!.id, audioAsset.id);
     expect(rejected).toBeNull();
-    expect(store.errorMessage).toMatch(/image and pdf/i);
+    expect(store.errorMessage).toMatch(/image, pdf, and office/i);
     store.clearError();
 
     // Deleting current cover image falls back to PDF immediately in both detail & grid summary

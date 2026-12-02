@@ -2048,4 +2048,108 @@ mod tests {
             "expected 00_Group_Notes.txt + 3 member files in _CON, got {con_entries:?}"
         );
     }
+
+    #[test]
+    fn exports_office_assets_verbatim_without_conversion_for_direct_and_grouped_files() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("OfficeBundleVault");
+        let source_dir = dir.path().join("Sources");
+        let export_dir = dir.path().join("Exports");
+        fs::create_dir_all(&source_dir).expect("source dir");
+        fs::create_dir_all(&export_dir).expect("export dir");
+
+        let docx_bytes = b"PK\x03\x04fake-docx-verbatim-payload";
+        let pptx_bytes = b"PK\x03\x04fake-pptx-verbatim-payload";
+        let xlsx_bytes = b"PK\x03\x04fake-xlsx-verbatim-payload";
+        let doc_bytes = b"\xD0\xCF\x11\xE0legacy-doc-bytes";
+
+        let docx_src = source_dir.join("Reading_Passage.docx");
+        let pptx_src = source_dir.join("Vocab_Slides.pptx");
+        let xlsx_src = source_dir.join("Word_List.xlsx");
+        let doc_src = source_dir.join("Legacy_Handout.doc");
+        fs::write(&docx_src, docx_bytes).expect("write docx");
+        fs::write(&pptx_src, pptx_bytes).expect("write pptx");
+        fs::write(&xlsx_src, xlsx_bytes).expect("write xlsx");
+        fs::write(&doc_src, doc_bytes).expect("write doc");
+
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Office Week".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson");
+
+        let direct = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![
+                    docx_src.to_string_lossy().into_owned(),
+                    pptx_src.to_string_lossy().into_owned(),
+                ],
+                lesson_id: Some(lesson.summary.id.clone()),
+                ..Default::default()
+            })
+            .expect("import direct office");
+        assert!(direct.assets.iter().all(|a| a.kind == AssetKind::Office));
+
+        let group = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Spreadsheet Pack".to_string()),
+                ..Default::default()
+            })
+            .expect("create group");
+        let grouped = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![
+                    xlsx_src.to_string_lossy().into_owned(),
+                    doc_src.to_string_lossy().into_owned(),
+                ],
+                group_id: Some(group.id.clone()),
+                ..Default::default()
+            })
+            .expect("import grouped office");
+        assert!(grouped.assets.iter().all(|a| a.kind == AssetKind::Office));
+        vault
+            .link_asset_groups_to_lesson(&lesson.summary.id, &[group.id.clone()])
+            .expect("link group");
+
+        let result = vault
+            .export_bundle_to_dir(&[lesson.summary.id.clone()], &export_dir, "2026-12-03")
+            .expect("export bundle");
+        assert_eq!(result.asset_count, 4);
+
+        let entries = read_zip_entries(&PathBuf::from(&result.zip_path));
+        assert_eq!(
+            entries
+                .get("01_Office_Week/Reading_Passage.docx")
+                .map(Vec::as_slice),
+            Some(docx_bytes.as_slice())
+        );
+        assert_eq!(
+            entries
+                .get("01_Office_Week/Vocab_Slides.pptx")
+                .map(Vec::as_slice),
+            Some(pptx_bytes.as_slice())
+        );
+        assert_eq!(
+            entries
+                .get("01_Office_Week/Spreadsheet_Pack/Word_List.xlsx")
+                .map(Vec::as_slice),
+            Some(xlsx_bytes.as_slice())
+        );
+        assert_eq!(
+            entries
+                .get("01_Office_Week/Spreadsheet_Pack/Legacy_Handout.doc")
+                .map(Vec::as_slice),
+            Some(doc_bytes.as_slice())
+        );
+        // No converted PDFs or thumbnail PNGs added
+        assert!(
+            !entries
+                .keys()
+                .any(|k| k.ends_with(".pdf") || k.ends_with(".png")),
+            "unexpected converted or thumbnail files in bundle: {:?}",
+            entries.keys().collect::<Vec<_>>()
+        );
+    }
 }

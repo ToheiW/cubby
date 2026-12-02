@@ -680,6 +680,7 @@ describe('Asset Groups — Search, Filters & Mixed Bulk Metadata', () => {
       'All',
       'Groups',
       'PDF',
+      'Office',
       'Image',
       'Audio',
       'Text',

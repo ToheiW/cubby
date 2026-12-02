@@ -10,7 +10,12 @@
   } from 'lucide-svelte';
   import type { Asset, AssetGroup, AssetLibraryItem, Theme } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
-  import { formatAssetKindLabel, getThemesForAsset, notesExcerpt } from '$lib/utils/assetDisplay';
+  import {
+    formatAssetBadgeLabel,
+    getOfficeFormatMeta,
+    getThemesForAsset,
+    notesExcerpt,
+  } from '$lib/utils/assetDisplay';
   import { createAssetDragGrouping } from '$lib/utils/dragGroup.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import ThemeIcon from './ThemeIcon.svelte';
@@ -80,6 +85,7 @@
         {@const isSelected = selectedAssetSet.has(asset.id)}
         {@const isDragging = dragGrouping.isDraggingAsset(asset.id)}
         {@const isDropTarget = dragGrouping.isAssetDropTarget(asset.id)}
+        {@const officeMeta = getOfficeFormatMeta(asset)}
         <li
           data-testid="asset-row-{asset.id}"
           draggable="true"
@@ -121,6 +127,13 @@
               <div class="flex items-center gap-2">
                 <span class="truncate text-sm font-semibold text-slate-900" title={asset.title}>
                   {asset.title}
+                </span>
+                <span
+                  class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase {officeMeta
+                    ? officeMeta.pillClasses
+                    : 'bg-slate-100 text-slate-600'}"
+                >
+                  {formatAssetBadgeLabel(asset)}
                 </span>
                 {#if asset.kind !== 'text' && hasNotes}
                   <span
@@ -357,6 +370,7 @@
                 <li class="py-2.5 text-xs text-slate-400">No Assets in this group yet.</li>
               {:else}
                 {#each group.assets as member (member.id)}
+                  {@const memberOfficeMeta = getOfficeFormatMeta(member)}
                   <li data-testid="asset-group-member-row-{member.id}">
                     <button
                       type="button"
@@ -378,9 +392,11 @@
                             {member.title}
                           </span>
                           <span
-                            class="rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-500 ring-1 ring-slate-200/80"
+                            class="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase {memberOfficeMeta
+                              ? memberOfficeMeta.pillClasses
+                              : 'bg-white text-slate-500 ring-1 ring-slate-200/80'}"
                           >
-                            {formatAssetKindLabel(member.kind)}
+                            {formatAssetBadgeLabel(member)}
                           </span>
                           {#if member.isMissing}
                             <span

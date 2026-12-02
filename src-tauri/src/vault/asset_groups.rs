@@ -752,7 +752,8 @@ impl Vault {
             }
             if !target_asset.kind.is_visual() {
                 return Err(VaultError::Validation(
-                    "Only image and PDF Assets can be set as an Asset Group cover.".to_string(),
+                    "Only image, PDF, and Office Assets can be set as an Asset Group cover."
+                        .to_string(),
                 ));
             }
             if target_asset.is_missing {

@@ -45,9 +45,9 @@ async revealAssetInFinder(assetId: string) : Promise<Result<null, string>> {
 /** user-defined types **/
 
 export type Asset = { id: string; groupId: string | null; title: string; notesMarkdown: string; filename: string | null; relativePath: string | null; mimeType: string; kind: AssetKind; sizeBytes: number; isMissing: boolean; themeIds: string[]; tags: Tag[]; lessonIds: string[]; createdAt: string; updatedAt: string }
-export type AssetFilterKind = "group" | "image" | "pdf" | "audio" | "text" | "other"
+export type AssetFilterKind = "group" | "image" | "pdf" | "office" | "audio" | "text" | "other"
 export type AssetGroup = { id: string; title: string; notesMarkdown: string; coverAssetId: string | null; coverAsset: Asset | null; assets: Asset[]; themeIds: string[]; tags: Tag[]; lessonIds: string[]; hasMissingFiles: boolean; searchMatchHint: string | null; createdAt: string; updatedAt: string }
-export type AssetKind = "image" | "pdf" | "audio" | "text" | "other"
+export type AssetKind = "image" | "pdf" | "office" | "audio" | "text" | "other"
 export type AssetLibraryItem = { itemKind: "asset"; asset: Asset } | { itemKind: "group"; group: AssetGroup }
 export type AssetPickerInput = { filter?: NavSelection; tagIds?: string[]; kind?: AssetFilterKind | null; searchQuery?: string | null; includeGroups?: boolean }
 export type AssetPickerResult = { scopedTags: Tag[]; effectiveTagIds: string[]; items: AssetLibraryItem[] }

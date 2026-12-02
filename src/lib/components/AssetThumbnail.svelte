@@ -1,7 +1,17 @@
 <script lang="ts">
-  import { AlertTriangle, File, FileAudio, FileImage, FileText, StickyNote } from 'lucide-svelte';
+  import {
+    AlertTriangle,
+    File,
+    FileAudio,
+    FileImage,
+    FileSpreadsheet,
+    FileText,
+    Presentation,
+    StickyNote,
+  } from 'lucide-svelte';
   import { usePdfRenderer } from '$lib/context/appContext';
   import type { Asset } from '$lib/types';
+  import { getOfficeFormatMeta } from '$lib/utils/assetDisplay';
 
   interface Props {
     asset: Asset;
@@ -21,6 +31,7 @@
   const assetUrl = $derived(
     asset.isMissing || !asset.relativePath ? '' : resolveAssetUrl(asset.relativePath)
   );
+  const officeMeta = $derived(getOfficeFormatMeta(asset));
 
   $effect(() => {
     const currentUrl = assetUrl;
@@ -95,6 +106,21 @@
     alt={asset.title || asset.filename || 'PDF Asset'}
     class="h-full w-full object-cover object-top bg-white"
   />
+{:else if asset.kind === 'office' && officeMeta}
+  <div
+    data-office-format={officeMeta.format}
+    class="flex h-full w-full items-center justify-center {variant === 'tile'
+      ? `rounded-lg ring-1 ${officeMeta.tileClasses}`
+      : officeMeta.coverClasses}"
+  >
+    {#if officeMeta.format === 'powerpoint'}
+      <Presentation class={variant === 'cover' ? 'h-7 w-7' : 'h-5 w-5'} />
+    {:else if officeMeta.format === 'excel'}
+      <FileSpreadsheet class={variant === 'cover' ? 'h-7 w-7' : 'h-5 w-5'} />
+    {:else}
+      <FileText class={variant === 'cover' ? 'h-7 w-7' : 'h-5 w-5'} />
+    {/if}
+  </div>
 {:else}
   <div
     class="flex h-full w-full items-center justify-center {variant === 'tile'

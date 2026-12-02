@@ -552,8 +552,8 @@ mod tests {
             .expect("link asset theme");
         }
 
-        let vault = Vault::open(&vault_root).expect("open and migrate v2 -> v3");
-        assert_eq!(vault.migration_version().expect("version"), 3);
+        let vault = Vault::open(&vault_root).expect("open and migrate v2 -> v3+");
+        assert!(vault.migration_version().expect("version") >= 3);
         assert!(vault.foreign_keys_enabled().expect("fk enabled"));
 
         // Existing Asset & disk file are preserved at unchanged ADR-0003 path
@@ -617,6 +617,220 @@ mod tests {
             bad_file.is_err(),
             "file asset without relative_path must fail CHECK"
         );
+
+        // Office asset with non-null filename & relative_path succeeds
+        vault
+            .conn()
+            .execute(
+                "INSERT INTO assets (id, title, notes_markdown, filename, relative_path, mime_type, kind, size_bytes, created_at, updated_at)
+                 VALUES ('off1', 'Slides', '', 'slides.pptx', 'assets/off1/slides.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'office', 250, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .expect("insert valid office asset");
+
+        // Office asset with NULL filename or relative_path must fail CHECK
+        let bad_office_filename = vault.conn().execute(
+            "INSERT INTO assets (id, title, notes_markdown, filename, relative_path, mime_type, kind, size_bytes, created_at, updated_at)
+             VALUES ('off2', 'Bad Office', '', NULL, 'assets/off2/slides.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'office', 250, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        );
+        assert!(
+            bad_office_filename.is_err(),
+            "office asset without filename must fail CHECK"
+        );
+
+        let bad_office_path = vault.conn().execute(
+            "INSERT INTO assets (id, title, notes_markdown, filename, relative_path, mime_type, kind, size_bytes, created_at, updated_at)
+             VALUES ('off3', 'Bad Office Path', '', 'slides.pptx', NULL, 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'office', 250, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        );
+        assert!(
+            bad_office_path.is_err(),
+            "office asset without relative_path must fail CHECK"
+        );
+    }
+
+    #[test]
+    fn migrates_v3_vault_to_v4_backfilling_only_six_office_formats_idempotently() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("LegacyV3Vault");
+        std::fs::create_dir_all(vault_root.join(VAULT_ASSETS_DIRNAME)).expect("assets dir");
+
+        // Create files on disk for present assets (leave a_missing_doc absent from disk)
+        let present_files = [
+            ("a_docx", "worksheet.docx", b"docx-v3".as_slice()),
+            ("a_doc_upper", "LEGACY.DOC", b"doc-v3".as_slice()),
+            ("a_pptx", "Slides.Pptx", b"pptx-v3".as_slice()),
+            ("a_ppt", "deck.ppt", b"ppt-v3".as_slice()),
+            ("a_xlsx", "tracker.xlsx", b"xlsx-v3".as_slice()),
+            ("a_xls_mime", "gradebook_no_ext", b"xls-v3".as_slice()),
+            ("a_rtf", "handout.rtf", b"rtf-v3".as_slice()),
+            ("a_csv", "roster.csv", b"csv-v3".as_slice()),
+            ("a_txt", "readme.txt", b"txt-v3".as_slice()),
+            ("a_md", "guide.md", b"md-v3".as_slice()),
+            ("a_zip", "pack.zip", b"zip-v3".as_slice()),
+            ("a_pages", "lesson.pages", b"pages-v3".as_slice()),
+            ("a_key", "talk.key", b"key-v3".as_slice()),
+            ("a_numbers", "scores.numbers", b"numbers-v3".as_slice()),
+            ("a_odt", "doc.odt", b"odt-v3".as_slice()),
+            ("a_odp", "deck.odp", b"odp-v3".as_slice()),
+            ("a_ods", "sheet.ods", b"ods-v3".as_slice()),
+            ("a_pdf", "craft.pdf", b"%PDF-1.4".as_slice()),
+            ("a_png", "photo.png", b"png-v3".as_slice()),
+        ];
+        for (id, filename, bytes) in present_files {
+            let asset_dir = vault_root.join(VAULT_ASSETS_DIRNAME).join(id);
+            std::fs::create_dir_all(&asset_dir).expect("create asset dir");
+            std::fs::write(asset_dir.join(filename), bytes).expect("write asset file");
+        }
+
+        let db_path = vault_root.join(VAULT_DB_FILENAME);
+        {
+            let conn = Connection::open(&db_path).expect("open raw v3");
+            conn.pragma_update(None, "foreign_keys", "OFF").expect("fk off");
+            conn.execute_batch(
+                "CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    applied_at TEXT NOT NULL
+                );",
+            )
+            .expect("create schema_migrations");
+            conn.execute_batch(include_str!("migrations/0001_initial.sql")).expect("v1");
+            conn.execute_batch(include_str!("migrations/0002_reusable_assets.sql")).expect("v2");
+            conn.execute_batch(include_str!("migrations/0003_asset_groups.sql")).expect("v3");
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at)
+                 VALUES (1, '2026-01-01T00:00:00Z'), (2, '2026-01-02T00:00:00Z'), (3, '2026-01-03T00:00:00Z')",
+                [],
+            )
+            .expect("record v1..v3");
+            conn.pragma_update(None, "foreign_keys", "ON").expect("fk on");
+
+            conn.execute(
+                "INSERT INTO themes (id, name, icon, color, sort_order, created_at, updated_at)
+                 VALUES ('t1', 'Autumn', 'leaf', 'amber', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .expect("theme");
+            conn.execute(
+                "INSERT INTO lessons (id, title, aims_markdown, cover_asset_id, created_at, updated_at)
+                 VALUES ('l1', 'Fall Review', '', NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .expect("lesson");
+            conn.execute(
+                "INSERT INTO asset_groups (id, title, notes_markdown, cover_asset_id, created_at, updated_at)
+                 VALUES ('g1', 'Office Pack', '', NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .expect("group");
+
+            let rows: &[(&str, &str, Option<&str>, Option<&str>, &str, &str, Option<&str>, i64)] = &[
+                ("a_docx", "Worksheet", Some("worksheet.docx"), Some("assets/a_docx/worksheet.docx"), "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "other", Some("g1"), 0),
+                ("a_doc_upper", "Legacy Doc", Some("LEGACY.DOC"), Some("assets/a_doc_upper/LEGACY.DOC"), "application/octet-stream", "other", None, 0),
+                ("a_pptx", "Mixed Slide Deck", Some("Slides.Pptx"), Some("assets/a_pptx/Slides.Pptx"), "application/vnd.openxmlformats-officedocument.presentationml.presentation", "other", None, 0),
+                ("a_ppt", "Old Deck", Some("deck.ppt"), Some("assets/a_ppt/deck.ppt"), "application/vnd.ms-powerpoint", "other", None, 0),
+                ("a_xlsx", "Tracker", Some("tracker.xlsx"), Some("assets/a_xlsx/tracker.xlsx"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "other", None, 0),
+                ("a_xls_mime", "Gradebook", Some("gradebook_no_ext"), Some("assets/a_xls_mime/gradebook_no_ext"), "application/vnd.ms-excel", "other", None, 0),
+                ("a_missing_doc", "Missing Word", Some("gone.docx"), Some("assets/a_missing_doc/gone.docx"), "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "other", None, 0),
+                ("a_rtf", "Handout RTF", Some("handout.rtf"), Some("assets/a_rtf/handout.rtf"), "application/rtf", "other", None, 0),
+                ("a_csv", "Roster CSV", Some("roster.csv"), Some("assets/a_csv/roster.csv"), "text/csv", "other", None, 0),
+                ("a_txt", "Readme TXT", Some("readme.txt"), Some("assets/a_txt/readme.txt"), "text/plain", "other", None, 0),
+                ("a_md", "Guide MD", Some("guide.md"), Some("assets/a_md/guide.md"), "text/markdown", "other", None, 0),
+                ("a_zip", "Pack ZIP", Some("pack.zip"), Some("assets/a_zip/pack.zip"), "application/zip", "other", None, 0),
+                ("a_pages", "Pages File", Some("lesson.pages"), Some("assets/a_pages/lesson.pages"), "application/octet-stream", "other", None, 0),
+                ("a_key", "Keynote File", Some("talk.key"), Some("assets/a_key/talk.key"), "application/octet-stream", "other", None, 0),
+                ("a_numbers", "Numbers File", Some("scores.numbers"), Some("assets/a_numbers/scores.numbers"), "application/octet-stream", "other", None, 0),
+                ("a_odt", "ODT File", Some("doc.odt"), Some("assets/a_odt/doc.odt"), "application/octet-stream", "other", None, 0),
+                ("a_odp", "ODP File", Some("deck.odp"), Some("assets/a_odp/deck.odp"), "application/octet-stream", "other", None, 0),
+                ("a_ods", "ODS File", Some("sheet.ods"), Some("assets/a_ods/sheet.ods"), "application/octet-stream", "other", None, 0),
+                ("a_pdf", "Craft PDF", Some("craft.pdf"), Some("assets/a_pdf/craft.pdf"), "application/pdf", "pdf", None, 0),
+                ("a_png", "Photo PNG", Some("photo.png"), Some("assets/a_png/photo.png"), "image/png", "image", None, 0),
+                ("a_text", "Warmup Note", None, None, "text/markdown", "text", None, 0),
+            ];
+
+            for (id, title, filename, rel_path, mime, kind, group_id, group_sort) in rows {
+                conn.execute(
+                    "INSERT INTO assets (id, title, notes_markdown, filename, relative_path, mime_type, kind, size_bytes, created_at, updated_at, group_id, group_sort_order)
+                     VALUES (?1, ?2, '', ?3, ?4, ?5, ?6, 10, '2026-01-03T10:00:00Z', '2026-01-03T11:00:00Z', ?7, ?8)",
+                    rusqlite::params![id, title, filename, rel_path, mime, kind, group_id, group_sort],
+                )
+                .expect("insert v3 asset");
+            }
+
+            conn.execute(
+                "INSERT INTO lesson_assets (lesson_id, asset_id, sort_order, created_at) VALUES ('l1', 'a_pptx', 0, '2026-01-03T10:00:00Z')",
+                [],
+            )
+            .expect("link lesson asset");
+            conn.execute(
+                "INSERT INTO asset_themes (asset_id, theme_id) VALUES ('a_pptx', 't1')",
+                [],
+            )
+            .expect("link asset theme");
+        }
+
+        let vault = Vault::open(&vault_root).expect("open and migrate v3 -> v4");
+        assert_eq!(vault.migration_version().expect("version"), 4);
+        assert!(vault.foreign_keys_enabled().expect("fk enabled"));
+
+        // All six Office formats (including uppercase/mixed-case, MIME-only, and missing on disk) migrated to office
+        for id in ["a_docx", "a_doc_upper", "a_pptx", "a_ppt", "a_xlsx", "a_xls_mime", "a_missing_doc"] {
+            let asset = vault.get_asset(id).expect("get migrated office asset");
+            assert_eq!(asset.kind, AssetKind::Office, "expected {id} to migrate to office");
+            assert_eq!(asset.created_at, "2026-01-03T10:00:00Z");
+            assert_eq!(asset.updated_at, "2026-01-03T11:00:00Z");
+        }
+        assert!(vault.get_asset("a_missing_doc").expect("missing").is_missing);
+        assert_eq!(
+            vault.get_asset("a_docx").expect("grouped").group_id.as_deref(),
+            Some("g1")
+        );
+        assert_eq!(
+            vault.get_asset("a_pptx").expect("linked").lesson_ids,
+            vec!["l1".to_string()]
+        );
+        assert_eq!(
+            vault.get_asset("a_pptx").expect("themed").theme_ids,
+            vec!["t1".to_string()]
+        );
+
+        // Non-Office files remain untouched
+        for id in [
+            "a_rtf", "a_csv", "a_txt", "a_md", "a_zip", "a_pages", "a_key", "a_numbers",
+            "a_odt", "a_odp", "a_ods",
+        ] {
+            let asset = vault.get_asset(id).expect("get other asset");
+            assert_eq!(asset.kind, AssetKind::Other, "expected {id} to stay other");
+            assert_eq!(asset.updated_at, "2026-01-03T11:00:00Z");
+        }
+        assert_eq!(vault.get_asset("a_pdf").expect("pdf").kind, AssetKind::Pdf);
+        assert_eq!(vault.get_asset("a_png").expect("png").kind, AssetKind::Image);
+        assert_eq!(vault.get_asset("a_text").expect("text").kind, AssetKind::Text);
+
+        // Disk files untouched
+        assert_eq!(
+            std::fs::read(vault_root.join("assets/a_docx/worksheet.docx")).expect("read docx"),
+            b"docx-v3"
+        );
+
+        // Reopening is idempotent and indexes exist
+        drop(vault);
+        let reopened = Vault::open(&vault_root).expect("reopen v4 vault");
+        assert_eq!(reopened.migration_version().expect("version"), 4);
+        assert_eq!(reopened.get_asset("a_docx").expect("docx").kind, AssetKind::Office);
+        let index_names: Vec<String> = {
+            let mut stmt = reopened
+                .conn()
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'assets'")
+                .expect("prepare index query");
+            stmt.query_map([], |row| row.get(0))
+                .expect("query indexes")
+                .collect::<Result<Vec<_>, _>>()
+                .expect("collect indexes")
+        };
+        assert!(index_names.contains(&"idx_assets_kind".to_string()));
+        assert!(index_names.contains(&"idx_assets_group_id".to_string()));
     }
 
     #[test]

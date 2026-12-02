@@ -10,16 +10,22 @@
     ExternalLink,
     File,
     FileAudio,
+    FileSpreadsheet,
     FileText,
     FolderOpen,
     Image,
+    Presentation,
     StickyNote,
     Trash2,
     X,
   } from 'lucide-svelte';
   import { useAssetInspector, usePdfRenderer, useVaultStore } from '$lib/context/appContext';
   import type { Asset } from '$lib/types';
-  import { formatAssetKindLabel } from '$lib/utils/assetDisplay';
+  import {
+    formatAssetBadgeLabel,
+    getOfficeFormatMeta,
+    isVisualAssetKind,
+  } from '$lib/utils/assetDisplay';
   import { formatBytes } from '$lib/utils/format';
   import AutosaveTitle from './AutosaveTitle.svelte';
   import DeleteAssetDialog from './DeleteAssetDialog.svelte';
@@ -60,7 +66,8 @@
     activeLesson !== null && activeLesson.coverAsset?.id === asset.id
   );
   const displayName = $derived(asset.title || asset.filename || 'Asset');
-  const isVisual = $derived(asset.kind === 'image' || asset.kind === 'pdf');
+  const isVisual = $derived(isVisualAssetKind(asset.kind));
+  const officeMeta = $derived(getOfficeFormatMeta(asset));
   const assetUrl = $derived(
     asset.isMissing || !asset.relativePath ? '' : vaultStore.resolveAssetUrl(asset.relativePath)
   );
@@ -245,12 +252,14 @@
             class="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide {asset.kind ===
             'text'
               ? 'bg-amber-50 text-amber-800 ring-1 ring-amber-200/80'
-              : 'bg-slate-100 text-slate-700'}"
+              : officeMeta
+                ? officeMeta.pillClasses
+                : 'bg-slate-100 text-slate-700'}"
           >
             {#if asset.kind === 'text'}
               <StickyNote class="h-3 w-3" />
             {/if}
-            <span>{formatAssetKindLabel(asset.kind, { textLabel: 'Text Asset' })}</span>
+            <span>{formatAssetBadgeLabel(asset, { textLabel: 'Text Asset' })}</span>
           </span>
           {#if inspector.isSaving}
             <span role="status" class="text-[11px] text-slate-400">Saving…</span>
@@ -385,6 +394,29 @@
                   <p class="mt-0.5 text-xs text-slate-500">{formatBytes(asset.sizeBytes)}</p>
                 </div>
                 <audio controls src={assetUrl} class="w-full"></audio>
+              </div>
+            {:else if asset.kind === 'office' && officeMeta}
+              <div class="flex w-full max-w-sm flex-col items-center gap-2.5 rounded-xl border border-slate-200 bg-white p-5 text-center shadow-2xs">
+                <div
+                  data-office-format={officeMeta.format}
+                  class="flex h-12 w-12 items-center justify-center rounded-xl ring-1 {officeMeta.tileClasses}"
+                >
+                  {#if officeMeta.format === 'powerpoint'}
+                    <Presentation class="h-6 w-6" />
+                  {:else if officeMeta.format === 'excel'}
+                    <FileSpreadsheet class="h-6 w-6" />
+                  {:else}
+                    <FileText class="h-6 w-6" />
+                  {/if}
+                </div>
+                <div class="w-full min-w-0">
+                  <p class="truncate text-sm font-semibold text-slate-900" title={displayName}>
+                    {displayName}
+                  </p>
+                  <p class="mt-1 text-xs text-slate-500">
+                    Use Open in Default App to view or edit this {officeMeta.badgeLabel} document.
+                  </p>
+                </div>
               </div>
             {:else}
               <div class="flex w-full max-w-sm flex-col items-center gap-2.5 rounded-xl border border-slate-200 bg-white p-5 text-center shadow-2xs">
