@@ -419,6 +419,35 @@ export class VaultStore {
     this.selectedAssetGroupIds = [];
   }
 
+  async createAssetGroupFromAssets(assetIds: string[]): Promise<AssetGroup | null> {
+    const uniqueIds = Array.from(new Set(assetIds));
+    if (uniqueIds.length < 2) {
+      return null;
+    }
+    this.errorMessage = null;
+    const generation = this.vaultGeneration;
+    try {
+      const created = await this.vault.mutate({
+        op: 'createAssetGroup',
+        input: {
+          assetIds: uniqueIds,
+        },
+      });
+      if (generation !== this.vaultGeneration) {
+        return created;
+      }
+      const groupedSet = new Set(uniqueIds);
+      if (this.selectedAssetIds.some((id) => groupedSet.has(id))) {
+        this.selectedAssetIds = this.selectedAssetIds.filter((id) => !groupedSet.has(id));
+      }
+      await this.inspector.openGroup(created, { focusTitle: true });
+      return created;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return null;
+    }
+  }
+
   async createAssetGroupFromSelected(): Promise<AssetGroup | null> {
     if (this.selectedAssetIds.length < 2 || this.selectedAssetGroupIds.length > 0) {
       return null;

@@ -148,6 +148,9 @@
       onInspectGroup={(group) => void inspector.openGroup(group)}
       onRequestDeleteAsset={(asset) => void requestDeleteAssetFromList(asset)}
       onRequestDeleteGroup={(group) => void requestDeleteGroupFromList(group)}
+      onDropAssetOntoGroup={(assetId, groupId) => void vaultStore.addAssetsToGroup(groupId, [assetId])}
+      onDropAssetOntoAsset={(sourceAssetId, targetAssetId) =>
+        void vaultStore.createAssetGroupFromAssets([targetAssetId, sourceAssetId])}
     />
   {:else}
     <AssetList
@@ -162,6 +165,9 @@
       onInspectGroup={(group) => void inspector.openGroup(group)}
       onRequestDeleteAsset={(asset) => void requestDeleteAssetFromList(asset)}
       onRequestDeleteGroup={(group) => void requestDeleteGroupFromList(group)}
+      onDropAssetOntoGroup={(assetId, groupId) => void vaultStore.addAssetsToGroup(groupId, [assetId])}
+      onDropAssetOntoAsset={(sourceAssetId, targetAssetId) =>
+        void vaultStore.createAssetGroupFromAssets([targetAssetId, sourceAssetId])}
     />
   {/if}
 {:else}

@@ -3,6 +3,7 @@
   import type { Asset, AssetGroup, AssetLibraryItem, Theme } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import { formatAssetKindLabel, getThemesForAsset, notesExcerpt } from '$lib/utils/assetDisplay';
+  import { createAssetDragGrouping } from '$lib/utils/dragGroup.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import ThemeIcon from './ThemeIcon.svelte';
 
@@ -18,6 +19,8 @@
     onInspectGroup: (group: AssetGroup) => void;
     onRequestDeleteAsset: (asset: Asset) => void;
     onRequestDeleteGroup: (group: AssetGroup) => void;
+    onDropAssetOntoGroup?: (assetId: string, groupId: string) => void;
+    onDropAssetOntoAsset?: (sourceAssetId: string, targetAssetId: string) => void;
   }
 
   let {
@@ -32,7 +35,14 @@
     onInspectGroup,
     onRequestDeleteAsset,
     onRequestDeleteGroup,
+    onDropAssetOntoGroup,
+    onDropAssetOntoAsset,
   }: Props = $props();
+
+  const dragGrouping = createAssetDragGrouping({
+    onDropAssetOntoGroup: (assetId, groupId) => onDropAssetOntoGroup?.(assetId, groupId),
+    onDropAssetOntoAsset: (sourceId, targetId) => onDropAssetOntoAsset?.(sourceId, targetId),
+  });
 
   const themeById = $derived(new Map(themes.map((t) => [t.id, t])));
   const selectedAssetSet = $derived(new Set(selectedAssetIds));
@@ -54,16 +64,26 @@
       {@const hasNotes = asset.notesMarkdown.trim().length > 0}
       {@const lessonCount = asset.lessonIds.length}
       {@const isSelected = selectedAssetSet.has(asset.id)}
+      {@const isDragging = dragGrouping.isDraggingAsset(asset.id)}
+      {@const isDropTarget = dragGrouping.isAssetDropTarget(asset.id)}
       <article
         data-testid="asset-card-{asset.id}"
-        class="group relative flex flex-col overflow-hidden rounded-2xl border bg-white shadow-2xs transition hover:border-slate-300 hover:shadow-sm {isSelected
-          ? 'border-emerald-400 ring-2 ring-emerald-200/70'
-          : asset.isMissing
-            ? 'border-amber-200'
-            : 'border-slate-200/90'}"
+        draggable="true"
+        data-dragging={isDragging ? 'true' : undefined}
+        data-drop-target={isDropTarget ? 'true' : undefined}
+        {...dragGrouping.assetHandlers(asset.id)}
+        class="group relative flex flex-col overflow-hidden rounded-2xl border bg-white shadow-2xs transition hover:border-slate-300 hover:shadow-sm {isDropTarget
+          ? 'border-indigo-500 bg-indigo-50/30 ring-2 ring-indigo-400/80'
+          : isSelected
+            ? 'border-emerald-400 ring-2 ring-emerald-200/70'
+            : asset.isMissing
+              ? 'border-amber-200'
+              : 'border-slate-200/90'} {isDragging ? 'opacity-50' : ''}"
       >
         <!-- Selection checkbox (sibling of inspect button for valid HTML & a11y) -->
         <label
+          data-no-drag="true"
+          draggable="false"
           class="absolute left-2.5 top-2.5 z-10 flex h-5 w-5 cursor-pointer items-center justify-center rounded-md bg-white/95 shadow-2xs ring-1 transition {isSelected
             ? 'ring-emerald-500'
             : 'ring-slate-300/90 opacity-90 group-hover:opacity-100'}"
@@ -179,6 +199,8 @@
 
           <button
             type="button"
+            data-no-drag="true"
+            draggable="false"
             aria-label="Delete {asset.title}"
             title="Delete Asset"
             onclick={() => onRequestDeleteAsset(asset)}
@@ -194,6 +216,7 @@
       {@const hasNotes = group.notesMarkdown.trim().length > 0}
       {@const lessonCount = group.lessonIds.length}
       {@const isSelected = selectedGroupSet.has(group.id)}
+      {@const isDropTarget = dragGrouping.isGroupDropTarget(group.id)}
       {@const visualMembers = getVisualMembers(group)}
       {@const collageMembers = visualMembers.slice(0, 4)}
       <div class="relative pt-1.5">
@@ -205,11 +228,15 @@
 
         <article
           data-testid="asset-group-card-{group.id}"
-          class="group relative flex h-full flex-col overflow-hidden rounded-2xl border bg-white shadow-2xs transition hover:border-indigo-300 hover:shadow-sm {isSelected
-            ? 'border-emerald-400 ring-2 ring-emerald-200/70'
-            : group.hasMissingFiles
-              ? 'border-amber-200'
-              : 'border-indigo-200/80'}"
+          data-drop-target={isDropTarget ? 'true' : undefined}
+          {...dragGrouping.groupHandlers(group.id)}
+          class="group relative flex h-full flex-col overflow-hidden rounded-2xl border bg-white shadow-2xs transition hover:border-indigo-300 hover:shadow-sm {isDropTarget
+            ? 'border-indigo-500 bg-indigo-50/40 ring-2 ring-indigo-400/80'
+            : isSelected
+              ? 'border-emerald-400 ring-2 ring-emerald-200/70'
+              : group.hasMissingFiles
+                ? 'border-amber-200'
+                : 'border-indigo-200/80'}"
         >
           <!-- Selection checkbox -->
           <label

@@ -11,6 +11,7 @@
   import type { Asset, AssetGroup, AssetLibraryItem, Theme } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import { formatAssetKindLabel, getThemesForAsset, notesExcerpt } from '$lib/utils/assetDisplay';
+  import { createAssetDragGrouping } from '$lib/utils/dragGroup.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import ThemeIcon from './ThemeIcon.svelte';
 
@@ -26,6 +27,8 @@
     onInspectGroup: (group: AssetGroup) => void;
     onRequestDeleteAsset: (asset: Asset) => void;
     onRequestDeleteGroup: (group: AssetGroup) => void;
+    onDropAssetOntoGroup?: (assetId: string, groupId: string) => void;
+    onDropAssetOntoAsset?: (sourceAssetId: string, targetAssetId: string) => void;
   }
 
   let {
@@ -40,7 +43,14 @@
     onInspectGroup,
     onRequestDeleteAsset,
     onRequestDeleteGroup,
+    onDropAssetOntoGroup,
+    onDropAssetOntoAsset,
   }: Props = $props();
+
+  const dragGrouping = createAssetDragGrouping({
+    onDropAssetOntoGroup: (assetId, groupId) => onDropAssetOntoGroup?.(assetId, groupId),
+    onDropAssetOntoAsset: (sourceId, targetId) => onDropAssetOntoAsset?.(sourceId, targetId),
+  });
 
   let expandedGroupIds = $state<Record<string, boolean>>({});
 
@@ -68,13 +78,25 @@
         {@const hasNotes = asset.notesMarkdown.trim().length > 0}
         {@const lessonCount = asset.lessonIds.length}
         {@const isSelected = selectedAssetSet.has(asset.id)}
+        {@const isDragging = dragGrouping.isDraggingAsset(asset.id)}
+        {@const isDropTarget = dragGrouping.isAssetDropTarget(asset.id)}
         <li
           data-testid="asset-row-{asset.id}"
-          class="group flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition {isSelected
-            ? 'bg-emerald-50/50 hover:bg-emerald-50/70'
-            : 'hover:bg-slate-50/80'}"
+          draggable="true"
+          data-dragging={isDragging ? 'true' : undefined}
+          data-drop-target={isDropTarget ? 'true' : undefined}
+          {...dragGrouping.assetHandlers(asset.id)}
+          class="group flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition {isDropTarget
+            ? 'bg-indigo-50/80 ring-2 ring-inset ring-indigo-400'
+            : isSelected
+              ? 'bg-emerald-50/50 hover:bg-emerald-50/70'
+              : 'hover:bg-slate-50/80'} {isDragging ? 'opacity-50' : ''}"
         >
-          <label class="flex shrink-0 cursor-pointer items-center justify-center">
+          <label
+            data-no-drag="true"
+            draggable="false"
+            class="flex shrink-0 cursor-pointer items-center justify-center"
+          >
             <input
               type="checkbox"
               aria-label="Select {asset.title}"
@@ -162,6 +184,8 @@
 
             <button
               type="button"
+              data-no-drag="true"
+              draggable="false"
               aria-label="Delete {asset.title}"
               title="Delete Asset"
               onclick={() => onRequestDeleteAsset(asset)}
@@ -178,11 +202,19 @@
         {@const lessonCount = group.lessonIds.length}
         {@const isSelected = selectedGroupSet.has(group.id)}
         {@const isExpanded = Boolean(expandedGroupIds[group.id])}
-        <li data-testid="asset-group-row-{group.id}" class="bg-white">
+        {@const isDropTarget = dragGrouping.isGroupDropTarget(group.id)}
+        <li
+          data-testid="asset-group-row-{group.id}"
+          data-drop-target={isDropTarget ? 'true' : undefined}
+          {...dragGrouping.groupHandlers(group.id)}
+          class="bg-white transition {isDropTarget ? 'bg-indigo-50/80 ring-2 ring-inset ring-indigo-400' : ''}"
+        >
           <div
-            class="group flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition {isSelected
-              ? 'bg-emerald-50/50 hover:bg-emerald-50/70'
-              : 'hover:bg-slate-50/80'}"
+            class="group flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition {isDropTarget
+              ? 'bg-indigo-50/60'
+              : isSelected
+                ? 'bg-emerald-50/50 hover:bg-emerald-50/70'
+                : 'hover:bg-slate-50/80'}"
           >
             <div class="flex shrink-0 items-center gap-2">
               <label class="flex shrink-0 cursor-pointer items-center justify-center">
