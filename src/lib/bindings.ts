@@ -45,10 +45,11 @@ async revealAssetInFinder(assetId: string) : Promise<Result<null, string>> {
 /** user-defined types **/
 
 export type Asset = { id: string; groupId: string | null; title: string; notesMarkdown: string; filename: string | null; relativePath: string | null; mimeType: string; kind: AssetKind; sizeBytes: number; isMissing: boolean; themeIds: string[]; tags: Tag[]; lessonIds: string[]; createdAt: string; updatedAt: string }
+export type AssetFilterKind = "group" | "image" | "pdf" | "audio" | "text" | "other"
 export type AssetGroup = { id: string; title: string; notesMarkdown: string; coverAssetId: string | null; coverAsset: Asset | null; assets: Asset[]; themeIds: string[]; tags: Tag[]; lessonIds: string[]; hasMissingFiles: boolean; searchMatchHint: string | null; createdAt: string; updatedAt: string }
 export type AssetKind = "image" | "pdf" | "audio" | "text" | "other"
 export type AssetLibraryItem = { itemKind: "asset"; asset: Asset } | { itemKind: "group"; group: AssetGroup }
-export type BulkUpdateAssetMetadataInput = { assetIds: string[]; tagNames?: string[]; themeIds?: string[] }
+export type BulkUpdateAssetMetadataInput = { assetIds?: string[]; assetGroupIds?: string[]; tagNames?: string[]; themeIds?: string[] }
 export type BundleExportResult = { zipPath: string; zipFilename: string; totalBytes: number; lessonCount: number; assetCount: number; missingAssets: MissingAssetWarning[] }
 export type BundleSizeEstimate = { totalBytes: number; assetCount: number; missingAssets: MissingAssetWarning[] }
 export type CreateAssetGroupInput = { title?: string | null; assetIds?: string[]; themeIds?: string[]; tagNames?: string[] }
@@ -60,7 +61,7 @@ export type ImportAssetsResult = { assets: Asset[]; verifiedOriginalPaths: strin
 export type ImportFileAssetsInput = { sourcePaths: string[]; themeIds?: string[]; tagNames?: string[]; lessonId?: string | null; groupId?: string | null; moveOriginals?: boolean }
 export type LessonDetail = ({ id: string; title: string; aimsMarkdown: string; coverAssetId: string | null; coverAsset: Asset | null; themeIds: string[]; tags: Tag[]; createdAt: string; updatedAt: string }) & { props: PropItem[]; assets: Asset[]; assetGroups: AssetGroup[] }
 export type LessonSummary = { id: string; title: string; aimsMarkdown: string; coverAssetId: string | null; coverAsset: Asset | null; themeIds: string[]; tags: Tag[]; createdAt: string; updatedAt: string }
-export type ListAssetsInput = { filter?: NavSelection; tagIds?: string[]; kind?: AssetKind | null; unusedOnly?: boolean; searchQuery?: string | null }
+export type ListAssetsInput = { filter?: NavSelection; tagIds?: string[]; kind?: AssetFilterKind | null; unusedOnly?: boolean; searchQuery?: string | null }
 export type ListLessonsInput = { filter?: NavSelection; tagId?: string | null; searchQuery?: string | null }
 export type MissingAssetWarning = { lessonId: string; lessonTitle: string; assetId: string; filename: string }
 export type NavSelection = { kind: "all" } | { kind: "unassigned" } | { kind: "theme"; themeId: string }
@@ -82,7 +83,7 @@ export type VaultRequest = { channel: "session"; payload: VaultSessionCmd } | { 
 export type VaultSessionCmd = { op: "startup" } | { op: "createVault"; path: string } | { op: "openVault"; path: string }
 export type VaultSessionReply = { op: "startup"; data: StartupVaultState } | { op: "createVault"; data: VaultInfo } | { op: "openVault"; data: VaultInfo }
 export type VaultSnapshot = { vault: VaultInfo; effectiveNavSelection: NavSelection; effectiveActiveTagId: string | null; effectiveAssetFilterTagIds: string[]; themes: Theme[]; tags: Tag[]; scopedAssetTags: Tag[]; lessons: LessonSummary[]; assets: Asset[]; assetLibraryItems: AssetLibraryItem[]; activeLesson: LessonDetail | null; inspectedAsset: Asset | null; inspectedAssetLessons: LessonSummary[]; inspectedAssetGroup: AssetGroup | null; inspectedAssetGroupLessons: LessonSummary[]; bundleItems: LessonSummary[]; bundleEstimate: BundleSizeEstimate }
-export type VaultSnapshotInput = { navSelection?: NavSelection; activeTagId?: string | null; assetFilterTagIds?: string[]; assetFilterKind?: AssetKind | null; assetUnusedOnly?: boolean; searchQuery?: string | null; activeLessonId?: string | null; inspectedAssetId?: string | null; inspectedAssetGroupId?: string | null; bundleLessonIds?: string[] }
+export type VaultSnapshotInput = { navSelection?: NavSelection; activeTagId?: string | null; assetFilterTagIds?: string[]; assetFilterKind?: AssetFilterKind | null; assetUnusedOnly?: boolean; searchQuery?: string | null; activeLessonId?: string | null; inspectedAssetId?: string | null; inspectedAssetGroupId?: string | null; bundleLessonIds?: string[] }
 
 /** tauri-specta globals **/
 

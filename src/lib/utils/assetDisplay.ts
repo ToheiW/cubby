@@ -1,4 +1,4 @@
-import type { Asset, AssetKind, Theme } from '$lib/types';
+import type { Asset, AssetFilterKind, AssetKind, Theme } from '$lib/types';
 
 export const ASSET_KIND_FILTER_OPTIONS: ReadonlyArray<{ value: AssetKind | null; label: string }> =
   [
@@ -9,6 +9,19 @@ export const ASSET_KIND_FILTER_OPTIONS: ReadonlyArray<{ value: AssetKind | null;
     { value: 'text', label: 'Text' },
     { value: 'other', label: 'Other' },
   ];
+
+export const ASSET_LIBRARY_KIND_FILTER_OPTIONS: ReadonlyArray<{
+  value: AssetFilterKind | null;
+  label: string;
+}> = [
+  { value: null, label: 'All' },
+  { value: 'group', label: 'Groups' },
+  { value: 'pdf', label: 'PDF' },
+  { value: 'image', label: 'Image' },
+  { value: 'audio', label: 'Audio' },
+  { value: 'text', label: 'Text' },
+  { value: 'other', label: 'Other' },
+];
 
 export interface FormatAssetKindLabelOptions {
   textLabel?: string;
@@ -52,4 +65,14 @@ export function formatAssetKindLabel(
     case 'other':
       return otherLabel;
   }
+}
+
+export function formatAssetFilterKindLabel(
+  kind: AssetFilterKind,
+  options: FormatAssetKindLabelOptions = {}
+): string {
+  if (kind === 'group') {
+    return 'Groups';
+  }
+  return formatAssetKindLabel(kind, options);
 }

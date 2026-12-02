@@ -25,8 +25,8 @@ pub use asset_groups::{
     AssetGroup, AssetLibraryItem, CreateAssetGroupInput, UpdateAssetGroupInput,
 };
 pub use assets::{
-    Asset, AssetKind, BulkUpdateAssetMetadataInput, CreateTextAssetInput, ImportAssetsResult,
-    ImportFileAssetsInput, ListAssetsInput, UpdateAssetInput,
+    Asset, AssetFilterKind, AssetKind, BulkUpdateAssetMetadataInput, CreateTextAssetInput,
+    ImportAssetsResult, ImportFileAssetsInput, ListAssetsInput, UpdateAssetInput,
 };
 pub use bundle::{BundleExportResult, BundleSizeEstimate, MissingAssetWarning};
 pub(crate) use bundle::estimate_bundle_size_for_lessons;
@@ -797,7 +797,7 @@ mod tests {
                     theme_id: "t1".to_string(),
                 },
                 tag_ids: vec!["g1".to_string()],
-                kind: Some(AssetKind::Pdf),
+                kind: Some(AssetFilterKind::Pdf),
                 unused_only: true,
                 search_query: Some("star".to_string()),
             }
@@ -849,15 +849,17 @@ mod tests {
             bulk_min,
             BulkUpdateAssetMetadataInput {
                 asset_ids: vec!["a1".to_string()],
+                asset_group_ids: vec![],
                 tag_names: vec![],
                 theme_ids: vec![],
             }
         );
         let bulk_full: BulkUpdateAssetMetadataInput = serde_json::from_str(
-            r#"{"assetIds":["a1","a2"],"tagNames":["Craft"],"themeIds":["t1"]}"#,
+            r#"{"assetIds":["a1","a2"],"assetGroupIds":["g1"],"tagNames":["Craft"],"themeIds":["t1"]}"#,
         )
         .expect("full BulkUpdateAssetMetadataInput");
         assert_eq!(bulk_full.asset_ids, vec!["a1", "a2"]);
+        assert_eq!(bulk_full.asset_group_ids, vec!["g1"]);
         assert_eq!(bulk_full.tag_names, vec!["Craft"]);
         assert_eq!(bulk_full.theme_ids, vec!["t1"]);
     }

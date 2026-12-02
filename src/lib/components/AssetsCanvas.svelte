@@ -46,6 +46,9 @@
     isAssetScopedFilter(vaultStore.navSelection, vaultStore.hasActiveAssetFilters)
   );
   const activeScopeLabel = $derived(getActiveScopeLabel(vaultStore, 'assets'));
+  const totalSelectedCount = $derived(
+    vaultStore.selectedAssetIds.length + vaultStore.selectedAssetGroupIds.length
+  );
 
   async function openAddToGroupModal() {
     pickerGroups = await vaultStore.listAllAssetGroups();
@@ -244,7 +247,8 @@
 {/if}
 
 <AssetSelectionBar
-  selectedCount={vaultStore.selectedAssetIds.length + vaultStore.selectedAssetGroupIds.length}
+  selectedCount={totalSelectedCount}
+  selectedGroupCount={vaultStore.selectedAssetGroupIds.length}
   canGroup={vaultStore.selectedAssetIds.length >= 2 && vaultStore.selectedAssetGroupIds.length === 0}
   canAddToGroup={vaultStore.selectedAssetIds.length >= 1 &&
     vaultStore.selectedAssetGroupIds.length === 0}
@@ -279,9 +283,10 @@
   />
 {/if}
 
-{#if bulkMetaModalOpen && vaultStore.selectedAssetIds.length > 0}
+{#if bulkMetaModalOpen && totalSelectedCount > 0}
   <BulkAssetMetaModal
-    selectedCount={vaultStore.selectedAssetIds.length}
+    selectedCount={totalSelectedCount}
+    selectedGroupCount={vaultStore.selectedAssetGroupIds.length}
     allTags={vaultStore.tags}
     themes={vaultStore.themes}
     isSubmitting={vaultStore.isRunningBulkAction}
