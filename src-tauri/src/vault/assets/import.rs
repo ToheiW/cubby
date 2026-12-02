@@ -77,20 +77,20 @@ fn detect_mime_and_kind(filename: &str) -> (&'static str, AssetKind) {
         Some("txt") => ("text/plain", AssetKind::Other),
         Some("md" | "markdown") => ("text/markdown", AssetKind::Other),
         Some("csv") => ("text/csv", AssetKind::Other),
-        Some("doc") => ("application/msword", AssetKind::Other),
+        Some("doc") => ("application/msword", AssetKind::Office),
         Some("docx") => (
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            AssetKind::Other,
+            AssetKind::Office,
         ),
-        Some("xls") => ("application/vnd.ms-excel", AssetKind::Other),
+        Some("xls") => ("application/vnd.ms-excel", AssetKind::Office),
         Some("xlsx") => (
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            AssetKind::Other,
+            AssetKind::Office,
         ),
-        Some("ppt") => ("application/vnd.ms-powerpoint", AssetKind::Other),
+        Some("ppt") => ("application/vnd.ms-powerpoint", AssetKind::Office),
         Some("pptx") => (
             "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-            AssetKind::Other,
+            AssetKind::Office,
         ),
         Some("rtf") => ("application/rtf", AssetKind::Other),
         Some("zip") => ("application/zip", AssetKind::Other),
@@ -584,7 +584,11 @@ mod tests {
         assert_eq!(first.assets[2].mime_type, "audio/mpeg");
 
         assert_eq!(first.assets[3].filename.as_deref(), Some("template.docx"));
-        assert_eq!(first.assets[3].kind, AssetKind::Other);
+        assert_eq!(first.assets[3].kind, AssetKind::Office);
+        assert_eq!(
+            first.assets[3].mime_type,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        );
 
         // Changing Lesson's Themes later does NOT mutate the snapshotted Asset Themes
         vault
@@ -913,5 +917,170 @@ mod tests {
                 move_originals: true,
             }
         );
+    }
+
+    #[test]
+    fn classifies_six_microsoft_office_formats_case_insensitively_and_keeps_non_office_as_other() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("OfficeImportVault");
+        let source_dir = dir.path().join("Desktop");
+        fs::create_dir_all(&source_dir).expect("source dir");
+
+        let fake_trash = Arc::new(FakeTrashAdapter::new());
+        let mut vault = Vault::create(&vault_root)
+            .expect("create vault")
+            .with_trash_adapter(fake_trash.clone());
+
+        let theme = vault
+            .create_theme(CreateThemeInput {
+                name: "Literacy".to_string(),
+                icon: "book".to_string(),
+                color: "blue".to_string(),
+            })
+            .expect("create theme");
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Story Slides".to_string(),
+                theme_ids: vec![theme.id.clone()],
+            })
+            .expect("create lesson");
+        let group = vault
+            .create_asset_group(crate::vault::CreateAssetGroupInput {
+                title: Some("Office Kit".to_string()),
+                ..Default::default()
+            })
+            .expect("create group");
+
+        let office_cases = [
+            (
+                "Worksheet.DOCX",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ),
+            ("legacy.doc", "application/msword"),
+            (
+                "Slides.Pptx",
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            ),
+            ("deck.PPT", "application/vnd.ms-powerpoint"),
+            (
+                "Tracker.Xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ),
+            ("grades.xls", "application/vnd.ms-excel"),
+        ];
+
+        let mut office_paths = Vec::new();
+        for (name, _) in office_cases {
+            let p = source_dir.join(name);
+            fs::write(&p, format!("bytes-{name}").as_bytes()).expect("write office fixture");
+            office_paths.push(p.to_string_lossy().into_owned());
+        }
+
+        // 1. Standalone Copy import of first two Office files with Themes & Tags
+        let standalone = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: office_paths[0..2].to_vec(),
+                theme_ids: vec![theme.id.clone()],
+                tag_names: vec!["Worksheet".to_string()],
+                lesson_id: None,
+                group_id: None,
+                move_originals: false,
+            })
+            .expect("import standalone office");
+        assert_eq!(standalone.assets.len(), 2);
+        assert_eq!(standalone.trashed_original_count, 0);
+        assert_eq!(standalone.verified_original_paths.len(), 2);
+        for (asset, (expected_name, expected_mime)) in
+            standalone.assets.iter().zip(&office_cases[0..2])
+        {
+            assert_eq!(asset.filename.as_deref(), Some(*expected_name));
+            assert_eq!(asset.kind, AssetKind::Office);
+            assert_eq!(asset.mime_type, *expected_mime);
+            assert_eq!(asset.theme_ids, vec![theme.id.clone()]);
+            assert_eq!(asset.tags.len(), 1);
+            assert_eq!(asset.tags[0].name, "Worksheet");
+            assert!(source_dir.join(expected_name).exists());
+        }
+
+        // 2. Move-mode import into a Lesson snapshots Lesson Themes and trashes originals
+        let into_lesson = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: office_paths[2..4].to_vec(),
+                theme_ids: vec![],
+                tag_names: vec!["Slides".to_string()],
+                lesson_id: Some(lesson.summary.id.clone()),
+                group_id: None,
+                move_originals: true,
+            })
+            .expect("import office into lesson");
+        assert_eq!(into_lesson.assets.len(), 2);
+        assert_eq!(into_lesson.trashed_original_count, 2);
+        for (asset, (expected_name, expected_mime)) in
+            into_lesson.assets.iter().zip(&office_cases[2..4])
+        {
+            assert_eq!(asset.filename.as_deref(), Some(*expected_name));
+            assert_eq!(asset.kind, AssetKind::Office);
+            assert_eq!(asset.mime_type, *expected_mime);
+            assert_eq!(asset.theme_ids, vec![theme.id.clone()]);
+            assert_eq!(asset.lesson_ids, vec![lesson.summary.id.clone()]);
+            assert!(!source_dir.join(expected_name).exists());
+        }
+
+        // 3. Copy-mode import into an Asset Group
+        let into_group = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: office_paths[4..6].to_vec(),
+                theme_ids: vec![],
+                tag_names: vec![],
+                lesson_id: None,
+                group_id: Some(group.id.clone()),
+                move_originals: false,
+            })
+            .expect("import office into group");
+        assert_eq!(into_group.assets.len(), 2);
+        for (asset, (expected_name, expected_mime)) in
+            into_group.assets.iter().zip(&office_cases[4..6])
+        {
+            assert_eq!(asset.filename.as_deref(), Some(*expected_name));
+            assert_eq!(asset.kind, AssetKind::Office);
+            assert_eq!(asset.mime_type, *expected_mime);
+            assert_eq!(asset.group_id.as_deref(), Some(group.id.as_str()));
+        }
+
+        // 4. Non-Office formats remain AssetKind::Other
+        let non_office_names = [
+            "handout.rtf",
+            "roster.csv",
+            "readme.txt",
+            "notes.md",
+            "bundle.zip",
+            "plan.pages",
+            "deck.key",
+            "grades.numbers",
+            "doc.odt",
+            "slides.odp",
+            "sheet.ods",
+        ];
+        let mut non_office_paths = Vec::new();
+        for name in non_office_names {
+            let p = source_dir.join(name);
+            fs::write(&p, b"non-office").expect("write non-office");
+            non_office_paths.push(p.to_string_lossy().into_owned());
+        }
+        let non_office = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: non_office_paths,
+                ..Default::default()
+            })
+            .expect("import non-office");
+        assert_eq!(non_office.assets.len(), non_office_names.len());
+        for asset in &non_office.assets {
+            assert_eq!(
+                asset.kind,
+                AssetKind::Other,
+                "expected {:?} to remain AssetKind::Other",
+                asset.filename
+            );
+        }
     }
 }

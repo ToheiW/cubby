@@ -20,7 +20,7 @@
   } from '$lib/context/appContext';
   import { useShellModals } from '$lib/context/shellModals';
   import type { Asset, LessonDetail } from '$lib/types';
-  import { notesExcerpt } from '$lib/utils/assetDisplay';
+  import { isVisualAssetKind, notesExcerpt } from '$lib/utils/assetDisplay';
   import { formatBytes } from '$lib/utils/format';
   import AddFilesSplitButton from './AddFilesSplitButton.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
@@ -57,7 +57,7 @@
   });
 
   function isVisualAsset(asset: Asset): boolean {
-    return asset.kind === 'image' || asset.kind === 'pdf';
+    return isVisualAssetKind(asset.kind);
   }
 
   function toggleGroupExpand(groupId: string) {

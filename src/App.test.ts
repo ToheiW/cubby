@@ -1248,7 +1248,7 @@ describe('Thumbnails, Cover selection & Quick Preview modal', () => {
           { key: 'audio', filename: 'rain-song.mp3', sizeBytes: 120000, lessonKey: 'preview' },
           { key: 'pdf', filename: 'worksheet.pdf', sizeBytes: 240000, lessonKey: 'preview' },
           { key: 'img', filename: 'flashcard.png', sizeBytes: 64000, lessonKey: 'preview' },
-          { key: 'other', filename: 'template.docx', sizeBytes: 18000, lessonKey: 'preview' },
+          { key: 'other', filename: 'archive.zip', sizeBytes: 18000, lessonKey: 'preview' },
         ],
       },
     });
@@ -1400,10 +1400,10 @@ describe('Thumbnails, Cover selection & Quick Preview modal', () => {
     // 4. Generic file Quick Preview summary card (no Set as Cover)
     await user.click(
       within(screen.getByTestId(`asset-tile-${ctx.assets.other.id}`)).getByRole('button', {
-        name: /preview template\.docx/i,
+        name: /preview archive\.zip/i,
       })
     );
-    const otherModal = await screen.findByRole('dialog', { name: /template\.docx/i });
+    const otherModal = await screen.findByRole('dialog', { name: /archive\.zip/i });
     expect(within(otherModal).getByText(/preview not available/i)).toBeInTheDocument();
     expect(
       within(otherModal).queryByRole('button', { name: /set as cover/i })

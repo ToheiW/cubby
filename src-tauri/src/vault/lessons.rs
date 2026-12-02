@@ -914,7 +914,7 @@ impl Vault {
             }
             if !target_asset.kind.is_visual() {
                 return Err(VaultError::Validation(
-                    "Only image and PDF Assets can be set as a Lesson cover.".to_string(),
+                    "Only image, PDF, and Office Assets can be set as a Lesson cover.".to_string(),
                 ));
             }
             if target_asset.is_missing {
@@ -2320,5 +2320,150 @@ mod tests {
             })
             .expect("search unmatched");
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn supports_office_assets_for_covers_filtering_and_lesson_creation() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("OfficeCoverVault");
+        let source_dir = dir.path().join("Sources");
+        std::fs::create_dir_all(&source_dir).expect("source dir");
+
+        let audio_src = source_dir.join("chant.mp3");
+        let pptx_src = source_dir.join("Story_Deck.pptx");
+        let docx_src = source_dir.join("Worksheet.docx");
+        let rtf_src = source_dir.join("Notes.rtf");
+        std::fs::write(&audio_src, b"mp3-bytes").expect("write mp3");
+        std::fs::write(&pptx_src, b"pptx-bytes").expect("write pptx");
+        std::fs::write(&docx_src, b"docx-bytes").expect("write docx");
+        std::fs::write(&rtf_src, b"rtf-bytes").expect("write rtf");
+
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Slides Lesson".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson");
+
+        // Import audio, pptx, docx, and rtf into the Lesson
+        let imported = vault
+            .import_file_assets(crate::vault::ImportFileAssetsInput {
+                source_paths: vec![
+                    audio_src.to_string_lossy().into_owned(),
+                    pptx_src.to_string_lossy().into_owned(),
+                    docx_src.to_string_lossy().into_owned(),
+                    rtf_src.to_string_lossy().into_owned(),
+                ],
+                lesson_id: Some(lesson.summary.id.clone()),
+                ..Default::default()
+            })
+            .expect("import assets");
+        let audio = &imported.assets[0];
+        let pptx = &imported.assets[1];
+        let docx = &imported.assets[2];
+        let rtf = &imported.assets[3];
+
+        // Lesson auto-fallback selects the first visual Office Asset (pptx)
+        let detail = vault.get_lesson(&lesson.summary.id).expect("get lesson");
+        assert_eq!(
+            detail.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(pptx.id.as_str())
+        );
+
+        // Explicit Set as Cover to docx succeeds
+        let updated = vault
+            .set_lesson_cover_asset(&lesson.summary.id, Some(&docx.id))
+            .expect("set docx as lesson cover");
+        assert_eq!(updated.summary.cover_asset_id.as_deref(), Some(docx.id.as_str()));
+        assert_eq!(
+            updated.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(docx.id.as_str())
+        );
+
+        // Non-visual audio/other still rejected with updated message mentioning Office
+        let err = vault
+            .set_lesson_cover_asset(&lesson.summary.id, Some(&audio.id))
+            .expect_err("audio cannot be cover");
+        assert!(
+            err.to_string().to_lowercase().contains("office"),
+            "expected error to mention Office, got: {err}"
+        );
+        let err_rtf = vault
+            .set_lesson_cover_asset(&lesson.summary.id, Some(&rtf.id))
+            .expect_err("rtf cannot be cover");
+        assert!(err_rtf.to_string().to_lowercase().contains("office"));
+
+        // AssetFilterKind::Office filters list_assets, list_asset_library, and query_asset_picker
+        let filtered_assets = vault
+            .list_assets(crate::vault::ListAssetsInput {
+                kind: Some(crate::vault::AssetFilterKind::Office),
+                ..Default::default()
+            })
+            .expect("list office assets");
+        let filtered_ids: Vec<&str> = filtered_assets.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(filtered_ids.len(), 2);
+        assert!(filtered_ids.contains(&pptx.id.as_str()));
+        assert!(filtered_ids.contains(&docx.id.as_str()));
+
+        let picker = vault
+            .get_asset_picker_items(crate::vault::AssetPickerInput {
+                kind: Some(crate::vault::AssetFilterKind::Office),
+                ..Default::default()
+            })
+            .expect("query office picker");
+        assert_eq!(picker.items.len(), 2);
+
+        // Creating a Lesson from selected Office Asset auto-selects it as initial cover
+        let from_office = vault
+            .create_lesson_from_assets(CreateLessonFromAssetsInput {
+                asset_ids: vec![audio.id.clone(), docx.id.clone()],
+                asset_group_ids: vec![],
+                theme_ids: None,
+            })
+            .expect("create lesson from office asset");
+        assert_eq!(
+            from_office.summary.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(docx.id.as_str())
+        );
+
+        // Asset Group auto-fallback and explicit Set as Cover with Office members
+        let xlsx_src = source_dir.join("Schedule.xlsx");
+        let ppt_src = source_dir.join("Quiz.ppt");
+        std::fs::write(&xlsx_src, b"xlsx-bytes").expect("write xlsx");
+        std::fs::write(&ppt_src, b"ppt-bytes").expect("write ppt");
+        let group = vault
+            .create_asset_group(crate::vault::CreateAssetGroupInput {
+                title: Some("Office Pack".to_string()),
+                ..Default::default()
+            })
+            .expect("create group");
+        let group_imported = vault
+            .import_file_assets(crate::vault::ImportFileAssetsInput {
+                source_paths: vec![
+                    xlsx_src.to_string_lossy().into_owned(),
+                    ppt_src.to_string_lossy().into_owned(),
+                ],
+                group_id: Some(group.id.clone()),
+                ..Default::default()
+            })
+            .expect("import into group");
+        let xlsx = &group_imported.assets[0];
+        let ppt = &group_imported.assets[1];
+
+        let fetched_group = vault.get_asset_group(&group.id).expect("get group");
+        assert_eq!(
+            fetched_group.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(xlsx.id.as_str())
+        );
+
+        let explicit_group = vault
+            .set_asset_group_cover(&group.id, Some(&ppt.id))
+            .expect("set ppt as group cover");
+        assert_eq!(explicit_group.cover_asset_id.as_deref(), Some(ppt.id.as_str()));
+        assert_eq!(
+            explicit_group.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(ppt.id.as_str())
+        );
     }
 }
