@@ -57,15 +57,16 @@
     return a.length === b.length && a.every((value, idx) => value === b[idx]);
   }
 
-  function buildPickerRequestKey(
-    filter: NavSelection,
-    tagIds: string[],
-    kind: AssetFilterKind | null,
-    query: string,
-    groupsIncluded: boolean
-  ): string {
+  function buildPickerRequestKey(input: AssetPickerInput): string {
+    const filter = input.filter ?? { kind: 'all' };
     const filterKey = filter.kind === 'theme' ? `theme:${filter.themeId}` : filter.kind;
-    return JSON.stringify([filterKey, tagIds, kind, query, groupsIncluded]);
+    return JSON.stringify([
+      filterKey,
+      input.tagIds ?? [],
+      input.kind ?? null,
+      input.searchQuery ?? '',
+      input.includeGroups ?? true,
+    ]);
   }
 
   let userSelectedScopeKey = $state<string | null>(null);
@@ -104,12 +105,14 @@
 
   // Load scoped Tags, server-pruned Tag selections, and matching items in one transactional query
   $effect(() => {
-    const filter = currentFilter;
-    const tagIds = [...selectedTagIds];
-    const kind = selectedKind;
-    const query = searchQuery;
-    const groupsIncluded = includeGroups;
-    const requestKey = buildPickerRequestKey(filter, tagIds, kind, query, groupsIncluded);
+    const input: AssetPickerInput = {
+      filter: currentFilter,
+      tagIds: [...selectedTagIds],
+      kind: selectedKind,
+      searchQuery,
+      includeGroups,
+    };
+    const requestKey = buildPickerRequestKey(input);
 
     if (skipRequestKey === requestKey) {
       skipRequestKey = null;
@@ -120,13 +123,7 @@
     const reqId = ++pickerRequestId;
     isLoading = true;
     loadError = null;
-    void onQueryPicker({
-      filter,
-      tagIds,
-      kind,
-      searchQuery: query,
-      includeGroups: groupsIncluded,
-    })
+    void onQueryPicker(input)
       .then((result) => {
         if (reqId !== pickerRequestId) {
           return;
@@ -135,13 +132,10 @@
         libraryItems = result.items;
         isLoading = false;
         if (!sameStringArray(selectedTagIds, result.effectiveTagIds)) {
-          skipRequestKey = buildPickerRequestKey(
-            filter,
-            result.effectiveTagIds,
-            kind,
-            query,
-            groupsIncluded
-          );
+          skipRequestKey = buildPickerRequestKey({
+            ...input,
+            tagIds: result.effectiveTagIds,
+          });
           selectedTagIds = result.effectiveTagIds;
         }
       })

@@ -14,6 +14,13 @@ fn default_true() -> bool {
     true
 }
 
+fn filter_and_dedup_ids(ids: Vec<String>, allowed: &HashSet<&str>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    ids.into_iter()
+        .filter(|id| allowed.contains(id.as_str()) && seen.insert(id.clone()))
+        .collect()
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultSnapshotInput {
@@ -137,12 +144,8 @@ impl Vault {
             .active_tag_id
             .filter(|id| tag_ids.contains(id.as_str()));
 
-        let mut seen_filter_tags = HashSet::new();
-        let effective_asset_filter_tag_ids: Vec<String> = input
-            .asset_filter_tag_ids
-            .into_iter()
-            .filter(|id| tag_ids.contains(id.as_str()) && seen_filter_tags.insert(id.clone()))
-            .collect();
+        let effective_asset_filter_tag_ids =
+            filter_and_dedup_ids(input.asset_filter_tag_ids, &tag_ids);
 
         let scoped_asset_tags = self.list_scoped_asset_tags(effective_nav_selection.clone())?;
         let lessons = self.list_lessons(ListLessonsInput {
@@ -251,12 +254,7 @@ impl Vault {
             self.list_scoped_asset_tags_with_groups(input.filter.clone(), input.include_groups)?;
         let scoped_tag_ids: HashSet<&str> = scoped_tags.iter().map(|t| t.id.as_str()).collect();
 
-        let mut seen_tag_ids = HashSet::new();
-        let effective_tag_ids: Vec<String> = input
-            .tag_ids
-            .into_iter()
-            .filter(|id| scoped_tag_ids.contains(id.as_str()) && seen_tag_ids.insert(id.clone()))
-            .collect();
+        let effective_tag_ids = filter_and_dedup_ids(input.tag_ids, &scoped_tag_ids);
 
         let items = if input.include_groups {
             self.list_asset_library_items(ListAssetsInput {
