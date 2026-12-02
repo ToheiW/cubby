@@ -7,6 +7,8 @@ export type {
   AssetGroup,
   AssetKind,
   AssetLibraryItem,
+  AssetPickerInput,
+  AssetPickerResult,
   BulkUpdateAssetMetadataInput,
   BundleExportResult,
   BundleSizeEstimate,

@@ -538,9 +538,9 @@
     defaultThemeId={lesson.themeIds[0] ?? null}
     linkedAssetIds={lesson.assets.map((asset) => asset.id)}
     linkedGroupIds={lesson.assetGroups.map((group) => group.id)}
+    includeGroups={true}
     resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
-    onListLibraryItems={(options) => vaultStore.listAssetLibraryItemsForPicker(options)}
-    onListScopedAssetTags={(filter) => vaultStore.listScopedAssetTagsForPicker(filter)}
+    onQueryPicker={(input) => vaultStore.queryAssetPicker(input)}
     onConfirm={async (assetIds, groupIds) => {
       const updated = await vaultStore.linkLibraryItemsToLesson(lesson.id, assetIds, groupIds);
       return updated !== null;

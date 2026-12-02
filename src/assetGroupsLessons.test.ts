@@ -387,4 +387,135 @@ describe('Asset Groups — Lessons Integration, Covers & Lesson Search (Ticket 0
       await within(drawer).findByRole('button', { name: /older craft lesson/i })
     ).toBeInTheDocument();
   });
+
+  it('filters Lesson picker by Groups kind pill via shared AssetFilterBar, prunes stale Tags in one getAssetPickerItems round-trip on Theme switch, and resets all filters with Clear filters', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'UnifiedLessonPickerVault',
+      seed: {
+        themes: [
+          { key: 'winter', name: 'Winter', icon: 'snowflake', color: 'sky' },
+          { key: 'spring', name: 'Spring', icon: 'sun', color: 'emerald' },
+        ],
+        lessons: [
+          {
+            key: 'winterLesson',
+            title: 'Winter Circle Time',
+            themeKeys: ['winter'],
+          },
+        ],
+        fileAssets: [
+          {
+            key: 'hat',
+            filename: 'hat.pdf',
+            title: 'Hat Template',
+            themeKeys: ['winter'],
+            tagNames: ['Craft'],
+          },
+          {
+            key: 'banner',
+            filename: 'banner.png',
+            title: 'Winter Banner',
+            themeKeys: ['winter'],
+            tagNames: ['WinterOnly'],
+          },
+          {
+            key: 'flower',
+            filename: 'flower.pdf',
+            title: 'Spring Flower Sheet',
+            themeKeys: ['spring'],
+            tagNames: ['SpringOnly'],
+          },
+        ],
+      },
+    });
+
+    const group = await ctx.bridge.mutate({
+      op: 'createAssetGroup',
+      input: {
+        title: 'Snowman Craft Pack',
+        assetIds: [ctx.assets.hat.id],
+        themeIds: [ctx.themes.winter.id],
+        tagNames: ['WinterOnly'],
+      },
+    });
+
+    await user.click(await screen.findByText('Winter Circle Time'));
+    await screen.findByLabelText(/lesson title/i);
+
+    const querySpy = vi.spyOn(ctx.vault, 'query');
+
+    // Open Link Existing Asset… modal
+    await user.click(screen.getByRole('button', { name: /link existing asset/i }));
+    const dialog = await screen.findByRole('dialog', { name: /link existing assets/i });
+    await within(dialog).findByTestId(`link-asset-group-row-${group.id}`);
+    expect(within(dialog).getByTestId(`link-asset-row-${ctx.assets.banner.id}`)).toBeInTheDocument();
+
+    // Shared AssetFilterBar is embedded: shows Groups kind pill and hides Unused toggle
+    const filterBar = within(dialog).getByTestId('asset-filter-bar');
+    const kindGroup = within(filterBar).getByRole('group', { name: /asset kind/i });
+    const groupsPill = within(kindGroup).getByRole('button', { name: /^Groups$/i });
+    expect(groupsPill).toBeInTheDocument();
+    expect(within(filterBar).queryByRole('button', { name: /unused/i })).not.toBeInTheDocument();
+
+    // Clicking Groups pill narrows list to Asset Groups only
+    await user.click(groupsPill);
+    await waitFor(() => {
+      expect(within(dialog).queryByTestId(`link-asset-row-${ctx.assets.banner.id}`)).not.toBeInTheDocument();
+    });
+    expect(within(dialog).getByTestId(`link-asset-group-row-${group.id}`)).toBeInTheDocument();
+
+    // Reset kind to All and activate WinterOnly Tag filter
+    await user.click(within(kindGroup).getByRole('button', { name: /^All$/i }));
+    await within(dialog).findByTestId(`link-asset-row-${ctx.assets.banner.id}`);
+
+    const tagGroup = within(filterBar).getByRole('group', { name: /asset tags/i });
+    const winterTagPill = within(tagGroup).getByRole('button', { name: /winteronly/i });
+    await user.click(winterTagPill);
+    await waitFor(() => {
+      expect(winterTagPill).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    // Switch Theme scope to Spring: stale WinterOnly tag must prune in EXACTLY 1 getAssetPickerItems round-trip
+    querySpy.mockClear();
+    const scopeSelect = within(dialog).getByRole('combobox', { name: /theme scope/i });
+    await user.selectOptions(scopeSelect, `theme:${ctx.themes.spring.id}`);
+
+    await within(dialog).findByTestId(`link-asset-row-${ctx.assets.flower.id}`);
+    const springTagGroup = within(filterBar).getByRole('group', { name: /asset tags/i });
+    expect(within(springTagGroup).getByRole('button', { name: /springonly/i })).toBeInTheDocument();
+    expect(within(springTagGroup).queryByRole('button', { name: /winteronly/i })).not.toBeInTheDocument();
+
+    // Wait a tick to ensure no redundant second IPC call fires after syncing effectiveTagIds
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const pickerCalls = querySpy.mock.calls.filter(([q]) => q.op === 'getAssetPickerItems');
+    expect(pickerCalls).toHaveLength(1);
+    expect(
+      querySpy.mock.calls.some(
+        ([q]) => q.op === 'listScopedAssetTags' || q.op === 'listAssetLibraryItems'
+      )
+    ).toBe(false);
+
+    // Combine search text + kind + Tag filters, then click Clear filters to reset all three together
+    const modalSearch = within(dialog).getByRole('searchbox', { name: /search assets/i });
+    await user.type(modalSearch, 'Flower');
+    await user.click(within(kindGroup).getByRole('button', { name: /^PDF$/i }));
+    await user.click(within(springTagGroup).getByRole('button', { name: /springonly/i }));
+
+    const clearBtn = await within(filterBar).findByRole('button', { name: /clear filters/i });
+    await user.click(clearBtn);
+
+    await waitFor(() => {
+      expect(modalSearch).toHaveValue('');
+      expect(within(kindGroup).getByRole('button', { name: /^All$/i })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+      expect(within(springTagGroup).getByRole('button', { name: /springonly/i })).toHaveAttribute(
+        'aria-pressed',
+        'false'
+      );
+      expect(within(filterBar).queryByRole('button', { name: /clear filters/i })).not.toBeInTheDocument();
+    });
+  });
 });

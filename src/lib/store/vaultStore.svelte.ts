@@ -12,11 +12,12 @@ import type {
   AssetFilterKind,
   AssetGroup,
   AssetLibraryItem,
+  AssetPickerInput,
+  AssetPickerResult,
   CreateTextAssetInput,
   CreateThemeInput,
   LessonDetail,
   LessonSummary,
-  ListAssetsOptions,
   NavSelection,
   PropItem,
   Tag,
@@ -977,25 +978,11 @@ export class VaultStore {
     }, false);
   }
 
-  async listAssetsForPicker(options: ListAssetsOptions): Promise<Asset[]> {
+  async queryAssetPicker(input: AssetPickerInput = {}): Promise<AssetPickerResult> {
     if (!this.activeVault) {
-      return [];
+      return { scopedTags: [], effectiveTagIds: [], items: [] };
     }
-    return this.vault.query({ op: 'listAssets', input: options });
-  }
-
-  async listAssetLibraryItemsForPicker(options: ListAssetsOptions): Promise<AssetLibraryItem[]> {
-    if (!this.activeVault) {
-      return [];
-    }
-    return this.vault.query({ op: 'listAssetLibraryItems', input: options });
-  }
-
-  async listScopedAssetTagsForPicker(filter: NavSelection): Promise<Tag[]> {
-    if (!this.activeVault) {
-      return [];
-    }
-    return this.vault.query({ op: 'listScopedAssetTags', filter });
+    return this.vault.query({ op: 'getAssetPickerItems', input });
   }
 
   async linkAssetsToLesson(lessonId: string, assetIds: string[]): Promise<LessonDetail | null> {
