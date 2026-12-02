@@ -415,7 +415,7 @@ fn account_asset_for_estimate(
     }
 }
 
-pub(crate) fn estimate_bundle_size_for_lessons(lessons: &[LessonDetail]) -> BundleSizeEstimate {
+pub(super) fn estimate_bundle_size_for_lessons(lessons: &[LessonDetail]) -> BundleSizeEstimate {
     let mut total_bytes: u64 = 0;
     let mut asset_count: usize = 0;
     let mut missing_assets = Vec::new();
