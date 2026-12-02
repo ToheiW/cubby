@@ -13,7 +13,7 @@ A lightweight freeform label attached to **Lessons** and **Assets** to describe 
 _Avoid_: Label, keyword
 
 **Lesson**:
-A reusable teaching plan or activity that bundles learning aims, notes, **Props**, and **Assets**, organized under **Themes** and **Tags**.
+A reusable teaching plan or activity that bundles learning aims, notes, **Props**, **Assets**, and **Asset Groups**, organized under **Themes** and **Tags**.
 _Avoid_: Lesson Card
 
 **Prop**:
@@ -21,8 +21,12 @@ A physical classroom item required to teach a **Lesson** (such as a tambourine o
 _Avoid_: Supply, classroom item, physical material
 
 **Asset**:
-A reusable teaching item stored in the **Vault**—either a digital file (PDF, image, audio clip, craft template) with optional notes, or a text-only note/activity idea—organized under **Themes** and **Tags**, that can exist standalone or be linked to one or more **Lessons**.
+A reusable teaching item stored in the **Vault**—either a digital file (PDF, image, audio clip, craft template) with optional notes, or a text-only note/activity idea—organized under **Themes** and **Tags**, that can exist standalone, belong to an **Asset Group**, or be linked to one or more **Lessons**.
 _Avoid_: Attachment, resource, file, material
+
+**Asset Group**:
+A flat, reusable collection of **Assets** that belong together as a single unit (such as a multi-PDF craft template and its example photo), organized under **Themes** and **Tags** and linkable to one or more **Lessons**. Each **Asset** belongs to at most one **Asset Group**.
+_Avoid_: Folder, pack, kit, stack, collection
 
 **Vault**:
 The single self-contained local folder on disk that holds all **Lessons**, **Themes**, **Tags**, **Props**, and **Assets** for the application.
