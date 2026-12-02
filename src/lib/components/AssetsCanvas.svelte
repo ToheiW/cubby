@@ -5,7 +5,7 @@
     useAssetInspector,
     useVaultStore,
   } from '$lib/context/appContext';
-  import type { Asset, LessonSummary } from '$lib/types';
+  import type { Asset, AssetGroup, LessonSummary } from '$lib/types';
   import {
     getActiveScopeLabel,
     getSectionHeading,
@@ -17,6 +17,7 @@
   import AssetSelectionBar from './AssetSelectionBar.svelte';
   import BulkAssetMetaModal from './BulkAssetMetaModal.svelte';
   import DeleteAssetDialog from './DeleteAssetDialog.svelte';
+  import DeleteAssetGroupDialog from './DeleteAssetGroupDialog.svelte';
   import FileDropOverlay from './FileDropOverlay.svelte';
 
   const vaultStore = useVaultStore();
@@ -29,6 +30,9 @@
   let deletingAsset = $state<Asset | null>(null);
   let deletingAssetLessons = $state<LessonSummary[]>([]);
   let isLoadingDeletingAssetLessons = $state(false);
+  let deletingGroup = $state<AssetGroup | null>(null);
+  let deletingGroupLessons = $state<LessonSummary[]>([]);
+  let isLoadingDeletingGroupLessons = $state(false);
 
   const sectionHeading = $derived(
     getSectionHeading(vaultStore.navSelection, vaultStore.activeTheme)
@@ -83,6 +87,28 @@
       deletingAssetLessons = [];
     }
   }
+
+  async function requestDeleteGroupFromList(group: AssetGroup) {
+    deletingGroup = group;
+    deletingGroupLessons = [];
+    isLoadingDeletingGroupLessons = true;
+    try {
+      deletingGroupLessons = await vaultStore.listAssetGroupLessons(group.id);
+    } finally {
+      isLoadingDeletingGroupLessons = false;
+    }
+  }
+
+  async function handleConfirmDeleteGroup(deleteAssets: boolean) {
+    if (!deletingGroup) {
+      return;
+    }
+    const ok = await vaultStore.deleteAssetGroup(deletingGroup.id, deleteAssets);
+    if (ok) {
+      deletingGroup = null;
+      deletingGroupLessons = [];
+    }
+  }
 </script>
 
 <FileDropOverlay
@@ -104,6 +130,7 @@
       onInspectAsset={(asset) => void inspector.open(asset)}
       onInspectGroup={(group) => void inspector.openGroup(group)}
       onRequestDeleteAsset={(asset) => void requestDeleteAssetFromList(asset)}
+      onRequestDeleteGroup={(group) => void requestDeleteGroupFromList(group)}
     />
   {:else}
     <AssetList
@@ -117,6 +144,7 @@
       onInspectAsset={(asset) => void inspector.open(asset)}
       onInspectGroup={(group) => void inspector.openGroup(group)}
       onRequestDeleteAsset={(asset) => void requestDeleteAssetFromList(asset)}
+      onRequestDeleteGroup={(group) => void requestDeleteGroupFromList(group)}
     />
   {/if}
 {:else}
@@ -245,6 +273,20 @@
     onClose={() => {
       deletingAsset = null;
       deletingAssetLessons = [];
+    }}
+  />
+{/if}
+
+{#if deletingGroup}
+  <DeleteAssetGroupDialog
+    group={deletingGroup}
+    affectedLessons={deletingGroupLessons}
+    isLoadingLessons={isLoadingDeletingGroupLessons}
+    onUngroupAndKeep={() => handleConfirmDeleteGroup(false)}
+    onDeleteGroupAndAssets={() => handleConfirmDeleteGroup(true)}
+    onClose={() => {
+      deletingGroup = null;
+      deletingGroupLessons = [];
     }}
   />
 {/if}
