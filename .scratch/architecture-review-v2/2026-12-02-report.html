@@ -1,0 +1,687 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Architecture review v2 for lesson_vault</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+      mermaid.initialize({
+        startOnLoad: true,
+        theme: "neutral",
+        securityLevel: "loose",
+        flowchart: { curve: "basis", htmlLabels: false, padding: 10 },
+      });
+    </script>
+    <style>
+      .seam {
+        stroke-dasharray: 5 4;
+      }
+      .leak {
+        stroke: #dc2626;
+      }
+      .deep {
+        background: linear-gradient(135deg, #0f172a, #1e293b);
+      }
+      pre.mermaid {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body class="bg-stone-50 text-slate-900 font-sans antialiased">
+    <main class="max-w-5xl mx-auto px-6 py-12 space-y-12">
+      <!-- Header -->
+      <header class="border-b border-stone-200 pb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <p class="text-xs uppercase tracking-widest text-stone-500 font-mono">2026-12-02 · v2</p>
+          <h1 class="mt-1 font-serif text-3xl font-semibold tracking-tight text-slate-950">
+            Architecture review v2 · <span class="font-mono text-2xl font-normal text-slate-700">lesson_vault</span>
+          </h1>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-4 text-xs text-slate-600 bg-white border border-stone-200 rounded-lg px-3.5 py-2 shadow-xs">
+          <span class="inline-flex items-center gap-1.5">
+            <span class="inline-block w-3.5 h-3.5 rounded-xs border border-slate-400 bg-white"></span>
+            <span>Module</span>
+          </span>
+          <span class="inline-flex items-center gap-1.5">
+            <svg class="w-5 h-3" viewBox="0 0 20 12" fill="none">
+              <line x1="0" y1="6" x2="20" y2="6" stroke="#64748b" stroke-width="2" class="seam" />
+            </svg>
+            <span>Seam</span>
+          </span>
+          <span class="inline-flex items-center gap-1.5">
+            <svg class="w-5 h-3" viewBox="0 0 20 12" fill="none">
+              <line x1="0" y1="6" x2="16" y2="6" stroke="#dc2626" stroke-width="2" />
+              <polygon points="15,2.5 20,6 15,9.5" fill="#dc2626" />
+            </svg>
+            <span>Leakage</span>
+          </span>
+          <span class="inline-flex items-center gap-1.5">
+            <span class="inline-block w-3.5 h-3.5 rounded-xs border-2 border-slate-950 deep"></span>
+            <span>Deep module</span>
+          </span>
+        </div>
+      </header>
+
+      <!-- Candidates -->
+      <section id="candidates" class="space-y-10">
+        <!-- Candidate 1: Hand-built boxes-and-arrows + inline SVG -->
+        <article id="candidate-1" class="rounded-2xl border border-stone-200 bg-white p-6 sm:p-8 shadow-xs space-y-5">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="space-y-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-900 ring-1 ring-emerald-600/20">
+                  Strong
+                </span>
+                <span class="inline-flex items-center rounded-md bg-stone-100 px-2 py-0.5 font-mono text-xs text-stone-700">
+                  local-substitutable
+                </span>
+                <span class="inline-flex items-center rounded-md bg-stone-100 px-2 py-0.5 font-mono text-xs text-stone-700">
+                  in-process
+                </span>
+              </div>
+              <h2 class="font-serif text-xl font-semibold text-slate-950">
+                1. Converge Vault selection reads onto GetVaultSnapshot
+              </h2>
+            </div>
+          </div>
+
+          <div class="font-mono text-sm text-slate-600 bg-stone-50 border border-stone-200/80 rounded-lg px-3.5 py-2.5 leading-relaxed">
+            src/lib/store/vaultStore.svelte.ts · src/lib/store/bundleQueue.svelte.ts · src/lib/store/assetInspector.svelte.ts · src/lib/store/vaultStore.test.ts · src/App.test.ts
+          </div>
+
+          <!-- Before / After: Hand-built boxes-and-arrows -->
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <!-- BEFORE -->
+            <div class="rounded-xl border border-stone-200 bg-stone-50/70 p-4 flex flex-col h-[332px]">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-[11px] font-mono uppercase tracking-widest text-stone-500">Before · Split selection point queries vs snapshot</span>
+                <span class="text-[11px] font-mono text-red-600 font-semibold">5 extra counters · stale inspect</span>
+              </div>
+              <div class="relative flex-1 bg-white rounded-lg border border-stone-200 p-3 flex flex-col justify-between overflow-hidden">
+                <div class="grid grid-cols-3 gap-2">
+                  <div class="border border-red-300 bg-red-50/40 rounded-md p-2 flex flex-col justify-between">
+                    <span class="text-[10px] uppercase tracking-wider font-bold text-slate-800">VaultStore</span>
+                    <span class="text-[9px] font-mono text-slate-500">activeLessonVersion</span>
+                    <span class="text-[9px] font-mono text-red-700 mt-1">openLesson → getLesson</span>
+                  </div>
+                  <div class="border border-red-300 bg-red-50/40 rounded-md p-2 flex flex-col justify-between">
+                    <span class="text-[10px] uppercase tracking-wider font-bold text-slate-800">AssetInspector</span>
+                    <span class="text-[9px] font-mono text-slate-500">_version + inspectReqId</span>
+                    <span class="text-[9px] font-mono text-red-700 mt-1">stale isMissing on open</span>
+                  </div>
+                  <div class="border border-red-300 bg-red-50/40 rounded-md p-2 flex flex-col justify-between">
+                    <span class="text-[10px] uppercase tracking-wider font-bold text-slate-800">BundleQueue</span>
+                    <span class="text-[9px] font-mono text-slate-500">_version + estimateReqId</span>
+                    <span class="text-[9px] font-mono text-red-700 mt-1">estimateBundleSize + merge</span>
+                  </div>
+                </div>
+
+                <div class="border border-red-300 bg-red-50/60 rounded px-2.5 py-1.5 text-center text-[10px] font-mono text-red-800">
+                  Race-merge branches required between in-flight snapshots &amp; 3 point queries
+                </div>
+
+                <div class="pt-2 border-t-2 border-dashed border-red-400 flex items-center justify-between text-[10px] font-mono">
+                  <span class="uppercase tracking-wider text-slate-500">VaultClient seam</span>
+                  <span class="text-red-700 font-semibold">GetVaultSnapshot + 3 selection point queries</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- AFTER -->
+            <div class="rounded-xl border border-stone-200 bg-stone-50/70 p-4 flex flex-col h-[332px]">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-[11px] font-mono uppercase tracking-widest text-stone-500">After · Composed store slices converged on snapshot</span>
+                <span class="text-[11px] font-mono text-emerald-700 font-semibold">vaultGeneration · syncSeq</span>
+              </div>
+              <div class="relative flex-1 bg-white rounded-lg border border-stone-200 p-3 flex flex-col justify-between overflow-hidden">
+                <div class="deep rounded-xl border-2 border-slate-950 p-3.5 text-white flex-1 mb-2 flex flex-col justify-between shadow-sm">
+                  <div class="flex items-center justify-between">
+                    <span class="text-xs uppercase tracking-wider font-bold text-white">Composed VaultStore Slices (Unchanged UI Seams)</span>
+                    <span class="text-[10px] font-mono text-emerald-300">1 sync funnel</span>
+                  </div>
+                  <div class="grid grid-cols-3 gap-2 text-[10px] font-mono text-slate-300/90">
+                    <div class="rounded bg-white/5 border border-white/10 p-2">
+                      <div class="text-white font-semibold mb-0.5">VaultStore</div>
+                      activeLessonId target → syncSnapshot
+                    </div>
+                    <div class="rounded bg-white/5 border border-white/10 p-2">
+                      <div class="text-white font-semibold mb-0.5">store.inspector</div>
+                      optimistic open → fresh disk isMissing
+                    </div>
+                    <div class="rounded bg-white/5 border border-white/10 p-2">
+                      <div class="text-white font-semibold mb-0.5">store.bundle</div>
+                      optimistic queue → snapshot estimate
+                    </div>
+                  </div>
+                </div>
+
+                <div class="pt-2 border-t-2 border-dashed border-slate-400 flex items-center justify-between text-[10px] font-mono">
+                  <span class="uppercase tracking-wider text-slate-500">VaultClient seam</span>
+                  <span class="text-emerald-800 font-semibold">GetVaultSnapshot + VaultMutation</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1 text-sm">
+            <div class="md:col-span-2 space-y-2.5">
+              <p><strong class="font-semibold text-slate-900">Problem:</strong> Keeping <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">openLesson</code>, <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">AssetInspector.open</code>, and <strong>Bundle</strong> edits on legacy point queries alongside <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">GetVaultSnapshot</code> forces five extra concurrency counters, dual-query race-merge branches, and stale <strong>Asset</strong> <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">isMissing</code> status on inspect.</p>
+              <p><strong class="font-semibold text-slate-900">Solution:</strong> Preserve the four-module store composition and context hooks, and route <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">openLesson</code>, <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">AssetInspector.open</code>, and non-empty <strong>Bundle</strong> membership edits through <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">syncSnapshot()</code>.</p>
+            </div>
+            <div>
+              <p class="text-xs uppercase tracking-wider font-semibold text-stone-500 mb-1.5">Wins</p>
+              <ul class="space-y-1 text-sm text-slate-700 list-disc list-inside">
+                <li>Locality: delete five extra counters</li>
+                <li>Fresh Asset disk status on inspect</li>
+                <li>Graceful null on missing Lesson</li>
+                <li>Drop unused refreshEstimate method</li>
+                <li>Unlocks VaultQuery pruning in 2</li>
+              </ul>
+            </div>
+          </div>
+        </article>
+
+        <!-- Candidate 2: Cross-section -->
+        <article id="candidate-2" class="rounded-2xl border border-stone-200 bg-white p-6 sm:p-8 shadow-xs space-y-5">
+          <div class="space-y-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-900 ring-1 ring-emerald-600/20">
+                Strong
+              </span>
+              <span class="inline-flex items-center rounded-md bg-stone-100 px-2 py-0.5 font-mono text-xs text-stone-700">
+                local-substitutable
+              </span>
+            </div>
+            <h2 class="font-serif text-xl font-semibold text-slate-950">
+              2. Collapse VaultSession pass-throughs and move snapshot assembly into Vault
+            </h2>
+          </div>
+
+          <div class="font-mono text-sm text-slate-600 bg-stone-50 border border-stone-200/80 rounded-lg px-3.5 py-2.5 leading-relaxed">
+            src-tauri/src/session/mod.rs · src-tauri/src/session/protocol.rs · src-tauri/src/session/snapshot.rs · src-tauri/src/session/{themes,lessons,tags,props,assets}.rs · src-tauri/src/vault/mod.rs
+          </div>
+
+          <!-- Before / After: Cross-section horizontal bands -->
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <!-- BEFORE -->
+            <div class="rounded-xl border border-stone-200 bg-stone-50/70 p-4 flex flex-col h-[332px]">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-[11px] font-mono uppercase tracking-widest text-stone-500">Before · Cross-section of a Vault request</span>
+                <span class="text-[11px] font-mono text-red-600 font-semibold">5-file lockstep edit</span>
+              </div>
+              <div class="flex-1 bg-white rounded-lg border border-stone-200 p-3 flex flex-col justify-between">
+                <div class="h-10 border-l-4 border-slate-400 bg-stone-50 px-3 flex items-center justify-between rounded-r">
+                  <span class="text-xs uppercase tracking-wider font-semibold text-slate-800">Protocol Enum</span>
+                  <span class="text-[10px] font-mono text-red-600">9 VaultQuery ops (4 unused)</span>
+                </div>
+                <div class="h-10 border-l-4 border-slate-400 bg-stone-50 px-3 flex items-center justify-between rounded-r">
+                  <span class="text-xs uppercase tracking-wider font-semibold text-slate-800">Session Match</span>
+                  <span class="text-[10px] font-mono text-slate-500">37 match arms in mod.rs</span>
+                </div>
+                <div class="h-10 border-l-4 border-red-500 bg-red-50/60 px-3 flex items-center justify-between rounded-r">
+                  <span class="text-xs uppercase tracking-wider font-semibold text-red-900">5 Session Submodules</span>
+                  <span class="text-[10px] font-mono text-red-700">34 one-line with_vault forwards</span>
+                </div>
+                <div class="h-10 border-l-4 border-red-500 bg-red-50/60 px-3 flex items-center justify-between rounded-r">
+                  <span class="text-xs uppercase tracking-wider font-semibold text-red-900">Session Snapshot</span>
+                  <span class="text-[10px] font-mono text-red-700">9 Vault calls · no read tx</span>
+                </div>
+                <div class="border-t-2 border-dashed border-red-400 flex items-center justify-between pt-1 text-[10px] font-mono text-red-600">
+                  <span class="uppercase tracking-wider">Vault seam</span>
+                  <span>leaks pub(crate) bundle helper</span>
+                </div>
+                <div class="h-11 border-l-4 border-slate-800 bg-slate-100 px-3 flex items-center justify-between rounded-r">
+                  <span class="text-xs uppercase tracking-wider font-bold text-slate-900">Vault Module</span>
+                  <span class="text-[10px] font-mono text-slate-600">SQLite + Vault filesystem</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- AFTER -->
+            <div class="rounded-xl border border-stone-200 bg-stone-50/70 p-4 flex flex-col h-[332px]">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-[11px] font-mono uppercase tracking-widest text-stone-500">After · Direct session dispatch over deep Vault</span>
+                <span class="text-[11px] font-mono text-emerald-700 font-semibold">-234 pass-through lines</span>
+              </div>
+              <div class="flex-1 bg-white rounded-lg border border-stone-200 p-3 flex flex-col justify-between gap-2.5">
+                <div class="h-16 border-l-4 border-slate-600 bg-stone-50 px-3.5 py-2 flex flex-col justify-center rounded-r border border-stone-200">
+                  <div class="flex items-center justify-between">
+                    <span class="text-xs uppercase tracking-wider font-bold text-slate-900">VaultSession</span>
+                    <span class="text-[10px] font-mono text-slate-600">trimmed VaultQuery</span>
+                  </div>
+                  <span class="text-[11px] font-mono text-slate-500 mt-0.5">Lifecycle (Startup / Open / Create) + Mutex lock + direct Vault dispatch</span>
+                </div>
+
+                <div class="border-t-2 border-dashed border-slate-400 flex items-center justify-between pt-1 text-[10px] font-mono text-slate-500">
+                  <span class="uppercase tracking-wider">Clean Vault seam</span>
+                  <span class="text-emerald-800 font-semibold">zero leaked internals</span>
+                </div>
+
+                <div class="flex-1 deep border-2 border-slate-950 rounded-xl p-4 text-white flex flex-col justify-between">
+                  <div class="flex items-center justify-between">
+                    <span class="text-xs uppercase tracking-wider font-bold">Vault (Deep Module)</span>
+                    <span class="text-[10px] font-mono text-emerald-300">1 SQLite read tx</span>
+                  </div>
+                  <div class="grid grid-cols-2 gap-2 text-[10px] font-mono text-slate-300">
+                    <div class="rounded bg-white/5 border border-white/10 px-2.5 py-1.5">Vault::snapshot assembly</div>
+                    <div class="rounded bg-white/5 border border-white/10 px-2.5 py-1.5">Themes · Tags · Props</div>
+                    <div class="rounded bg-white/5 border border-white/10 px-2.5 py-1.5">Lessons &amp; Assets persistence</div>
+                    <div class="rounded bg-white/5 border border-white/10 px-2.5 py-1.5">Sealed Bundle estimator &amp; zip</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1 text-sm">
+            <div class="md:col-span-2 space-y-2.5">
+              <p><strong class="font-semibold text-slate-900">Problem:</strong> <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">VaultSession</code> spreads thirty-four one-line pass-throughs across five submodules, keeps unused <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">VaultQuery</code> operations, and builds <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">VaultSnapshot</code> outside <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">Vault</code> across nine non-transactional calls.</p>
+              <p><strong class="font-semibold text-slate-900">Solution:</strong> Dispatch <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">Vault</code> operations directly inside <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">VaultSession</code>, remove unused <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">VaultQuery</code> operations, and move <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">VaultSnapshot</code> assembly into the <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">Vault</code> module inside one SQLite read transaction.</p>
+            </div>
+            <div>
+              <p class="text-xs uppercase tracking-wider font-semibold text-stone-500 mb-1.5">Wins</p>
+              <ul class="space-y-1 text-sm text-slate-700 list-disc list-inside">
+                <li>Interface shrinks on VaultQuery</li>
+                <li>Delete five shallow session modules</li>
+                <li>Locality: transactional snapshot inside Vault</li>
+                <li>Seal leaked Bundle helper inside Vault</li>
+                <li>Replace duplicate session domain tests</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="rounded-lg border border-amber-300/80 bg-amber-50/80 px-3.5 py-2 text-xs text-amber-950">
+            <strong>AGENTS.md note:</strong> Domain submodules earn real depth inside <code class="font-mono">vault/</code>, whereas <code class="font-mono">session/</code> stays deeper when organized around session lifecycle and protocol dispatch rather than mirroring every domain submodule.
+          </div>
+        </article>
+
+        <!-- Candidate 3: Mermaid graph -->
+        <article id="candidate-3" class="rounded-2xl border border-stone-200 bg-white p-6 sm:p-8 shadow-xs space-y-5">
+          <div class="space-y-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-900 ring-1 ring-emerald-600/20">
+                Strong
+              </span>
+              <span class="inline-flex items-center rounded-md bg-stone-100 px-2 py-0.5 font-mono text-xs text-stone-700">
+                mock
+              </span>
+            </div>
+            <h2 class="font-serif text-xl font-semibold text-slate-950">
+              3. Pull leaked Finder reveal and PDF rendering behind App adapters
+            </h2>
+          </div>
+
+          <div class="font-mono text-sm text-slate-600 bg-stone-50 border border-stone-200/80 rounded-lg px-3.5 py-2.5 leading-relaxed">
+            src-tauri/src/tauri_cmd/mod.rs · src-tauri/src/tauri_cmd/opener.rs · src/lib/adapter/desktopShell.ts · src/lib/adapter/tauriDesktopShell.ts · src/lib/pdf/pdfRenderer.ts · src/App.svelte · src/test/testVaultHarness.ts
+          </div>
+
+          <!-- Before / After: Mermaid flowchart -->
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div class="rounded-xl border border-stone-200 bg-stone-50/70 p-4 flex flex-col h-[332px]">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-[11px] font-mono uppercase tracking-widest text-stone-500">Before · Side effects bypass App seam</span>
+                <span class="text-[11px] font-mono text-red-600 font-semibold">0% Bundle reveal test</span>
+              </div>
+              <div class="flex-1 bg-white rounded-lg border border-stone-200 p-2 flex items-center justify-center overflow-hidden">
+                <pre class="mermaid w-full">
+flowchart TB
+  APP["APP SEAM (vault, shell)"] --> STORE["VAULTSTORE + UI"]
+  STORE --> SHELL["DESKTOPSHELLADAPTER"]
+  SHELL --> FINDER["MACOS FINDER"]
+  STORE --> VC["VAULTCLIENT"]
+  VC --> CMD["TAURI_CMD::VAULT_EXECUTE"]
+  CMD -. "Bundle reveal (fails zip!)" .-> FINDER
+  STORE -. "getPdfRenderer() global" .-> GPDF["MUTABLE PDF SINGLETON"]
+  classDef leak stroke:#dc2626,stroke-width:2px,color:#991b1b;
+  class CMD,GPDF leak
+  linkStyle 5,6 stroke:#dc2626,stroke-width:2px;
+                </pre>
+              </div>
+            </div>
+
+            <div class="rounded-xl border border-stone-200 bg-stone-50/70 p-4 flex flex-col h-[332px]">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-[11px] font-mono uppercase tracking-widest text-stone-500">After · Every OS &amp; Worker side effect enters App</span>
+                <span class="text-[11px] font-mono text-emerald-700 font-semibold">Zero global hooks</span>
+              </div>
+              <div class="flex-1 bg-white rounded-lg border border-stone-200 p-2 flex items-center justify-center overflow-hidden">
+                <pre class="mermaid w-full">
+flowchart TB
+  APP2["APP SEAM (vault, shell, pdf)"] --> STORE2["VAULTSTORE + UI"]
+  STORE2 --> VC2["VAULTCLIENT"]
+  VC2 --> VS2["VAULTSESSION (.zip only)"]
+  STORE2 --> SHELL2["DESKTOPSHELLADAPTER"]
+  SHELL2 --> FINDER2["ASSET + BUNDLE REVEAL"]
+  STORE2 --> PDF2["INJECTED PDFRENDERER"]
+  classDef deepBox fill:#0f172a,stroke:#020617,stroke-width:2px,color:#f8fafc;
+  class APP2,SHELL2,PDF2 deepBox
+                </pre>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1 text-sm">
+            <div class="md:col-span-2 space-y-2.5">
+              <p><strong class="font-semibold text-slate-900">Problem:</strong> <strong>Bundle</strong> Finder reveal hides inside <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">tauri_cmd</code>—bypassing tests and failing completed <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">.zip</code> exports when Finder errors—while <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">PdfRenderer</code> leaks past <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">App</code> through a mutable global singleton.</p>
+              <p><strong class="font-semibold text-slate-900">Solution:</strong> Route <strong>Bundle</strong> Finder reveal through <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">DesktopShellAdapter</code> after <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">.zip</code> persistence completes, and inject <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">PdfRenderer</code> at the <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">App</code> seam alongside <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">VaultClient</code> and <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">DesktopShellAdapter</code>.</p>
+            </div>
+            <div>
+              <p class="text-xs uppercase tracking-wider font-semibold text-stone-500 mb-1.5">Wins</p>
+              <ul class="space-y-1 text-sm text-slate-700 list-disc list-inside">
+                <li>Two adapters test Bundle Finder reveal</li>
+                <li>Finder errors stop failing exports</li>
+                <li>Delete global PdfRenderer test hooks</li>
+                <li>All mocks enter at App seam</li>
+              </ul>
+            </div>
+          </div>
+        </article>
+
+        <!-- Candidate 4: Call-graph collapse -->
+        <article id="candidate-4" class="rounded-2xl border border-stone-200 bg-white p-6 sm:p-8 shadow-xs space-y-5">
+          <div class="space-y-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="inline-flex items-center rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-900 ring-1 ring-amber-600/20">
+                Worth exploring
+              </span>
+              <span class="inline-flex items-center rounded-md bg-stone-100 px-2 py-0.5 font-mono text-xs text-stone-700">
+                local-substitutable
+              </span>
+            </div>
+            <h2 class="font-serif text-xl font-semibold text-slate-950">
+              4. Centralize SQLite batch hydration and cross-table invariants inside Vault
+            </h2>
+          </div>
+
+          <div class="font-mono text-sm text-slate-600 bg-stone-50 border border-stone-200/80 rounded-lg px-3.5 py-2.5 leading-relaxed">
+            src-tauri/src/vault/assets/mod.rs · src-tauri/src/vault/lessons.rs · src-tauri/src/vault/tags.rs · src-tauri/src/vault/props.rs
+          </div>
+
+          <!-- Before / After: Call-graph collapse -->
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <!-- BEFORE -->
+            <div class="rounded-xl border border-stone-200 bg-stone-50/70 p-4 flex flex-col h-[332px]">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-[11px] font-mono uppercase tracking-widest text-stone-500">Before · Scattered N+1 calls &amp; write drift</span>
+                <span class="text-[11px] font-mono text-red-600 font-semibold">12 manual SQL sites</span>
+              </div>
+              <div class="flex-1 bg-white rounded-lg border border-stone-200 p-3 space-y-2.5 overflow-hidden">
+                <div class="border border-slate-300 rounded-lg p-2 bg-stone-50 space-y-1.5">
+                  <div class="text-[10px] uppercase tracking-wider font-bold text-slate-700">Read Queries (list_lessons · list_assets · list_asset_lessons)</div>
+                  <div class="ml-3 border border-red-300 bg-white rounded p-1.5 space-y-1">
+                    <div class="flex items-center justify-between text-[10px] font-mono">
+                      <span class="text-slate-800">N × hydrate_asset_row</span>
+                      <span class="text-red-600">3 SQL + stat + silent UPDATE</span>
+                    </div>
+                    <div class="flex items-center justify-between text-[10px] font-mono">
+                      <span class="text-slate-800">pick_cover vs resolve_cover</span>
+                      <span class="text-red-600">duplicated cover rule</span>
+                    </div>
+                    <div class="flex items-center justify-between text-[10px] font-mono">
+                      <span class="text-slate-800">list_asset_lessons → get_lesson</span>
+                      <span class="text-red-600">discards Props &amp; Assets</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="border border-slate-300 rounded-lg p-2 bg-stone-50 space-y-1.5">
+                  <div class="text-[10px] uppercase tracking-wider font-bold text-slate-700">Write Submodules (lessons · assets · tags · props)</div>
+                  <div class="ml-3 grid grid-cols-2 gap-1.5 text-[10px] font-mono">
+                    <div class="border border-red-300 bg-white rounded px-2 py-1 text-red-700">12× manual updated_at</div>
+                    <div class="border border-red-300 bg-white rounded px-2 py-1 text-red-700">4× manual prune_orphan_tags</div>
+                    <div class="col-span-2 border border-red-300 bg-white rounded px-2 py-1 text-red-700">Theme ID check: NotFound vs raw Sqlite FK error</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- AFTER -->
+            <div class="rounded-xl border border-stone-200 bg-stone-50/70 p-4 flex flex-col h-[332px]">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-[11px] font-mono uppercase tracking-widest text-stone-500">After · Collapsed behind Vault's unchanged interface</span>
+                <span class="text-[11px] font-mono text-emerald-700 font-semibold">Single source rules</span>
+              </div>
+              <div class="flex-1 bg-white rounded-lg border border-stone-200 p-3 flex flex-col justify-between">
+                <div class="border-b-2 border-dashed border-slate-400 pb-1.5 flex items-center justify-between text-[10px] font-mono">
+                  <span class="uppercase tracking-wider text-slate-600">Unchanged Vault external interface</span>
+                  <span class="text-emerald-800 font-semibold">all existing Vault tests survive</span>
+                </div>
+
+                <div class="deep flex-1 mt-2.5 rounded-xl border-2 border-slate-950 p-4 text-white flex flex-col justify-between">
+                  <span class="text-xs uppercase tracking-wider font-bold">Vault Internal Implementation</span>
+
+                  <div class="rounded-lg bg-white/5 border border-white/15 p-2.5 space-y-1">
+                    <div class="text-[10px] uppercase tracking-wider font-semibold text-emerald-300">Batch Read Hydrator</div>
+                    <p class="text-[11px] font-mono text-slate-300/85">Batch relation maps · 1 Lesson cover rule · Summary-only queries</p>
+                  </div>
+
+                  <div class="rounded-lg bg-white/5 border border-white/15 p-2.5 space-y-1">
+                    <div class="text-[10px] uppercase tracking-wider font-semibold text-emerald-300">Shared Write Invariants</div>
+                    <p class="text-[11px] font-mono text-slate-300/85">1 Theme validator (NotFound) · 1 orphan-Tag pruner · 1 Lesson touch helper</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1 text-sm">
+            <div class="md:col-span-2 space-y-2.5">
+              <p><strong class="font-semibold text-slate-900">Problem:</strong> Per-row SQLite hydration triggers N+1 queries and hidden read-time writes, while <strong>Lesson</strong> cover fallback, orphan <strong>Tag</strong> pruning, <strong>Theme</strong> checks, and timestamp updates drift across four submodules.</p>
+              <p><strong class="font-semibold text-slate-900">Solution:</strong> Batch-hydrate <strong>Lesson</strong> and <strong>Asset</strong> rows behind one internal cover rule, and centralize orphan <strong>Tag</strong> pruning, <strong>Theme</strong> checks, and timestamp updates inside shared <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">Vault</code> helpers.</p>
+            </div>
+            <div>
+              <p class="text-xs uppercase tracking-wider font-semibold text-stone-500 mb-1.5">Wins</p>
+              <ul class="space-y-1 text-sm text-slate-700 list-disc list-inside">
+                <li>Locality: one Lesson cover rule</li>
+                <li>Eliminate N+1 SQLite row hydration</li>
+                <li>Consistent NotFound on unknown Themes</li>
+                <li>Existing Vault interface tests survive</li>
+              </ul>
+            </div>
+          </div>
+        </article>
+
+        <!-- Candidate 5: Mermaid event routing -->
+        <article id="candidate-5" class="rounded-2xl border border-stone-200 bg-white p-6 sm:p-8 shadow-xs space-y-5">
+          <div class="space-y-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="inline-flex items-center rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-900 ring-1 ring-amber-600/20">
+                Worth exploring
+              </span>
+              <span class="inline-flex items-center rounded-md bg-stone-100 px-2 py-0.5 font-mono text-xs text-stone-700">
+                mock
+              </span>
+              <span class="inline-flex items-center rounded-md bg-stone-100 px-2 py-0.5 font-mono text-xs text-stone-700">
+                in-process
+              </span>
+            </div>
+            <h2 class="font-serif text-xl font-semibold text-slate-950">
+              5. Lift webview file-drop and ⌘ Copy-vs-Move routing to AppShell
+            </h2>
+          </div>
+
+          <div class="font-mono text-sm text-slate-600 bg-stone-50 border border-stone-200/80 rounded-lg px-3.5 py-2.5 leading-relaxed">
+            src/lib/components/FileDropOverlay.svelte · src/lib/components/AddFilesSplitButton.svelte · src/lib/components/AssetsCanvas.svelte · src/lib/components/LessonAssetsZone.svelte · src/lib/components/AppShell.svelte
+          </div>
+
+          <!-- Before / After: Mermaid event routing -->
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div class="rounded-xl border border-stone-200 bg-stone-50/70 p-4 flex flex-col h-[332px]">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-[11px] font-mono uppercase tracking-widest text-stone-500">Before · Child views subscribe to global webview</span>
+                <span class="text-[11px] font-mono text-red-600 font-semibold">Drops bypass open modals</span>
+              </div>
+              <div class="flex-1 bg-white rounded-lg border border-stone-200 p-2 flex items-center justify-center overflow-hidden">
+                <pre class="mermaid w-full">
+flowchart TB
+  WV["GLOBAL WEBVIEW DROP + META KEY"] --> FD1["ASSETSCANVAS OVERLAY (80ms poll)"]
+  WV --> FD2["LESSONZONE OVERLAY (80ms poll)"]
+  WV --> BTN["SPLIT BUTTONS (window listeners)"]
+  MODAL["OPEN MODAL / DRAWER"] -. "ignored by background listener" .- FD1
+  FD1 -. "imports behind modal!" .-> IMP["ASSET IMPORT"]
+  FD2 --> IMP
+  classDef leak stroke:#dc2626,stroke-width:2px,color:#991b1b;
+  class FD1,MODAL leak
+  linkStyle 3,4 stroke:#dc2626,stroke-width:2px;
+                </pre>
+              </div>
+            </div>
+
+            <div class="rounded-xl border border-stone-200 bg-stone-50/70 p-4 flex flex-col h-[332px]">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-[11px] font-mono uppercase tracking-widest text-stone-500">After · Single shell-level drop &amp; modifier router</span>
+                <span class="text-[11px] font-mono text-emerald-700 font-semibold">Modal-aware routing</span>
+              </div>
+              <div class="flex-1 bg-white rounded-lg border border-stone-200 p-2 flex items-center justify-center overflow-hidden">
+                <pre class="mermaid w-full">
+flowchart TB
+  WV2["GLOBAL WEBVIEW DROP + META KEY"] --> ROUTER["APPSHELL DROP & MODIFIER MODULE"]
+  ROUTER --> GUARD["SUPPRESSED WHEN MODAL OPEN"]
+  ROUTER --> TARGET["ACTIVE LESSON OR VAULT SCOPE"]
+  TARGET --> IMP2["ASSET IMPORT (COPY OR MOVE)"]
+  classDef deepBox fill:#0f172a,stroke:#020617,stroke-width:2px,color:#f8fafc;
+  class ROUTER deepBox
+                </pre>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1 text-sm">
+            <div class="md:col-span-2 space-y-2.5">
+              <p><strong class="font-semibold text-slate-900">Problem:</strong> Child views subscribe directly to global webview file-drop events—importing dropped <strong>Assets</strong> behind open modals—while <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">⌘</code> modifier state is tracked twice across polling timers and window listeners.</p>
+              <p><strong class="font-semibold text-slate-900">Solution:</strong> Lift the single webview file-drop subscription and <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">⌘</code> modifier tracking into <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">AppShell</code> so active modal suppression and <strong>Lesson</strong>-versus-<strong>Vault</strong> drop routing live in one module.</p>
+            </div>
+            <div>
+              <p class="text-xs uppercase tracking-wider font-semibold text-stone-500 mb-1.5">Wins</p>
+              <ul class="space-y-1 text-sm text-slate-700 list-disc list-inside">
+                <li>Locality: one file-drop routing module</li>
+                <li>Modal dialogs block background drops</li>
+                <li>Unify Command-key Copy-vs-Move state</li>
+                <li>Test drop routing once at App</li>
+              </ul>
+            </div>
+          </div>
+        </article>
+
+        <!-- Candidate 6: Mass diagram -->
+        <article id="candidate-6" class="rounded-2xl border border-stone-200 bg-white p-6 sm:p-8 shadow-xs space-y-5">
+          <div class="space-y-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="inline-flex items-center rounded-full bg-slate-200 px-2.5 py-0.5 text-xs font-semibold text-slate-800 ring-1 ring-slate-500/20">
+                Speculative
+              </span>
+              <span class="inline-flex items-center rounded-md bg-stone-100 px-2 py-0.5 font-mono text-xs text-stone-700">
+                local-substitutable
+              </span>
+              <span class="inline-flex items-center rounded-md bg-stone-100 px-2 py-0.5 font-mono text-xs text-stone-700">
+                in-process
+              </span>
+            </div>
+            <h2 class="font-serif text-xl font-semibold text-slate-950">
+              6. Collapse LinkExistingAssetModal dual-query loop into one picker query
+            </h2>
+          </div>
+
+          <div class="font-mono text-sm text-slate-600 bg-stone-50 border border-stone-200/80 rounded-lg px-3.5 py-2.5 leading-relaxed">
+            src/lib/components/LinkExistingAssetModal.svelte · src/lib/components/AssetFilterBar.svelte · src/lib/store/vaultStore.svelte.ts · src-tauri/src/session/protocol.rs
+          </div>
+
+          <!-- Before / After: Mass diagram (interface vs implementation) -->
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <!-- BEFORE -->
+            <div class="rounded-xl border border-stone-200 bg-stone-50/70 p-4 flex flex-col h-[332px]">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-[11px] font-mono uppercase tracking-widest text-stone-500">Before · Interface mass nearly matches implementation</span>
+                <span class="text-[11px] font-mono text-red-600 font-semibold">Shallow mass ratio</span>
+              </div>
+              <div class="flex-1 bg-white rounded-lg border border-stone-200 p-4 flex flex-col justify-center">
+                <div class="h-[126px] rounded-t-xl border-2 border-red-400 bg-red-50/60 p-3 flex flex-col justify-between">
+                  <div class="flex items-center justify-between">
+                    <span class="text-xs uppercase tracking-wider font-bold text-red-950">Wide Picker Interface &amp; Protocol</span>
+                    <span class="text-[10px] font-mono text-red-700">8 props · 2 RPCs</span>
+                  </div>
+                  <p class="text-[11px] font-mono text-red-900/90 leading-snug">
+                    onListAssets + onListScopedAssetTags · 2 store pass-throughs · 2 $effect loops · tagsRequestId + assetsRequestId · client-side Tag pruning
+                  </p>
+                </div>
+                <div class="border-t-2 border-dashed border-red-400"></div>
+                <div class="h-[104px] rounded-b-xl border-2 border-t-0 border-slate-300 bg-stone-100 p-3 flex flex-col justify-between">
+                  <span class="text-xs uppercase tracking-wider font-semibold text-slate-700">Thin Duplicated Implementation</span>
+                  <p class="text-[11px] font-mono text-slate-600">
+                    Re-renders copied kind pills, clear button, and scoped Tag pills alongside selection checkboxes
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <!-- AFTER -->
+            <div class="rounded-xl border border-stone-200 bg-stone-50/70 p-4 flex flex-col h-[332px]">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-[11px] font-mono uppercase tracking-widest text-stone-500">After · Narrow picker interface over Rust normalization</span>
+                <span class="text-[11px] font-mono text-emerald-700 font-semibold">Deep mass ratio</span>
+              </div>
+              <div class="flex-1 bg-white rounded-lg border border-stone-200 p-4 flex flex-col justify-center">
+                <div class="h-[58px] rounded-t-xl border-2 border-slate-700 bg-stone-100 px-3.5 py-2 flex items-center justify-between">
+                  <span class="text-xs uppercase tracking-wider font-bold text-slate-900">Narrow Picker Interface</span>
+                  <span class="text-[10px] font-mono text-emerald-800 font-semibold">1 picker query · 1 counter</span>
+                </div>
+                <div class="border-t-2 border-dashed border-slate-400"></div>
+                <div class="h-[172px] rounded-b-xl border-2 border-t-0 border-slate-950 deep p-4 text-white flex flex-col justify-between">
+                  <span class="text-xs uppercase tracking-wider font-bold">Deep Picker Implementation (Rust + Shared Filter Bar)</span>
+                  <div class="space-y-1.5 text-[11px] font-mono text-slate-300">
+                    <p>• Rust resolves scoped Tags, prunes stale Tag IDs, and filters Assets in one pass</p>
+                    <p>• Reuses shared AssetFilterBar for kind &amp; Tag pills</p>
+                    <p>• Modal owns only local scope &amp; checkbox selection</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1 text-sm">
+            <div class="md:col-span-2 space-y-2.5">
+              <p><strong class="font-semibold text-slate-900">Problem:</strong> <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">LinkExistingAssetModal</code> coordinates two separate query effects, two race counters, client-side stale <strong>Tag</strong> pruning, and duplicated filter markup to replicate normalization that Rust already performs for snapshots.</p>
+              <p><strong class="font-semibold text-slate-900">Solution:</strong> Combine scoped <strong>Tag</strong> resolution, stale-filter pruning, and <strong>Asset</strong> listing into a single Rust picker query paired with the shared <code class="font-mono text-xs bg-stone-100 px-1 py-0.5 rounded">AssetFilterBar</code> module.</p>
+            </div>
+            <div>
+              <p class="text-xs uppercase tracking-wider font-semibold text-stone-500 mb-1.5">Wins</p>
+              <ul class="space-y-1 text-sm text-slate-700 list-disc list-inside">
+                <li>Interface shrinks across modal seam</li>
+                <li>Delete dual effect race counters</li>
+                <li>Locality: tag pruning stays in Rust</li>
+                <li>Reuse shared Asset filter bar</li>
+              </ul>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <!-- Top Recommendation -->
+      <section id="top-recommendation">
+        <div class="rounded-2xl border-2 border-slate-900 deep text-white p-8 shadow-md flex flex-col sm:flex-row sm:items-center sm:justify-between gap-6">
+          <div class="space-y-2 max-w-2xl">
+            <p class="text-xs font-mono uppercase tracking-widest text-emerald-400">Top Recommendation</p>
+            <h2 class="font-serif text-2xl font-semibold">
+              1. Converge Vault selection reads onto GetVaultSnapshot
+            </h2>
+            <p class="text-sm text-slate-300 leading-relaxed">
+              Completing <code class="font-mono text-xs text-emerald-200">GetVaultSnapshot</code> convergence across the existing store slices eliminates five extra concurrency counters and stale Inspector <code class="font-mono text-xs text-emerald-200">isMissing</code> state immediately while unlocking <code class="font-mono text-xs text-emerald-200">VaultQuery</code> pruning in Candidate 2.
+            </p>
+          </div>
+          <a
+            href="#candidate-1"
+            class="inline-flex shrink-0 items-center justify-center rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-950 shadow-sm transition hover:bg-emerald-400"
+          >
+            Jump to Candidate 1 ↑
+          </a>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

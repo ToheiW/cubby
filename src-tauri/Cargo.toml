@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Lesson Asset & Prep Vault"
 authors = ["Lesson Vault"]
 edition = "2021"
+default-run = "lesson-vault"
 
 [lib]
 name = "lesson_vault_lib"
