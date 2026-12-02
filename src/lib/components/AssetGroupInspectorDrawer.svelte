@@ -520,17 +520,13 @@
     themes={vaultStore.themes}
     defaultThemeId={group.themeIds[0] ?? null}
     linkedAssetIds={[]}
+    includeGroups={false}
     title="Add Existing Assets"
     confirmVerb="Add"
     submittingLabel="Adding…"
     selectionHint="Select one or more standalone Assets to add to this group"
     resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
-    onListLibraryItems={async (options) =>
-      (await vaultStore.listAssetsForPicker(options)).map((asset) => ({
-        itemKind: 'asset' as const,
-        asset,
-      }))}
-    onListScopedAssetTags={(filter) => vaultStore.listScopedAssetTagsForPicker(filter)}
+    onQueryPicker={(input) => vaultStore.queryAssetPicker(input)}
     onConfirm={async (assetIds) => {
       const updated = await vaultStore.addAssetsToGroup(group.id, assetIds);
       return updated !== null;

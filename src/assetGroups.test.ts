@@ -1102,4 +1102,101 @@ describe('Asset Groups — Add, Import, Finder-Drop & Create Text Assets (Ticket
     expect(refreshedGroup.assets).toHaveLength(1);
     expect((await ctx.trashedPaths()).length).toBe(1);
   });
+
+  it('hides Groups kind pill and Unused toggle, excludes Asset Groups and Group-only Tags, and clears all filters in the Asset Group member picker', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'GroupMemberPickerVault',
+      seed: {
+        themes: [{ key: 'winter', name: 'Winter', icon: 'snowflake', color: 'sky' }],
+        fileAssets: [
+          {
+            key: 'base',
+            filename: 'base.pdf',
+            title: 'Base Template',
+            themeKeys: ['winter'],
+            tagNames: ['MemberOnly'],
+          },
+          {
+            key: 'scarf',
+            filename: 'scarf.png',
+            title: 'Scarf Photo',
+            themeKeys: ['winter'],
+            tagNames: ['StandaloneOnly'],
+          },
+        ],
+      },
+    });
+
+    const targetGroup = await ctx.bridge.mutate({
+      op: 'createAssetGroup',
+      input: {
+        title: 'Target Craft Group',
+        assetIds: [ctx.assets.base.id],
+        themeIds: [ctx.themes.winter.id],
+        tagNames: ['GroupOnlyTag'],
+      },
+    });
+    const otherGroup = await ctx.bridge.mutate({
+      op: 'createAssetGroup',
+      input: {
+        title: 'Other Craft Group',
+        assetIds: [],
+        themeIds: [ctx.themes.winter.id],
+        tagNames: ['OtherGroupTag'],
+      },
+    });
+
+    await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
+    const groupCard = await screen.findByTestId(`asset-group-card-${targetGroup.id}`);
+    await user.click(within(groupCard).getByRole('button', { name: /inspect target craft group/i }));
+    const groupDrawer = await screen.findByTestId('asset-group-inspector-drawer');
+
+    await user.click(within(groupDrawer).getByRole('button', { name: /add existing assets/i }));
+    const dialog = await screen.findByRole('dialog', { name: /add existing assets/i });
+
+    // Standalone Scarf Photo is listed; Asset Groups are excluded
+    await within(dialog).findByTestId(`link-asset-row-${ctx.assets.scarf.id}`);
+    expect(
+      within(dialog).queryByTestId(`link-asset-group-row-${targetGroup.id}`)
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByTestId(`link-asset-group-row-${otherGroup.id}`)
+    ).not.toBeInTheDocument();
+
+    // Shared AssetFilterBar hides Groups kind pill and hides Unused toggle
+    const filterBar = within(dialog).getByTestId('asset-filter-bar');
+    const kindGroup = within(filterBar).getByRole('group', { name: /asset kind/i });
+    expect(within(kindGroup).queryByRole('button', { name: /^Groups$/i })).not.toBeInTheDocument();
+    expect(within(kindGroup).getByRole('button', { name: /^Image$/i })).toBeInTheDocument();
+    expect(within(filterBar).queryByRole('button', { name: /unused/i })).not.toBeInTheDocument();
+
+    // Scoped Tag pills include StandaloneOnly and exclude Asset Group-only Tags
+    const tagGroup = within(filterBar).getByRole('group', { name: /asset tags/i });
+    expect(within(tagGroup).getByRole('button', { name: /standaloneonly/i })).toBeInTheDocument();
+    expect(within(tagGroup).queryByRole('button', { name: /grouponlytag/i })).not.toBeInTheDocument();
+    expect(within(tagGroup).queryByRole('button', { name: /othergrouptag/i })).not.toBeInTheDocument();
+
+    // Combine search text + kind + Tag filters, then click Clear filters to reset all three
+    const modalSearch = within(dialog).getByRole('searchbox', { name: /search assets/i });
+    await user.type(modalSearch, 'Scarf');
+    await user.click(within(kindGroup).getByRole('button', { name: /^Image$/i }));
+    await user.click(within(tagGroup).getByRole('button', { name: /standaloneonly/i }));
+
+    const clearBtn = await within(filterBar).findByRole('button', { name: /clear filters/i });
+    await user.click(clearBtn);
+
+    await waitFor(() => {
+      expect(modalSearch).toHaveValue('');
+      expect(within(kindGroup).getByRole('button', { name: /^All$/i })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+      expect(within(tagGroup).getByRole('button', { name: /standaloneonly/i })).toHaveAttribute(
+        'aria-pressed',
+        'false'
+      );
+      expect(within(filterBar).queryByRole('button', { name: /clear filters/i })).not.toBeInTheDocument();
+    });
+  });
 });

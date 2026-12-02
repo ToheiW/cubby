@@ -1,16 +1,23 @@
 <script lang="ts">
   import { Hash, Sparkles, X } from 'lucide-svelte';
   import type { AssetFilterKind, Tag } from '$lib/types';
-  import { ASSET_LIBRARY_KIND_FILTER_OPTIONS } from '$lib/utils/assetDisplay';
+  import {
+    ASSET_KIND_FILTER_OPTIONS,
+    ASSET_LIBRARY_KIND_FILTER_OPTIONS,
+  } from '$lib/utils/assetDisplay';
 
   interface Props {
     scopedTags: Tag[];
     selectedTagIds: string[];
     selectedKind: AssetFilterKind | null;
-    unusedOnly: boolean;
+    unusedOnly?: boolean;
+    showGroupsFilter?: boolean;
+    showUnusedToggle?: boolean;
+    hasExtraActiveFilters?: boolean;
+    embedded?: boolean;
     onToggleTag: (tagId: string) => void | Promise<void>;
     onSelectKind: (kind: AssetFilterKind | null) => void | Promise<void>;
-    onToggleUnused: () => void | Promise<void>;
+    onToggleUnused?: () => void | Promise<void>;
     onClearFilters: () => void | Promise<void>;
   }
 
@@ -18,21 +25,34 @@
     scopedTags,
     selectedTagIds,
     selectedKind,
-    unusedOnly,
+    unusedOnly = false,
+    showGroupsFilter = true,
+    showUnusedToggle = true,
+    hasExtraActiveFilters = false,
+    embedded = false,
     onToggleTag,
     onSelectKind,
     onToggleUnused,
     onClearFilters,
   }: Props = $props();
 
+  const kindOptions = $derived(
+    showGroupsFilter ? ASSET_LIBRARY_KIND_FILTER_OPTIONS : ASSET_KIND_FILTER_OPTIONS
+  );
+
   const hasActiveFilters = $derived(
-    selectedTagIds.length > 0 || selectedKind !== null || unusedOnly
+    selectedTagIds.length > 0 ||
+      selectedKind !== null ||
+      (showUnusedToggle && unusedOnly) ||
+      hasExtraActiveFilters
   );
 </script>
 
 <div
   data-testid="asset-filter-bar"
-  class="flex flex-col gap-2 border-b border-slate-200/80 bg-white/95 px-6 py-2.5"
+  class={embedded
+    ? 'flex flex-col gap-2'
+    : 'flex flex-col gap-2 border-b border-slate-200/80 bg-white/95 px-6 py-2.5'}
 >
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div class="flex flex-wrap items-center gap-2">
@@ -42,7 +62,7 @@
         aria-label="Asset kind"
         class="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100/80 p-0.5"
       >
-        {#each ASSET_LIBRARY_KIND_FILTER_OPTIONS as option (option.label)}
+        {#each kindOptions as option (option.label)}
           {@const isSelected = selectedKind === option.value}
           <button
             type="button"
@@ -58,17 +78,19 @@
       </div>
 
       <!-- Unused toggle -->
-      <button
-        type="button"
-        aria-pressed={unusedOnly}
-        onclick={() => void onToggleUnused()}
-        class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition {unusedOnly
-          ? 'border-emerald-300 bg-emerald-50 text-emerald-800 shadow-2xs'
-          : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'}"
-      >
-        <Sparkles class="h-3 w-3 {unusedOnly ? 'text-emerald-600' : 'text-slate-400'}" />
-        <span>Unused</span>
-      </button>
+      {#if showUnusedToggle}
+        <button
+          type="button"
+          aria-pressed={unusedOnly}
+          onclick={() => void onToggleUnused?.()}
+          class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition {unusedOnly
+            ? 'border-emerald-300 bg-emerald-50 text-emerald-800 shadow-2xs'
+            : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'}"
+        >
+          <Sparkles class="h-3 w-3 {unusedOnly ? 'text-emerald-600' : 'text-slate-400'}" />
+          <span>Unused</span>
+        </button>
+      {/if}
     </div>
 
     {#if hasActiveFilters}

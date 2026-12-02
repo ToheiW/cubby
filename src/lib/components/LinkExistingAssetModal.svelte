@@ -1,16 +1,17 @@
 <script lang="ts">
-  import { Check, Hash, Layers, Link2, Search, X } from 'lucide-svelte';
+  import { Check, Layers, Link2, Search, X } from 'lucide-svelte';
   import type {
-    AssetKind,
+    AssetFilterKind,
     AssetLibraryItem,
-    ListAssetsOptions,
+    AssetPickerInput,
+    AssetPickerResult,
     NavSelection,
     Tag,
     Theme,
   } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
-  import { ASSET_KIND_FILTER_OPTIONS } from '$lib/utils/assetDisplay';
   import { formatBytes } from '$lib/utils/format';
+  import AssetFilterBar from './AssetFilterBar.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
 
   interface Props {
@@ -18,13 +19,13 @@
     defaultThemeId: string | null;
     linkedAssetIds: string[];
     linkedGroupIds?: string[];
+    includeGroups?: boolean;
     title?: string;
     confirmVerb?: string;
     submittingLabel?: string;
     selectionHint?: string;
     resolveAssetUrl: (relativePath: string) => string;
-    onListLibraryItems: (options: ListAssetsOptions) => Promise<AssetLibraryItem[]>;
-    onListScopedAssetTags: (filter: NavSelection) => Promise<Tag[]>;
+    onQueryPicker: (input: AssetPickerInput) => Promise<AssetPickerResult>;
     onConfirm: (assetIds: string[], groupIds: string[]) => Promise<boolean>;
     onClose: () => void;
   }
@@ -34,13 +35,13 @@
     defaultThemeId,
     linkedAssetIds,
     linkedGroupIds = [],
+    includeGroups = true,
     title = 'Link Existing Assets',
     confirmVerb = 'Link',
     submittingLabel = 'Linking…',
     selectionHint = 'Select one or more Assets or Groups to link',
     resolveAssetUrl,
-    onListLibraryItems,
-    onListScopedAssetTags,
+    onQueryPicker,
     onConfirm,
     onClose,
   }: Props = $props();
@@ -52,9 +53,24 @@
     return 'all';
   }
 
+  function sameStringArray(a: string[], b: string[]): boolean {
+    return a.length === b.length && a.every((value, idx) => value === b[idx]);
+  }
+
+  function buildPickerRequestKey(
+    filter: NavSelection,
+    tagIds: string[],
+    kind: AssetFilterKind | null,
+    query: string,
+    groupsIncluded: boolean
+  ): string {
+    const filterKey = filter.kind === 'theme' ? `theme:${filter.themeId}` : filter.kind;
+    return JSON.stringify([filterKey, tagIds, kind, query, groupsIncluded]);
+  }
+
   let userSelectedScopeKey = $state<string | null>(null);
   let selectedTagIds = $state<string[]>([]);
-  let selectedKind = $state<AssetKind | null>(null);
+  let selectedKind = $state<AssetFilterKind | null>(null);
   let searchQuery = $state('');
   let libraryItems = $state<AssetLibraryItem[]>([]);
   let scopedTags = $state<Tag[]>([]);
@@ -64,8 +80,8 @@
   let isSubmitting = $state(false);
   let loadError = $state<string | null>(null);
 
-  let assetsRequestId = 0;
-  let tagsRequestId = 0;
+  let pickerRequestId = 0;
+  let skipRequestKey: string | null = null;
 
   const linkedAssetSet = $derived(new Set(linkedAssetIds));
   const linkedGroupSet = $derived(new Set(linkedGroupIds));
@@ -86,59 +102,51 @@
     return { kind: 'all' };
   });
 
-  const hasActiveFilters = $derived(
-    selectedTagIds.length > 0 || selectedKind !== null || searchQuery.trim().length > 0
-  );
-
-  // Load scoped Asset Tags whenever the Theme scope changes
-  $effect(() => {
-    const filter = currentFilter;
-    const reqId = ++tagsRequestId;
-    void onListScopedAssetTags(filter)
-      .then((fetched) => {
-        if (reqId !== tagsRequestId) {
-          return;
-        }
-        scopedTags = fetched;
-        if (selectedTagIds.length > 0) {
-          const validIds = new Set(fetched.map((t) => t.id));
-          const pruned = selectedTagIds.filter((id) => validIds.has(id));
-          if (pruned.length !== selectedTagIds.length) {
-            selectedTagIds = pruned;
-          }
-        }
-      })
-      .catch((err) => {
-        if (reqId === tagsRequestId) {
-          loadError = err instanceof Error ? err.message : String(err);
-        }
-      });
-  });
-
-  // Load matching Assets & Asset Groups whenever scope, tags, kind, or search query changes
+  // Load scoped Tags, server-pruned Tag selections, and matching items in one transactional query
   $effect(() => {
     const filter = currentFilter;
     const tagIds = [...selectedTagIds];
     const kind = selectedKind;
     const query = searchQuery;
-    const reqId = ++assetsRequestId;
+    const groupsIncluded = includeGroups;
+    const requestKey = buildPickerRequestKey(filter, tagIds, kind, query, groupsIncluded);
 
+    if (skipRequestKey === requestKey) {
+      skipRequestKey = null;
+      return;
+    }
+    skipRequestKey = null;
+
+    const reqId = ++pickerRequestId;
     isLoading = true;
     loadError = null;
-    void onListLibraryItems({
+    void onQueryPicker({
       filter,
       tagIds,
       kind,
       searchQuery: query,
+      includeGroups: groupsIncluded,
     })
-      .then((fetched) => {
-        if (reqId === assetsRequestId) {
-          libraryItems = fetched;
-          isLoading = false;
+      .then((result) => {
+        if (reqId !== pickerRequestId) {
+          return;
+        }
+        scopedTags = result.scopedTags;
+        libraryItems = result.items;
+        isLoading = false;
+        if (!sameStringArray(selectedTagIds, result.effectiveTagIds)) {
+          skipRequestKey = buildPickerRequestKey(
+            filter,
+            result.effectiveTagIds,
+            kind,
+            query,
+            groupsIncluded
+          );
+          selectedTagIds = result.effectiveTagIds;
         }
       })
       .catch((err) => {
-        if (reqId === assetsRequestId) {
+        if (reqId === pickerRequestId) {
           loadError = err instanceof Error ? err.message : String(err);
           isLoading = false;
         }
@@ -300,59 +308,20 @@
         </div>
       </div>
 
-      <!-- Kind filter pills -->
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div
-          role="group"
-          aria-label="Asset kind"
-          class="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100/80 p-0.5"
-        >
-          {#each ASSET_KIND_FILTER_OPTIONS as option (option.label)}
-            {@const isActive = selectedKind === option.value}
-            <button
-              type="button"
-              aria-pressed={isActive}
-              onclick={() => (selectedKind = option.value)}
-              class="rounded-md px-2.5 py-1 text-xs font-medium transition {isActive
-                ? 'bg-white text-slate-900 shadow-2xs'
-                : 'text-slate-600 hover:text-slate-900'}"
-            >
-              {option.label}
-            </button>
-          {/each}
-        </div>
-
-        {#if hasActiveFilters}
-          <button
-            type="button"
-            onclick={clearFilters}
-            class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-500 transition hover:bg-slate-200/70 hover:text-slate-800"
-          >
-            <X class="h-3 w-3" />
-            <span>Clear filters</span>
-          </button>
-        {/if}
-      </div>
-
-      <!-- Clickable scoped Tag pills -->
-      {#if scopedTags.length > 0}
-        <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Asset Tags">
-          {#each scopedTags as tag (tag.id)}
-            {@const isSelected = selectedTagIds.includes(tag.id)}
-            <button
-              type="button"
-              aria-pressed={isSelected}
-              onclick={() => toggleTag(tag.id)}
-              class="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium transition {isSelected
-                ? 'border-amber-300 bg-amber-50 text-amber-900 shadow-2xs'
-                : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'}"
-            >
-              <Hash class="h-3 w-3 shrink-0 {isSelected ? 'text-amber-500' : 'text-slate-400'}" />
-              <span>{tag.name}</span>
-            </button>
-          {/each}
-        </div>
-      {/if}
+      <AssetFilterBar
+        {scopedTags}
+        {selectedTagIds}
+        {selectedKind}
+        showGroupsFilter={includeGroups}
+        showUnusedToggle={false}
+        hasExtraActiveFilters={searchQuery.trim().length > 0}
+        embedded={true}
+        onToggleTag={toggleTag}
+        onSelectKind={(kind) => {
+          selectedKind = kind;
+        }}
+        onClearFilters={clearFilters}
+      />
     </div>
 
     <!-- Asset list -->

@@ -2804,4 +2804,106 @@ describe('VaultStore', () => {
     expect(store.bundle.estimate).toEqual({ totalBytes: 0, assetCount: 0, missingAssets: [] });
     expect(store.bundle.isEstimating).toBe(false);
   });
+
+  it('queries unified Asset picker results via getAssetPickerItems with includeGroups toggling, stale-Tag pruning, and empty fallback when no Vault is active', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'PickerQueryVault',
+      seed: {
+        themes: [
+          { key: 'winter', name: 'Winter', icon: 'snowflake', color: 'sky' },
+          { key: 'spring', name: 'Spring', icon: 'sun', color: 'emerald' },
+        ],
+        fileAssets: [
+          {
+            key: 'hat',
+            filename: 'hat.pdf',
+            title: 'Hat Template',
+            themeKeys: ['winter'],
+            tagNames: ['Craft'],
+          },
+          {
+            key: 'banner',
+            filename: 'banner.png',
+            title: 'Winter Banner',
+            themeKeys: ['winter'],
+            tagNames: ['Decor'],
+          },
+          {
+            key: 'flower',
+            filename: 'flower.pdf',
+            title: 'Flower Sheet',
+            themeKeys: ['spring'],
+            tagNames: ['Worksheet'],
+          },
+        ],
+      },
+    });
+
+    const group = await ctx.bridge.mutate({
+      op: 'createAssetGroup',
+      input: {
+        title: 'Snowman Craft Pack',
+        assetIds: [ctx.assets.hat.id],
+        themeIds: [ctx.themes.winter.id],
+        tagNames: ['GroupOnlyTag'],
+      },
+    });
+
+    const querySpy = vi.spyOn(ctx.vault, 'query');
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
+
+    // Before initialize (no active Vault): returns empty picker result with zero IPC
+    const emptyResult = await store.queryAssetPicker({ filter: { kind: 'all' } });
+    expect(emptyResult).toEqual({ scopedTags: [], effectiveTagIds: [], items: [] });
+    expect(querySpy).not.toHaveBeenCalled();
+
+    await store.initialize();
+    querySpy.mockClear();
+
+    const decorTag = store.tags.find((t) => t.name === 'Decor')!;
+    const groupOnlyTag = store.tags.find((t) => t.name === 'GroupOnlyTag')!;
+
+    // 1. includeGroups: true under Winter -> returns both standalone Asset + Asset Group and combined Tags
+    const withGroups = await store.queryAssetPicker({
+      filter: { kind: 'theme', themeId: ctx.themes.winter.id },
+      includeGroups: true,
+    });
+    expect(withGroups.scopedTags.map((t) => t.name)).toContain('Decor');
+    expect(withGroups.scopedTags.map((t) => t.name)).toContain('GroupOnlyTag');
+    expect(withGroups.items.some((i) => i.itemKind === 'group' && i.group.id === group.id)).toBe(
+      true
+    );
+    expect(
+      withGroups.items.some((i) => i.itemKind === 'asset' && i.asset.id === ctx.assets.banner.id)
+    ).toBe(true);
+
+    // 2. includeGroups: false under Winter -> excludes Asset Groups and Group-only Tags
+    const standaloneOnly = await store.queryAssetPicker({
+      filter: { kind: 'theme', themeId: ctx.themes.winter.id },
+      tagIds: [decorTag.id, groupOnlyTag.id],
+      includeGroups: false,
+    });
+    expect(standaloneOnly.scopedTags.map((t) => t.name)).toEqual(['Decor']);
+    expect(standaloneOnly.effectiveTagIds).toEqual([decorTag.id]);
+    expect(standaloneOnly.items).toHaveLength(1);
+    expect(standaloneOnly.items[0].itemKind).toBe('asset');
+
+    // 3. Stale Tag pruning when switching to Spring scope -> returns pruned effectiveTagIds & Spring items
+    const pruned = await store.queryAssetPicker({
+      filter: { kind: 'theme', themeId: ctx.themes.spring.id },
+      tagIds: [decorTag.id],
+      includeGroups: true,
+    });
+    expect(pruned.effectiveTagIds).toEqual([]);
+    expect(pruned.scopedTags.map((t) => t.name)).toEqual(['Worksheet']);
+    expect(pruned.items).toHaveLength(1);
+    expect(pruned.items[0].itemKind).toBe('asset');
+
+    // All three calls used getAssetPickerItems exclusively
+    expect(querySpy.mock.calls.map(([q]) => q.op)).toEqual([
+      'getAssetPickerItems',
+      'getAssetPickerItems',
+      'getAssetPickerItems',
+    ]);
+  });
 });
