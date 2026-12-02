@@ -3,16 +3,23 @@
     AlertCircle,
     AlertTriangle,
     BookOpen,
+    Check,
     ChevronRight,
     FileText,
+    GripVertical,
+    Image,
     Layers,
+    Trash2,
+    Ungroup,
     X,
   } from 'lucide-svelte';
   import { useAssetInspector, useVaultStore } from '$lib/context/appContext';
   import type { AssetGroup } from '$lib/types';
   import { formatAssetKindLabel } from '$lib/utils/assetDisplay';
+  import { createDragReorder } from '$lib/utils/dragReorder.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import AutosaveTitle from './AutosaveTitle.svelte';
+  import DeleteAssetGroupDialog from './DeleteAssetGroupDialog.svelte';
   import NotesEditor from './NotesEditor.svelte';
   import TagPicker from './TagPicker.svelte';
   import ThemePicker from './ThemePicker.svelte';
@@ -28,6 +35,24 @@
 
   let titleInputRef: AutosaveTitle | null = $state(null);
   let notesEditorRef: NotesEditor | null = $state(null);
+  let lastGroupId = $state<string | null>(null);
+  let deleteDialogOpen = $state(false);
+  let isUngrouping = $state(false);
+
+  const memberDrag = createDragReorder({
+    getIds: () => group.assets.map((m) => m.id),
+    onReorder: (nextIds) => inspector.reorderGroupMembers(group.id, nextIds),
+  });
+
+  // Reset transient drawer UI state when switching inspected groups
+  $effect(() => {
+    if (group.id !== lastGroupId) {
+      lastGroupId = group.id;
+      deleteDialogOpen = false;
+      isUngrouping = false;
+      memberDrag.reset();
+    }
+  });
 
   // Auto-focus title input when opening a newly created Asset Group
   $effect(() => {
@@ -57,7 +82,33 @@
     inspector.close();
   }
 
+  async function handleUngroup() {
+    if (isUngrouping) {
+      return;
+    }
+    titleInputRef?.cancelPending();
+    notesEditorRef?.cancelPending();
+    isUngrouping = true;
+    try {
+      await vaultStore.ungroupAssetGroup(group.id);
+    } finally {
+      isUngrouping = false;
+    }
+  }
+
+  async function handleConfirmDeleteGroup(deleteAssets: boolean) {
+    titleInputRef?.cancelPending();
+    notesEditorRef?.cancelPending();
+    const ok = await vaultStore.deleteAssetGroup(group.id, deleteAssets);
+    if (ok) {
+      deleteDialogOpen = false;
+    }
+  }
+
   function handleWindowKeydown(event: KeyboardEvent) {
+    if (deleteDialogOpen) {
+      return;
+    }
     if (event.key === 'Escape') {
       event.preventDefault();
       handleClose();
@@ -211,7 +262,30 @@
           <ul class="space-y-1.5" data-testid="group-inspector-members">
             {#each group.assets as member (member.id)}
               {@const memberHasNotes = member.notesMarkdown.trim().length > 0}
-              <li>
+              {@const isVisual = member.kind === 'image' || member.kind === 'pdf'}
+              {@const isExplicitCover = group.coverAssetId === member.id}
+              <li
+                data-testid="group-member-item-{member.id}"
+                draggable={true}
+                {...memberDrag.handlers(member.id)}
+                class="group/member flex items-center gap-2 rounded-xl border bg-white px-2.5 py-2 transition {memberDrag.isDropTarget(
+                  member.id
+                )
+                  ? 'border-indigo-400 ring-2 ring-indigo-300/70'
+                  : 'border-slate-200/80 hover:border-indigo-300 hover:bg-indigo-50/20'} {memberDrag.isDragging(
+                  member.id
+                )
+                  ? 'opacity-50'
+                  : ''}"
+              >
+                <span
+                  aria-hidden="true"
+                  title="Drag to reorder"
+                  class="shrink-0 cursor-grab text-slate-300 transition group-hover/member:text-slate-500 active:cursor-grabbing"
+                >
+                  <GripVertical class="h-3.5 w-3.5" />
+                </span>
+
                 <button
                   type="button"
                   aria-label="Inspect {member.title}"
@@ -220,48 +294,84 @@
                     notesEditorRef?.flush();
                     void inspector.inspectGroupMember(member);
                   }}
-                  class="flex w-full items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-white px-3 py-2 text-left transition hover:border-indigo-300 hover:bg-indigo-50/30"
+                  class="flex min-w-0 flex-1 items-center gap-2.5 text-left focus:outline-none"
                 >
-                  <div class="flex min-w-0 flex-1 items-center gap-2.5">
-                    <div class="h-9 w-9 shrink-0 overflow-hidden rounded-lg">
-                      <AssetThumbnail
-                        asset={member}
-                        resolveAssetUrl={(rel) => vaultStore.resolveAssetUrl(rel)}
-                        variant="tile"
-                        maxWidth={96}
-                      />
-                    </div>
-                    <div class="min-w-0 flex-1">
-                      <div class="flex items-center gap-1.5">
-                        <span class="truncate text-xs font-semibold text-slate-900">
-                          {member.title}
-                        </span>
+                  <div class="h-9 w-9 shrink-0 overflow-hidden rounded-lg">
+                    <AssetThumbnail
+                      asset={member}
+                      resolveAssetUrl={(rel) => vaultStore.resolveAssetUrl(rel)}
+                      variant="tile"
+                      maxWidth={96}
+                    />
+                  </div>
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-1.5">
+                      <span class="truncate text-xs font-semibold text-slate-900">
+                        {member.title}
+                      </span>
+                      <span
+                        class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-600"
+                      >
+                        {formatAssetKindLabel(member.kind)}
+                      </span>
+                      {#if memberHasNotes}
                         <span
-                          class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-600"
+                          title="Has notes"
+                          class="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-amber-200/70"
                         >
-                          {formatAssetKindLabel(member.kind)}
+                          <FileText class="h-2.5 w-2.5" />
                         </span>
-                        {#if memberHasNotes}
-                          <span
-                            title="Has notes"
-                            class="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-amber-200/70"
-                          >
-                            <FileText class="h-2.5 w-2.5" />
-                          </span>
-                        {/if}
-                        {#if member.isMissing}
-                          <span
-                            class="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800"
-                          >
-                            <AlertTriangle class="h-2.5 w-2.5" />
-                            <span>Missing</span>
-                          </span>
-                        {/if}
-                      </div>
+                      {/if}
+                      {#if member.isMissing}
+                        <span
+                          class="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800"
+                        >
+                          <AlertTriangle class="h-2.5 w-2.5" />
+                          <span>Missing</span>
+                        </span>
+                      {/if}
                     </div>
                   </div>
-                  <ChevronRight class="h-4 w-4 shrink-0 text-slate-400" />
+                  <ChevronRight class="h-4 w-4 shrink-0 text-slate-300 transition group-hover/member:text-slate-500" />
                 </button>
+
+                <div class="flex shrink-0 items-center gap-1">
+                  {#if isVisual && !member.isMissing}
+                    {#if isExplicitCover}
+                      <button
+                        type="button"
+                        aria-label="Clear cover for {member.title}"
+                        title="Current group cover — click to clear"
+                        onclick={() => void inspector.setGroupCover(group.id, null)}
+                        class="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200/80 transition hover:bg-emerald-100"
+                      >
+                        <Check class="h-3 w-3" />
+                        <span>Cover</span>
+                      </button>
+                    {:else}
+                      <button
+                        type="button"
+                        aria-label="Set {member.title} as cover"
+                        title="Set as group cover"
+                        onclick={() => void inspector.setGroupCover(group.id, member.id)}
+                        class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] font-medium text-slate-600 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+                      >
+                        <Image class="h-3 w-3" />
+                        <span>Set cover</span>
+                      </button>
+                    {/if}
+                  {/if}
+
+                  <button
+                    type="button"
+                    aria-label="Remove {member.title} from group"
+                    title="Remove from group"
+                    onclick={() => void inspector.removeMemberFromGroup(group.id, member.id)}
+                    class="rounded-md p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
+                  >
+                    <X class="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </li>
             {/each}
           </ul>
@@ -314,7 +424,28 @@
     </div>
 
     <!-- Drawer footer -->
-    <footer class="flex items-center justify-end border-t border-slate-200 bg-slate-50/70 px-5 py-3">
+    <footer class="flex items-center justify-between gap-2 border-t border-slate-200 bg-slate-50/70 px-5 py-3">
+      <div class="flex items-center gap-1.5">
+        <button
+          type="button"
+          disabled={isUngrouping}
+          onclick={() => void handleUngroup()}
+          class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+        >
+          <Ungroup class="h-3.5 w-3.5" />
+          <span>{isUngrouping ? 'Ungrouping…' : 'Ungroup'}</span>
+        </button>
+
+        <button
+          type="button"
+          onclick={() => (deleteDialogOpen = true)}
+          class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-50 hover:text-rose-700"
+        >
+          <Trash2 class="h-3.5 w-3.5" />
+          <span>Delete Asset Group</span>
+        </button>
+      </div>
+
       <button
         type="button"
         onclick={handleClose}
@@ -325,3 +456,14 @@
     </footer>
   </div>
 </div>
+
+{#if deleteDialogOpen}
+  <DeleteAssetGroupDialog
+    {group}
+    affectedLessons={inspector.groupLessons}
+    isLoadingLessons={inspector.isLoadingGroupLessons}
+    onUngroupAndKeep={() => handleConfirmDeleteGroup(false)}
+    onDeleteGroupAndAssets={() => handleConfirmDeleteGroup(true)}
+    onClose={() => (deleteDialogOpen = false)}
+  />
+{/if}

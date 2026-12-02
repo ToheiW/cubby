@@ -60,4 +60,40 @@ impl VaultSession {
     ) -> Result<AssetGroup, VaultError> {
         self.with_vault_mut(|vault| vault.detach_tag_from_asset_group(group_id, tag_id))
     }
+
+    pub(super) fn reorder_asset_group_members(
+        &self,
+        group_id: &str,
+        ordered_ids: &[String],
+    ) -> Result<AssetGroup, VaultError> {
+        self.with_vault_mut(|vault| vault.reorder_asset_group_members(group_id, ordered_ids))
+    }
+
+    pub(super) fn set_asset_group_cover(
+        &self,
+        group_id: &str,
+        asset_id: Option<&str>,
+    ) -> Result<AssetGroup, VaultError> {
+        self.with_vault(|vault| vault.set_asset_group_cover(group_id, asset_id))
+    }
+
+    pub(super) fn remove_asset_from_group(
+        &self,
+        group_id: &str,
+        asset_id: &str,
+    ) -> Result<AssetGroup, VaultError> {
+        self.with_vault_mut(|vault| vault.remove_asset_from_group(group_id, asset_id))
+    }
+
+    pub(super) fn ungroup_asset_group(&self, group_id: &str) -> Result<(), VaultError> {
+        self.with_vault_mut(|vault| vault.ungroup_asset_group(group_id))
+    }
+
+    pub(super) fn delete_asset_group(
+        &self,
+        group_id: &str,
+        delete_assets: bool,
+    ) -> Result<(), VaultError> {
+        self.with_vault_mut(|vault| vault.delete_asset_group(group_id, delete_assets))
+    }
 }

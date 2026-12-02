@@ -951,12 +951,51 @@ export class VaultStore {
     }
   }
 
+  async listAssetGroupLessons(groupId: string): Promise<LessonSummary[]> {
+    try {
+      return await this.vault.query({ op: 'listAssetGroupLessons', groupId });
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return [];
+    }
+  }
+
   async deleteAsset(assetId: string): Promise<boolean> {
     this.errorMessage = null;
     try {
       await this.vault.mutate({ op: 'deleteAsset', assetId });
       if (this.selectedAssetIds.includes(assetId)) {
         this.selectedAssetIds = this.selectedAssetIds.filter((id) => id !== assetId);
+      }
+      await this.syncSnapshot();
+      return true;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return false;
+    }
+  }
+
+  async ungroupAssetGroup(groupId: string): Promise<boolean> {
+    this.errorMessage = null;
+    try {
+      await this.vault.mutate({ op: 'ungroupAssetGroup', groupId });
+      if (this.selectedAssetGroupIds.includes(groupId)) {
+        this.selectedAssetGroupIds = this.selectedAssetGroupIds.filter((id) => id !== groupId);
+      }
+      await this.syncSnapshot();
+      return true;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return false;
+    }
+  }
+
+  async deleteAssetGroup(groupId: string, deleteAssets: boolean): Promise<boolean> {
+    this.errorMessage = null;
+    try {
+      await this.vault.mutate({ op: 'deleteAssetGroup', groupId, deleteAssets });
+      if (this.selectedAssetGroupIds.includes(groupId)) {
+        this.selectedAssetGroupIds = this.selectedAssetGroupIds.filter((id) => id !== groupId);
       }
       await this.syncSnapshot();
       return true;
