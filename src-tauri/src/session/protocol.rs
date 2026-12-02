@@ -392,7 +392,7 @@ pub enum VaultMutation {
         asset_id: String,
     },
 
-    // Asset Groups (5)
+    // Asset Groups (10)
     #[serde(rename_all = "camelCase")]
     CreateAssetGroup {
         #[serde(default)]
@@ -422,6 +422,32 @@ pub enum VaultMutation {
     AddAssetsToGroup {
         group_id: String,
         asset_ids: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReorderAssetGroupMembers {
+        group_id: String,
+        ordered_ids: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetAssetGroupCover {
+        group_id: String,
+        #[serde(default)]
+        #[specta(optional)]
+        asset_id: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    RemoveAssetFromGroup {
+        group_id: String,
+        asset_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    UngroupAssetGroup {
+        group_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteAssetGroup {
+        group_id: String,
+        delete_assets: bool,
     },
 
     // Bundle (1)
@@ -552,7 +578,7 @@ pub enum VaultMutationReply {
         data: (),
     },
 
-    // Asset Groups (5)
+    // Asset Groups (10)
     #[serde(rename_all = "camelCase")]
     CreateAssetGroup {
         data: AssetGroup,
@@ -576,6 +602,26 @@ pub enum VaultMutationReply {
     #[serde(rename_all = "camelCase")]
     AddAssetsToGroup {
         data: AssetGroup,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReorderAssetGroupMembers {
+        data: AssetGroup,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetAssetGroupCover {
+        data: AssetGroup,
+    },
+    #[serde(rename_all = "camelCase")]
+    RemoveAssetFromGroup {
+        data: AssetGroup,
+    },
+    #[serde(rename_all = "camelCase")]
+    UngroupAssetGroup {
+        data: (),
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteAssetGroup {
+        data: (),
     },
 
     // Bundle (1)

@@ -1,5 +1,5 @@
 import type { VaultClient } from '$lib/adapter/vaultClient';
-import { formatError } from '$lib/store/storeUtils';
+import { formatError, reorderByIds } from '$lib/store/storeUtils';
 import type {
   Asset,
   AssetGroup,
@@ -214,6 +214,61 @@ export class AssetInspector {
         op: 'detachTagFromAssetGroup',
         groupId,
         tagId,
+      })
+    );
+  }
+
+  async reorderGroupMembers(groupId: string, orderedIds: string[]): Promise<boolean> {
+    this.saveError = null;
+    this.isSaving = true;
+    const previousAssets =
+      this.group?.id === groupId ? [...this.group.assets] : null;
+
+    if (this.group?.id === groupId) {
+      this.group = {
+        ...this.group,
+        assets: reorderByIds(this.group.assets, orderedIds),
+      };
+    }
+
+    try {
+      await this.deps.vault.mutate({
+        op: 'reorderAssetGroupMembers',
+        groupId,
+        orderedIds,
+      });
+      await this.deps.syncSnapshot();
+      return true;
+    } catch (err) {
+      if (this.group?.id === groupId && previousAssets) {
+        this.group = {
+          ...this.group,
+          assets: previousAssets,
+        };
+      }
+      this.saveError = formatError(err);
+      return false;
+    } finally {
+      this.isSaving = false;
+    }
+  }
+
+  setGroupCover(groupId: string, assetId: string | null): Promise<AssetGroup | null> {
+    return this.runGroupMutation(() =>
+      this.deps.vault.mutate({
+        op: 'setAssetGroupCover',
+        groupId,
+        assetId,
+      })
+    );
+  }
+
+  removeMemberFromGroup(groupId: string, assetId: string): Promise<AssetGroup | null> {
+    return this.runGroupMutation(() =>
+      this.deps.vault.mutate({
+        op: 'removeAssetFromGroup',
+        groupId,
+        assetId,
       })
     );
   }

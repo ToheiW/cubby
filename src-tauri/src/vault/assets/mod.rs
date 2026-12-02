@@ -979,6 +979,12 @@ impl Vault {
                 params![now, lesson_id],
             )?;
         }
+        if let Some(ref group_id) = existing.group_id {
+            tx.execute(
+                "UPDATE asset_groups SET updated_at = ?1 WHERE id = ?2",
+                params![now, group_id],
+            )?;
+        }
         tx.commit()?;
 
         Ok(())

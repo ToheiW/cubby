@@ -231,6 +231,27 @@ impl VaultSession {
             } => self
                 .add_assets_to_group(&group_id, &asset_ids)
                 .map(|data| VaultMutationReply::AddAssetsToGroup { data }),
+            VaultMutation::ReorderAssetGroupMembers {
+                group_id,
+                ordered_ids,
+            } => self
+                .reorder_asset_group_members(&group_id, &ordered_ids)
+                .map(|data| VaultMutationReply::ReorderAssetGroupMembers { data }),
+            VaultMutation::SetAssetGroupCover { group_id, asset_id } => self
+                .set_asset_group_cover(&group_id, asset_id.as_deref())
+                .map(|data| VaultMutationReply::SetAssetGroupCover { data }),
+            VaultMutation::RemoveAssetFromGroup { group_id, asset_id } => self
+                .remove_asset_from_group(&group_id, &asset_id)
+                .map(|data| VaultMutationReply::RemoveAssetFromGroup { data }),
+            VaultMutation::UngroupAssetGroup { group_id } => self
+                .ungroup_asset_group(&group_id)
+                .map(|data| VaultMutationReply::UngroupAssetGroup { data }),
+            VaultMutation::DeleteAssetGroup {
+                group_id,
+                delete_assets,
+            } => self
+                .delete_asset_group(&group_id, delete_assets)
+                .map(|data| VaultMutationReply::DeleteAssetGroup { data }),
 
             VaultMutation::ExportBundleZip { lesson_ids } => self
                 .export_bundle_zip(&lesson_ids)

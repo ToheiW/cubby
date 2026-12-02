@@ -17,6 +17,7 @@
     onInspectAsset: (asset: Asset) => void;
     onInspectGroup: (group: AssetGroup) => void;
     onRequestDeleteAsset: (asset: Asset) => void;
+    onRequestDeleteGroup: (group: AssetGroup) => void;
   }
 
   let {
@@ -30,6 +31,7 @@
     onInspectAsset,
     onInspectGroup,
     onRequestDeleteAsset,
+    onRequestDeleteGroup,
   }: Props = $props();
 
   const themeById = $derived(new Map(themes.map((t) => [t.id, t])));
@@ -349,6 +351,16 @@
                 ? 'Unused'
                 : `${lessonCount} ${lessonCount === 1 ? 'Lesson' : 'Lessons'}`}
             </span>
+
+            <button
+              type="button"
+              aria-label="Delete {group.title}"
+              title="Delete Asset Group"
+              onclick={() => onRequestDeleteGroup(group)}
+              class="rounded-md p-1 text-slate-400 opacity-0 transition hover:bg-rose-50 hover:text-rose-600 focus:opacity-100 group-hover:opacity-100"
+            >
+              <Trash2 class="h-3.5 w-3.5" />
+            </button>
           </div>
         </article>
       </div>
