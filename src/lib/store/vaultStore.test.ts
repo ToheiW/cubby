@@ -33,6 +33,47 @@ async function createSecondaryVault(
   return refreshed;
 }
 
+function wrapVaultSnapshotControl(client: VaultClient) {
+  const queryOps: string[] = [];
+  const snapshotGates: Array<() => void> = [];
+  let holdNextSnapshots = 0;
+  let failNextSnapshot: string | null = null;
+
+  const vault: VaultClient = {
+    session: (cmd) => client.session(cmd),
+    mutate: (m) => client.mutate(m),
+    query: async (q) => {
+      queryOps.push(q.op);
+      if (q.op === 'getVaultSnapshot' && failNextSnapshot) {
+        const msg = failNextSnapshot;
+        failNextSnapshot = null;
+        throw new Error(msg);
+      }
+      if (q.op === 'getVaultSnapshot' && holdNextSnapshots > 0) {
+        holdNextSnapshots -= 1;
+        const gate = new Promise<void>((resolve) => {
+          snapshotGates.push(resolve);
+        });
+        const [result] = await Promise.all([client.query(q), gate]);
+        return result;
+      }
+      return client.query(q);
+    },
+  };
+
+  return {
+    vault,
+    queryOps,
+    snapshotGates,
+    holdSnapshots(count: number) {
+      holdNextSnapshots = count;
+    },
+    failNext(message: string) {
+      failNextSnapshot = message;
+    },
+  };
+}
+
 describe('VaultStore', () => {
   it('shows the vault picker on first launch when no vault is saved', async () => {
     const ctx = await createTestVault({ createVault: false });
@@ -2365,60 +2406,101 @@ describe('VaultStore', () => {
     expect(store.inspector.saveError).toBeNull();
   });
 
-  it('supersedes a slower in-flight inspector.open() listAssetLessons reply when a fresher snapshot applies', async () => {
+  it('converges inspector.open onto getVaultSnapshot, refreshes live disk isMissing/sizeBytes, auto-closes deleted Assets, routes faults to saveError, and handles overlapping opens', async () => {
     const ctx = await createTestVault({
-      vaultName: 'InspectorRaceVault',
+      vaultName: 'InspectorSnapshotVault',
       seed: {
         lessons: [{ key: 'l1', title: 'Rhythm Circle' }],
-        textAssets: [{ key: 'a1', title: 'Warmup Chant', notesMarkdown: 'Clap along' }],
+        fileAssets: [
+          {
+            key: 'poster',
+            filename: 'poster.png',
+            title: 'Classroom Poster',
+            sizeBytes: 1024,
+            lessonKey: 'l1',
+          },
+          {
+            key: 'worksheet',
+            filename: 'sheet.pdf',
+            title: 'Counting Sheet',
+            sizeBytes: 2048,
+          },
+        ],
       },
     });
 
-    let releaseListLessons: (() => void) | null = null;
-    let notifyListLessonsFetched: (() => void) | null = null;
-    const listLessonsFetched = new Promise<void>((resolve) => {
-      notifyListLessonsFetched = resolve;
-    });
-    let holdNextListLessons = false;
+    const ctrl = wrapVaultSnapshotControl(ctx.vault);
 
-    const gatedVault: VaultClient = {
-      session: (cmd) => ctx.vault.session(cmd),
-      mutate: (m) => ctx.vault.mutate(m),
-      query: async (q) => {
-        if (q.op === 'listAssetLessons' && holdNextListLessons) {
-          holdNextListLessons = false;
-          const staleResult = await ctx.vault.query(q);
-          notifyListLessonsFetched?.();
-          await new Promise<void>((resolve) => {
-            releaseListLessons = resolve;
-          });
-          return staleResult;
-        }
-        return ctx.vault.query(q);
-      },
-    };
-
-    const store = createVaultStore({ vault: gatedVault, shell: ctx.shell });
+    const store = createVaultStore({ vault: ctrl.vault, shell: ctx.shell });
     await store.initialize();
 
-    const a1 = store.assets.find((a) => a.id === ctx.assets.a1.id)!;
+    const cachedPoster = store.assets.find((a) => a.id === ctx.assets.poster.id)!;
+    const cachedSheet = store.assets.find((a) => a.id === ctx.assets.worksheet.id)!;
+    expect(cachedPoster.isMissing).toBe(false);
+    expect(cachedSheet.sizeBytes).toBe(2048);
 
-    // Start inspector.open() while a1 is unlinked; hold its listAssetLessons reply after it reads []
-    holdNextListLessons = true;
-    const openPromise = store.inspector.open(a1);
-    await listLessonsFetched;
-    expect(store.inspector.asset?.id).toBe(a1.id);
+    // 1. Unlink poster on disk after initial load; opening Inspector stages preview + loading,
+    // then hydrates live isMissing=true & linked Lessons in 1 getVaultSnapshot (zero listAssetLessons)
+    const posterDiskPath = path.join(ctx.vaultInfo!.path, cachedPoster.relativePath!);
+    fs.unlinkSync(posterDiskPath);
+
+    ctrl.queryOps.length = 0;
+    ctrl.holdSnapshots(1);
+    const openPosterPromise = store.inspector.open(cachedPoster);
+    expect(store.inspector.asset?.id).toBe(cachedPoster.id);
+    expect(store.inspector.isLoadingLessons).toBe(true);
+    expect(store.inspector.lessons).toEqual([]);
+
+    expect(ctrl.snapshotGates).toHaveLength(1);
+    ctrl.snapshotGates.shift()!();
+    await openPosterPromise;
+
+    expect(ctrl.queryOps).toEqual(['getVaultSnapshot']);
+    expect(store.inspector.isLoadingLessons).toBe(false);
+    expect(store.inspector.asset?.isMissing).toBe(true);
+    expect(store.inspector.lessons.map((l) => l.id)).toEqual([ctx.lessons.l1.id]);
+
+    // 2. Grow worksheet file externally on disk; opening Inspector refreshes sizeBytes
+    const sheetDiskPath = path.join(ctx.vaultInfo!.path, cachedSheet.relativePath!);
+    fs.writeFileSync(sheetDiskPath, new Uint8Array(4096));
+    await store.inspector.open(cachedSheet);
+    expect(store.inspector.asset?.sizeBytes).toBe(4096);
+    expect(store.assets.find((a) => a.id === cachedSheet.id)?.sizeBytes).toBe(4096);
+
+    // 3. Overlapping rapid opens: older snapshot resolving first must NOT clear isLoadingLessons
+    // while the newer open's snapshot is still in flight
+    ctrl.holdSnapshots(2);
+    const firstOpen = store.inspector.open(cachedPoster);
+    const secondOpen = store.inspector.open(cachedSheet);
+    expect(store.inspector.asset?.id).toBe(cachedSheet.id);
+    expect(store.inspector.isLoadingLessons).toBe(true);
+    expect(ctrl.snapshotGates).toHaveLength(2);
+
+    // Release older snapshot first -> superseded, must keep isLoadingLessons true and asset = cachedSheet
+    ctrl.snapshotGates.shift()!();
+    await firstOpen;
+    expect(store.inspector.asset?.id).toBe(cachedSheet.id);
     expect(store.inspector.isLoadingLessons).toBe(true);
 
-    // Link a1 to l1 -> syncSnapshot() applies fresher inspectedAssetLessons ([l1])
-    await store.linkAssetsToLesson(ctx.lessons.l1.id, [a1.id]);
-    expect(store.inspector.lessons.map((l) => l.id)).toEqual([ctx.lessons.l1.id]);
+    // Release newer snapshot -> settles cleanly
+    ctrl.snapshotGates.shift()!();
+    await secondOpen;
+    expect(store.inspector.asset?.id).toBe(cachedSheet.id);
     expect(store.inspector.isLoadingLessons).toBe(false);
 
-    // Release the slower stale listAssetLessons reply ([]) -> must NOT overwrite fresher snapshot data
-    releaseListLessons!();
-    await openPromise;
-    expect(store.inspector.lessons.map((l) => l.id)).toEqual([ctx.lessons.l1.id]);
+    // 4. Transport fault on inspector.open routes exclusively to inspector.saveError
+    ctrl.failNext('Inspector snapshot failed');
+    await store.inspector.open(cachedPoster);
+    expect(store.inspector.saveError).toContain('Inspector snapshot failed');
+    expect(store.inspector.isLoadingLessons).toBe(false);
+    expect(store.inspector.lessons).toEqual([]);
+    expect(store.errorMessage).toBeNull();
+
+    // 5. Opening an externally deleted Asset auto-closes the Inspector drawer
+    await ctx.bridge.mutate({ op: 'deleteAsset', assetId: cachedSheet.id });
+    await store.inspector.open(cachedSheet);
+    expect(store.inspector.asset).toBeNull();
+    expect(store.inspector.lessons).toEqual([]);
     expect(store.inspector.isLoadingLessons).toBe(false);
   });
 
@@ -2480,7 +2562,7 @@ describe('VaultStore', () => {
     const linkPromise = store.linkAssetsToLesson(l1.id, [ctx.assets.bigPdf.id]);
     await snapshotStarted;
 
-    // Reorder the Bundle queue while the snapshot is in flight (bumps _version without calling refreshEstimate)
+    // Reorder the Bundle queue synchronously while the snapshot is in flight
     store.bundle.reorder([l2.id, l1.id]);
 
     // Release snapshot -> reordered order is preserved AND estimate updates to include the 2 MB asset
@@ -2491,5 +2573,154 @@ describe('VaultStore', () => {
     expect(store.bundle.items[1]?.coverAsset?.id).toBe(ctx.assets.bigPdf.id);
     expect(store.bundle.estimate.assetCount).toBe(1);
     expect(store.bundle.estimate.totalBytes).toBeGreaterThanOrEqual(bytesBefore + 2 * MB);
+  });
+
+  it('converges openLesson onto getVaultSnapshot, handles missing Lessons without error, and routes transport faults cleanly', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'OpenLessonSyncVault',
+      seed: {
+        themes: [{ key: 'music', name: 'Music', icon: 'music', color: 'amber' }],
+        lessons: [
+          { key: 'l1', title: 'Rhythm Circle', themeKeys: ['music'], props: ['Drums'] },
+          { key: 'l2', title: 'Bell Choir', themeKeys: ['music'] },
+        ],
+      },
+    });
+
+    const ctrl = wrapVaultSnapshotControl(ctx.vault);
+
+    const store = createVaultStore({ vault: ctrl.vault, shell: ctx.shell });
+    await store.initialize();
+    ctrl.queryOps.length = 0;
+
+    // 1. openLesson issues getVaultSnapshot exclusively (zero getLesson calls)
+    const opened = await store.openLesson(ctx.lessons.l1.id);
+    expect(opened?.id).toBe(ctx.lessons.l1.id);
+    expect(opened?.props.map((p) => p.label)).toEqual(['Drums']);
+    expect(store.activeLesson?.id).toBe(ctx.lessons.l1.id);
+    expect(ctrl.queryOps).toEqual(['getVaultSnapshot']);
+
+    // 2. Opening an externally deleted Lesson resolves to null, refreshes store.lessons, and leaves errorMessage null
+    await ctx.bridge.mutate({ op: 'deleteLesson', id: ctx.lessons.l2.id });
+    ctrl.queryOps.length = 0;
+    const missing = await store.openLesson(ctx.lessons.l2.id);
+    expect(missing).toBeNull();
+    expect(store.activeLesson).toBeNull();
+    expect(store.errorMessage).toBeNull();
+    expect(store.lessons.map((l) => l.id)).toEqual([ctx.lessons.l1.id]);
+    expect(ctrl.queryOps).toEqual(['getVaultSnapshot']);
+
+    // 3. Re-open l1, then trigger a snapshot transport fault on openLesson('unknown-id'):
+    // routes to errorMessage and restores activeLessonId so subsequent snapshots keep l1 open
+    await store.openLesson(ctx.lessons.l1.id);
+    expect(store.activeLesson?.id).toBe(ctx.lessons.l1.id);
+
+    ctrl.failNext('Snapshot transport failed');
+    const failed = await store.openLesson('nonexistent-lesson-id');
+    expect(failed).toBeNull();
+    expect(store.errorMessage).toContain('Snapshot transport failed');
+    expect(store.activeLesson?.id).toBe(ctx.lessons.l1.id);
+
+    // Subsequent snapshot should keep l1 open (proving activeLessonId was restored)
+    await store.setAssetFilterKind('text');
+    expect(store.activeLesson?.id).toBe(ctx.lessons.l1.id);
+  });
+
+  it('converges BundleQueue membership edits onto getVaultSnapshot, empties synchronously with zero IPC, routes faults to exportError, and handles overlapping toggles', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'BundleSnapshotVault',
+      seed: {
+        lessons: [
+          { key: 'l1', title: 'Lesson One' },
+          { key: 'l2', title: 'Lesson Two' },
+        ],
+        fileAssets: [
+          {
+            key: 'a1',
+            filename: 'one.pdf',
+            sizeBytes: 100_000,
+            lessonKey: 'l1',
+          },
+          {
+            key: 'a2',
+            filename: 'two.pdf',
+            sizeBytes: 250_000,
+            lessonKey: 'l2',
+          },
+        ],
+      },
+    });
+
+    const ctrl = wrapVaultSnapshotControl(ctx.vault);
+
+    const store = createVaultStore({ vault: ctrl.vault, shell: ctx.shell });
+    await store.initialize();
+    expect('refreshEstimate' in store.bundle).toBe(false);
+
+    const l1 = store.lessons.find((l) => l.id === ctx.lessons.l1.id)!;
+    const l2 = store.lessons.find((l) => l.id === ctx.lessons.l2.id)!;
+
+    // 1. toggleLesson stages item + isEstimating immediately and uses getVaultSnapshot exclusively
+    ctrl.queryOps.length = 0;
+    ctrl.holdSnapshots(1);
+    const addL1Promise = store.bundle.toggleLesson(l1);
+    expect(store.bundle.items.map((l) => l.id)).toEqual([l1.id]);
+    expect(store.bundle.isEstimating).toBe(true);
+    expect(ctrl.snapshotGates).toHaveLength(1);
+    ctrl.snapshotGates.shift()!();
+    await addL1Promise;
+
+    expect(ctrl.queryOps).toEqual(['getVaultSnapshot']);
+    expect(store.bundle.isEstimating).toBe(false);
+    expect(store.bundle.estimate.assetCount).toBe(1);
+    expect(store.bundle.estimate.totalBytes).toBeGreaterThanOrEqual(100_000);
+
+    // 2. Overlapping rapid toggles: older snapshot resolving first must NOT clear isEstimating early
+    ctrl.queryOps.length = 0;
+    ctrl.holdSnapshots(2);
+    const addL2Promise = store.bundle.toggleLesson(l2);
+    const removeL1Promise = store.bundle.removeLesson(l1.id);
+    expect(store.bundle.items.map((l) => l.id)).toEqual([l2.id]);
+    expect(store.bundle.isEstimating).toBe(true);
+    expect(ctrl.snapshotGates).toHaveLength(2);
+
+    // Release older snapshot first -> superseded, isEstimating stays true
+    ctrl.snapshotGates.shift()!();
+    await addL2Promise;
+    expect(store.bundle.isEstimating).toBe(true);
+
+    // Release newer snapshot -> settles cleanly with l2 estimate
+    ctrl.snapshotGates.shift()!();
+    await removeL1Promise;
+    expect(ctrl.queryOps).toEqual(['getVaultSnapshot', 'getVaultSnapshot']);
+    expect(store.bundle.isEstimating).toBe(false);
+    expect(store.bundle.items.map((l) => l.id)).toEqual([l2.id]);
+    expect(store.bundle.estimate.totalBytes).toBeGreaterThanOrEqual(250_000);
+
+    // 3. Transport fault on toggleLesson routes exclusively to bundle.exportError
+    ctrl.failNext('Bundle snapshot failed');
+    await store.bundle.toggleLesson(l1);
+    expect(store.bundle.exportError).toContain('Bundle snapshot failed');
+    expect(store.bundle.isEstimating).toBe(false);
+    expect(store.errorMessage).toBeNull();
+
+    // 4. Removing the final Lesson or clearing the Bundle resets synchronously with ZERO IPC queries
+    await store.bundle.removeLesson(l2.id);
+    expect(store.bundle.items.map((l) => l.id)).toEqual([l1.id]);
+
+    ctrl.queryOps.length = 0;
+    await store.bundle.removeLesson(l1.id);
+    expect(ctrl.queryOps).toEqual([]);
+    expect(store.bundle.items).toEqual([]);
+    expect(store.bundle.estimate).toEqual({ totalBytes: 0, assetCount: 0, missingAssets: [] });
+    expect(store.bundle.isEstimating).toBe(false);
+
+    await store.bundle.toggleLesson(l1);
+    ctrl.queryOps.length = 0;
+    store.bundle.clear();
+    expect(ctrl.queryOps).toEqual([]);
+    expect(store.bundle.items).toEqual([]);
+    expect(store.bundle.estimate).toEqual({ totalBytes: 0, assetCount: 0, missingAssets: [] });
+    expect(store.bundle.isEstimating).toBe(false);
   });
 });

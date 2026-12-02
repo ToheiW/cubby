@@ -15,37 +15,20 @@ export class AssetInspector {
   saveError = $state<string | null>(null);
   isSaving = $state(false);
 
-  private _version = 0;
-  private inspectRequestId = 0;
-
   constructor(private readonly deps: AssetInspectorDeps) {}
-
-  get version(): number {
-    return this._version;
-  }
 
   async open(asset: Asset): Promise<void> {
     this.saveError = null;
-    this._version += 1;
     this.asset = asset;
-    const reqId = ++this.inspectRequestId;
+    this.lessons = [];
     this.isLoadingLessons = true;
     try {
-      const usedIn = await this.deps.vault.query({
-        op: 'listAssetLessons',
-        assetId: asset.id,
-      });
-      if (reqId === this.inspectRequestId) {
-        this.lessons = usedIn;
-      }
+      await this.deps.syncSnapshot();
     } catch (err) {
-      if (reqId === this.inspectRequestId) {
+      if (this.asset?.id === asset.id) {
         this.lessons = [];
-        this.saveError = formatError(err);
-      }
-    } finally {
-      if (reqId === this.inspectRequestId) {
         this.isLoadingLessons = false;
+        this.saveError = formatError(err);
       }
     }
   }
@@ -116,18 +99,13 @@ export class AssetInspector {
 
   applySnapshot(
     requestedAssetId: string | null,
-    requestedVersion: number,
     asset: Asset | null,
     lessons: LessonSummary[]
   ): void {
-    if (
-      this._version !== requestedVersion ||
-      (this.asset?.id ?? null) !== requestedAssetId
-    ) {
+    if ((this.asset?.id ?? null) !== requestedAssetId) {
       return;
     }
     if (asset) {
-      this.inspectRequestId += 1;
       this.asset = asset;
       this.lessons = lessons;
       this.isLoadingLessons = false;
@@ -137,8 +115,6 @@ export class AssetInspector {
   }
 
   reset(): void {
-    this.inspectRequestId += 1;
-    this._version += 1;
     this.asset = null;
     this.lessons = [];
     this.isLoadingLessons = false;

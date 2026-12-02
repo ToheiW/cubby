@@ -20,7 +20,7 @@ function emptyBundleEstimate(): BundleSizeEstimate {
 
 export interface BundleQueueDeps {
   vault: VaultClient;
-  hasActiveVault: () => boolean;
+  syncSnapshot: () => Promise<void>;
   getVaultGeneration: () => number;
 }
 
@@ -32,9 +32,6 @@ export class BundleQueue {
   isExporting = $state(false);
   lastExport = $state<BundleExportResult | null>(null);
   exportError = $state<string | null>(null);
-
-  private _version = 0;
-  private estimateRequestId = 0;
 
   lessonIds = $derived(this.items.map((lesson) => lesson.id));
 
@@ -51,24 +48,17 @@ export class BundleQueue {
 
   constructor(private readonly deps: BundleQueueDeps) {}
 
-  get version(): number {
-    return this._version;
-  }
-
   getSnapshotInputIds(): string[] {
     return [...this.lessonIds];
   }
 
   applySnapshot(
-    requestedVersion: number,
+    requestedIds: readonly string[],
     items: LessonSummary[],
-    estimate: BundleSizeEstimate,
-    requestedIds: readonly string[] = []
+    estimate: BundleSizeEstimate
   ): void {
-    if (this._version === requestedVersion) {
-      this.estimateRequestId += 1;
-      this.items = items;
-      this.estimate = estimate;
+    if (this.items.length === 0) {
+      this.estimate = emptyBundleEstimate();
       this.isEstimating = false;
       return;
     }
@@ -82,20 +72,16 @@ export class BundleQueue {
       .map((item) => refreshedById.get(item.id) ?? item);
     this.items = nextItems;
 
-    const sameMembership =
-      nextItems.length === items.length &&
-      nextItems.every((item) => refreshedById.has(item.id));
-    if (sameMembership && !this.isEstimating) {
-      this.estimateRequestId += 1;
+    if (nextItems.length === 0) {
+      this.estimate = emptyBundleEstimate();
+      this.isEstimating = false;
+    } else {
       this.estimate = estimate;
-    } else if (!this.isEstimating || deletedRequestedIds.size > 0) {
-      void this.refreshEstimate();
+      this.isEstimating = false;
     }
   }
 
   reset(): void {
-    this.estimateRequestId += 1;
-    this._version += 1;
     this.items = [];
     this.drawerOpen = false;
     this.estimate = emptyBundleEstimate();
@@ -113,30 +99,20 @@ export class BundleQueue {
     this.drawerOpen = open;
   }
 
-  async refreshEstimate(): Promise<void> {
-    const generation = this.deps.getVaultGeneration();
-    const requestId = ++this.estimateRequestId;
-    if (!this.deps.hasActiveVault() || this.items.length === 0) {
+  private async syncMembershipEstimate(): Promise<void> {
+    if (this.items.length === 0) {
       this.estimate = emptyBundleEstimate();
       this.isEstimating = false;
       return;
     }
 
+    const generation = this.deps.getVaultGeneration();
     this.isEstimating = true;
     try {
-      const estimate = await this.deps.vault.query({
-        op: 'estimateBundleSize',
-        lessonIds: this.items.map((item) => item.id),
-      });
-      if (generation === this.deps.getVaultGeneration() && requestId === this.estimateRequestId) {
-        this.estimate = estimate;
-      }
+      await this.deps.syncSnapshot();
     } catch (err) {
-      if (generation === this.deps.getVaultGeneration() && requestId === this.estimateRequestId) {
+      if (generation === this.deps.getVaultGeneration() && this.items.length > 0) {
         this.exportError = formatError(err);
-      }
-    } finally {
-      if (generation === this.deps.getVaultGeneration() && requestId === this.estimateRequestId) {
         this.isEstimating = false;
       }
     }
@@ -145,14 +121,13 @@ export class BundleQueue {
   async toggleLesson(lesson: LessonSummary): Promise<void> {
     this.exportError = null;
     this.lastExport = null;
-    this._version += 1;
     const exists = this.items.some((item) => item.id === lesson.id);
     if (exists) {
       this.items = this.items.filter((item) => item.id !== lesson.id);
     } else {
       this.items = [...this.items, { ...lesson }];
     }
-    await this.refreshEstimate();
+    await this.syncMembershipEstimate();
   }
 
   async removeLesson(lessonId: string): Promise<void> {
@@ -161,19 +136,15 @@ export class BundleQueue {
     if (!this.items.some((item) => item.id === lessonId)) {
       return;
     }
-    this._version += 1;
     this.items = this.items.filter((item) => item.id !== lessonId);
-    await this.refreshEstimate();
+    await this.syncMembershipEstimate();
   }
 
   reorder(orderedIds: string[]): void {
-    this._version += 1;
     this.items = reorderByIds(this.items, orderedIds);
   }
 
   clear(): void {
-    this.estimateRequestId += 1;
-    this._version += 1;
     this.items = [];
     this.estimate = emptyBundleEstimate();
     this.isEstimating = false;

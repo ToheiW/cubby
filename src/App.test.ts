@@ -721,6 +721,7 @@ describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
     const { container } = ctx.view;
 
     await user.click(await screen.findByText('Sound Safari'));
+    await screen.findByRole('textbox', { name: /learning aims & notes/i });
 
     const aimsSlot = container.querySelector('[data-slot="lesson-aims"]') as HTMLElement;
     expect(aimsSlot).not.toBeNull();
@@ -2957,5 +2958,40 @@ describe('Shared TagPicker & ThemePicker accessibility and dismissal ergonomics'
     const created = allAssets.find((a) => a.title === 'Snowflake Dance');
     expect(created).toBeDefined();
     expect(created?.tags.map((t) => t.name).sort()).toEqual(['Movement', 'Rhythm']);
+  });
+
+  it('surfaces the missing-file warning immediately in the Asset Inspector when a file Asset is unlinked on disk after initial render', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'MissingOnOpenVault',
+      seed: {
+        fileAssets: [
+          {
+            key: 'poster',
+            filename: 'poster.png',
+            title: 'Classroom Poster',
+            sizeBytes: 2048,
+          },
+        ],
+      },
+    });
+
+    await user.click(await screen.findByRole('tab', { name: /assets/i }));
+    const posterCard = await screen.findByText('Classroom Poster');
+
+    // Unlink the underlying file on disk AFTER the Assets grid has rendered
+    const posterDiskPath = path.join(ctx.vaultInfo!.path, ctx.assets.poster.relativePath!);
+    expect(fs.existsSync(posterDiskPath)).toBe(true);
+    fs.unlinkSync(posterDiskPath);
+
+    // Click the Asset to open the Asset Inspector drawer -> snapshot check immediately flags missing file
+    await user.click(posterCard);
+    const drawer = await screen.findByTestId('asset-inspector-drawer');
+    expect(await within(drawer).findByText('Missing file')).toBeInTheDocument();
+    expect(
+      within(drawer).getByText(/could not be found in your vault folder/i)
+    ).toBeInTheDocument();
+    expect(within(drawer).getByRole('button', { name: /open in default app/i })).toBeDisabled();
+    expect(within(drawer).getByRole('button', { name: /reveal in finder/i })).toBeDisabled();
   });
 });
