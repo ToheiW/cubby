@@ -1027,6 +1027,87 @@ describe('VaultStore', () => {
     expect(store.bundle.items[0].coverAsset?.filename).toBe('leaf2.png');
   });
 
+  it('estimates live Bundle size tiers and exports group subfolders with missing-file group context for Lessons linked to Asset Groups', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'GroupBundleVault',
+      exportDate: '2026-11-30',
+      seed: {
+        lessons: [{ key: 'winter', title: 'Winter Craft' }],
+        fileAssets: [
+          { key: 'body', filename: 'body.pdf', sizeBytes: 4096 },
+          { key: 'video', filename: 'craft_demo.mp4', sizeBytes: 120 * MB },
+          { key: 'missingHat', filename: 'hat_template.pdf', sizeBytes: 1024 },
+        ],
+        textAssets: [{ key: 'tips', title: 'Glue Tips', notesMarkdown: 'Use glue sticks.' }],
+      },
+    });
+
+    const group = await ctx.vault.mutate({
+      op: 'createAssetGroup',
+      input: {
+        title: 'Snowman Craft',
+        assetIds: [
+          ctx.assets.body.id,
+          ctx.assets.video.id,
+          ctx.assets.missingHat.id,
+          ctx.assets.tips.id,
+        ],
+      },
+    });
+    await ctx.vault.mutate({
+      op: 'updateAssetGroup',
+      input: {
+        id: group.id,
+        notesMarkdown: 'Pre-cut circles before class.',
+      },
+    });
+    await ctx.unlinkAssetFile(ctx.assets.missingHat);
+    await ctx.vault.mutate({
+      op: 'linkAssetGroupsToLesson',
+      lessonId: ctx.lessons.winter.id,
+      groupIds: [group.id],
+    });
+
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
+    await store.initialize();
+    await store.bundle.toggleLesson(store.lessons[0]);
+
+    expect(store.bundle.sizeTier).toBe('amber');
+    expect(store.bundle.estimate.assetCount).toBe(2);
+    expect(store.bundle.estimate.totalBytes).toBeGreaterThanOrEqual(120 * MB);
+    expect(store.bundle.estimate.missingAssets).toEqual([
+      {
+        lessonId: ctx.lessons.winter.id,
+        lessonTitle: 'Winter Craft',
+        assetGroupId: group.id,
+        assetGroupTitle: 'Snowman Craft',
+        assetId: ctx.assets.missingHat.id,
+        filename: 'hat_template.pdf',
+      },
+    ]);
+
+    const exported = await store.bundle.exportZip();
+    expect(exported).not.toBeNull();
+    expect(exported?.assetCount).toBe(2);
+    expect(exported?.missingAssets).toEqual([
+      {
+        lessonId: ctx.lessons.winter.id,
+        lessonTitle: 'Winter Craft',
+        assetGroupId: group.id,
+        assetGroupTitle: 'Snowman Craft',
+        assetId: ctx.assets.missingHat.id,
+        filename: 'hat_template.pdf',
+      },
+    ]);
+    expect(readZipEntryNames(exported!.zipPath)).toEqual([
+      '00_Weekly_Prop_Checklist.txt',
+      '01_Winter_Craft/00_Lesson_Notes.txt',
+      '01_Winter_Craft/Snowman_Craft/00_Group_Notes.txt',
+      '01_Winter_Craft/Snowman_Craft/body.pdf',
+      '01_Winter_Craft/Snowman_Craft/craft_demo.mp4',
+    ]);
+  });
+
   it('snapshots Lesson Themes on import, unlinks Assets with cover fallback, preserves Assets on Lesson/Theme deletion, and browses Assets across scopes', async () => {
     const ctx = await createTestVault({
       vaultName: 'ReusableVault',

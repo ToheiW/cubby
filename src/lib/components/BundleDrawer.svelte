@@ -211,10 +211,21 @@
           </span>
         </div>
         <ul class="mt-1.5 space-y-0.5 text-[11px] text-amber-800">
-          {#each activeMissingWarnings as warning (warning.assetId)}
-            <li class="truncate" title="{warning.lessonTitle}: {warning.filename}">
+          {#each activeMissingWarnings as warning (`${warning.lessonId}:${warning.assetId}`)}
+            <li
+              class="truncate"
+              title={warning.assetGroupTitle
+                ? `${warning.lessonTitle} · ${warning.assetGroupTitle}: ${warning.filename}`
+                : `${warning.lessonTitle}: ${warning.filename}`}
+            >
               <span class="font-medium">{warning.filename}</span>
-              <span class="opacity-75"> ({warning.lessonTitle})</span>
+              <span class="opacity-75">
+                {#if warning.assetGroupTitle}
+                  ({warning.lessonTitle} · {warning.assetGroupTitle})
+                {:else}
+                  ({warning.lessonTitle})
+                {/if}
+              </span>
             </li>
           {/each}
         </ul>

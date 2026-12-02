@@ -9,13 +9,15 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::vault::assets::split_filename;
-use crate::vault::{Asset, AssetKind, LessonDetail, Vault, VaultError};
+use crate::vault::{Asset, AssetGroup, AssetKind, LessonDetail, Vault, VaultError};
 
 const NOMINAL_TEXT_OVERHEAD_PER_LESSON_BYTES: u64 = 1024;
 const NOMINAL_TEXT_ASSET_OVERHEAD_BYTES: u64 = 256;
+const NOMINAL_GROUP_NOTES_OVERHEAD_BYTES: u64 = 256;
 const NOMINAL_CHECKLIST_OVERHEAD_BYTES: u64 = 512;
 const WEEKLY_CHECKLIST_FILENAME: &str = "00_Weekly_Prop_Checklist.txt";
 const LESSON_NOTES_FILENAME: &str = "00_Lesson_Notes.txt";
+const GROUP_NOTES_FILENAME: &str = "00_Group_Notes.txt";
 
 const WINDOWS_RESERVED_NAMES: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
@@ -35,7 +37,7 @@ fn is_windows_reserved_name(name: &str) -> bool {
         .any(|reserved| base.eq_ignore_ascii_case(reserved))
 }
 
-fn sanitize_folder_title(raw: &str) -> String {
+fn sanitize_folder_title_with_fallback(raw: &str, fallback: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut prev_underscore = false;
 
@@ -53,7 +55,7 @@ fn sanitize_folder_title(raw: &str) -> String {
 
     let trimmed = out.trim_matches(|c| c == '_' || c == '.' || c == ' ');
     let mut sanitized = if trimmed.is_empty() {
-        "Lesson".to_string()
+        fallback.to_string()
     } else {
         trimmed.chars().take(80).collect::<String>()
     };
@@ -62,12 +64,27 @@ fn sanitize_folder_title(raw: &str) -> String {
         .trim_end_matches(|c| c == '.' || c == ' ' || c == '_')
         .to_string();
     if sanitized.is_empty() {
-        sanitized = "Lesson".to_string();
+        sanitized = fallback.to_string();
     }
     if is_windows_reserved_name(&sanitized) {
         sanitized = format!("_{sanitized}");
     }
     sanitized
+}
+
+fn sanitize_folder_title(raw: &str) -> String {
+    sanitize_folder_title_with_fallback(raw, "Lesson")
+}
+
+fn resolve_unique_subfolder_name(raw_title: &str, used_lower: &mut HashSet<String>) -> String {
+    let base = sanitize_folder_title_with_fallback(raw_title, "Asset_Group");
+    let mut candidate = base.clone();
+    let mut suffix: usize = 2;
+    while !used_lower.insert(candidate.to_lowercase()) {
+        candidate = format!("{base}_{suffix}");
+        suffix += 1;
+    }
+    candidate
 }
 
 fn sanitize_filename_component(raw: &str) -> String {
@@ -178,6 +195,47 @@ fn build_weekly_prop_checklist(lessons: &[LessonDetail], date_str: &str) -> Stri
     to_crlf(&lines.join("\n"))
 }
 
+fn is_notable_asset(asset: &Asset) -> bool {
+    asset.kind == AssetKind::Text || !asset.notes_markdown.trim().is_empty()
+}
+
+fn append_notable_asset_lines(lines: &mut Vec<String>, asset: &Asset) {
+    let heading = match asset.filename.as_deref() {
+        Some(filename) if asset.kind != AssetKind::Text && asset.title != filename => {
+            format!("### {} ({filename})", asset.title)
+        }
+        _ => format!("### {}", asset.title),
+    };
+    lines.push(heading);
+    let trimmed = asset.notes_markdown.trim();
+    if trimmed.is_empty() {
+        lines.push("(No notes)".to_string());
+    } else {
+        lines.push(
+            asset
+                .notes_markdown
+                .trim_end_matches(&['\r', '\n'][..])
+                .to_string(),
+        );
+    }
+    lines.push(String::new());
+}
+
+fn build_group_notes(group: &AssetGroup) -> String {
+    let mut lines = Vec::new();
+    lines.push(format!("Asset Group: {}", group.title));
+    lines.push("----------------------------------------".to_string());
+    lines.push(String::new());
+    lines.push(
+        group
+            .notes_markdown
+            .trim_end_matches(&['\r', '\n'][..])
+            .to_string(),
+    );
+    lines.push(String::new());
+    to_crlf(&lines.join("\n"))
+}
+
 fn build_lesson_notes(lesson: &LessonDetail, theme_names: &HashMap<String, String>) -> String {
     let themes_str = if lesson.summary.theme_ids.is_empty() {
         "Unassigned".to_string()
@@ -235,35 +293,56 @@ fn build_lesson_notes(lesson: &LessonDetail, theme_names: &HashMap<String, Strin
     }
     lines.push(String::new());
 
+    let grouped_asset_ids: HashSet<&str> = lesson
+        .asset_groups
+        .iter()
+        .flat_map(|group| group.assets.iter().map(|asset| asset.id.as_str()))
+        .collect();
+
     let notable_assets: Vec<&Asset> = lesson
         .assets
         .iter()
-        .filter(|asset| asset.kind == AssetKind::Text || !asset.notes_markdown.trim().is_empty())
+        .filter(|asset| !grouped_asset_ids.contains(asset.id.as_str()) && is_notable_asset(asset))
         .collect();
 
-    if !notable_assets.is_empty() {
+    let notable_groups: Vec<(&AssetGroup, Vec<&Asset>)> = lesson
+        .asset_groups
+        .iter()
+        .filter_map(|group| {
+            let has_group_notes = !group.notes_markdown.trim().is_empty();
+            let notable_members: Vec<&Asset> = group
+                .assets
+                .iter()
+                .filter(|asset| is_notable_asset(asset))
+                .collect();
+            if has_group_notes || !notable_members.is_empty() {
+                Some((group, notable_members))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    if !notable_assets.is_empty() || !notable_groups.is_empty() {
         lines.push("Assets & Activity Notes".to_string());
         lines.push("-----------------------".to_string());
         for asset in notable_assets {
-            let heading = match asset.filename.as_deref() {
-                Some(filename) if asset.kind != AssetKind::Text && asset.title != filename => {
-                    format!("### {} ({filename})", asset.title)
-                }
-                _ => format!("### {}", asset.title),
-            };
-            lines.push(heading);
-            let trimmed = asset.notes_markdown.trim();
-            if trimmed.is_empty() {
-                lines.push("(No notes)".to_string());
-            } else {
+            append_notable_asset_lines(&mut lines, asset);
+        }
+        for (group, notable_members) in notable_groups {
+            lines.push(format!("## Asset Group: {}", group.title));
+            if !group.notes_markdown.trim().is_empty() {
                 lines.push(
-                    asset
+                    group
                         .notes_markdown
                         .trim_end_matches(&['\r', '\n'][..])
                         .to_string(),
                 );
+                lines.push(String::new());
             }
-            lines.push(String::new());
+            for member in notable_members {
+                append_notable_asset_lines(&mut lines, member);
+            }
         }
     }
 
@@ -275,6 +354,10 @@ fn build_lesson_notes(lesson: &LessonDetail, theme_names: &HashMap<String, Strin
 pub struct MissingAssetWarning {
     pub lesson_id: String,
     pub lesson_title: String,
+    #[serde(default)]
+    pub asset_group_id: Option<String>,
+    #[serde(default)]
+    pub asset_group_title: Option<String>,
     pub asset_id: String,
     pub filename: String,
 }
@@ -298,6 +381,40 @@ pub struct BundleExportResult {
     pub missing_assets: Vec<MissingAssetWarning>,
 }
 
+fn account_asset_for_estimate(
+    detail: &LessonDetail,
+    asset: &Asset,
+    group_context: Option<(&str, &str)>,
+    total_bytes: &mut u64,
+    asset_count: &mut usize,
+    missing_assets: &mut Vec<MissingAssetWarning>,
+) {
+    if asset.kind == AssetKind::Text {
+        let content_bytes = (asset.title.len() + asset.notes_markdown.len()) as u64;
+        *total_bytes += content_bytes.max(NOMINAL_TEXT_ASSET_OVERHEAD_BYTES);
+        return;
+    }
+    if !asset.notes_markdown.trim().is_empty() {
+        *total_bytes += asset.notes_markdown.len() as u64;
+    }
+    if asset.is_missing {
+        missing_assets.push(MissingAssetWarning {
+            lesson_id: detail.summary.id.clone(),
+            lesson_title: detail.summary.title.clone(),
+            asset_group_id: group_context.map(|(id, _)| id.to_string()),
+            asset_group_title: group_context.map(|(_, title)| title.to_string()),
+            asset_id: asset.id.clone(),
+            filename: asset
+                .filename
+                .clone()
+                .unwrap_or_else(|| asset.title.clone()),
+        });
+    } else {
+        *total_bytes += asset.size_bytes.max(0) as u64;
+        *asset_count += 1;
+    }
+}
+
 pub(crate) fn estimate_bundle_size_for_lessons(lessons: &[LessonDetail]) -> BundleSizeEstimate {
     let mut total_bytes: u64 = 0;
     let mut asset_count: usize = 0;
@@ -305,30 +422,40 @@ pub(crate) fn estimate_bundle_size_for_lessons(lessons: &[LessonDetail]) -> Bund
 
     for detail in lessons {
         total_bytes += NOMINAL_TEXT_OVERHEAD_PER_LESSON_BYTES;
+        let mut seen_lesson_asset_ids: HashSet<&str> = HashSet::new();
+
+        for group in &detail.asset_groups {
+            if !group.notes_markdown.trim().is_empty() {
+                let notes_bytes = (group.title.len() + group.notes_markdown.len()) as u64;
+                total_bytes += notes_bytes.max(NOMINAL_GROUP_NOTES_OVERHEAD_BYTES);
+            }
+            for asset in &group.assets {
+                if !seen_lesson_asset_ids.insert(asset.id.as_str()) {
+                    continue;
+                }
+                account_asset_for_estimate(
+                    detail,
+                    asset,
+                    Some((group.id.as_str(), group.title.as_str())),
+                    &mut total_bytes,
+                    &mut asset_count,
+                    &mut missing_assets,
+                );
+            }
+        }
 
         for asset in &detail.assets {
-            if asset.kind == AssetKind::Text {
-                let content_bytes = (asset.title.len() + asset.notes_markdown.len()) as u64;
-                total_bytes += content_bytes.max(NOMINAL_TEXT_ASSET_OVERHEAD_BYTES);
+            if !seen_lesson_asset_ids.insert(asset.id.as_str()) {
                 continue;
             }
-            if !asset.notes_markdown.trim().is_empty() {
-                total_bytes += asset.notes_markdown.len() as u64;
-            }
-            if asset.is_missing {
-                missing_assets.push(MissingAssetWarning {
-                    lesson_id: detail.summary.id.clone(),
-                    lesson_title: detail.summary.title.clone(),
-                    asset_id: asset.id.clone(),
-                    filename: asset
-                        .filename
-                        .clone()
-                        .unwrap_or_else(|| asset.title.clone()),
-                });
-            } else {
-                total_bytes += asset.size_bytes.max(0) as u64;
-                asset_count += 1;
-            }
+            account_asset_for_estimate(
+                detail,
+                asset,
+                None,
+                &mut total_bytes,
+                &mut asset_count,
+                &mut missing_assets,
+            );
         }
     }
 
@@ -420,11 +547,20 @@ impl Vault {
                 zip.start_file(format!("{folder_name}/{LESSON_NOTES_FILENAME}"), options)?;
                 zip.write_all(notes_text.as_bytes())?;
 
-                // Reserve 00_Lesson_Notes.txt so no Asset overwrites it
-                let mut used_asset_names = HashSet::new();
-                used_asset_names.insert(LESSON_NOTES_FILENAME.to_lowercase());
+                // Reserve 00_Lesson_Notes.txt so no Asset or Group subfolder overwrites it
+                let mut used_entry_names = HashSet::new();
+                used_entry_names.insert(LESSON_NOTES_FILENAME.to_lowercase());
+
+                let grouped_asset_ids: HashSet<&str> = lesson
+                    .asset_groups
+                    .iter()
+                    .flat_map(|group| group.assets.iter().map(|asset| asset.id.as_str()))
+                    .collect();
 
                 for asset in &lesson.assets {
+                    if grouped_asset_ids.contains(asset.id.as_str()) {
+                        continue;
+                    }
                     if asset.kind == AssetKind::Text {
                         continue;
                     }
@@ -440,18 +576,76 @@ impl Vault {
                         missing_assets.push(MissingAssetWarning {
                             lesson_id: lesson.summary.id.clone(),
                             lesson_title: lesson.summary.title.clone(),
+                            asset_group_id: None,
+                            asset_group_title: None,
                             asset_id: asset.id.clone(),
                             filename: filename.to_string(),
                         });
                         continue;
                     }
 
-                    let safe_name = resolve_unique_asset_name(filename, &mut used_asset_names);
+                    let safe_name = resolve_unique_asset_name(filename, &mut used_entry_names);
                     let entry_path = format!("{folder_name}/{safe_name}");
                     zip.start_file(entry_path, options)?;
                     let mut asset_file = File::open(&disk_path)?;
                     io::copy(&mut asset_file, &mut zip)?;
                     exported_asset_count += 1;
+                }
+
+                for group in &lesson.asset_groups {
+                    let group_folder =
+                        resolve_unique_subfolder_name(&group.title, &mut used_entry_names);
+                    let mut used_group_entry_names = HashSet::new();
+                    let mut wrote_group_entry = false;
+
+                    if !group.notes_markdown.trim().is_empty() {
+                        used_group_entry_names.insert(GROUP_NOTES_FILENAME.to_lowercase());
+                        let group_notes_text = build_group_notes(group);
+                        zip.start_file(
+                            format!("{folder_name}/{group_folder}/{GROUP_NOTES_FILENAME}"),
+                            options,
+                        )?;
+                        zip.write_all(group_notes_text.as_bytes())?;
+                        wrote_group_entry = true;
+                    }
+
+                    for asset in &group.assets {
+                        if asset.kind == AssetKind::Text {
+                            continue;
+                        }
+                        let Some(ref relative_path) = asset.relative_path else {
+                            continue;
+                        };
+                        let filename = asset
+                            .filename
+                            .as_deref()
+                            .unwrap_or(asset.title.as_str());
+                        let disk_path = self.root.join(relative_path);
+                        if asset.is_missing || !disk_path.is_file() {
+                            missing_assets.push(MissingAssetWarning {
+                                lesson_id: lesson.summary.id.clone(),
+                                lesson_title: lesson.summary.title.clone(),
+                                asset_group_id: Some(group.id.clone()),
+                                asset_group_title: Some(group.title.clone()),
+                                asset_id: asset.id.clone(),
+                                filename: filename.to_string(),
+                            });
+                            continue;
+                        }
+
+                        let safe_name =
+                            resolve_unique_asset_name(filename, &mut used_group_entry_names);
+                        let entry_path = format!("{folder_name}/{group_folder}/{safe_name}");
+                        zip.start_file(entry_path, options)?;
+                        let mut asset_file = File::open(&disk_path)?;
+                        io::copy(&mut asset_file, &mut zip)?;
+                        exported_asset_count += 1;
+                        wrote_group_entry = true;
+                    }
+
+                    if !wrote_group_entry {
+                        zip.add_directory(format!("{folder_name}/{group_folder}/"), options)?;
+                    }
                 }
             }
 
@@ -482,7 +676,10 @@ impl Vault {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vault::{CreateLessonInput, CreateTextAssetInput, CreateThemeInput, UpdateLessonInput};
+    use crate::vault::{
+        CreateAssetGroupInput, CreateLessonInput, CreateTextAssetInput, CreateThemeInput,
+        ImportFileAssetsInput, UpdateAssetGroupInput, UpdateLessonInput,
+    };
     use crate::vault::assets::import_lesson_files;
     use std::io::Read;
     use tempfile::TempDir;
@@ -502,6 +699,20 @@ mod tests {
             entries.insert(entry.name().to_string(), buf);
         }
         entries
+    }
+
+    fn read_zip_entry_names_in_order(zip_path: &Path) -> Vec<String> {
+        let file = std::fs::File::open(zip_path).expect("open zip");
+        let mut archive = ZipArchive::new(file).expect("parse zip");
+        let mut names = Vec::new();
+        for i in 0..archive.len() {
+            let entry = archive.by_index(i).expect("zip entry");
+            if entry.is_dir() {
+                continue;
+            }
+            names.push(entry.name().to_string());
+        }
+        names
     }
 
     fn assert_strict_crlf(text: &str) {
@@ -1273,5 +1484,583 @@ mod tests {
             assert!(notes.contains("Snowman Freeze Dance"));
             assert!(notes.contains("Pause the song every 15 seconds."));
         }
+    }
+
+    #[test]
+    fn estimate_bundle_size_includes_linked_asset_groups_deduplicates_sparse_files_and_reports_group_missing_context()
+    {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("GroupEstimateVault");
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Winter Craft".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson");
+
+        // Create files: one direct, two in group (one sparse 110 MB, one missing), plus a text member
+        let src_dir = dir.path().join("src");
+        std::fs::create_dir_all(&src_dir).expect("create src dir");
+        let direct_pdf = src_dir.join("direct.pdf");
+        let hat_pdf = src_dir.join("hat.pdf");
+        let missing_png = src_dir.join("missing_scarf.png");
+        let large_mp4 = src_dir.join("craft_video.mp4");
+        std::fs::write(&direct_pdf, vec![b'd'; 2_000]).expect("write direct");
+        std::fs::write(&hat_pdf, vec![b'h'; 3_500]).expect("write hat");
+        std::fs::write(&missing_png, vec![b'm'; 900]).expect("write missing");
+
+        // Sparse 110 MB file inside the group to verify WeChat amber tier sizing
+        let sparse_size: u64 = 110 * 1024 * 1024;
+        let sparse_file = std::fs::File::create(&large_mp4).expect("create sparse");
+        sparse_file.set_len(sparse_size).expect("set sparse len");
+
+        // Import direct asset into lesson
+        import_lesson_files(&mut vault, &lesson.summary.id, &[direct_pdf]).expect("import direct");
+
+        // Import standalone assets to group
+        let imported_members = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![
+                    hat_pdf.to_string_lossy().into_owned(),
+                    missing_png.to_string_lossy().into_owned(),
+                    large_mp4.to_string_lossy().into_owned(),
+                ],
+                theme_ids: vec![],
+                tag_names: vec![],
+                lesson_id: None,
+                group_id: None,
+                move_originals: false,
+            })
+            .expect("import group members");
+
+        let text_member = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Glue Tips".to_string(),
+                notes_markdown: "Use glue sticks for toddlers.".to_string(),
+                theme_ids: Some(vec![]),
+                tag_names: vec![],
+                lesson_id: None,
+                group_id: None,
+            })
+            .expect("create text member");
+
+        let group = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Snowman Craft".to_string()),
+                asset_ids: vec![
+                    imported_members.assets[0].id.clone(),
+                    imported_members.assets[1].id.clone(),
+                    imported_members.assets[2].id.clone(),
+                    text_member.id.clone(),
+                ],
+                theme_ids: vec![],
+                tag_names: vec![],
+            })
+            .expect("create group");
+
+        // Delete missing_scarf.png from disk externally
+        let missing_disk_path = vault
+            .root()
+            .join(imported_members.assets[1].relative_path.as_deref().unwrap());
+        std::fs::remove_file(&missing_disk_path).expect("remove missing member");
+
+        // Link group to lesson
+        vault
+            .link_asset_groups_to_lesson(&lesson.summary.id, &[group.id.clone()])
+            .expect("link group to lesson");
+
+        // Also simulate defensive edge case: insert a duplicate direct lesson_assets row for hat_pdf
+        vault
+            .conn()
+            .execute(
+                "INSERT OR IGNORE INTO lesson_assets (lesson_id, asset_id, sort_order, created_at) VALUES (?1, ?2, 99, '2026-01-01T00:00:00Z')",
+                rusqlite::params![lesson.summary.id, imported_members.assets[0].id],
+            )
+            .expect("insert redundant direct link");
+
+        let est_before_notes = vault
+            .estimate_bundle_size(&[lesson.summary.id.clone()])
+            .expect("estimate before group notes");
+
+        // Count: direct.pdf (1) + hat.pdf (1, NOT double-counted) + craft_video.mp4 (1) = 3 present files
+        // missing_scarf.png is missing; Glue Tips is text (never flagged missing)
+        assert_eq!(est_before_notes.asset_count, 3);
+        assert!(
+            est_before_notes.total_bytes >= 2_000 + 3_500 + sparse_size,
+            "expected >= {} bytes, got {}",
+            2_000 + 3_500 + sparse_size,
+            est_before_notes.total_bytes
+        );
+        // Should not have double-counted hat.pdf (3_500 bytes)
+        assert!(
+            est_before_notes.total_bytes < 2_000 + 3_500 + sparse_size + 5_000,
+            "hat.pdf appears to have been double-counted: {}",
+            est_before_notes.total_bytes
+        );
+        assert_eq!(est_before_notes.missing_assets.len(), 1);
+        assert_eq!(
+            est_before_notes.missing_assets[0],
+            MissingAssetWarning {
+                lesson_id: lesson.summary.id.clone(),
+                lesson_title: "Winter Craft".to_string(),
+                asset_group_id: Some(group.id.clone()),
+                asset_group_title: Some("Snowman Craft".to_string()),
+                asset_id: imported_members.assets[1].id.clone(),
+                filename: "missing_scarf.png".to_string(),
+            }
+        );
+
+        // Adding non-empty group Markdown notes increases estimated bytes by nominal/content overhead
+        let long_group_notes = "Pre-cut white circles before class. ".repeat(40);
+        vault
+            .update_asset_group(UpdateAssetGroupInput {
+                id: group.id.clone(),
+                title: None,
+                notes_markdown: Some(long_group_notes.clone()),
+            })
+            .expect("update group notes");
+
+        let est_after_notes = vault
+            .estimate_bundle_size(&[lesson.summary.id.clone()])
+            .expect("estimate after group notes");
+        assert!(
+            est_after_notes.total_bytes >= est_before_notes.total_bytes + long_group_notes.len() as u64,
+            "expected group notes bytes to increase estimate (before={}, after={})",
+            est_before_notes.total_bytes,
+            est_after_notes.total_bytes
+        );
+    }
+
+    #[test]
+    fn export_bundle_writes_asset_group_subfolders_in_member_order_with_group_and_lesson_notes() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("GroupExportVault");
+        let out_dir = dir.path().join("Downloads");
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Winter Craft".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson");
+
+        let src_dir = dir.path().join("src");
+        std::fs::create_dir_all(&src_dir).expect("create src dir");
+        let body_pdf = src_dir.join("body_template.pdf");
+        let example_png = src_dir.join("example.png");
+        let missing_hat = src_dir.join("missing_hat.pdf");
+        let song_mp3 = src_dir.join("song.mp3");
+        std::fs::write(&body_pdf, b"%PDF-1.4 snowman body").expect("write body");
+        std::fs::write(&example_png, b"PNG snowman photo").expect("write example");
+        std::fs::write(&missing_hat, b"%PDF-1.4 missing hat").expect("write missing hat");
+        std::fs::write(&song_mp3, b"ID3 winter song").expect("write song");
+
+        let imported_a = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![
+                    body_pdf.to_string_lossy().into_owned(),
+                    example_png.to_string_lossy().into_owned(),
+                    missing_hat.to_string_lossy().into_owned(),
+                ],
+                theme_ids: vec![],
+                tag_names: vec![],
+                lesson_id: None,
+                group_id: None,
+                move_originals: false,
+            })
+            .expect("import group A files");
+
+        // Annotate body_template.pdf with custom title and notes
+        vault
+            .conn()
+            .execute(
+                "UPDATE assets SET title = ?1, notes_markdown = ?2 WHERE id = ?3",
+                rusqlite::params![
+                    "Body Template",
+                    "Print 2 copies on white cardstock.",
+                    imported_a.assets[0].id
+                ],
+            )
+            .expect("annotate body_template");
+
+        let tips_text = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Assembly Tips".to_string(),
+                notes_markdown: "1. Glue large circle first.\n2. Add scarf last.".to_string(),
+                theme_ids: Some(vec![]),
+                tag_names: vec![],
+                lesson_id: None,
+                group_id: None,
+            })
+            .expect("create tips text");
+
+        let group_a = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Snowman Craft".to_string()),
+                asset_ids: vec![
+                    imported_a.assets[0].id.clone(),
+                    imported_a.assets[1].id.clone(),
+                    imported_a.assets[2].id.clone(),
+                    tips_text.id.clone(),
+                ],
+                theme_ids: vec![],
+                tag_names: vec![],
+            })
+            .expect("create group A");
+
+        // Reorder so example.png comes BEFORE body_template.pdf
+        vault
+            .reorder_asset_group_members(
+                &group_a.id,
+                &[
+                    imported_a.assets[1].id.clone(),
+                    imported_a.assets[0].id.clone(),
+                    imported_a.assets[2].id.clone(),
+                    tips_text.id.clone(),
+                ],
+            )
+            .expect("reorder group A");
+
+        vault
+            .update_asset_group(UpdateAssetGroupInput {
+                id: group_a.id.clone(),
+                title: None,
+                notes_markdown: Some("Pre-cut templates.\nSet out glue sticks.".to_string()),
+            })
+            .expect("set group A notes");
+
+        // Externally remove missing_hat.pdf from disk
+        std::fs::remove_file(
+            vault
+                .root()
+                .join(imported_a.assets[2].relative_path.as_deref().unwrap()),
+        )
+        .expect("remove missing hat");
+
+        // Group B: whitespace-only group notes (so no 00_Group_Notes.txt), 1 unannotated file, 1 text member
+        let imported_b = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![song_mp3.to_string_lossy().into_owned()],
+                theme_ids: vec![],
+                tag_names: vec![],
+                lesson_id: None,
+                group_id: None,
+                move_originals: false,
+            })
+            .expect("import group B files");
+        let lyrics_text = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Lyrics".to_string(),
+                notes_markdown: "Frosty the Snowman...".to_string(),
+                theme_ids: Some(vec![]),
+                tag_names: vec![],
+                lesson_id: None,
+                group_id: None,
+            })
+            .expect("create lyrics text");
+        let group_b = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Quick Song Pack".to_string()),
+                asset_ids: vec![imported_b.assets[0].id.clone(), lyrics_text.id.clone()],
+                theme_ids: vec![],
+                tag_names: vec![],
+            })
+            .expect("create group B");
+        vault
+            .update_asset_group(UpdateAssetGroupInput {
+                id: group_b.id.clone(),
+                title: None,
+                notes_markdown: Some("   \n  ".to_string()),
+            })
+            .expect("set whitespace notes on group B");
+
+        vault
+            .link_asset_groups_to_lesson(&lesson.summary.id, &[group_a.id.clone(), group_b.id.clone()])
+            .expect("link groups to lesson");
+
+        let result = vault
+            .export_bundle_to_dir(&[lesson.summary.id.clone()], &out_dir, "2026-11-30")
+            .expect("export bundle");
+
+        assert_eq!(result.lesson_count, 1);
+        assert_eq!(result.asset_count, 3);
+        assert_eq!(result.missing_assets.len(), 1);
+        assert_eq!(
+            result.missing_assets[0],
+            MissingAssetWarning {
+                lesson_id: lesson.summary.id.clone(),
+                lesson_title: "Winter Craft".to_string(),
+                asset_group_id: Some(group_a.id.clone()),
+                asset_group_title: Some("Snowman Craft".to_string()),
+                asset_id: imported_a.assets[2].id.clone(),
+                filename: "missing_hat.pdf".to_string(),
+            }
+        );
+
+        let zip_path = Path::new(&result.zip_path);
+        let ordered_names = read_zip_entry_names_in_order(zip_path);
+        let entries = read_zip_entries(zip_path);
+
+        // Verify subfolder file paths and member order
+        let idx_example = ordered_names
+            .iter()
+            .position(|n| n == "01_Winter_Craft/Snowman_Craft/example.png")
+            .expect("example.png in Snowman_Craft subfolder");
+        let idx_body = ordered_names
+            .iter()
+            .position(|n| n == "01_Winter_Craft/Snowman_Craft/body_template.pdf")
+            .expect("body_template.pdf in Snowman_Craft subfolder");
+        assert!(
+            idx_example < idx_body,
+            "expected example.png before body_template.pdf in member order, got {ordered_names:?}"
+        );
+
+        assert_eq!(
+            entries
+                .get("01_Winter_Craft/Snowman_Craft/example.png")
+                .map(Vec::as_slice),
+            Some(b"PNG snowman photo".as_slice())
+        );
+        assert_eq!(
+            entries
+                .get("01_Winter_Craft/Snowman_Craft/body_template.pdf")
+                .map(Vec::as_slice),
+            Some(b"%PDF-1.4 snowman body".as_slice())
+        );
+        assert_eq!(
+            entries
+                .get("01_Winter_Craft/Quick_Song_Pack/song.mp3")
+                .map(Vec::as_slice),
+            Some(b"ID3 winter song".as_slice())
+        );
+        assert!(
+            !entries.contains_key("01_Winter_Craft/Snowman_Craft/missing_hat.pdf"),
+            "missing file should not be written"
+        );
+        assert!(
+            !entries.contains_key("01_Winter_Craft/Quick_Song_Pack/00_Group_Notes.txt"),
+            "group with whitespace-only notes should not write 00_Group_Notes.txt"
+        );
+
+        // Verify 00_Group_Notes.txt (CRLF)
+        let group_notes = String::from_utf8(
+            entries["01_Winter_Craft/Snowman_Craft/00_Group_Notes.txt"].clone(),
+        )
+        .expect("utf8 group notes");
+        assert_strict_crlf(&group_notes);
+        assert!(group_notes.contains("Asset Group: Snowman Craft"));
+        assert!(group_notes.contains("Pre-cut templates.\r\nSet out glue sticks."));
+
+        // Verify 00_Lesson_Notes.txt (CRLF) includes group headings, group notes, text & annotated members
+        let lesson_notes = String::from_utf8(
+            entries["01_Winter_Craft/00_Lesson_Notes.txt"].clone(),
+        )
+        .expect("utf8 lesson notes");
+        assert_strict_crlf(&lesson_notes);
+        assert!(lesson_notes.contains("Assets & Activity Notes\r\n-----------------------\r\n"));
+        assert!(lesson_notes.contains("## Asset Group: Snowman Craft"));
+        assert!(lesson_notes.contains("Pre-cut templates.\r\nSet out glue sticks."));
+        assert!(lesson_notes.contains("### Body Template (body_template.pdf)"));
+        assert!(lesson_notes.contains("Print 2 copies on white cardstock."));
+        assert!(lesson_notes.contains("### Assembly Tips"));
+        assert!(lesson_notes.contains("1. Glue large circle first.\r\n2. Add scarf last."));
+        assert!(lesson_notes.contains("## Asset Group: Quick Song Pack"));
+        assert!(lesson_notes.contains("### Lyrics"));
+        assert!(lesson_notes.contains("Frosty the Snowman..."));
+        assert!(
+            !lesson_notes.contains("example.png"),
+            "unannotated member should not clutter lesson notes:\n{lesson_notes}"
+        );
+        assert!(
+            !lesson_notes.contains("song.mp3"),
+            "unannotated member should not clutter lesson notes:\n{lesson_notes}"
+        );
+    }
+
+    #[test]
+    fn export_bundle_resolves_asset_group_subfolder_name_collisions_and_hostile_names() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("GroupCollisionVault");
+        let out_dir = dir.path().join("Downloads");
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Collision Test".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson");
+
+        let src_dir = dir.path().join("src");
+        std::fs::create_dir_all(&src_dir).expect("create src dir");
+        let sibling_file = src_dir.join("Snowman_Craft");
+        let g1_file = src_dir.join("one.pdf");
+        let g2_file = src_dir.join("two.pdf");
+        let g3_file = src_dir.join("three.pdf");
+        let con_notes = src_dir.join("00_Group_Notes.txt");
+        let con_col1 = src_dir.join("a:b.pdf");
+        let con_col2 = src_dir.join("a?b.pdf");
+
+        std::fs::write(&sibling_file, b"direct sibling file").expect("write sibling");
+        std::fs::write(&g1_file, b"g1 pdf").expect("write g1");
+        std::fs::write(&g2_file, b"g2 pdf").expect("write g2");
+        std::fs::write(&g3_file, b"g3 pdf").expect("write g3");
+        std::fs::write(&con_notes, b"member named group notes").expect("write con_notes");
+        std::fs::write(&con_col1, b"col1").expect("write col1");
+        std::fs::write(&con_col2, b"col2").expect("write col2");
+
+        // Direct asset named Snowman_Craft collides case-insensitively with group "snowman craft"
+        import_lesson_files(&mut vault, &lesson.summary.id, &[sibling_file])
+            .expect("import direct sibling");
+
+        let imported = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![
+                    g1_file.to_string_lossy().into_owned(),
+                    g2_file.to_string_lossy().into_owned(),
+                    g3_file.to_string_lossy().into_owned(),
+                    con_notes.to_string_lossy().into_owned(),
+                    con_col1.to_string_lossy().into_owned(),
+                    con_col2.to_string_lossy().into_owned(),
+                ],
+                theme_ids: vec![],
+                tag_names: vec![],
+                lesson_id: None,
+                group_id: None,
+                move_originals: false,
+            })
+            .expect("import group files");
+
+        let g_snowman = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("snowman craft".to_string()),
+                asset_ids: vec![imported.assets[0].id.clone()],
+                theme_ids: vec![],
+                tag_names: vec![],
+            })
+            .expect("create g_snowman");
+        let g_craft1 = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Craft: Day?".to_string()),
+                asset_ids: vec![imported.assets[1].id.clone()],
+                theme_ids: vec![],
+                tag_names: vec![],
+            })
+            .expect("create g_craft1");
+        let g_craft2 = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("craft/day*".to_string()),
+                asset_ids: vec![imported.assets[2].id.clone()],
+                theme_ids: vec![],
+                tag_names: vec![],
+            })
+            .expect("create g_craft2");
+        let g_con = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("CON".to_string()),
+                asset_ids: vec![
+                    imported.assets[3].id.clone(),
+                    imported.assets[4].id.clone(),
+                    imported.assets[5].id.clone(),
+                ],
+                theme_ids: vec![],
+                tag_names: vec![],
+            })
+            .expect("create g_con");
+        vault
+            .update_asset_group(UpdateAssetGroupInput {
+                id: g_con.id.clone(),
+                title: None,
+                notes_markdown: Some("Reserved group notes.".to_string()),
+            })
+            .expect("set g_con notes");
+
+        vault
+            .link_asset_groups_to_lesson(
+                &lesson.summary.id,
+                &[
+                    g_snowman.id.clone(),
+                    g_craft1.id.clone(),
+                    g_craft2.id.clone(),
+                    g_con.id.clone(),
+                ],
+            )
+            .expect("link colliding groups");
+
+        let result = vault
+            .export_bundle_to_dir(&[lesson.summary.id.clone()], &out_dir, "2026-11-30")
+            .expect("export collision bundle");
+
+        assert_eq!(result.asset_count, 7);
+        assert!(result.missing_assets.is_empty());
+
+        let entries = read_zip_entries(Path::new(&result.zip_path));
+
+        // Every segment must be Windows-safe
+        let forbidden = ['<', '>', ':', '"', '\\', '|', '?', '*'];
+        let reserved = [
+            "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
+            "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        ];
+        for path in entries.keys() {
+            for segment in path.split('/') {
+                assert!(!segment.is_empty(), "empty segment in {path}");
+                assert!(
+                    !segment.ends_with('.') && !segment.ends_with(' '),
+                    "trailing dot/space in {path}"
+                );
+                assert!(
+                    !segment.chars().any(|c| forbidden.contains(&c) || (c as u32) < 0x20),
+                    "forbidden or control char in {path}"
+                );
+                let stem = segment.split('.').next().unwrap_or(segment).to_uppercase();
+                assert!(
+                    !reserved.contains(&stem.as_str()),
+                    "Windows reserved device name in {path}"
+                );
+            }
+        }
+
+        // Direct sibling file kept at root, snowman craft group deduplicated to _2
+        assert_eq!(
+            entries
+                .get("01_Collision_Test/Snowman_Craft")
+                .map(Vec::as_slice),
+            Some(b"direct sibling file".as_slice())
+        );
+        assert_eq!(
+            entries
+                .get("01_Collision_Test/snowman_craft_2/one.pdf")
+                .map(Vec::as_slice),
+            Some(b"g1 pdf".as_slice())
+        );
+
+        // Two colliding Craft Day groups got distinct subfolders
+        assert_eq!(
+            entries
+                .get("01_Collision_Test/Craft_Day/two.pdf")
+                .map(Vec::as_slice),
+            Some(b"g2 pdf".as_slice())
+        );
+        assert_eq!(
+            entries
+                .get("01_Collision_Test/craft_day_2/three.pdf")
+                .map(Vec::as_slice),
+            Some(b"g3 pdf".as_slice())
+        );
+
+        // _CON subfolder contains 00_Group_Notes.txt plus all 3 member files without overwriting
+        let con_entries: Vec<&String> = entries
+            .keys()
+            .filter(|k| k.starts_with("01_Collision_Test/_CON/"))
+            .collect();
+        assert_eq!(
+            con_entries.len(),
+            4,
+            "expected 00_Group_Notes.txt + 3 member files in _CON, got {con_entries:?}"
+        );
     }
 }

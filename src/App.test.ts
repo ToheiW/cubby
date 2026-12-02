@@ -1663,6 +1663,81 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
     });
     expect(within(drawer).getByText('Sound & Rhythm Matching')).toBeInTheDocument();
   });
+
+  it('displays live WeChat size tier, Asset Group missing-file context, and exports group subfolders when queuing a Lesson linked to an Asset Group', async () => {
+    const user = userEvent.setup();
+    const MB = 1024 * 1024;
+    const ctx = await renderApp(App, {
+      vaultName: 'GroupBundleAppVault',
+      exportDate: '2026-11-30',
+      seed: {
+        lessons: [{ key: 'winter', title: 'Winter Craft' }],
+        fileAssets: [
+          { key: 'template', filename: 'body.pdf', sizeBytes: 4096 },
+          { key: 'video', filename: 'demo.mp4', sizeBytes: 120 * MB },
+          { key: 'missingHat', filename: 'hat_template.pdf', sizeBytes: 1024 },
+        ],
+      },
+    });
+
+    const group = await ctx.vault.mutate({
+      op: 'createAssetGroup',
+      input: {
+        title: 'Snowman Craft',
+        assetIds: [
+          ctx.assets.template.id,
+          ctx.assets.video.id,
+          ctx.assets.missingHat.id,
+        ],
+      },
+    });
+    await ctx.vault.mutate({
+      op: 'updateAssetGroup',
+      input: {
+        id: group.id,
+        notesMarkdown: 'Bring safety scissors.',
+      },
+    });
+    await ctx.unlinkAssetFile(ctx.assets.missingHat);
+    await ctx.vault.mutate({
+      op: 'linkAssetGroupsToLesson',
+      lessonId: ctx.lessons.winter.id,
+      groupIds: [group.id],
+    });
+
+    // Queue Winter Craft and open the Bundle drawer
+    await screen.findByText('Winter Craft');
+    await user.click(screen.getByRole('button', { name: /add winter craft to bundle/i }));
+    await user.click(screen.getByRole('button', { name: /toggle bundle drawer/i }));
+    const drawer = await screen.findByTestId('bundle-drawer');
+
+    // Amber WeChat tier (120 MB inside linked Asset Group) & missing-file warning with Lesson + Group context
+    await waitFor(() => {
+      expect(within(drawer).getByTestId('bundle-size-indicator')).toHaveAttribute(
+        'data-tier',
+        'amber'
+      );
+      const warnings = within(drawer).getByTestId('bundle-missing-warnings');
+      expect(within(warnings).getByText(/hat_template\.pdf/)).toBeInTheDocument();
+      expect(within(warnings).getByText(/Winter Craft · Snowman Craft/)).toBeInTheDocument();
+    });
+
+    // Export ZIP and verify group subfolder + 00_Group_Notes.txt on disk
+    await user.click(within(drawer).getByRole('button', { name: /export \.zip for wechat/i }));
+    expect(
+      await within(drawer).findByText(/Week_Prep_2026-11-30\.zip/, {}, { timeout: 10000 })
+    ).toBeInTheDocument();
+
+    const exportedZipPath = path.join(ctx.paths.exportsDir, 'Week_Prep_2026-11-30.zip');
+    expect(fs.existsSync(exportedZipPath)).toBe(true);
+    expect(readZipEntryNames(exportedZipPath)).toEqual([
+      '00_Weekly_Prop_Checklist.txt',
+      '01_Winter_Craft/00_Lesson_Notes.txt',
+      '01_Winter_Craft/Snowman_Craft/00_Group_Notes.txt',
+      '01_Winter_Craft/Snowman_Craft/body.pdf',
+      '01_Winter_Craft/Snowman_Craft/demo.mp4',
+    ]);
+  });
 });
 
 describe('Reusable Assets, Lessons | Assets Theme switcher & Unlink workflow', () => {
