@@ -293,10 +293,10 @@ mod tests {
     use crate::vault::config::VaultConfigStore;
     use crate::vault::trash::FakeTrashAdapter;
     use crate::vault::{
-        AssetKind, BulkUpdateAssetMetadataInput, CreateLessonFromAssetsInput, CreateLessonInput,
-        CreateTextAssetInput, CreateThemeInput, ImportFileAssetsInput, ListAssetsInput,
-        ListLessonsInput, NavSelection, UpdateAssetInput, UpdateLessonInput, UpdateThemeInput,
-        VAULT_DB_FILENAME,
+        AssetFilterKind, BulkUpdateAssetMetadataInput, CreateLessonFromAssetsInput,
+        CreateLessonInput, CreateTextAssetInput, CreateThemeInput, ImportFileAssetsInput,
+        ListAssetsInput, ListLessonsInput, NavSelection, UpdateAssetInput, UpdateLessonInput,
+        UpdateThemeInput, VAULT_DB_FILENAME,
     };
 
     fn test_session(dir: &TempDir) -> (VaultSession, Arc<FakeTrashAdapter>) {
@@ -836,6 +836,7 @@ mod tests {
                         asset_ids: vec![img_asset.id.clone(), text_asset.id.clone()],
                         tag_names: vec!["Circle Time".to_string()],
                         theme_ids: vec![theme_b.id.clone()],
+                        ..Default::default()
                     },
                 },
             ))
@@ -856,6 +857,7 @@ mod tests {
                     asset_ids: vec![text_asset.id.clone()],
                     tag_names: vec!["ShouldRollback".to_string()],
                     theme_ids: vec!["missing-theme-id".to_string()],
+                    ..Default::default()
                 },
             },
         ));
@@ -991,7 +993,7 @@ mod tests {
         let listed_assets = match session
             .execute(VaultRequest::Query(VaultQuery::ListAssets {
                 input: ListAssetsInput {
-                    kind: Some(AssetKind::Image),
+                    kind: Some(AssetFilterKind::Image),
                     ..Default::default()
                 },
             }))
@@ -1365,7 +1367,7 @@ mod tests {
                 nav_selection: NavSelection::Theme {
                     theme_id: weather.id.clone(),
                 },
-                asset_filter_kind: Some(AssetKind::Text),
+                asset_filter_kind: Some(AssetFilterKind::Text),
                 ..Default::default()
             },
         );
@@ -1605,7 +1607,7 @@ mod tests {
                 nav_selection: NavSelection::Theme {
                     theme_id: music.id.clone(),
                 },
-                asset_filter_kind: Some(AssetKind::Text),
+                asset_filter_kind: Some(AssetFilterKind::Text),
                 active_lesson_id: Some(lesson.summary.id.clone()),
                 inspected_asset_id: Some(asset.id.clone()),
                 ..Default::default()

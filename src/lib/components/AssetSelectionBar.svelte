@@ -3,6 +3,7 @@
 
   interface Props {
     selectedCount: number;
+    selectedGroupCount?: number;
     canGroup?: boolean;
     isBusy?: boolean;
     onCreateGroup?: () => void | Promise<void>;
@@ -14,6 +15,7 @@
 
   let {
     selectedCount,
+    selectedGroupCount = 0,
     canGroup = false,
     isBusy = false,
     onCreateGroup,
@@ -22,6 +24,16 @@
     onOpenBulkMeta,
     onClearSelection,
   }: Props = $props();
+
+  const selectionNoun = $derived.by(() => {
+    if (selectedGroupCount === 0) {
+      return selectedCount === 1 ? 'Asset' : 'Assets';
+    }
+    if (selectedGroupCount === selectedCount) {
+      return selectedCount === 1 ? 'Group' : 'Groups';
+    }
+    return 'items';
+  });
 </script>
 
 {#if selectedCount > 0}
@@ -35,7 +47,7 @@
       class="pointer-events-auto flex flex-wrap items-center gap-2 rounded-2xl border border-slate-800/15 bg-[#1e232a] px-4 py-2.5 text-white shadow-xl ring-1 ring-white/10"
     >
       <span class="mr-1 text-xs font-semibold text-emerald-300">
-        {selectedCount} {selectedCount === 1 ? 'Asset' : 'Assets'} selected
+        {selectedCount} {selectionNoun} selected
       </span>
 
       <span class="h-4 w-px bg-white/15" aria-hidden="true"></span>

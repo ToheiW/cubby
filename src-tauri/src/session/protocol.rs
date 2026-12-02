@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::vault::{
-    Asset, AssetGroup, AssetKind, AssetLibraryItem, BulkUpdateAssetMetadataInput,
+    Asset, AssetFilterKind, AssetGroup, AssetLibraryItem, BulkUpdateAssetMetadataInput,
     BundleExportResult, BundleSizeEstimate, CreateAssetGroupInput, CreateLessonFromAssetsInput,
     CreateLessonInput, CreateTextAssetInput, CreateThemeInput, ImportAssetsResult,
     ImportFileAssetsInput, LessonDetail, LessonSummary, ListAssetsInput, ListLessonsInput,
@@ -94,7 +94,7 @@ pub struct VaultSnapshotInput {
     pub asset_filter_tag_ids: Vec<String>,
     #[serde(default)]
     #[specta(optional)]
-    pub asset_filter_kind: Option<AssetKind>,
+    pub asset_filter_kind: Option<AssetFilterKind>,
     #[serde(default)]
     #[specta(optional)]
     pub asset_unused_only: bool,

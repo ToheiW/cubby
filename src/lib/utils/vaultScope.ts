@@ -1,5 +1,5 @@
-import type { AssetKind, NavSelection, Tag, Theme, VaultTab } from '$lib/types';
-import { formatAssetKindLabel } from '$lib/utils/assetDisplay';
+import type { AssetFilterKind, NavSelection, Tag, Theme, VaultTab } from '$lib/types';
+import { formatAssetFilterKindLabel } from '$lib/utils/assetDisplay';
 
 export function getSectionHeading(
   navSelection: NavSelection,
@@ -34,7 +34,7 @@ export interface ActiveScopeLabelInput {
   activeTheme: Theme | null;
   activeTag: Tag | null;
   assetFilterTagIds: string[];
-  assetFilterKind: AssetKind | null;
+  assetFilterKind: AssetFilterKind | null;
   assetUnusedOnly: boolean;
   scopedAssetTags: Tag[];
   tags: Tag[];
@@ -59,7 +59,7 @@ export function getActiveScopeLabel(
       }
     }
     if (input.assetFilterKind) {
-      parts.push(formatAssetKindLabel(input.assetFilterKind, { otherLabel: 'Other' }));
+      parts.push(formatAssetFilterKindLabel(input.assetFilterKind, { otherLabel: 'Other' }));
     }
     if (input.assetUnusedOnly) {
       parts.push('Unused');
