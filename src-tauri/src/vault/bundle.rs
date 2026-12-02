@@ -1530,6 +1530,7 @@ mod tests {
                 theme_ids: vec![],
                 tag_names: vec![],
                 lesson_id: None,
+                group_id: None,
                 move_originals: false,
             })
             .expect("import group members");
@@ -1541,6 +1542,7 @@ mod tests {
                 theme_ids: Some(vec![]),
                 tag_names: vec![],
                 lesson_id: None,
+                group_id: None,
             })
             .expect("create text member");
 
@@ -1666,6 +1668,7 @@ mod tests {
                 theme_ids: vec![],
                 tag_names: vec![],
                 lesson_id: None,
+                group_id: None,
                 move_originals: false,
             })
             .expect("import group A files");
@@ -1690,6 +1693,7 @@ mod tests {
                 theme_ids: Some(vec![]),
                 tag_names: vec![],
                 lesson_id: None,
+                group_id: None,
             })
             .expect("create tips text");
 
@@ -1743,6 +1747,7 @@ mod tests {
                 theme_ids: vec![],
                 tag_names: vec![],
                 lesson_id: None,
+                group_id: None,
                 move_originals: false,
             })
             .expect("import group B files");
@@ -1753,6 +1758,7 @@ mod tests {
                 theme_ids: Some(vec![]),
                 tag_names: vec![],
                 lesson_id: None,
+                group_id: None,
             })
             .expect("create lyrics text");
         let group_b = vault
@@ -1923,6 +1929,7 @@ mod tests {
                 theme_ids: vec![],
                 tag_names: vec![],
                 lesson_id: None,
+                group_id: None,
                 move_originals: false,
             })
             .expect("import group files");
