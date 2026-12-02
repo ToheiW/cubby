@@ -1,7 +1,7 @@
 use crate::session::VaultSession;
 use crate::vault::{
-    AssetGroup, AssetLibraryItem, CreateAssetGroupInput, LessonSummary, ListAssetsInput,
-    UpdateAssetGroupInput, VaultError,
+    AssetGroup, AssetLibraryItem, CreateAssetGroupInput, LessonDetail, LessonSummary,
+    ListAssetsInput, UpdateAssetGroupInput, VaultError,
 };
 
 impl VaultSession {
@@ -59,5 +59,21 @@ impl VaultSession {
         tag_id: &str,
     ) -> Result<AssetGroup, VaultError> {
         self.with_vault_mut(|vault| vault.detach_tag_from_asset_group(group_id, tag_id))
+    }
+
+    pub(super) fn link_asset_groups_to_lesson(
+        &self,
+        lesson_id: &str,
+        group_ids: &[String],
+    ) -> Result<LessonDetail, VaultError> {
+        self.with_vault_mut(|vault| vault.link_asset_groups_to_lesson(lesson_id, group_ids))
+    }
+
+    pub(super) fn unlink_asset_group_from_lesson(
+        &self,
+        lesson_id: &str,
+        group_id: &str,
+    ) -> Result<LessonDetail, VaultError> {
+        self.with_vault_mut(|vault| vault.unlink_asset_group_from_lesson(lesson_id, group_id))
     }
 }

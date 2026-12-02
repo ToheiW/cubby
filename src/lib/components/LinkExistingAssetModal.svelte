@@ -1,6 +1,13 @@
 <script lang="ts">
-  import { Check, Hash, Link2, Search, X } from 'lucide-svelte';
-  import type { Asset, AssetKind, ListAssetsOptions, NavSelection, Tag, Theme } from '$lib/types';
+  import { Check, Hash, Layers, Link2, Search, X } from 'lucide-svelte';
+  import type {
+    AssetKind,
+    AssetLibraryItem,
+    ListAssetsOptions,
+    NavSelection,
+    Tag,
+    Theme,
+  } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import { ASSET_KIND_FILTER_OPTIONS } from '$lib/utils/assetDisplay';
   import { formatBytes } from '$lib/utils/format';
@@ -10,10 +17,11 @@
     themes: Theme[];
     defaultThemeId: string | null;
     linkedAssetIds: string[];
+    linkedGroupIds?: string[];
     resolveAssetUrl: (relativePath: string) => string;
-    onListAssets: (options: ListAssetsOptions) => Promise<Asset[]>;
+    onListLibraryItems: (options: ListAssetsOptions) => Promise<AssetLibraryItem[]>;
     onListScopedAssetTags: (filter: NavSelection) => Promise<Tag[]>;
-    onConfirm: (assetIds: string[]) => Promise<boolean>;
+    onConfirm: (assetIds: string[], groupIds: string[]) => Promise<boolean>;
     onClose: () => void;
   }
 
@@ -21,8 +29,9 @@
     themes,
     defaultThemeId,
     linkedAssetIds,
+    linkedGroupIds = [],
     resolveAssetUrl,
-    onListAssets,
+    onListLibraryItems,
     onListScopedAssetTags,
     onConfirm,
     onClose,
@@ -39,9 +48,10 @@
   let selectedTagIds = $state<string[]>([]);
   let selectedKind = $state<AssetKind | null>(null);
   let searchQuery = $state('');
-  let assets = $state<Asset[]>([]);
+  let libraryItems = $state<AssetLibraryItem[]>([]);
   let scopedTags = $state<Tag[]>([]);
   let selectedAssetIds = $state<string[]>([]);
+  let selectedGroupIds = $state<string[]>([]);
   let isLoading = $state(false);
   let isSubmitting = $state(false);
   let loadError = $state<string | null>(null);
@@ -49,7 +59,9 @@
   let assetsRequestId = 0;
   let tagsRequestId = 0;
 
-  const linkedSet = $derived(new Set(linkedAssetIds));
+  const linkedAssetSet = $derived(new Set(linkedAssetIds));
+  const linkedGroupSet = $derived(new Set(linkedGroupIds));
+  const totalSelectedCount = $derived(selectedAssetIds.length + selectedGroupIds.length);
   const themeById = $derived(new Map(themes.map((t) => [t.id, t])));
   const scopeKey = $derived(userSelectedScopeKey ?? resolveInitialScopeKey(defaultThemeId, themes));
 
@@ -95,7 +107,7 @@
       });
   });
 
-  // Load matching Assets whenever scope, tags, kind, or search query changes
+  // Load matching Assets & Asset Groups whenever scope, tags, kind, or search query changes
   $effect(() => {
     const filter = currentFilter;
     const tagIds = [...selectedTagIds];
@@ -105,7 +117,7 @@
 
     isLoading = true;
     loadError = null;
-    void onListAssets({
+    void onListLibraryItems({
       filter,
       tagIds,
       kind,
@@ -113,7 +125,7 @@
     })
       .then((fetched) => {
         if (reqId === assetsRequestId) {
-          assets = fetched;
+          libraryItems = fetched;
           isLoading = false;
         }
       })
@@ -134,13 +146,24 @@
   }
 
   function toggleAssetSelection(assetId: string) {
-    if (linkedSet.has(assetId) || isSubmitting) {
+    if (linkedAssetSet.has(assetId) || isSubmitting) {
       return;
     }
     if (selectedAssetIds.includes(assetId)) {
       selectedAssetIds = selectedAssetIds.filter((id) => id !== assetId);
     } else {
       selectedAssetIds = [...selectedAssetIds, assetId];
+    }
+  }
+
+  function toggleGroupSelection(groupId: string) {
+    if (linkedGroupSet.has(groupId) || isSubmitting) {
+      return;
+    }
+    if (selectedGroupIds.includes(groupId)) {
+      selectedGroupIds = selectedGroupIds.filter((id) => id !== groupId);
+    } else {
+      selectedGroupIds = [...selectedGroupIds, groupId];
     }
   }
 
@@ -151,12 +174,12 @@
   }
 
   async function handleConfirm() {
-    if (selectedAssetIds.length === 0 || isSubmitting) {
+    if (totalSelectedCount === 0 || isSubmitting) {
       return;
     }
     isSubmitting = true;
     try {
-      const ok = await onConfirm([...selectedAssetIds]);
+      const ok = await onConfirm([...selectedAssetIds], [...selectedGroupIds]);
       if (ok) {
         onClose();
       }
@@ -171,15 +194,25 @@
     }
   }
 
-  const confirmLabel = $derived(
-    isSubmitting
-      ? 'Linking…'
-      : selectedAssetIds.length === 1
+  const confirmLabel = $derived.by(() => {
+    if (isSubmitting) {
+      return 'Linking…';
+    }
+    if (totalSelectedCount === 0) {
+      return 'Link Assets';
+    }
+    if (selectedGroupIds.length === 0) {
+      return selectedAssetIds.length === 1
         ? 'Link 1 Asset'
-        : selectedAssetIds.length > 1
-          ? `Link ${selectedAssetIds.length} Assets`
-          : 'Link Assets'
-  );
+        : `Link ${selectedAssetIds.length} Assets`;
+    }
+    if (selectedAssetIds.length === 0) {
+      return selectedGroupIds.length === 1
+        ? 'Link 1 Group'
+        : `Link ${selectedGroupIds.length} Groups`;
+    }
+    return `Link ${totalSelectedCount} Items`;
+  });
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
@@ -322,11 +355,11 @@
         >
           {loadError}
         </div>
-      {:else if isLoading && assets.length === 0}
+      {:else if isLoading && libraryItems.length === 0}
         <div class="flex h-48 items-center justify-center text-xs text-slate-400">
           Loading Assets…
         </div>
-      {:else if assets.length === 0}
+      {:else if libraryItems.length === 0}
         <div class="flex h-48 flex-col items-center justify-center text-center">
           <p class="text-sm font-medium text-slate-700">No matching Assets found</p>
           <p class="mt-1 text-xs text-slate-400">
@@ -344,78 +377,174 @@
         </div>
       {:else}
         <ul class="space-y-2">
-          {#each assets as asset (asset.id)}
-            {@const displayName = asset.title || asset.filename || 'Asset'}
-            {@const isAlreadyLinked = linkedSet.has(asset.id)}
-            {@const isSelected = selectedAssetIds.includes(asset.id)}
-            <li data-testid="link-asset-row-{asset.id}">
-              <label
-                class="flex items-center gap-3 rounded-xl border p-2.5 transition {isAlreadyLinked
-                  ? 'cursor-default border-slate-200/70 bg-slate-50/80 opacity-80'
-                  : isSelected
-                    ? 'cursor-pointer border-emerald-300 bg-emerald-50/50'
-                    : 'cursor-pointer border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/50'}"
-              >
-                <input
-                  type="checkbox"
-                  checked={isAlreadyLinked || isSelected}
-                  disabled={isAlreadyLinked || isSubmitting}
-                  aria-label={isAlreadyLinked
-                    ? `${displayName} (already linked)`
-                    : `Select ${displayName}`}
-                  onchange={() => toggleAssetSelection(asset.id)}
-                  class="h-4 w-4 shrink-0 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-60"
-                />
+          {#each libraryItems as item (item.itemKind === 'asset' ? `asset:${item.asset.id}` : `group:${item.group.id}`)}
+            {#if item.itemKind === 'asset'}
+              {@const asset = item.asset}
+              {@const displayName = asset.title || asset.filename || 'Asset'}
+              {@const isAlreadyLinked = linkedAssetSet.has(asset.id)}
+              {@const isSelected = selectedAssetIds.includes(asset.id)}
+              <li data-testid="link-asset-row-{asset.id}">
+                <label
+                  class="flex items-center gap-3 rounded-xl border p-2.5 transition {isAlreadyLinked
+                    ? 'cursor-default border-slate-200/70 bg-slate-50/80 opacity-80'
+                    : isSelected
+                      ? 'cursor-pointer border-emerald-300 bg-emerald-50/50'
+                      : 'cursor-pointer border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/50'}"
+                >
+                  <input
+                    type="checkbox"
+                    checked={isAlreadyLinked || isSelected}
+                    disabled={isAlreadyLinked || isSubmitting}
+                    aria-label={isAlreadyLinked
+                      ? `${displayName} (already linked)`
+                      : `Select ${displayName}`}
+                    onchange={() => toggleAssetSelection(asset.id)}
+                    class="h-4 w-4 shrink-0 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-60"
+                  />
 
-                <div class="h-10 w-10 shrink-0 overflow-hidden rounded-lg">
-                  <AssetThumbnail {asset} {resolveAssetUrl} variant="tile" maxWidth={120} />
-                </div>
-
-                <div class="min-w-0 flex-1">
-                  <div class="flex items-center gap-2">
-                    <span class="truncate text-sm font-medium text-slate-900" title={displayName}>
-                      {displayName}
-                    </span>
-                    {#if isAlreadyLinked}
-                      <span
-                        class="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200/80"
-                      >
-                        <Check class="h-3 w-3" />
-                        <span>Already linked</span>
-                      </span>
-                    {/if}
+                  <div class="h-10 w-10 shrink-0 overflow-hidden rounded-lg">
+                    <AssetThumbnail {asset} {resolveAssetUrl} variant="tile" maxWidth={120} />
                   </div>
 
-                  <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                    {#if asset.kind === 'text'}
-                      <span>Activity note</span>
-                    {:else}
-                      <span>{formatBytes(asset.sizeBytes)}</span>
-                    {/if}
-
-                    {#each asset.themeIds as themeId (themeId)}
-                      {@const theme = themeById.get(themeId)}
-                      {#if theme}
-                        {@const colorOption = getThemeColorOption(theme.color)}
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-2">
+                      <span class="truncate text-sm font-medium text-slate-900" title={displayName}>
+                        {displayName}
+                      </span>
+                      {#if isAlreadyLinked}
                         <span
-                          class="rounded-full px-1.5 py-0.2 text-[10px] font-medium {colorOption.badgeBgClass} {colorOption.badgeTextClass}"
+                          class="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200/80"
                         >
-                          {theme.name}
+                          <Check class="h-3 w-3" />
+                          <span>Already linked</span>
                         </span>
                       {/if}
-                    {/each}
+                    </div>
 
-                    {#each asset.tags as tag (tag.id)}
-                      <span
-                        class="rounded bg-slate-100 px-1.5 py-0.2 text-[10px] font-medium text-slate-600"
-                      >
-                        #{tag.name}
-                      </span>
-                    {/each}
+                    <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                      {#if asset.kind === 'text'}
+                        <span>Activity note</span>
+                      {:else}
+                        <span>{formatBytes(asset.sizeBytes)}</span>
+                      {/if}
+
+                      {#each asset.themeIds as themeId (themeId)}
+                        {@const theme = themeById.get(themeId)}
+                        {#if theme}
+                          {@const colorOption = getThemeColorOption(theme.color)}
+                          <span
+                            class="rounded-full px-1.5 py-0.2 text-[10px] font-medium {colorOption.badgeBgClass} {colorOption.badgeTextClass}"
+                          >
+                            {theme.name}
+                          </span>
+                        {/if}
+                      {/each}
+
+                      {#each asset.tags as tag (tag.id)}
+                        <span
+                          class="rounded bg-slate-100 px-1.5 py-0.2 text-[10px] font-medium text-slate-600"
+                        >
+                          #{tag.name}
+                        </span>
+                      {/each}
+                    </div>
                   </div>
-                </div>
-              </label>
-            </li>
+                </label>
+              </li>
+            {:else}
+              {@const group = item.group}
+              {@const isAlreadyLinked = linkedGroupSet.has(group.id)}
+              {@const isSelected = selectedGroupIds.includes(group.id)}
+              <li data-testid="link-asset-group-row-{group.id}">
+                <label
+                  class="flex items-center gap-3 rounded-xl border p-2.5 transition {isAlreadyLinked
+                    ? 'cursor-default border-slate-200/70 bg-slate-50/80 opacity-80'
+                    : isSelected
+                      ? 'cursor-pointer border-indigo-300 bg-indigo-50/50'
+                      : 'cursor-pointer border-slate-200 bg-white hover:border-indigo-200 hover:bg-indigo-50/20'}"
+                >
+                  <input
+                    type="checkbox"
+                    checked={isAlreadyLinked || isSelected}
+                    disabled={isAlreadyLinked || isSubmitting}
+                    aria-label={isAlreadyLinked
+                      ? `${group.title} (already linked)`
+                      : `Select ${group.title}`}
+                    onchange={() => toggleGroupSelection(group.id)}
+                    class="h-4 w-4 shrink-0 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
+                  />
+
+                  <div
+                    class="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-indigo-50 text-indigo-600 ring-1 ring-indigo-200/70"
+                  >
+                    {#if group.coverAsset}
+                      <AssetThumbnail
+                        asset={group.coverAsset}
+                        {resolveAssetUrl}
+                        variant="tile"
+                        maxWidth={120}
+                      />
+                    {:else}
+                      <Layers class="h-4 w-4" />
+                    {/if}
+                  </div>
+
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-2">
+                      <span
+                        class="inline-flex shrink-0 items-center gap-1 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-indigo-700 ring-1 ring-indigo-200/70"
+                      >
+                        <Layers class="h-2.5 w-2.5" />
+                        <span>GROUP · {group.assets.length}</span>
+                      </span>
+                      <span class="truncate text-sm font-medium text-slate-900" title={group.title}>
+                        {group.title}
+                      </span>
+                      {#if isAlreadyLinked}
+                        <span
+                          class="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200/80"
+                        >
+                          <Check class="h-3 w-3" />
+                          <span>Already linked</span>
+                        </span>
+                      {/if}
+                    </div>
+
+                    {#if group.searchMatchHint}
+                      <p class="mt-0.5 truncate text-[11px] font-medium text-indigo-600">
+                        Matches: {group.searchMatchHint}
+                      </p>
+                    {/if}
+
+                    <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                      <span>
+                        {group.assets.length} {group.assets.length === 1 ? 'item' : 'items'}
+                      </span>
+
+                      {#each group.themeIds as themeId (themeId)}
+                        {@const theme = themeById.get(themeId)}
+                        {#if theme}
+                          {@const colorOption = getThemeColorOption(theme.color)}
+                          <span
+                            class="rounded-full px-1.5 py-0.2 text-[10px] font-medium {colorOption.badgeBgClass} {colorOption.badgeTextClass}"
+                          >
+                            {theme.name}
+                          </span>
+                        {/if}
+                      {/each}
+
+                      {#each group.tags as tag (tag.id)}
+                        <span
+                          class="rounded bg-slate-100 px-1.5 py-0.2 text-[10px] font-medium text-slate-600"
+                        >
+                          #{tag.name}
+                        </span>
+                      {/each}
+                    </div>
+                  </div>
+                </label>
+              </li>
+            {/if}
           {/each}
         </ul>
       {/if}
@@ -424,11 +553,11 @@
     <!-- Footer -->
     <div class="flex items-center justify-between border-t border-slate-100 bg-slate-50/70 px-5 py-3.5">
       <span class="text-xs text-slate-500">
-        {#if selectedAssetIds.length > 0}
-          <span class="font-semibold text-slate-800">{selectedAssetIds.length}</span>
-          {selectedAssetIds.length === 1 ? 'Asset' : 'Assets'} selected
+        {#if totalSelectedCount > 0}
+          <span class="font-semibold text-slate-800">{totalSelectedCount}</span>
+          {totalSelectedCount === 1 ? 'item' : 'items'} selected
         {:else}
-          Select one or more Assets to link
+          Select one or more Assets or Groups to link
         {/if}
       </span>
 
@@ -444,7 +573,7 @@
         <button
           type="button"
           onclick={() => void handleConfirm()}
-          disabled={selectedAssetIds.length === 0 || isSubmitting}
+          disabled={totalSelectedCount === 0 || isSubmitting}
           class="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Link2 class="h-3.5 w-3.5" />

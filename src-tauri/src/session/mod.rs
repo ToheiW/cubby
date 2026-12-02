@@ -222,6 +222,18 @@ impl VaultSession {
             VaultMutation::DetachTagFromAssetGroup { group_id, tag_id } => self
                 .detach_tag_from_asset_group(&group_id, &tag_id)
                 .map(|data| VaultMutationReply::DetachTagFromAssetGroup { data }),
+            VaultMutation::LinkAssetGroupsToLesson {
+                lesson_id,
+                group_ids,
+            } => self
+                .link_asset_groups_to_lesson(&lesson_id, &group_ids)
+                .map(|data| VaultMutationReply::LinkAssetGroupsToLesson { data }),
+            VaultMutation::UnlinkAssetGroupFromLesson {
+                lesson_id,
+                group_id,
+            } => self
+                .unlink_asset_group_from_lesson(&lesson_id, &group_id)
+                .map(|data| VaultMutationReply::UnlinkAssetGroupFromLesson { data }),
 
             VaultMutation::ExportBundleZip { lesson_ids } => self
                 .export_bundle_zip(&lesson_ids)
@@ -900,6 +912,7 @@ mod tests {
                 VaultMutation::CreateLessonFromAssets {
                     input: CreateLessonFromAssetsInput {
                         asset_ids: vec![img_asset.id.clone()],
+                        asset_group_ids: vec![],
                         theme_ids: None,
                     },
                 },

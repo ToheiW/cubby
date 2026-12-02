@@ -211,9 +211,9 @@
             <h2 id="section-assets-heading" class="text-xs font-semibold uppercase tracking-wider text-slate-500">
               Assets
             </h2>
-            {#if lesson.assets.length > 0}
+            {#if lesson.assets.length + lesson.assetGroups.length > 0}
               <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
-                {lesson.assets.length}
+                {lesson.assets.length + lesson.assetGroups.length}
               </span>
             {/if}
           </div>

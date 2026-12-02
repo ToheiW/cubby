@@ -746,6 +746,7 @@ mod tests {
             from_assets_inherit,
             CreateLessonFromAssetsInput {
                 asset_ids: vec!["a1".to_string(), "a2".to_string()],
+                asset_group_ids: vec![],
                 theme_ids: None,
             }
         );
