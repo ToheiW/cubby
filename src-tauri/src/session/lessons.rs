@@ -12,10 +12,6 @@ impl VaultSession {
         self.with_vault(|vault| vault.list_lessons(input))
     }
 
-    pub(super) fn get_lesson(&self, id: &str) -> Result<LessonDetail, VaultError> {
-        self.with_vault(|vault| vault.get_lesson(id))
-    }
-
     pub(super) fn create_lesson(
         &self,
         input: CreateLessonInput,

@@ -439,8 +439,11 @@ describe('VaultStore', () => {
     expect(failed).toBeNull();
     expect(store.lessonSaveError).toBe('Disk is read-only');
     expect(store.activeLesson?.title).toBe('Listening Walk');
-    const persistedAfterFault = await ctx.vault.query({ op: 'getLesson', id: created!.id });
-    expect(persistedAfterFault.title).toBe('Listening Walk');
+    const { activeLesson: persistedAfterFault } = await ctx.vault.query({
+      op: 'getVaultSnapshot',
+      input: { activeLessonId: created!.id },
+    });
+    expect(persistedAfterFault?.title).toBe('Listening Walk');
     ctx.vault.setFault('updateLesson', null);
 
     // Assign to two Themes (M:N)
@@ -610,9 +613,12 @@ describe('VaultStore', () => {
     // Deleting the Lesson cascades and removes its Props
     const deletedLesson = await store.deleteLesson(lesson!.id);
     expect(deletedLesson).toBe(true);
-    await expect(ctx.vault.query({ op: 'getLesson', id: lesson!.id })).rejects.toThrow(
-      /not found/i
-    );
+    const snapAfterDelete = await ctx.vault.query({
+      op: 'getVaultSnapshot',
+      input: { activeLessonId: lesson!.id },
+    });
+    expect(snapAfterDelete.activeLesson).toBeNull();
+    expect(snapAfterDelete.lessons.map((l) => l.id)).not.toContain(lesson!.id);
   });
 
   it('imports Assets preserving original filenames in asset-scoped folders, stages Trash toast without auto-trashing, handles import faults, trashes only on explicit action, and deletes/opens/reveals Assets', async () => {
@@ -1714,7 +1720,7 @@ describe('VaultStore', () => {
     expect(bulkRollback).toBe(false);
     expect(store.errorMessage).toMatch(/theme not found/i);
     expect(mutateSpy).toHaveBeenCalledTimes(1);
-    const persistedTags = await ctx.vault.query({ op: 'listTags' });
+    const { tags: persistedTags } = await ctx.vault.query({ op: 'getVaultSnapshot' });
     expect(persistedTags.map((t) => t.name)).not.toContain('RollbackOnlyTag');
     store.clearError();
 

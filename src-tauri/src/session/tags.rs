@@ -1,11 +1,7 @@
 use crate::session::VaultSession;
-use crate::vault::{Asset, LessonDetail, Tag, VaultError};
+use crate::vault::{Asset, LessonDetail, VaultError};
 
 impl VaultSession {
-    pub(super) fn list_tags(&self) -> Result<Vec<Tag>, VaultError> {
-        self.with_vault(|vault| vault.list_tags())
-    }
-
     pub(super) fn attach_tag_to_lesson(
         &self,
         lesson_id: &str,

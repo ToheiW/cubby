@@ -449,7 +449,7 @@ mod tests {
             json!({
                 "id": 12,
                 "kind": "vault",
-                "payload": { "channel": "query", "payload": { "op": "listThemes" } }
+                "payload": { "channel": "query", "payload": { "op": "getVaultSnapshot" } }
             }),
         ]);
 
@@ -619,10 +619,13 @@ mod tests {
             json!({
                 "id": 6,
                 "kind": "vault",
-                "payload": { "channel": "query", "payload": { "op": "listAssets" } }
+                "payload": { "channel": "query", "payload": { "op": "getVaultSnapshot" } }
             }),
         );
-        assert_eq!(listed["data"]["payload"]["data"][0]["isMissing"], true);
+        assert_eq!(
+            listed["data"]["payload"]["data"]["assets"][0]["isMissing"],
+            true
+        );
 
         // Unlinking a path outside TempDir is refused
         let outside = tempfile::NamedTempFile::new().expect("outside temp file");

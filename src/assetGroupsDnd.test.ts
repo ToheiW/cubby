@@ -95,8 +95,11 @@ describe('Asset Groups — In-App Drag-and-Drop Grouping', () => {
     expect(groupCard).not.toHaveAttribute('data-drop-target');
 
     // Verify persisted in Rust Vault
-    const persisted = await ctx.bridge.query({ op: 'getAssetGroup', id: group.id });
-    expect(persisted.assets.map((a) => a.id)).toEqual([ctx.assets.base.id, ctx.assets.hat.id]);
+    const { inspectedAssetGroup: persisted } = await ctx.bridge.query({
+      op: 'getVaultSnapshot',
+      input: { inspectedAssetGroupId: group.id },
+    });
+    expect(persisted?.assets.map((a) => a.id)).toEqual([ctx.assets.base.id, ctx.assets.hat.id]);
   });
 
   it('drags a standalone Asset card onto another standalone Asset card in Grid view, creates a new Asset Group inheriting union of Themes and Tags, and opens Inspector with title focused', async () => {
@@ -163,7 +166,7 @@ describe('Asset Groups — In-App Drag-and-Drop Grouping', () => {
     });
 
     // Verify persisted in Rust Vault
-    const items = await ctx.bridge.query({ op: 'listAssetLibraryItems' });
+    const { assetLibraryItems: items } = await ctx.bridge.query({ op: 'getVaultSnapshot' });
     expect(items).toHaveLength(1);
     expect(items[0].itemKind).toBe('group');
     if (items[0].itemKind === 'group') {
@@ -361,12 +364,18 @@ describe('Asset Groups — In-App Drag-and-Drop Grouping', () => {
       expect(alphaEl).not.toHaveAttribute('data-dragging');
 
       // Verify Vault state is completely unchanged: 2 standalone Assets + 2 Groups with 1 member each
-      const items = await ctx.bridge.query({ op: 'listAssetLibraryItems' });
+      const { assetLibraryItems: items } = await ctx.bridge.query({ op: 'getVaultSnapshot' });
       expect(items).toHaveLength(4);
-      const persistedGroup1 = await ctx.bridge.query({ op: 'getAssetGroup', id: group1.id });
-      const persistedGroup2 = await ctx.bridge.query({ op: 'getAssetGroup', id: group2.id });
-      expect(persistedGroup1.assets.map((a) => a.id)).toEqual([ctx.assets.g1.id]);
-      expect(persistedGroup2.assets.map((a) => a.id)).toEqual([ctx.assets.g2.id]);
+      const { inspectedAssetGroup: persistedGroup1 } = await ctx.bridge.query({
+        op: 'getVaultSnapshot',
+        input: { inspectedAssetGroupId: group1.id },
+      });
+      const { inspectedAssetGroup: persistedGroup2 } = await ctx.bridge.query({
+        op: 'getVaultSnapshot',
+        input: { inspectedAssetGroupId: group2.id },
+      });
+      expect(persistedGroup1?.assets.map((a) => a.id)).toEqual([ctx.assets.g1.id]);
+      expect(persistedGroup2?.assets.map((a) => a.id)).toEqual([ctx.assets.g2.id]);
       expect(screen.queryByTestId('asset-group-inspector-drawer')).not.toBeInTheDocument();
     }
 
@@ -419,7 +428,7 @@ describe('Asset Groups — In-App Drag-and-Drop Grouping', () => {
     expect(screen.queryByTestId('asset-group-inspector-drawer')).not.toBeInTheDocument();
 
     // Verify both assets remain standalone
-    const items = await ctx.bridge.query({ op: 'listAssetLibraryItems' });
+    const { assetLibraryItems: items } = await ctx.bridge.query({ op: 'getVaultSnapshot' });
     expect(items).toHaveLength(2);
     expect(items.every((item) => item.itemKind === 'asset')).toBe(true);
   });

@@ -3,22 +3,10 @@ use std::path::PathBuf;
 use crate::session::VaultSession;
 use crate::vault::{
     Asset, BulkUpdateAssetMetadataInput, CreateTextAssetInput, ImportAssetsResult,
-    ImportFileAssetsInput, LessonDetail, LessonSummary, ListAssetsInput, NavSelection, Tag,
-    UpdateAssetInput, VaultError,
+    ImportFileAssetsInput, LessonDetail, LessonSummary, UpdateAssetInput, VaultError,
 };
 
 impl VaultSession {
-    pub(super) fn list_assets(&self, input: ListAssetsInput) -> Result<Vec<Asset>, VaultError> {
-        self.with_vault(|vault| vault.list_assets(input))
-    }
-
-    pub(super) fn list_scoped_asset_tags(
-        &self,
-        filter: NavSelection,
-    ) -> Result<Vec<Tag>, VaultError> {
-        self.with_vault(|vault| vault.list_scoped_asset_tags(filter))
-    }
-
     pub(super) fn create_text_asset(
         &self,
         input: CreateTextAssetInput,

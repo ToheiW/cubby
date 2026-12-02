@@ -1,26 +1,15 @@
 use crate::session::VaultSession;
 use crate::vault::{
-    AssetGroup, AssetLibraryItem, CreateAssetGroupInput, LessonDetail, LessonSummary,
-    ListAssetsInput, UpdateAssetGroupInput, VaultError,
+    AssetGroup, CreateAssetGroupInput, LessonDetail, LessonSummary, ListAssetsInput,
+    UpdateAssetGroupInput, VaultError,
 };
 
 impl VaultSession {
-    pub(super) fn get_asset_group(&self, id: &str) -> Result<AssetGroup, VaultError> {
-        self.with_vault(|vault| vault.get_asset_group(id))
-    }
-
     pub(super) fn list_asset_groups(
         &self,
         input: ListAssetsInput,
     ) -> Result<Vec<AssetGroup>, VaultError> {
         self.with_vault(|vault| vault.list_asset_groups(input))
-    }
-
-    pub(super) fn list_asset_library_items(
-        &self,
-        input: ListAssetsInput,
-    ) -> Result<Vec<AssetLibraryItem>, VaultError> {
-        self.with_vault(|vault| vault.list_asset_library_items(input))
     }
 
     pub(super) fn list_asset_group_lessons(

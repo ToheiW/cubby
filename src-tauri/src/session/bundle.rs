@@ -1,14 +1,7 @@
 use crate::session::VaultSession;
-use crate::vault::{BundleExportResult, BundleSizeEstimate, VaultError};
+use crate::vault::{BundleExportResult, VaultError};
 
 impl VaultSession {
-    pub(super) fn estimate_bundle_size(
-        &self,
-        lesson_ids: &[String],
-    ) -> Result<BundleSizeEstimate, VaultError> {
-        self.with_vault(|vault| vault.estimate_bundle_size(lesson_ids))
-    }
-
     pub(super) fn export_bundle_zip(
         &self,
         lesson_ids: &[String],

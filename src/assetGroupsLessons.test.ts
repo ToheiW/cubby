@@ -490,11 +490,7 @@ describe('Asset Groups — Lessons Integration, Covers & Lesson Search (Ticket 0
     await new Promise((resolve) => setTimeout(resolve, 25));
     const pickerCalls = querySpy.mock.calls.filter(([q]) => q.op === 'getAssetPickerItems');
     expect(pickerCalls).toHaveLength(1);
-    expect(
-      querySpy.mock.calls.some(
-        ([q]) => q.op === 'listScopedAssetTags' || q.op === 'listAssetLibraryItems'
-      )
-    ).toBe(false);
+    expect(querySpy.mock.calls).toHaveLength(1);
 
     // Combine search text + kind + Tag filters, then click Clear filters to reset all three together
     const modalSearch = within(dialog).getByRole('searchbox', { name: /search assets/i });

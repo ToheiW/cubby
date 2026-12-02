@@ -19,12 +19,12 @@ describe('TauriVaultClient', () => {
           },
         };
       }
-      if (request.channel === 'query' && request.payload.op === 'listThemes') {
+      if (request.channel === 'query' && request.payload.op === 'listLessons') {
         return {
           status: 'ok',
           data: {
             channel: 'query',
-            payload: { op: 'listThemes', data: [] },
+            payload: { op: 'listLessons', data: [] },
           },
         };
       }
@@ -41,15 +41,15 @@ describe('TauriVaultClient', () => {
     });
 
     const startup = await client.session({ op: 'startup' });
-    const themes = await client.query({ op: 'listThemes' });
+    const lessons = await client.query({ op: 'listLessons' });
     const deleted = await client.mutate({ op: 'deleteTheme', id: 'theme-1' });
 
     expect(startup).toEqual({ status: 'none' });
-    expect(themes).toEqual([]);
+    expect(lessons).toEqual([]);
     expect(deleted).toBeNull();
     expect(calls).toEqual([
       { channel: 'session', payload: { op: 'startup' } },
-      { channel: 'query', payload: { op: 'listThemes' } },
+      { channel: 'query', payload: { op: 'listLessons' } },
       { channel: 'mutate', payload: { op: 'deleteTheme', id: 'theme-1' } },
     ]);
   });
@@ -60,7 +60,7 @@ describe('TauriVaultClient', () => {
       error: 'No active Vault is currently open.',
     }));
 
-    await expect(client.query({ op: 'listThemes' })).rejects.toThrow(
+    await expect(client.query({ op: 'listLessons' })).rejects.toThrow(
       'No active Vault is currently open.'
     );
   });
@@ -73,16 +73,16 @@ describe('TauriVaultClient', () => {
         payload: { op: 'startup', data: { status: 'none' } },
       },
     }));
-    await expect(wrongChannel.query({ op: 'listThemes' })).rejects.toThrow(/channel mismatch/i);
+    await expect(wrongChannel.query({ op: 'listLessons' })).rejects.toThrow(/channel mismatch/i);
 
     const wrongOp = createTauriVaultClient(async () => ({
       status: 'ok',
       data: {
         channel: 'query',
-        payload: { op: 'listTags', data: [] },
+        payload: { op: 'listAssetGroups', data: [] },
       },
     }));
-    await expect(wrongOp.query({ op: 'listThemes' })).rejects.toThrow(/op mismatch/i);
+    await expect(wrongOp.query({ op: 'listLessons' })).rejects.toThrow(/op mismatch/i);
   });
 });
 
@@ -185,7 +185,7 @@ describe('withVaultFaults', () => {
 
     // Non-faulted ops pass straight through
     await expect(faulty.session({ op: 'startup' })).resolves.toEqual({ status: 'none' });
-    await expect(faulty.query({ op: 'listThemes' })).resolves.toEqual([]);
+    await expect(faulty.query({ op: 'listLessons' })).resolves.toEqual([]);
     await expect(faulty.mutate({ op: 'deleteTheme', id: 't-1' })).resolves.toBeNull();
     expect(baseMutate).toHaveBeenCalledTimes(1);
 
