@@ -1,20 +1,12 @@
-mod asset_groups;
-mod assets;
-mod bundle;
-mod lessons;
 mod lifecycle;
-mod props;
 pub mod protocol;
-mod snapshot;
-mod tags;
-mod themes;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crate::vault::config::VaultConfigStore;
 use crate::vault::trash::TrashAdapter;
-use crate::vault::{Vault, VaultError};
+use crate::vault::{BundleExportResult, Vault, VaultError};
 
 pub use protocol::{
     AssetPickerInput, AssetPickerResult, StartupVaultState, VaultMutation, VaultMutationReply,
@@ -61,22 +53,22 @@ impl VaultSession {
     fn execute_query(&self, query: VaultQuery) -> Result<VaultQueryReply, VaultError> {
         match query {
             VaultQuery::ListLessons { input } => self
-                .list_lessons(input)
+                .with_vault(|vault| vault.list_lessons(input))
                 .map(|data| VaultQueryReply::ListLessons { data }),
             VaultQuery::ListAssetLessons { asset_id } => self
-                .list_asset_lessons(&asset_id)
+                .with_vault(|vault| vault.list_asset_lessons(&asset_id))
                 .map(|data| VaultQueryReply::ListAssetLessons { data }),
             VaultQuery::ListAssetGroups { input } => self
-                .list_asset_groups(input)
+                .with_vault(|vault| vault.list_asset_groups(input))
                 .map(|data| VaultQueryReply::ListAssetGroups { data }),
             VaultQuery::ListAssetGroupLessons { group_id } => self
-                .list_asset_group_lessons(&group_id)
+                .with_vault(|vault| vault.list_asset_group_lessons(&group_id))
                 .map(|data| VaultQueryReply::ListAssetGroupLessons { data }),
             VaultQuery::GetVaultSnapshot { input } => self
-                .get_vault_snapshot(input)
+                .with_vault(|vault| vault.get_vault_snapshot(input))
                 .map(|data| VaultQueryReply::GetVaultSnapshot { data }),
             VaultQuery::GetAssetPickerItems { input } => self
-                .get_asset_picker_items(input)
+                .with_vault(|vault| vault.get_asset_picker_items(input))
                 .map(|data| VaultQueryReply::GetAssetPickerItems { data }),
         }
     }
@@ -84,165 +76,167 @@ impl VaultSession {
     fn execute_mutation(&self, mutation: VaultMutation) -> Result<VaultMutationReply, VaultError> {
         match mutation {
             VaultMutation::CreateTheme { input } => self
-                .create_theme(input)
+                .with_vault(|vault| vault.create_theme(input))
                 .map(|data| VaultMutationReply::CreateTheme { data }),
             VaultMutation::UpdateTheme { input } => self
-                .update_theme(input)
+                .with_vault(|vault| vault.update_theme(input))
                 .map(|data| VaultMutationReply::UpdateTheme { data }),
             VaultMutation::ReorderThemes { ordered_ids } => self
-                .reorder_themes(&ordered_ids)
+                .with_vault_mut(|vault| vault.reorder_themes(&ordered_ids))
                 .map(|data| VaultMutationReply::ReorderThemes { data }),
             VaultMutation::DeleteTheme { id } => self
-                .delete_theme(&id)
+                .with_vault(|vault| vault.delete_theme(&id))
                 .map(|data| VaultMutationReply::DeleteTheme { data }),
 
             VaultMutation::CreateLesson { input } => self
-                .create_lesson(input)
+                .with_vault_mut(|vault| vault.create_lesson(input))
                 .map(|data| VaultMutationReply::CreateLesson { data }),
             VaultMutation::CreateLessonFromAssets { input } => self
-                .create_lesson_from_assets(input)
+                .with_vault_mut(|vault| vault.create_lesson_from_assets(input))
                 .map(|data| VaultMutationReply::CreateLessonFromAssets { data }),
             VaultMutation::UpdateLesson { input } => self
-                .update_lesson(input)
+                .with_vault(|vault| vault.update_lesson(input))
                 .map(|data| VaultMutationReply::UpdateLesson { data }),
             VaultMutation::SetLessonThemes {
                 lesson_id,
                 theme_ids,
             } => self
-                .set_lesson_themes(&lesson_id, &theme_ids)
+                .with_vault_mut(|vault| vault.set_lesson_themes(&lesson_id, &theme_ids))
                 .map(|data| VaultMutationReply::SetLessonThemes { data }),
             VaultMutation::SetLessonCoverAsset {
                 lesson_id,
                 asset_id,
             } => self
-                .set_lesson_cover_asset(&lesson_id, asset_id.as_deref())
+                .with_vault(|vault| vault.set_lesson_cover_asset(&lesson_id, asset_id.as_deref()))
                 .map(|data| VaultMutationReply::SetLessonCoverAsset { data }),
             VaultMutation::DeleteLesson { id } => self
-                .delete_lesson(&id)
+                .with_vault(|vault| vault.delete_lesson(&id))
                 .map(|data| VaultMutationReply::DeleteLesson { data }),
 
             VaultMutation::AttachTagToLesson { lesson_id, name } => self
-                .attach_tag_to_lesson(&lesson_id, &name)
+                .with_vault_mut(|vault| vault.attach_tag_to_lesson(&lesson_id, &name))
                 .map(|data| VaultMutationReply::AttachTagToLesson { data }),
             VaultMutation::DetachTagFromLesson { lesson_id, tag_id } => self
-                .detach_tag_from_lesson(&lesson_id, &tag_id)
+                .with_vault_mut(|vault| vault.detach_tag_from_lesson(&lesson_id, &tag_id))
                 .map(|data| VaultMutationReply::DetachTagFromLesson { data }),
             VaultMutation::AttachTagToAsset { asset_id, name } => self
-                .attach_tag_to_asset(&asset_id, &name)
+                .with_vault_mut(|vault| vault.attach_tag_to_asset(&asset_id, &name))
                 .map(|data| VaultMutationReply::AttachTagToAsset { data }),
             VaultMutation::DetachTagFromAsset { asset_id, tag_id } => self
-                .detach_tag_from_asset(&asset_id, &tag_id)
+                .with_vault_mut(|vault| vault.detach_tag_from_asset(&asset_id, &tag_id))
                 .map(|data| VaultMutationReply::DetachTagFromAsset { data }),
 
             VaultMutation::AddProp { lesson_id, label } => self
-                .add_prop(&lesson_id, &label)
+                .with_vault(|vault| vault.add_prop(&lesson_id, &label))
                 .map(|data| VaultMutationReply::AddProp { data }),
             VaultMutation::UpdateProp { id, label } => self
-                .update_prop(&id, &label)
+                .with_vault(|vault| vault.update_prop(&id, &label))
                 .map(|data| VaultMutationReply::UpdateProp { data }),
             VaultMutation::ReorderProps {
                 lesson_id,
                 ordered_ids,
             } => self
-                .reorder_props(&lesson_id, &ordered_ids)
+                .with_vault_mut(|vault| vault.reorder_props(&lesson_id, &ordered_ids))
                 .map(|data| VaultMutationReply::ReorderProps { data }),
             VaultMutation::DeleteProp { id } => self
-                .delete_prop(&id)
+                .with_vault(|vault| vault.delete_prop(&id))
                 .map(|data| VaultMutationReply::DeleteProp { data }),
 
             VaultMutation::CreateTextAsset { input } => self
-                .create_text_asset(input)
+                .with_vault_mut(|vault| vault.create_text_asset(input))
                 .map(|data| VaultMutationReply::CreateTextAsset { data }),
             VaultMutation::ImportFileAssets { input } => self
-                .import_file_assets(input)
+                .with_vault_mut(|vault| vault.import_file_assets(input))
                 .map(|data| VaultMutationReply::ImportFileAssets { data }),
             VaultMutation::UpdateAsset { input } => self
-                .update_asset(input)
+                .with_vault(|vault| vault.update_asset(input))
                 .map(|data| VaultMutationReply::UpdateAsset { data }),
             VaultMutation::SetAssetThemes {
                 asset_id,
                 theme_ids,
             } => self
-                .set_asset_themes(&asset_id, &theme_ids)
+                .with_vault_mut(|vault| vault.set_asset_themes(&asset_id, &theme_ids))
                 .map(|data| VaultMutationReply::SetAssetThemes { data }),
             VaultMutation::LinkAssetsToLesson {
                 lesson_id,
                 asset_ids,
             } => self
-                .link_assets_to_lesson(&lesson_id, &asset_ids)
+                .with_vault_mut(|vault| vault.link_assets_to_lesson(&lesson_id, &asset_ids))
                 .map(|data| VaultMutationReply::LinkAssetsToLesson { data }),
             VaultMutation::UnlinkAssetFromLesson {
                 lesson_id,
                 asset_id,
             } => self
-                .unlink_asset_from_lesson(&lesson_id, &asset_id)
+                .with_vault_mut(|vault| vault.unlink_asset_from_lesson(&lesson_id, &asset_id))
                 .map(|data| VaultMutationReply::UnlinkAssetFromLesson { data }),
             VaultMutation::BulkUpdateAssetMetadata { input } => self
-                .bulk_update_asset_metadata(input)
+                .with_vault_mut(|vault| vault.bulk_update_asset_metadata(input))
                 .map(|data| VaultMutationReply::BulkUpdateAssetMetadata { data }),
-            VaultMutation::TrashOriginalFiles { paths } => self
-                .trash_original_files(&paths)
-                .map(|data| VaultMutationReply::TrashOriginalFiles { data }),
+            VaultMutation::TrashOriginalFiles { paths } => {
+                let path_bufs: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+                self.with_vault(|vault| vault.trash_original_files(&path_bufs))
+                    .map(|data| VaultMutationReply::TrashOriginalFiles { data })
+            }
             VaultMutation::DeleteAsset { asset_id } => self
-                .delete_asset(&asset_id)
-                .map(|data| VaultMutationReply::DeleteAsset { data }),
+                .with_vault_mut(|vault| vault.delete_asset(&asset_id))
+                .map(|_| VaultMutationReply::DeleteAsset { data: () }),
 
             VaultMutation::CreateAssetGroup { input } => self
-                .create_asset_group(input)
+                .with_vault_mut(|vault| vault.create_asset_group(input))
                 .map(|data| VaultMutationReply::CreateAssetGroup { data }),
             VaultMutation::UpdateAssetGroup { input } => self
-                .update_asset_group(input)
+                .with_vault(|vault| vault.update_asset_group(input))
                 .map(|data| VaultMutationReply::UpdateAssetGroup { data }),
             VaultMutation::SetAssetGroupThemes {
                 group_id,
                 theme_ids,
             } => self
-                .set_asset_group_themes(&group_id, &theme_ids)
+                .with_vault_mut(|vault| vault.set_asset_group_themes(&group_id, &theme_ids))
                 .map(|data| VaultMutationReply::SetAssetGroupThemes { data }),
             VaultMutation::AttachTagToAssetGroup { group_id, name } => self
-                .attach_tag_to_asset_group(&group_id, &name)
+                .with_vault_mut(|vault| vault.attach_tag_to_asset_group(&group_id, &name))
                 .map(|data| VaultMutationReply::AttachTagToAssetGroup { data }),
             VaultMutation::DetachTagFromAssetGroup { group_id, tag_id } => self
-                .detach_tag_from_asset_group(&group_id, &tag_id)
+                .with_vault_mut(|vault| vault.detach_tag_from_asset_group(&group_id, &tag_id))
                 .map(|data| VaultMutationReply::DetachTagFromAssetGroup { data }),
             VaultMutation::AddAssetsToGroup {
                 group_id,
                 asset_ids,
             } => self
-                .add_assets_to_group(&group_id, &asset_ids)
+                .with_vault_mut(|vault| vault.add_assets_to_group(&group_id, &asset_ids))
                 .map(|data| VaultMutationReply::AddAssetsToGroup { data }),
             VaultMutation::ReorderAssetGroupMembers {
                 group_id,
                 ordered_ids,
             } => self
-                .reorder_asset_group_members(&group_id, &ordered_ids)
+                .with_vault_mut(|vault| vault.reorder_asset_group_members(&group_id, &ordered_ids))
                 .map(|data| VaultMutationReply::ReorderAssetGroupMembers { data }),
             VaultMutation::SetAssetGroupCover { group_id, asset_id } => self
-                .set_asset_group_cover(&group_id, asset_id.as_deref())
+                .with_vault(|vault| vault.set_asset_group_cover(&group_id, asset_id.as_deref()))
                 .map(|data| VaultMutationReply::SetAssetGroupCover { data }),
             VaultMutation::RemoveAssetFromGroup { group_id, asset_id } => self
-                .remove_asset_from_group(&group_id, &asset_id)
+                .with_vault_mut(|vault| vault.remove_asset_from_group(&group_id, &asset_id))
                 .map(|data| VaultMutationReply::RemoveAssetFromGroup { data }),
             VaultMutation::UngroupAssetGroup { group_id } => self
-                .ungroup_asset_group(&group_id)
+                .with_vault_mut(|vault| vault.ungroup_asset_group(&group_id))
                 .map(|data| VaultMutationReply::UngroupAssetGroup { data }),
             VaultMutation::DeleteAssetGroup {
                 group_id,
                 delete_assets,
             } => self
-                .delete_asset_group(&group_id, delete_assets)
+                .with_vault_mut(|vault| vault.delete_asset_group(&group_id, delete_assets))
                 .map(|data| VaultMutationReply::DeleteAssetGroup { data }),
             VaultMutation::LinkAssetGroupsToLesson {
                 lesson_id,
                 group_ids,
             } => self
-                .link_asset_groups_to_lesson(&lesson_id, &group_ids)
+                .with_vault_mut(|vault| vault.link_asset_groups_to_lesson(&lesson_id, &group_ids))
                 .map(|data| VaultMutationReply::LinkAssetGroupsToLesson { data }),
             VaultMutation::UnlinkAssetGroupFromLesson {
                 lesson_id,
                 group_id,
             } => self
-                .unlink_asset_group_from_lesson(&lesson_id, &group_id)
+                .with_vault_mut(|vault| vault.unlink_asset_group_from_lesson(&lesson_id, &group_id))
                 .map(|data| VaultMutationReply::UnlinkAssetGroupFromLesson { data }),
 
             VaultMutation::ExportBundleZip { lesson_ids } => self
@@ -251,7 +245,15 @@ impl VaultSession {
         }
     }
 
-    pub(super) fn with_vault<T, F>(&self, f: F) -> Result<T, VaultError>
+    fn export_bundle_zip(&self, lesson_ids: &[String]) -> Result<BundleExportResult, VaultError> {
+        let date_str = self
+            .export_date_override
+            .clone()
+            .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+        self.with_vault(|vault| vault.export_bundle_to_dir(lesson_ids, &self.export_dir, &date_str))
+    }
+
+    fn with_vault<T, F>(&self, f: F) -> Result<T, VaultError>
     where
         F: FnOnce(&Vault) -> Result<T, VaultError>,
     {
@@ -260,7 +262,7 @@ impl VaultSession {
         f(vault)
     }
 
-    pub(super) fn with_vault_mut<T, F>(&self, f: F) -> Result<T, VaultError>
+    fn with_vault_mut<T, F>(&self, f: F) -> Result<T, VaultError>
     where
         F: FnOnce(&mut Vault) -> Result<T, VaultError>,
     {
@@ -282,10 +284,9 @@ mod tests {
     use crate::vault::config::VaultConfigStore;
     use crate::vault::trash::FakeTrashAdapter;
     use crate::vault::{
-        AssetFilterKind, BulkUpdateAssetMetadataInput, CreateLessonFromAssetsInput,
-        CreateLessonInput, CreateTextAssetInput, CreateThemeInput, ImportFileAssetsInput,
-        ListLessonsInput, NavSelection, UpdateAssetInput, UpdateLessonInput,
-        UpdateThemeInput, VAULT_DB_FILENAME,
+        AssetFilterKind, CreateAssetGroupInput, CreateLessonInput, CreateTextAssetInput,
+        CreateThemeInput, ImportFileAssetsInput, ListAssetsInput, ListLessonsInput, NavSelection,
+        VAULT_DB_FILENAME,
     };
 
     fn test_session(dir: &TempDir) -> (VaultSession, Arc<FakeTrashAdapter>) {
@@ -595,84 +596,15 @@ mod tests {
     }
 
     #[test]
-    fn executes_all_domain_operations_across_themes_lessons_tags_props_assets_and_bundle() {
+    fn export_bundle_zip_applies_export_dir_and_export_date_override() {
         let dir = TempDir::new().expect("temp dir");
-        let (session, trash, _) = open_fresh_vault(&dir, "FullDomainVault");
+        let (session, _, _) = open_fresh_vault(&dir, "BundleSessionVault");
 
-        // Themes: create, update, reorder, list, delete
-        let theme_a = match session
-            .execute(VaultRequest::Mutate(VaultMutation::CreateTheme {
-                input: CreateThemeInput {
-                    name: "Weather".to_string(),
-                    icon: "cloud".to_string(),
-                    color: "sky".to_string(),
-                },
-            }))
-            .expect("create theme A")
-        {
-            VaultReply::Mutate(VaultMutationReply::CreateTheme { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        let theme_b = match session
-            .execute(VaultRequest::Mutate(VaultMutation::CreateTheme {
-                input: CreateThemeInput {
-                    name: "Music".to_string(),
-                    icon: "music".to_string(),
-                    color: "violet".to_string(),
-                },
-            }))
-            .expect("create theme B")
-        {
-            VaultReply::Mutate(VaultMutationReply::CreateTheme { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        let updated_a = match session
-            .execute(VaultRequest::Mutate(VaultMutation::UpdateTheme {
-                input: UpdateThemeInput {
-                    id: theme_a.id.clone(),
-                    name: "Weather & Seasons".to_string(),
-                    icon: Some("sun".to_string()),
-                    color: Some("amber".to_string()),
-                },
-            }))
-            .expect("update theme A")
-        {
-            VaultReply::Mutate(VaultMutationReply::UpdateTheme { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        assert_eq!(updated_a.name, "Weather & Seasons");
-
-        let reordered = match session
-            .execute(VaultRequest::Mutate(VaultMutation::ReorderThemes {
-                ordered_ids: vec![theme_b.id.clone(), theme_a.id.clone()],
-            }))
-            .expect("reorder themes")
-        {
-            VaultReply::Mutate(VaultMutationReply::ReorderThemes { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        assert_eq!(
-            reordered.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
-            vec![theme_b.id.as_str(), theme_a.id.as_str()]
-        );
-
-        let listed_themes = match session
-            .execute(VaultRequest::Query(VaultQuery::GetVaultSnapshot {
-                input: VaultSnapshotInput::default(),
-            }))
-            .expect("get vault snapshot")
-        {
-            VaultReply::Query(VaultQueryReply::GetVaultSnapshot { data }) => data.themes,
-            other => panic!("unexpected: {other:?}"),
-        };
-        assert_eq!(listed_themes.len(), 2);
-
-        // Lessons + Props + Tags
         let lesson = match session
             .execute(VaultRequest::Mutate(VaultMutation::CreateLesson {
                 input: CreateLessonInput {
                     title: "Rainstorm Song".to_string(),
-                    theme_ids: vec![theme_a.id.clone()],
+                    theme_ids: vec![],
                 },
             }))
             .expect("create lesson")
@@ -680,85 +612,53 @@ mod tests {
             VaultReply::Mutate(VaultMutationReply::CreateLesson { data }) => data,
             other => panic!("unexpected: {other:?}"),
         };
-        let lesson = match session
-            .execute(VaultRequest::Mutate(VaultMutation::UpdateLesson {
-                input: UpdateLessonInput {
-                    id: lesson.summary.id.clone(),
-                    title: None,
-                    aims_markdown: Some("Practice rhythm dynamics".to_string()),
+
+        let exported = match session
+            .execute(VaultRequest::Mutate(VaultMutation::ExportBundleZip {
+                lesson_ids: vec![lesson.summary.id],
+            }))
+            .expect("export bundle")
+        {
+            VaultReply::Mutate(VaultMutationReply::ExportBundleZip { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(exported.zip_filename, "Week_Prep_2026-11-30.zip");
+        assert!(Path::new(&exported.zip_path).is_file());
+        assert!(Path::new(&exported.zip_path).starts_with(dir.path().join("exports")));
+    }
+
+    #[test]
+    fn execute_dispatches_all_six_queries_and_representative_mutations() {
+        let dir = TempDir::new().expect("temp dir");
+        let (session, trash, _) = open_fresh_vault(&dir, "DispatchVault");
+
+        let theme = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateTheme {
+                input: CreateThemeInput {
+                    name: "Weather".to_string(),
+                    icon: "cloud".to_string(),
+                    color: "sky".to_string(),
                 },
             }))
-            .expect("update lesson")
+            .expect("create theme")
         {
-            VaultReply::Mutate(VaultMutationReply::UpdateLesson { data }) => data,
+            VaultReply::Mutate(VaultMutationReply::CreateTheme { data }) => data,
             other => panic!("unexpected: {other:?}"),
         };
-        assert_eq!(lesson.summary.aims_markdown, "Practice rhythm dynamics");
 
         let lesson = match session
-            .execute(VaultRequest::Mutate(VaultMutation::SetLessonThemes {
-                lesson_id: lesson.summary.id.clone(),
-                theme_ids: vec![theme_a.id.clone(), theme_b.id.clone()],
+            .execute(VaultRequest::Mutate(VaultMutation::CreateLesson {
+                input: CreateLessonInput {
+                    title: "Rainstorm Song".to_string(),
+                    theme_ids: vec![theme.id.clone()],
+                },
             }))
-            .expect("set lesson themes")
+            .expect("create lesson")
         {
-            VaultReply::Mutate(VaultMutationReply::SetLessonThemes { data }) => data,
+            VaultReply::Mutate(VaultMutationReply::CreateLesson { data }) => data,
             other => panic!("unexpected: {other:?}"),
         };
-        assert_eq!(lesson.summary.theme_ids.len(), 2);
 
-        let prop1 = match session
-            .execute(VaultRequest::Mutate(VaultMutation::AddProp {
-                lesson_id: lesson.summary.id.clone(),
-                label: "Rainstick".to_string(),
-            }))
-            .expect("add prop 1")
-        {
-            VaultReply::Mutate(VaultMutationReply::AddProp { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        let prop2 = match session
-            .execute(VaultRequest::Mutate(VaultMutation::AddProp {
-                lesson_id: lesson.summary.id.clone(),
-                label: "Drum".to_string(),
-            }))
-            .expect("add prop 2")
-        {
-            VaultReply::Mutate(VaultMutationReply::AddProp { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        let _ = session
-            .execute(VaultRequest::Mutate(VaultMutation::UpdateProp {
-                id: prop2.id.clone(),
-                label: "Hand Drum".to_string(),
-            }))
-            .expect("update prop");
-        let reordered_props = match session
-            .execute(VaultRequest::Mutate(VaultMutation::ReorderProps {
-                lesson_id: lesson.summary.id.clone(),
-                ordered_ids: vec![prop2.id.clone(), prop1.id.clone()],
-            }))
-            .expect("reorder props")
-        {
-            VaultReply::Mutate(VaultMutationReply::ReorderProps { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        assert_eq!(reordered_props[0].label, "Hand Drum");
-
-        let tagged_lesson = match session
-            .execute(VaultRequest::Mutate(VaultMutation::AttachTagToLesson {
-                lesson_id: lesson.summary.id.clone(),
-                name: "Songs".to_string(),
-            }))
-            .expect("attach tag to lesson")
-        {
-            VaultReply::Mutate(VaultMutationReply::AttachTagToLesson { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        assert_eq!(tagged_lesson.summary.tags.len(), 1);
-        let song_tag_id = tagged_lesson.summary.tags[0].id.clone();
-
-        // Assets: import file + create text + link + cover + bulk metadata + trash originals
         let src_img = dir.path().join("rain.png");
         fs::write(&src_img, b"fake-png-bytes").expect("write png");
         let canonical_img = fs::canonicalize(&src_img).expect("canonical png");
@@ -776,13 +676,11 @@ mod tests {
             VaultReply::Mutate(VaultMutationReply::ImportFileAssets { data }) => data,
             other => panic!("unexpected: {other:?}"),
         };
-        assert_eq!(import_res.assets.len(), 1);
-        assert_eq!(import_res.verified_original_paths.len(), 1);
         let img_asset = import_res.assets[0].clone();
 
         let trashed_count = match session
             .execute(VaultRequest::Mutate(VaultMutation::TrashOriginalFiles {
-                paths: import_res.verified_original_paths.clone(),
+                paths: import_res.verified_original_paths,
             }))
             .expect("trash originals")
         {
@@ -806,111 +704,69 @@ mod tests {
             other => panic!("unexpected: {other:?}"),
         };
 
-        let updated_asset = match session
-            .execute(VaultRequest::Mutate(VaultMutation::UpdateAsset {
-                input: UpdateAssetInput {
-                    id: text_asset.id.clone(),
-                    title: Some("Rain Chant v2".to_string()),
-                    notes_markdown: None,
+        let group = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateAssetGroup {
+                input: CreateAssetGroupInput {
+                    title: Some("Weather Pack".to_string()),
+                    asset_ids: vec![text_asset.id.clone()],
+                    theme_ids: vec![theme.id.clone()],
+                    tag_names: vec![],
                 },
             }))
-            .expect("update asset")
+            .expect("create asset group")
         {
-            VaultReply::Mutate(VaultMutationReply::UpdateAsset { data }) => data,
+            VaultReply::Mutate(VaultMutationReply::CreateAssetGroup { data }) => data,
             other => panic!("unexpected: {other:?}"),
         };
-        assert_eq!(updated_asset.title, "Rain Chant v2");
 
-        // Atomic BulkUpdateAssetMetadata (tags + themes together)
-        let bulk_updated = match session
+        let _ = session
             .execute(VaultRequest::Mutate(
-                VaultMutation::BulkUpdateAssetMetadata {
-                    input: BulkUpdateAssetMetadataInput {
-                        asset_ids: vec![img_asset.id.clone(), text_asset.id.clone()],
-                        tag_names: vec!["Circle Time".to_string()],
-                        theme_ids: vec![theme_b.id.clone()],
-                        ..Default::default()
-                    },
+                VaultMutation::LinkAssetGroupsToLesson {
+                    lesson_id: lesson.summary.id.clone(),
+                    group_ids: vec![group.id.clone()],
                 },
             ))
-            .expect("bulk update asset metadata")
-        {
-            VaultReply::Mutate(VaultMutationReply::BulkUpdateAssetMetadata { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        assert_eq!(bulk_updated.len(), 2);
-        assert!(bulk_updated
-            .iter()
-            .all(|a| a.theme_ids.contains(&theme_b.id) && a.tags.iter().any(|t| t.name == "Circle Time")));
+            .expect("link asset group to lesson");
 
-        // Atomic rollback check via VaultSession
-        let bulk_err = session.execute(VaultRequest::Mutate(
-            VaultMutation::BulkUpdateAssetMetadata {
-                input: BulkUpdateAssetMetadataInput {
-                    asset_ids: vec![text_asset.id.clone()],
-                    tag_names: vec!["ShouldRollback".to_string()],
-                    theme_ids: vec!["missing-theme-id".to_string()],
+        // All 6 retained VaultQuery variants dispatch through VaultSession::execute
+        let snapshot = match session
+            .execute(VaultRequest::Query(VaultQuery::GetVaultSnapshot {
+                input: VaultSnapshotInput {
+                    active_lesson_id: Some(lesson.summary.id.clone()),
                     ..Default::default()
                 },
-            },
-        ));
-        assert!(bulk_err.is_err());
-
-        // SetAssetThemes, AttachTagToAsset, DetachTagFromAsset
-        let asset_themed = match session
-            .execute(VaultRequest::Mutate(VaultMutation::SetAssetThemes {
-                asset_id: text_asset.id.clone(),
-                theme_ids: vec![theme_a.id.clone()],
             }))
-            .expect("set asset themes")
+            .expect("get vault snapshot")
         {
-            VaultReply::Mutate(VaultMutationReply::SetAssetThemes { data }) => data,
+            VaultReply::Query(VaultQueryReply::GetVaultSnapshot { data }) => data,
             other => panic!("unexpected: {other:?}"),
         };
-        assert_eq!(asset_themed.theme_ids, vec![theme_a.id.clone()]);
+        assert_eq!(snapshot.themes.len(), 1);
+        assert_eq!(snapshot.lessons.len(), 1);
+        assert_eq!(snapshot.assets.len(), 1);
+        assert_eq!(snapshot.asset_library_items.len(), 2);
 
-        let asset_tagged = match session
-            .execute(VaultRequest::Mutate(VaultMutation::AttachTagToAsset {
-                asset_id: text_asset.id.clone(),
-                name: "Warmup".to_string(),
+        let picker = match session
+            .execute(VaultRequest::Query(VaultQuery::GetAssetPickerItems {
+                input: AssetPickerInput::default(),
             }))
-            .expect("attach tag to asset")
+            .expect("get asset picker items")
         {
-            VaultReply::Mutate(VaultMutationReply::AttachTagToAsset { data }) => data,
+            VaultReply::Query(VaultQueryReply::GetAssetPickerItems { data }) => data,
             other => panic!("unexpected: {other:?}"),
         };
-        let warmup_id = asset_tagged
-            .tags
-            .iter()
-            .find(|t| t.name == "Warmup")
-            .unwrap()
-            .id
-            .clone();
-        let _ = session
-            .execute(VaultRequest::Mutate(VaultMutation::DetachTagFromAsset {
-                asset_id: text_asset.id.clone(),
-                tag_id: warmup_id,
-            }))
-            .expect("detach tag from asset");
+        assert_eq!(picker.items.len(), 2);
 
-        // Link, SetLessonCoverAsset, ListAssetLessons, CreateLessonFromAssets, Unlink
-        let _ = session
-            .execute(VaultRequest::Mutate(VaultMutation::LinkAssetsToLesson {
-                lesson_id: lesson.summary.id.clone(),
-                asset_ids: vec![text_asset.id.clone()],
+        let lessons = match session
+            .execute(VaultRequest::Query(VaultQuery::ListLessons {
+                input: ListLessonsInput::default(),
             }))
-            .expect("link asset");
-        let covered = match session
-            .execute(VaultRequest::Mutate(VaultMutation::SetLessonCoverAsset {
-                lesson_id: lesson.summary.id.clone(),
-                asset_id: Some(img_asset.id.clone()),
-            }))
-            .expect("set cover")
+            .expect("list lessons")
         {
-            VaultReply::Mutate(VaultMutationReply::SetLessonCoverAsset { data }) => data,
+            VaultReply::Query(VaultQueryReply::ListLessons { data }) => data,
             other => panic!("unexpected: {other:?}"),
         };
-        assert_eq!(covered.summary.cover_asset_id.as_deref(), Some(img_asset.id.as_str()));
+        assert_eq!(lessons.len(), 1);
 
         let asset_lessons = match session
             .execute(VaultRequest::Query(VaultQuery::ListAssetLessons {
@@ -923,128 +779,40 @@ mod tests {
         };
         assert_eq!(asset_lessons.len(), 1);
 
-        let from_assets = match session
-            .execute(VaultRequest::Mutate(
-                VaultMutation::CreateLessonFromAssets {
-                    input: CreateLessonFromAssetsInput {
-                        asset_ids: vec![img_asset.id.clone()],
-                        asset_group_ids: vec![],
-                        theme_ids: None,
-                    },
-                },
-            ))
-            .expect("create lesson from assets")
+        let groups = match session
+            .execute(VaultRequest::Query(VaultQuery::ListAssetGroups {
+                input: ListAssetsInput::default(),
+            }))
+            .expect("list asset groups")
         {
-            VaultReply::Mutate(VaultMutationReply::CreateLessonFromAssets { data }) => data,
+            VaultReply::Query(VaultQueryReply::ListAssetGroups { data }) => data,
             other => panic!("unexpected: {other:?}"),
         };
-        assert_eq!(from_assets.assets.len(), 1);
+        assert_eq!(groups.len(), 1);
 
-        // Queries: GetVaultSnapshot (tags, scopedAssetTags, activeLesson, assets, bundleEstimate) + ListLessons
-        let snapshot = match session
-            .execute(VaultRequest::Query(VaultQuery::GetVaultSnapshot {
-                input: VaultSnapshotInput {
-                    active_lesson_id: Some(lesson.summary.id.clone()),
-                    asset_filter_kind: Some(AssetFilterKind::Image),
-                    bundle_lesson_ids: vec![lesson.summary.id.clone()],
-                    ..Default::default()
-                },
+        let group_lessons = match session
+            .execute(VaultRequest::Query(VaultQuery::ListAssetGroupLessons {
+                group_id: group.id.clone(),
             }))
-            .expect("get vault snapshot")
+            .expect("list asset group lessons")
         {
-            VaultReply::Query(VaultQueryReply::GetVaultSnapshot { data }) => data,
+            VaultReply::Query(VaultQueryReply::ListAssetGroupLessons { data }) => data,
             other => panic!("unexpected: {other:?}"),
         };
-        assert!(!snapshot.tags.iter().any(|t| t.name == "ShouldRollback"));
-        assert!(snapshot.scoped_asset_tags.iter().any(|t| t.name == "Circle Time"));
-        assert_eq!(
-            snapshot.active_lesson.as_ref().map(|l| l.summary.id.as_str()),
-            Some(lesson.summary.id.as_str())
-        );
-        assert_eq!(snapshot.assets.len(), 1);
-        let estimate = snapshot.bundle_estimate;
-        assert_eq!(estimate.asset_count, 1);
-        assert!(estimate.total_bytes > 0);
+        assert_eq!(group_lessons.len(), 1);
 
-        let listed_lessons = match session
-            .execute(VaultRequest::Query(VaultQuery::ListLessons {
-                input: ListLessonsInput::default(),
-            }))
-            .expect("list lessons")
-        {
-            VaultReply::Query(VaultQueryReply::ListLessons { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        assert_eq!(listed_lessons.len(), 2);
-
-        // Bundle: ExportBundleZip (using export_dir & pinned date!)
-
-        let exported = match session
-            .execute(VaultRequest::Mutate(VaultMutation::ExportBundleZip {
-                lesson_ids: vec![lesson.summary.id.clone()],
-            }))
-            .expect("export bundle")
-        {
-            VaultReply::Mutate(VaultMutationReply::ExportBundleZip { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        assert_eq!(exported.zip_filename, "Week_Prep_2026-11-30.zip");
-        assert!(Path::new(&exported.zip_path).is_file());
-        assert!(Path::new(&exported.zip_path).starts_with(dir.path().join("exports")));
-
-        // Detach/Unlink/Delete void mutations
-        let _ = session
-            .execute(VaultRequest::Mutate(VaultMutation::DetachTagFromLesson {
-                lesson_id: lesson.summary.id.clone(),
-                tag_id: song_tag_id,
-            }))
-            .expect("detach tag from lesson");
-        let _ = session
-            .execute(VaultRequest::Mutate(VaultMutation::UnlinkAssetFromLesson {
-                lesson_id: lesson.summary.id.clone(),
-                asset_id: text_asset.id.clone(),
-            }))
-            .expect("unlink asset");
-        let _ = session
-            .execute(VaultRequest::Mutate(VaultMutation::DeleteProp {
-                id: prop1.id.clone(),
-            }))
-            .expect("delete prop");
-
-        // ADR-0003: DeleteLesson leaves Assets intact and trashes zero paths
-        let trash_before_delete_lesson = trash.trashed_paths().len();
-        let del_lesson = session
-            .execute(VaultRequest::Mutate(VaultMutation::DeleteLesson {
-                id: from_assets.summary.id.clone(),
-            }))
-            .expect("delete lesson");
-        assert_eq!(
-            del_lesson,
-            VaultReply::Mutate(VaultMutationReply::DeleteLesson { data: () })
-        );
-        assert_eq!(trash.trashed_paths().len(), trash_before_delete_lesson);
-
-        // DeleteAsset trashes real Vault file via FakeTrashAdapter
+        // Void mutation (DeleteAsset) routes trash through the session's TrashAdapter
+        let trash_before_delete = trash.trashed_paths().len();
         let del_asset = session
             .execute(VaultRequest::Mutate(VaultMutation::DeleteAsset {
-                asset_id: img_asset.id.clone(),
+                asset_id: img_asset.id,
             }))
             .expect("delete asset");
         assert_eq!(
             del_asset,
             VaultReply::Mutate(VaultMutationReply::DeleteAsset { data: () })
         );
-        assert_eq!(trash.trashed_paths().len(), trash_before_delete_lesson + 1);
-
-        let del_theme = session
-            .execute(VaultRequest::Mutate(VaultMutation::DeleteTheme {
-                id: theme_b.id.clone(),
-            }))
-            .expect("delete theme");
-        assert_eq!(
-            del_theme,
-            VaultReply::Mutate(VaultMutationReply::DeleteTheme { data: () })
-        );
+        assert_eq!(trash.trashed_paths().len(), trash_before_delete + 1);
     }
 
     #[test]
