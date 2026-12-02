@@ -9,8 +9,8 @@ import { BundleQueue } from '$lib/store/bundleQueue.svelte';
 import { formatError, reorderByIds } from '$lib/store/storeUtils';
 import type {
   Asset,
+  AssetFilterKind,
   AssetGroup,
-  AssetKind,
   AssetLibraryItem,
   CreateTextAssetInput,
   CreateThemeInput,
@@ -45,7 +45,7 @@ export class VaultStore {
   scopedAssetTags = $state<Tag[]>([]);
   activeTagId = $state<string | null>(null);
   assetFilterTagIds = $state<string[]>([]);
-  assetFilterKind = $state<AssetKind | null>(null);
+  assetFilterKind = $state<AssetFilterKind | null>(null);
   assetUnusedOnly = $state(false);
   selectedAssetIds = $state<string[]>([]);
   selectedAssetGroupIds = $state<string[]>([]);
@@ -373,7 +373,7 @@ export class VaultStore {
     await this.safeSyncSnapshot();
   }
 
-  async setAssetFilterKind(kind: AssetKind | null): Promise<void> {
+  async setAssetFilterKind(kind: AssetFilterKind | null): Promise<void> {
     this.assetFilterKind = kind;
     await this.safeSyncSnapshot();
   }
@@ -555,7 +555,7 @@ export class VaultStore {
   }
 
   async bulkAddAssetMetadata(tagNames: string[], themeIds: string[]): Promise<boolean> {
-    if (this.selectedAssetIds.length === 0) {
+    if (this.selectedAssetIds.length === 0 && this.selectedAssetGroupIds.length === 0) {
       return false;
     }
     const cleanTags = tagNames.map((t) => t.trim()).filter((t) => t.length > 0);
@@ -571,6 +571,9 @@ export class VaultStore {
         op: 'bulkUpdateAssetMetadata',
         input: {
           assetIds: this.selectedAssetIds,
+          ...(this.selectedAssetGroupIds.length > 0
+            ? { assetGroupIds: this.selectedAssetGroupIds }
+            : {}),
           tagNames: cleanTags,
           themeIds: cleanThemes,
         },

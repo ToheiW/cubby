@@ -285,3 +285,338 @@ describe('Asset Groups — Tracer Bullet (Create, Display & Inspect)', () => {
     expect(within(groupDrawer).getByLabelText(/asset group title/i)).toHaveValue('Snowman Craft');
   });
 });
+
+describe('Asset Groups — Search, Filters & Mixed Bulk Metadata', () => {
+  it('matches Asset Group fields and member fields during search, displaying subtle match hints only on member matches in both Grid and List views', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'SearchHintsVault',
+      seed: {
+        fileAssets: [
+          {
+            key: 'hatPdf',
+            filename: 'hat.pdf',
+            title: 'Topper Cutout',
+            notesMarkdown: 'Cut on black paper',
+          },
+        ],
+        textAssets: [
+          {
+            key: 'scarfText',
+            title: 'Scarf Instructions',
+            notesMarkdown: 'Tie red ribbon around neck',
+          },
+          {
+            key: 'unrelated',
+            title: 'Summer Song',
+            notesMarkdown: 'Sunny day lyrics',
+          },
+        ],
+      },
+    });
+
+    const group = await ctx.bridge.mutate({
+      op: 'createAssetGroup',
+      input: {
+        title: 'Snowman Craft',
+        assetIds: [ctx.assets.hatPdf.id, ctx.assets.scarfText.id],
+        tagNames: ['WinterArt'],
+      },
+    });
+    await ctx.bridge.mutate({
+      op: 'updateAssetGroup',
+      input: {
+        id: group.id,
+        notesMarkdown: 'Bring glue sticks to table',
+      },
+    });
+
+    await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
+    const searchInput = await screen.findByRole('searchbox', { name: /search assets/i });
+
+    // 1. Search by group title -> group shown, no "Matches:" hint
+    await user.type(searchInput, 'Snowman');
+    const cardByTitle = await screen.findByTestId(`asset-group-card-${group.id}`);
+    expect(within(cardByTitle).queryByText(/^Matches:/i)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(`asset-card-${ctx.assets.unrelated.id}`)).not.toBeInTheDocument();
+
+    // 2. Search by group notes -> group shown, no "Matches:" hint
+    await user.clear(searchInput);
+    await user.type(searchInput, 'glue sticks');
+    const cardByNotes = await screen.findByTestId(`asset-group-card-${group.id}`);
+    expect(within(cardByNotes).queryByText(/^Matches:/i)).not.toBeInTheDocument();
+
+    // 3. Search by group Tag -> group shown, no "Matches:" hint
+    await user.clear(searchInput);
+    await user.type(searchInput, 'WinterArt');
+    const cardByTag = await screen.findByTestId(`asset-group-card-${group.id}`);
+    expect(within(cardByTag).queryByText(/^Matches:/i)).not.toBeInTheDocument();
+
+    // 4. Search by member filename ("hat.pdf") -> shows "Matches: hat.pdf" in Grid AND List views
+    await user.clear(searchInput);
+    await user.type(searchInput, 'hat.pdf');
+    const cardByMemberFile = await screen.findByTestId(`asset-group-card-${group.id}`);
+    expect(await within(cardByMemberFile).findByText('Matches: hat.pdf')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /list view/i }));
+    const rowByMemberFile = await screen.findByTestId(`asset-group-row-${group.id}`);
+    expect(within(rowByMemberFile).getByText('Matches: hat.pdf')).toBeInTheDocument();
+
+    // 5. Search by member notes ("red ribbon") -> shows "Matches: Scarf Instructions"
+    await user.clear(searchInput);
+    await user.type(searchInput, 'red ribbon');
+    const rowByMemberNotes = await screen.findByTestId(`asset-group-row-${group.id}`);
+    expect(
+      await within(rowByMemberNotes).findByText('Matches: Scarf Instructions')
+    ).toBeInTheDocument();
+  });
+
+  it('filters by Groups pill, specific kinds including matching groups, scoped multi-Tag AND matching, and Unused status across groups and members', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'FilterCombosVault',
+      seed: {
+        themes: [
+          { key: 'winter', name: 'Winter', icon: 'snowflake', color: 'sky' },
+          { key: 'spring', name: 'Spring', icon: 'flower', color: 'emerald' },
+        ],
+        lessons: [{ key: 'winterLesson', title: 'Winter Circle', themeKeys: ['winter'] }],
+        fileAssets: [
+          {
+            key: 'standalonePdf',
+            filename: 'standalone.pdf',
+            title: 'Standalone Worksheet',
+            themeKeys: ['winter'],
+            tagNames: ['Craft', 'Preschool'],
+          },
+          {
+            key: 'standaloneImg',
+            filename: 'standalone.png',
+            title: 'Standalone Photo',
+            themeKeys: ['winter'],
+            tagNames: ['Visual'],
+          },
+          {
+            key: 'craftPdf',
+            filename: 'body.pdf',
+            title: 'Body Template',
+            themeKeys: ['winter'],
+            tagNames: ['Craft'],
+          },
+          {
+            key: 'craftImg',
+            filename: 'finished.png',
+            title: 'Finished Craft',
+            themeKeys: ['winter'],
+            tagNames: ['Preschool'],
+          },
+        ],
+        textAssets: [
+          {
+            key: 'linkedMember',
+            title: 'Used Member Note',
+            themeKeys: ['winter'],
+            lessonKey: 'winterLesson',
+          },
+          {
+            key: 'springNote',
+            title: 'Spring Song',
+            themeKeys: ['spring'],
+            tagNames: ['SpringOnly'],
+          },
+        ],
+      },
+    });
+
+    const craftGroup = await ctx.bridge.mutate({
+      op: 'createAssetGroup',
+      input: {
+        title: 'Snowman Craft',
+        assetIds: [ctx.assets.craftPdf.id, ctx.assets.craftImg.id],
+        tagNames: ['GroupExclusive'],
+      },
+    });
+
+    // Group containing a member already linked to a Lesson -> must be excluded by Unused filter
+    const usedMemberGroup = await ctx.bridge.mutate({
+      op: 'createAssetGroup',
+      input: {
+        title: 'Used Member Pack',
+        assetIds: [ctx.assets.linkedMember.id],
+      },
+    });
+
+    await user.click(await screen.findByRole('button', { name: /^winter/i }));
+    await user.click(screen.getByRole('tab', { name: /^assets$/i }));
+
+    const filterBar = await screen.findByTestId('asset-filter-bar');
+    const kindGroup = within(filterBar).getByRole('group', { name: /asset kind/i });
+    const kindButtons = within(kindGroup).getAllByRole('button');
+    expect(kindButtons.map((b) => b.textContent?.trim())).toEqual([
+      'All',
+      'Groups',
+      'PDF',
+      'Image',
+      'Audio',
+      'Text',
+      'Other',
+    ]);
+
+    // 1. Groups pill -> shows ONLY Asset Groups (craftGroup & usedMemberGroup), hides standalone Assets
+    await user.click(within(kindGroup).getByRole('button', { name: /^Groups$/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId(`asset-group-card-${craftGroup.id}`)).toBeInTheDocument();
+      expect(screen.getByTestId(`asset-group-card-${usedMemberGroup.id}`)).toBeInTheDocument();
+      expect(
+        screen.queryByTestId(`asset-card-${ctx.assets.standalonePdf.id}`)
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId(`asset-card-${ctx.assets.standaloneImg.id}`)
+      ).not.toBeInTheDocument();
+    });
+
+    // 2. PDF pill -> shows standalonePdf AND craftGroup (contains PDF member), hides standaloneImg & usedMemberGroup
+    await user.click(within(kindGroup).getByRole('button', { name: /^PDF$/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId(`asset-card-${ctx.assets.standalonePdf.id}`)).toBeInTheDocument();
+      expect(screen.getByTestId(`asset-group-card-${craftGroup.id}`)).toBeInTheDocument();
+      expect(
+        screen.queryByTestId(`asset-card-${ctx.assets.standaloneImg.id}`)
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId(`asset-group-card-${usedMemberGroup.id}`)
+      ).not.toBeInTheDocument();
+    });
+
+    // 3. Image pill -> shows standaloneImg AND craftGroup (contains Image member)
+    await user.click(within(kindGroup).getByRole('button', { name: /^Image$/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId(`asset-card-${ctx.assets.standaloneImg.id}`)).toBeInTheDocument();
+      expect(screen.getByTestId(`asset-group-card-${craftGroup.id}`)).toBeInTheDocument();
+      expect(
+        screen.queryByTestId(`asset-card-${ctx.assets.standalonePdf.id}`)
+      ).not.toBeInTheDocument();
+    });
+
+    // Clear filters -> verify scoped Tag pills include group-only tag in Winter and exclude SpringOnly
+    await user.click(within(filterBar).getByRole('button', { name: /clear filters/i }));
+    const tagGroup = await within(filterBar).findByRole('group', { name: /asset tags/i });
+    expect(within(tagGroup).getByRole('button', { name: /Craft/i })).toBeInTheDocument();
+    expect(within(tagGroup).getByRole('button', { name: /Preschool/i })).toBeInTheDocument();
+    expect(within(tagGroup).getByRole('button', { name: /GroupExclusive/i })).toBeInTheDocument();
+    expect(within(tagGroup).queryByRole('button', { name: /SpringOnly/i })).not.toBeInTheDocument();
+
+    // 4. Multi-Tag AND matching: Craft + Preschool -> standalonePdf + craftGroup (hides standaloneImg & usedMemberGroup)
+    await user.click(within(tagGroup).getByRole('button', { name: /Craft/i }));
+    await user.click(within(tagGroup).getByRole('button', { name: /Preschool/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId(`asset-card-${ctx.assets.standalonePdf.id}`)).toBeInTheDocument();
+      expect(screen.getByTestId(`asset-group-card-${craftGroup.id}`)).toBeInTheDocument();
+      expect(
+        screen.queryByTestId(`asset-card-${ctx.assets.standaloneImg.id}`)
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId(`asset-group-card-${usedMemberGroup.id}`)
+      ).not.toBeInTheDocument();
+    });
+
+    // 5. Unused filter: clear tags, toggle Unused -> usedMemberGroup excluded because its member is linked to winterLesson
+    await user.click(within(filterBar).getByRole('button', { name: /clear filters/i }));
+    await user.click(within(filterBar).getByRole('button', { name: /^Unused$/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId(`asset-group-card-${craftGroup.id}`)).toBeInTheDocument();
+      expect(screen.getByTestId(`asset-card-${ctx.assets.standalonePdf.id}`)).toBeInTheDocument();
+      expect(
+        screen.queryByTestId(`asset-group-card-${usedMemberGroup.id}`)
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it('persists mixed multi-select of Assets and Asset Groups across filter changes, hides Group when a group is selected, and applies Add Tags / Themes atomically', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'MixedBulkMetaAppVault',
+      seed: {
+        themes: [
+          { key: 'winter', name: 'Winter', icon: 'snowflake', color: 'sky' },
+          { key: 'holiday', name: 'Holiday', icon: 'sparkles', color: 'rose' },
+        ],
+        textAssets: [
+          { key: 'standaloneA', title: 'Snow Song', themeKeys: ['winter'] },
+          { key: 'standaloneB', title: 'Ice Game', themeKeys: ['winter'] },
+          { key: 'member1', title: 'Hat Template', themeKeys: ['winter'] },
+        ],
+      },
+    });
+
+    const group = await ctx.bridge.mutate({
+      op: 'createAssetGroup',
+      input: {
+        title: 'Snowman Craft',
+        assetIds: [ctx.assets.member1.id],
+      },
+    });
+
+    await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
+    const filterBar = await screen.findByTestId('asset-filter-bar');
+    const kindGroup = within(filterBar).getByRole('group', { name: /asset kind/i });
+
+    // Select 2 standalone Assets -> Group button is visible
+    await user.click(await screen.findByRole('checkbox', { name: /select snow song/i }));
+    await user.click(screen.getByRole('checkbox', { name: /select ice game/i }));
+
+    const selectionBar = await screen.findByTestId('asset-selection-bar');
+    expect(within(selectionBar).getByText(/2 Assets selected/i)).toBeInTheDocument();
+    expect(within(selectionBar).getByRole('button', { name: /^Group$/i })).toBeInTheDocument();
+
+    // Switch filter to Groups -> standalone Assets hidden, selection persists, select Snowman Craft
+    await user.click(within(kindGroup).getByRole('button', { name: /^Groups$/i }));
+    const groupCheckbox = await screen.findByRole('checkbox', { name: /select snowman craft/i });
+    await user.click(groupCheckbox);
+    expect(groupCheckbox).toBeChecked();
+
+    // Combined count is 3 items selected, and Group button is now hidden (flat 1-level rule)
+    expect(within(selectionBar).getByText(/3 items selected/i)).toBeInTheDocument();
+    expect(within(selectionBar).queryByRole('button', { name: /^Group$/i })).not.toBeInTheDocument();
+
+    // Clear filters -> all 3 checkboxes remain checked
+    await user.click(within(filterBar).getByRole('button', { name: /clear filters/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('checkbox', { name: /select snow song/i })).toBeChecked();
+      expect(screen.getByRole('checkbox', { name: /select ice game/i })).toBeChecked();
+      expect(screen.getByRole('checkbox', { name: /select snowman craft/i })).toBeChecked();
+    });
+
+    // Apply Add Tags / Themes atomically to both standalone Assets and the Asset Group
+    const mutateSpy = vi.spyOn(ctx.vault, 'mutate');
+    await user.click(within(selectionBar).getByRole('button', { name: /add tags \/ themes/i }));
+    const bulkModal = await screen.findByRole('dialog', { name: /add tags & themes/i });
+    await user.type(within(bulkModal).getByLabelText(/add tags/i), 'Featured{Enter}');
+    await user.click(within(bulkModal).getByRole('button', { name: /^Holiday$/i }));
+    await user.click(within(bulkModal).getByRole('button', { name: /apply to 3 items/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /add tags & themes/i })).not.toBeInTheDocument();
+    });
+
+    expect(mutateSpy).toHaveBeenCalledTimes(1);
+    expect(mutateSpy).toHaveBeenCalledWith({
+      op: 'bulkUpdateAssetMetadata',
+      input: {
+        assetIds: [ctx.assets.standaloneA.id, ctx.assets.standaloneB.id],
+        assetGroupIds: [group.id],
+        tagNames: ['Featured'],
+        themeIds: [ctx.themes.holiday.id],
+      },
+    });
+
+    // Both standalone Asset cards and the Asset Group card display the new Tag and Theme
+    const songCard = screen.getByTestId(`asset-card-${ctx.assets.standaloneA.id}`);
+    expect(within(songCard).getByText('Featured')).toBeInTheDocument();
+    expect(within(songCard).getByText('Holiday')).toBeInTheDocument();
+
+    const groupCard = screen.getByTestId(`asset-group-card-${group.id}`);
+    expect(within(groupCard).getByText('Featured')).toBeInTheDocument();
+    expect(within(groupCard).getByText('Holiday')).toBeInTheDocument();
+  });
+});
