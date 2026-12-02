@@ -88,10 +88,28 @@ export function createAssetDragGrouping(
     }
   }
 
-  function handleAssetDragOver(event: DragEvent, targetAssetId: string) {
+  function canDropOnTarget(
+    sourceId: string | null,
+    kind: AssetDropTarget['kind'],
+    targetId: string
+  ): boolean {
+    if (!sourceId) {
+      return false;
+    }
+    if (kind === 'asset') {
+      return sourceId !== targetId && Boolean(options.onDropAssetOntoAsset);
+    }
+    return Boolean(options.onDropAssetOntoGroup);
+  }
+
+  function handleTargetDragOver(
+    event: DragEvent,
+    kind: AssetDropTarget['kind'],
+    targetId: string
+  ) {
     const sourceId = getDraggedAssetId(event);
-    if (!sourceId || sourceId === targetAssetId || !options.onDropAssetOntoAsset) {
-      if (dropTarget?.kind === 'asset' && dropTarget.id === targetAssetId) {
+    if (!canDropOnTarget(sourceId, kind, targetId)) {
+      if (dropTarget?.kind === kind && dropTarget.id === targetId) {
         dropTarget = null;
       }
       return;
@@ -100,66 +118,41 @@ export function createAssetDragGrouping(
     if (event.dataTransfer) {
       event.dataTransfer.dropEffect = 'move';
     }
-    if (dropTarget?.kind !== 'asset' || dropTarget.id !== targetAssetId) {
-      dropTarget = { kind: 'asset', id: targetAssetId };
+    if (dropTarget?.kind !== kind || dropTarget.id !== targetId) {
+      dropTarget = { kind, id: targetId };
     }
   }
 
-  function handleAssetDragLeave(event: DragEvent, targetAssetId: string) {
+  function handleTargetDragLeave(
+    event: DragEvent,
+    kind: AssetDropTarget['kind'],
+    targetId: string
+  ) {
     if (!isLeavingCurrentTarget(event)) {
       return;
     }
-    if (dropTarget?.kind === 'asset' && dropTarget.id === targetAssetId) {
+    if (dropTarget?.kind === kind && dropTarget.id === targetId) {
       dropTarget = null;
     }
   }
 
-  function handleAssetDrop(event: DragEvent, targetAssetId: string) {
+  function handleTargetDrop(
+    event: DragEvent,
+    kind: AssetDropTarget['kind'],
+    targetId: string
+  ) {
     const sourceId = getDraggedAssetId(event);
     reset();
 
-    if (!sourceId || sourceId === targetAssetId || !options.onDropAssetOntoAsset) {
+    if (!sourceId || !canDropOnTarget(sourceId, kind, targetId)) {
       return;
     }
     event.preventDefault();
-    void options.onDropAssetOntoAsset(sourceId, targetAssetId);
-  }
-
-  function handleGroupDragOver(event: DragEvent, targetGroupId: string) {
-    const sourceId = getDraggedAssetId(event);
-    if (!sourceId || !options.onDropAssetOntoGroup) {
-      if (dropTarget?.kind === 'group' && dropTarget.id === targetGroupId) {
-        dropTarget = null;
-      }
-      return;
+    if (kind === 'asset') {
+      void options.onDropAssetOntoAsset?.(sourceId, targetId);
+    } else {
+      void options.onDropAssetOntoGroup?.(sourceId, targetId);
     }
-    event.preventDefault();
-    if (event.dataTransfer) {
-      event.dataTransfer.dropEffect = 'move';
-    }
-    if (dropTarget?.kind !== 'group' || dropTarget.id !== targetGroupId) {
-      dropTarget = { kind: 'group', id: targetGroupId };
-    }
-  }
-
-  function handleGroupDragLeave(event: DragEvent, targetGroupId: string) {
-    if (!isLeavingCurrentTarget(event)) {
-      return;
-    }
-    if (dropTarget?.kind === 'group' && dropTarget.id === targetGroupId) {
-      dropTarget = null;
-    }
-  }
-
-  function handleGroupDrop(event: DragEvent, targetGroupId: string) {
-    const sourceId = getDraggedAssetId(event);
-    reset();
-
-    if (!sourceId || !options.onDropAssetOntoGroup) {
-      return;
-    }
-    event.preventDefault();
-    void options.onDropAssetOntoGroup(sourceId, targetGroupId);
   }
 
   return {
@@ -191,17 +184,17 @@ export function createAssetDragGrouping(
     assetHandlers(assetId: string): StandaloneAssetDragHandlers {
       return {
         ondragstart: (event) => handleAssetDragStart(event, assetId),
-        ondragover: (event) => handleAssetDragOver(event, assetId),
-        ondragleave: (event) => handleAssetDragLeave(event, assetId),
-        ondrop: (event) => handleAssetDrop(event, assetId),
+        ondragover: (event) => handleTargetDragOver(event, 'asset', assetId),
+        ondragleave: (event) => handleTargetDragLeave(event, 'asset', assetId),
+        ondrop: (event) => handleTargetDrop(event, 'asset', assetId),
         ondragend: reset,
       };
     },
     groupHandlers(groupId: string): AssetGroupDropHandlers {
       return {
-        ondragover: (event) => handleGroupDragOver(event, groupId),
-        ondragleave: (event) => handleGroupDragLeave(event, groupId),
-        ondrop: (event) => handleGroupDrop(event, groupId),
+        ondragover: (event) => handleTargetDragOver(event, 'group', groupId),
+        ondragleave: (event) => handleTargetDragLeave(event, 'group', groupId),
+        ondrop: (event) => handleTargetDrop(event, 'group', groupId),
       };
     },
   };

@@ -155,6 +155,87 @@ fn compute_search_match_hint(
     None
 }
 
+fn validate_ungrouped_assets_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    asset_ids: &[String],
+) -> Result<(), VaultError> {
+    for asset_id in asset_ids {
+        let existing_group_id: Option<Option<String>> = tx
+            .query_row(
+                "SELECT group_id FROM assets WHERE id = ?1",
+                params![asset_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match existing_group_id {
+            None => {
+                return Err(VaultError::NotFound(format!("Asset not found: {asset_id}")));
+            }
+            Some(Some(_)) => {
+                return Err(VaultError::Validation(format!(
+                    "Asset '{asset_id}' already belongs to an Asset Group."
+                )));
+            }
+            Some(None) => {}
+        }
+    }
+    Ok(())
+}
+
+fn attach_assets_to_group_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    group_id: &str,
+    asset_ids: &[String],
+    start_sort_order: i64,
+    now: &str,
+) -> Result<(), VaultError> {
+    for (offset, asset_id) in asset_ids.iter().enumerate() {
+        tx.execute(
+            "UPDATE assets
+             SET group_id = ?1, group_sort_order = ?2, updated_at = ?3
+             WHERE id = ?4",
+            params![group_id, start_sort_order + offset as i64, now, asset_id],
+        )?;
+        tx.execute(
+            "DELETE FROM asset_themes WHERE asset_id = ?1",
+            params![asset_id],
+        )?;
+        tx.execute(
+            "DELETE FROM asset_tags WHERE asset_id = ?1",
+            params![asset_id],
+        )?;
+    }
+    Ok(())
+}
+
+fn release_assets_from_group_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    asset_ids: &[&str],
+    theme_ids: &[String],
+    tags: &[Tag],
+    now: &str,
+) -> Result<(), VaultError> {
+    for asset_id in asset_ids {
+        for theme_id in theme_ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO asset_themes (asset_id, theme_id) VALUES (?1, ?2)",
+                params![asset_id, theme_id],
+            )?;
+        }
+        for tag in tags {
+            tx.execute(
+                "INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) VALUES (?1, ?2)",
+                params![asset_id, tag.id],
+            )?;
+        }
+        tx.execute(
+            "UPDATE assets SET group_id = NULL, group_sort_order = 0, updated_at = ?1 WHERE id = ?2",
+            params![now, asset_id],
+        )?;
+    }
+    Ok(())
+}
+
 impl Vault {
     fn list_asset_group_theme_ids(&self, group_id: &str) -> Result<Vec<String>, VaultError> {
         let mut stmt = self.conn.prepare(
@@ -190,10 +271,17 @@ impl Vault {
 
     fn list_asset_group_lesson_ids(&self, group_id: &str) -> Result<Vec<String>, VaultError> {
         let mut stmt = self.conn.prepare(
-            "SELECT lag.lesson_id
-             FROM lesson_asset_groups lag
-             INNER JOIN lessons l ON l.id = lag.lesson_id
-             WHERE lag.group_id = ?1
+            "SELECT l.id
+             FROM lessons l
+             WHERE EXISTS (
+                 SELECT 1 FROM lesson_asset_groups lag
+                 WHERE lag.lesson_id = l.id AND lag.group_id = ?1
+             )
+             OR EXISTS (
+                 SELECT 1 FROM lesson_assets la
+                 INNER JOIN assets a ON a.id = la.asset_id
+                 WHERE la.lesson_id = l.id AND a.group_id = ?1
+             )
              ORDER BY l.updated_at DESC, l.created_at DESC",
         )?;
         let rows = stmt.query_map(params![group_id], |row| row.get(0))?;
@@ -309,7 +397,8 @@ impl Vault {
             }
         }
 
-        // Validate every member asset exists and is currently ungrouped
+        validate_ungrouped_assets_in_tx(&tx, &unique_asset_ids)?;
+
         let mut union_theme_ids: Vec<String> = Vec::new();
         let mut seen_themes: HashSet<String> = HashSet::new();
         let mut union_tag_ids: Vec<String> = Vec::new();
@@ -322,27 +411,6 @@ impl Vault {
         }
 
         for asset_id in &unique_asset_ids {
-            let existing_group_id: Option<Option<String>> = tx
-                .query_row(
-                    "SELECT group_id FROM assets WHERE id = ?1",
-                    params![asset_id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            match existing_group_id {
-                None => {
-                    return Err(VaultError::NotFound(format!(
-                        "Asset not found: {asset_id}"
-                    )));
-                }
-                Some(Some(_)) => {
-                    return Err(VaultError::Validation(format!(
-                        "Asset '{asset_id}' already belongs to an Asset Group."
-                    )));
-                }
-                Some(None) => {}
-            }
-
             {
                 let mut stmt =
                     tx.prepare("SELECT theme_id FROM asset_themes WHERE asset_id = ?1")?;
@@ -399,22 +467,7 @@ impl Vault {
             )?;
         }
 
-        for (idx, asset_id) in unique_asset_ids.iter().enumerate() {
-            tx.execute(
-                "UPDATE assets
-                 SET group_id = ?1, group_sort_order = ?2, updated_at = ?3
-                 WHERE id = ?4",
-                params![id, idx as i64, now, asset_id],
-            )?;
-            tx.execute(
-                "DELETE FROM asset_themes WHERE asset_id = ?1",
-                params![asset_id],
-            )?;
-            tx.execute(
-                "DELETE FROM asset_tags WHERE asset_id = ?1",
-                params![asset_id],
-            )?;
-        }
+        attach_assets_to_group_in_tx(&tx, &id, &unique_asset_ids, 0, &now)?;
 
         tx.commit()?;
 
@@ -538,28 +591,7 @@ impl Vault {
         let now = Utc::now().to_rfc3339();
         let tx = self.conn.transaction()?;
 
-        for asset_id in &unique_asset_ids {
-            let existing_group_id: Option<Option<String>> = tx
-                .query_row(
-                    "SELECT group_id FROM assets WHERE id = ?1",
-                    params![asset_id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            match existing_group_id {
-                None => {
-                    return Err(VaultError::NotFound(format!(
-                        "Asset not found: {asset_id}"
-                    )));
-                }
-                Some(Some(_)) => {
-                    return Err(VaultError::Validation(format!(
-                        "Asset '{asset_id}' already belongs to an Asset Group."
-                    )));
-                }
-                Some(None) => {}
-            }
-        }
+        validate_ungrouped_assets_in_tx(&tx, &unique_asset_ids)?;
 
         let next_sort: i64 = tx.query_row(
             "SELECT COALESCE(MAX(group_sort_order) + 1, 0) FROM assets WHERE group_id = ?1",
@@ -567,22 +599,7 @@ impl Vault {
             |row| row.get(0),
         )?;
 
-        for (offset, asset_id) in unique_asset_ids.iter().enumerate() {
-            tx.execute(
-                "UPDATE assets
-                 SET group_id = ?1, group_sort_order = ?2, updated_at = ?3
-                 WHERE id = ?4",
-                params![group_id, next_sort + offset as i64, now, asset_id],
-            )?;
-            tx.execute(
-                "DELETE FROM asset_themes WHERE asset_id = ?1",
-                params![asset_id],
-            )?;
-            tx.execute(
-                "DELETE FROM asset_tags WHERE asset_id = ?1",
-                params![asset_id],
-            )?;
-        }
+        attach_assets_to_group_in_tx(&tx, group_id, &unique_asset_ids, next_sort, &now)?;
 
         prune_orphan_tags(&tx)?;
         tx.execute(
@@ -692,22 +709,7 @@ impl Vault {
 
         let now = Utc::now().to_rfc3339();
         let tx = self.conn.transaction()?;
-        for theme_id in &group.theme_ids {
-            tx.execute(
-                "INSERT OR IGNORE INTO asset_themes (asset_id, theme_id) VALUES (?1, ?2)",
-                params![asset_id, theme_id],
-            )?;
-        }
-        for tag in &group.tags {
-            tx.execute(
-                "INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) VALUES (?1, ?2)",
-                params![asset_id, tag.id],
-            )?;
-        }
-        tx.execute(
-            "UPDATE assets SET group_id = NULL, group_sort_order = 0, updated_at = ?1 WHERE id = ?2",
-            params![now, asset_id],
-        )?;
+        release_assets_from_group_in_tx(&tx, &[asset_id], &group.theme_ids, &group.tags, &now)?;
         if group.cover_asset_id.as_deref() == Some(asset_id) {
             tx.execute(
                 "UPDATE asset_groups SET cover_asset_id = NULL, updated_at = ?1 WHERE id = ?2",
@@ -730,26 +732,18 @@ impl Vault {
 
         let tx = self.conn.transaction()?;
 
-        for member in &group.assets {
-            for theme_id in &group.theme_ids {
-                tx.execute(
-                    "INSERT OR IGNORE INTO asset_themes (asset_id, theme_id) VALUES (?1, ?2)",
-                    params![member.id, theme_id],
-                )?;
-            }
-            for tag in &group.tags {
-                tx.execute(
-                    "INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) VALUES (?1, ?2)",
-                    params![member.id, tag.id],
-                )?;
-            }
-            tx.execute(
-                "UPDATE assets SET group_id = NULL, group_sort_order = 0, updated_at = ?1 WHERE id = ?2",
-                params![now, member.id],
-            )?;
-        }
+        let member_ids: Vec<&str> = group.assets.iter().map(|m| m.id.as_str()).collect();
+        release_assets_from_group_in_tx(&tx, &member_ids, &group.theme_ids, &group.tags, &now)?;
 
-        for lesson_id in &group.lesson_ids {
+        let direct_lesson_ids: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT lesson_id FROM lesson_asset_groups WHERE group_id = ?1",
+            )?;
+            let rows = stmt.query_map(params![group_id], |row| row.get(0))?;
+            rows.collect::<Result<Vec<String>, _>>()?
+        };
+
+        for lesson_id in &direct_lesson_ids {
             let mut next_sort: i64 = tx.query_row(
                 "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM lesson_assets WHERE lesson_id = ?1",
                 params![lesson_id],
@@ -805,15 +799,7 @@ impl Vault {
             }
         }
 
-        let mut affected_lesson_ids: HashSet<String> = HashSet::new();
-        for lesson_id in &group.lesson_ids {
-            affected_lesson_ids.insert(lesson_id.clone());
-        }
-        for member in &group.assets {
-            for lesson_id in &member.lesson_ids {
-                affected_lesson_ids.insert(lesson_id.clone());
-            }
-        }
+        let affected_lesson_ids: HashSet<String> = group.lesson_ids.iter().cloned().collect();
 
         let now = Utc::now().to_rfc3339();
         let tx = self.conn.transaction()?;
@@ -2773,5 +2759,187 @@ mod tests {
             })
             .expect_err("missing group");
         assert!(matches!(err, VaultError::NotFound(_)));
+    }
+
+    #[test]
+    fn group_lesson_usage_includes_lessons_individually_linking_member_assets_and_ungroup_only_promotes_direct_links()
+    {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("MemberLessonUsageVault")).expect("vault");
+
+        let older_lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Older Lesson".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create older lesson");
+        let direct_lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Direct Lesson".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create direct lesson");
+
+        let a1 = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Member One".to_string(),
+                ..Default::default()
+            })
+            .expect("create a1");
+        let a2 = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Member Two".to_string(),
+                ..Default::default()
+            })
+            .expect("create a2");
+
+        // Link a1 individually to older_lesson BEFORE grouping
+        vault
+            .link_assets_to_lesson(&older_lesson.summary.id, &[a1.id.clone()])
+            .expect("link a1 to older lesson");
+
+        let group = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Craft Pack".to_string()),
+                asset_ids: vec![a1.id.clone(), a2.id.clone()],
+                ..Default::default()
+            })
+            .expect("create group");
+
+        // Group's lesson_ids and list_asset_group_lessons must include older_lesson
+        assert_eq!(group.lesson_ids, vec![older_lesson.summary.id.clone()]);
+        let used_lessons = vault
+            .list_asset_group_lessons(&group.id)
+            .expect("list group lessons");
+        assert_eq!(used_lessons.len(), 1);
+        assert_eq!(used_lessons[0].id, older_lesson.summary.id);
+
+        // Unused filter must exclude the group because a member is linked to older_lesson
+        let unused_groups = vault
+            .list_asset_groups(ListAssetsInput {
+                unused_only: true,
+                ..Default::default()
+            })
+            .expect("list unused groups");
+        assert!(unused_groups.is_empty());
+
+        // Also link the group directly to direct_lesson -> distinct union of both Lessons
+        vault
+            .link_asset_groups_to_lesson(&direct_lesson.summary.id, &[group.id.clone()])
+            .expect("link group directly");
+        let refreshed = vault.get_asset_group(&group.id).expect("refetch group");
+        assert_eq!(refreshed.lesson_ids.len(), 2);
+        assert!(refreshed.lesson_ids.contains(&older_lesson.summary.id));
+        assert!(refreshed.lesson_ids.contains(&direct_lesson.summary.id));
+
+        let all_used = vault
+            .list_asset_group_lessons(&group.id)
+            .expect("list all group lessons");
+        let all_used_ids: Vec<&str> = all_used.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(all_used_ids.len(), 2);
+        assert!(all_used_ids.contains(&older_lesson.summary.id.as_str()));
+        assert!(all_used_ids.contains(&direct_lesson.summary.id.as_str()));
+
+        // Ungrouping promotes both members into direct_lesson, but older_lesson keeps only a1
+        vault.ungroup_asset_group(&group.id).expect("ungroup");
+        let direct_after = vault
+            .get_lesson(&direct_lesson.summary.id)
+            .expect("get direct after");
+        let direct_asset_ids: Vec<&str> =
+            direct_after.assets.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(direct_asset_ids, vec![a1.id.as_str(), a2.id.as_str()]);
+
+        let older_after = vault
+            .get_lesson(&older_lesson.summary.id)
+            .expect("get older after");
+        let older_asset_ids: Vec<&str> =
+            older_after.assets.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(older_asset_ids, vec![a1.id.as_str()]);
+    }
+
+    #[test]
+    fn rejects_member_level_theme_and_tag_mutations_on_grouped_assets() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("GroupedMemberGuardVault")).expect("vault");
+
+        let winter = vault
+            .create_theme(CreateThemeInput {
+                name: "Winter".to_string(),
+                icon: "snowflake".to_string(),
+                color: "sky".to_string(),
+            })
+            .expect("create theme");
+
+        let standalone = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Standalone".to_string(),
+                ..Default::default()
+            })
+            .expect("standalone");
+        let member_a = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Member A".to_string(),
+                ..Default::default()
+            })
+            .expect("member a");
+        let member_b = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Member B".to_string(),
+                ..Default::default()
+            })
+            .expect("member b");
+
+        let group = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Craft Pack".to_string()),
+                asset_ids: vec![member_a.id.clone(), member_b.id.clone()],
+                theme_ids: vec![winter.id.clone()],
+                tag_names: vec!["Craft".to_string()],
+            })
+            .expect("create group");
+        let craft_tag_id = group.tags[0].id.clone();
+
+        // 1. set_asset_themes rejects grouped member
+        assert!(matches!(
+            vault.set_asset_themes(&member_a.id, &[winter.id.clone()]),
+            Err(VaultError::Validation(_))
+        ));
+        assert!(vault.get_asset(&member_a.id).expect("member a").theme_ids.is_empty());
+
+        // 2. attach_tag_to_asset rejects grouped member
+        assert!(matches!(
+            vault.attach_tag_to_asset(&member_a.id, "NewTag"),
+            Err(VaultError::Validation(_))
+        ));
+        assert!(vault.get_asset(&member_a.id).expect("member a").tags.is_empty());
+        assert_eq!(vault.list_tags().expect("tags").len(), 1);
+
+        // 3. detach_tag_from_asset rejects grouped member
+        assert!(matches!(
+            vault.detach_tag_from_asset(&member_a.id, &craft_tag_id),
+            Err(VaultError::Validation(_))
+        ));
+        assert_eq!(
+            vault.get_asset_group(&group.id).expect("group").tags.len(),
+            1
+        );
+
+        // 4. bulk_update_asset_metadata rejects when any asset_id is grouped, atomically leaving standalone untouched
+        assert!(matches!(
+            vault.bulk_update_asset_metadata(crate::vault::BulkUpdateAssetMetadataInput {
+                asset_ids: vec![standalone.id.clone(), member_a.id.clone()],
+                asset_group_ids: vec![],
+                tag_names: vec!["BulkTag".to_string()],
+                theme_ids: vec![winter.id.clone()],
+            }),
+            Err(VaultError::Validation(_))
+        ));
+        let standalone_after = vault.get_asset(&standalone.id).expect("standalone after");
+        assert!(standalone_after.theme_ids.is_empty());
+        assert!(standalone_after.tags.is_empty());
+        let member_after = vault.get_asset(&member_a.id).expect("member after");
+        assert!(member_after.theme_ids.is_empty());
+        assert!(member_after.tags.is_empty());
+        assert_eq!(vault.list_tags().expect("tags after bulk").len(), 1);
     }
 }

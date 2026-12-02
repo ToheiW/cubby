@@ -758,7 +758,13 @@ impl Vault {
         asset_id: &str,
         theme_ids: &[String],
     ) -> Result<Asset, VaultError> {
-        let _ = self.get_asset(asset_id)?;
+        let asset = self.get_asset(asset_id)?;
+        if asset.group_id.is_some() {
+            return Err(VaultError::Validation(
+                "Cannot modify Themes on a grouped Asset; update its Asset Group instead."
+                    .to_string(),
+            ));
+        }
         let unique_theme_ids = dedup_ids(theme_ids);
         let now = Utc::now().to_rfc3339();
 
@@ -837,15 +843,23 @@ impl Vault {
         let tx = self.conn.transaction()?;
 
         for asset_id in &unique_asset_ids {
-            let exists: Option<i64> = tx
+            let existing_group_id: Option<Option<String>> = tx
                 .query_row(
-                    "SELECT 1 FROM assets WHERE id = ?1",
+                    "SELECT group_id FROM assets WHERE id = ?1",
                     params![asset_id],
                     |row| row.get(0),
                 )
                 .optional()?;
-            if exists.is_none() {
-                return Err(VaultError::NotFound(format!("Asset not found: {asset_id}")));
+            match existing_group_id {
+                None => {
+                    return Err(VaultError::NotFound(format!("Asset not found: {asset_id}")));
+                }
+                Some(Some(_)) => {
+                    return Err(VaultError::Validation(format!(
+                        "Cannot modify Themes or Tags on grouped Asset '{asset_id}'; update its Asset Group instead."
+                    )));
+                }
+                Some(None) => {}
             }
         }
 

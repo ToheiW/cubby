@@ -325,4 +325,66 @@ describe('Asset Groups — Lessons Integration, Covers & Lesson Search (Ticket 0
     const backupGroupCard = await screen.findByTestId(`lesson-asset-group-${group.id}`);
     expect(within(backupGroupCard).getByText('Deluxe Snowman Craft')).toBeInTheDocument();
   });
+
+  it('counts and warns about Lessons that individually linked a member Asset before grouping', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'MemberLinkedUsageVault',
+      seed: {
+        lessons: [
+          {
+            key: 'older',
+            title: 'Older Craft Lesson',
+          },
+        ],
+        fileAssets: [
+          { key: 'hat', filename: 'hat_template.pdf', title: 'Hat Template' },
+          { key: 'photo', filename: 'snowman_photo.png', title: 'Snowman Photo' },
+        ],
+      },
+    });
+
+    // Link hat individually to Older Craft Lesson BEFORE grouping
+    await ctx.bridge.mutate({
+      op: 'linkAssetsToLesson',
+      lessonId: ctx.lessons.older.id,
+      assetIds: [ctx.assets.hat.id],
+    });
+
+    // Group hat + photo into Snowman Craft
+    const group = await ctx.bridge.mutate({
+      op: 'createAssetGroup',
+      input: {
+        title: 'Snowman Craft',
+        assetIds: [ctx.assets.hat.id, ctx.assets.photo.id],
+      },
+    });
+    expect(group.lessonIds).toEqual([ctx.lessons.older.id]);
+
+    const groupLessons = await ctx.bridge.query({
+      op: 'listAssetGroupLessons',
+      groupId: group.id,
+    });
+    expect(groupLessons.map((l) => l.id)).toEqual([ctx.lessons.older.id]);
+
+    // Switch to Assets tab: group card shows 1 Lesson and does NOT falsely show Unused
+    await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
+    const grid = await screen.findByTestId('asset-grid');
+    const groupCard = await within(grid).findByTestId(`asset-group-card-${group.id}`);
+    expect(within(groupCard).getByText(/1 lesson/i)).toBeInTheDocument();
+    expect(within(groupCard).queryByText(/^unused$/i)).not.toBeInTheDocument();
+
+    // Opening DeleteAssetGroupDialog warns about Older Craft Lesson
+    await user.click(within(groupCard).getByRole('button', { name: /delete snowman craft/i }));
+    const deleteDialog = await screen.findByTestId('delete-asset-group-dialog');
+    expect(await within(deleteDialog).findByText('Older Craft Lesson')).toBeInTheDocument();
+    await user.click(within(deleteDialog).getByRole('button', { name: /^cancel$/i }));
+
+    // Group Inspector Used in Lessons also lists Older Craft Lesson
+    await user.click(within(groupCard).getByRole('button', { name: /inspect snowman craft/i }));
+    const drawer = await screen.findByTestId('asset-group-inspector-drawer');
+    expect(
+      await within(drawer).findByRole('button', { name: /older craft lesson/i })
+    ).toBeInTheDocument();
+  });
 });

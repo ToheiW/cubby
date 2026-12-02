@@ -452,26 +452,9 @@ export class VaultStore {
     if (this.selectedAssetIds.length < 2 || this.selectedAssetGroupIds.length > 0) {
       return null;
     }
-    this.errorMessage = null;
     this.isRunningBulkAction = true;
-    const generation = this.vaultGeneration;
     try {
-      const created = await this.vault.mutate({
-        op: 'createAssetGroup',
-        input: {
-          assetIds: this.selectedAssetIds,
-        },
-      });
-      if (generation !== this.vaultGeneration) {
-        return created;
-      }
-      this.selectedAssetIds = [];
-      this.selectedAssetGroupIds = [];
-      await this.inspector.openGroup(created, { focusTitle: true });
-      return created;
-    } catch (err) {
-      this.errorMessage = formatError(err);
-      return null;
+      return await this.createAssetGroupFromAssets([...this.selectedAssetIds]);
     } finally {
       this.isRunningBulkAction = false;
     }
@@ -525,25 +508,9 @@ export class VaultStore {
     if (this.selectedAssetIds.length === 0 || this.selectedAssetGroupIds.length > 0) {
       return null;
     }
-    this.errorMessage = null;
     this.isRunningBulkAction = true;
-    const generation = this.vaultGeneration;
     try {
-      const updated = await this.vault.mutate({
-        op: 'addAssetsToGroup',
-        groupId,
-        assetIds: this.selectedAssetIds,
-      });
-      if (generation !== this.vaultGeneration) {
-        return updated;
-      }
-      this.selectedAssetIds = [];
-      this.selectedAssetGroupIds = [];
-      await this.syncSnapshot();
-      return updated;
-    } catch (err) {
-      this.errorMessage = formatError(err);
-      return null;
+      return await this.addAssetsToGroup(groupId, [...this.selectedAssetIds]);
     } finally {
       this.isRunningBulkAction = false;
     }
@@ -631,6 +598,28 @@ export class VaultStore {
     }
   }
 
+  private async linkItemsToLesson(
+    lessonId: string,
+    items: { assetIds: string[]; assetGroupIds: string[] }
+  ): Promise<LessonDetail | null> {
+    let updated: LessonDetail | null = null;
+    if (items.assetIds.length > 0) {
+      updated = await this.vault.mutate({
+        op: 'linkAssetsToLesson',
+        lessonId,
+        assetIds: items.assetIds,
+      });
+    }
+    if (items.assetGroupIds.length > 0) {
+      updated = await this.vault.mutate({
+        op: 'linkAssetGroupsToLesson',
+        lessonId,
+        groupIds: items.assetGroupIds,
+      });
+    }
+    return updated;
+  }
+
   async linkSelectedAssetsToLesson(lessonId: string): Promise<LessonDetail | null> {
     if (this.selectedAssetIds.length === 0 && this.selectedAssetGroupIds.length === 0) {
       return null;
@@ -639,21 +628,10 @@ export class VaultStore {
     this.isRunningBulkAction = true;
     const generation = this.vaultGeneration;
     try {
-      let updated: LessonDetail | null = null;
-      if (this.selectedAssetIds.length > 0) {
-        updated = await this.vault.mutate({
-          op: 'linkAssetsToLesson',
-          lessonId,
-          assetIds: this.selectedAssetIds,
-        });
-      }
-      if (this.selectedAssetGroupIds.length > 0) {
-        updated = await this.vault.mutate({
-          op: 'linkAssetGroupsToLesson',
-          lessonId,
-          groupIds: this.selectedAssetGroupIds,
-        });
-      }
+      const updated = await this.linkItemsToLesson(lessonId, {
+        assetIds: this.selectedAssetIds,
+        assetGroupIds: this.selectedAssetGroupIds,
+      });
       if (generation !== this.vaultGeneration) {
         return updated;
       }
@@ -1049,21 +1027,10 @@ export class VaultStore {
     }
     this.errorMessage = null;
     try {
-      let updated: LessonDetail | null = null;
-      if (assetIds.length > 0) {
-        updated = await this.vault.mutate({
-          op: 'linkAssetsToLesson',
-          lessonId,
-          assetIds,
-        });
-      }
-      if (groupIds.length > 0) {
-        updated = await this.vault.mutate({
-          op: 'linkAssetGroupsToLesson',
-          lessonId,
-          groupIds,
-        });
-      }
+      const updated = await this.linkItemsToLesson(lessonId, {
+        assetIds,
+        assetGroupIds: groupIds,
+      });
       await this.syncSnapshot();
       return updated;
     } catch (err) {

@@ -163,7 +163,13 @@ impl Vault {
     }
 
     pub fn attach_tag_to_asset(&mut self, asset_id: &str, name: &str) -> Result<Asset, VaultError> {
-        let _ = self.get_asset(asset_id)?;
+        let asset = self.get_asset(asset_id)?;
+        if asset.group_id.is_some() {
+            return Err(VaultError::Validation(
+                "Cannot modify Tags on a grouped Asset; update its Asset Group instead."
+                    .to_string(),
+            ));
+        }
         let now = Utc::now().to_rfc3339();
 
         let tx = self.conn.transaction()?;
@@ -186,7 +192,13 @@ impl Vault {
         asset_id: &str,
         tag_id: &str,
     ) -> Result<Asset, VaultError> {
-        let _ = self.get_asset(asset_id)?;
+        let asset = self.get_asset(asset_id)?;
+        if asset.group_id.is_some() {
+            return Err(VaultError::Validation(
+                "Cannot modify Tags on a grouped Asset; update its Asset Group instead."
+                    .to_string(),
+            ));
+        }
         let now = Utc::now().to_rfc3339();
 
         let tx = self.conn.transaction()?;
