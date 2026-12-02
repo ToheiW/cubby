@@ -2,10 +2,6 @@ use crate::session::VaultSession;
 use crate::vault::{CreateThemeInput, Theme, UpdateThemeInput, VaultError};
 
 impl VaultSession {
-    pub(super) fn list_themes(&self) -> Result<Vec<Theme>, VaultError> {
-        self.with_vault(|vault| vault.list_themes())
-    }
-
     pub(super) fn create_theme(&self, input: CreateThemeInput) -> Result<Theme, VaultError> {
         self.with_vault(|vault| vault.create_theme(input))
     }

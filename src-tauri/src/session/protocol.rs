@@ -2,11 +2,11 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::vault::{
-    Asset, AssetGroup, AssetLibraryItem, BulkUpdateAssetMetadataInput, BundleExportResult,
-    BundleSizeEstimate, CreateAssetGroupInput, CreateLessonFromAssetsInput, CreateLessonInput,
-    CreateTextAssetInput, CreateThemeInput, ImportAssetsResult, ImportFileAssetsInput,
-    LessonDetail, LessonSummary, ListAssetsInput, ListLessonsInput, NavSelection, PropItem, Tag,
-    Theme, UpdateAssetGroupInput, UpdateAssetInput, UpdateLessonInput, UpdateThemeInput, VaultInfo,
+    Asset, AssetGroup, BulkUpdateAssetMetadataInput, BundleExportResult, CreateAssetGroupInput,
+    CreateLessonFromAssetsInput, CreateLessonInput, CreateTextAssetInput, CreateThemeInput,
+    ImportAssetsResult, ImportFileAssetsInput, LessonDetail, LessonSummary, ListAssetsInput,
+    ListLessonsInput, PropItem, Theme, UpdateAssetGroupInput, UpdateAssetInput, UpdateLessonInput,
+    UpdateThemeInput, VaultInfo,
 };
 pub use crate::vault::{
     AssetPickerInput, AssetPickerResult, VaultSnapshot, VaultSnapshotInput,
@@ -85,14 +85,6 @@ pub enum VaultSessionReply {
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum VaultQuery {
-    ListThemes,
-    ListTags,
-    #[serde(rename_all = "camelCase")]
-    ListScopedAssetTags {
-        #[serde(default)]
-        #[specta(optional)]
-        filter: NavSelection,
-    },
     #[serde(rename_all = "camelCase")]
     ListLessons {
         #[serde(default)]
@@ -100,22 +92,8 @@ pub enum VaultQuery {
         input: ListLessonsInput,
     },
     #[serde(rename_all = "camelCase")]
-    GetLesson {
-        id: String,
-    },
-    #[serde(rename_all = "camelCase")]
-    ListAssets {
-        #[serde(default)]
-        #[specta(optional)]
-        input: ListAssetsInput,
-    },
-    #[serde(rename_all = "camelCase")]
     ListAssetLessons {
         asset_id: String,
-    },
-    #[serde(rename_all = "camelCase")]
-    GetAssetGroup {
-        id: String,
     },
     #[serde(rename_all = "camelCase")]
     ListAssetGroups {
@@ -124,18 +102,8 @@ pub enum VaultQuery {
         input: ListAssetsInput,
     },
     #[serde(rename_all = "camelCase")]
-    ListAssetLibraryItems {
-        #[serde(default)]
-        #[specta(optional)]
-        input: ListAssetsInput,
-    },
-    #[serde(rename_all = "camelCase")]
     ListAssetGroupLessons {
         group_id: String,
-    },
-    #[serde(rename_all = "camelCase")]
-    EstimateBundleSize {
-        lesson_ids: Vec<String>,
     },
     #[serde(rename_all = "camelCase")]
     GetVaultSnapshot {
@@ -155,52 +123,20 @@ pub enum VaultQuery {
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum VaultQueryReply {
     #[serde(rename_all = "camelCase")]
-    ListThemes {
-        data: Vec<Theme>,
-    },
-    #[serde(rename_all = "camelCase")]
-    ListTags {
-        data: Vec<Tag>,
-    },
-    #[serde(rename_all = "camelCase")]
-    ListScopedAssetTags {
-        data: Vec<Tag>,
-    },
-    #[serde(rename_all = "camelCase")]
     ListLessons {
         data: Vec<LessonSummary>,
-    },
-    #[serde(rename_all = "camelCase")]
-    GetLesson {
-        data: LessonDetail,
-    },
-    #[serde(rename_all = "camelCase")]
-    ListAssets {
-        data: Vec<Asset>,
     },
     #[serde(rename_all = "camelCase")]
     ListAssetLessons {
         data: Vec<LessonSummary>,
     },
     #[serde(rename_all = "camelCase")]
-    GetAssetGroup {
-        data: AssetGroup,
-    },
-    #[serde(rename_all = "camelCase")]
     ListAssetGroups {
         data: Vec<AssetGroup>,
     },
     #[serde(rename_all = "camelCase")]
-    ListAssetLibraryItems {
-        data: Vec<AssetLibraryItem>,
-    },
-    #[serde(rename_all = "camelCase")]
     ListAssetGroupLessons {
         data: Vec<LessonSummary>,
-    },
-    #[serde(rename_all = "camelCase")]
-    EstimateBundleSize {
-        data: BundleSizeEstimate,
     },
     #[serde(rename_all = "camelCase")]
     GetVaultSnapshot {

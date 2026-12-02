@@ -237,7 +237,7 @@ describe('Theme management & sidebar navigation', () => {
     expect(await screen.findByRole('button', { name: 'Five Senses' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1, name: 'Five Senses' })).toBeInTheDocument();
 
-    const persisted = await ctx.vault.query({ op: 'listThemes' });
+    const { themes: persisted } = await ctx.vault.query({ op: 'getVaultSnapshot' });
     const updated = persisted.find((t) => t.id === ctx.themes.senses.id);
     expect(updated?.name).toBe('Five Senses');
     expect(updated?.icon).toBe('sparkles');
@@ -270,7 +270,7 @@ describe('Theme management & sidebar navigation', () => {
         'Weather & Seasons',
         'The Senses',
       ]);
-      const persisted = await ctx.vault.query({ op: 'listThemes' });
+      const { themes: persisted } = await ctx.vault.query({ op: 'getVaultSnapshot' });
       expect(persisted.map((t) => t.name)).toEqual(['Weather & Seasons', 'The Senses']);
     });
   });
@@ -295,9 +295,9 @@ describe('Theme management & sidebar navigation', () => {
       expect(screen.queryByRole('button', { name: 'Weather & Seasons' })).not.toBeInTheDocument();
     });
     expect(screen.getByRole('heading', { level: 1, name: 'All' })).toBeInTheDocument();
-    expect((await ctx.vault.query({ op: 'listThemes' })).map((t) => t.name)).toEqual([
-      'The Senses',
-    ]);
+    expect(
+      (await ctx.vault.query({ op: 'getVaultSnapshot' })).themes.map((t) => t.name)
+    ).toEqual(['The Senses']);
   });
 });
 
@@ -399,8 +399,11 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
 
     await waitFor(
       async () => {
-        const persisted = await ctx.vault.query({ op: 'getLesson', id: looseId });
-        expect(persisted.title).toBe('Rainstick Craft');
+        const { activeLesson: persisted } = await ctx.vault.query({
+          op: 'getVaultSnapshot',
+          input: { activeLessonId: looseId },
+        });
+        expect(persisted?.title).toBe('Rainstick Craft');
       },
       { timeout: 2000 }
     );
@@ -411,15 +414,21 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
     await user.click(screen.getByRole('menuitemcheckbox', { name: /music/i }));
 
     await waitFor(async () => {
-      const persisted = await ctx.vault.query({ op: 'getLesson', id: looseId });
-      expect(persisted.themeIds).toEqual([ctx.themes.senses.id, ctx.themes.music.id]);
+      const { activeLesson: persisted } = await ctx.vault.query({
+        op: 'getVaultSnapshot',
+        input: { activeLessonId: looseId },
+      });
+      expect(persisted?.themeIds).toEqual([ctx.themes.senses.id, ctx.themes.music.id]);
     });
 
     // Remove one Theme chip
     await user.click(await screen.findByRole('button', { name: /remove theme music/i }));
     await waitFor(async () => {
-      const persisted = await ctx.vault.query({ op: 'getLesson', id: looseId });
-      expect(persisted.themeIds).toEqual([ctx.themes.senses.id]);
+      const { activeLesson: persisted } = await ctx.vault.query({
+        op: 'getVaultSnapshot',
+        input: { activeLessonId: looseId },
+      });
+      expect(persisted?.themeIds).toEqual([ctx.themes.senses.id]);
     });
 
     // Trigger a save error via withVaultFaults and verify subtle feedback
@@ -446,8 +455,11 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
     fireEvent.click(within(sidebarNav).getByRole('button', { name: /^all$/i }));
 
     await waitFor(async () => {
-      const persisted = await ctx.vault.query({ op: 'getLesson', id: looseId });
-      expect(persisted.title).toBe('Flushed On Sidebar Nav');
+      const { activeLesson: persisted } = await ctx.vault.query({
+        op: 'getVaultSnapshot',
+        input: { activeLessonId: looseId },
+      });
+      expect(persisted?.title).toBe('Flushed On Sidebar Nav');
     });
 
     // Re-open the Lesson, edit title without blur, then immediately switch via "+ New Lesson"
@@ -457,8 +469,11 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
     fireEvent.click(screen.getByRole('button', { name: /\+ new lesson|new lesson/i }));
 
     await waitFor(async () => {
-      const persisted = await ctx.vault.query({ op: 'getLesson', id: looseId });
-      expect(persisted.title).toBe('Flushed On Lesson Switch');
+      const { activeLesson: persisted } = await ctx.vault.query({
+        op: 'getVaultSnapshot',
+        input: { activeLessonId: looseId },
+      });
+      expect(persisted?.title).toBe('Flushed On Lesson Switch');
     });
   });
 
@@ -534,7 +549,7 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
     // ADR-0003: Deleting a Lesson NEVER moves files to macOS Trash and leaves linked Assets intact
     expect(await ctx.trashedPaths()).toEqual([]);
 
-    const persistedAssets = await ctx.vault.query({ op: 'listAssets' });
+    const { assets: persistedAssets } = await ctx.vault.query({ op: 'getVaultSnapshot' });
     const retainedAsset = persistedAssets.find((a) => a.id === ctx.assets.walkPoster.id);
     expect(retainedAsset).toBeDefined();
     expect(retainedAsset?.isMissing).toBe(false);
@@ -598,7 +613,7 @@ describe('Freeform Tags, inline autocomplete & pill filtering', () => {
     await user.type(tagInput, 'sensory play{Enter}');
     expect(screen.getAllByRole('button', { name: /remove tag sensory play/i })).toHaveLength(1);
 
-    const allTagsBeforeDetach = await ctx.vault.query({ op: 'listTags' });
+    const { tags: allTagsBeforeDetach } = await ctx.vault.query({ op: 'getVaultSnapshot' });
     expect(allTagsBeforeDetach.map((t) => t.name)).toEqual([
       'Craft',
       'Sensory Play',
@@ -611,7 +626,7 @@ describe('Freeform Tags, inline autocomplete & pill filtering', () => {
       expect(
         screen.queryByRole('button', { name: /remove tag sensory play/i })
       ).not.toBeInTheDocument();
-      const remaining = await ctx.vault.query({ op: 'listTags' });
+      const { tags: remaining } = await ctx.vault.query({ op: 'getVaultSnapshot' });
       expect(remaining.map((t) => t.name)).toEqual(['Craft', 'Songs/Tambourins']);
     });
 
@@ -743,11 +758,11 @@ describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
 
     await waitFor(
       async () => {
-        const persisted = await ctx.vault.query({
-          op: 'getLesson',
-          id: ctx.lessons.soundSafari.id,
+        const { activeLesson: persisted } = await ctx.vault.query({
+          op: 'getVaultSnapshot',
+          input: { activeLessonId: ctx.lessons.soundSafari.id },
         });
-        expect(persisted.aimsMarkdown).toContain('### Aims');
+        expect(persisted?.aimsMarkdown).toContain('### Aims');
       },
       { timeout: 1500 }
     );
@@ -852,8 +867,11 @@ describe('Stateless Props list on Lessons', () => {
     await user.type(editInput, 'Hand Bongo Drums{Enter}');
 
     await waitFor(async () => {
-      const persisted = await ctx.vault.query({ op: 'getLesson', id: rhythmId });
-      expect(persisted.props.map((p) => p.label)).toEqual([
+      const { activeLesson: persisted } = await ctx.vault.query({
+        op: 'getVaultSnapshot',
+        input: { activeLessonId: rhythmId },
+      });
+      expect(persisted?.props.map((p) => p.label)).toEqual([
         'Tambourine',
         'Hand Bongo Drums',
         'Blindfolds',
@@ -871,8 +889,11 @@ describe('Stateless Props list on Lessons', () => {
         'Hand Bongo Drums',
         'Blindfolds',
       ]);
-      const persisted = await ctx.vault.query({ op: 'getLesson', id: rhythmId });
-      expect(persisted.props.map((p) => p.label)).toEqual(['Hand Bongo Drums', 'Blindfolds']);
+      const { activeLesson: persisted } = await ctx.vault.query({
+        op: 'getVaultSnapshot',
+        input: { activeLessonId: rhythmId },
+      });
+      expect(persisted?.props.map((p) => p.label)).toEqual(['Hand Bongo Drums', 'Blindfolds']);
     });
   });
 
@@ -907,8 +928,11 @@ describe('Stateless Props list on Lessons', () => {
         'Bongo Drums',
         'Tambourine',
       ]);
-      const persisted = await ctx.vault.query({ op: 'getLesson', id: rhythmId });
-      expect(persisted.props.map((p) => p.label)).toEqual(['Bongo Drums', 'Tambourine']);
+      const { activeLesson: persisted } = await ctx.vault.query({
+        op: 'getVaultSnapshot',
+        input: { activeLessonId: rhythmId },
+      });
+      expect(persisted?.props.map((p) => p.label)).toEqual(['Bongo Drums', 'Tambourine']);
     });
 
     // Unmount and remount App against the same real Rust VaultSession to verify SQLite persistence
@@ -1008,11 +1032,11 @@ describe('Copy-on-import Assets, asset-scoped storage & post-import Trash toast'
     ).toBeInTheDocument();
 
     // Verify real Rust persisted two distinct Assets with asset-scoped paths preserving the filename
-    const updatedLesson = await ctx.vault.query({
-      op: 'getLesson',
-      id: ctx.lessons.soundSafari.id,
+    const { activeLesson: updatedLesson } = await ctx.vault.query({
+      op: 'getVaultSnapshot',
+      input: { activeLessonId: ctx.lessons.soundSafari.id },
     });
-    const flashcardAssets = updatedLesson.assets.filter((a) => a.filename === 'flashcards.pdf');
+    const flashcardAssets = updatedLesson!.assets.filter((a) => a.filename === 'flashcards.pdf');
     expect(flashcardAssets).toHaveLength(2);
     expect(flashcardAssets[0].id).not.toBe(flashcardAssets[1].id);
     expect(flashcardAssets[0].relativePath).toBe(`assets/${flashcardAssets[0].id}/flashcards.pdf`);
@@ -2451,7 +2475,8 @@ describe('Text Assets, Asset Inspector Drawer, live sync & Vault deletion', () =
       expect(screen.queryByRole('dialog', { name: /new text asset/i })).not.toBeInTheDocument();
     });
     expect(
-      await ctx.vault.query({ op: 'listAssets', input: { filter: { kind: 'all' } } })
+      (await ctx.vault.query({ op: 'getVaultSnapshot', input: { navSelection: { kind: 'all' } } }))
+        .assets
     ).toHaveLength(2);
 
     // Open New Text Asset modal again and submit a standalone text Asset
@@ -2521,9 +2546,9 @@ describe('Text Assets, Asset Inspector Drawer, live sync & Vault deletion', () =
       expect(screen.queryByRole('dialog', { name: /new text asset/i })).not.toBeInTheDocument();
     });
 
-    const allAssets = await ctx.vault.query({
-      op: 'listAssets',
-      input: { filter: { kind: 'all' } },
+    const { assets: allAssets } = await ctx.vault.query({
+      op: 'getVaultSnapshot',
+      input: { navSelection: { kind: 'all' } },
     });
     const created = allAssets.find((a) => a.title === 'Theme-Free Rhythm');
     expect(created).toBeDefined();
@@ -2611,7 +2636,7 @@ describe('Text Assets, Asset Inspector Drawer, live sync & Vault deletion', () =
       expect(screen.queryByTestId(`asset-tile-${starId}`)).not.toBeInTheDocument();
     });
     expect(await ctx.trashedPaths()).toEqual([expectedTrashedFilePath]);
-    expect(await ctx.vault.query({ op: 'listTags' })).toEqual([]);
+    expect((await ctx.vault.query({ op: 'getVaultSnapshot' })).tags).toEqual([]);
   });
 });
 
@@ -2844,9 +2869,9 @@ describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson
       expect(screen.queryByRole('dialog', { name: /new text asset/i })).not.toBeInTheDocument();
     });
 
-    const assets = await ctx.vault.query({
-      op: 'listAssets',
-      input: { filter: { kind: 'all' } },
+    const { assets } = await ctx.vault.query({
+      op: 'getVaultSnapshot',
+      input: { navSelection: { kind: 'all' } },
     });
     expect(assets).toHaveLength(1);
     expect(assets[0].tags).toEqual([]);
@@ -3027,9 +3052,9 @@ describe('Shared TagPicker & ThemePicker accessibility and dismissal ergonomics'
       expect(screen.queryByRole('dialog', { name: /new text asset/i })).not.toBeInTheDocument();
     });
 
-    const allAssets = await ctx.vault.query({
-      op: 'listAssets',
-      input: { filter: { kind: 'all' } },
+    const { assets: allAssets } = await ctx.vault.query({
+      op: 'getVaultSnapshot',
+      input: { navSelection: { kind: 'all' } },
     });
     const created = allAssets.find((a) => a.title === 'Snowflake Dance');
     expect(created).toBeDefined();

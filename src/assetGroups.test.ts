@@ -110,7 +110,7 @@ describe('Asset Groups — Tracer Bullet (Create, Display & Inspect)', () => {
 
     await waitFor(
       async () => {
-        const items = await ctx.vault.query({ op: 'listAssetLibraryItems' });
+        const { assetLibraryItems: items } = await ctx.vault.query({ op: 'getVaultSnapshot' });
         const groupItem = items.find((item) => item.itemKind === 'group');
         expect(groupItem?.itemKind).toBe('group');
         if (groupItem?.itemKind === 'group') {
@@ -150,7 +150,7 @@ describe('Asset Groups — Tracer Bullet (Create, Display & Inspect)', () => {
     expect(within(grid).getByTestId(`asset-card-${ctx.assets.song.id}`)).toBeInTheDocument();
 
     // Stacked Asset Group card shows badge, title, Themes, Tags, Notes indicator, Unused, checkbox
-    const items = await ctx.vault.query({ op: 'listAssetLibraryItems' });
+    const { assetLibraryItems: items } = await ctx.vault.query({ op: 'getVaultSnapshot' });
     const groupItem = items.find((item) => item.itemKind === 'group');
     expect(groupItem?.itemKind).toBe('group');
     const groupId = groupItem!.itemKind === 'group' ? groupItem!.group.id : '';
@@ -359,8 +359,11 @@ describe('Asset Groups — Reorder, Cover, Remove, Ungroup & Delete', () => {
 
     // Verify order persisted in Rust
     await waitFor(async () => {
-      const persisted = await ctx.bridge.query({ op: 'getAssetGroup', id: group.id });
-      expect(persisted.assets.map((a) => a.id)).toEqual([
+      const { inspectedAssetGroup: persisted } = await ctx.bridge.query({
+        op: 'getVaultSnapshot',
+        input: { inspectedAssetGroupId: group.id },
+      });
+      expect(persisted?.assets.map((a) => a.id)).toEqual([
         ctx.assets.note.id,
         ctx.assets.pdf.id,
         ctx.assets.png.id,
@@ -378,9 +381,12 @@ describe('Asset Groups — Reorder, Cover, Remove, Ungroup & Delete', () => {
     expect(
       await within(membersList).findByRole('button', { name: /clear cover for example photo/i })
     ).toBeInTheDocument();
-    const updatedCover = await ctx.bridge.query({ op: 'getAssetGroup', id: group.id });
-    expect(updatedCover.coverAssetId).toBe(ctx.assets.png.id);
-    expect(updatedCover.coverAsset?.id).toBe(ctx.assets.png.id);
+    const { inspectedAssetGroup: updatedCover } = await ctx.bridge.query({
+      op: 'getVaultSnapshot',
+      input: { inspectedAssetGroupId: group.id },
+    });
+    expect(updatedCover?.coverAssetId).toBe(ctx.assets.png.id);
+    expect(updatedCover?.coverAsset?.id).toBe(ctx.assets.png.id);
 
     // Removing Example Photo releases it with Winter + Craft and falls back cover to Template PDF
     await user.click(
@@ -389,9 +395,12 @@ describe('Asset Groups — Reorder, Cover, Remove, Ungroup & Delete', () => {
     await waitFor(() => {
       expect(getMemberOrder()).toEqual(['Inspect Prep Notes', 'Inspect Template PDF']);
     });
-    const afterRemoveCover = await ctx.bridge.query({ op: 'getAssetGroup', id: group.id });
-    expect(afterRemoveCover.coverAssetId).toBeNull();
-    expect(afterRemoveCover.coverAsset?.id).toBe(ctx.assets.pdf.id);
+    const { inspectedAssetGroup: afterRemoveCover } = await ctx.bridge.query({
+      op: 'getVaultSnapshot',
+      input: { inspectedAssetGroupId: group.id },
+    });
+    expect(afterRemoveCover?.coverAssetId).toBeNull();
+    expect(afterRemoveCover?.coverAsset?.id).toBe(ctx.assets.pdf.id);
 
     // Released Asset appears in top-level grid carrying Winter + Craft
     const releasedCard = within(grid).getByTestId(`asset-card-${ctx.assets.png.id}`);
@@ -514,7 +523,7 @@ describe('Asset Groups — Reorder, Cover, Remove, Ungroup & Delete', () => {
     // Both member files were trashed and TrashOnlyTag was pruned
     const trashed = await ctx.bridge.trashedPaths();
     expect(trashed).toHaveLength(2);
-    const remainingTags = await ctx.bridge.query({ op: 'listTags' });
+    const { tags: remainingTags } = await ctx.bridge.query({ op: 'getVaultSnapshot' });
     expect(remainingTags.map((t) => t.name)).not.toContain('TrashOnlyTag');
   });
 });
@@ -941,8 +950,11 @@ describe('Asset Groups — Add, Import, Finder-Drop & Create Text Assets (Ticket
     expect(within(groupCard).getByText(/group · 2/i)).toBeInTheDocument();
 
     // Verify pre-existing Lesson link is untouched
-    const olderLesson = await ctx.vault.query({ op: 'getLesson', id: ctx.lessons.older.id });
-    expect(olderLesson.assets.map((a) => a.id)).toEqual([ctx.assets.hat.id]);
+    const { activeLesson: olderLesson } = await ctx.vault.query({
+      op: 'getVaultSnapshot',
+      input: { activeLessonId: ctx.lessons.older.id },
+    });
+    expect(olderLesson?.assets.map((a) => a.id)).toEqual([ctx.assets.hat.id]);
 
     // Open Snowman Craft Inspector and add Scarf Photo via Add Existing Assets…
     await user.click(within(groupCard).getByRole('button', { name: /inspect snowman craft/i }));
@@ -1020,12 +1032,16 @@ describe('Asset Groups — Add, Import, Finder-Drop & Create Text Assets (Ticket
     expect(await screen.findByTestId('import-move-toast')).toBeInTheDocument();
     expect((await ctx.trashedPaths()).length).toBe(2);
 
-    const updatedGroup = await ctx.vault.query({ op: 'getAssetGroup', id: group.id });
+    const afterMoveSnap = await ctx.vault.query({
+      op: 'getVaultSnapshot',
+      input: { inspectedAssetGroupId: group.id },
+    });
+    const updatedGroup = afterMoveSnap.inspectedAssetGroup!;
     expect(updatedGroup.assets.map((a) => a.filename)).toEqual(['cutout.pdf', 'example.png']);
     for (const member of updatedGroup.assets) {
       expect(member.relativePath).toBe(`assets/${member.id}/${member.filename}`);
     }
-    expect(await ctx.vault.query({ op: 'listAssets' })).toEqual([]);
+    expect(afterMoveSnap.assets).toEqual([]);
 
     // 3. New Text Asset -> Cancel leaves no placeholder record
     await user.click(within(groupDrawer).getByRole('button', { name: /new text asset/i }));
@@ -1035,7 +1051,14 @@ describe('Asset Groups — Add, Import, Finder-Drop & Create Text Assets (Ticket
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: /new text asset/i })).not.toBeInTheDocument();
     });
-    expect((await ctx.vault.query({ op: 'getAssetGroup', id: group.id })).assets.length).toBe(2);
+    expect(
+      (
+        await ctx.vault.query({
+          op: 'getVaultSnapshot',
+          input: { inspectedAssetGroupId: group.id },
+        })
+      ).inspectedAssetGroup?.assets.length
+    ).toBe(2);
 
     // 4. New Text Asset -> Submit creates text-only Asset directly inside the group
     await user.click(within(groupDrawer).getByRole('button', { name: /new text asset/i }));
@@ -1051,7 +1074,7 @@ describe('Asset Groups — Add, Import, Finder-Drop & Create Text Assets (Ticket
       const members = within(groupDrawer).getByTestId('group-inspector-members');
       expect(within(members).getByText('Cardstock Prep')).toBeInTheDocument();
     });
-    expect(await ctx.vault.query({ op: 'listAssets' })).toEqual([]);
+    expect((await ctx.vault.query({ op: 'getVaultSnapshot' })).assets).toEqual([]);
   });
 
   it('routes Finder file drops into the open Asset Group Inspector with live Copy/⌘ Move overlay while pausing background canvas drops', async () => {
@@ -1097,9 +1120,12 @@ describe('Asset Groups — Add, Import, Finder-Drop & Create Text Assets (Ticket
       expect(within(members).getByText('snowflake.pdf')).toBeInTheDocument();
     });
 
-    expect(await ctx.vault.query({ op: 'listAssets' })).toEqual([]);
-    const refreshedGroup = await ctx.vault.query({ op: 'getAssetGroup', id: group.id });
-    expect(refreshedGroup.assets).toHaveLength(1);
+    const afterDropSnap = await ctx.vault.query({
+      op: 'getVaultSnapshot',
+      input: { inspectedAssetGroupId: group.id },
+    });
+    expect(afterDropSnap.assets).toEqual([]);
+    expect(afterDropSnap.inspectedAssetGroup?.assets).toHaveLength(1);
     expect((await ctx.trashedPaths()).length).toBe(1);
   });
 

@@ -293,10 +293,16 @@ export async function createTestVault(
 
     // Re-hydrate seeded Lessons and Assets so handles reflect final links, covers, and isMissing state
     for (const key of Object.keys(lessons)) {
-      lessons[key] = await bridge.query({ op: 'getLesson', id: lessons[key].id });
+      const snap = await bridge.query({
+        op: 'getVaultSnapshot',
+        input: { activeLessonId: lessons[key].id },
+      });
+      if (snap.activeLesson) {
+        lessons[key] = snap.activeLesson;
+      }
     }
     if (Object.keys(assets).length > 0) {
-      const allAssets = await bridge.query({ op: 'listAssets' });
+      const { assets: allAssets } = await bridge.query({ op: 'getVaultSnapshot' });
       const byId = new Map(allAssets.map((a) => [a.id, a]));
       for (const key of Object.keys(assets)) {
         const refreshed = byId.get(assets[key].id);

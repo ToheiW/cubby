@@ -60,42 +60,18 @@ impl VaultSession {
 
     fn execute_query(&self, query: VaultQuery) -> Result<VaultQueryReply, VaultError> {
         match query {
-            VaultQuery::ListThemes => self
-                .list_themes()
-                .map(|data| VaultQueryReply::ListThemes { data }),
-            VaultQuery::ListTags => self
-                .list_tags()
-                .map(|data| VaultQueryReply::ListTags { data }),
-            VaultQuery::ListScopedAssetTags { filter } => self
-                .list_scoped_asset_tags(filter)
-                .map(|data| VaultQueryReply::ListScopedAssetTags { data }),
             VaultQuery::ListLessons { input } => self
                 .list_lessons(input)
                 .map(|data| VaultQueryReply::ListLessons { data }),
-            VaultQuery::GetLesson { id } => self
-                .get_lesson(&id)
-                .map(|data| VaultQueryReply::GetLesson { data }),
-            VaultQuery::ListAssets { input } => self
-                .list_assets(input)
-                .map(|data| VaultQueryReply::ListAssets { data }),
             VaultQuery::ListAssetLessons { asset_id } => self
                 .list_asset_lessons(&asset_id)
                 .map(|data| VaultQueryReply::ListAssetLessons { data }),
-            VaultQuery::GetAssetGroup { id } => self
-                .get_asset_group(&id)
-                .map(|data| VaultQueryReply::GetAssetGroup { data }),
             VaultQuery::ListAssetGroups { input } => self
                 .list_asset_groups(input)
                 .map(|data| VaultQueryReply::ListAssetGroups { data }),
-            VaultQuery::ListAssetLibraryItems { input } => self
-                .list_asset_library_items(input)
-                .map(|data| VaultQueryReply::ListAssetLibraryItems { data }),
             VaultQuery::ListAssetGroupLessons { group_id } => self
                 .list_asset_group_lessons(&group_id)
                 .map(|data| VaultQueryReply::ListAssetGroupLessons { data }),
-            VaultQuery::EstimateBundleSize { lesson_ids } => self
-                .estimate_bundle_size(&lesson_ids)
-                .map(|data| VaultQueryReply::EstimateBundleSize { data }),
             VaultQuery::GetVaultSnapshot { input } => self
                 .get_vault_snapshot(input)
                 .map(|data| VaultQueryReply::GetVaultSnapshot { data }),
@@ -308,7 +284,7 @@ mod tests {
     use crate::vault::{
         AssetFilterKind, BulkUpdateAssetMetadataInput, CreateLessonFromAssetsInput,
         CreateLessonInput, CreateTextAssetInput, CreateThemeInput, ImportFileAssetsInput,
-        ListAssetsInput, ListLessonsInput, NavSelection, UpdateAssetInput, UpdateLessonInput,
+        ListLessonsInput, NavSelection, UpdateAssetInput, UpdateLessonInput,
         UpdateThemeInput, VAULT_DB_FILENAME,
     };
 
@@ -532,7 +508,9 @@ mod tests {
         let (session, _) = test_session(&dir);
 
         let query_err = session
-            .execute(VaultRequest::Query(VaultQuery::ListThemes))
+            .execute(VaultRequest::Query(VaultQuery::GetVaultSnapshot {
+                input: VaultSnapshotInput::default(),
+            }))
             .expect_err("query without active vault");
         assert!(matches!(query_err, VaultError::NoActiveVault));
 
@@ -679,10 +657,12 @@ mod tests {
         );
 
         let listed_themes = match session
-            .execute(VaultRequest::Query(VaultQuery::ListThemes))
-            .expect("list themes")
+            .execute(VaultRequest::Query(VaultQuery::GetVaultSnapshot {
+                input: VaultSnapshotInput::default(),
+            }))
+            .expect("get vault snapshot")
         {
-            VaultReply::Query(VaultQueryReply::ListThemes { data }) => data,
+            VaultReply::Query(VaultQueryReply::GetVaultSnapshot { data }) => data.themes,
             other => panic!("unexpected: {other:?}"),
         };
         assert_eq!(listed_themes.len(), 2);
@@ -960,26 +940,31 @@ mod tests {
         };
         assert_eq!(from_assets.assets.len(), 1);
 
-        // Queries: ListTags, ListScopedAssetTags, ListLessons, GetLesson, ListAssets
-        let all_tags = match session
-            .execute(VaultRequest::Query(VaultQuery::ListTags))
-            .expect("list tags")
-        {
-            VaultReply::Query(VaultQueryReply::ListTags { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        assert!(!all_tags.iter().any(|t| t.name == "ShouldRollback"));
-
-        let scoped_tags = match session
-            .execute(VaultRequest::Query(VaultQuery::ListScopedAssetTags {
-                filter: NavSelection::All,
+        // Queries: GetVaultSnapshot (tags, scopedAssetTags, activeLesson, assets, bundleEstimate) + ListLessons
+        let snapshot = match session
+            .execute(VaultRequest::Query(VaultQuery::GetVaultSnapshot {
+                input: VaultSnapshotInput {
+                    active_lesson_id: Some(lesson.summary.id.clone()),
+                    asset_filter_kind: Some(AssetFilterKind::Image),
+                    bundle_lesson_ids: vec![lesson.summary.id.clone()],
+                    ..Default::default()
+                },
             }))
-            .expect("list scoped asset tags")
+            .expect("get vault snapshot")
         {
-            VaultReply::Query(VaultQueryReply::ListScopedAssetTags { data }) => data,
+            VaultReply::Query(VaultQueryReply::GetVaultSnapshot { data }) => data,
             other => panic!("unexpected: {other:?}"),
         };
-        assert!(scoped_tags.iter().any(|t| t.name == "Circle Time"));
+        assert!(!snapshot.tags.iter().any(|t| t.name == "ShouldRollback"));
+        assert!(snapshot.scoped_asset_tags.iter().any(|t| t.name == "Circle Time"));
+        assert_eq!(
+            snapshot.active_lesson.as_ref().map(|l| l.summary.id.as_str()),
+            Some(lesson.summary.id.as_str())
+        );
+        assert_eq!(snapshot.assets.len(), 1);
+        let estimate = snapshot.bundle_estimate;
+        assert_eq!(estimate.asset_count, 1);
+        assert!(estimate.total_bytes > 0);
 
         let listed_lessons = match session
             .execute(VaultRequest::Query(VaultQuery::ListLessons {
@@ -992,43 +977,7 @@ mod tests {
         };
         assert_eq!(listed_lessons.len(), 2);
 
-        let fetched_lesson = match session
-            .execute(VaultRequest::Query(VaultQuery::GetLesson {
-                id: lesson.summary.id.clone(),
-            }))
-            .expect("get lesson")
-        {
-            VaultReply::Query(VaultQueryReply::GetLesson { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        assert_eq!(fetched_lesson.summary.id, lesson.summary.id);
-
-        let listed_assets = match session
-            .execute(VaultRequest::Query(VaultQuery::ListAssets {
-                input: ListAssetsInput {
-                    kind: Some(AssetFilterKind::Image),
-                    ..Default::default()
-                },
-            }))
-            .expect("list assets")
-        {
-            VaultReply::Query(VaultQueryReply::ListAssets { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        assert_eq!(listed_assets.len(), 1);
-
-        // Bundle: EstimateBundleSize + ExportBundleZip (using export_dir & pinned date!)
-        let estimate = match session
-            .execute(VaultRequest::Query(VaultQuery::EstimateBundleSize {
-                lesson_ids: vec![lesson.summary.id.clone()],
-            }))
-            .expect("estimate bundle")
-        {
-            VaultReply::Query(VaultQueryReply::EstimateBundleSize { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        assert_eq!(estimate.asset_count, 1);
-        assert!(estimate.total_bytes > 0);
+        // Bundle: ExportBundleZip (using export_dir & pinned date!)
 
         let exported = match session
             .execute(VaultRequest::Mutate(VaultMutation::ExportBundleZip {
@@ -1256,15 +1205,19 @@ mod tests {
         assert_eq!(asset_json["payload"]["data"]["isMissing"], serde_json::json!(false));
         assert!(asset_json["payload"]["data"].get("is_missing").is_none());
 
-        let est_reply = session
-            .execute(VaultRequest::Query(VaultQuery::EstimateBundleSize {
-                lesson_ids: vec![lesson_id.clone()],
+        let snap_reply = session
+            .execute(VaultRequest::Query(VaultQuery::GetVaultSnapshot {
+                input: VaultSnapshotInput {
+                    bundle_lesson_ids: vec![lesson_id.clone()],
+                    ..Default::default()
+                },
             }))
-            .expect("estimate");
-        let est_json = serde_json::to_value(&est_reply).expect("serialize estimate");
-        assert!(est_json["payload"]["data"].get("totalBytes").is_some());
-        assert!(est_json["payload"]["data"].get("assetCount").is_some());
-        assert!(est_json["payload"]["data"].get("missingAssets").is_some());
+            .expect("snapshot with bundle estimate");
+        let snap_json = serde_json::to_value(&snap_reply).expect("serialize snapshot");
+        let est_json = &snap_json["payload"]["data"]["bundleEstimate"];
+        assert!(est_json.get("totalBytes").is_some());
+        assert!(est_json.get("assetCount").is_some());
+        assert!(est_json.get("missingAssets").is_some());
 
         let exp_reply = session
             .execute(VaultRequest::Mutate(VaultMutation::ExportBundleZip {

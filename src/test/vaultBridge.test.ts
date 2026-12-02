@@ -82,27 +82,31 @@ describe('vault_test_bridge & StdioVaultClient end-to-end smoke suite', () => {
       },
     });
 
-    // Fire 5 concurrent queries over the single persistent stdio pipe
-    const [themes, tags, scopedTags, lessons, assets, lessonDetail] = await Promise.all([
-      ctx.vault.query({ op: 'listThemes' }),
-      ctx.vault.query({ op: 'listTags' }),
-      ctx.vault.query({ op: 'listScopedAssetTags', filter: { kind: 'all' } }),
+    // Fire concurrent queries over the single persistent stdio pipe
+    const [snapshot, picker, lessons] = await Promise.all([
+      ctx.vault.query({
+        op: 'getVaultSnapshot',
+        input: { activeLessonId: ctx.lessons.rain.id },
+      }),
+      ctx.vault.query({
+        op: 'getAssetPickerItems',
+        input: { filter: { kind: 'all' }, includeGroups: true },
+      }),
       ctx.vault.query({ op: 'listLessons' }),
-      ctx.vault.query({ op: 'listAssets' }),
-      ctx.vault.query({ op: 'getLesson', id: ctx.lessons.rain.id }),
     ]);
 
-    expect(themes.map((t) => t.name)).toEqual(['Weather', 'Music']);
-    expect(tags.map((t) => t.name).sort()).toEqual(['Songs', 'Warmup']);
-    expect(scopedTags.map((t) => t.name)).toEqual(['Warmup']);
+    expect(snapshot.themes.map((t) => t.name)).toEqual(['Weather', 'Music']);
+    expect(snapshot.tags.map((t) => t.name).sort()).toEqual(['Songs', 'Warmup']);
+    expect(snapshot.scopedAssetTags.map((t) => t.name)).toEqual(['Warmup']);
+    expect(picker.scopedTags.map((t) => t.name)).toEqual(['Warmup']);
     expect(lessons.map((l) => l.title)).toEqual(['Rainstorm Song']);
-    expect(assets.map((a) => a.title)).toEqual(['Rain Chant']);
-    expect(lessonDetail.props.map((p) => p.label)).toEqual(['Rainstick', 'Hand Drum']);
+    expect(snapshot.assets.map((a) => a.title)).toEqual(['Rain Chant']);
+    expect(snapshot.activeLesson?.props.map((p) => p.label)).toEqual(['Rainstick', 'Hand Drum']);
 
     // Resetting the persistent worker session isolates completely into a fresh TempDir
     const nextCtx = await createTestVault();
     expect(nextCtx.paths.rootDir).not.toBe(ctx.paths.rootDir);
-    expect(await nextCtx.vault.query({ op: 'listThemes' })).toEqual([]);
+    expect((await nextCtx.vault.query({ op: 'getVaultSnapshot' })).themes).toEqual([]);
     expect(await nextCtx.vault.query({ op: 'listLessons' })).toEqual([]);
   });
 
@@ -131,26 +135,26 @@ describe('vault_test_bridge & StdioVaultClient end-to-end smoke suite', () => {
     });
 
     // Green tier (~20 MB)
-    const green = await ctx.vault.query({
-      op: 'estimateBundleSize',
-      lessonIds: [ctx.lessons.small.id],
+    const { bundleEstimate: green } = await ctx.vault.query({
+      op: 'getVaultSnapshot',
+      input: { bundleLessonIds: [ctx.lessons.small.id] },
     });
     expect(green.totalBytes).toBeGreaterThanOrEqual(20 * MB);
     expect(green.totalBytes).toBeLessThan(100 * MB);
     expect(green.missingAssets).toEqual([]);
 
     // Amber tier (~130 MB)
-    const amber = await ctx.vault.query({
-      op: 'estimateBundleSize',
-      lessonIds: [ctx.lessons.small.id, ctx.lessons.medium.id],
+    const { bundleEstimate: amber } = await ctx.vault.query({
+      op: 'getVaultSnapshot',
+      input: { bundleLessonIds: [ctx.lessons.small.id, ctx.lessons.medium.id] },
     });
     expect(amber.totalBytes).toBeGreaterThanOrEqual(130 * MB);
     expect(amber.totalBytes).toBeLessThan(200 * MB);
 
     // Red tier (> 210 MB) + missing-Asset warning from real disk unlink
-    const red = await ctx.vault.query({
-      op: 'estimateBundleSize',
-      lessonIds: [ctx.lessons.huge.id, ctx.lessons.small.id, ctx.lessons.medium.id],
+    const { bundleEstimate: red } = await ctx.vault.query({
+      op: 'getVaultSnapshot',
+      input: { bundleLessonIds: [ctx.lessons.huge.id, ctx.lessons.small.id, ctx.lessons.medium.id] },
     });
     expect(red.totalBytes).toBeGreaterThan(210 * MB);
     expect(red.missingAssets).toHaveLength(1);
@@ -215,7 +219,7 @@ describe('vault_test_bridge & StdioVaultClient end-to-end smoke suite', () => {
     // ADR-0003: Deleting the Lesson NEVER trashes linked Asset files
     await ctx.vault.mutate({ op: 'deleteLesson', id: ctx.lessons.lesson.id });
     expect(await ctx.trashedPaths()).toEqual([moveSrc]);
-    const remainingAssets = await ctx.vault.query({ op: 'listAssets' });
+    const { assets: remainingAssets } = await ctx.vault.query({ op: 'getVaultSnapshot' });
     expect(remainingAssets).toHaveLength(2);
 
     // Permanently deleting an Asset trashes its canonical Vault file path
@@ -237,8 +241,11 @@ describe('vault_test_bridge & StdioVaultClient end-to-end smoke suite', () => {
       })
     ).rejects.toThrow('Disk is read-only');
 
-    const persisted = await ctx.vault.query({ op: 'getLesson', id: freshLesson.id });
-    expect(persisted.title).toBe('Original Title');
+    const { activeLesson: persisted } = await ctx.vault.query({
+      op: 'getVaultSnapshot',
+      input: { activeLessonId: freshLesson.id },
+    });
+    expect(persisted?.title).toBe('Original Title');
 
     ctx.vault.setFault('updateLesson', null);
     const updated = await ctx.vault.mutate({
