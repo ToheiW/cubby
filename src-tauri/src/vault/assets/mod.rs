@@ -626,8 +626,16 @@ impl Vault {
     }
 
     pub fn list_scoped_asset_tags(&self, filter: NavSelection) -> Result<Vec<Tag>, VaultError> {
-        let (sql, bind_values): (&str, Vec<Value>) = match filter {
-            NavSelection::All => (
+        self.list_scoped_asset_tags_with_groups(filter, true)
+    }
+
+    pub(super) fn list_scoped_asset_tags_with_groups(
+        &self,
+        filter: NavSelection,
+        include_groups: bool,
+    ) -> Result<Vec<Tag>, VaultError> {
+        let (sql, bind_values): (&str, Vec<Value>) = match (filter, include_groups) {
+            (NavSelection::All, true) => (
                 "SELECT id, name, created_at FROM (
                     SELECT t.id, t.name, t.created_at
                     FROM tags t
@@ -642,7 +650,16 @@ impl Vault {
                  ORDER BY name COLLATE NOCASE ASC, created_at ASC",
                 vec![],
             ),
-            NavSelection::Unassigned => (
+            (NavSelection::All, false) => (
+                "SELECT DISTINCT t.id, t.name, t.created_at
+                 FROM tags t
+                 INNER JOIN asset_tags atag ON atag.tag_id = t.id
+                 INNER JOIN assets a ON a.id = atag.asset_id
+                 WHERE a.group_id IS NULL
+                 ORDER BY t.name COLLATE NOCASE ASC, t.created_at ASC",
+                vec![],
+            ),
+            (NavSelection::Unassigned, true) => (
                 "SELECT id, name, created_at FROM (
                     SELECT t.id, t.name, t.created_at
                     FROM tags t
@@ -660,7 +677,17 @@ impl Vault {
                  ORDER BY name COLLATE NOCASE ASC, created_at ASC",
                 vec![],
             ),
-            NavSelection::Theme { theme_id } => (
+            (NavSelection::Unassigned, false) => (
+                "SELECT DISTINCT t.id, t.name, t.created_at
+                 FROM tags t
+                 INNER JOIN asset_tags atag ON atag.tag_id = t.id
+                 INNER JOIN assets a ON a.id = atag.asset_id
+                 WHERE a.group_id IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM asset_themes at WHERE at.asset_id = a.id)
+                 ORDER BY t.name COLLATE NOCASE ASC, t.created_at ASC",
+                vec![],
+            ),
+            (NavSelection::Theme { theme_id }, true) => (
                 "SELECT id, name, created_at FROM (
                     SELECT t.id, t.name, t.created_at
                     FROM tags t
@@ -676,6 +703,16 @@ impl Vault {
                     WHERE EXISTS (SELECT 1 FROM asset_group_themes agt WHERE agt.group_id = ag.id AND agt.theme_id = ?1)
                  )
                  ORDER BY name COLLATE NOCASE ASC, created_at ASC",
+                vec![Value::Text(theme_id)],
+            ),
+            (NavSelection::Theme { theme_id }, false) => (
+                "SELECT DISTINCT t.id, t.name, t.created_at
+                 FROM tags t
+                 INNER JOIN asset_tags atag ON atag.tag_id = t.id
+                 INNER JOIN assets a ON a.id = atag.asset_id
+                 WHERE a.group_id IS NULL
+                   AND EXISTS (SELECT 1 FROM asset_themes at WHERE at.asset_id = a.id AND at.theme_id = ?1)
+                 ORDER BY t.name COLLATE NOCASE ASC, t.created_at ASC",
                 vec![Value::Text(theme_id)],
             ),
         };

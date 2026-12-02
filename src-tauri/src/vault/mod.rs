@@ -5,6 +5,7 @@ pub mod config;
 mod lessons;
 mod migrations;
 mod props;
+mod snapshot;
 mod tags;
 mod themes;
 pub mod trash;
@@ -29,12 +30,12 @@ pub use assets::{
     ImportAssetsResult, ImportFileAssetsInput, ListAssetsInput, UpdateAssetInput,
 };
 pub use bundle::{BundleExportResult, BundleSizeEstimate, MissingAssetWarning};
-pub(crate) use bundle::estimate_bundle_size_for_lessons;
 pub use lessons::{
     CreateLessonFromAssetsInput, CreateLessonInput, LessonDetail, LessonSummary, ListLessonsInput,
     UpdateLessonInput,
 };
 pub use props::PropItem;
+pub use snapshot::{AssetPickerInput, AssetPickerResult, VaultSnapshot, VaultSnapshotInput};
 pub use tags::Tag;
 pub use themes::{CreateThemeInput, Theme, UpdateThemeInput};
 

@@ -17,8 +17,9 @@ use crate::vault::trash::TrashAdapter;
 use crate::vault::{Vault, VaultError};
 
 pub use protocol::{
-    StartupVaultState, VaultMutation, VaultMutationReply, VaultQuery, VaultQueryReply, VaultReply,
-    VaultRequest, VaultSessionCmd, VaultSessionReply, VaultSnapshot, VaultSnapshotInput,
+    AssetPickerInput, AssetPickerResult, StartupVaultState, VaultMutation, VaultMutationReply,
+    VaultQuery, VaultQueryReply, VaultReply, VaultRequest, VaultSessionCmd, VaultSessionReply,
+    VaultSnapshot, VaultSnapshotInput,
 };
 
 pub struct VaultSession {
@@ -98,6 +99,9 @@ impl VaultSession {
             VaultQuery::GetVaultSnapshot { input } => self
                 .get_vault_snapshot(input)
                 .map(|data| VaultQueryReply::GetVaultSnapshot { data }),
+            VaultQuery::GetAssetPickerItems { input } => self
+                .get_asset_picker_items(input)
+                .map(|data| VaultQueryReply::GetAssetPickerItems { data }),
         }
     }
 
@@ -1274,532 +1278,6 @@ mod tests {
         assert!(exp_json["payload"]["data"].get("zip_path").is_none());
     }
 
-    fn execute_snapshot(session: &VaultSession, input: VaultSnapshotInput) -> VaultSnapshot {
-        match session
-            .execute(VaultRequest::Query(VaultQuery::GetVaultSnapshot { input }))
-            .expect("get_vault_snapshot")
-        {
-            VaultReply::Query(VaultQueryReply::GetVaultSnapshot { data }) => data,
-            other => panic!("expected GetVaultSnapshot reply, got: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn get_vault_snapshot_returns_exact_counts_and_filtered_collections() {
-        let dir = TempDir::new().expect("temp dir");
-        let (session, _, _) = open_fresh_vault(&dir, "SnapshotVault");
-
-        let weather = match session
-            .execute(VaultRequest::Mutate(VaultMutation::CreateTheme {
-                input: CreateThemeInput {
-                    name: "Weather".to_string(),
-                    icon: "cloud".to_string(),
-                    color: "sky".to_string(),
-                },
-            }))
-            .expect("create weather")
-        {
-            VaultReply::Mutate(VaultMutationReply::CreateTheme { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        let music = match session
-            .execute(VaultRequest::Mutate(VaultMutation::CreateTheme {
-                input: CreateThemeInput {
-                    name: "Music".to_string(),
-                    icon: "music".to_string(),
-                    color: "violet".to_string(),
-                },
-            }))
-            .expect("create music")
-        {
-            VaultReply::Mutate(VaultMutationReply::CreateTheme { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-
-        let rain_lesson = match session
-            .execute(VaultRequest::Mutate(VaultMutation::CreateLesson {
-                input: CreateLessonInput {
-                    title: "Rainstorm Song".to_string(),
-                    theme_ids: vec![weather.id.clone()],
-                },
-            }))
-            .expect("create rain lesson")
-        {
-            VaultReply::Mutate(VaultMutationReply::CreateLesson { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        session
-            .execute(VaultRequest::Mutate(VaultMutation::AttachTagToLesson {
-                lesson_id: rain_lesson.summary.id.clone(),
-                name: "Songs".to_string(),
-            }))
-            .expect("attach tag to rain lesson");
-
-        session
-            .execute(VaultRequest::Mutate(VaultMutation::CreateLesson {
-                input: CreateLessonInput {
-                    title: "Drum Circle".to_string(),
-                    theme_ids: vec![music.id.clone()],
-                },
-            }))
-            .expect("create drum lesson");
-
-        let weather_asset = match session
-            .execute(VaultRequest::Mutate(VaultMutation::CreateTextAsset {
-                input: CreateTextAssetInput {
-                    title: "Rain Chant".to_string(),
-                    theme_ids: Some(vec![weather.id.clone()]),
-                    tag_names: vec!["Warmup".to_string()],
-                    lesson_id: Some(rain_lesson.summary.id.clone()),
-                    ..Default::default()
-                },
-            }))
-            .expect("create weather asset")
-        {
-            VaultReply::Mutate(VaultMutationReply::CreateTextAsset { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        session
-            .execute(VaultRequest::Mutate(VaultMutation::CreateTextAsset {
-                input: CreateTextAssetInput {
-                    title: "Drum Notes".to_string(),
-                    theme_ids: Some(vec![music.id.clone()]),
-                    tag_names: vec!["Rhythm".to_string()],
-                    ..Default::default()
-                },
-            }))
-            .expect("create music asset");
-
-        let snapshot = execute_snapshot(
-            &session,
-            VaultSnapshotInput {
-                nav_selection: NavSelection::Theme {
-                    theme_id: weather.id.clone(),
-                },
-                asset_filter_kind: Some(AssetFilterKind::Text),
-                ..Default::default()
-            },
-        );
-
-        assert_eq!(snapshot.vault.name, "SnapshotVault");
-        assert_eq!(snapshot.vault.theme_count, 2);
-        assert_eq!(snapshot.vault.lesson_count, 2);
-        assert_eq!(snapshot.vault.asset_count, 2);
-        assert_eq!(
-            snapshot.effective_nav_selection,
-            NavSelection::Theme {
-                theme_id: weather.id.clone()
-            }
-        );
-        assert_eq!(snapshot.effective_active_tag_id, None);
-        assert!(snapshot.effective_asset_filter_tag_ids.is_empty());
-        assert_eq!(snapshot.themes.len(), 2);
-        assert_eq!(snapshot.tags.len(), 3);
-        assert_eq!(
-            snapshot
-                .scoped_asset_tags
-                .iter()
-                .map(|t| t.name.as_str())
-                .collect::<Vec<_>>(),
-            vec!["Warmup"]
-        );
-        assert_eq!(
-            snapshot
-                .lessons
-                .iter()
-                .map(|l| l.id.as_str())
-                .collect::<Vec<_>>(),
-            vec![rain_lesson.summary.id.as_str()]
-        );
-        assert_eq!(
-            snapshot
-                .assets
-                .iter()
-                .map(|a| a.id.as_str())
-                .collect::<Vec<_>>(),
-            vec![weather_asset.id.as_str()]
-        );
-        assert!(snapshot.active_lesson.is_none());
-        assert!(snapshot.inspected_asset.is_none());
-        assert!(snapshot.inspected_asset_lessons.is_empty());
-        assert!(snapshot.bundle_items.is_empty());
-        assert_eq!(snapshot.bundle_estimate.total_bytes, 0);
-        assert_eq!(snapshot.bundle_estimate.asset_count, 0);
-        assert!(snapshot.bundle_estimate.missing_assets.is_empty());
-    }
-
-    #[test]
-    fn get_vault_snapshot_normalizes_stale_theme_and_tag_filters_in_single_pass() {
-        let dir = TempDir::new().expect("temp dir");
-        let (session, _, _) = open_fresh_vault(&dir, "NormalizeVault");
-
-        let weather = match session
-            .execute(VaultRequest::Mutate(VaultMutation::CreateTheme {
-                input: CreateThemeInput {
-                    name: "Weather".to_string(),
-                    icon: "cloud".to_string(),
-                    color: "sky".to_string(),
-                },
-            }))
-            .expect("create weather")
-        {
-            VaultReply::Mutate(VaultMutationReply::CreateTheme { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-
-        let lesson = match session
-            .execute(VaultRequest::Mutate(VaultMutation::CreateLesson {
-                input: CreateLessonInput {
-                    title: "Sunny Day".to_string(),
-                    theme_ids: vec![weather.id.clone()],
-                },
-            }))
-            .expect("create lesson")
-        {
-            VaultReply::Mutate(VaultMutationReply::CreateLesson { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        let asset = match session
-            .execute(VaultRequest::Mutate(VaultMutation::CreateTextAsset {
-                input: CreateTextAssetInput {
-                    title: "Sun Poem".to_string(),
-                    tag_names: vec!["Warmup".to_string(), "Circle".to_string()],
-                    ..Default::default()
-                },
-            }))
-            .expect("create asset")
-        {
-            VaultReply::Mutate(VaultMutationReply::CreateTextAsset { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-
-        let warmup_id = asset
-            .tags
-            .iter()
-            .find(|t| t.name == "Warmup")
-            .expect("Warmup tag")
-            .id
-            .clone();
-        let circle_id = asset
-            .tags
-            .iter()
-            .find(|t| t.name == "Circle")
-            .expect("Circle tag")
-            .id
-            .clone();
-
-        // Delete the Theme and query with stale Theme navSelection, stale activeTagId,
-        // and mixed stale + duplicate assetFilterTagIds.
-        session
-            .execute(VaultRequest::Mutate(VaultMutation::DeleteTheme {
-                id: weather.id.clone(),
-            }))
-            .expect("delete weather");
-
-        let snapshot = execute_snapshot(
-            &session,
-            VaultSnapshotInput {
-                nav_selection: NavSelection::Theme {
-                    theme_id: weather.id.clone(),
-                },
-                active_tag_id: Some("deleted-tag-id".to_string()),
-                asset_filter_tag_ids: vec![
-                    "deleted-tag-a".to_string(),
-                    circle_id.clone(),
-                    warmup_id.clone(),
-                    circle_id.clone(),
-                    "deleted-tag-b".to_string(),
-                ],
-                ..Default::default()
-            },
-        );
-
-        assert_eq!(snapshot.effective_nav_selection, NavSelection::All);
-        assert_eq!(snapshot.effective_active_tag_id, None);
-        assert_eq!(
-            snapshot.effective_asset_filter_tag_ids,
-            vec![circle_id.clone(), warmup_id.clone()]
-        );
-        // Queries executed using the normalized filters so lessons & assets are returned
-        assert_eq!(
-            snapshot
-                .lessons
-                .iter()
-                .map(|l| l.id.as_str())
-                .collect::<Vec<_>>(),
-            vec![lesson.summary.id.as_str()]
-        );
-        assert_eq!(
-            snapshot
-                .assets
-                .iter()
-                .map(|a| a.id.as_str())
-                .collect::<Vec<_>>(),
-            vec![asset.id.as_str()]
-        );
-        assert_eq!(snapshot.scoped_asset_tags.len(), 2);
-    }
-
-    #[test]
-    fn get_vault_snapshot_resolves_active_lesson_and_filtered_out_inspected_asset_and_handles_missing_ids() {
-        let dir = TempDir::new().expect("temp dir");
-        let (session, _, root) = open_fresh_vault(&dir, "FocusVault");
-
-        let weather = match session
-            .execute(VaultRequest::Mutate(VaultMutation::CreateTheme {
-                input: CreateThemeInput {
-                    name: "Weather".to_string(),
-                    icon: "cloud".to_string(),
-                    color: "sky".to_string(),
-                },
-            }))
-            .expect("create weather")
-        {
-            VaultReply::Mutate(VaultMutationReply::CreateTheme { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        let music = match session
-            .execute(VaultRequest::Mutate(VaultMutation::CreateTheme {
-                input: CreateThemeInput {
-                    name: "Music".to_string(),
-                    icon: "music".to_string(),
-                    color: "violet".to_string(),
-                },
-            }))
-            .expect("create music")
-        {
-            VaultReply::Mutate(VaultMutationReply::CreateTheme { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-
-        let lesson = match session
-            .execute(VaultRequest::Mutate(VaultMutation::CreateLesson {
-                input: CreateLessonInput {
-                    title: "Rainstorm".to_string(),
-                    theme_ids: vec![weather.id.clone()],
-                },
-            }))
-            .expect("create lesson")
-        {
-            VaultReply::Mutate(VaultMutationReply::CreateLesson { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-
-        let src_file = dir.path().join("poster.pdf");
-        fs::write(&src_file, b"%PDF-1.4 weather poster").expect("write fixture");
-        let imported = match session
-            .execute(VaultRequest::Mutate(VaultMutation::ImportFileAssets {
-                input: ImportFileAssetsInput {
-                    source_paths: vec![src_file.to_string_lossy().into_owned()],
-                    lesson_id: Some(lesson.summary.id.clone()),
-                    group_id: None,
-                    theme_ids: vec![weather.id.clone()],
-                    tag_names: vec![],
-                    move_originals: false,
-                },
-            }))
-            .expect("import pdf")
-        {
-            VaultReply::Mutate(VaultMutationReply::ImportFileAssets { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        let asset = &imported.assets[0];
-
-        // Delete the canonical file on disk so hydrated `is_missing` becomes true.
-        let canonical = Path::new(&root).join(asset.relative_path.as_ref().expect("rel path"));
-        fs::remove_file(&canonical).expect("unlink asset file");
-
-        // Filter grid strictly to `music` theme + `Text` kind so `asset` is excluded from `assets`,
-        // yet `inspected_asset` must still hydrate it and return its linked `inspected_asset_lessons`.
-        let snapshot = execute_snapshot(
-            &session,
-            VaultSnapshotInput {
-                nav_selection: NavSelection::Theme {
-                    theme_id: music.id.clone(),
-                },
-                asset_filter_kind: Some(AssetFilterKind::Text),
-                active_lesson_id: Some(lesson.summary.id.clone()),
-                inspected_asset_id: Some(asset.id.clone()),
-                ..Default::default()
-            },
-        );
-
-        assert!(snapshot.assets.is_empty());
-        let active = snapshot.active_lesson.expect("active lesson resolved");
-        assert_eq!(active.summary.id, lesson.summary.id);
-        assert_eq!(active.assets.len(), 1);
-        assert!(active.assets[0].is_missing);
-
-        let inspected = snapshot.inspected_asset.expect("inspected asset resolved");
-        assert_eq!(inspected.id, asset.id);
-        assert!(inspected.is_missing);
-        assert_eq!(
-            snapshot
-                .inspected_asset_lessons
-                .iter()
-                .map(|l| l.id.as_str())
-                .collect::<Vec<_>>(),
-            vec![lesson.summary.id.as_str()]
-        );
-
-        // Missing active_lesson_id and inspected_asset_id resolve cleanly to None / empty vec.
-        let missing_snapshot = execute_snapshot(
-            &session,
-            VaultSnapshotInput {
-                active_lesson_id: Some("missing-lesson-id".to_string()),
-                inspected_asset_id: Some("missing-asset-id".to_string()),
-                ..Default::default()
-            },
-        );
-        assert!(missing_snapshot.active_lesson.is_none());
-        assert!(missing_snapshot.inspected_asset.is_none());
-        assert!(missing_snapshot.inspected_asset_lessons.is_empty());
-    }
-
-    #[test]
-    fn get_vault_snapshot_reconciles_bundle_items_in_user_order_and_computes_estimate() {
-        let dir = TempDir::new().expect("temp dir");
-        let (session, _, root) = open_fresh_vault(&dir, "BundleSnapshotVault");
-
-        let first = match session
-            .execute(VaultRequest::Mutate(VaultMutation::CreateLesson {
-                input: CreateLessonInput {
-                    title: "Alpha Lesson".to_string(),
-                    theme_ids: vec![],
-                },
-            }))
-            .expect("create first")
-        {
-            VaultReply::Mutate(VaultMutationReply::CreateLesson { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        let second = match session
-            .execute(VaultRequest::Mutate(VaultMutation::CreateLesson {
-                input: CreateLessonInput {
-                    title: "Beta Lesson".to_string(),
-                    theme_ids: vec![],
-                },
-            }))
-            .expect("create second")
-        {
-            VaultReply::Mutate(VaultMutationReply::CreateLesson { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        let doomed = match session
-            .execute(VaultRequest::Mutate(VaultMutation::CreateLesson {
-                input: CreateLessonInput {
-                    title: "Doomed Lesson".to_string(),
-                    theme_ids: vec![],
-                },
-            }))
-            .expect("create doomed")
-        {
-            VaultReply::Mutate(VaultMutationReply::CreateLesson { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-
-        let present_src = dir.path().join("track.mp3");
-        fs::write(&present_src, vec![0u8; 4096]).expect("write mp3");
-        let missing_src = dir.path().join("lost.pdf");
-        fs::write(&missing_src, b"%PDF-1.4 missing").expect("write pdf");
-
-        session
-            .execute(VaultRequest::Mutate(VaultMutation::ImportFileAssets {
-                input: ImportFileAssetsInput {
-                    source_paths: vec![present_src.to_string_lossy().into_owned()],
-                    lesson_id: Some(second.summary.id.clone()),
-                    group_id: None,
-                    theme_ids: vec![],
-                    tag_names: vec![],
-                    move_originals: false,
-                },
-            }))
-            .expect("import present");
-        let missing_import = match session
-            .execute(VaultRequest::Mutate(VaultMutation::ImportFileAssets {
-                input: ImportFileAssetsInput {
-                    source_paths: vec![missing_src.to_string_lossy().into_owned()],
-                    lesson_id: Some(first.summary.id.clone()),
-                    group_id: None,
-                    theme_ids: vec![],
-                    tag_names: vec![],
-                    move_originals: false,
-                },
-            }))
-            .expect("import missing")
-        {
-            VaultReply::Mutate(VaultMutationReply::ImportFileAssets { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        let missing_asset = &missing_import.assets[0];
-        fs::remove_file(
-            Path::new(&root).join(missing_asset.relative_path.as_ref().expect("rel path")),
-        )
-        .expect("unlink missing asset");
-
-        // Delete the third lesson so its ID becomes stale in bundleLessonIds.
-        session
-            .execute(VaultRequest::Mutate(VaultMutation::DeleteLesson {
-                id: doomed.summary.id.clone(),
-            }))
-            .expect("delete doomed");
-
-        // Request bundle in reverse user order with duplicates and deleted IDs.
-        let snapshot = execute_snapshot(
-            &session,
-            VaultSnapshotInput {
-                bundle_lesson_ids: vec![
-                    doomed.summary.id.clone(),
-                    second.summary.id.clone(),
-                    first.summary.id.clone(),
-                    second.summary.id.clone(),
-                    "nonexistent-lesson".to_string(),
-                ],
-                ..Default::default()
-            },
-        );
-
-        assert_eq!(
-            snapshot
-                .bundle_items
-                .iter()
-                .map(|l| l.id.as_str())
-                .collect::<Vec<_>>(),
-            vec![second.summary.id.as_str(), first.summary.id.as_str()]
-        );
-
-        // Matches direct estimate_bundle_size on the surviving ordered IDs.
-        let expected_estimate = match session
-            .execute(VaultRequest::Query(VaultQuery::EstimateBundleSize {
-                lesson_ids: vec![second.summary.id.clone(), first.summary.id.clone()],
-            }))
-            .expect("estimate")
-        {
-            VaultReply::Query(VaultQueryReply::EstimateBundleSize { data }) => data,
-            other => panic!("unexpected: {other:?}"),
-        };
-        assert_eq!(snapshot.bundle_estimate, expected_estimate);
-        assert_eq!(snapshot.bundle_estimate.asset_count, 1);
-        assert_eq!(snapshot.bundle_estimate.missing_assets.len(), 1);
-        assert_eq!(
-            snapshot.bundle_estimate.missing_assets[0].asset_id,
-            missing_asset.id
-        );
-
-        // When all requested bundle IDs are deleted, returns empty items and zeroed estimate.
-        let empty_bundle = execute_snapshot(
-            &session,
-            VaultSnapshotInput {
-                bundle_lesson_ids: vec![doomed.summary.id, "also-missing".to_string()],
-                ..Default::default()
-            },
-        );
-        assert!(empty_bundle.bundle_items.is_empty());
-        assert_eq!(empty_bundle.bundle_estimate.total_bytes, 0);
-        assert_eq!(empty_bundle.bundle_estimate.asset_count, 0);
-        assert!(empty_bundle.bundle_estimate.missing_assets.is_empty());
-    }
-
     #[test]
     fn get_vault_snapshot_camel_case_json_roundtrip() {
         // Minimal request omitting optional `input` deserializes with defaults.
@@ -1889,6 +1367,88 @@ mod tests {
 
         let roundtripped: VaultReply =
             serde_json::from_value(json).expect("roundtrip VaultReply::GetVaultSnapshot");
+        assert_eq!(roundtripped, reply);
+    }
+
+    #[test]
+    fn get_asset_picker_items_camel_case_json_roundtrip() {
+        // Minimal request omitting optional `input` deserializes with defaults (include_groups: true).
+        let minimal_req: VaultRequest = serde_json::from_value(serde_json::json!({
+            "channel": "query",
+            "payload": { "op": "getAssetPickerItems" }
+        }))
+        .expect("deserialize minimal getAssetPickerItems request");
+        assert_eq!(
+            minimal_req,
+            VaultRequest::Query(VaultQuery::GetAssetPickerItems {
+                input: AssetPickerInput::default(),
+            })
+        );
+        assert!(matches!(
+            minimal_req,
+            VaultRequest::Query(VaultQuery::GetAssetPickerItems {
+                input: AssetPickerInput {
+                    include_groups: true,
+                    ..
+                }
+            })
+        ));
+
+        // Partial input omitting `includeGroups` still defaults `include_groups` to true,
+        // and explicit `includeGroups: false` sets it to false.
+        let partial_req: VaultRequest = serde_json::from_value(serde_json::json!({
+            "channel": "query",
+            "payload": {
+                "op": "getAssetPickerItems",
+                "input": {
+                    "filter": { "kind": "unassigned" },
+                    "tagIds": ["t-1"],
+                    "kind": "pdf",
+                    "searchQuery": "rain",
+                    "includeGroups": false
+                }
+            }
+        }))
+        .expect("deserialize partial getAssetPickerItems request");
+        assert_eq!(
+            partial_req,
+            VaultRequest::Query(VaultQuery::GetAssetPickerItems {
+                input: AssetPickerInput {
+                    filter: NavSelection::Unassigned,
+                    tag_ids: vec!["t-1".to_string()],
+                    kind: Some(AssetFilterKind::Pdf),
+                    search_query: Some("rain".to_string()),
+                    include_groups: false,
+                },
+            })
+        );
+
+        let dir = TempDir::new().expect("temp dir");
+        let (session, _, _) = open_fresh_vault(&dir, "JsonPickerVault");
+        let reply = session
+            .execute(VaultRequest::Query(VaultQuery::GetAssetPickerItems {
+                input: AssetPickerInput::default(),
+            }))
+            .expect("execute getAssetPickerItems");
+        let json = serde_json::to_value(&reply).expect("serialize picker reply");
+        assert_eq!(json["channel"], serde_json::json!("query"));
+        assert_eq!(
+            json["payload"]["op"],
+            serde_json::json!("getAssetPickerItems")
+        );
+        let data = &json["payload"]["data"];
+        for key in ["scopedTags", "effectiveTagIds", "items"] {
+            assert!(data.get(key).is_some(), "missing camelCase key `{key}`");
+        }
+        for bad_key in ["scoped_tags", "effective_tag_ids"] {
+            assert!(
+                data.get(bad_key).is_none(),
+                "unexpected snake_case key `{bad_key}`"
+            );
+        }
+
+        let roundtripped: VaultReply =
+            serde_json::from_value(json).expect("roundtrip VaultReply::GetAssetPickerItems");
         assert_eq!(roundtripped, reply);
     }
 }
