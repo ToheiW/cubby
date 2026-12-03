@@ -41,6 +41,7 @@ uuid = { version = "1", features = ["v4"] }
 trash = "5"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 sha2 = "0.10"
+notify = "8"
 specta = { version = "=2.0.0-rc.22", features = ["derive", "function"] }
 specta-typescript = "=0.0.9"
 tauri-specta = { version = "=2.0.0-rc.21", features = ["derive", "typescript"] }

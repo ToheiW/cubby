@@ -79,8 +79,10 @@
 
   onMount(() => {
     void vaultStore.initialize();
+    const unsubscribeInbox = vaultStore.subscribeToInboxChanges();
     window.addEventListener('focus', handleWindowFocus);
     return () => {
+      unsubscribeInbox();
       window.removeEventListener('focus', handleWindowFocus);
     };
   });

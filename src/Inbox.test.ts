@@ -524,4 +524,94 @@ describe('Vault Inbox — sidebar badge, Split-Triage shell, previews & external
       within(newVaultTriage).getByRole('checkbox', { name: /keep selection for next/i })
     ).not.toBeChecked();
   });
+
+  it('updates badge, queue, and preview selection live via onInboxChanged without window focus', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { vaultName: 'LiveWatcherVault' });
+    const vaultRoot = ctx.vaultInfo!.path;
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    expect(screen.queryByTestId('inbox-count-badge')).not.toBeInTheDocument();
+
+    // 1. Externally add three files and emit inbox-changed (no window focus)
+    writeInboxFile(vaultRoot, 'alpha.pdf', '%PDF-1.4 alpha');
+    writeInboxFile(vaultRoot, 'beta.png', 'png-beta');
+    writeInboxFile(vaultRoot, 'gamma.mp3', 'mp3-gamma');
+    ctx.shell.emitInboxChanged();
+
+    await waitFor(() => {
+      expect(screen.getByTestId('inbox-count-badge')).toHaveTextContent('3');
+    });
+
+    await user.click(within(nav).getByRole('button', { name: /inbox/i }));
+
+    const queue = await screen.findByTestId('inbox-queue');
+    const preview = screen.getByTestId('inbox-preview-pane');
+
+    // Select the middle item (beta.png)
+    await user.click(within(queue).getByRole('button', { name: /beta\.png/i }));
+    await waitFor(() => {
+      expect(within(preview).getByRole('heading', { name: 'beta.png' })).toBeInTheDocument();
+    });
+
+    // 2. Externally delete the currently previewed middle item -> advances to next item (gamma.mp3)
+    fs.unlinkSync(path.join(vaultRoot, 'inbox', 'beta.png'));
+    ctx.shell.emitInboxChanged();
+
+    await waitFor(() => {
+      expect(screen.getByTestId('inbox-count-badge')).toHaveTextContent('2');
+      expect(within(preview).getByRole('heading', { name: 'gamma.mp3' })).toBeInTheDocument();
+    });
+    expect(within(queue).queryByText('beta.png')).not.toBeInTheDocument();
+
+    // 3. Externally rename the currently previewed last item (gamma.mp3 -> zeta.mp3)
+    fs.renameSync(
+      path.join(vaultRoot, 'inbox', 'gamma.mp3'),
+      path.join(vaultRoot, 'inbox', 'zeta.mp3')
+    );
+    ctx.shell.emitInboxChanged();
+
+    await waitFor(() => {
+      expect(within(queue).getByText('zeta.mp3')).toBeInTheDocument();
+      expect(within(queue).queryByText('gamma.mp3')).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId('inbox-count-badge')).toHaveTextContent('2');
+
+    // 4. Externally remove all remaining items -> calm empty state and badge hidden
+    fs.unlinkSync(path.join(vaultRoot, 'inbox', 'alpha.pdf'));
+    fs.unlinkSync(path.join(vaultRoot, 'inbox', 'zeta.mp3'));
+    ctx.shell.emitInboxChanged();
+
+    await waitFor(() => {
+      expect(screen.getByText(/your inbox is empty/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('inbox-count-badge')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('ignores inbox-changed events safely while on Vault Picker and refreshes once a Vault is active', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { createVault: false });
+
+    // Vault Picker is visible; firing inbox-changed is a safe no-op
+    expect(await screen.findByRole('button', { name: /create new vault/i })).toBeInTheDocument();
+    ctx.shell.emitInboxChanged();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    // Create a Vault, write a file into its inbox, and emit inbox-changed
+    const newVaultPath = path.join(ctx.paths.vaultsDir, 'FreshLiveVault');
+    ctx.shell.queueFolderResponse(newVaultPath);
+    await user.click(screen.getByRole('button', { name: /create new vault/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('navigation', { name: /vault navigation/i })).toBeInTheDocument();
+    });
+
+    writeInboxFile(newVaultPath, 'incoming.pdf', '%PDF-1.4 incoming');
+    ctx.shell.emitInboxChanged();
+
+    await waitFor(() => {
+      expect(screen.getByTestId('inbox-count-badge')).toHaveTextContent('1');
+    });
+  });
 });
