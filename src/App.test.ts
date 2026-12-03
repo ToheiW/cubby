@@ -3108,4 +3108,60 @@ describe('Shared TagPicker & ThemePicker accessibility and dismissal ergonomics'
     expect(within(drawer).getByRole('button', { name: /open in default app/i })).toBeDisabled();
     expect(within(drawer).getByRole('button', { name: /reveal in finder/i })).toBeDisabled();
   });
+
+  it('keeps NotesEditor focus and does not reload the PDF preview pane during debounced autosave in the Asset Inspector', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'InspectorNotesFocusVault',
+      pdfOptions: { pageCount: 3 },
+      seed: {
+        fileAssets: [
+          {
+            key: 'sheet',
+            filename: 'worksheet.pdf',
+            title: 'Worksheet PDF',
+          },
+        ],
+      },
+    });
+
+    const sheetId = ctx.assets.sheet.id;
+    const getPageCountSpy = vi.spyOn(ctx.pdf, 'getPageCount');
+
+    await user.click(await screen.findByRole('tab', { name: /^Assets$/i }));
+    const card = await screen.findByTestId(`asset-card-${sheetId}`);
+    await user.click(within(card).getByRole('button', { name: /inspect worksheet pdf/i }));
+
+    const inspector = await screen.findByTestId('asset-inspector-drawer');
+    expect(await within(inspector).findByText('Page 1 of 3')).toBeInTheDocument();
+    expect(getPageCountSpy).toHaveBeenCalledTimes(1);
+
+    // Navigate to page 2 so we can verify autosave does not reset pagination either
+    await user.click(within(inspector).getByRole('button', { name: /next page/i }));
+    expect(await within(inspector).findByText('Page 2 of 3')).toBeInTheDocument();
+
+    const notesBox = within(inspector).getByRole('textbox', { name: /asset notes/i });
+    notesBox.focus();
+    expect(notesBox).toHaveFocus();
+
+    // Edit notes without blurring and wait for debounced autosave to persist
+    notesBox.innerHTML = '<p>Print double-sided on cardstock.</p>';
+    fireEvent.input(notesBox);
+
+    await waitFor(
+      () => {
+        expect(
+          within(screen.getByTestId(`asset-card-${sheetId}`)).getByLabelText(/has notes/i)
+        ).toBeInTheDocument();
+      },
+      { timeout: 3000 }
+    );
+
+    expect(inspector.isConnected).toBe(true);
+    expect(getPageCountSpy).toHaveBeenCalledTimes(1);
+    expect(within(inspector).getByText('Page 2 of 3')).toBeInTheDocument();
+    expect(notesBox.isConnected).toBe(true);
+    expect(within(inspector).getByRole('textbox', { name: /asset notes/i })).toBe(notesBox);
+    expect(notesBox).toHaveFocus();
+  });
 });

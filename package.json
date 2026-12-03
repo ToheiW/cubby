@@ -10,7 +10,8 @@
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "install:mac": "bash scripts/install-macos.sh"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.5.0",

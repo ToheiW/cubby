@@ -83,6 +83,8 @@
   const displayName = $derived(asset.title || asset.filename || 'Asset');
   const isVisual = $derived(isVisualAssetKind(asset.kind));
   const officeMeta = $derived(getOfficeFormatMeta(asset));
+  const assetKind = $derived(asset.kind);
+  const assetIsMissing = $derived(asset.isMissing);
   const assetUrl = $derived(
     asset.isMissing || !asset.relativePath ? '' : vaultStore.resolveAssetUrl(asset.relativePath)
   );
@@ -140,8 +142,8 @@
   // Load PDF page count when inspecting a PDF
   $effect(() => {
     const url = assetUrl;
-    const kind = asset.kind;
-    const isMissing = asset.isMissing;
+    const kind = assetKind;
+    const isMissing = assetIsMissing;
 
     currentPage = 1;
     totalPages = 0;
@@ -182,7 +184,7 @@
     const page = currentPage;
     const pages = totalPages;
 
-    if (asset.kind !== 'pdf' || asset.isMissing || !url || !canvas || pages === 0) {
+    if (assetKind !== 'pdf' || assetIsMissing || !url || !canvas || pages === 0) {
       return;
     }
 

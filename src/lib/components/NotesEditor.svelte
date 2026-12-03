@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { Editor } from '@tiptap/core';
   import Placeholder from '@tiptap/extension-placeholder';
   import { Markdown } from '@tiptap/markdown';
@@ -125,55 +126,57 @@
       return;
     }
 
-    const initialDocumentId = documentId;
-    const initialMarkdown = markdown;
-    syncedDocumentId = initialDocumentId;
-    lastPersistedMarkdown = initialMarkdown;
+    const instance = untrack(() => {
+      const initialDocumentId = documentId;
+      const initialMarkdown = markdown;
+      syncedDocumentId = initialDocumentId;
+      lastPersistedMarkdown = initialMarkdown;
 
-    const instance = new Editor({
-      element: host,
-      extensions: [
-        StarterKit.configure({
-          heading: {
-            levels: [1, 2, 3],
+      return new Editor({
+        element: host,
+        extensions: [
+          StarterKit.configure({
+            heading: {
+              levels: [1, 2, 3],
+            },
+          }),
+          Placeholder.configure({
+            placeholder,
+          }),
+          Markdown,
+        ],
+        content: initialMarkdown,
+        contentType: 'markdown',
+        editorProps: {
+          attributes: {
+            role: 'textbox',
+            'aria-multiline': 'true',
+            'aria-label': ariaLabel,
+            class:
+              'notes-prose min-h-[140px] px-4 py-3 text-sm leading-relaxed text-slate-800 focus:outline-none',
           },
-        }),
-        Placeholder.configure({
-          placeholder,
-        }),
-        Markdown,
-      ],
-      content: initialMarkdown,
-      contentType: 'markdown',
-      editorProps: {
-        attributes: {
-          role: 'textbox',
-          'aria-multiline': 'true',
-          'aria-label': ariaLabel,
-          class:
-            'notes-prose min-h-[140px] px-4 py-3 text-sm leading-relaxed text-slate-800 focus:outline-none',
         },
-      },
-      onCreate: ({ editor: ed }) => {
-        refreshToolbarState(ed);
-      },
-      onSelectionUpdate: ({ editor: ed }) => {
-        refreshToolbarState(ed);
-      },
-      onTransaction: ({ editor: ed }) => {
-        refreshToolbarState(ed);
-      },
-      onUpdate: ({ editor: ed }) => {
-        refreshToolbarState(ed);
-        if (isApplyingExternalContent) {
-          return;
-        }
-        const nextMarkdown = readMarkdown(ed);
-        scheduleSave(nextMarkdown);
-      },
-      onBlur: () => {
-        flush();
-      },
+        onCreate: ({ editor: ed }) => {
+          refreshToolbarState(ed);
+        },
+        onSelectionUpdate: ({ editor: ed }) => {
+          refreshToolbarState(ed);
+        },
+        onTransaction: ({ editor: ed }) => {
+          refreshToolbarState(ed);
+        },
+        onUpdate: ({ editor: ed }) => {
+          refreshToolbarState(ed);
+          if (isApplyingExternalContent) {
+            return;
+          }
+          const nextMarkdown = readMarkdown(ed);
+          scheduleSave(nextMarkdown);
+        },
+        onBlur: () => {
+          flush();
+        },
+      });
     });
 
     editor = instance;

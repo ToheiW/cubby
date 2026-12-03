@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import NotesEditor from './NotesEditor.svelte';
@@ -186,5 +186,45 @@ describe('NotesEditor', () => {
     expect(container).not.toHaveTextContent('Document Two');
     expect(container).not.toHaveTextContent('Bring rainsticks');
     expect(onSave).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves editor DOM node and focus when markdown prop echoes back after autosave', async () => {
+    const onSave = vi.fn();
+
+    const { rerender } = render(NotesEditor, {
+      documentId: 'doc-1',
+      markdown: '',
+      ariaLabel: 'Asset notes',
+      debounceMs: 40,
+      onSave,
+    });
+
+    const notesBox = await screen.findByRole('textbox', { name: /asset notes/i });
+    notesBox.focus();
+    expect(notesBox).toHaveFocus();
+
+    notesBox.innerHTML = '<p>Cut along the gold border.</p>';
+    fireEvent.input(notesBox);
+
+    await waitFor(
+      () => {
+        expect(onSave).toHaveBeenCalledTimes(1);
+      },
+      { timeout: 1500 }
+    );
+
+    const [, savedMarkdown] = onSave.mock.calls[0] as [string, string];
+
+    await rerender({
+      documentId: 'doc-1',
+      markdown: savedMarkdown,
+      ariaLabel: 'Asset notes',
+      debounceMs: 40,
+      onSave,
+    });
+
+    expect(notesBox.isConnected).toBe(true);
+    expect(screen.getByRole('textbox', { name: /asset notes/i })).toBe(notesBox);
+    expect(notesBox).toHaveFocus();
   });
 });

@@ -14,7 +14,7 @@
         <BookOpen class="h-6 w-6" />
       </div>
       <div>
-        <h1 class="text-xl font-semibold tracking-tight text-white">Lesson Asset &amp; Prep Vault</h1>
+        <h1 class="text-xl font-semibold tracking-tight text-white">Cubby</h1>
         <p class="text-sm text-slate-400">
           Your self-contained local folder for Themes, Lessons, Props, and Assets.
         </p>
