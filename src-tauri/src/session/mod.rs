@@ -54,6 +54,14 @@ impl VaultSession {
         self.with_vault(|vault| vault.resolve_office_asset_path(asset_id))
     }
 
+    pub fn resolve_inbox_dir_path(&self) -> Result<PathBuf, VaultError> {
+        self.with_vault(|vault| vault.resolve_inbox_dir_path())
+    }
+
+    pub fn resolve_inbox_file_path(&self, relative_path: &str) -> Result<PathBuf, VaultError> {
+        self.with_vault(|vault| vault.resolve_inbox_file_path(relative_path))
+    }
+
     pub fn list_asset_group_member_ids(&self, group_id: &str) -> Result<Vec<String>, VaultError> {
         self.with_vault(|vault| vault.list_asset_group_member_ids(group_id))
     }
@@ -1243,5 +1251,85 @@ mod tests {
             session.resolve_office_asset_path("missing-id"),
             Err(VaultError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn session_scans_inbox_refreshes_external_changes_and_validates_inbox_paths() {
+        let dir = TempDir::new().expect("temp dir");
+        let (session_no_vault, _) = test_session(&dir);
+        assert!(matches!(
+            session_no_vault.resolve_inbox_dir_path(),
+            Err(VaultError::NoActiveVault)
+        ));
+        assert!(matches!(
+            session_no_vault.resolve_inbox_file_path("a.pdf"),
+            Err(VaultError::NoActiveVault)
+        ));
+
+        let (session, _, vault_root) = open_fresh_vault(&dir, "InboxSessionVault");
+        let inbox_dir = session
+            .resolve_inbox_dir_path()
+            .expect("resolve inbox dir");
+        assert_eq!(inbox_dir, Path::new(&vault_root).join("inbox"));
+        assert!(inbox_dir.is_dir());
+
+        // Externally add nested and top-level files
+        fs::write(inbox_dir.join("poster.pdf"), b"%PDF-1.4 poster").expect("write pdf");
+        fs::create_dir_all(inbox_dir.join("Winter/Crafts")).expect("mkdir");
+        fs::write(inbox_dir.join("Winter/Crafts/snowman.png"), b"png").expect("write png");
+
+        let snapshot = match session
+            .execute(VaultRequest::Query(VaultQuery::GetVaultSnapshot {
+                input: VaultSnapshotInput {
+                    nav_selection: NavSelection::Inbox,
+                    ..Default::default()
+                },
+            }))
+            .expect("snapshot with inbox")
+        {
+            VaultReply::Query(VaultQueryReply::GetVaultSnapshot { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert_eq!(snapshot.effective_nav_selection, NavSelection::Inbox);
+        assert_eq!(snapshot.vault.inbox_count, 2);
+        assert_eq!(snapshot.inbox_items.len(), 2);
+
+        let resolved = session
+            .resolve_inbox_file_path("Winter/Crafts/snowman.png")
+            .expect("resolve nested inbox file");
+        assert!(resolved.is_file());
+
+        // Path traversal is strictly rejected
+        assert!(matches!(
+            session.resolve_inbox_file_path("../vault.db"),
+            Err(VaultError::Validation(_))
+        ));
+
+        // External rename & delete reflect cleanly on next snapshot
+        fs::rename(
+            inbox_dir.join("poster.pdf"),
+            inbox_dir.join("renamed-poster.pdf"),
+        )
+        .expect("rename");
+        fs::remove_file(inbox_dir.join("Winter/Crafts/snowman.png")).expect("remove");
+
+        let refreshed = match session
+            .execute(VaultRequest::Query(VaultQuery::GetVaultSnapshot {
+                input: VaultSnapshotInput {
+                    nav_selection: NavSelection::Inbox,
+                    ..Default::default()
+                },
+            }))
+            .expect("refreshed snapshot")
+        {
+            VaultReply::Query(VaultQueryReply::GetVaultSnapshot { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert_eq!(refreshed.vault.inbox_count, 1);
+        assert_eq!(refreshed.inbox_items.len(), 1);
+        assert_eq!(
+            refreshed.inbox_items[0].relative_path,
+            "renamed-poster.pdf"
+        );
     }
 }

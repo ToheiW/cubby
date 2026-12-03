@@ -32,6 +32,30 @@ async revealAssetInFinder(assetId: string) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async openInboxFolderInFinder() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("open_inbox_folder_in_finder") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async openInboxFileInDefaultApp(relativePath: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("open_inbox_file_in_default_app", { relativePath }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async revealInboxFileInFinder(relativePath: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("reveal_inbox_file_in_finder", { relativePath }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async getOfficeThumbnail(assetId: string, bucket: ThumbnailBucket) : Promise<Result<string | null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_office_thumbnail", { assetId, bucket }) };
@@ -85,12 +109,13 @@ export type CreateTextAssetInput = { title: string; notesMarkdown?: string; them
 export type CreateThemeInput = { name: string; icon?: string; color?: string }
 export type ImportAssetsResult = { assets: Asset[]; verifiedOriginalPaths: string[]; trashedOriginalCount: number }
 export type ImportFileAssetsInput = { sourcePaths: string[]; themeIds?: string[]; tagNames?: string[]; lessonId?: string | null; groupId?: string | null; moveOriginals?: boolean }
+export type InboxItem = { relativePath: string; filename: string; subfolder: string | null; titleSuggestion: string; mimeType: string; kind: AssetKind; sizeBytes: number; modifiedAt: string }
 export type LessonDetail = ({ id: string; title: string; aimsMarkdown: string; coverAssetId: string | null; coverAsset: Asset | null; themeIds: string[]; tags: Tag[]; createdAt: string; updatedAt: string }) & { props: PropItem[]; assets: Asset[]; assetGroups: AssetGroup[] }
 export type LessonSummary = { id: string; title: string; aimsMarkdown: string; coverAssetId: string | null; coverAsset: Asset | null; themeIds: string[]; tags: Tag[]; createdAt: string; updatedAt: string }
 export type ListAssetsInput = { filter?: NavSelection; tagIds?: string[]; kind?: AssetFilterKind | null; unusedOnly?: boolean; searchQuery?: string | null }
 export type ListLessonsInput = { filter?: NavSelection; tagId?: string | null; searchQuery?: string | null }
 export type MissingAssetWarning = { lessonId: string; lessonTitle: string; assetGroupId?: string | null; assetGroupTitle?: string | null; assetId: string; filename: string }
-export type NavSelection = { kind: "all" } | { kind: "unassigned" } | { kind: "theme"; themeId: string }
+export type NavSelection = { kind: "all" } | { kind: "inbox" } | { kind: "unassigned" } | { kind: "theme"; themeId: string }
 export type PropItem = { id: string; lessonId: string; label: string; sortOrder: number; createdAt: string }
 export type QuickLookMode = "open" | "toggle" | "sync"
 export type StartupVaultState = { status: "none" } | { status: "opened"; vault: VaultInfo } | { status: "missing"; missingPath: string } | { status: "error"; path: string; message: string }
@@ -101,7 +126,7 @@ export type UpdateAssetGroupInput = { id: string; title?: string | null; notesMa
 export type UpdateAssetInput = { id: string; title?: string | null; notesMarkdown?: string | null }
 export type UpdateLessonInput = { id: string; title?: string | null; aimsMarkdown?: string | null }
 export type UpdateThemeInput = { id: string; name: string; icon?: string | null; color?: string | null }
-export type VaultInfo = { path: string; name: string; themeCount: number; lessonCount: number; assetCount: number }
+export type VaultInfo = { path: string; name: string; themeCount: number; lessonCount: number; assetCount: number; inboxCount: number }
 export type VaultMutation = { op: "createTheme"; input: CreateThemeInput } | { op: "updateTheme"; input: UpdateThemeInput } | { op: "reorderThemes"; orderedIds: string[] } | { op: "deleteTheme"; id: string } | { op: "createLesson"; input: CreateLessonInput } | { op: "createLessonFromAssets"; input: CreateLessonFromAssetsInput } | { op: "updateLesson"; input: UpdateLessonInput } | { op: "setLessonThemes"; lessonId: string; themeIds: string[] } | { op: "setLessonCoverAsset"; lessonId: string; assetId?: string | null } | { op: "deleteLesson"; id: string } | { op: "attachTagToLesson"; lessonId: string; name: string } | { op: "detachTagFromLesson"; lessonId: string; tagId: string } | { op: "attachTagToAsset"; assetId: string; name: string } | { op: "detachTagFromAsset"; assetId: string; tagId: string } | { op: "addProp"; lessonId: string; label: string } | { op: "updateProp"; id: string; label: string } | { op: "reorderProps"; lessonId: string; orderedIds: string[] } | { op: "deleteProp"; id: string } | { op: "createTextAsset"; input: CreateTextAssetInput } | { op: "importFileAssets"; input: ImportFileAssetsInput } | { op: "updateAsset"; input: UpdateAssetInput } | { op: "setAssetThemes"; assetId: string; themeIds: string[] } | { op: "linkAssetsToLesson"; lessonId: string; assetIds: string[] } | { op: "unlinkAssetFromLesson"; lessonId: string; assetId: string } | { op: "bulkUpdateAssetMetadata"; input: BulkUpdateAssetMetadataInput } | { op: "trashOriginalFiles"; paths: string[] } | { op: "deleteAsset"; assetId: string } | { op: "createAssetGroup"; input?: CreateAssetGroupInput } | { op: "updateAssetGroup"; input: UpdateAssetGroupInput } | { op: "setAssetGroupThemes"; groupId: string; themeIds: string[] } | { op: "attachTagToAssetGroup"; groupId: string; name: string } | { op: "detachTagFromAssetGroup"; groupId: string; tagId: string } | { op: "addAssetsToGroup"; groupId: string; assetIds: string[] } | { op: "reorderAssetGroupMembers"; groupId: string; orderedIds: string[] } | { op: "setAssetGroupCover"; groupId: string; assetId?: string | null } | { op: "removeAssetFromGroup"; groupId: string; assetId: string } | { op: "ungroupAssetGroup"; groupId: string } | { op: "deleteAssetGroup"; groupId: string; deleteAssets: boolean } | { op: "linkAssetGroupsToLesson"; lessonId: string; groupIds: string[] } | { op: "unlinkAssetGroupFromLesson"; lessonId: string; groupId: string } | { op: "exportBundleZip"; lessonIds: string[] }
 export type VaultMutationReply = { op: "createTheme"; data: Theme } | { op: "updateTheme"; data: Theme } | { op: "reorderThemes"; data: Theme[] } | { op: "deleteTheme"; data: null } | { op: "createLesson"; data: LessonDetail } | { op: "createLessonFromAssets"; data: LessonDetail } | { op: "updateLesson"; data: LessonDetail } | { op: "setLessonThemes"; data: LessonDetail } | { op: "setLessonCoverAsset"; data: LessonDetail } | { op: "deleteLesson"; data: null } | { op: "attachTagToLesson"; data: LessonDetail } | { op: "detachTagFromLesson"; data: LessonDetail } | { op: "attachTagToAsset"; data: Asset } | { op: "detachTagFromAsset"; data: Asset } | { op: "addProp"; data: PropItem } | { op: "updateProp"; data: PropItem } | { op: "reorderProps"; data: PropItem[] } | { op: "deleteProp"; data: null } | { op: "createTextAsset"; data: Asset } | { op: "importFileAssets"; data: ImportAssetsResult } | { op: "updateAsset"; data: Asset } | { op: "setAssetThemes"; data: Asset } | { op: "linkAssetsToLesson"; data: LessonDetail } | { op: "unlinkAssetFromLesson"; data: LessonDetail } | { op: "bulkUpdateAssetMetadata"; data: Asset[] } | { op: "trashOriginalFiles"; data: number } | { op: "deleteAsset"; data: null } | { op: "createAssetGroup"; data: AssetGroup } | { op: "updateAssetGroup"; data: AssetGroup } | { op: "setAssetGroupThemes"; data: AssetGroup } | { op: "attachTagToAssetGroup"; data: AssetGroup } | { op: "detachTagFromAssetGroup"; data: AssetGroup } | { op: "addAssetsToGroup"; data: AssetGroup } | { op: "reorderAssetGroupMembers"; data: AssetGroup } | { op: "setAssetGroupCover"; data: AssetGroup } | { op: "removeAssetFromGroup"; data: AssetGroup } | { op: "ungroupAssetGroup"; data: null } | { op: "deleteAssetGroup"; data: null } | { op: "linkAssetGroupsToLesson"; data: LessonDetail } | { op: "unlinkAssetGroupFromLesson"; data: LessonDetail } | { op: "exportBundleZip"; data: BundleExportResult }
 export type VaultQuery = { op: "listLessons"; input?: ListLessonsInput } | { op: "listAssetLessons"; assetId: string } | { op: "listAssetGroups"; input?: ListAssetsInput } | { op: "listAssetGroupLessons"; groupId: string } | { op: "getVaultSnapshot"; input?: VaultSnapshotInput } | { op: "getAssetPickerItems"; input?: AssetPickerInput }
@@ -110,7 +135,7 @@ export type VaultReply = { channel: "session"; payload: VaultSessionReply } | { 
 export type VaultRequest = { channel: "session"; payload: VaultSessionCmd } | { channel: "query"; payload: VaultQuery } | { channel: "mutate"; payload: VaultMutation }
 export type VaultSessionCmd = { op: "startup" } | { op: "createVault"; path: string } | { op: "openVault"; path: string }
 export type VaultSessionReply = { op: "startup"; data: StartupVaultState } | { op: "createVault"; data: VaultInfo } | { op: "openVault"; data: VaultInfo }
-export type VaultSnapshot = { vault: VaultInfo; effectiveNavSelection: NavSelection; effectiveActiveTagId: string | null; effectiveAssetFilterTagIds: string[]; themes: Theme[]; tags: Tag[]; scopedAssetTags: Tag[]; lessons: LessonSummary[]; assets: Asset[]; assetLibraryItems: AssetLibraryItem[]; activeLesson: LessonDetail | null; inspectedAsset: Asset | null; inspectedAssetLessons: LessonSummary[]; inspectedAssetGroup: AssetGroup | null; inspectedAssetGroupLessons: LessonSummary[]; bundleItems: LessonSummary[]; bundleEstimate: BundleSizeEstimate }
+export type VaultSnapshot = { vault: VaultInfo; effectiveNavSelection: NavSelection; effectiveActiveTagId: string | null; effectiveAssetFilterTagIds: string[]; themes: Theme[]; tags: Tag[]; scopedAssetTags: Tag[]; lessons: LessonSummary[]; assets: Asset[]; assetLibraryItems: AssetLibraryItem[]; activeLesson: LessonDetail | null; inspectedAsset: Asset | null; inspectedAssetLessons: LessonSummary[]; inspectedAssetGroup: AssetGroup | null; inspectedAssetGroupLessons: LessonSummary[]; bundleItems: LessonSummary[]; bundleEstimate: BundleSizeEstimate; inboxItems: InboxItem[] }
 export type VaultSnapshotInput = { navSelection?: NavSelection; activeTagId?: string | null; assetFilterTagIds?: string[]; assetFilterKind?: AssetFilterKind | null; assetUnusedOnly?: boolean; searchQuery?: string | null; activeLessonId?: string | null; inspectedAssetId?: string | null; inspectedAssetGroupId?: string | null; bundleLessonIds?: string[] }
 
 /** tauri-specta globals **/

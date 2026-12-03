@@ -11,6 +11,7 @@
   import AssetsCanvas from './AssetsCanvas.svelte';
   import BundleDrawer from './BundleDrawer.svelte';
   import ImportFeedbackToasts from './ImportFeedbackToasts.svelte';
+  import InboxWorkspace from './InboxWorkspace.svelte';
   import LessonDetail from './LessonDetail.svelte';
   import LessonsCanvas from './LessonsCanvas.svelte';
   import NewTextAssetModal from './NewTextAssetModal.svelte';
@@ -96,15 +97,21 @@
 
     <!-- Main scrollable canvas + collapsible right-side Bundle drawer -->
     <div class="flex min-h-0 flex-1 overflow-hidden">
-      <main class="min-w-0 flex-1 overflow-y-auto p-6">
-        {#if vaultStore.activeLesson}
-          <LessonDetail lesson={vaultStore.activeLesson} />
-        {:else if vaultStore.activeTab === 'assets'}
-          <AssetsCanvas />
-        {:else}
-          <LessonsCanvas />
-        {/if}
-      </main>
+      {#if !vaultStore.activeLesson && vaultStore.navSelection.kind === 'inbox'}
+        <main class="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+          <InboxWorkspace />
+        </main>
+      {:else}
+        <main class="min-w-0 flex-1 overflow-y-auto p-6">
+          {#if vaultStore.activeLesson}
+            <LessonDetail lesson={vaultStore.activeLesson} />
+          {:else if vaultStore.activeTab === 'assets'}
+            <AssetsCanvas />
+          {:else}
+            <LessonsCanvas />
+          {/if}
+        </main>
+      {/if}
 
       {#if bundle.drawerOpen}
         <BundleDrawer />

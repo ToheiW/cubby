@@ -19,6 +19,7 @@ export type {
   CreateThemeInput,
   ImportAssetsResult,
   ImportFileAssetsInput,
+  InboxItem,
   LessonDetail,
   LessonSummary,
   ListAssetsInput,
@@ -65,3 +66,5 @@ export type FileDropEvent =
   | { type: 'leave' };
 
 export type BundleSizeTier = 'green' | 'amber' | 'red';
+
+export type InboxFilterKind = 'all' | 'pdf' | 'office' | 'image' | 'audio' | 'other';

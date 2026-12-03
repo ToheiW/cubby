@@ -15,6 +15,8 @@ import type {
   AssetPickerResult,
   CreateTextAssetInput,
   CreateThemeInput,
+  InboxFilterKind,
+  InboxItem,
   LessonDetail,
   LessonSummary,
   NavSelection,
@@ -54,6 +56,10 @@ export class VaultStore {
   lessons = $state<LessonSummary[]>([]);
   assets = $state<Asset[]>([]);
   assetLibraryItems = $state<AssetLibraryItem[]>([]);
+  inboxItems = $state<InboxItem[]>([]);
+  inboxSearchQuery = $state('');
+  inboxFilterKind = $state<InboxFilterKind>('all');
+  activeInboxPath = $state<string | null>(null);
   activeLesson = $state<LessonDetail | null>(null);
   lessonSaveError = $state<string | null>(null);
   isSavingLesson = $state(false);
@@ -90,6 +96,43 @@ export class VaultStore {
       this.assetFilterKind !== null ||
       this.assetUnusedOnly
   );
+
+  filteredInboxItems = $derived.by(() => {
+    const query = this.inboxSearchQuery.trim().toLowerCase();
+    const kind = this.inboxFilterKind;
+    return this.inboxItems.filter((item) => {
+      if (kind !== 'all' && item.kind !== kind) {
+        return false;
+      }
+      if (query.length > 0) {
+        const matchesFilename = item.filename.toLowerCase().includes(query);
+        const matchesSubfolder = (item.subfolder ?? '').toLowerCase().includes(query);
+        const matchesRelPath = item.relativePath.toLowerCase().includes(query);
+        if (!matchesFilename && !matchesSubfolder && !matchesRelPath) {
+          return false;
+        }
+      }
+      return true;
+    });
+  });
+
+  hasActiveInboxFilters = $derived(
+    this.inboxSearchQuery.trim().length > 0 || this.inboxFilterKind !== 'all'
+  );
+
+  activeInboxItem = $derived.by(() => {
+    const visible = this.filteredInboxItems;
+    if (visible.length === 0) {
+      return null;
+    }
+    if (this.activeInboxPath) {
+      const match = visible.find((item) => item.relativePath === this.activeInboxPath);
+      if (match) {
+        return match;
+      }
+    }
+    return visible[0];
+  });
 
   constructor(
     private readonly vault: VaultClient,
@@ -165,6 +208,13 @@ export class VaultStore {
       this.lessons = snapshot.lessons;
       this.assets = snapshot.assets;
       this.assetLibraryItems = snapshot.assetLibraryItems;
+      this.inboxItems = snapshot.inboxItems;
+      if (
+        this.activeInboxPath !== null &&
+        !snapshot.inboxItems.some((item) => item.relativePath === this.activeInboxPath)
+      ) {
+        this.activeInboxPath = snapshot.inboxItems[0]?.relativePath ?? null;
+      }
 
       if (this.activeLessonId === requestedActiveLessonId) {
         this.activeLesson = snapshot.activeLesson;
@@ -258,6 +308,10 @@ export class VaultStore {
     this.lessons = [];
     this.assets = [];
     this.assetLibraryItems = [];
+    this.inboxItems = [];
+    this.inboxSearchQuery = '';
+    this.inboxFilterKind = 'all';
+    this.activeInboxPath = null;
     this.activeLesson = null;
     this.lessonSaveError = null;
     this.isSavingLesson = false;
@@ -1174,6 +1228,61 @@ export class VaultStore {
     this.errorMessage = null;
     try {
       await this.shell.revealAssetInFinder(assetId);
+    } catch (err) {
+      this.errorMessage = formatError(err);
+    }
+  }
+
+  resolveInboxItemUrl(relativePath: string): string {
+    if (!relativePath) {
+      return '';
+    }
+    return this.resolveAssetUrl(`inbox/${relativePath}`);
+  }
+
+  setInboxSearchQuery(query: string): void {
+    this.inboxSearchQuery = query;
+  }
+
+  clearInboxSearch(): void {
+    this.inboxSearchQuery = '';
+  }
+
+  setInboxFilterKind(kind: InboxFilterKind): void {
+    this.inboxFilterKind = kind;
+  }
+
+  clearInboxFilters(): void {
+    this.inboxSearchQuery = '';
+    this.inboxFilterKind = 'all';
+  }
+
+  selectInboxItem(relativePath: string | null): void {
+    this.activeInboxPath = relativePath;
+  }
+
+  async openInboxFolderInFinder(): Promise<void> {
+    this.errorMessage = null;
+    try {
+      await this.shell.openInboxFolderInFinder();
+    } catch (err) {
+      this.errorMessage = formatError(err);
+    }
+  }
+
+  async openInboxFileInDefaultApp(relativePath: string): Promise<void> {
+    this.errorMessage = null;
+    try {
+      await this.shell.openInboxFileInDefaultApp(relativePath);
+    } catch (err) {
+      this.errorMessage = formatError(err);
+    }
+  }
+
+  async revealInboxFileInFinder(relativePath: string): Promise<void> {
+    this.errorMessage = null;
+    try {
+      await this.shell.revealInboxFileInFinder(relativePath);
     } catch (err) {
       this.errorMessage = formatError(err);
     }

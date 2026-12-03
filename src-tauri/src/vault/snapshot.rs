@@ -5,9 +5,9 @@ use specta::Type;
 
 use crate::vault::bundle::estimate_bundle_size_for_lessons;
 use crate::vault::{
-    Asset, AssetFilterKind, AssetGroup, AssetLibraryItem, BundleSizeEstimate, LessonDetail,
-    LessonSummary, ListAssetsInput, ListLessonsInput, NavSelection, Tag, Theme, Vault, VaultError,
-    VaultInfo,
+    Asset, AssetFilterKind, AssetGroup, AssetLibraryItem, BundleSizeEstimate, InboxItem,
+    LessonDetail, LessonSummary, ListAssetsInput, ListLessonsInput, NavSelection, Tag, Theme,
+    Vault, VaultError, VaultInfo,
 };
 
 fn default_true() -> bool {
@@ -76,6 +76,7 @@ pub struct VaultSnapshot {
     pub inspected_asset_group_lessons: Vec<LessonSummary>,
     pub bundle_items: Vec<LessonSummary>,
     pub bundle_estimate: BundleSizeEstimate,
+    pub inbox_items: Vec<InboxItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -125,7 +126,8 @@ impl Vault {
     ) -> Result<VaultSnapshot, VaultError> {
         let tx = self.conn.unchecked_transaction()?;
 
-        let vault_info = self.info()?;
+        let inbox_items = self.scan_inbox()?;
+        let vault_info = self.info_with_inbox_count(inbox_items.len())?;
         let themes = self.list_themes()?;
         let tags = self.list_tags()?;
 
@@ -230,6 +232,7 @@ impl Vault {
             inspected_asset_group_lessons,
             bundle_items,
             bundle_estimate,
+            inbox_items,
         })
     }
 

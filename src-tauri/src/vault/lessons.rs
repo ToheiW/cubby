@@ -761,6 +761,7 @@ impl Vault {
 
         match input.filter {
             NavSelection::All => {}
+            NavSelection::Inbox => return Ok(Vec::new()),
             NavSelection::Unassigned => {
                 conditions.push(
                     "NOT EXISTS (SELECT 1 FROM lesson_themes lt WHERE lt.lesson_id = l.id)"

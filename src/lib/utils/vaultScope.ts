@@ -8,6 +8,9 @@ export function getSectionHeading(
   if (navSelection.kind === 'all') {
     return 'All';
   }
+  if (navSelection.kind === 'inbox') {
+    return 'Inbox';
+  }
   if (navSelection.kind === 'unassigned') {
     return 'Unassigned';
   }
