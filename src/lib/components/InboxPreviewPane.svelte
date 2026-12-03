@@ -101,6 +101,32 @@
     quickLookActive = opened;
   }
 
+  const EDITABLE_KEY_TARGET_SELECTOR = [
+    'input',
+    'textarea',
+    'select',
+    '[contenteditable="true"]',
+    '[contenteditable=""]',
+    '[role="textbox"]',
+    '[role="combobox"]',
+    '[role="listbox"]',
+    '[role="menu"]',
+  ].join(', ');
+
+  function isEditableKeyTarget(node: EventTarget | null): boolean {
+    if (!(node instanceof HTMLElement)) {
+      return false;
+    }
+    return node.isContentEditable || node.closest(EDITABLE_KEY_TARGET_SELECTOR) !== null;
+  }
+
+  function hasOpenModalDialog(): boolean {
+    return (
+      typeof document !== 'undefined' &&
+      document.querySelector('[role="dialog"][aria-modal="true"]') !== null
+    );
+  }
+
   function handleWindowKeydown(event: KeyboardEvent) {
     if (
       shouldTriggerInboxQuickLookSpace(event, {
@@ -110,6 +136,29 @@
     ) {
       event.preventDefault();
       void handleToggleQuickLook();
+      return;
+    }
+
+    if (
+      item.kind === 'pdf' &&
+      totalPages > 1 &&
+      !isLoadingPdf &&
+      !pdfError &&
+      (event.key === 'ArrowLeft' || event.key === 'ArrowRight') &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.defaultPrevented &&
+      !hasOpenModalDialog() &&
+      !isEditableKeyTarget(event.target) &&
+      !isEditableKeyTarget(typeof document !== 'undefined' ? document.activeElement : null)
+    ) {
+      event.preventDefault();
+      if (event.key === 'ArrowRight') {
+        currentPage = Math.min(totalPages, currentPage + 1);
+      } else {
+        currentPage = Math.max(1, currentPage - 1);
+      }
     }
   }
 

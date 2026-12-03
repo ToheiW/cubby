@@ -132,6 +132,7 @@ export type CreateLessonFromAssetsInput = { assetIds?: string[]; assetGroupIds?:
 export type CreateLessonInput = { title: string; themeIds?: string[] }
 export type CreateTextAssetInput = { title: string; notesMarkdown?: string; themeIds?: string[] | null; tagNames?: string[]; lessonId?: string | null; groupId?: string | null }
 export type CreateThemeInput = { name: string; icon?: string; color?: string }
+export type DockFilesDroppedPayload = { paths: string[]; coldLaunch: boolean }
 export type FileInboxItemsInput = { relativePaths: string[]; title?: string | null; notesMarkdown?: string | null; themeIds?: string[]; tagNames?: string[]; lessonId?: string | null; groupId?: string | null; createGroupTitle?: string | null; allowUnassigned?: boolean }
 export type FileInboxItemsResult = { assets: Asset[]; createdGroup: AssetGroup | null }
 export type ImportAssetsResult = { assets: Asset[]; verifiedOriginalPaths: string[]; trashedOriginalCount: number }

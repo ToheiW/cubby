@@ -65,7 +65,13 @@ pub fn execute_vault_request(
     Ok(reply)
 }
 
-pub fn sync_inbox_watcher_for_reply(watcher: &InboxWatcher, reply: &VaultReply) {
+enum VaultRootTransition<'a> {
+    Activated(&'a Path),
+    Deactivated,
+    Unchanged,
+}
+
+fn vault_root_transition(reply: &VaultReply) -> VaultRootTransition<'_> {
     match reply {
         VaultReply::Session(
             VaultSessionReply::Startup {
@@ -73,20 +79,31 @@ pub fn sync_inbox_watcher_for_reply(watcher: &InboxWatcher, reply: &VaultReply) 
             }
             | VaultSessionReply::CreateVault { data: vault }
             | VaultSessionReply::OpenVault { data: vault },
-        ) => {
-            if let Err(err) = watcher.watch_vault_inbox(Path::new(&vault.path)) {
-                eprintln!("Failed to start Inbox watcher for {}: {err}", vault.path);
-            }
-        }
+        ) => VaultRootTransition::Activated(Path::new(&vault.path)),
         VaultReply::Session(VaultSessionReply::Startup {
             data:
                 StartupVaultState::None
                 | StartupVaultState::Missing { .. }
                 | StartupVaultState::Error { .. },
-        }) => {
+        }) => VaultRootTransition::Deactivated,
+        _ => VaultRootTransition::Unchanged,
+    }
+}
+
+pub fn sync_inbox_watcher_for_reply(watcher: &InboxWatcher, reply: &VaultReply) {
+    match vault_root_transition(reply) {
+        VaultRootTransition::Activated(vault_root) => {
+            if let Err(err) = watcher.watch_vault_inbox(vault_root) {
+                eprintln!(
+                    "Failed to start Inbox watcher for {}: {err}",
+                    vault_root.display()
+                );
+            }
+        }
+        VaultRootTransition::Deactivated => {
             watcher.stop();
         }
-        _ => {}
+        VaultRootTransition::Unchanged => {}
     }
 }
 
@@ -101,15 +118,8 @@ pub fn vault_execute(
 ) -> Result<VaultReply, String> {
     let reply = execute_vault_request(&session, &cache, request)?;
 
-    if let VaultReply::Session(
-        VaultSessionReply::Startup {
-            data: StartupVaultState::Opened { vault },
-        }
-        | VaultSessionReply::CreateVault { data: vault }
-        | VaultSessionReply::OpenVault { data: vault },
-    ) = &reply
-    {
-        scope_asset_protocol(&app, Path::new(&vault.path))?;
+    if let VaultRootTransition::Activated(vault_root) = vault_root_transition(&reply) {
+        scope_asset_protocol(&app, vault_root)?;
     }
 
     sync_inbox_watcher_for_reply(&watcher, &reply);
@@ -124,21 +134,23 @@ pub fn typescript_exporter() -> Typescript {
 }
 
 pub fn specta_builder() -> Builder<tauri::Wry> {
-    Builder::<tauri::Wry>::new().commands(collect_commands![
-        vault_execute,
-        modifiers::is_command_key_pressed,
-        opener::open_asset_in_default_app,
-        opener::reveal_asset_in_finder,
-        inbox::open_inbox_folder_in_finder,
-        inbox::open_inbox_file_in_default_app,
-        inbox::reveal_inbox_file_in_finder,
-        dock_drop::take_pending_dock_drops,
-        thumbnails::get_office_thumbnail,
-        thumbnails::get_inbox_office_thumbnail,
-        quicklook::open_asset_quick_look,
-        quicklook::open_inbox_quick_look,
-        quicklook::close_asset_quick_look,
-    ])
+    Builder::<tauri::Wry>::new()
+        .commands(collect_commands![
+            vault_execute,
+            modifiers::is_command_key_pressed,
+            opener::open_asset_in_default_app,
+            opener::reveal_asset_in_finder,
+            inbox::open_inbox_folder_in_finder,
+            inbox::open_inbox_file_in_default_app,
+            inbox::reveal_inbox_file_in_finder,
+            dock_drop::take_pending_dock_drops,
+            thumbnails::get_office_thumbnail,
+            thumbnails::get_inbox_office_thumbnail,
+            quicklook::open_asset_quick_look,
+            quicklook::open_inbox_quick_look,
+            quicklook::close_asset_quick_look,
+        ])
+        .typ::<dock_drop::DockFilesDroppedPayload>()
 }
 
 pub fn bindings_path() -> PathBuf {

@@ -1,4 +1,4 @@
-import type { ListAssetsInput } from '$lib/bindings';
+import type { DockFilesDroppedPayload, ListAssetsInput } from '$lib/bindings';
 
 // Domain DTOs & wire input types generated from Rust via `tauri-specta` v2.
 export type {
@@ -18,6 +18,7 @@ export type {
   CreateLessonInput,
   CreateTextAssetInput,
   CreateThemeInput,
+  DockFilesDroppedPayload,
   FileInboxItemsInput,
   FileInboxItemsResult,
   ImportAssetsResult,
@@ -69,10 +70,7 @@ export type FileDropEvent =
   | { type: 'drop'; paths: string[] }
   | { type: 'leave' };
 
-export interface DockFilesDroppedEvent {
-  paths: string[];
-  coldLaunch: boolean;
-}
+export type DockFilesDroppedEvent = DockFilesDroppedPayload;
 
 export interface WarmInboxToast {
   addedCount: number;
