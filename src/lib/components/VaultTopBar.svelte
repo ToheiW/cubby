@@ -157,6 +157,16 @@
         <FolderOpen class="h-3.5 w-3.5 text-slate-400" />
         <span>Open Folder in Finder</span>
       </button>
+
+      <button
+        type="button"
+        disabled={vaultStore.isAddingToInbox}
+        onclick={() => void vaultStore.pickAndAddFilesToInbox()}
+        class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800 disabled:opacity-60"
+      >
+        <Plus class="h-3.5 w-3.5" />
+        <span>Add Files…</span>
+      </button>
     </div>
   </header>
 

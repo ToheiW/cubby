@@ -258,6 +258,10 @@ impl VaultSession {
             VaultMutation::ExportBundleZip { lesson_ids } => self
                 .export_bundle_zip(&lesson_ids)
                 .map(|data| VaultMutationReply::ExportBundleZip { data }),
+
+            VaultMutation::AddToInbox { input } => self
+                .with_vault(|vault| vault.add_to_inbox(input))
+                .map(|data| VaultMutationReply::AddToInbox { data }),
         }
     }
 

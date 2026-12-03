@@ -6,7 +6,7 @@ import {
   type QuickLookMode,
   type ThumbnailBucket,
 } from '$lib/adapter/desktopShell';
-import type { FileDropEvent } from '$lib/types';
+import type { DockFilesDroppedEvent, FileDropEvent } from '$lib/types';
 
 export type OfficeThumbnailResolver = (
   assetId: string,
@@ -32,6 +32,7 @@ export interface MockDesktopShellOptions {
     string | null | Partial<Record<ThumbnailBucket, string | null>>
   >;
   officeThumbnailResolver?: OfficeThumbnailResolver;
+  pendingDockDrops?: string[];
 }
 
 /**
@@ -43,6 +44,8 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
   private readonly folderQueue: Array<string | null>;
   private readonly fileQueue: string[][];
   private readonly dropHandlers = new Set<(event: FileDropEvent) => void>();
+  private readonly dockDropHandlers = new Set<(event: DockFilesDroppedEvent) => void>();
+  private readonly pendingDockDrops: string[];
   private readonly openedAssetIds: string[] = [];
   private readonly revealedAssetIds: string[] = [];
   private readonly revealedPaths: string[] = [];
@@ -61,6 +64,7 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
   constructor(options: MockDesktopShellOptions = {}) {
     this.folderQueue = [...(options.folderResponses ?? [])];
     this.fileQueue = (options.fileResponses ?? []).map((batch) => [...batch]);
+    this.pendingDockDrops = [...(options.pendingDockDrops ?? [])];
     this.commandKeyPressed = options.commandKeyPressed ?? false;
     this.officeThumbnailResolver = options.officeThumbnailResolver ?? null;
 
@@ -96,6 +100,16 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
 
   emitFileDrop(event: FileDropEvent): void {
     for (const handler of this.dropHandlers) {
+      handler(event);
+    }
+  }
+
+  queuePendingDockDrops(...paths: string[]): void {
+    this.pendingDockDrops.push(...paths);
+  }
+
+  emitDockFilesDropped(event: DockFilesDroppedEvent): void {
+    for (const handler of this.dockDropHandlers) {
       handler(event);
     }
   }
@@ -277,5 +291,18 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
 
   async revealInboxFileInFinder(relativePath: string): Promise<void> {
     this.revealedInboxPaths.push(relativePath);
+  }
+
+  async onDockFilesDropped(
+    handler: (event: DockFilesDroppedEvent) => void
+  ): Promise<() => void> {
+    this.dockDropHandlers.add(handler);
+    return () => {
+      this.dockDropHandlers.delete(handler);
+    };
+  }
+
+  async takePendingDockDrops(): Promise<string[]> {
+    return this.pendingDockDrops.splice(0, this.pendingDockDrops.length);
   }
 }

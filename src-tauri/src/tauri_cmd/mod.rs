@@ -1,3 +1,4 @@
+pub mod dock_drop;
 pub mod inbox;
 pub mod modifiers;
 pub mod opener;
@@ -14,6 +15,10 @@ use crate::session::{
     StartupVaultState, VaultMutation, VaultReply, VaultRequest, VaultSession, VaultSessionReply,
 };
 
+pub use dock_drop::{
+    handle_opened_urls, take_pending_dock_drops, DockFilesDroppedPayload, PendingDockDrops,
+    DOCK_FILES_DROPPED_EVENT,
+};
 pub use inbox::{
     open_inbox_file_in_default_app, open_inbox_folder_in_finder, reveal_inbox_file_in_finder,
 };
@@ -94,6 +99,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         inbox::open_inbox_folder_in_finder,
         inbox::open_inbox_file_in_default_app,
         inbox::reveal_inbox_file_in_finder,
+        dock_drop::take_pending_dock_drops,
         thumbnails::get_office_thumbnail,
         quicklook::open_asset_quick_look,
         quicklook::close_asset_quick_look,

@@ -16,6 +16,7 @@ import type {
   CreateTextAssetInput,
   CreateThemeInput,
   InboxFilterKind,
+  InboxIntakeResult,
   InboxItem,
   LessonDetail,
   LessonSummary,
@@ -29,6 +30,7 @@ import type {
   VaultSnapshotInput,
   VaultTab,
   ViewMode,
+  WarmInboxToast,
 } from '$lib/types';
 
 export type VaultStatus = 'loading' | 'picker' | 'ready';
@@ -60,6 +62,9 @@ export class VaultStore {
   inboxSearchQuery = $state('');
   inboxFilterKind = $state<InboxFilterKind>('all');
   activeInboxPath = $state<string | null>(null);
+  isAddingToInbox = $state(false);
+  pendingDockDropPaths = $state<string[]>([]);
+  warmInboxToast = $state<WarmInboxToast | null>(null);
   activeLesson = $state<LessonDetail | null>(null);
   lessonSaveError = $state<string | null>(null);
   isSavingLesson = $state(false);
@@ -312,6 +317,8 @@ export class VaultStore {
     this.inboxSearchQuery = '';
     this.inboxFilterKind = 'all';
     this.activeInboxPath = null;
+    this.isAddingToInbox = false;
+    this.warmInboxToast = null;
     this.activeLesson = null;
     this.lessonSaveError = null;
     this.isSavingLesson = false;
@@ -357,6 +364,34 @@ export class VaultStore {
       this.errorMessage = formatError(err);
       this.status = 'picker';
     }
+
+    await this.drainColdLaunchDockDrops(generation);
+  }
+
+  private async drainColdLaunchDockDrops(generation: number): Promise<void> {
+    let coldPaths: string[] = [];
+    try {
+      coldPaths = await this.shell.takePendingDockDrops();
+    } catch {
+      coldPaths = [];
+    }
+    if (generation !== this.vaultGeneration) {
+      return;
+    }
+
+    const combined = [...this.pendingDockDropPaths, ...coldPaths].filter(
+      (path) => path.trim().length > 0
+    );
+    if (combined.length === 0) {
+      return;
+    }
+
+    if (this.status === 'ready' && this.activeVault) {
+      this.pendingDockDropPaths = [];
+      await this.addToInbox(combined, { source: 'cold-dock' });
+    } else {
+      this.pendingDockDropPaths = combined;
+    }
   }
 
   private async activateVault(vault: VaultInfo): Promise<void> {
@@ -366,6 +401,11 @@ export class VaultStore {
     await this.syncSnapshot();
     if (generation === this.vaultGeneration) {
       this.status = 'ready';
+      if (this.pendingDockDropPaths.length > 0) {
+        const queued = [...this.pendingDockDropPaths];
+        this.pendingDockDropPaths = [];
+        await this.addToInbox(queued, { source: 'queued-dock' });
+      }
     }
   }
 
@@ -1286,6 +1326,106 @@ export class VaultStore {
     } catch (err) {
       this.errorMessage = formatError(err);
     }
+  }
+
+  async addToInbox(
+    sourcePaths: string[],
+    options: { source?: 'in-app' | 'warm-dock' | 'cold-dock' | 'queued-dock' } = {}
+  ): Promise<InboxIntakeResult | null> {
+    const filtered = sourcePaths.filter((path) => path.trim().length > 0);
+    if (filtered.length === 0 || !this.activeVault) {
+      return null;
+    }
+
+    const source = options.source ?? 'in-app';
+    const generation = this.vaultGeneration;
+    this.errorMessage = null;
+    this.isAddingToInbox = true;
+    try {
+      const result = await this.vault.mutate({
+        op: 'addToInbox',
+        input: { sourcePaths: filtered },
+      });
+
+      if (generation !== this.vaultGeneration) {
+        return result;
+      }
+
+      if (source === 'cold-dock' || source === 'queued-dock') {
+        this.clearActiveLessonState();
+        this.navSelection = { kind: 'inbox' };
+      }
+
+      await this.syncSnapshot();
+
+      if (generation !== this.vaultGeneration) {
+        return result;
+      }
+
+      if (result.verifiedOriginalPaths.length > 0) {
+        this.import.setPendingTrashOriginals({
+          lessonId: null,
+          importedCount: result.addedCount,
+          originalPaths: result.verifiedOriginalPaths,
+        });
+      }
+
+      if (source === 'warm-dock' && (result.addedCount > 0 || result.skippedCount > 0)) {
+        this.warmInboxToast = {
+          addedCount: result.addedCount,
+          skippedCount: result.skippedCount,
+        };
+      }
+
+      return result;
+    } catch (err) {
+      if (generation === this.vaultGeneration) {
+        this.errorMessage = formatError(err);
+      }
+      return null;
+    } finally {
+      if (generation === this.vaultGeneration) {
+        this.isAddingToInbox = false;
+      }
+    }
+  }
+
+  async pickAndAddFilesToInbox(): Promise<InboxIntakeResult | null> {
+    this.errorMessage = null;
+    try {
+      const selectedPaths = await this.shell.pickFiles({
+        title: 'Choose files to add to Inbox',
+      });
+      if (selectedPaths.length === 0) {
+        return null;
+      }
+      return await this.addToInbox(selectedPaths, { source: 'in-app' });
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return null;
+    }
+  }
+
+  async handleDockFilesDropped(paths: string[], coldLaunch: boolean): Promise<void> {
+    const filtered = paths.filter((path) => path.trim().length > 0);
+    if (filtered.length === 0) {
+      return;
+    }
+
+    if (this.status === 'ready' && this.activeVault) {
+      await this.addToInbox(filtered, { source: coldLaunch ? 'cold-dock' : 'warm-dock' });
+    } else {
+      this.pendingDockDropPaths = [...this.pendingDockDropPaths, ...filtered];
+    }
+  }
+
+  dismissWarmInboxToast(): void {
+    this.warmInboxToast = null;
+  }
+
+  async openInboxFromWarmToast(): Promise<void> {
+    this.warmInboxToast = null;
+    await this.selectNav({ kind: 'inbox' });
   }
 
   async selectNav(selection: NavSelection): Promise<void> {

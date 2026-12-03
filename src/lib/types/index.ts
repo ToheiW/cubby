@@ -2,6 +2,7 @@ import type { ListAssetsInput } from '$lib/bindings';
 
 // Domain DTOs & wire input types generated from Rust via `tauri-specta` v2.
 export type {
+  AddToInboxInput,
   Asset,
   AssetFilterKind,
   AssetGroup,
@@ -19,6 +20,7 @@ export type {
   CreateThemeInput,
   ImportAssetsResult,
   ImportFileAssetsInput,
+  InboxIntakeResult,
   InboxItem,
   LessonDetail,
   LessonSummary,
@@ -64,6 +66,16 @@ export type FileDropEvent =
   | { type: 'over'; paths: string[] }
   | { type: 'drop'; paths: string[] }
   | { type: 'leave' };
+
+export interface DockFilesDroppedEvent {
+  paths: string[];
+  coldLaunch: boolean;
+}
+
+export interface WarmInboxToast {
+  addedCount: number;
+  skippedCount: number;
+}
 
 export type BundleSizeTier = 'green' | 'amber' | 'red';
 

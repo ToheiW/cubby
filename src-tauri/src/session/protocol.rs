@@ -2,11 +2,11 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::vault::{
-    Asset, AssetGroup, BulkUpdateAssetMetadataInput, BundleExportResult, CreateAssetGroupInput,
-    CreateLessonFromAssetsInput, CreateLessonInput, CreateTextAssetInput, CreateThemeInput,
-    ImportAssetsResult, ImportFileAssetsInput, LessonDetail, LessonSummary, ListAssetsInput,
-    ListLessonsInput, PropItem, Theme, UpdateAssetGroupInput, UpdateAssetInput, UpdateLessonInput,
-    UpdateThemeInput, VaultInfo,
+    AddToInboxInput, Asset, AssetGroup, BulkUpdateAssetMetadataInput, BundleExportResult,
+    CreateAssetGroupInput, CreateLessonFromAssetsInput, CreateLessonInput, CreateTextAssetInput,
+    CreateThemeInput, ImportAssetsResult, ImportFileAssetsInput, InboxIntakeResult, LessonDetail,
+    LessonSummary, ListAssetsInput, ListLessonsInput, PropItem, Theme, UpdateAssetGroupInput,
+    UpdateAssetInput, UpdateLessonInput, UpdateThemeInput, VaultInfo,
 };
 pub use crate::vault::{
     AssetPickerInput, AssetPickerResult, VaultSnapshot, VaultSnapshotInput,
@@ -356,6 +356,12 @@ pub enum VaultMutation {
     ExportBundleZip {
         lesson_ids: Vec<String>,
     },
+
+    // Inbox
+    #[serde(rename_all = "camelCase")]
+    AddToInbox {
+        input: AddToInboxInput,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -537,5 +543,11 @@ pub enum VaultMutationReply {
     #[serde(rename_all = "camelCase")]
     ExportBundleZip {
         data: BundleExportResult,
+    },
+
+    // Inbox
+    #[serde(rename_all = "camelCase")]
+    AddToInbox {
+        data: InboxIntakeResult,
     },
 }

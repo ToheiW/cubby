@@ -1,9 +1,10 @@
 import { convertFileSrc as tauriConvertFileSrc } from '@tauri-apps/api/core';
+import { listen as tauriListen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir as tauriRevealItemInDir } from '@tauri-apps/plugin-opener';
 import { commands, type Result } from '$lib/bindings';
-import type { FileDropEvent } from '$lib/types';
+import type { DockFilesDroppedEvent, FileDropEvent } from '$lib/types';
 import {
   joinVaultPath,
   type DesktopShellAdapter,
@@ -29,6 +30,10 @@ export interface TauriDesktopShellDeps {
   openInboxFolderInFinder?: () => Promise<Result<null, string>>;
   openInboxFileInDefaultApp?: (relativePath: string) => Promise<Result<null, string>>;
   revealInboxFileInFinder?: (relativePath: string) => Promise<Result<null, string>>;
+  takePendingDockDrops?: () => Promise<Result<string[], string>>;
+  listenDockFilesDropped?: (
+    handler: (event: DockFilesDroppedEvent) => void
+  ) => Promise<() => void>;
 }
 
 export function createTauriDesktopShellAdapter(
@@ -45,6 +50,13 @@ export function createTauriDesktopShellAdapter(
   const openInboxFolder = deps.openInboxFolderInFinder ?? commands.openInboxFolderInFinder;
   const openInboxFile = deps.openInboxFileInDefaultApp ?? commands.openInboxFileInDefaultApp;
   const revealInboxFile = deps.revealInboxFileInFinder ?? commands.revealInboxFileInFinder;
+  const takeDockDrops = deps.takePendingDockDrops ?? commands.takePendingDockDrops;
+  const listenDockDrops =
+    deps.listenDockFilesDropped ??
+    (async (handler: (event: DockFilesDroppedEvent) => void) =>
+      tauriListen<DockFilesDroppedEvent>('dock-files-dropped', (event) => {
+        handler(event.payload);
+      }));
 
   return {
     async pickFolder(options?: PickFolderOptions): Promise<string | null> {
@@ -137,6 +149,16 @@ export function createTauriDesktopShellAdapter(
 
     async revealInboxFileInFinder(relativePath: string): Promise<void> {
       unwrapSpectaResult(await revealInboxFile(relativePath));
+    },
+
+    async onDockFilesDropped(
+      handler: (event: DockFilesDroppedEvent) => void
+    ): Promise<() => void> {
+      return listenDockDrops(handler);
+    },
+
+    async takePendingDockDrops(): Promise<string[]> {
+      return unwrapSpectaResult(await takeDockDrops());
     },
   };
 }

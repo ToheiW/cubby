@@ -1,11 +1,18 @@
 <script lang="ts">
   import { FolderOpen, Inbox, SearchX } from 'lucide-svelte';
   import { useVaultStore } from '$lib/context/appContext';
+  import FileDropOverlay from './FileDropOverlay.svelte';
   import InboxPreviewPane from './InboxPreviewPane.svelte';
   import InboxQueue from './InboxQueue.svelte';
 
   const vaultStore = useVaultStore();
 </script>
+
+<FileDropOverlay
+  scopeLabel="Inbox"
+  allowCommandMove={false}
+  onDropFiles={(paths) => vaultStore.addToInbox(paths, { source: 'in-app' })}
+/>
 
 {#if vaultStore.inboxItems.length === 0}
   <div class="flex h-full flex-1 flex-col items-center justify-center p-8 text-center">
@@ -16,7 +23,7 @@
     </div>
     <h2 class="mt-4 text-base font-semibold text-slate-900">Your Inbox is empty</h2>
     <p class="mt-1.5 max-w-md text-sm text-slate-500">
-      Save files directly into your Vault's <code class="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-700">inbox/</code> folder from any app or copy nested folders in Finder to triage them here.
+      Drag files or folders onto this window, drop them onto the Dock icon, or save directly into your Vault's <code class="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-700">inbox/</code> folder to triage them here.
     </p>
     <button
       type="button"

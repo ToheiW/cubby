@@ -78,10 +78,32 @@
   }
 
   onMount(() => {
+    let disposed = false;
+    let unlistenDockDrops: (() => void) | null = null;
+
+    void effectiveShell
+      .onDockFilesDropped((event) => {
+        if (!disposed) {
+          void vaultStore.handleDockFilesDropped(event.paths, event.coldLaunch);
+        }
+      })
+      .then((unlisten) => {
+        if (disposed) {
+          unlisten();
+        } else {
+          unlistenDockDrops = unlisten;
+        }
+      })
+      .catch(() => {});
+
     void vaultStore.initialize();
     window.addEventListener('focus', handleWindowFocus);
     return () => {
+      disposed = true;
       window.removeEventListener('focus', handleWindowFocus);
+      if (unlistenDockDrops) {
+        unlistenDockDrops();
+      }
     };
   });
 </script>

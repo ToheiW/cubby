@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tauri::Manager;
 
 use crate::session::VaultSession;
-use crate::tauri_cmd::{MacOsQuickLookThumbnailer, ThumbnailCache};
+use crate::tauri_cmd::{MacOsQuickLookThumbnailer, PendingDockDrops, ThumbnailCache};
 use crate::vault::trash::SystemTrashAdapter;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -46,9 +46,18 @@ pub fn run() {
                 thumbnail_cache_dir,
                 Arc::new(MacOsQuickLookThumbnailer),
             ));
+            app.manage(PendingDockDrops::new());
             Ok(())
         })
         .invoke_handler(specta_builder.invoke_handler())
-        .run(tauri::generate_context!())
-        .expect("error while running Lesson Asset & Prep Vault");
+        .build(tauri::generate_context!())
+        .expect("error while building Lesson Asset & Prep Vault")
+        .run(|app_handle, event| {
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            if let tauri::RunEvent::Opened { urls } = event {
+                tauri_cmd::handle_opened_urls(app_handle, &urls);
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+            let _ = (app_handle, event);
+        });
 }
