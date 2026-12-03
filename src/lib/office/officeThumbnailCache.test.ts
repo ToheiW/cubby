@@ -201,4 +201,73 @@ describe('OfficeThumbnailCache', () => {
       'asset://thumb/doc_v2.png?v=2'
     );
   });
+
+  it('caches and revalidates Inbox Office thumbnails separately from Assets and invalidates on modifiedAt or sizeBytes change', async () => {
+    let version = 1;
+    const getOfficeThumbnailUrl = vi.fn(async () => 'asset://thumb/asset-doc.png');
+    const getInboxOfficeThumbnailUrl = vi.fn(
+      async (relativePath: string, bucket: ThumbnailBucket): Promise<string | null> =>
+        `asset://thumb/inbox/${relativePath}__${bucket}__v${version}.png`
+    );
+
+    const cache = createOfficeThumbnailCache({
+      getOfficeThumbnailUrl,
+      getInboxOfficeThumbnailUrl,
+    });
+
+    // Initial load & warm hit
+    const first = await cache.getInboxThumbnailUrl('Teachers/Winter/lesson.docx', 'inspector', {
+      sizeBytes: 100,
+      modifiedAt: '2026-12-01T10:00:00Z',
+    });
+    expect(first).toBe('asset://thumb/inbox/Teachers/Winter/lesson.docx__inspector__v1.png');
+    const warm = await cache.getInboxThumbnailUrl('Teachers/Winter/lesson.docx', 'inspector', {
+      sizeBytes: 100,
+      modifiedAt: '2026-12-01T10:00:00Z',
+    });
+    expect(warm).toBe(first);
+    expect(getInboxOfficeThumbnailUrl).toHaveBeenCalledTimes(1);
+    expect(getOfficeThumbnailUrl).not.toHaveBeenCalled();
+
+    // External edit changing modifiedAt (even with identical sizeBytes) invalidates cache
+    version = 2;
+    const afterMtimeEdit = await cache.getInboxThumbnailUrl(
+      'Teachers/Winter/lesson.docx',
+      'inspector',
+      {
+        sizeBytes: 100,
+        modifiedAt: '2026-12-01T10:05:00Z',
+      }
+    );
+    expect(afterMtimeEdit).toBe(
+      'asset://thumb/inbox/Teachers/Winter/lesson.docx__inspector__v2.png?v=1'
+    );
+    expect(getInboxOfficeThumbnailUrl).toHaveBeenCalledTimes(2);
+
+    // Focus revalidation bumps revision and refetches
+    version = 3;
+    cache.revalidate();
+    const afterFocus = await cache.getInboxThumbnailUrl(
+      'Teachers/Winter/lesson.docx',
+      'inspector',
+      {
+        sizeBytes: 100,
+        modifiedAt: '2026-12-01T10:05:00Z',
+      }
+    );
+    expect(afterFocus).toBe(
+      'asset://thumb/inbox/Teachers/Winter/lesson.docx__inspector__v3.png?v=1'
+    );
+    expect(getInboxOfficeThumbnailUrl).toHaveBeenCalledTimes(3);
+
+    // clearCache resets revision & cached Inbox entries
+    cache.clearCache();
+    expect(
+      await cache.getInboxThumbnailUrl('Teachers/Winter/lesson.docx', 'inspector', {
+        sizeBytes: 100,
+        modifiedAt: '2026-12-01T10:05:00Z',
+      })
+    ).toBe('asset://thumb/inbox/Teachers/Winter/lesson.docx__inspector__v3.png');
+    expect(getInboxOfficeThumbnailUrl).toHaveBeenCalledTimes(4);
+  });
 });

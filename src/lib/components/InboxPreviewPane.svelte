@@ -1,14 +1,22 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import {
     ChevronLeft,
     ChevronRight,
     ExternalLink,
+    Eye,
     File,
     FileAudio,
     Folder,
     FolderOpen,
   } from 'lucide-svelte';
-  import { usePdfRenderer, useVaultStore } from '$lib/context/appContext';
+  import {
+    useOfficeThumbnailCache,
+    usePdfRenderer,
+    useVaultStore,
+  } from '$lib/context/appContext';
+  import { createInboxOfficeThumbnailLoader } from '$lib/office/officeThumbnailLoader.svelte';
+  import { shouldTriggerInboxQuickLookSpace } from '$lib/office/quickLookGuards';
   import type { InboxItem } from '$lib/types';
   import { formatAssetBadgeLabel, getOfficeFormatMeta } from '$lib/utils/assetDisplay';
   import { formatBytes } from '$lib/utils/format';
@@ -22,12 +30,21 @@
 
   const vaultStore = useVaultStore();
   const pdfRenderer = usePdfRenderer();
+  const officeThumbnails = useOfficeThumbnailCache();
+  const officePreview = createInboxOfficeThumbnailLoader(
+    officeThumbnails,
+    'inspector',
+    () => item
+  );
 
+  let paneEl = $state<HTMLElement | null>(null);
   let currentPage = $state(1);
   let totalPages = $state(0);
   let isLoadingPdf = $state(false);
   let pdfError = $state<string | null>(null);
   let pdfCanvas = $state<HTMLCanvasElement | null>(null);
+  let quickLookActive = false;
+  let syncedQuickLookPath: string | null = null;
 
   const fileUrl = $derived(vaultStore.resolveInboxItemUrl(item.relativePath));
   const officeMeta = $derived(
@@ -44,6 +61,56 @@
       mimeType: item.mimeType,
     })
   );
+
+  // Synchronize native Quick Look when switching active Inbox items
+  $effect(() => {
+    const currentPath = item.relativePath;
+
+    if (syncedQuickLookPath === null) {
+      syncedQuickLookPath = currentPath;
+      return;
+    }
+
+    if (currentPath === syncedQuickLookPath) {
+      return;
+    }
+
+    syncedQuickLookPath = currentPath;
+    if (quickLookActive) {
+      void vaultStore.openInboxQuickLook(currentPath, 'sync').then((opened) => {
+        if (!opened) {
+          quickLookActive = false;
+        }
+      });
+    }
+  });
+
+  onDestroy(() => {
+    quickLookActive = false;
+    void vaultStore.closeAssetQuickLook();
+  });
+
+  async function handleOpenQuickLook() {
+    const opened = await vaultStore.openInboxQuickLook(item.relativePath, 'open');
+    quickLookActive = opened;
+  }
+
+  async function handleToggleQuickLook() {
+    const opened = await vaultStore.openInboxQuickLook(item.relativePath, 'toggle');
+    quickLookActive = opened;
+  }
+
+  function handleWindowKeydown(event: KeyboardEvent) {
+    if (
+      shouldTriggerInboxQuickLookSpace(event, {
+        hasActivePreview: true,
+        containerEl: paneEl,
+      })
+    ) {
+      event.preventDefault();
+      void handleToggleQuickLook();
+    }
+  }
 
   // Load PDF page count when active Inbox item is a PDF
   $effect(() => {
@@ -123,7 +190,10 @@
   }
 </script>
 
+<svelte:window onkeydown={handleWindowKeydown} />
+
 <section
+  bind:this={paneEl}
   data-testid="inbox-preview-pane"
   class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#f5f6f8]"
 >
@@ -153,6 +223,15 @@
     </div>
 
     <div class="flex shrink-0 items-center gap-2">
+      <button
+        type="button"
+        title="Quick Look (Space)"
+        onclick={() => void handleOpenQuickLook()}
+        class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
+      >
+        <Eye class="h-3.5 w-3.5 text-slate-400" />
+        <span>Quick Look</span>
+      </button>
       <button
         type="button"
         onclick={() => void vaultStore.openInboxFileInDefaultApp(item.relativePath)}
@@ -242,12 +321,41 @@
           <track kind="captions" />
         </audio>
       </div>
-    {:else}
-      <div
-        class="flex w-full max-w-md flex-col items-center gap-4 rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-xs"
-      >
-        {#if officeMeta}
+    {:else if item.kind === 'office' && officeMeta}
+      {#if officePreview.isLoading}
+        <div class="rounded-xl border border-slate-200 bg-white px-6 py-12 text-xs text-slate-500">
+          Loading preview…
+        </div>
+      {:else if officePreview.url && !officePreview.hasError}
+        <button
+          type="button"
+          aria-label="Preview {item.filename}"
+          title="Click or press Space for Quick Look"
+          onclick={() => void handleOpenQuickLook()}
+          class="group flex max-w-full cursor-pointer flex-col items-center rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900/20"
+        >
+          <div class="overflow-hidden rounded-xl border border-slate-200 bg-white p-3 shadow-xs transition group-hover:border-slate-300 group-hover:shadow-md">
+            <img
+              src={officePreview.url}
+              alt={item.filename}
+              onerror={() => officePreview.markImageError()}
+              class="max-h-[68vh] max-w-full rounded-lg object-contain"
+            />
+          </div>
+          <span
+            aria-hidden="true"
+            class="mt-3 inline-flex items-center gap-1.5 rounded-full bg-white/95 px-3 py-1 text-[11px] font-medium text-slate-600 shadow-2xs ring-1 ring-slate-200/80 transition group-hover:bg-slate-900 group-hover:text-white group-hover:ring-slate-900"
+          >
+            <Eye class="h-3 w-3" />
+            <span>Click or press Space for Quick Look</span>
+          </span>
+        </button>
+      {:else}
+        <div
+          class="flex w-full max-w-md flex-col items-center gap-4 rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-xs"
+        >
           <div
+            data-office-format={officeMeta.format}
             class="flex h-14 w-14 items-center justify-center rounded-2xl ring-1 {officeMeta.tileClasses}"
           >
             <OfficeFormatIcon format={officeMeta.format} class="h-7 w-7" />
@@ -258,22 +366,30 @@
               {officeMeta.badgeLabel} · {formatBytes(item.sizeBytes)}
             </div>
           </div>
-        {:else}
-          <div
-            class="flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-100 text-slate-500"
-          >
-            <File class="h-7 w-7" />
+          <p class="text-xs text-slate-500">
+            Inline thumbnail preview isn&rsquo;t available for this {officeMeta.badgeLabel}
+            document. Use Quick Look or Open in Default App to view or edit it.
+          </p>
+        </div>
+      {/if}
+    {:else}
+      <div
+        class="flex w-full max-w-md flex-col items-center gap-4 rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-xs"
+      >
+        <div
+          class="flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-100 text-slate-500"
+        >
+          <File class="h-7 w-7" />
+        </div>
+        <div>
+          <div class="text-sm font-semibold text-slate-900">{item.filename}</div>
+          <div class="mt-1 text-xs text-slate-500">
+            {item.mimeType} · {formatBytes(item.sizeBytes)}
           </div>
-          <div>
-            <div class="text-sm font-semibold text-slate-900">{item.filename}</div>
-            <div class="mt-1 text-xs text-slate-500">
-              {item.mimeType} · {formatBytes(item.sizeBytes)}
-            </div>
-          </div>
-        {/if}
+        </div>
         <p class="text-xs text-slate-500">
-          Inline preview is not available for this file type. Open it in its default app or reveal
-          it in Finder.
+          Inline preview is not available for this file type. Use Quick Look, open it in its default
+          app, or reveal it in Finder.
         </p>
       </div>
     {/if}

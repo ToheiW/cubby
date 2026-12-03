@@ -31,6 +31,14 @@ export interface TauriDesktopShellDeps {
   openInboxFileInDefaultApp?: (relativePath: string) => Promise<Result<null, string>>;
   revealInboxFileInFinder?: (relativePath: string) => Promise<Result<null, string>>;
   listenInboxChanged?: (handler: () => void) => Promise<() => void>;
+  getInboxOfficeThumbnail?: (
+    relativePath: string,
+    bucket: ThumbnailBucket
+  ) => Promise<Result<string | null, string>>;
+  openInboxQuickLook?: (
+    relativePath: string,
+    mode: QuickLookMode
+  ) => Promise<Result<null, string>>;
 }
 
 export function createTauriDesktopShellAdapter(
@@ -53,6 +61,8 @@ export function createTauriDesktopShellAdapter(
       listen('inbox-changed', () => {
         handler();
       }));
+  const getInboxOfficeThumb = deps.getInboxOfficeThumbnail ?? commands.getInboxOfficeThumbnail;
+  const openInboxQL = deps.openInboxQuickLook ?? commands.openInboxQuickLook;
 
   return {
     async pickFolder(options?: PickFolderOptions): Promise<string | null> {
@@ -149,6 +159,21 @@ export function createTauriDesktopShellAdapter(
 
     async onInboxChanged(handler: () => void): Promise<() => void> {
       return listenInboxChanged(handler);
+    },
+
+    async getInboxOfficeThumbnailUrl(
+      relativePath: string,
+      bucket: ThumbnailBucket
+    ): Promise<string | null> {
+      const cachedPath = unwrapSpectaResult(await getInboxOfficeThumb(relativePath, bucket));
+      return cachedPath ? toFileSrc(cachedPath) : null;
+    },
+
+    async openInboxQuickLook(
+      relativePath: string,
+      mode: QuickLookMode = 'open'
+    ): Promise<void> {
+      unwrapSpectaResult(await openInboxQL(relativePath, mode));
     },
   };
 }

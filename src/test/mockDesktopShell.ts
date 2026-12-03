@@ -23,6 +23,21 @@ export interface QuickLookCall {
   mode: QuickLookMode;
 }
 
+export type InboxOfficeThumbnailResolver = (
+  relativePath: string,
+  bucket: ThumbnailBucket
+) => string | null | Promise<string | null>;
+
+export interface InboxOfficeThumbnailCall {
+  relativePath: string;
+  bucket: ThumbnailBucket;
+}
+
+export interface InboxQuickLookCall {
+  relativePath: string;
+  mode: QuickLookMode;
+}
+
 export interface MockDesktopShellOptions {
   folderResponses?: Array<string | null>;
   fileResponses?: string[][];
@@ -32,6 +47,11 @@ export interface MockDesktopShellOptions {
     string | null | Partial<Record<ThumbnailBucket, string | null>>
   >;
   officeThumbnailResolver?: OfficeThumbnailResolver;
+  inboxOfficeThumbnailUrls?: Record<
+    string,
+    string | null | Partial<Record<ThumbnailBucket, string | null>>
+  >;
+  inboxOfficeThumbnailResolver?: InboxOfficeThumbnailResolver;
 }
 
 /**
@@ -56,6 +76,11 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
   private readonly officeThumbnailUrls = new Map<string, string | null>();
   private readonly officeThumbnailErrors = new Map<string, string>();
   private officeThumbnailResolver: OfficeThumbnailResolver | null;
+  private readonly inboxOfficeThumbnailCalls: InboxOfficeThumbnailCall[] = [];
+  private readonly inboxOfficeThumbnailUrls = new Map<string, string | null>();
+  private readonly inboxOfficeThumbnailErrors = new Map<string, string>();
+  private inboxOfficeThumbnailResolver: InboxOfficeThumbnailResolver | null;
+  private readonly inboxQuickLookCalls: InboxQuickLookCall[] = [];
   private revealPathError: string | null = null;
   private commandKeyPressed: boolean;
 
@@ -64,6 +89,7 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     this.fileQueue = (options.fileResponses ?? []).map((batch) => [...batch]);
     this.commandKeyPressed = options.commandKeyPressed ?? false;
     this.officeThumbnailResolver = options.officeThumbnailResolver ?? null;
+    this.inboxOfficeThumbnailResolver = options.inboxOfficeThumbnailResolver ?? null;
 
     if (options.officeThumbnailUrls) {
       for (const [assetId, value] of Object.entries(options.officeThumbnailUrls)) {
@@ -75,6 +101,21 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
           }
           if ('inspector' in value) {
             this.setOfficeThumbnailUrl(assetId, value.inspector ?? null, 'inspector');
+          }
+        }
+      }
+    }
+
+    if (options.inboxOfficeThumbnailUrls) {
+      for (const [relativePath, value] of Object.entries(options.inboxOfficeThumbnailUrls)) {
+        if (value === null || typeof value === 'string') {
+          this.setInboxOfficeThumbnailUrl(relativePath, value);
+        } else {
+          if ('thumbnail' in value) {
+            this.setInboxOfficeThumbnailUrl(relativePath, value.thumbnail ?? null, 'thumbnail');
+          }
+          if ('inspector' in value) {
+            this.setInboxOfficeThumbnailUrl(relativePath, value.inspector ?? null, 'inspector');
           }
         }
       }
@@ -134,6 +175,45 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     return this.officeThumbnailCalls.map((call) => ({ ...call }));
   }
 
+  setInboxOfficeThumbnailUrl(
+    relativePath: string,
+    url: string | null,
+    bucket?: ThumbnailBucket
+  ): void {
+    const key = MockDesktopShellAdapter.thumbKey(relativePath, bucket);
+    this.inboxOfficeThumbnailErrors.delete(key);
+    this.inboxOfficeThumbnailUrls.set(key, url);
+  }
+
+  setInboxOfficeThumbnailError(
+    relativePath: string,
+    error: string | null,
+    bucket?: ThumbnailBucket
+  ): void {
+    const key = MockDesktopShellAdapter.thumbKey(relativePath, bucket);
+    if (error === null) {
+      this.inboxOfficeThumbnailErrors.delete(key);
+    } else {
+      this.inboxOfficeThumbnailErrors.set(key, error);
+    }
+  }
+
+  setInboxOfficeThumbnailResolver(resolver: InboxOfficeThumbnailResolver | null): void {
+    this.inboxOfficeThumbnailResolver = resolver;
+  }
+
+  getInboxOfficeThumbnailCalls(): InboxOfficeThumbnailCall[] {
+    return this.inboxOfficeThumbnailCalls.map((call) => ({ ...call }));
+  }
+
+  getInboxQuickLookCalls(): InboxQuickLookCall[] {
+    return this.inboxQuickLookCalls.map((call) => ({ ...call }));
+  }
+
+  getInboxQuickLookOpenedPaths(): string[] {
+    return this.inboxQuickLookCalls.map((call) => call.relativePath);
+  }
+
   getOpenedAssetIds(): string[] {
     return [...this.openedAssetIds];
   }
@@ -184,6 +264,8 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     this.quickLookCalls.length = 0;
     this.quickLookCloseCount = 0;
     this.officeThumbnailCalls.length = 0;
+    this.inboxOfficeThumbnailCalls.length = 0;
+    this.inboxQuickLookCalls.length = 0;
   }
 
   async pickFolder(_options?: PickFolderOptions): Promise<string | null> {
@@ -291,5 +373,41 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     return () => {
       this.inboxChangedHandlers.delete(handler);
     };
+  }
+
+  async getInboxOfficeThumbnailUrl(
+    relativePath: string,
+    bucket: ThumbnailBucket
+  ): Promise<string | null> {
+    this.inboxOfficeThumbnailCalls.push({ relativePath, bucket });
+
+    const bucketKey = MockDesktopShellAdapter.thumbKey(relativePath, bucket);
+    const pathKey = MockDesktopShellAdapter.thumbKey(relativePath);
+
+    const bucketErr = this.inboxOfficeThumbnailErrors.get(bucketKey);
+    if (bucketErr !== undefined) {
+      throw new Error(bucketErr);
+    }
+    const pathErr = this.inboxOfficeThumbnailErrors.get(pathKey);
+    if (pathErr !== undefined) {
+      throw new Error(pathErr);
+    }
+
+    if (this.inboxOfficeThumbnailUrls.has(bucketKey)) {
+      return this.inboxOfficeThumbnailUrls.get(bucketKey) ?? null;
+    }
+    if (this.inboxOfficeThumbnailUrls.has(pathKey)) {
+      return this.inboxOfficeThumbnailUrls.get(pathKey) ?? null;
+    }
+
+    if (this.inboxOfficeThumbnailResolver) {
+      return await this.inboxOfficeThumbnailResolver(relativePath, bucket);
+    }
+
+    return null;
+  }
+
+  async openInboxQuickLook(relativePath: string, mode: QuickLookMode = 'open'): Promise<void> {
+    this.inboxQuickLookCalls.push({ relativePath, mode });
   }
 }

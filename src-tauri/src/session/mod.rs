@@ -62,6 +62,13 @@ impl VaultSession {
         self.with_vault(|vault| vault.resolve_inbox_file_path(relative_path))
     }
 
+    pub fn resolve_inbox_office_file_path(
+        &self,
+        relative_path: &str,
+    ) -> Result<PathBuf, VaultError> {
+        self.with_vault(|vault| vault.resolve_inbox_office_file_path(relative_path))
+    }
+
     pub fn list_asset_group_member_ids(&self, group_id: &str) -> Result<Vec<String>, VaultError> {
         self.with_vault(|vault| vault.list_asset_group_member_ids(group_id))
     }

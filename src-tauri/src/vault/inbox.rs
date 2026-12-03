@@ -249,6 +249,21 @@ impl Vault {
 
         Ok(canonical_candidate)
     }
+
+    pub fn resolve_inbox_office_file_path(&self, relative_path: &str) -> Result<PathBuf, VaultError> {
+        let path = self.resolve_inbox_file_path(relative_path)?;
+        let filename = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(relative_path);
+        let (_, kind) = detect_mime_and_kind(filename);
+        if kind != AssetKind::Office {
+            return Err(VaultError::Validation(format!(
+                "Inbox file is not an Office document: {relative_path}"
+            )));
+        }
+        Ok(path)
+    }
 }
 
 #[cfg(test)]
@@ -577,5 +592,49 @@ mod tests {
         assert!(vault.scan_inbox().expect("scan missing inbox").is_empty());
         let recreated = vault.resolve_inbox_dir_path().expect("resolve inbox dir");
         assert!(recreated.is_dir());
+    }
+
+    #[test]
+    fn resolve_inbox_office_file_path_accepts_office_files_and_rejects_non_office_or_escapes() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault = Vault::create(&dir.path().join("InboxOfficeVault")).expect("create vault");
+        let inbox = vault.inbox_dir();
+        let nested = inbox.join("Teachers/Winter");
+        fs::create_dir_all(&nested).expect("create nested");
+
+        for rel in [
+            "plan.docx",
+            "legacy.doc",
+            "Teachers/Winter/slides.pptx",
+            "Teachers/Winter/old.ppt",
+            "sheet.xlsx",
+            "old.xls",
+        ] {
+            fs::write(inbox.join(rel), b"office-bytes").expect("write office");
+            let resolved = vault
+                .resolve_inbox_office_file_path(rel)
+                .unwrap_or_else(|e| panic!("expected {rel} to resolve, got {e}"));
+            assert!(resolved.is_file());
+        }
+
+        // Non-Office files inside inbox are rejected
+        fs::write(inbox.join("guide.pdf"), b"%PDF-1.4").expect("write pdf");
+        fs::write(inbox.join("photo.png"), b"png").expect("write png");
+        for non_office in ["guide.pdf", "photo.png"] {
+            let err = vault
+                .resolve_inbox_office_file_path(non_office)
+                .expect_err("non-office must fail");
+            assert!(matches!(err, VaultError::Validation(_)));
+        }
+
+        // Traversal and missing files are rejected
+        assert!(matches!(
+            vault.resolve_inbox_office_file_path("../vault.db"),
+            Err(VaultError::Validation(_))
+        ));
+        assert!(matches!(
+            vault.resolve_inbox_office_file_path("missing.docx"),
+            Err(VaultError::NotFound(_))
+        ));
     }
 }

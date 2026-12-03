@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   hasOpenPickerDropdown,
   isInteractiveKeyTarget,
+  shouldTriggerInboxQuickLookSpace,
   shouldTriggerInspectorQuickLookSpace,
 } from './quickLookGuards';
 
@@ -105,5 +106,71 @@ describe('quickLookGuards', () => {
     drawer.appendChild(menu);
     expect(hasOpenPickerDropdown(drawer)).toBe(true);
     expect(shouldTriggerInspectorQuickLookSpace(makeSpaceEvent(), baseCtx)).toBe(false);
+  });
+
+  it('guards Inbox Space shortcut against interactive inputs, buttons, open pickers, dialogs, and missing single preview', () => {
+    const container = document.createElement('div');
+    const stage = document.createElement('div');
+    const searchInput = document.createElement('input');
+    const textarea = document.createElement('textarea');
+    const button = document.createElement('button');
+    container.append(stage, searchInput, textarea, button);
+    document.body.appendChild(container);
+
+    try {
+      const makeEventOn = (target: EventTarget, init: KeyboardEventInit = {}) => {
+        const ev = makeSpaceEvent(init);
+        Object.defineProperty(ev, 'target', { value: target });
+        return ev;
+      };
+
+      // Allowed when single preview is active and focus is on non-interactive container
+      expect(
+        shouldTriggerInboxQuickLookSpace(makeEventOn(stage), {
+          hasActivePreview: true,
+          containerEl: container,
+          activeElement: stage,
+        })
+      ).toBe(true);
+
+      // Blocked when no single preview is active (empty Inbox or batch mode)
+      expect(
+        shouldTriggerInboxQuickLookSpace(makeEventOn(stage), {
+          hasActivePreview: false,
+          containerEl: container,
+          activeElement: stage,
+        })
+      ).toBe(false);
+
+      // Blocked inside inputs, textareas, buttons
+      for (const el of [searchInput, textarea, button]) {
+        expect(
+          shouldTriggerInboxQuickLookSpace(makeEventOn(el), {
+            hasActivePreview: true,
+            containerEl: container,
+            activeElement: el,
+          })
+        ).toBe(false);
+      }
+
+      // Blocked when a modal dialog is open anywhere in the document
+      const dialog = document.createElement('div');
+      dialog.setAttribute('role', 'dialog');
+      dialog.setAttribute('aria-modal', 'true');
+      document.body.appendChild(dialog);
+      try {
+        expect(
+          shouldTriggerInboxQuickLookSpace(makeEventOn(stage), {
+            hasActivePreview: true,
+            containerEl: container,
+            activeElement: stage,
+          })
+        ).toBe(false);
+      } finally {
+        dialog.remove();
+      }
+    } finally {
+      container.remove();
+    }
   });
 });

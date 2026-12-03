@@ -22,9 +22,12 @@ pub use inbox_watcher::{InboxWatcher, INBOX_CHANGED_EVENT};
 pub use modifiers::is_command_key_pressed;
 pub use opener::{open_asset_in_default_app, reveal_asset_in_finder};
 pub use quicklook::{
-    close_asset_quick_look, open_asset_quick_look, MacOsQuickLookThumbnailer, QuickLookMode,
+    close_asset_quick_look, open_asset_quick_look, open_inbox_quick_look,
+    MacOsQuickLookThumbnailer, QuickLookMode,
 };
-pub use thumbnails::{get_office_thumbnail, ThumbnailBucket, ThumbnailCache};
+pub use thumbnails::{
+    get_inbox_office_thumbnail, get_office_thumbnail, ThumbnailBucket, ThumbnailCache,
+};
 
 fn scope_asset_protocol(app: &AppHandle, vault_root: &Path) -> Result<(), String> {
     app.asset_protocol_scope()
@@ -125,7 +128,9 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         inbox::open_inbox_file_in_default_app,
         inbox::reveal_inbox_file_in_finder,
         thumbnails::get_office_thumbnail,
+        thumbnails::get_inbox_office_thumbnail,
         quicklook::open_asset_quick_look,
+        quicklook::open_inbox_quick_look,
         quicklook::close_asset_quick_look,
     ])
 }

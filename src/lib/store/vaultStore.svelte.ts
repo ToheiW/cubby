@@ -1353,6 +1353,17 @@ export class VaultStore {
     }
   }
 
+  async openInboxQuickLook(relativePath: string, mode: QuickLookMode = 'open'): Promise<boolean> {
+    this.errorMessage = null;
+    try {
+      await this.shell.openInboxQuickLook(relativePath, mode);
+      return true;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return false;
+    }
+  }
+
   async selectNav(selection: NavSelection): Promise<void> {
     this.navSelection = selection;
     this.clearActiveLessonState();

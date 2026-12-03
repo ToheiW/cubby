@@ -155,6 +155,37 @@ pub fn resolve_quick_look_path(
         .map_err(|e| e.to_string())
 }
 
+pub fn resolve_inbox_quick_look_path(
+    session: &VaultSession,
+    relative_path: &str,
+) -> Result<PathBuf, String> {
+    session
+        .resolve_inbox_file_path(relative_path)
+        .map_err(|e| e.to_string())
+}
+
+fn dispatch_open_preview_panel(
+    app: AppHandle,
+    path: PathBuf,
+    mode: QuickLookMode,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let c_path = macos_ffi::path_to_cstring(&path)?;
+        app.run_on_main_thread(move || {
+            let _ = macos_ffi::open_preview_panel(&c_path, mode);
+        })
+        .map_err(|e| format!("Failed to dispatch Quick Look panel on main thread: {e}"))?;
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, path, mode);
+        Err("Quick Look is only available on macOS".to_string())
+    }
+}
+
 #[cfg(test)]
 fn close_preview_panel_now() {
     #[cfg(target_os = "macos")]
@@ -172,22 +203,19 @@ pub fn open_asset_quick_look(
     mode: QuickLookMode,
 ) -> Result<(), String> {
     let path = resolve_quick_look_path(&session, &asset_id)?;
+    dispatch_open_preview_panel(app, path, mode)
+}
 
-    #[cfg(target_os = "macos")]
-    {
-        let c_path = macos_ffi::path_to_cstring(&path)?;
-        app.run_on_main_thread(move || {
-            let _ = macos_ffi::open_preview_panel(&c_path, mode);
-        })
-        .map_err(|e| format!("Failed to dispatch Quick Look panel on main thread: {e}"))?;
-        Ok(())
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (app, path, mode);
-        Err("Quick Look is only available on macOS".to_string())
-    }
+#[tauri::command]
+#[specta::specta]
+pub fn open_inbox_quick_look(
+    app: AppHandle,
+    session: State<'_, VaultSession>,
+    relative_path: String,
+    mode: QuickLookMode,
+) -> Result<(), String> {
+    let path = resolve_inbox_quick_look_path(&session, &relative_path)?;
+    dispatch_open_preview_panel(app, path, mode)
 }
 
 #[tauri::command]
@@ -350,6 +378,64 @@ mod tests {
             // Sync when panel has never been created must be a safe no-op without instantiating panel.
             macos_ffi::open_preview_panel(&c_path, QuickLookMode::Sync)
                 .expect("sync should succeed as no-op when panel does not exist");
+        }
+    }
+
+    #[test]
+    fn inbox_quick_look_path_resolution_supports_all_file_kinds_and_rejects_escapes_or_missing() {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink;
+        use std::sync::Arc;
+
+        use crate::session::{VaultRequest, VaultSession, VaultSessionCmd};
+        use crate::vault::trash::FakeTrashAdapter;
+
+        let dir = TempDir::new().expect("temp dir");
+        let trash = Arc::new(FakeTrashAdapter::new());
+        let session = VaultSession::new(
+            dir.path().join("config"),
+            dir.path().join("exports"),
+            trash,
+        );
+        let vault_path = dir.path().join("InboxQuickLookVault");
+        session
+            .execute(VaultRequest::Session(VaultSessionCmd::CreateVault {
+                path: vault_path.to_string_lossy().into_owned(),
+            }))
+            .expect("create vault");
+
+        let inbox_dir = vault_path.join("inbox");
+        let nested_dir = inbox_dir.join("Teachers/Autumn");
+        fs::create_dir_all(&nested_dir).expect("create nested dir");
+
+        let sample_files = [
+            "lesson.docx",
+            "Teachers/Autumn/deck.pptx",
+            "cards.pdf",
+            "sun.png",
+            "song.mp3",
+            "roster.csv",
+            "notes.rtf",
+        ];
+        for rel in sample_files {
+            fs::write(inbox_dir.join(rel), b"sample-content").expect("write fixture");
+            let resolved = resolve_inbox_quick_look_path(&session, rel)
+                .unwrap_or_else(|e| panic!("expected {rel} to resolve for Quick Look, got {e}"));
+            assert!(resolved.is_file());
+        }
+
+        // Rejects traversal, absolute paths, and missing files
+        assert!(resolve_inbox_quick_look_path(&session, "../vault.db").is_err());
+        assert!(resolve_inbox_quick_look_path(&session, "/etc/passwd").is_err());
+        assert!(resolve_inbox_quick_look_path(&session, "missing.pdf").is_err());
+
+        // Rejects symlink escaping vault/inbox/
+        #[cfg(unix)]
+        {
+            let outside = dir.path().join("outside.pdf");
+            fs::write(&outside, b"outside").expect("write outside");
+            symlink(&outside, inbox_dir.join("escape.pdf")).expect("symlink outside");
+            assert!(resolve_inbox_quick_look_path(&session, "escape.pdf").is_err());
         }
     }
 }

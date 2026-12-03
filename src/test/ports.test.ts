@@ -268,6 +268,59 @@ describe('TauriDesktopShellAdapter', () => {
     unlisten();
     expect(registeredHandlers.size).toBe(0);
   });
+
+  it('forwards Inbox Office thumbnail and Inbox Quick Look commands, converts paths, and unwraps errors', async () => {
+    const thumbRequests: Array<{ relativePath: string; bucket: string }> = [];
+    const qlCalls: Array<{ relativePath: string; mode: string }> = [];
+
+    const shell = createTauriDesktopShellAdapter({
+      convertFileSrc: (filePath) => `asset://localhost/${encodeURIComponent(filePath)}`,
+      getInboxOfficeThumbnail: async (relativePath, bucket) => {
+        thumbRequests.push({ relativePath, bucket });
+        if (relativePath === 'Winter/slides.pptx') {
+          return {
+            status: 'ok',
+            data: '/Users/me/Library/Caches/app/thumbnails/inbox__inspector__abc.png',
+          };
+        }
+        if (relativePath === 'locked.docx') {
+          return { status: 'ok', data: null };
+        }
+        return { status: 'error', error: 'Inbox file path must stay inside vault/inbox/' };
+      },
+      openInboxQuickLook: async (relativePath, mode) => {
+        if (relativePath.includes('..')) {
+          return { status: 'error', error: 'Inbox file path must stay inside vault/inbox/' };
+        }
+        qlCalls.push({ relativePath, mode });
+        return { status: 'ok', data: null };
+      },
+    });
+
+    expect(await shell.getInboxOfficeThumbnailUrl('Winter/slides.pptx', 'inspector')).toBe(
+      `asset://localhost/${encodeURIComponent('/Users/me/Library/Caches/app/thumbnails/inbox__inspector__abc.png')}`
+    );
+    expect(await shell.getInboxOfficeThumbnailUrl('locked.docx', 'inspector')).toBeNull();
+    await expect(shell.getInboxOfficeThumbnailUrl('../vault.db', 'inspector')).rejects.toThrow(
+      /vault\/inbox/i
+    );
+
+    await expect(shell.openInboxQuickLook('Winter/slides.pptx')).resolves.toBeUndefined();
+    await expect(shell.openInboxQuickLook('Winter/slides.pptx', 'toggle')).resolves.toBeUndefined();
+    await expect(shell.openInboxQuickLook('Winter/cards.pdf', 'sync')).resolves.toBeUndefined();
+    await expect(shell.openInboxQuickLook('../vault.db')).rejects.toThrow(/vault\/inbox/i);
+
+    expect(thumbRequests).toEqual([
+      { relativePath: 'Winter/slides.pptx', bucket: 'inspector' },
+      { relativePath: 'locked.docx', bucket: 'inspector' },
+      { relativePath: '../vault.db', bucket: 'inspector' },
+    ]);
+    expect(qlCalls).toEqual([
+      { relativePath: 'Winter/slides.pptx', mode: 'open' },
+      { relativePath: 'Winter/slides.pptx', mode: 'toggle' },
+      { relativePath: 'Winter/cards.pdf', mode: 'sync' },
+    ]);
+  });
 });
 
 describe('MockDesktopShellAdapter', () => {
@@ -389,6 +442,52 @@ describe('MockDesktopShellAdapter', () => {
     unlistenInbox();
     shell.emitInboxChanged();
     expect(inboxEvents).toBe(2);
+
+    // Inbox Office thumbnail & Inbox Quick Look mocking/recording
+    expect(await shell.getInboxOfficeThumbnailUrl('unconfigured.docx', 'inspector')).toBeNull();
+    shell.setInboxOfficeThumbnailUrl(
+      'Winter/slides.pptx',
+      'asset://localhost/inbox-inspector-960.png',
+      'inspector'
+    );
+    expect(await shell.getInboxOfficeThumbnailUrl('Winter/slides.pptx', 'inspector')).toBe(
+      'asset://localhost/inbox-inspector-960.png'
+    );
+    shell.setInboxOfficeThumbnailError('corrupt.docx', 'Quick Look failed');
+    await expect(shell.getInboxOfficeThumbnailUrl('corrupt.docx', 'inspector')).rejects.toThrow(
+      'Quick Look failed'
+    );
+    shell.setInboxOfficeThumbnailResolver(
+      async (relativePath, bucket) => `asset://inbox-dynamic/${relativePath}/${bucket}`
+    );
+    expect(await shell.getInboxOfficeThumbnailUrl('sheet.xlsx', 'inspector')).toBe(
+      'asset://inbox-dynamic/sheet.xlsx/inspector'
+    );
+    expect(shell.getInboxOfficeThumbnailCalls()).toEqual([
+      { relativePath: 'unconfigured.docx', bucket: 'inspector' },
+      { relativePath: 'Winter/slides.pptx', bucket: 'inspector' },
+      { relativePath: 'corrupt.docx', bucket: 'inspector' },
+      { relativePath: 'sheet.xlsx', bucket: 'inspector' },
+    ]);
+
+    await shell.openInboxQuickLook('Winter/slides.pptx');
+    await shell.openInboxQuickLook('Winter/slides.pptx', 'toggle');
+    await shell.openInboxQuickLook('cards.pdf', 'sync');
+    expect(shell.getInboxQuickLookCalls()).toEqual([
+      { relativePath: 'Winter/slides.pptx', mode: 'open' },
+      { relativePath: 'Winter/slides.pptx', mode: 'toggle' },
+      { relativePath: 'cards.pdf', mode: 'sync' },
+    ]);
+    expect(shell.getInboxQuickLookOpenedPaths()).toEqual([
+      'Winter/slides.pptx',
+      'Winter/slides.pptx',
+      'cards.pdf',
+    ]);
+
+    shell.clearRecordedActions();
+    expect(shell.getInboxOfficeThumbnailCalls()).toEqual([]);
+    expect(shell.getInboxQuickLookCalls()).toEqual([]);
+    expect(shell.getInboxQuickLookOpenedPaths()).toEqual([]);
   });
 });
 
