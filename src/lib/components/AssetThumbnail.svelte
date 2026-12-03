@@ -4,14 +4,14 @@
     File,
     FileAudio,
     FileImage,
-    FileSpreadsheet,
     FileText,
-    Presentation,
     StickyNote,
   } from 'lucide-svelte';
   import { useOfficeThumbnailCache, usePdfRenderer } from '$lib/context/appContext';
+  import { createOfficeThumbnailLoader } from '$lib/office/officeThumbnailLoader.svelte';
   import type { Asset } from '$lib/types';
   import { getOfficeFormatMeta } from '$lib/utils/assetDisplay';
+  import OfficeFormatIcon from './OfficeFormatIcon.svelte';
 
   interface Props {
     asset: Asset;
@@ -24,12 +24,11 @@
 
   const pdfRenderer = usePdfRenderer();
   const officeThumbnails = useOfficeThumbnailCache();
+  const officeThumb = createOfficeThumbnailLoader(officeThumbnails, 'thumbnail', () => asset);
 
   let pdfDataUrl = $state<string | null>(null);
-  let officeThumbUrl = $state<string | null>(null);
   let imageError = $state(false);
   let pdfError = $state(false);
-  let officeError = $state(false);
 
   const assetUrl = $derived(
     asset.isMissing || !asset.relativePath ? '' : resolveAssetUrl(asset.relativePath)
@@ -63,51 +62,6 @@
       .catch(() => {
         if (!cancelled) {
           pdfError = true;
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  });
-
-  let loadedOfficeAssetId: string | null = null;
-
-  $effect(() => {
-    const currentId = asset.id;
-    const currentKind = asset.kind;
-    const isMissing = asset.isMissing;
-    const currentSizeBytes = asset.sizeBytes;
-    void officeThumbnails.revision;
-
-    if (isMissing || currentKind !== 'office') {
-      loadedOfficeAssetId = null;
-      officeError = false;
-      officeThumbUrl = null;
-      return;
-    }
-
-    const isSameAssetRefresh = loadedOfficeAssetId === currentId;
-    loadedOfficeAssetId = currentId;
-
-    let cancelled = false;
-    if (!isSameAssetRefresh) {
-      officeError = false;
-      officeThumbUrl = null;
-    }
-
-    void officeThumbnails
-      .getThumbnailUrl(currentId, 'thumbnail', { sizeBytes: currentSizeBytes })
-      .then((url) => {
-        if (!cancelled) {
-          officeError = false;
-          officeThumbUrl = url;
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          officeError = true;
-          officeThumbUrl = null;
         }
       });
 
@@ -154,11 +108,11 @@
     alt={asset.title || asset.filename || 'PDF Asset'}
     class="h-full w-full object-cover object-top bg-white"
   />
-{:else if asset.kind === 'office' && officeThumbUrl && !officeError}
+{:else if asset.kind === 'office' && officeThumb.url && !officeThumb.hasError}
   <img
-    src={officeThumbUrl}
+    src={officeThumb.url}
     alt={asset.title || asset.filename || 'Office Asset'}
-    onerror={() => (officeError = true)}
+    onerror={() => officeThumb.markImageError()}
     class="h-full w-full object-cover object-top bg-white"
   />
 {:else if asset.kind === 'office' && officeMeta}
@@ -168,13 +122,7 @@
       ? `rounded-lg ring-1 ${officeMeta.tileClasses}`
       : officeMeta.coverClasses}"
   >
-    {#if officeMeta.format === 'powerpoint'}
-      <Presentation class={variant === 'cover' ? 'h-7 w-7' : 'h-5 w-5'} />
-    {:else if officeMeta.format === 'excel'}
-      <FileSpreadsheet class={variant === 'cover' ? 'h-7 w-7' : 'h-5 w-5'} />
-    {:else}
-      <FileText class={variant === 'cover' ? 'h-7 w-7' : 'h-5 w-5'} />
-    {/if}
+    <OfficeFormatIcon format={officeMeta.format} class={variant === 'cover' ? 'h-7 w-7' : 'h-5 w-5'} />
   </div>
 {:else}
   <div

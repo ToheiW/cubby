@@ -1,7 +1,7 @@
-import type { ThumbnailBucket } from '$lib/bindings';
+import type { QuickLookMode, ThumbnailBucket } from '$lib/bindings';
 import type { FileDropEvent } from '$lib/types';
 
-export type { ThumbnailBucket };
+export type { QuickLookMode, ThumbnailBucket };
 
 export interface PickFolderOptions {
   title?: string;
@@ -24,7 +24,7 @@ export interface DesktopShellAdapter {
   convertFileSrc(filePath: string): string;
   resolveAssetUrl(vaultRoot: string, relativePath: string): string;
   getOfficeThumbnailUrl(assetId: string, bucket: ThumbnailBucket): Promise<string | null>;
-  openAssetQuickLook(assetId: string): Promise<void>;
+  openAssetQuickLook(assetId: string, mode?: QuickLookMode): Promise<void>;
   closeAssetQuickLook(): Promise<void>;
   openAssetInDefaultApp(assetId: string): Promise<void>;
   revealAssetInFinder(assetId: string): Promise<void>;

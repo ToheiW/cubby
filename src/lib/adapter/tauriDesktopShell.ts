@@ -9,6 +9,7 @@ import {
   type DesktopShellAdapter,
   type PickFilesOptions,
   type PickFolderOptions,
+  type QuickLookMode,
   type ThumbnailBucket,
 } from './desktopShell';
 import { unwrapSpectaResult } from './tauriVaultClient';
@@ -20,7 +21,7 @@ export interface TauriDesktopShellDeps {
     assetId: string,
     bucket: ThumbnailBucket
   ) => Promise<Result<string | null, string>>;
-  openAssetQuickLook?: (assetId: string) => Promise<Result<null, string>>;
+  openAssetQuickLook?: (assetId: string, mode: QuickLookMode) => Promise<Result<null, string>>;
   closeAssetQuickLook?: () => Promise<Result<null, string>>;
   openAssetInDefaultApp?: (assetId: string) => Promise<Result<null, string>>;
   revealAssetInFinder?: (assetId: string) => Promise<Result<null, string>>;
@@ -100,8 +101,8 @@ export function createTauriDesktopShellAdapter(
       return cachedPath ? toFileSrc(cachedPath) : null;
     },
 
-    async openAssetQuickLook(assetId: string): Promise<void> {
-      unwrapSpectaResult(await openQuickLook(assetId));
+    async openAssetQuickLook(assetId: string, mode: QuickLookMode = 'open'): Promise<void> {
+      unwrapSpectaResult(await openQuickLook(assetId, mode));
     },
 
     async closeAssetQuickLook(): Promise<void> {

@@ -139,6 +139,12 @@ struct ThumbnailCacheInner {
     max_entries: usize,
 }
 
+struct CacheFileEntry {
+    path: PathBuf,
+    size_bytes: u64,
+    modified: SystemTime,
+}
+
 #[derive(Clone)]
 pub struct ThumbnailCache {
     inner: Arc<ThumbnailCacheInner>,
@@ -243,11 +249,11 @@ impl ThumbnailCache {
         };
 
         write_file_atomically(&self.inner.cache_dir, target_path, &png_bytes)?;
-        self.prune_to_limits(Some(target_path));
+        self.prune_to_limits(target_path);
         Ok(Some(target_path.to_path_buf()))
     }
 
-    fn prune_to_limits(&self, protect_path: Option<&Path>) {
+    fn prune_to_limits(&self, protect_path: &Path) {
         let _guard = match self.inner.evict_lock.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
@@ -257,7 +263,7 @@ impl ThumbnailCache {
             return;
         };
 
-        let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+        let mut files: Vec<CacheFileEntry> = Vec::new();
         let mut total_bytes: u64 = 0;
 
         for entry in entries.flatten() {
@@ -273,10 +279,14 @@ impl ThumbnailCache {
             if !meta.is_file() {
                 continue;
             }
-            let len = meta.len();
+            let size_bytes = meta.len();
             let modified = meta.modified().unwrap_or(UNIX_EPOCH);
-            total_bytes = total_bytes.saturating_add(len);
-            files.push((path, len, modified));
+            total_bytes = total_bytes.saturating_add(size_bytes);
+            files.push(CacheFileEntry {
+                path,
+                size_bytes,
+                modified,
+            });
         }
 
         let mut total_entries = files.len();
@@ -284,22 +294,22 @@ impl ThumbnailCache {
             return;
         }
 
-        files.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
+        files.sort_by(|a, b| a.modified.cmp(&b.modified).then_with(|| a.path.cmp(&b.path)));
 
-        for (path, len, _) in files {
+        for entry in files {
             if total_bytes <= self.inner.max_bytes && total_entries <= self.inner.max_entries {
                 break;
             }
-            if protect_path.is_some_and(|protected| protected == path.as_path()) {
+            if entry.path.as_path() == protect_path {
                 continue;
             }
-            match fs::remove_file(&path) {
+            match fs::remove_file(&entry.path) {
                 Ok(()) => {
-                    total_bytes = total_bytes.saturating_sub(len);
+                    total_bytes = total_bytes.saturating_sub(entry.size_bytes);
                     total_entries = total_entries.saturating_sub(1);
                 }
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                    total_bytes = total_bytes.saturating_sub(len);
+                    total_bytes = total_bytes.saturating_sub(entry.size_bytes);
                     total_entries = total_entries.saturating_sub(1);
                 }
                 Err(_) => {}
@@ -319,10 +329,9 @@ impl ThumbnailCache {
             .iter()
             .filter(|id| !id.is_empty())
             .flat_map(|id| {
-                let safe_id = sanitize_asset_id(id);
                 ThumbnailBucket::ALL
                     .into_iter()
-                    .map(move |bucket| format!("{safe_id}__{}__", bucket.as_str()))
+                    .map(move |bucket| bucket_key_prefix(id, bucket))
             })
             .collect();
         if prefixes.is_empty() {
@@ -376,6 +385,14 @@ fn sanitize_asset_id(asset_id: &str) -> String {
     }
 }
 
+fn asset_id_prefix(asset_id: &str) -> String {
+    format!("{}__", sanitize_asset_id(asset_id))
+}
+
+fn bucket_key_prefix(asset_id: &str, bucket: ThumbnailBucket) -> String {
+    format!("{}{}__", asset_id_prefix(asset_id), bucket.as_str())
+}
+
 fn cache_key_for_file(
     asset_id: &str,
     source_path: &Path,
@@ -411,8 +428,7 @@ fn cache_key_for_file(
         let _ = write!(&mut hash_hex, "{byte:02x}");
     }
 
-    let safe_id = sanitize_asset_id(asset_id);
-    let filename = format!("{safe_id}__{}__{hash_hex}.png", bucket.as_str());
+    let filename = format!("{}{hash_hex}.png", bucket_key_prefix(asset_id, bucket));
     Ok((canonical_path, filename))
 }
 
@@ -507,7 +523,6 @@ mod tests {
         calls: Mutex<Vec<(PathBuf, u32)>>,
         outcomes: Mutex<VecDeque<Result<Vec<u8>, ThumbnailError>>>,
         default_bytes: Vec<u8>,
-        barrier: Option<Arc<Barrier>>,
         in_flight_active: AtomicUsize,
         max_concurrent: AtomicUsize,
         delay: Option<Duration>,
@@ -519,7 +534,6 @@ mod tests {
                 calls: Mutex::new(Vec::new()),
                 outcomes: Mutex::new(VecDeque::new()),
                 default_bytes: FAKE_PNG_HEADER.to_vec(),
-                barrier: None,
                 in_flight_active: AtomicUsize::new(0),
                 max_concurrent: AtomicUsize::new(0),
                 delay: None,
@@ -557,9 +571,6 @@ mod tests {
                 .expect("calls lock")
                 .push((path.to_path_buf(), max_pixel_size));
 
-            if let Some(ref barrier) = self.barrier {
-                barrier.wait();
-            }
             if let Some(delay) = self.delay {
                 thread::sleep(delay);
             }

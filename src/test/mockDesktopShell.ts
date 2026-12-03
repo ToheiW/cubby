@@ -3,6 +3,7 @@ import {
   type DesktopShellAdapter,
   type PickFilesOptions,
   type PickFolderOptions,
+  type QuickLookMode,
   type ThumbnailBucket,
 } from '$lib/adapter/desktopShell';
 import type { FileDropEvent } from '$lib/types';
@@ -15,6 +16,11 @@ export type OfficeThumbnailResolver = (
 export interface OfficeThumbnailCall {
   assetId: string;
   bucket: ThumbnailBucket;
+}
+
+export interface QuickLookCall {
+  assetId: string;
+  mode: QuickLookMode;
 }
 
 export interface MockDesktopShellOptions {
@@ -40,7 +46,7 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
   private readonly openedAssetIds: string[] = [];
   private readonly revealedAssetIds: string[] = [];
   private readonly revealedPaths: string[] = [];
-  private readonly quickLookOpenedAssetIds: string[] = [];
+  private readonly quickLookCalls: QuickLookCall[] = [];
   private quickLookCloseCount = 0;
   private readonly officeThumbnailCalls: OfficeThumbnailCall[] = [];
   private readonly officeThumbnailUrls = new Map<string, string | null>();
@@ -130,8 +136,12 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     return [...this.revealedPaths];
   }
 
+  getQuickLookCalls(): QuickLookCall[] {
+    return this.quickLookCalls.map((call) => ({ ...call }));
+  }
+
   getQuickLookOpenedAssetIds(): string[] {
-    return [...this.quickLookOpenedAssetIds];
+    return this.quickLookCalls.map((call) => call.assetId);
   }
 
   getQuickLookCloseCount(): number {
@@ -146,7 +156,7 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     this.openedAssetIds.length = 0;
     this.revealedAssetIds.length = 0;
     this.revealedPaths.length = 0;
-    this.quickLookOpenedAssetIds.length = 0;
+    this.quickLookCalls.length = 0;
     this.quickLookCloseCount = 0;
     this.officeThumbnailCalls.length = 0;
   }
@@ -216,8 +226,8 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     return null;
   }
 
-  async openAssetQuickLook(assetId: string): Promise<void> {
-    this.quickLookOpenedAssetIds.push(assetId);
+  async openAssetQuickLook(assetId: string, mode: QuickLookMode = 'open'): Promise<void> {
+    this.quickLookCalls.push({ assetId, mode });
   }
 
   async closeAssetQuickLook(): Promise<void> {

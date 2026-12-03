@@ -12,6 +12,10 @@ static const int32_t LV_QL_STATUS_OK = 0;
 static const int32_t LV_QL_STATUS_UNAVAILABLE = 1;
 static const int32_t LV_QL_STATUS_ERROR = 2;
 
+static const int32_t LV_QL_MODE_OPEN = 0;
+static const int32_t LV_QL_MODE_TOGGLE = 1;
+static const int32_t LV_QL_MODE_SYNC = 2;
+
 @interface LVThumbnailWaitState : NSObject
 @property (nonatomic) BOOL timedOut;
 @property (nonatomic) int32_t status;
@@ -241,12 +245,26 @@ void lv_ql_free_buffer(uint8_t *data) {
 
 @end
 
-int32_t lv_ql_open_preview_panel(const char *path_utf8) {
+static BOOL lv_ql_urls_equal(NSURL * _Nullable a, NSURL * _Nullable b) {
+    if (a == nil || b == nil) {
+        return NO;
+    }
+    return [[a standardizedURL] isEqual:[b standardizedURL]];
+}
+
+int32_t lv_ql_open_preview_panel(const char *path_utf8, int32_t mode) {
     if (path_utf8 == NULL) {
+        return LV_QL_STATUS_ERROR;
+    }
+    if (mode != LV_QL_MODE_OPEN && mode != LV_QL_MODE_TOGGLE && mode != LV_QL_MODE_SYNC) {
         return LV_QL_STATUS_ERROR;
     }
 
     @autoreleasepool {
+        if (mode == LV_QL_MODE_SYNC && ![QLPreviewPanel sharedPreviewPanelExists]) {
+            return LV_QL_STATUS_OK;
+        }
+
         NSString *pathStr = [NSString stringWithUTF8String:path_utf8];
         if (pathStr == nil || pathStr.length == 0) {
             return LV_QL_STATUS_UNAVAILABLE;
@@ -260,19 +278,41 @@ int32_t lv_ql_open_preview_panel(const char *path_utf8) {
         void (^openBlock)(void) = ^{
             @autoreleasepool {
                 LVQuickLookController *controller = [LVQuickLookController shared];
-                controller.currentURL = fileURL;
 
-                QLPreviewPanel *panel = [QLPreviewPanel sharedPreviewPanel];
-                if ([panel isVisible]) {
+                if (mode == LV_QL_MODE_SYNC) {
+                    if (![QLPreviewPanel sharedPreviewPanelExists]) {
+                        return;
+                    }
+                    QLPreviewPanel *panel = [QLPreviewPanel sharedPreviewPanel];
+                    if (![panel isVisible]) {
+                        return;
+                    }
+                    controller.currentURL = fileURL;
                     [panel updateController];
                     panel.currentPreviewItemIndex = 0;
                     [panel reloadData];
                     [panel refreshCurrentPreviewItem];
-                } else {
-                    [panel makeKeyAndOrderFront:nil];
-                    [panel updateController];
-                    panel.currentPreviewItemIndex = 0;
-                    [panel reloadData];
+                    return;
+                }
+
+                if (mode == LV_QL_MODE_TOGGLE && [QLPreviewPanel sharedPreviewPanelExists]) {
+                    QLPreviewPanel *panel = [QLPreviewPanel sharedPreviewPanel];
+                    if ([panel isVisible] && lv_ql_urls_equal(controller.currentURL, fileURL)) {
+                        controller.currentURL = nil;
+                        [panel orderOut:nil];
+                        return;
+                    }
+                }
+
+                controller.currentURL = fileURL;
+                QLPreviewPanel *panel = [QLPreviewPanel sharedPreviewPanel];
+                BOOL wasVisible = [panel isVisible];
+                [panel makeKeyAndOrderFront:nil];
+                [panel updateController];
+                panel.currentPreviewItemIndex = 0;
+                [panel reloadData];
+                if (wasVisible) {
+                    [panel refreshCurrentPreviewItem];
                 }
             }
         };

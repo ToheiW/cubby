@@ -40,9 +40,9 @@ async getOfficeThumbnail(assetId: string, bucket: ThumbnailBucket) : Promise<Res
     else return { status: "error", error: e  as any };
 }
 },
-async openAssetQuickLook(assetId: string) : Promise<Result<null, string>> {
+async openAssetQuickLook(assetId: string, mode: QuickLookMode) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("open_asset_quick_look", { assetId }) };
+    return { status: "ok", data: await TAURI_INVOKE("open_asset_quick_look", { assetId, mode }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -92,6 +92,7 @@ export type ListLessonsInput = { filter?: NavSelection; tagId?: string | null; s
 export type MissingAssetWarning = { lessonId: string; lessonTitle: string; assetGroupId?: string | null; assetGroupTitle?: string | null; assetId: string; filename: string }
 export type NavSelection = { kind: "all" } | { kind: "unassigned" } | { kind: "theme"; themeId: string }
 export type PropItem = { id: string; lessonId: string; label: string; sortOrder: number; createdAt: string }
+export type QuickLookMode = "open" | "toggle" | "sync"
 export type StartupVaultState = { status: "none" } | { status: "opened"; vault: VaultInfo } | { status: "missing"; missingPath: string } | { status: "error"; path: string; message: string }
 export type Tag = { id: string; name: string; createdAt: string }
 export type Theme = { id: string; name: string; icon: string; color: string; sortOrder: number; lessonCount: number; assetCount: number; createdAt: string; updatedAt: string }

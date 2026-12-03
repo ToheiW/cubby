@@ -1,9 +1,31 @@
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+use specta::Type;
 use tauri::{AppHandle, State};
 
 use crate::session::VaultSession;
 use crate::tauri_cmd::thumbnails::{QuickLookThumbnailer, ThumbnailError};
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum QuickLookMode {
+    #[default]
+    Open,
+    Toggle,
+    Sync,
+}
+
+#[cfg(target_os = "macos")]
+impl QuickLookMode {
+    fn to_ffi_code(self) -> i32 {
+        match self {
+            Self::Open => 0,
+            Self::Toggle => 1,
+            Self::Sync => 2,
+        }
+    }
+}
 
 /// Production `QuickLookThumbnailer` backed by macOS `QLThumbnailGenerator`.
 /// Non-macOS targets compile a clean unavailable stub so tests and cross-platform checks remain portable.
@@ -16,6 +38,7 @@ mod macos_ffi {
     use std::path::Path;
     use std::ptr;
 
+    use crate::tauri_cmd::quicklook::QuickLookMode;
     use crate::tauri_cmd::thumbnails::ThumbnailError;
 
     const LV_QL_STATUS_OK: i32 = 0;
@@ -29,7 +52,7 @@ mod macos_ffi {
             out_len: *mut usize,
         ) -> i32;
         fn lv_ql_free_buffer(data: *mut u8);
-        fn lv_ql_open_preview_panel(path_utf8: *const std::ffi::c_char) -> i32;
+        fn lv_ql_open_preview_panel(path_utf8: *const std::ffi::c_char, mode: i32) -> i32;
         fn lv_ql_close_preview_panel();
     }
 
@@ -38,10 +61,10 @@ mod macos_ffi {
             .map_err(|_| "Asset path contains interior NUL byte".to_string())
     }
 
-    pub fn open_preview_panel(c_path: &CString) -> Result<(), String> {
+    pub fn open_preview_panel(c_path: &CString, mode: QuickLookMode) -> Result<(), String> {
         // SAFETY: `c_path` is a valid NUL-terminated UTF-8 path; `lv_ql_open_preview_panel`
         // copies it into an `NSString`/`NSURL` before returning.
-        let status = unsafe { lv_ql_open_preview_panel(c_path.as_ptr()) };
+        let status = unsafe { lv_ql_open_preview_panel(c_path.as_ptr(), mode.to_ffi_code()) };
         if status == LV_QL_STATUS_OK {
             Ok(())
         } else {
@@ -132,7 +155,8 @@ pub fn resolve_quick_look_path(
         .map_err(|e| e.to_string())
 }
 
-pub fn close_preview_panel_now() {
+#[cfg(test)]
+fn close_preview_panel_now() {
     #[cfg(target_os = "macos")]
     {
         macos_ffi::close_preview_panel();
@@ -145,6 +169,7 @@ pub fn open_asset_quick_look(
     app: AppHandle,
     session: State<'_, VaultSession>,
     asset_id: String,
+    mode: QuickLookMode,
 ) -> Result<(), String> {
     let path = resolve_quick_look_path(&session, &asset_id)?;
 
@@ -152,7 +177,7 @@ pub fn open_asset_quick_look(
     {
         let c_path = macos_ffi::path_to_cstring(&path)?;
         app.run_on_main_thread(move || {
-            let _ = macos_ffi::open_preview_panel(&c_path);
+            let _ = macos_ffi::open_preview_panel(&c_path, mode);
         })
         .map_err(|e| format!("Failed to dispatch Quick Look panel on main thread: {e}"))?;
         Ok(())
@@ -160,7 +185,7 @@ pub fn open_asset_quick_look(
 
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (app, path);
+        let _ = (app, path, mode);
         Err("Quick Look is only available on macOS".to_string())
     }
 }
@@ -298,5 +323,33 @@ mod tests {
             other => panic!("unexpected reply: {other:?}"),
         };
         assert!(resolve_quick_look_path(&session, &text_asset.id).is_err());
+    }
+
+    #[test]
+    fn quicklook_mode_serializes_camel_case_and_sync_is_noop_when_panel_never_opened() {
+        assert_eq!(
+            serde_json::to_string(&QuickLookMode::Open).unwrap(),
+            "\"open\""
+        );
+        assert_eq!(
+            serde_json::to_string(&QuickLookMode::Toggle).unwrap(),
+            "\"toggle\""
+        );
+        assert_eq!(
+            serde_json::to_string(&QuickLookMode::Sync).unwrap(),
+            "\"sync\""
+        );
+        assert_eq!(QuickLookMode::default(), QuickLookMode::Open);
+
+        #[cfg(target_os = "macos")]
+        {
+            let dir = TempDir::new().expect("temp dir");
+            let file = dir.path().join("sample.docx");
+            fs::write(&file, b"sample").expect("write sample");
+            let c_path = macos_ffi::path_to_cstring(&file).expect("cstring");
+            // Sync when panel has never been created must be a safe no-op without instantiating panel.
+            macos_ffi::open_preview_panel(&c_path, QuickLookMode::Sync)
+                .expect("sync should succeed as no-op when panel does not exist");
+        }
     }
 }
