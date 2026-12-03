@@ -234,4 +234,294 @@ describe('Vault Inbox — sidebar badge, Split-Triage shell, previews & external
     expect(await screen.findByTestId('inbox-queue')).toHaveTextContent('renamed-card.png');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
+
+  it('files single items with Theme/Tag chips, inline Tag, title/notes, Lesson link, Cmd+Enter, auto-advance, and prunes empty subfolders', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'SingleFilingVault',
+      seed: {
+        themes: [
+          { key: 'autumn', name: 'Autumn', icon: 'leaf', color: 'amber' },
+          { key: 'winter', name: 'Winter', icon: 'snowflake', color: 'sky' },
+        ],
+        lessons: [{ key: 'leaves', title: 'Falling Leaves', themeKeys: ['autumn'], tags: ['Craft'] }],
+      },
+    });
+    const vaultRoot = ctx.vaultInfo!.path;
+
+    writeInboxFile(vaultRoot, 'Teachers/Autumn/Crafts/leaf-cutout.pdf', '%PDF-1.4 cutout');
+    writeInboxFile(vaultRoot, 'Teachers/Winter/snow-song.mp3', 'mp3-bytes');
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    fireEvent.focus(window);
+    await waitFor(() => {
+      expect(screen.getByTestId('inbox-count-badge')).toHaveTextContent('2');
+    });
+
+    await user.click(within(nav).getByRole('button', { name: /inbox/i }));
+
+    const triage = await screen.findByTestId('inbox-triage-panel');
+    const fileBtn = within(triage).getByRole('button', { name: /file & next/i });
+    expect(fileBtn).toBeDisabled();
+
+    // Title defaults to filename stem
+    const titleInput = within(triage).getByRole('textbox', { name: /asset title/i });
+    expect(titleInput).toHaveValue('leaf-cutout');
+
+    // Edit title & notes, select Theme, existing Tag, inline new Tag, and Lesson
+    await user.clear(titleInput);
+    await user.type(titleInput, 'Autumn Leaf Cutout');
+    await user.type(
+      within(triage).getByRole('textbox', { name: /asset notes/i }),
+      'Use orange paper'
+    );
+    await user.click(within(triage).getByRole('button', { name: /^autumn$/i }));
+    await user.click(within(triage).getByRole('button', { name: /^craft$/i }));
+
+    const newTagInput = within(triage).getByRole('textbox', { name: /new tag name/i });
+    await user.type(newTagInput, 'Printable{Enter}');
+    expect(within(triage).getByRole('button', { name: /^printable$/i })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+
+    const lessonSelect = within(triage).getByRole('combobox', { name: /link to lesson/i });
+    await waitFor(() => {
+      expect(within(lessonSelect).getByRole('option', { name: 'Falling Leaves' })).toBeInTheDocument();
+    });
+    await user.selectOptions(lessonSelect, ctx.lessons.leaves.id);
+
+    expect(fileBtn).toBeEnabled();
+    await user.click(fileBtn);
+
+    // Advances to next item, badge decrements to 1, and empty nested Autumn subfolder is pruned
+    await waitFor(() => {
+      expect(screen.getByTestId('inbox-count-badge')).toHaveTextContent('1');
+    });
+    expect(
+      within(screen.getByTestId('inbox-preview-pane')).getByRole('heading', {
+        name: 'snow-song.mp3',
+      })
+    ).toBeInTheDocument();
+    expect(fs.existsSync(path.join(vaultRoot, 'inbox', 'Teachers', 'Autumn'))).toBe(false);
+    expect(fs.existsSync(path.join(vaultRoot, 'inbox'))).toBe(true);
+
+    // Second item: file via Cmd+Enter shortcut
+    await user.click(within(triage).getByRole('button', { name: /^winter$/i }));
+    fireEvent.keyDown(window, { key: 'Enter', metaKey: true });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('inbox-count-badge')).not.toBeInTheDocument();
+    });
+    expect(screen.getByText(/your inbox is empty/i)).toBeInTheDocument();
+    expect(fs.existsSync(path.join(vaultRoot, 'inbox', 'Teachers'))).toBe(false);
+    expect(fs.existsSync(path.join(vaultRoot, 'inbox'))).toBe(true);
+
+    // Verify organized Assets contain the filed items with metadata and files inside assets/
+    await user.click(within(nav).getByRole('button', { name: /^autumn$/i }));
+    await user.click(screen.getByRole('tab', { name: /^assets$/i }));
+    expect(await screen.findByText('Autumn Leaf Cutout')).toBeInTheDocument();
+
+    const autumnSnap = await ctx.vault.query({
+      op: 'getVaultSnapshot',
+      input: { navSelection: { kind: 'theme', themeId: ctx.themes.autumn.id } },
+    });
+    expect(autumnSnap.assets).toHaveLength(1);
+    expect(autumnSnap.assets[0].notesMarkdown).toBe('Use orange paper');
+    expect(autumnSnap.assets[0].lessonIds).toEqual([ctx.lessons.leaves.id]);
+    expect(autumnSnap.assets[0].tags.map((t) => t.name)).toEqual(['Craft', 'Printable']);
+    expect(fs.existsSync(path.join(vaultRoot, autumnSnap.assets[0].relativePath!))).toBe(true);
+  });
+
+  it('supports ADR-0006 Asset Group filing (existing & new), sticky Keep selection for next toggle with Vault switch reset, Move to Unassigned, and Trash', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'StickyAndGroupVault',
+      seed: {
+        themes: [
+          { key: 'christmas', name: 'Christmas', icon: 'sparkles', color: 'rose' },
+          { key: 'spring', name: 'Spring', icon: 'leaf', color: 'emerald' },
+        ],
+        textAssets: [
+          {
+            key: 'seedNote',
+            title: 'Existing Group Note',
+            themeKeys: ['christmas'],
+            tagNames: ['Craft'],
+          },
+        ],
+      },
+    });
+    const existingGroup = await ctx.vault.mutate({
+      op: 'createAssetGroup',
+      input: {
+        title: 'Christmas Craft Pack',
+        assetIds: [ctx.assets.seedNote.id],
+        themeIds: [ctx.themes.christmas.id],
+        tagNames: ['Craft'],
+      },
+    });
+    const vaultRoot = ctx.vaultInfo!.path;
+
+    writeInboxFile(vaultRoot, '01-sticky-a.pdf', '%PDF-1.4 a');
+    writeInboxFile(vaultRoot, '02-sticky-b.pdf', '%PDF-1.4 b');
+    writeInboxFile(vaultRoot, '03-existing-group.png', 'png-existing');
+    writeInboxFile(vaultRoot, '04-new-group.png', 'png-new');
+    writeInboxFile(vaultRoot, '05-unassigned.txt', 'plain text');
+    writeInboxFile(vaultRoot, 'TrashFolder/06-trash.pdf', '%PDF-1.4 trash');
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    fireEvent.focus(window);
+    await waitFor(() => {
+      expect(screen.getByTestId('inbox-count-badge')).toHaveTextContent('6');
+    });
+
+    await user.click(within(nav).getByRole('button', { name: /inbox/i }));
+
+    const triage = await screen.findByTestId('inbox-triage-panel');
+    const stickyCheckbox = within(triage).getByRole('checkbox', {
+      name: /keep selection for next/i,
+    });
+    expect(stickyCheckbox).not.toBeChecked();
+
+    // 1. Enable "Keep selection for next" and file 01-sticky-a.pdf with Christmas + Craft
+    await user.click(stickyCheckbox);
+    expect(stickyCheckbox).toBeChecked();
+    await user.click(within(triage).getByRole('button', { name: /^christmas$/i }));
+    await user.click(within(triage).getByRole('button', { name: /^craft$/i }));
+    await user.type(within(triage).getByRole('textbox', { name: /asset notes/i }), 'Item 1 note');
+    await user.click(within(triage).getByRole('button', { name: /file & next/i }));
+
+    // 2. Next item (02-sticky-b.pdf) preserves Christmas + Craft but resets title & notes
+    await waitFor(() => {
+      expect(
+        within(screen.getByTestId('inbox-preview-pane')).getByRole('heading', {
+          name: '02-sticky-b.pdf',
+        })
+      ).toBeInTheDocument();
+    });
+    expect(within(triage).getByRole('textbox', { name: /asset title/i })).toHaveValue('02-sticky-b');
+    expect(within(triage).getByRole('textbox', { name: /asset notes/i })).toHaveValue('');
+    expect(within(triage).getByRole('button', { name: /^christmas$/i })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(within(triage).getByRole('button', { name: /^craft$/i })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+
+    // Disable sticky toggle -> next advance clears selections
+    await user.click(stickyCheckbox);
+    await user.click(within(triage).getByRole('button', { name: /file & next/i }));
+
+    // 3. 03-existing-group.png: selections cleared; add to existing Asset Group (ADR-0006)
+    await waitFor(() => {
+      expect(
+        within(screen.getByTestId('inbox-preview-pane')).getByRole('heading', {
+          name: '03-existing-group.png',
+        })
+      ).toBeInTheDocument();
+    });
+    expect(within(triage).getByRole('button', { name: /^christmas$/i })).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    );
+    const groupSelect = within(triage).getByRole('combobox', { name: /asset group/i });
+    await waitFor(() => {
+      expect(
+        within(groupSelect).getByRole('option', { name: 'Christmas Craft Pack' })
+      ).toBeInTheDocument();
+    });
+    await user.selectOptions(groupSelect, existingGroup.id);
+    expect(within(triage).getByRole('button', { name: /^christmas$/i })).toBeDisabled();
+    await user.click(within(triage).getByRole('button', { name: /file & next/i }));
+
+    // 4. 04-new-group.png: create new Asset Group with Spring theme
+    await waitFor(() => {
+      expect(
+        within(screen.getByTestId('inbox-preview-pane')).getByRole('heading', {
+          name: '04-new-group.png',
+        })
+      ).toBeInTheDocument();
+    });
+    await user.click(within(triage).getByRole('button', { name: /^spring$/i }));
+    await user.selectOptions(groupSelect, '__new__');
+    await user.type(
+      within(triage).getByRole('textbox', { name: /new asset group title/i }),
+      'Spring Flashcards'
+    );
+    await user.click(within(triage).getByRole('button', { name: /file & next/i }));
+
+    // 5. 05-unassigned.txt: Move to Unassigned
+    await waitFor(() => {
+      expect(
+        within(screen.getByTestId('inbox-preview-pane')).getByRole('heading', {
+          name: '05-unassigned.txt',
+        })
+      ).toBeInTheDocument();
+    });
+    await user.click(within(triage).getByRole('button', { name: /move to unassigned/i }));
+
+    // 6. TrashFolder/06-trash.pdf: Trash via FakeTrashAdapter + prune TrashFolder
+    await waitFor(() => {
+      expect(
+        within(screen.getByTestId('inbox-preview-pane')).getByRole('heading', {
+          name: '06-trash.pdf',
+        })
+      ).toBeInTheDocument();
+    });
+    // Turn sticky back ON right before switching Vaults later to verify Vault switch resets it
+    await user.click(stickyCheckbox);
+    expect(stickyCheckbox).toBeChecked();
+
+    await user.click(within(triage).getByRole('button', { name: /^trash$/i }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('inbox-count-badge')).not.toBeInTheDocument();
+    });
+    const trashed = await ctx.trashedPaths();
+    expect(trashed).toHaveLength(1);
+    expect(trashed[0]).toContain('06-trash.pdf');
+    expect(fs.existsSync(path.join(vaultRoot, 'inbox', 'TrashFolder'))).toBe(false);
+    expect(fs.existsSync(path.join(vaultRoot, 'inbox'))).toBe(true);
+
+    // Verify ADR-0006 group ownership and Unassigned asset
+    const groups = await ctx.vault.query({ op: 'listAssetGroups', input: {} });
+    const existingReloaded = groups.find((g) => g.id === existingGroup.id)!;
+    expect(existingReloaded.assets).toHaveLength(2);
+    const createdGroup = groups.find((g) => g.title === 'Spring Flashcards')!;
+    expect(createdGroup.themeIds).toEqual([ctx.themes.spring.id]);
+    expect(createdGroup.assets).toHaveLength(1);
+    expect(createdGroup.assets[0].themeIds).toEqual([]);
+
+    const unassignedSnap = await ctx.vault.query({
+      op: 'getVaultSnapshot',
+      input: { navSelection: { kind: 'unassigned' } },
+    });
+    expect(unassignedSnap.assets.map((a) => a.title)).toEqual(['05-unassigned']);
+
+    // Verify switching Vaults resets sticky state
+    const vaultTwoPath = path.join(ctx.paths.vaultsDir, 'VaultTwoStickyReset');
+    ctx.shell.queueFolderResponse(vaultTwoPath);
+    await user.click(screen.getByRole('button', { name: /switch vault/i }));
+    await user.click(screen.getByRole('menuitem', { name: /create new vault/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /switch vault/i })).toHaveTextContent(
+        'VaultTwoStickyReset'
+      );
+    });
+    writeInboxFile(vaultTwoPath, 'fresh.pdf', '%PDF-1.4 fresh');
+    await user.click(
+      within(screen.getByRole('navigation', { name: /vault navigation/i })).getByRole('button', {
+        name: /inbox/i,
+      })
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('inbox-count-badge')).toHaveTextContent('1');
+    });
+    const newVaultTriage = await screen.findByTestId('inbox-triage-panel');
+    expect(
+      within(newVaultTriage).getByRole('checkbox', { name: /keep selection for next/i })
+    ).not.toBeChecked();
+  });
 });

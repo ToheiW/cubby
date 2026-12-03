@@ -4,9 +4,9 @@ use specta::Type;
 use crate::vault::{
     Asset, AssetGroup, BulkUpdateAssetMetadataInput, BundleExportResult, CreateAssetGroupInput,
     CreateLessonFromAssetsInput, CreateLessonInput, CreateTextAssetInput, CreateThemeInput,
-    ImportAssetsResult, ImportFileAssetsInput, LessonDetail, LessonSummary, ListAssetsInput,
-    ListLessonsInput, PropItem, Theme, UpdateAssetGroupInput, UpdateAssetInput, UpdateLessonInput,
-    UpdateThemeInput, VaultInfo,
+    FileInboxItemsInput, FileInboxItemsResult, ImportAssetsResult, ImportFileAssetsInput,
+    LessonDetail, LessonSummary, ListAssetsInput, ListLessonsInput, PropItem, Theme,
+    UpdateAssetGroupInput, UpdateAssetInput, UpdateLessonInput, UpdateThemeInput, VaultInfo,
 };
 pub use crate::vault::{
     AssetPickerInput, AssetPickerResult, VaultSnapshot, VaultSnapshotInput,
@@ -356,6 +356,16 @@ pub enum VaultMutation {
     ExportBundleZip {
         lesson_ids: Vec<String>,
     },
+
+    // Inbox (2)
+    #[serde(rename_all = "camelCase")]
+    FileInboxItems {
+        input: FileInboxItemsInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    TrashInboxItems {
+        relative_paths: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -537,5 +547,15 @@ pub enum VaultMutationReply {
     #[serde(rename_all = "camelCase")]
     ExportBundleZip {
         data: BundleExportResult,
+    },
+
+    // Inbox (2)
+    #[serde(rename_all = "camelCase")]
+    FileInboxItems {
+        data: FileInboxItemsResult,
+    },
+    #[serde(rename_all = "camelCase")]
+    TrashInboxItems {
+        data: usize,
     },
 }

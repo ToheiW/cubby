@@ -15,6 +15,8 @@ import type {
   AssetPickerResult,
   CreateTextAssetInput,
   CreateThemeInput,
+  FileInboxItemsInput,
+  FileInboxItemsResult,
   InboxFilterKind,
   InboxItem,
   LessonDetail,
@@ -60,6 +62,10 @@ export class VaultStore {
   inboxSearchQuery = $state('');
   inboxFilterKind = $state<InboxFilterKind>('all');
   activeInboxPath = $state<string | null>(null);
+  isTriagingInbox = $state(false);
+  inboxKeepSelectionForNext = $state(false);
+  inboxStickyThemeIds = $state<string[]>([]);
+  inboxStickyTagNames = $state<string[]>([]);
   activeLesson = $state<LessonDetail | null>(null);
   lessonSaveError = $state<string | null>(null);
   isSavingLesson = $state(false);
@@ -312,6 +318,10 @@ export class VaultStore {
     this.inboxSearchQuery = '';
     this.inboxFilterKind = 'all';
     this.activeInboxPath = null;
+    this.isTriagingInbox = false;
+    this.inboxKeepSelectionForNext = false;
+    this.inboxStickyThemeIds = [];
+    this.inboxStickyTagNames = [];
     this.activeLesson = null;
     this.lessonSaveError = null;
     this.isSavingLesson = false;
@@ -1259,6 +1269,88 @@ export class VaultStore {
 
   selectInboxItem(relativePath: string | null): void {
     this.activeInboxPath = relativePath;
+  }
+
+  setInboxKeepSelectionForNext(enabled: boolean): void {
+    this.inboxKeepSelectionForNext = enabled;
+    if (!enabled) {
+      this.inboxStickyThemeIds = [];
+      this.inboxStickyTagNames = [];
+    }
+  }
+
+  saveInboxStickySelection(themeIds: string[], tagNames: string[]): void {
+    if (!this.inboxKeepSelectionForNext) {
+      this.inboxStickyThemeIds = [];
+      this.inboxStickyTagNames = [];
+      return;
+    }
+    this.inboxStickyThemeIds = [...themeIds];
+    this.inboxStickyTagNames = [...tagNames];
+  }
+
+  private computeNextInboxPath(removedPaths: string[]): string | null {
+    const removedSet = new Set(removedPaths);
+    const visible = this.filteredInboxItems;
+    if (visible.length === 0) {
+      return null;
+    }
+    const anchorPath = this.activeInboxItem?.relativePath ?? removedPaths[0] ?? null;
+    const anchorIndex = anchorPath
+      ? visible.findIndex((item) => item.relativePath === anchorPath)
+      : 0;
+    const remaining = visible.filter((item) => !removedSet.has(item.relativePath));
+    if (remaining.length === 0) {
+      return null;
+    }
+    const clampedIndex = Math.min(Math.max(0, anchorIndex), remaining.length - 1);
+    return remaining[clampedIndex]?.relativePath ?? null;
+  }
+
+  async fileInboxItems(input: FileInboxItemsInput): Promise<FileInboxItemsResult | null> {
+    if (input.relativePaths.length === 0) {
+      return null;
+    }
+    this.errorMessage = null;
+    this.isTriagingInbox = true;
+    const nextPath = this.computeNextInboxPath(input.relativePaths);
+    try {
+      const result = await this.vault.mutate({ op: 'fileInboxItems', input });
+      this.activeInboxPath = nextPath;
+      await this.syncSnapshot();
+      if (this.filteredInboxItems.length === 0) {
+        void this.closeAssetQuickLook();
+      }
+      return result;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return null;
+    } finally {
+      this.isTriagingInbox = false;
+    }
+  }
+
+  async trashInboxItems(relativePaths: string[]): Promise<number | null> {
+    if (relativePaths.length === 0) {
+      return 0;
+    }
+    this.errorMessage = null;
+    this.isTriagingInbox = true;
+    const nextPath = this.computeNextInboxPath(relativePaths);
+    try {
+      const count = await this.vault.mutate({ op: 'trashInboxItems', relativePaths });
+      this.activeInboxPath = nextPath;
+      await this.syncSnapshot();
+      if (this.filteredInboxItems.length === 0) {
+        void this.closeAssetQuickLook();
+      }
+      return count;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return null;
+    } finally {
+      this.isTriagingInbox = false;
+    }
   }
 
   async openInboxFolderInFinder(): Promise<void> {
