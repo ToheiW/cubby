@@ -77,3 +77,47 @@ export function shouldTriggerInspectorQuickLookSpace(
     !hasOpenPickerDropdown(context.drawerEl)
   );
 }
+
+export interface InboxQuickLookSpaceGuardContext {
+  hasActivePreview: boolean;
+  containerEl: HTMLElement | null;
+  activeElement?: EventTarget | null;
+}
+
+function hasOpenModalDialog(): boolean {
+  return (
+    typeof document !== 'undefined' &&
+    document.querySelector('[role="dialog"][aria-modal="true"]') !== null
+  );
+}
+
+export function shouldTriggerInboxQuickLookSpace(
+  event: KeyboardEvent,
+  context: InboxQuickLookSpaceGuardContext
+): boolean {
+  if (
+    !context.hasActivePreview ||
+    event.key !== ' ' ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.altKey ||
+    event.repeat ||
+    event.defaultPrevented ||
+    hasOpenModalDialog()
+  ) {
+    return false;
+  }
+
+  const activeElement =
+    context.activeElement !== undefined
+      ? context.activeElement
+      : typeof document !== 'undefined'
+        ? document.activeElement
+        : null;
+
+  return (
+    !isInteractiveKeyTarget(event.target) &&
+    !isInteractiveKeyTarget(activeElement) &&
+    !hasOpenPickerDropdown(context.containerEl)
+  );
+}

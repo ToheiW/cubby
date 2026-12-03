@@ -2,6 +2,7 @@ import type { DesktopShellAdapter, ThumbnailBucket } from '$lib/adapter/desktopS
 
 export interface OfficeThumbnailRequestOptions {
   sizeBytes?: number;
+  modifiedAt?: string;
 }
 
 export interface OfficeThumbnailCache {
@@ -11,16 +12,23 @@ export interface OfficeThumbnailCache {
     bucket: ThumbnailBucket,
     options?: OfficeThumbnailRequestOptions
   ): Promise<string | null>;
+  getInboxThumbnailUrl(
+    relativePath: string,
+    bucket: ThumbnailBucket,
+    options?: OfficeThumbnailRequestOptions
+  ): Promise<string | null>;
   revalidate(): void;
   clearCache(): void;
 }
 
-type OfficeThumbnailSource = Pick<DesktopShellAdapter, 'getOfficeThumbnailUrl'>;
+type OfficeThumbnailSource = Pick<DesktopShellAdapter, 'getOfficeThumbnailUrl'> &
+  Partial<Pick<DesktopShellAdapter, 'getInboxOfficeThumbnailUrl'>>;
 
 interface CacheEntry {
   rawUrl: string | null;
   displayUrl: string | null;
   sizeBytes?: number;
+  modifiedAt?: string;
 }
 
 export function appendCacheBustVersion(url: string, version: number): string {
@@ -41,6 +49,83 @@ export function createOfficeThumbnailCache(source: OfficeThumbnailSource): Offic
   let cacheGeneration = 0;
   let revision = $state(0);
 
+  function loadEntry(
+    key: string,
+    fetcher: () => Promise<string | null>,
+    options?: OfficeThumbnailRequestOptions
+  ): Promise<string | null> {
+    const sizeBytes = options?.sizeBytes;
+    const modifiedAt = options?.modifiedAt;
+    const cached = urlCache.get(key);
+    if (cached !== undefined) {
+      const sizeChanged =
+        sizeBytes !== undefined &&
+        cached.sizeBytes !== undefined &&
+        cached.sizeBytes !== sizeBytes;
+      const modifiedChanged =
+        modifiedAt !== undefined &&
+        cached.modifiedAt !== undefined &&
+        cached.modifiedAt !== modifiedAt;
+      if (!sizeChanged && !modifiedChanged) {
+        return Promise.resolve(cached.displayUrl);
+      }
+      urlCache.delete(key);
+      inFlight.delete(key);
+    }
+
+    const existing = inFlight.get(key);
+    if (existing) {
+      return existing;
+    }
+
+    const requestGeneration = cacheGeneration;
+    const requestRevision = revision;
+    const promise = fetcher()
+      .then((rawUrl) => {
+        const prev = lastResolved.get(key);
+        let displayUrl: string | null;
+        if (rawUrl === null) {
+          displayUrl = null;
+        } else {
+          const unchangedFromPrev =
+            prev !== undefined &&
+            prev.rawUrl === rawUrl &&
+            (sizeBytes === undefined ||
+              prev.sizeBytes === undefined ||
+              prev.sizeBytes === sizeBytes) &&
+            (modifiedAt === undefined ||
+              prev.modifiedAt === undefined ||
+              prev.modifiedAt === modifiedAt);
+          if (unchangedFromPrev) {
+            displayUrl = prev.displayUrl;
+          } else if (requestRevision > 0) {
+            displayUrl = appendCacheBustVersion(rawUrl, requestRevision);
+          } else if (prev !== undefined) {
+            displayUrl = appendCacheBustVersion(rawUrl, 1);
+          } else {
+            displayUrl = rawUrl;
+          }
+        }
+
+        if (requestGeneration === cacheGeneration) {
+          const entry: CacheEntry = { rawUrl, displayUrl, sizeBytes, modifiedAt };
+          urlCache.set(key, entry);
+          lastResolved.set(key, entry);
+          inFlight.delete(key);
+        }
+        return displayUrl;
+      })
+      .catch((err) => {
+        if (requestGeneration === cacheGeneration) {
+          inFlight.delete(key);
+        }
+        throw err;
+      });
+
+    inFlight.set(key, promise);
+    return promise;
+  }
+
   return {
     get revision(): number {
       return revision;
@@ -51,70 +136,27 @@ export function createOfficeThumbnailCache(source: OfficeThumbnailSource): Offic
       bucket: ThumbnailBucket,
       options?: OfficeThumbnailRequestOptions
     ): Promise<string | null> {
-      const key = `${assetId}::${bucket}`;
-      const sizeBytes = options?.sizeBytes;
-      const cached = urlCache.get(key);
-      if (cached !== undefined) {
-        const sizeChanged =
-          sizeBytes !== undefined &&
-          cached.sizeBytes !== undefined &&
-          cached.sizeBytes !== sizeBytes;
-        if (!sizeChanged) {
-          return Promise.resolve(cached.displayUrl);
-        }
-        urlCache.delete(key);
-        inFlight.delete(key);
+      return loadEntry(
+        `${assetId}::${bucket}`,
+        () => source.getOfficeThumbnailUrl(assetId, bucket),
+        options
+      );
+    },
+
+    getInboxThumbnailUrl(
+      relativePath: string,
+      bucket: ThumbnailBucket,
+      options?: OfficeThumbnailRequestOptions
+    ): Promise<string | null> {
+      const fetchInbox = source.getInboxOfficeThumbnailUrl;
+      if (!fetchInbox) {
+        return Promise.resolve(null);
       }
-
-      const existing = inFlight.get(key);
-      if (existing) {
-        return existing;
-      }
-
-      const requestGeneration = cacheGeneration;
-      const requestRevision = revision;
-      const promise = source
-        .getOfficeThumbnailUrl(assetId, bucket)
-        .then((rawUrl) => {
-          const prev = lastResolved.get(key);
-          let displayUrl: string | null;
-          if (rawUrl === null) {
-            displayUrl = null;
-          } else {
-            const unchangedFromPrev =
-              prev !== undefined &&
-              prev.rawUrl === rawUrl &&
-              (sizeBytes === undefined ||
-                prev.sizeBytes === undefined ||
-                prev.sizeBytes === sizeBytes);
-            if (unchangedFromPrev) {
-              displayUrl = prev.displayUrl;
-            } else if (requestRevision > 0) {
-              displayUrl = appendCacheBustVersion(rawUrl, requestRevision);
-            } else if (prev !== undefined) {
-              displayUrl = appendCacheBustVersion(rawUrl, 1);
-            } else {
-              displayUrl = rawUrl;
-            }
-          }
-
-          if (requestGeneration === cacheGeneration) {
-            const entry: CacheEntry = { rawUrl, displayUrl, sizeBytes };
-            urlCache.set(key, entry);
-            lastResolved.set(key, entry);
-            inFlight.delete(key);
-          }
-          return displayUrl;
-        })
-        .catch((err) => {
-          if (requestGeneration === cacheGeneration) {
-            inFlight.delete(key);
-          }
-          throw err;
-        });
-
-      inFlight.set(key, promise);
-      return promise;
+      return loadEntry(
+        `inbox::${relativePath}::${bucket}`,
+        () => fetchInbox.call(source, relativePath, bucket),
+        options
+      );
     },
 
     revalidate(): void {

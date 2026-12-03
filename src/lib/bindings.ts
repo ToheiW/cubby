@@ -64,9 +64,25 @@ async getOfficeThumbnail(assetId: string, bucket: ThumbnailBucket) : Promise<Res
     else return { status: "error", error: e  as any };
 }
 },
+async getInboxOfficeThumbnail(relativePath: string, bucket: ThumbnailBucket) : Promise<Result<string | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_inbox_office_thumbnail", { relativePath, bucket }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async openAssetQuickLook(assetId: string, mode: QuickLookMode) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("open_asset_quick_look", { assetId, mode }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async openInboxQuickLook(relativePath: string, mode: QuickLookMode) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("open_inbox_quick_look", { relativePath, mode }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };

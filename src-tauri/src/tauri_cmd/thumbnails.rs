@@ -474,6 +474,20 @@ pub fn resolve_and_get_office_thumbnail(
         .map_err(|e| e.to_string())
 }
 
+pub fn resolve_and_get_inbox_office_thumbnail(
+    session: &VaultSession,
+    cache: &ThumbnailCache,
+    relative_path: &str,
+    bucket: ThumbnailBucket,
+) -> Result<Option<PathBuf>, String> {
+    let source_path = session
+        .resolve_inbox_office_file_path(relative_path)
+        .map_err(|e| e.to_string())?;
+    cache
+        .get_or_generate("inbox", &source_path, bucket)
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_office_thumbnail(
@@ -488,6 +502,31 @@ pub async fn get_office_thumbnail(
     let cache = cache.inner().clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         cache.get_or_generate(&asset_id, &source_path, bucket)
+    })
+    .await
+    .map_err(|e| format!("Thumbnail generation task failed: {e}"))?;
+
+    match result {
+        Ok(Some(path)) => Ok(Some(path.to_string_lossy().into_owned())),
+        Ok(None) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_inbox_office_thumbnail(
+    session: State<'_, VaultSession>,
+    cache: State<'_, ThumbnailCache>,
+    relative_path: String,
+    bucket: ThumbnailBucket,
+) -> Result<Option<String>, String> {
+    let source_path = session
+        .resolve_inbox_office_file_path(&relative_path)
+        .map_err(|e| e.to_string())?;
+    let cache = cache.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        cache.get_or_generate("inbox", &source_path, bucket)
     })
     .await
     .map_err(|e| format!("Thumbnail generation task failed: {e}"))?;
@@ -1072,5 +1111,97 @@ mod tests {
             .expect("p3 path");
         assert!(!p2.exists(), "p2 should be evicted when p3 exceeds byte cap");
         assert!(p3.exists(), "freshly written p3 must be preserved");
+    }
+
+    #[test]
+    fn inbox_office_thumbnail_generates_in_out_of_vault_cache_refreshes_on_edit_and_rejects_invalid_paths() {
+        let dir = TempDir::new().expect("temp dir");
+        let trash = Arc::new(FakeTrashAdapter::new());
+        let session = VaultSession::new(
+            dir.path().join("config"),
+            dir.path().join("exports"),
+            trash,
+        );
+        let vault_path = dir.path().join("InboxThumbVault");
+        session
+            .execute(VaultRequest::Session(VaultSessionCmd::CreateVault {
+                path: vault_path.to_string_lossy().into_owned(),
+            }))
+            .expect("create vault");
+
+        let inbox_dir = vault_path.join("inbox");
+        let nested_dir = inbox_dir.join("Teachers/Winter");
+        fs::create_dir_all(&nested_dir).expect("create nested inbox dir");
+        let docx_path = nested_dir.join("lesson.docx");
+        fs::write(&docx_path, b"v1-docx-bytes").expect("write docx");
+        fs::write(inbox_dir.join("cards.pdf"), b"%PDF-1.4").expect("write pdf");
+
+        let cache_dir = dir.path().join("AppCache").join("thumbnails");
+        let fake = Arc::new(FakeQuickLookThumbnailer::returning_png());
+        let cache = ThumbnailCache::new(cache_dir.clone(), fake.clone());
+
+        // Cold miss generates 960px inspector thumbnail outside the Vault
+        let first = resolve_and_get_inbox_office_thumbnail(
+            &session,
+            &cache,
+            "Teachers/Winter/lesson.docx",
+            ThumbnailBucket::Inspector,
+        )
+        .expect("cold miss result")
+        .expect("thumbnail path");
+        assert!(first.is_file());
+        assert!(first.starts_with(&cache_dir));
+        assert!(!first.starts_with(&vault_path));
+        assert_eq!(fake.calls().len(), 1);
+        assert_eq!(fake.calls()[0].1, 960);
+
+        // Warm hit serves cached file without invoking thumbnailer again
+        let second = resolve_and_get_inbox_office_thumbnail(
+            &session,
+            &cache,
+            "Teachers/Winter/lesson.docx",
+            ThumbnailBucket::Inspector,
+        )
+        .expect("warm hit result")
+        .expect("cached path");
+        assert_eq!(second, first);
+        assert_eq!(fake.calls().len(), 1);
+
+        // External edit changing file size invalidates cache key and regenerates
+        fs::write(&docx_path, b"v2-docx-bytes-edited-externally").expect("edit docx");
+        let refreshed = resolve_and_get_inbox_office_thumbnail(
+            &session,
+            &cache,
+            "Teachers/Winter/lesson.docx",
+            ThumbnailBucket::Inspector,
+        )
+        .expect("refreshed result")
+        .expect("refreshed path");
+        assert_ne!(refreshed, first);
+        assert_eq!(fake.calls().len(), 2);
+
+        // Rejects non-Office, path traversal, and missing files without calling thumbnailer
+        assert!(resolve_and_get_inbox_office_thumbnail(
+            &session,
+            &cache,
+            "cards.pdf",
+            ThumbnailBucket::Inspector,
+        )
+        .is_err());
+        assert!(resolve_and_get_inbox_office_thumbnail(
+            &session,
+            &cache,
+            "../vault.db",
+            ThumbnailBucket::Inspector,
+        )
+        .is_err());
+        assert!(resolve_and_get_inbox_office_thumbnail(
+            &session,
+            &cache,
+            "missing.pptx",
+            ThumbnailBucket::Inspector,
+        )
+        .is_err());
+        assert_eq!(fake.calls().len(), 2);
     }
 }

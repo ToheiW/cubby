@@ -32,6 +32,8 @@ export interface DesktopShellAdapter {
   openInboxFolderInFinder(): Promise<void>;
   openInboxFileInDefaultApp(relativePath: string): Promise<void>;
   revealInboxFileInFinder(relativePath: string): Promise<void>;
+  getInboxOfficeThumbnailUrl(relativePath: string, bucket: ThumbnailBucket): Promise<string | null>;
+  openInboxQuickLook(relativePath: string, mode?: QuickLookMode): Promise<void>;
 }
 
 export function joinVaultPath(vaultRoot: string, relativePath: string): string {

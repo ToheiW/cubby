@@ -1,5 +1,5 @@
 import type { ThumbnailBucket } from '$lib/adapter/desktopShell';
-import type { Asset } from '$lib/types';
+import type { Asset, InboxItem } from '$lib/types';
 import type { OfficeThumbnailCache } from './officeThumbnailCache.svelte';
 
 export interface OfficeThumbnailLoader {
@@ -47,6 +47,83 @@ export function createOfficeThumbnailLoader(
 
     void cache
       .getThumbnailUrl(currentId, bucket, { sizeBytes: currentSizeBytes })
+      .then((nextUrl) => {
+        if (!cancelled) {
+          hasError = false;
+          url = nextUrl;
+          isLoading = false;
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          hasError = true;
+          url = null;
+          isLoading = false;
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  return {
+    get url() {
+      return url;
+    },
+    get isLoading() {
+      return isLoading;
+    },
+    get hasError() {
+      return hasError;
+    },
+    markImageError() {
+      hasError = true;
+    },
+  };
+}
+
+export function createInboxOfficeThumbnailLoader(
+  cache: OfficeThumbnailCache,
+  bucket: ThumbnailBucket,
+  getItem: () => Pick<InboxItem, 'relativePath' | 'kind' | 'sizeBytes' | 'modifiedAt'>
+): OfficeThumbnailLoader {
+  let url = $state<string | null>(null);
+  let isLoading = $state(false);
+  let hasError = $state(false);
+  let loadedRelativePath: string | null = null;
+
+  $effect(() => {
+    const item = getItem();
+    const currentPath = item.relativePath;
+    const currentKind = item.kind;
+    const currentSizeBytes = item.sizeBytes;
+    const currentModifiedAt = item.modifiedAt;
+    void cache.revision;
+
+    if (!currentPath || currentKind !== 'office') {
+      loadedRelativePath = null;
+      url = null;
+      hasError = false;
+      isLoading = false;
+      return;
+    }
+
+    const isSameItemRefresh = loadedRelativePath === currentPath;
+    loadedRelativePath = currentPath;
+
+    let cancelled = false;
+    if (!isSameItemRefresh) {
+      url = null;
+      hasError = false;
+      isLoading = true;
+    }
+
+    void cache
+      .getInboxThumbnailUrl(currentPath, bucket, {
+        sizeBytes: currentSizeBytes,
+        modifiedAt: currentModifiedAt,
+      })
       .then((nextUrl) => {
         if (!cancelled) {
           hasError = false;
