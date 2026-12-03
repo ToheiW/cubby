@@ -2,6 +2,7 @@ mod asset_groups;
 mod assets;
 mod bundle;
 pub mod config;
+mod inbox;
 mod invariants;
 mod lessons;
 mod migrations;
@@ -31,6 +32,7 @@ pub use assets::{
     ImportAssetsResult, ImportFileAssetsInput, ListAssetsInput, UpdateAssetInput,
 };
 pub use bundle::{BundleExportResult, BundleSizeEstimate, MissingAssetWarning};
+pub use inbox::{InboxItem, VAULT_INBOX_DIRNAME};
 pub use lessons::{
     CreateLessonFromAssetsInput, CreateLessonInput, LessonDetail, LessonSummary, ListLessonsInput,
     UpdateLessonInput,
@@ -48,6 +50,7 @@ pub const VAULT_ASSETS_DIRNAME: &str = "assets";
 pub enum NavSelection {
     #[default]
     All,
+    Inbox,
     Unassigned,
     #[serde(rename_all = "camelCase")]
     Theme {
@@ -114,6 +117,7 @@ pub struct VaultInfo {
     pub theme_count: usize,
     pub lesson_count: usize,
     pub asset_count: usize,
+    pub inbox_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +151,7 @@ impl Vault {
 
         fs::create_dir_all(root)?;
         fs::create_dir_all(root.join(VAULT_ASSETS_DIRNAME))?;
+        fs::create_dir_all(root.join(VAULT_INBOX_DIRNAME))?;
 
         let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let conn = open_connection(&canonical_root.join(VAULT_DB_FILENAME))?;
@@ -170,6 +175,7 @@ impl Vault {
         }
 
         fs::create_dir_all(root.join(VAULT_ASSETS_DIRNAME))?;
+        fs::create_dir_all(root.join(VAULT_INBOX_DIRNAME))?;
         let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let conn = open_connection(&canonical_root.join(VAULT_DB_FILENAME))?;
 
@@ -251,7 +257,10 @@ impl Vault {
         })
     }
 
-    pub fn info(&self) -> Result<VaultInfo, VaultError> {
+    pub(in crate::vault) fn info_with_inbox_count(
+        &self,
+        inbox_count: usize,
+    ) -> Result<VaultInfo, VaultError> {
         let stats = self.stats()?;
         let name = self
             .root
@@ -266,7 +275,13 @@ impl Vault {
             theme_count: stats.theme_count,
             lesson_count: stats.lesson_count,
             asset_count: stats.asset_count,
+            inbox_count,
         })
+    }
+
+    pub fn info(&self) -> Result<VaultInfo, VaultError> {
+        let inbox_count = self.scan_inbox()?.len();
+        self.info_with_inbox_count(inbox_count)
     }
 }
 

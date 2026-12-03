@@ -24,7 +24,7 @@ use crate::vault::lessons::{dedup_ids, escape_like_pattern};
 use crate::vault::tags::{prune_orphan_tags, upsert_tag_in_tx};
 use crate::vault::{LessonDetail, LessonSummary, NavSelection, Tag, Vault, VaultError};
 
-pub(super) use import::split_filename;
+pub(super) use import::{detect_mime_and_kind, split_filename};
 pub use import::{ImportAssetsResult, ImportFileAssetsInput};
 #[cfg(test)]
 pub(super) use import::import_lesson_files;
@@ -672,6 +672,7 @@ impl Vault {
 
         match input.filter {
             NavSelection::All => {}
+            NavSelection::Inbox => return Ok(Vec::new()),
             NavSelection::Unassigned => {
                 conditions.push(
                     "NOT EXISTS (SELECT 1 FROM asset_themes at WHERE at.asset_id = a.id)"
@@ -760,6 +761,7 @@ impl Vault {
         include_groups: bool,
     ) -> Result<Vec<Tag>, VaultError> {
         let (standalone_sql, group_sql, bind_values): (&str, &str, Vec<Value>) = match filter {
+            NavSelection::Inbox => return Ok(Vec::new()),
             NavSelection::All => (
                 "SELECT t.id, t.name, t.created_at
                  FROM tags t

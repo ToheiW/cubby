@@ -123,6 +123,7 @@ describe('VaultStore', () => {
       themeCount: 2,
       lessonCount: 3,
       assetCount: 2,
+      inboxCount: 0,
     });
   });
 
@@ -184,6 +185,7 @@ describe('VaultStore', () => {
       themeCount: 0,
       lessonCount: 0,
       assetCount: 0,
+      inboxCount: 0,
     });
     expect(fs.existsSync(path.join(springVaultPath, 'vault.db'))).toBe(true);
 
@@ -258,6 +260,7 @@ describe('VaultStore', () => {
       themeCount: 2,
       lessonCount: 2,
       assetCount: 1,
+      inboxCount: 0,
     });
     expect(store.navSelection).toEqual({ kind: 'all' });
 

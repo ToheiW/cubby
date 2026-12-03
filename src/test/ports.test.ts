@@ -209,6 +209,39 @@ describe('TauriDesktopShellAdapter', () => {
     ]);
     expect(closedCount).toBe(1);
   });
+
+  it('forwards Inbox folder/file opener and reveal commands and unwraps tauri-specta errors', async () => {
+    let openedFolder = 0;
+    const openedFiles: string[] = [];
+    const revealedFiles: string[] = [];
+
+    const shell = createTauriDesktopShellAdapter({
+      openInboxFolderInFinder: async () => {
+        openedFolder += 1;
+        return { status: 'ok', data: null };
+      },
+      openInboxFileInDefaultApp: async (relativePath) => {
+        if (relativePath.includes('..')) {
+          return { status: 'error', error: 'Inbox file path must stay inside vault/inbox/' };
+        }
+        openedFiles.push(relativePath);
+        return { status: 'ok', data: null };
+      },
+      revealInboxFileInFinder: async (relativePath) => {
+        revealedFiles.push(relativePath);
+        return { status: 'ok', data: null };
+      },
+    });
+
+    await expect(shell.openInboxFolderInFinder()).resolves.toBeUndefined();
+    await expect(shell.openInboxFileInDefaultApp('Winter/card.pdf')).resolves.toBeUndefined();
+    await expect(shell.openInboxFileInDefaultApp('../vault.db')).rejects.toThrow(/vault\/inbox/i);
+    await expect(shell.revealInboxFileInFinder('Winter/card.pdf')).resolves.toBeUndefined();
+
+    expect(openedFolder).toBe(1);
+    expect(openedFiles).toEqual(['Winter/card.pdf']);
+    expect(revealedFiles).toEqual(['Winter/card.pdf']);
+  });
 });
 
 describe('MockDesktopShellAdapter', () => {

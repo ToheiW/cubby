@@ -1,7 +1,9 @@
 <script lang="ts">
   import {
+    FolderOpen,
     FolderPlus,
     Hash,
+    Inbox,
     LayoutGrid,
     List,
     Package,
@@ -16,6 +18,7 @@
     useVaultStore,
   } from '$lib/context/appContext';
   import { useShellModals } from '$lib/context/shellModals';
+  import type { InboxFilterKind } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import {
     getActiveScopeLabel,
@@ -31,6 +34,16 @@
   const bundle = useBundleQueue();
   const assetImport = useAssetImport();
   const shellModals = useShellModals();
+
+  const isInboxView = $derived(!vaultStore.activeLesson && vaultStore.navSelection.kind === 'inbox');
+  const INBOX_FILTER_PILLS: Array<{ value: InboxFilterKind; label: string }> = [
+    { value: 'all', label: 'All' },
+    { value: 'pdf', label: 'PDF' },
+    { value: 'office', label: 'Office' },
+    { value: 'image', label: 'Image' },
+    { value: 'audio', label: 'Audio' },
+    { value: 'other', label: 'Other' },
+  ];
 
   const sectionHeading = $derived(
     getSectionHeading(vaultStore.navSelection, vaultStore.activeTheme)
@@ -56,6 +69,18 @@
     }
   }
 
+  function handleInboxSearchInput(event: Event) {
+    const value = (event.currentTarget as HTMLInputElement).value;
+    vaultStore.setInboxSearchQuery(value);
+  }
+
+  function handleInboxSearchKeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape' && vaultStore.inboxSearchQuery.length > 0) {
+      event.preventDefault();
+      vaultStore.clearInboxSearch();
+    }
+  }
+
   function openNewTextAssetFromAssetsTab() {
     const initialThemeIds =
       vaultStore.navSelection.kind === 'theme' ? [vaultStore.navSelection.themeId] : [];
@@ -73,6 +98,98 @@
 </script>
 
 <!-- Top bar -->
+{#if isInboxView}
+  <header
+    class="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-6"
+  >
+    <div class="flex min-w-0 items-center gap-2.5">
+      <span
+        class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600"
+      >
+        <Inbox class="h-4 w-4" />
+      </span>
+      <h1 class="truncate text-base font-semibold tracking-tight text-slate-900">
+        {sectionHeading}
+      </h1>
+      <span class="hidden text-xs text-slate-400 sm:inline">
+        {#if vaultStore.hasActiveInboxFilters}
+          ({vaultStore.filteredInboxItems.length} of {vaultStore.inboxItems.length})
+        {:else}
+          ({vaultStore.inboxItems.length} {vaultStore.inboxItems.length === 1 ? 'file' : 'files'})
+        {/if}
+      </span>
+    </div>
+
+    <div class="flex shrink-0 items-center gap-2.5">
+      <!-- Inbox search input (filename & subfolder path) -->
+      <div class="relative flex w-56 items-center sm:w-72">
+        <Search
+          class="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400"
+          aria-hidden="true"
+        />
+        <input
+          type="search"
+          aria-label="Search Inbox"
+          placeholder="Search filenames or folders…"
+          value={vaultStore.inboxSearchQuery}
+          oninput={handleInboxSearchInput}
+          onkeydown={handleInboxSearchKeydown}
+          class="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-7 text-xs text-slate-900 placeholder:text-slate-400 transition focus:border-slate-400 focus:bg-white focus:outline-none"
+        />
+        {#if vaultStore.inboxSearchQuery.length > 0}
+          <button
+            type="button"
+            aria-label="Clear Inbox search"
+            title="Clear search"
+            onclick={() => vaultStore.clearInboxSearch()}
+            class="absolute right-1.5 rounded p-0.5 text-slate-400 transition hover:bg-slate-200/70 hover:text-slate-700"
+          >
+            <X class="h-3.5 w-3.5" />
+          </button>
+        {/if}
+      </div>
+
+      <button
+        type="button"
+        onclick={() => void vaultStore.openInboxFolderInFinder()}
+        class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
+      >
+        <FolderOpen class="h-3.5 w-3.5 text-slate-400" />
+        <span>Open Folder in Finder</span>
+      </button>
+    </div>
+  </header>
+
+  <div
+    class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white/80 px-6 py-2"
+  >
+    <div role="group" aria-label="Filter Inbox by file type" class="flex flex-wrap items-center gap-1.5">
+      {#each INBOX_FILTER_PILLS as pill (pill.value)}
+        {@const active = vaultStore.inboxFilterKind === pill.value}
+        <button
+          type="button"
+          aria-pressed={active}
+          onclick={() => vaultStore.setInboxFilterKind(pill.value)}
+          class="rounded-md px-2.5 py-1 text-xs font-medium transition {active
+            ? 'bg-slate-900 text-white shadow-2xs'
+            : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 hover:text-slate-900'}"
+        >
+          {pill.label}
+        </button>
+      {/each}
+    </div>
+
+    {#if vaultStore.hasActiveInboxFilters}
+      <button
+        type="button"
+        onclick={() => vaultStore.clearInboxFilters()}
+        class="text-xs font-medium text-slate-500 transition hover:text-slate-900"
+      >
+        Clear filters
+      </button>
+    {/if}
+  </div>
+{:else}
 <header
   class="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-6"
 >
@@ -312,4 +429,5 @@
     onToggleUnused={() => vaultStore.toggleAssetUnusedOnly()}
     onClearFilters={() => vaultStore.clearAssetFilters()}
   />
+{/if}
 {/if}

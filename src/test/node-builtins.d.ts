@@ -36,6 +36,7 @@ declare module 'node:fs' {
     isDirectory(): boolean;
   }
   export function existsSync(path: string): boolean;
+  export function mkdirSync(path: string, options?: { recursive?: boolean }): string | undefined;
   export function statSync(path: string): Stats;
   export function readFileSync(path: string): Uint8Array;
   export function readFileSync(path: string, encoding: 'utf8'): string;
@@ -45,6 +46,7 @@ declare module 'node:fs' {
   export function utimesSync(path: string, atime: number | Date, mtime: number | Date): void;
   export default {
     existsSync,
+    mkdirSync,
     statSync,
     readFileSync,
     readdirSync,

@@ -2,6 +2,7 @@
   import {
     BookOpen,
     ChevronDown,
+    CircleDashed,
     FolderOpen,
     FolderPlus,
     Inbox,
@@ -124,6 +125,29 @@
     <div class="space-y-0.5">
       <button
         type="button"
+        aria-current={vaultStore.navSelection.kind === 'inbox' ? 'page' : undefined}
+        onclick={() => void vaultStore.selectNav({ kind: 'inbox' })}
+        class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-sm font-medium transition {vaultStore
+          .navSelection.kind === 'inbox'
+          ? 'bg-white/10 text-white'
+          : 'text-slate-300 hover:bg-white/5 hover:text-white'}"
+      >
+        <span class="flex min-w-0 items-center gap-2.5">
+          <Inbox class="h-4 w-4 shrink-0 text-slate-400" />
+          <span class="truncate">Inbox</span>
+        </span>
+        {#if (vaultStore.activeVault?.inboxCount ?? 0) > 0}
+          <span
+            data-testid="inbox-count-badge"
+            class="inline-flex min-w-[20px] items-center justify-center rounded-full bg-emerald-500 px-1.5 py-0.5 text-[11px] font-bold leading-none text-white"
+          >
+            {vaultStore.activeVault?.inboxCount}
+          </span>
+        {/if}
+      </button>
+
+      <button
+        type="button"
         aria-current={vaultStore.navSelection.kind === 'all' ? 'page' : undefined}
         onclick={() => void vaultStore.selectNav({ kind: 'all' })}
         class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition {vaultStore
@@ -144,7 +168,7 @@
           ? 'bg-white/10 text-white'
           : 'text-slate-300 hover:bg-white/5 hover:text-white'}"
       >
-        <Inbox class="h-4 w-4 text-slate-400" />
+        <CircleDashed class="h-4 w-4 text-slate-400" />
         <span>Unassigned</span>
       </button>
     </div>

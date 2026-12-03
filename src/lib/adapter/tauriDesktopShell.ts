@@ -26,6 +26,9 @@ export interface TauriDesktopShellDeps {
   openAssetInDefaultApp?: (assetId: string) => Promise<Result<null, string>>;
   revealAssetInFinder?: (assetId: string) => Promise<Result<null, string>>;
   revealItemInDir?: (filePath: string) => Promise<void>;
+  openInboxFolderInFinder?: () => Promise<Result<null, string>>;
+  openInboxFileInDefaultApp?: (relativePath: string) => Promise<Result<null, string>>;
+  revealInboxFileInFinder?: (relativePath: string) => Promise<Result<null, string>>;
 }
 
 export function createTauriDesktopShellAdapter(
@@ -39,6 +42,9 @@ export function createTauriDesktopShellAdapter(
   const openAsset = deps.openAssetInDefaultApp ?? commands.openAssetInDefaultApp;
   const revealAsset = deps.revealAssetInFinder ?? commands.revealAssetInFinder;
   const revealPath = deps.revealItemInDir ?? tauriRevealItemInDir;
+  const openInboxFolder = deps.openInboxFolderInFinder ?? commands.openInboxFolderInFinder;
+  const openInboxFile = deps.openInboxFileInDefaultApp ?? commands.openInboxFileInDefaultApp;
+  const revealInboxFile = deps.revealInboxFileInFinder ?? commands.revealInboxFileInFinder;
 
   return {
     async pickFolder(options?: PickFolderOptions): Promise<string | null> {
@@ -119,6 +125,18 @@ export function createTauriDesktopShellAdapter(
 
     async revealPathInFinder(filePath: string): Promise<void> {
       await revealPath(filePath);
+    },
+
+    async openInboxFolderInFinder(): Promise<void> {
+      unwrapSpectaResult(await openInboxFolder());
+    },
+
+    async openInboxFileInDefaultApp(relativePath: string): Promise<void> {
+      unwrapSpectaResult(await openInboxFile(relativePath));
+    },
+
+    async revealInboxFileInFinder(relativePath: string): Promise<void> {
+      unwrapSpectaResult(await revealInboxFile(relativePath));
     },
   };
 }

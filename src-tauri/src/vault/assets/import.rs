@@ -49,7 +49,7 @@ pub(in crate::vault) fn split_filename(filename: &str) -> (&str, Option<&str>) {
     (filename, None)
 }
 
-fn detect_mime_and_kind(filename: &str) -> (&'static str, AssetKind) {
+pub(in crate::vault) fn detect_mime_and_kind(filename: &str) -> (&'static str, AssetKind) {
     let ext = Path::new(filename)
         .extension()
         .and_then(|e| e.to_str())

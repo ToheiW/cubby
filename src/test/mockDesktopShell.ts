@@ -46,6 +46,9 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
   private readonly openedAssetIds: string[] = [];
   private readonly revealedAssetIds: string[] = [];
   private readonly revealedPaths: string[] = [];
+  private openInboxFolderCount = 0;
+  private readonly openedInboxPaths: string[] = [];
+  private readonly revealedInboxPaths: string[] = [];
   private readonly quickLookCalls: QuickLookCall[] = [];
   private quickLookCloseCount = 0;
   private readonly officeThumbnailCalls: OfficeThumbnailCall[] = [];
@@ -136,6 +139,18 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     return [...this.revealedPaths];
   }
 
+  getOpenInboxFolderCount(): number {
+    return this.openInboxFolderCount;
+  }
+
+  getOpenedInboxPaths(): string[] {
+    return [...this.openedInboxPaths];
+  }
+
+  getRevealedInboxPaths(): string[] {
+    return [...this.revealedInboxPaths];
+  }
+
   getQuickLookCalls(): QuickLookCall[] {
     return this.quickLookCalls.map((call) => ({ ...call }));
   }
@@ -156,6 +171,9 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     this.openedAssetIds.length = 0;
     this.revealedAssetIds.length = 0;
     this.revealedPaths.length = 0;
+    this.openInboxFolderCount = 0;
+    this.openedInboxPaths.length = 0;
+    this.revealedInboxPaths.length = 0;
     this.quickLookCalls.length = 0;
     this.quickLookCloseCount = 0;
     this.officeThumbnailCalls.length = 0;
@@ -247,5 +265,17 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
       throw new Error(this.revealPathError);
     }
     this.revealedPaths.push(filePath);
+  }
+
+  async openInboxFolderInFinder(): Promise<void> {
+    this.openInboxFolderCount += 1;
+  }
+
+  async openInboxFileInDefaultApp(relativePath: string): Promise<void> {
+    this.openedInboxPaths.push(relativePath);
+  }
+
+  async revealInboxFileInFinder(relativePath: string): Promise<void> {
+    this.revealedInboxPaths.push(relativePath);
   }
 }
