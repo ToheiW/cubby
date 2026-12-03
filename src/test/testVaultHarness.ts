@@ -106,6 +106,7 @@ export interface TestVaultContext {
   ): Promise<string>;
   unlinkAssetFile(asset: Asset): Promise<void>;
   trashedPaths(): Promise<string[]>;
+  trashedBatches(): Promise<string[][]>;
 }
 
 function resolveThemeIds(
@@ -354,6 +355,9 @@ export async function createTestVault(
     },
     trashedPaths(): Promise<string[]> {
       return bridge.trashedPaths();
+    },
+    trashedBatches(): Promise<string[][]> {
+      return bridge.trashedBatches();
     },
   };
 }

@@ -5,30 +5,81 @@
 #import <QuickLookThumbnailing/QuickLookThumbnailing.h>
 #import <Quartz/Quartz.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 static const int32_t LV_QL_STATUS_OK = 0;
 static const int32_t LV_QL_STATUS_UNAVAILABLE = 1;
 static const int32_t LV_QL_STATUS_ERROR = 2;
+static const int32_t LV_QL_STATUS_TIMEOUT = 3;
+static const int32_t LV_QL_STATUS_CANCELLED = 4;
 
 static const int32_t LV_QL_MODE_OPEN = 0;
 static const int32_t LV_QL_MODE_TOGGLE = 1;
 static const int32_t LV_QL_MODE_SYNC = 2;
 
 @interface LVThumbnailWaitState : NSObject
-@property (nonatomic) BOOL timedOut;
+@property (nonatomic) BOOL finished;
+@property (nonatomic) BOOL cancelled;
 @property (nonatomic) int32_t status;
 @property (nonatomic) uint8_t *bytes;
 @property (nonatomic) size_t length;
+@property (nonatomic, strong, nullable) QLThumbnailGenerationRequest *request;
+@property (nonatomic, strong, nullable) dispatch_semaphore_t semaphore;
 @end
 
 @implementation LVThumbnailWaitState
 @end
 
-int32_t lv_ql_generate_thumbnail_png(
+static NSObject *lv_inbox_thumbnail_lock(void) {
+    static NSObject *lock = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        lock = [[NSObject alloc] init];
+    });
+    return lock;
+}
+
+static LVThumbnailWaitState *g_active_inbox_thumbnail = nil;
+
+static void lv_cancel_wait_state(LVThumbnailWaitState * _Nullable prev) {
+    if (prev == nil) {
+        return;
+    }
+    QLThumbnailGenerationRequest *req = nil;
+    dispatch_semaphore_t sem = nil;
+    @synchronized (prev) {
+        if (!prev.finished && !prev.cancelled) {
+            prev.cancelled = YES;
+            prev.status = LV_QL_STATUS_CANCELLED;
+            req = prev.request;
+            sem = prev.semaphore;
+        }
+    }
+    if (req != nil) {
+        [[QLThumbnailGenerator sharedGenerator] cancelRequest:req];
+    }
+    if (sem != nil) {
+        dispatch_semaphore_signal(sem);
+    }
+}
+
+void lv_ql_cancel_inbox_thumbnail(void) {
+    @autoreleasepool {
+        LVThumbnailWaitState *prev = nil;
+        @synchronized (lv_inbox_thumbnail_lock()) {
+            prev = g_active_inbox_thumbnail;
+            g_active_inbox_thumbnail = nil;
+        }
+        lv_cancel_wait_state(prev);
+    }
+}
+
+int32_t lv_ql_generate_thumbnail_png_ex(
     const char *path_utf8,
     uint32_t max_pixel_size,
+    int32_t is_inbox,
     uint8_t **out_data,
     size_t *out_len
 ) {
@@ -62,10 +113,22 @@ int32_t lv_ql_generate_thumbnail_png(
 
         dispatch_semaphore_t sem = dispatch_semaphore_create(0);
         LVThumbnailWaitState *state = [[LVThumbnailWaitState alloc] init];
-        state.timedOut = NO;
+        state.finished = NO;
+        state.cancelled = NO;
         state.status = LV_QL_STATUS_UNAVAILABLE;
         state.bytes = NULL;
         state.length = 0;
+        state.request = request;
+        state.semaphore = sem;
+
+        if (is_inbox != 0) {
+            LVThumbnailWaitState *prev = nil;
+            @synchronized (lv_inbox_thumbnail_lock()) {
+                prev = g_active_inbox_thumbnail;
+                g_active_inbox_thumbnail = state;
+            }
+            lv_cancel_wait_state(prev);
+        }
 
         [[QLThumbnailGenerator sharedGenerator]
             generateBestRepresentationForRequest:request
@@ -77,6 +140,17 @@ int32_t lv_ql_generate_thumbnail_png(
                 int32_t localStatus = LV_QL_STATUS_UNAVAILABLE;
                 uint8_t *localBytes = NULL;
                 size_t localLen = 0;
+
+                if (error != nil) {
+                    fprintf(
+                        stderr,
+                        "[QuickLookThumbnail] error for %s: domain=%s code=%ld desc=%s\n",
+                        pathStr.UTF8String,
+                        error.domain ? error.domain.UTF8String : "unknown",
+                        (long)error.code,
+                        error.localizedDescription ? error.localizedDescription.UTF8String : ""
+                    );
+                }
 
                 // Strictly reject generic Finder icons — accept only real content thumbnails.
                 if (error == nil &&
@@ -120,7 +194,7 @@ int32_t lv_ql_generate_thumbnail_png(
                 }
 
                 @synchronized (state) {
-                    if (state.timedOut) {
+                    if (state.finished || state.cancelled) {
                         if (localBytes != NULL) {
                             free(localBytes);
                         }
@@ -128,6 +202,7 @@ int32_t lv_ql_generate_thumbnail_png(
                         state.status = localStatus;
                         state.bytes = localBytes;
                         state.length = localLen;
+                        state.finished = YES;
                     }
                 }
 
@@ -138,20 +213,42 @@ int32_t lv_ql_generate_thumbnail_png(
         dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_SEC));
         long waitResult = dispatch_semaphore_wait(sem, deadline);
 
+        if (is_inbox != 0) {
+            @synchronized (lv_inbox_thumbnail_lock()) {
+                if (g_active_inbox_thumbnail == state) {
+                    g_active_inbox_thumbnail = nil;
+                }
+            }
+        }
+
         if (waitResult != 0) {
             [[QLThumbnailGenerator sharedGenerator] cancelRequest:request];
+            fprintf(
+                stderr,
+                "[QuickLookThumbnail] timed out after 15s for %s\n",
+                pathStr.UTF8String
+            );
             @synchronized (state) {
-                state.timedOut = YES;
+                state.finished = YES;
                 if (state.bytes != NULL) {
                     free(state.bytes);
                     state.bytes = NULL;
                     state.length = 0;
                 }
+                return state.cancelled ? LV_QL_STATUS_CANCELLED : LV_QL_STATUS_TIMEOUT;
             }
-            return LV_QL_STATUS_UNAVAILABLE;
         }
 
         @synchronized (state) {
+            state.finished = YES;
+            if (state.cancelled) {
+                if (state.bytes != NULL) {
+                    free(state.bytes);
+                    state.bytes = NULL;
+                    state.length = 0;
+                }
+                return LV_QL_STATUS_CANCELLED;
+            }
             if (state.status == LV_QL_STATUS_OK && state.bytes != NULL && state.length > 0) {
                 *out_data = state.bytes;
                 *out_len = state.length;
@@ -167,6 +264,15 @@ int32_t lv_ql_generate_thumbnail_png(
             return state.status;
         }
     }
+}
+
+int32_t lv_ql_generate_thumbnail_png(
+    const char *path_utf8,
+    uint32_t max_pixel_size,
+    uint8_t **out_data,
+    size_t *out_len
+) {
+    return lv_ql_generate_thumbnail_png_ex(path_utf8, max_pixel_size, 0, out_data, out_len);
 }
 
 void lv_ql_free_buffer(uint8_t *data) {

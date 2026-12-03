@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager};
 
 use crate::session::VaultSession;
 use crate::tauri_cmd::thumbnails::{QuickLookThumbnailer, ThumbnailError};
@@ -43,14 +43,18 @@ mod macos_ffi {
 
     const LV_QL_STATUS_OK: i32 = 0;
     const LV_QL_STATUS_UNAVAILABLE: i32 = 1;
+    const LV_QL_STATUS_TIMEOUT: i32 = 3;
+    const LV_QL_STATUS_CANCELLED: i32 = 4;
 
     extern "C" {
-        fn lv_ql_generate_thumbnail_png(
+        fn lv_ql_generate_thumbnail_png_ex(
             path_utf8: *const std::ffi::c_char,
             max_pixel_size: u32,
+            is_inbox: i32,
             out_data: *mut *mut u8,
             out_len: *mut usize,
         ) -> i32;
+        fn lv_ql_cancel_inbox_thumbnail();
         fn lv_ql_free_buffer(data: *mut u8);
         fn lv_ql_open_preview_panel(path_utf8: *const std::ffi::c_char, mode: i32) -> i32;
         fn lv_ql_close_preview_panel();
@@ -78,7 +82,17 @@ mod macos_ffi {
         unsafe { lv_ql_close_preview_panel() };
     }
 
-    pub fn generate_png(path: &Path, max_pixel_size: u32) -> Result<Vec<u8>, ThumbnailError> {
+    pub fn cancel_inbox_thumbnail() {
+        // SAFETY: `lv_ql_cancel_inbox_thumbnail` synchronizes access to the active inbox request
+        // and safely cancels/signals it if one is in flight.
+        unsafe { lv_ql_cancel_inbox_thumbnail() };
+    }
+
+    pub fn generate_png(
+        path: &Path,
+        max_pixel_size: u32,
+        is_inbox: bool,
+    ) -> Result<Vec<u8>, ThumbnailError> {
         let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
             ThumbnailError::Unavailable("Asset path contains interior NUL byte".to_string())
         })?;
@@ -87,13 +101,14 @@ mod macos_ffi {
         let mut data_len: usize = 0;
 
         // SAFETY: `c_path` is a valid NUL-terminated UTF-8 path; `out_data` and `out_len` are
-        // valid stack out-pointers. When status is `LV_QL_STATUS_OK`, `lv_ql_generate_thumbnail_png`
-        // allocates a heap buffer of `data_len` bytes that we copy and immediately release via
-        // `lv_ql_free_buffer`.
+        // valid stack out-pointers. When status is `LV_QL_STATUS_OK`,
+        // `lv_ql_generate_thumbnail_png_ex` allocates a heap buffer of `data_len` bytes that we
+        // copy and immediately release via `lv_ql_free_buffer`.
         let status = unsafe {
-            lv_ql_generate_thumbnail_png(
+            lv_ql_generate_thumbnail_png_ex(
                 c_path.as_ptr(),
                 max_pixel_size,
+                if is_inbox { 1 } else { 0 },
                 &mut data_ptr,
                 &mut data_len,
             )
@@ -120,6 +135,16 @@ mod macos_ffi {
                     "Quick Look content thumbnail unavailable for {}",
                     path.display()
                 )))
+            } else if status == LV_QL_STATUS_TIMEOUT {
+                Err(ThumbnailError::GenerationFailed(format!(
+                    "Quick Look thumbnail timed out for {}",
+                    path.display()
+                )))
+            } else if status == LV_QL_STATUS_CANCELLED {
+                Err(ThumbnailError::GenerationFailed(format!(
+                    "Quick Look thumbnail superseded for {}",
+                    path.display()
+                )))
             } else {
                 Err(ThumbnailError::GenerationFailed(format!(
                     "Quick Look thumbnail encoding failed for {} (status {status})",
@@ -134,7 +159,7 @@ impl QuickLookThumbnailer for MacOsQuickLookThumbnailer {
     fn generate_png(&self, path: &Path, max_pixel_size: u32) -> Result<Vec<u8>, ThumbnailError> {
         #[cfg(target_os = "macos")]
         {
-            macos_ffi::generate_png(path, max_pixel_size)
+            macos_ffi::generate_png(path, max_pixel_size, false)
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -142,6 +167,31 @@ impl QuickLookThumbnailer for MacOsQuickLookThumbnailer {
             Err(ThumbnailError::Unavailable(
                 "Quick Look thumbnails are only available on macOS".to_string(),
             ))
+        }
+    }
+
+    fn generate_inbox_png(
+        &self,
+        path: &Path,
+        max_pixel_size: u32,
+    ) -> Result<Vec<u8>, ThumbnailError> {
+        #[cfg(target_os = "macos")]
+        {
+            macos_ffi::generate_png(path, max_pixel_size, true)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (path, max_pixel_size);
+            Err(ThumbnailError::Unavailable(
+                "Quick Look thumbnails are only available on macOS".to_string(),
+            ))
+        }
+    }
+
+    fn cancel_inbox_generation(&self) {
+        #[cfg(target_os = "macos")]
+        {
+            macos_ffi::cancel_inbox_thumbnail();
         }
     }
 }
@@ -196,25 +246,33 @@ fn close_preview_panel_now() {
 
 #[tauri::command]
 #[specta::specta]
-pub fn open_asset_quick_look(
+pub async fn open_asset_quick_look(
     app: AppHandle,
-    session: State<'_, VaultSession>,
     asset_id: String,
     mode: QuickLookMode,
 ) -> Result<(), String> {
-    let path = resolve_quick_look_path(&session, &asset_id)?;
+    let app_for_task = app.clone();
+    let path = super::run_vault_blocking(move || {
+        let session = app_for_task.state::<VaultSession>();
+        resolve_quick_look_path(&session, &asset_id)
+    })
+    .await?;
     dispatch_open_preview_panel(app, path, mode)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn open_inbox_quick_look(
+pub async fn open_inbox_quick_look(
     app: AppHandle,
-    session: State<'_, VaultSession>,
     relative_path: String,
     mode: QuickLookMode,
 ) -> Result<(), String> {
-    let path = resolve_inbox_quick_look_path(&session, &relative_path)?;
+    let app_for_task = app.clone();
+    let path = super::run_vault_blocking(move || {
+        let session = app_for_task.state::<VaultSession>();
+        resolve_inbox_quick_look_path(&session, &relative_path)
+    })
+    .await?;
     dispatch_open_preview_panel(app, path, mode)
 }
 

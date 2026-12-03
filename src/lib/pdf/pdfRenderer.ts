@@ -90,7 +90,27 @@ async function loadPdfJs(): Promise<PdfJsModule> {
   return pdfjsPromise;
 }
 
+interface CanvasRenderJob {
+  cancelled: boolean;
+  cancelActiveTask: (() => void) | null;
+  settled: Promise<void>;
+}
+
+function isRenderingCancelledError(err: unknown, pdfjs: PdfJsModule): boolean {
+  if (err instanceof pdfjs.RenderingCancelledException) {
+    return true;
+  }
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'name' in err &&
+    (err as { name?: unknown }).name === 'RenderingCancelledException'
+  );
+}
+
 export function createPdfJsRenderer(): PdfRenderer {
+  const activeCanvasJobs = new WeakMap<HTMLCanvasElement, CanvasRenderJob>();
+
   const raw: PdfRenderer = {
     async renderThumbnail(url: string, maxWidth = DEFAULT_THUMBNAIL_WIDTH): Promise<string> {
       const pdfjs = await loadPdfJs();
@@ -139,30 +159,96 @@ export function createPdfJsRenderer(): PdfRenderer {
       canvas: HTMLCanvasElement,
       scale = DEFAULT_PREVIEW_SCALE
     ): Promise<PdfPageDimensions> {
-      const pdfjs = await loadPdfJs();
-      const loadingTask = pdfjs.getDocument({ url });
-      const pdf = await loadingTask.promise;
-      try {
-        const clampedPage = Math.max(1, Math.min(pageNumber, pdf.numPages));
-        const page = await pdf.getPage(clampedPage);
-        const viewport = page.getViewport({ scale });
+      const previousJob = activeCanvasJobs.get(canvas);
+      const job: CanvasRenderJob = {
+        cancelled: false,
+        cancelActiveTask: null,
+        settled: Promise.resolve(),
+      };
 
-        canvas.width = Math.max(1, Math.floor(viewport.width));
-        canvas.height = Math.max(1, Math.floor(viewport.height));
-        const context = canvas.getContext('2d');
-        if (!context) {
-          throw new Error('Could not acquire 2D canvas context for PDF preview.');
+      if (previousJob) {
+        previousJob.cancelled = true;
+        previousJob.cancelActiveTask?.();
+      }
+
+      const run = (async (): Promise<PdfPageDimensions> => {
+        if (previousJob) {
+          await previousJob.settled;
+        }
+        if (job.cancelled) {
+          return { width: canvas.width, height: canvas.height };
         }
 
-        await page.render({
-          canvas,
-          canvasContext: context,
-          viewport,
-        }).promise;
+        const pdfjs = await loadPdfJs();
+        if (job.cancelled) {
+          return { width: canvas.width, height: canvas.height };
+        }
 
-        return { width: canvas.width, height: canvas.height };
+        const loadingTask = pdfjs.getDocument({ url });
+        try {
+          const pdf = await loadingTask.promise;
+          if (job.cancelled) {
+            return { width: canvas.width, height: canvas.height };
+          }
+
+          const clampedPage = Math.max(1, Math.min(pageNumber, pdf.numPages));
+          const page = await pdf.getPage(clampedPage);
+          if (job.cancelled) {
+            return { width: canvas.width, height: canvas.height };
+          }
+
+          const viewport = page.getViewport({ scale });
+
+          canvas.width = Math.max(1, Math.floor(viewport.width));
+          canvas.height = Math.max(1, Math.floor(viewport.height));
+          const context = canvas.getContext('2d');
+          if (!context) {
+            throw new Error('Could not acquire 2D canvas context for PDF preview.');
+          }
+
+          const renderTask = page.render({
+            canvas,
+            canvasContext: context,
+            viewport,
+          });
+          job.cancelActiveTask = () => {
+            renderTask.cancel();
+          };
+
+          try {
+            await renderTask.promise;
+          } catch (err) {
+            if (job.cancelled || isRenderingCancelledError(err, pdfjs)) {
+              return { width: canvas.width, height: canvas.height };
+            }
+            throw err;
+          } finally {
+            job.cancelActiveTask = null;
+          }
+
+          return { width: canvas.width, height: canvas.height };
+        } catch (err) {
+          if (job.cancelled) {
+            return { width: canvas.width, height: canvas.height };
+          }
+          throw err;
+        } finally {
+          await loadingTask.destroy().catch(() => {});
+        }
+      })();
+
+      job.settled = run.then(
+        () => {},
+        () => {}
+      );
+      activeCanvasJobs.set(canvas, job);
+
+      try {
+        return await run;
       } finally {
-        await loadingTask.destroy();
+        if (activeCanvasJobs.get(canvas) === job) {
+          activeCanvasJobs.delete(canvas);
+        }
       }
     },
 

@@ -287,4 +287,42 @@ describe('Vault Inbox — Office Quick Look previews & native Quick Look panel',
       nowSpy.mockRestore();
     }
   });
+
+  it('offers Retry preview on transient Office thumbnail timeout and recovers without caching failure', async () => {
+    const user = userEvent.setup();
+    let shouldFail = true;
+    let attempts = 0;
+    const ctx = await renderApp(App, {
+      vaultName: 'InboxRetryPreviewVault',
+      shellOptions: {
+        inboxOfficeThumbnailResolver: async (relativePath, bucket) => {
+          attempts += 1;
+          if (shouldFail) {
+            throw new Error(`Quick Look thumbnail timed out for ${relativePath}`);
+          }
+          return `asset://localhost/cache/inbox__${encodeURIComponent(relativePath)}__${bucket}__ok.png`;
+        },
+      },
+    });
+    const vaultRoot = ctx.vaultInfo!.path;
+    writeInboxFile(vaultRoot, 'Animals/Animal Sorting.docx', 'docx-bytes');
+
+    ctx.shell.emitInboxChanged();
+    await waitFor(() => {
+      expect(screen.getByTestId('inbox-count-badge')).toHaveTextContent('1');
+    });
+
+    const nav = screen.getByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /inbox/i }));
+    const preview = await screen.findByTestId('inbox-preview-pane');
+
+    const retryBtn = await within(preview).findByRole('button', { name: /retry preview/i });
+    const attemptsBeforeRetry = attempts;
+    shouldFail = false;
+    await user.click(retryBtn);
+
+    const img = await within(preview).findByRole('img', { name: 'Animal Sorting.docx' });
+    expect(img.getAttribute('src')).toContain('__ok.png');
+    expect(attempts).toBe(attemptsBeforeRetry + 1);
+  });
 });

@@ -417,10 +417,9 @@ impl Vault {
         }
 
         let inbox_dir = self.inbox_dir();
-        let mut trashed_count = 0usize;
-        for full_path in resolved_paths {
-            self.trash.trash_path(&full_path)?;
-            trashed_count += 1;
+        let trashed_count = resolved_paths.len();
+        self.trash.trash_paths(&resolved_paths)?;
+        for full_path in &resolved_paths {
             if let Some(parent) = full_path.parent() {
                 prune_empty_inbox_ancestors(&inbox_dir, parent);
             }

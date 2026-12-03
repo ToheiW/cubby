@@ -80,6 +80,9 @@ describe('Inbox in-app intake and macOS Dock drops (real Rust stdio bridge)', ()
     });
     expect(fs.existsSync(collidingFile)).toBe(false);
     expect(fs.existsSync(externalFolder)).toBe(false);
+    const batches = await ctx.trashedBatches();
+    expect(batches).toHaveLength(2);
+    expect(batches[1]).toHaveLength(2);
     expect(
       fs.existsSync(
         path.join(ctx.vaultInfo!.path, 'inbox', 'Teachers', 'Winter', 'Crafts', 'snowflake.png')

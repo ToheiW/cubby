@@ -34,6 +34,7 @@ enum HarnessCommand {
         export_date: Option<String>,
     },
     TrashedPaths,
+    TrashedBatches,
     #[serde(rename_all = "camelCase")]
     CreateSparseFile {
         path: String,
@@ -88,6 +89,7 @@ struct SparseFileInfo {
 enum HarnessReply {
     ResetSession { data: SessionPaths },
     TrashedPaths { data: Vec<String> },
+    TrashedBatches { data: Vec<Vec<String>> },
     CreateSparseFile { data: SparseFileInfo },
     UnlinkVaultFile { data: () },
     SetLastVaultPath { data: String },
@@ -277,6 +279,14 @@ impl BridgeState {
             .map(|p| path_to_string(&p))
             .collect()
     }
+
+    fn trashed_batches(&self) -> Vec<Vec<String>> {
+        self.trash
+            .trashed_batches()
+            .into_iter()
+            .map(|batch| batch.into_iter().map(|p| path_to_string(&p)).collect())
+            .collect()
+    }
 }
 
 fn resolve_under(base: &Path, raw: &str) -> PathBuf {
@@ -343,6 +353,9 @@ fn execute_harness(state: &mut BridgeState, cmd: HarnessCommand) -> Result<Harne
         }
         HarnessCommand::TrashedPaths => Ok(HarnessReply::TrashedPaths {
             data: state.trashed_paths(),
+        }),
+        HarnessCommand::TrashedBatches => Ok(HarnessReply::TrashedBatches {
+            data: state.trashed_batches(),
         }),
         HarnessCommand::CreateSparseFile {
             path,

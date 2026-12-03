@@ -47,6 +47,7 @@
   let quickLookActive = false;
   let syncedQuickLookPath: string | null = null;
 
+  const itemKind = $derived(item.kind);
   const fileUrl = $derived(vaultStore.resolveInboxItemUrl(item.relativePath));
   const officeMeta = $derived(
     getOfficeFormatMeta({
@@ -165,7 +166,7 @@
   // Load PDF page count when active Inbox item is a PDF
   $effect(() => {
     const url = fileUrl;
-    const kind = item.kind;
+    const kind = itemKind;
 
     currentPage = 1;
     totalPages = 0;
@@ -206,7 +207,7 @@
     const page = currentPage;
     const pages = totalPages;
 
-    if (item.kind !== 'pdf' || !url || !canvas || pages === 0) {
+    if (itemKind !== 'pdf' || !url || !canvas || pages === 0) {
       return;
     }
 
@@ -420,6 +421,15 @@
             Inline thumbnail preview isn&rsquo;t available for this {officeMeta.badgeLabel}
             document. Use Quick Look or Open in Default App to view or edit it.
           </p>
+          {#if officePreview.hasError}
+            <button
+              type="button"
+              onclick={() => officePreview.retry()}
+              class="inline-flex items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
+            >
+              Retry preview
+            </button>
+          {/if}
         </div>
       {/if}
     {:else}

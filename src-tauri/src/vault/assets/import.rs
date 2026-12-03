@@ -314,12 +314,13 @@ impl Vault {
         }
 
         if input.move_originals {
-            let mut trashed_original_count = 0usize;
-            for orig_path in &external_originals {
-                if orig_path.exists() {
-                    self.trash.trash_path(orig_path)?;
-                    trashed_original_count += 1;
-                }
+            let paths_to_trash: Vec<PathBuf> = external_originals
+                .into_iter()
+                .filter(|orig_path| orig_path.exists())
+                .collect();
+            let trashed_original_count = paths_to_trash.len();
+            if !paths_to_trash.is_empty() {
+                self.trash.trash_paths(&paths_to_trash)?;
             }
             Ok(ImportAssetsResult {
                 assets: created_assets,
@@ -343,36 +344,48 @@ impl Vault {
     }
 
     pub fn trash_original_files(&self, paths: &[PathBuf]) -> Result<usize, VaultError> {
-        let mut trashed_count = 0usize;
+        if paths.is_empty() {
+            return Ok(0);
+        }
 
-        for raw_path in paths {
-            let normalized = normalize_path(raw_path);
+        let mut normalized_pairs = Vec::with_capacity(paths.len());
+        let mut paths_to_trash = Vec::with_capacity(paths.len());
+        let mut seen = HashSet::with_capacity(paths.len());
 
-            // Never allow trashing anything inside the Vault via this command
-            if normalized.starts_with(&self.root) {
-                return Err(VaultError::UnverifiedTrashPath(raw_path.clone()));
+        {
+            let guard = self
+                .verified_import_originals
+                .lock()
+                .expect("verified originals mutex");
+
+            for raw_path in paths {
+                let normalized = normalize_path(raw_path);
+
+                // Never allow trashing anything inside the Vault via this command
+                if normalized.starts_with(&self.root) {
+                    return Err(VaultError::UnverifiedTrashPath(raw_path.clone()));
+                }
+
+                if !guard.contains(&normalized) && !guard.contains(raw_path) {
+                    return Err(VaultError::UnverifiedTrashPath(raw_path.clone()));
+                }
+
+                if seen.insert(normalized.clone()) && normalized.exists() {
+                    paths_to_trash.push(normalized.clone());
+                }
+                normalized_pairs.push((raw_path.clone(), normalized));
             }
+        }
 
-            let is_verified = {
-                let guard = self
-                    .verified_import_originals
-                    .lock()
-                    .expect("verified originals mutex");
-                guard.contains(&normalized) || guard.contains(raw_path)
-            };
+        let trashed_count = paths_to_trash.len();
+        if !paths_to_trash.is_empty() {
+            self.trash.trash_paths(&paths_to_trash)?;
+        }
 
-            if !is_verified {
-                return Err(VaultError::UnverifiedTrashPath(raw_path.clone()));
-            }
-
-            if normalized.exists() {
-                self.trash.trash_path(&normalized)?;
-                trashed_count += 1;
-            }
-
-            if let Ok(mut guard) = self.verified_import_originals.lock() {
+        if let Ok(mut guard) = self.verified_import_originals.lock() {
+            for (raw_path, normalized) in normalized_pairs {
                 guard.remove(&normalized);
-                guard.remove(raw_path);
+                guard.remove(&raw_path);
             }
         }
 
@@ -695,20 +708,36 @@ mod tests {
             })
             .expect("create lesson");
 
-        let result = import_lesson_files(&mut vault, &lesson.summary.id, &[imported_src.clone()])
-            .expect("import");
-        assert_eq!(result.verified_original_paths.len(), 1);
+        let imported_b_src = source_dir.join("sheet-2.pdf");
+        fs::write(&imported_b_src, b"pdf-data-2").expect("write imported 2");
+        let result = import_lesson_files(
+            &mut vault,
+            &lesson.summary.id,
+            &[imported_src.clone(), imported_b_src.clone()],
+        )
+        .expect("import");
+        assert_eq!(result.verified_original_paths.len(), 2);
 
-        // Attempting to trash an unverified path must fail and leave it intact
+        // Attempting to trash a batch containing an unverified path must abort upfront
+        // without trashing any verified originals in the same batch.
+        let mut mixed_paths: Vec<PathBuf> = result
+            .verified_original_paths
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        mixed_paths.push(unverified_src.clone());
         let unverified_err = vault
-            .trash_original_files(&[unverified_src.clone()])
+            .trash_original_files(&mixed_paths)
             .err()
             .expect("expected unverified error");
         assert!(matches!(unverified_err, VaultError::UnverifiedTrashPath(_)));
+        assert!(imported_src.exists());
+        assert!(imported_b_src.exists());
         assert!(unverified_src.exists());
         assert!(fake_trash.trashed_paths().is_empty());
+        assert!(fake_trash.trashed_batches().is_empty());
 
-        // Trashing the verified original path succeeds via TrashAdapter
+        // Trashing the verified original paths succeeds in a single TrashAdapter batch
         let verified_paths: Vec<PathBuf> = result
             .verified_original_paths
             .iter()
@@ -717,9 +746,11 @@ mod tests {
         let count = vault
             .trash_original_files(&verified_paths)
             .expect("trash verified originals");
-        assert_eq!(count, 1);
+        assert_eq!(count, 2);
         assert!(!imported_src.exists());
-        assert_eq!(fake_trash.trashed_paths().len(), 1);
+        assert!(!imported_b_src.exists());
+        assert_eq!(fake_trash.trashed_paths().len(), 2);
+        assert_eq!(fake_trash.trashed_batches().len(), 1);
 
         // Vault copy must still exist
         let vault_copy = vault

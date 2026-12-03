@@ -1407,4 +1407,98 @@ mod tests {
         assert!(!inbox_dir.join("Sub").exists());
         assert!(inbox_dir.is_dir());
     }
+
+    #[test]
+    fn batch_trash_mutations_invoke_trash_adapter_once_per_batch() {
+        let dir = TempDir::new().expect("tempdir");
+        let (session, fake_trash, root) = open_fresh_vault(&dir, "BatchTrashSession");
+        let vault_root = Path::new(&root);
+
+        // 1. TrashInboxItems (3 files -> 1 batch)
+        let inbox_dir = vault_root.join("inbox");
+        let mut inbox_rels = Vec::new();
+        for i in 0..3 {
+            let name = format!("inbox-{i}.pdf");
+            fs::write(inbox_dir.join(&name), b"%PDF-1.4").expect("write inbox");
+            inbox_rels.push(name);
+        }
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::TrashInboxItems {
+                relative_paths: inbox_rels,
+            }))
+            .expect("batch trash inbox");
+        assert_eq!(fake_trash.trashed_batches().len(), 1);
+        assert_eq!(fake_trash.trashed_batches()[0].len(), 3);
+
+        // 2. ImportFileAssets (copy) + TrashOriginalFiles (3 files -> 1 batch)
+        let ext_dir = dir.path().join("external");
+        fs::create_dir_all(&ext_dir).expect("ext dir");
+        let mut copy_sources = Vec::new();
+        for i in 0..3 {
+            let p = ext_dir.join(format!("orig-{i}.pdf"));
+            fs::write(&p, b"%PDF-1.4").expect("write orig");
+            copy_sources.push(p.to_string_lossy().into_owned());
+        }
+        let imported = match session
+            .execute(VaultRequest::Mutate(VaultMutation::ImportFileAssets {
+                input: crate::vault::ImportFileAssetsInput {
+                    source_paths: copy_sources,
+                    ..Default::default()
+                },
+            }))
+            .expect("import copy")
+        {
+            VaultReply::Mutate(VaultMutationReply::ImportFileAssets { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::TrashOriginalFiles {
+                paths: imported.verified_original_paths,
+            }))
+            .expect("batch trash originals");
+        assert_eq!(fake_trash.trashed_batches().len(), 2);
+        assert_eq!(fake_trash.trashed_batches()[1].len(), 3);
+
+        // 3. DeleteAssetGroup with delete_assets: true (3 member files -> 1 batch)
+        let group = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateAssetGroup {
+                input: crate::vault::CreateAssetGroupInput {
+                    title: Some("Batch Group".to_string()),
+                    asset_ids: imported.assets.iter().map(|a| a.id.clone()).collect(),
+                    ..Default::default()
+                },
+            }))
+            .expect("create group")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateAssetGroup { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::DeleteAssetGroup {
+                group_id: group.id,
+                delete_assets: true,
+            }))
+            .expect("delete group with assets");
+        assert_eq!(fake_trash.trashed_batches().len(), 3);
+        assert_eq!(fake_trash.trashed_batches()[2].len(), 3);
+
+        // 4. ImportFileAssets with move_originals: true (3 files -> 1 batch)
+        let mut move_sources = Vec::new();
+        for i in 0..3 {
+            let p = ext_dir.join(format!("move-{i}.pdf"));
+            fs::write(&p, b"%PDF-1.4").expect("write move");
+            move_sources.push(p.to_string_lossy().into_owned());
+        }
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::ImportFileAssets {
+                input: crate::vault::ImportFileAssetsInput {
+                    source_paths: move_sources,
+                    move_originals: true,
+                    ..Default::default()
+                },
+            }))
+            .expect("import move");
+        assert_eq!(fake_trash.trashed_batches().len(), 4);
+        assert_eq!(fake_trash.trashed_batches()[3].len(), 3);
+    }
 }

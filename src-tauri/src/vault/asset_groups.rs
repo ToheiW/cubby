@@ -874,18 +874,27 @@ impl Vault {
         }
 
         let group = self.get_asset_group(group_id)?;
+        let mut paths_to_trash = Vec::new();
+        let mut asset_dirs = Vec::new();
         for member in &group.assets {
             if let Some(ref relative_path) = member.relative_path {
                 let full_path = self.root.join(relative_path);
                 if full_path.exists() {
-                    self.trash.trash_path(&full_path)?;
+                    paths_to_trash.push(full_path);
                 }
-                let asset_dir = self.root.join("assets").join(&member.id);
-                if asset_dir.is_dir() {
-                    if let Ok(mut entries) = fs::read_dir(&asset_dir) {
-                        if entries.next().is_none() {
-                            let _ = fs::remove_dir(&asset_dir);
-                        }
+                asset_dirs.push(self.root.join("assets").join(&member.id));
+            }
+        }
+
+        if !paths_to_trash.is_empty() {
+            self.trash.trash_paths(&paths_to_trash)?;
+        }
+
+        for asset_dir in asset_dirs {
+            if asset_dir.is_dir() {
+                if let Ok(mut entries) = fs::read_dir(&asset_dir) {
+                    if entries.next().is_none() {
+                        let _ = fs::remove_dir(&asset_dir);
                     }
                 }
             }
@@ -2023,11 +2032,12 @@ mod tests {
         assert!(matches!(vault.get_asset(&m2.id), Err(VaultError::NotFound(_))));
         assert!(matches!(vault.get_asset(&m3.id), Err(VaultError::NotFound(_))));
 
-        // Both member files were sent to TrashAdapter and removed from disk
+        // Both member files were sent to TrashAdapter in a single batch and removed from disk
         let trashed = trash.trashed_paths();
         assert_eq!(trashed.len(), 2);
         assert!(trashed.contains(&m1_disk));
         assert!(trashed.contains(&m2_disk));
+        assert_eq!(trash.trashed_batches().len(), 1);
         assert!(!m1_disk.exists());
         assert!(!m2_disk.exists());
 

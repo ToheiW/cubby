@@ -9,7 +9,7 @@ pub mod thumbnails;
 use std::path::{Path, PathBuf};
 
 use specta_typescript::{BigIntExportBehavior, Typescript};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager};
 use tauri_specta::{collect_commands, Builder};
 
 use crate::session::{
@@ -107,22 +107,33 @@ pub fn sync_inbox_watcher_for_reply(watcher: &InboxWatcher, reply: &VaultReply) 
     }
 }
 
+pub async fn run_vault_blocking<T, F>(task: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|e| format!("Vault background task failed: {e}"))?
+}
+
 #[tauri::command]
 #[specta::specta]
-pub fn vault_execute(
-    app: AppHandle,
-    session: State<'_, VaultSession>,
-    cache: State<'_, ThumbnailCache>,
-    watcher: State<'_, InboxWatcher>,
-    request: VaultRequest,
-) -> Result<VaultReply, String> {
-    let reply = execute_vault_request(&session, &cache, request)?;
+pub async fn vault_execute(app: AppHandle, request: VaultRequest) -> Result<VaultReply, String> {
+    let app_for_task = app.clone();
+    let reply = run_vault_blocking(move || {
+        let session = app_for_task.state::<VaultSession>();
+        let cache = app_for_task.state::<ThumbnailCache>();
+        let watcher = app_for_task.state::<InboxWatcher>();
+        let reply = execute_vault_request(&session, &cache, request)?;
+        sync_inbox_watcher_for_reply(&watcher, &reply);
+        Ok(reply)
+    })
+    .await?;
 
     if let VaultRootTransition::Activated(vault_root) = vault_root_transition(&reply) {
         scope_asset_protocol(&app, vault_root)?;
     }
-
-    sync_inbox_watcher_for_reply(&watcher, &reply);
 
     Ok(reply)
 }
@@ -523,5 +534,105 @@ mod tests {
         .expect("startup empty");
         sync_inbox_watcher_for_reply(&watcher, &startup_empty);
         assert_eq!(watcher.watched_dir(), None);
+    }
+
+    #[test]
+    fn run_vault_blocking_keeps_caller_runtime_responsive_during_slow_trash() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+        use tempfile::TempDir;
+
+        use crate::session::VaultSessionCmd;
+        use crate::tauri_cmd::thumbnails::{QuickLookThumbnailer, ThumbnailError};
+        use crate::vault::trash::{TrashAdapter, TrashError};
+
+        struct NoopThumbnailer;
+        impl QuickLookThumbnailer for NoopThumbnailer {
+            fn generate_png(&self, _: &Path, _: u32) -> Result<Vec<u8>, ThumbnailError> {
+                Ok(Vec::new())
+            }
+        }
+
+        struct SlowBatchTrashAdapter;
+        impl TrashAdapter for SlowBatchTrashAdapter {
+            fn trash_paths(&self, paths: &[PathBuf]) -> Result<(), TrashError> {
+                std::thread::sleep(Duration::from_millis(120));
+                for path in paths {
+                    if path.exists() {
+                        let _ = fs::remove_file(path);
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        let dir = TempDir::new().expect("temp dir");
+        let session = Arc::new(VaultSession::new(
+            dir.path().join("config"),
+            dir.path().join("exports"),
+            Arc::new(SlowBatchTrashAdapter),
+        ));
+        let cache = ThumbnailCache::new(dir.path().join("thumbs"), Arc::new(NoopThumbnailer));
+
+        let vault_path = dir.path().join("ResponsiveVault");
+        execute_vault_request(
+            &session,
+            &cache,
+            VaultRequest::Session(VaultSessionCmd::CreateVault {
+                path: vault_path.to_string_lossy().into_owned(),
+            }),
+        )
+        .expect("create vault");
+
+        let inbox_dir = vault_path.join("inbox");
+        let mut rels = Vec::new();
+        for i in 0..5 {
+            let name = format!("item-{i}.pdf");
+            fs::write(inbox_dir.join(&name), b"%PDF-1.4").expect("write inbox file");
+            rels.push(name);
+        }
+
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let done = Arc::new(AtomicBool::new(false));
+        let ticks_for_loop = Arc::clone(&ticks);
+        let done_for_loop = Arc::clone(&done);
+        let session_for_task = Arc::clone(&session);
+
+        tauri::async_runtime::block_on(async move {
+            let trash_future = async {
+                let res = run_vault_blocking(move || {
+                    execute_vault_request(
+                        &session_for_task,
+                        &cache,
+                        VaultRequest::Mutate(VaultMutation::TrashInboxItems {
+                            relative_paths: rels,
+                        }),
+                    )
+                })
+                .await;
+                done_for_loop.store(true, Ordering::SeqCst);
+                res
+            };
+
+            let ui_heartbeat = async move {
+                while !done.load(Ordering::SeqCst) {
+                    ticks_for_loop.fetch_add(1, Ordering::SeqCst);
+                    std::future::ready(()).await;
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            };
+
+            // Use tokio::join! via tauri::async_runtime::spawn so both poll concurrently
+            let heartbeat_handle = tauri::async_runtime::spawn(ui_heartbeat);
+            trash_future.await.expect("async trash succeeds");
+            let _ = heartbeat_handle.await;
+        });
+
+        assert!(
+            ticks.load(Ordering::SeqCst) >= 3,
+            "expected async runtime to remain unblocked while slow Trash runs on blocking pool, got {} ticks",
+            ticks.load(Ordering::SeqCst)
+        );
     }
 }

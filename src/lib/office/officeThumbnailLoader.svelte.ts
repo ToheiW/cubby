@@ -7,6 +7,7 @@ export interface OfficeThumbnailLoader {
   readonly isLoading: boolean;
   readonly hasError: boolean;
   markImageError(): void;
+  retry(): void;
 }
 
 interface OfficeThumbnailRequest {
@@ -21,11 +22,13 @@ function createParameterizedOfficeThumbnailLoader(
   let url = $state<string | null>(null);
   let isLoading = $state(false);
   let hasError = $state(false);
+  let retryToken = $state(0);
   let loadedKey: string | null = null;
 
   $effect(() => {
     const request = getRequest();
     void cache.revision;
+    void retryToken;
 
     if (!request) {
       loadedKey = null;
@@ -79,6 +82,13 @@ function createParameterizedOfficeThumbnailLoader(
     },
     markImageError() {
       hasError = true;
+    },
+    retry() {
+      loadedKey = null;
+      url = null;
+      hasError = false;
+      isLoading = true;
+      retryToken += 1;
     },
   };
 }

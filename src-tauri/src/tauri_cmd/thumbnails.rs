@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use specta::Type;
-use tauri::State;
+use tauri::{AppHandle, Manager};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -53,6 +53,20 @@ pub enum ThumbnailError {
 
 pub trait QuickLookThumbnailer: Send + Sync {
     fn generate_png(&self, path: &Path, max_pixel_size: u32) -> Result<Vec<u8>, ThumbnailError>;
+
+    /// Generate a thumbnail for the single active Inbox preview pane. Implementations backed by
+    /// macOS `QLThumbnailGenerator` can track and cancel superseded Inbox requests so browsing past
+    /// large documents does not stall subsequent previews.
+    fn generate_inbox_png(
+        &self,
+        path: &Path,
+        max_pixel_size: u32,
+    ) -> Result<Vec<u8>, ThumbnailError> {
+        self.generate_png(path, max_pixel_size)
+    }
+
+    /// Cancel any in-flight Inbox thumbnail generation superseded by a newer selection.
+    fn cancel_inbox_generation(&self) {}
 }
 
 enum InFlightState {
@@ -129,11 +143,59 @@ impl Drop for InFlightGuard<'_> {
 
 pub const DEFAULT_MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 pub const DEFAULT_MAX_CACHE_ENTRIES: usize = 2000;
+pub const DEFAULT_MAX_CONCURRENT_GENERATIONS: usize = 1;
+
+struct GenerationLimiter {
+    active: Mutex<usize>,
+    condvar: Condvar,
+    max_concurrent: usize,
+}
+
+impl GenerationLimiter {
+    fn new(max_concurrent: usize) -> Self {
+        Self {
+            active: Mutex::new(0),
+            condvar: Condvar::new(),
+            max_concurrent: max_concurrent.max(1),
+        }
+    }
+
+    fn acquire(&self) -> Result<GenerationPermit<'_>, ThumbnailError> {
+        let mut active = self.active.lock().map_err(|_| {
+            ThumbnailError::GenerationFailed("Thumbnail concurrency limiter lock poisoned".into())
+        })?;
+        while *active >= self.max_concurrent {
+            active = self.condvar.wait(active).map_err(|_| {
+                ThumbnailError::GenerationFailed(
+                    "Thumbnail concurrency limiter lock poisoned".into(),
+                )
+            })?;
+        }
+        *active += 1;
+        Ok(GenerationPermit { limiter: self })
+    }
+}
+
+struct GenerationPermit<'a> {
+    limiter: &'a GenerationLimiter,
+}
+
+impl Drop for GenerationPermit<'_> {
+    fn drop(&mut self) {
+        let mut active = match self.limiter.active.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *active = active.saturating_sub(1);
+        self.limiter.condvar.notify_one();
+    }
+}
 
 struct ThumbnailCacheInner {
     cache_dir: PathBuf,
     thumbnailer: Arc<dyn QuickLookThumbnailer>,
     in_flight: Mutex<HashMap<String, Arc<InFlightSlot>>>,
+    limiter: GenerationLimiter,
     evict_lock: Mutex<()>,
     max_bytes: u64,
     max_entries: usize,
@@ -171,6 +233,7 @@ impl ThumbnailCache {
                 cache_dir,
                 thumbnailer,
                 in_flight: Mutex::new(HashMap::new()),
+                limiter: GenerationLimiter::new(DEFAULT_MAX_CONCURRENT_GENERATIONS),
                 evict_lock: Mutex::new(()),
                 max_bytes,
                 max_entries,
@@ -187,6 +250,24 @@ impl ThumbnailCache {
         asset_id: &str,
         source_path: &Path,
         bucket: ThumbnailBucket,
+    ) -> Result<Option<PathBuf>, ThumbnailError> {
+        self.get_or_generate_inner(asset_id, source_path, bucket, false)
+    }
+
+    pub fn get_or_generate_inbox(
+        &self,
+        source_path: &Path,
+        bucket: ThumbnailBucket,
+    ) -> Result<Option<PathBuf>, ThumbnailError> {
+        self.get_or_generate_inner("inbox", source_path, bucket, true)
+    }
+
+    fn get_or_generate_inner(
+        &self,
+        asset_id: &str,
+        source_path: &Path,
+        bucket: ThumbnailBucket,
+        is_inbox: bool,
     ) -> Result<Option<PathBuf>, ThumbnailError> {
         let (canonical_path, filename) = cache_key_for_file(asset_id, source_path, bucket)?;
         let target_path = self.inner.cache_dir.join(&filename);
@@ -217,7 +298,13 @@ impl ThumbnailCache {
             completed: false,
         };
 
-        let result = self.generate_and_store(&canonical_path, &target_path, bucket);
+        // Cancel any superseded Inbox preview request before waiting for a generation permit
+        // so browsing past a large Office file frees Quick Look immediately.
+        if is_inbox {
+            self.inner.thumbnailer.cancel_inbox_generation();
+        }
+
+        let result = self.generate_and_store(&canonical_path, &target_path, bucket, is_inbox);
         let shared_outcome = match &result {
             Ok(opt) => Ok(opt.clone()),
             Err(err) => Err(err.to_string()),
@@ -231,17 +318,31 @@ impl ThumbnailCache {
         canonical_path: &Path,
         target_path: &Path,
         bucket: ThumbnailBucket,
+        is_inbox: bool,
     ) -> Result<Option<PathBuf>, ThumbnailError> {
         if is_valid_cached_file(target_path) {
             touch_cached_file(target_path);
             return Ok(Some(target_path.to_path_buf()));
         }
 
-        let png_bytes = match self
-            .inner
-            .thumbnailer
-            .generate_png(canonical_path, bucket.max_pixel_size())
-        {
+        let _permit = self.inner.limiter.acquire()?;
+
+        if is_valid_cached_file(target_path) {
+            touch_cached_file(target_path);
+            return Ok(Some(target_path.to_path_buf()));
+        }
+
+        let generated = if is_inbox {
+            self.inner
+                .thumbnailer
+                .generate_inbox_png(canonical_path, bucket.max_pixel_size())
+        } else {
+            self.inner
+                .thumbnailer
+                .generate_png(canonical_path, bucket.max_pixel_size())
+        };
+
+        let png_bytes = match generated {
             Ok(bytes) if bytes.is_empty() => return Ok(None),
             Ok(bytes) => bytes,
             Err(ThumbnailError::Unavailable(_)) => return Ok(None),
@@ -484,61 +585,40 @@ pub fn resolve_and_get_inbox_office_thumbnail(
         .resolve_inbox_office_file_path(relative_path)
         .map_err(|e| e.to_string())?;
     cache
-        .get_or_generate("inbox", &source_path, bucket)
+        .get_or_generate_inbox(&source_path, bucket)
         .map_err(|e| e.to_string())
-}
-
-async fn generate_office_thumbnail_async(
-    cache: ThumbnailCache,
-    cache_id: String,
-    source_path: PathBuf,
-    bucket: ThumbnailBucket,
-) -> Result<Option<String>, String> {
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        cache.get_or_generate(&cache_id, &source_path, bucket)
-    })
-    .await
-    .map_err(|e| format!("Thumbnail generation task failed: {e}"))?;
-
-    match result {
-        Ok(Some(path)) => Ok(Some(path.to_string_lossy().into_owned())),
-        Ok(None) => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn get_office_thumbnail(
-    session: State<'_, VaultSession>,
-    cache: State<'_, ThumbnailCache>,
+    app: AppHandle,
     asset_id: String,
     bucket: ThumbnailBucket,
 ) -> Result<Option<String>, String> {
-    let source_path = session
-        .resolve_office_asset_path(&asset_id)
-        .map_err(|e| e.to_string())?;
-    generate_office_thumbnail_async(cache.inner().clone(), asset_id, source_path, bucket).await
+    let path = super::run_vault_blocking(move || {
+        let session = app.state::<VaultSession>();
+        let cache = app.state::<ThumbnailCache>();
+        resolve_and_get_office_thumbnail(&session, &cache, &asset_id, bucket)
+    })
+    .await?;
+    Ok(path.map(|p| p.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn get_inbox_office_thumbnail(
-    session: State<'_, VaultSession>,
-    cache: State<'_, ThumbnailCache>,
+    app: AppHandle,
     relative_path: String,
     bucket: ThumbnailBucket,
 ) -> Result<Option<String>, String> {
-    let source_path = session
-        .resolve_inbox_office_file_path(&relative_path)
-        .map_err(|e| e.to_string())?;
-    generate_office_thumbnail_async(
-        cache.inner().clone(),
-        "inbox".to_string(),
-        source_path,
-        bucket,
-    )
-    .await
+    let path = super::run_vault_blocking(move || {
+        let session = app.state::<VaultSession>();
+        let cache = app.state::<ThumbnailCache>();
+        resolve_and_get_inbox_office_thumbnail(&session, &cache, &relative_path, bucket)
+    })
+    .await?;
+    Ok(path.map(|p| p.to_string_lossy().into_owned()))
 }
 
 #[cfg(test)]
@@ -1206,5 +1286,54 @@ mod tests {
         )
         .is_err());
         assert_eq!(fake.calls().len(), 2);
+    }
+
+    #[test]
+    fn concurrency_limiter_caps_parallel_generations_across_distinct_files() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_dir = dir.path().join("Vault");
+        let cache_dir = dir.path().join("AppCache").join("thumbnails");
+        fs::create_dir_all(&vault_dir).expect("create vault dir");
+
+        let files: Vec<PathBuf> = (0..6)
+            .map(|idx| {
+                let path = vault_dir.join(format!("doc-{idx}.docx"));
+                fs::write(&path, format!("docx-content-{idx}")).expect("write docx");
+                path
+            })
+            .collect();
+
+        let fake =
+            Arc::new(FakeQuickLookThumbnailer::returning_png().with_delay(Duration::from_millis(40)));
+        let cache = ThumbnailCache::new(cache_dir, fake.clone());
+        let barrier = Arc::new(Barrier::new(files.len()));
+
+        let handles: Vec<_> = files
+            .into_iter()
+            .enumerate()
+            .map(|(idx, path)| {
+                let cache = cache.clone();
+                let barrier = barrier.clone();
+                thread::spawn(move || {
+                    barrier.wait();
+                    cache
+                        .get_or_generate(&format!("asset-{idx}"), &path, ThumbnailBucket::Thumbnail)
+                        .expect("thumbnail result")
+                        .expect("thumbnail path")
+                })
+            })
+            .collect();
+
+        for handle in handles {
+            assert!(handle.join().expect("join thread").exists());
+        }
+
+        assert!(
+            fake.max_concurrent() <= DEFAULT_MAX_CONCURRENT_GENERATIONS,
+            "expected max concurrent <= {}, got {}",
+            DEFAULT_MAX_CONCURRENT_GENERATIONS,
+            fake.max_concurrent()
+        );
+        assert_eq!(fake.calls().len(), 6);
     }
 }

@@ -663,5 +663,19 @@ describe('Vault Inbox — sidebar badge, Split-Triage shell, previews & external
     await fireEvent.keyDown(titleInput, { key: 'ArrowLeft' });
     await fireEvent.keyDown(titleInput, { key: 'ArrowRight' });
     expect(within(preview).getByText(/page 2 of 3/i)).toBeInTheDocument();
+
+    // Snapshot refreshes (e.g. creating a new Tag while triaging) must NOT reset currentPage or reload the same PDF
+    const pageCountCallsBeforeRefresh = ctx.pdf.getPageCount.mock.calls.length;
+    const renderCallsBeforeRefresh = ctx.pdf.renderPageToCanvas.mock.calls.length;
+    expect(pageCountCallsBeforeRefresh).toBe(1);
+
+    const newTagInput = within(triage).getByPlaceholderText(/new tag/i);
+    await user.type(newTagInput, 'Banner{Enter}');
+    await waitFor(() => {
+      expect(within(triage).getByRole('button', { name: /^banner$/i })).toBeInTheDocument();
+    });
+    expect(within(preview).getByText(/page 2 of 3/i)).toBeInTheDocument();
+    expect(ctx.pdf.getPageCount).toHaveBeenCalledTimes(pageCountCallsBeforeRefresh);
+    expect(ctx.pdf.renderPageToCanvas).toHaveBeenCalledTimes(renderCallsBeforeRefresh);
   });
 });

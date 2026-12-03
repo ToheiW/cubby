@@ -1061,7 +1061,8 @@ mod tests {
             ])
             .expect("batch trash");
         assert_eq!(trashed, 2);
-        assert_eq!(fake_trash.trashed_paths(), vec![canon_a, canon_b]);
+        assert_eq!(fake_trash.trashed_paths(), vec![canon_a.clone(), canon_b.clone()]);
+        assert_eq!(fake_trash.trashed_batches(), vec![vec![canon_a, canon_b]]);
         assert!(!vault.inbox_dir().join("Teachers/Autumn").exists());
         assert!(file_keep.is_file());
         assert!(vault.inbox_dir().is_dir());

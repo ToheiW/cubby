@@ -236,6 +236,9 @@ describe('Vault Inbox — batch triage & per-folder bulk filing', () => {
     expect(fs.existsSync(path.join(vaultRoot, 'inbox', 'Old'))).toBe(false);
     expect(fs.existsSync(path.join(vaultRoot, 'inbox'))).toBe(true);
     expect(await ctx.trashedPaths()).toHaveLength(2);
+    const trashedBatches = await ctx.trashedBatches();
+    expect(trashedBatches).toHaveLength(1);
+    expect(trashedBatches[0]).toHaveLength(2);
 
     // Verify persisted Vault state across all promoted items
     const autumnSnap = await ctx.vault.query({

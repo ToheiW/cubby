@@ -35,6 +35,7 @@ export type CorruptVaultMode = 'corruptDb' | 'missingDb';
 type HarnessCommand =
   | { op: 'resetSession'; exportDate?: string | null }
   | { op: 'trashedPaths' }
+  | { op: 'trashedBatches' }
   | { op: 'createSparseFile'; path: string; sizeBytes: number; content?: string }
   | { op: 'unlinkVaultFile'; path: string }
   | { op: 'setLastVaultPath'; path: string }
@@ -43,6 +44,7 @@ type HarnessCommand =
 interface HarnessReplyMap {
   resetSession: BridgeSessionPaths;
   trashedPaths: string[];
+  trashedBatches: string[][];
   createSparseFile: SparseFileResult;
   unlinkVaultFile: null;
   setLastVaultPath: string;
@@ -109,6 +111,10 @@ export class StdioVaultClient implements VaultClient {
 
   async trashedPaths(): Promise<string[]> {
     return this.sendHarness<'trashedPaths'>({ op: 'trashedPaths' });
+  }
+
+  async trashedBatches(): Promise<string[][]> {
+    return this.sendHarness<'trashedBatches'>({ op: 'trashedBatches' });
   }
 
   async createSparseFile(options: {
