@@ -4,15 +4,19 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Creating a new **Vault** or opening an existing **Vault** automatically creates `vault/inbox/` on disk idempotently without modifying existing **Lessons**, **Themes**, **Tags**, **Assets**, or **Asset Groups**.
-- [ ] Recursive scanning of `vault/inbox/` detects top-level and deeply nested files, reports normalized relative paths, optional subfolder paths, filename-stem title suggestions, MIME types, `AssetKind` classifications (including `Office`), sizes, and timestamps, and silently ignores `.`-prefixed hidden files/folders (such as `.DS_Store`), `~$*` Office lock files, partial downloads (`.crdownload`, `.download`, `.part`, `.tmp`), and symlinks.
-- [ ] Files sitting in `vault/inbox/` remain purely filesystem-backed (no `vault.db` rows) and never appear in `All`, `Unassigned`, **Theme** views, global search, **Link Existing Asset** modals, or **Add to Group** modals.
-- [ ] `VaultInfo` reports `inboxCount`, `VaultSnapshot` includes scanned `inboxItems` under `ADR-0005` snapshot sync, `NavSelection` supports `Inbox`, and generated `tauri-specta` TypeScript bindings stay up to date (`ADR-0004`).
-- [ ] The sidebar shows **Inbox** as a top-level item above `All` and `Unassigned` with the inbox icon and a live count badge whenever `inboxCount > 0`, while `Unassigned` uses a distinct icon.
-- [ ] Selecting **Inbox** hides the `Lessons | Assets` tab switcher and opens the Split-Triage workspace with an **Inbox** top bar (count, filename/subfolder-path search, `All | PDF | Office | Image | Audio | Other` filter pills, and **Open Folder in Finder**), a compact collapsible subfolder-grouped filename queue on the left (supporting click and keyboard selection), and a large live preview pane on the right (inline PDF with page controls, inline image, inline audio player, fallback card for other types, subfolder breadcrumb, **Open in Default App**, and **Reveal in Finder**).
-- [ ] All Inbox OS opener/reveal actions strictly validate that the requested path resolves inside the active **Vault**'s `vault/inbox/` (rejecting path traversal or out-of-Inbox paths).
-- [ ] An empty **Inbox** (and an empty search/filter match) renders a clear, helpful empty state with an **Open Folder in Finder** shortcut (or clear-filters control when filtered).
-- [ ] Switching **Vaults** or externally adding/removing/renaming files in `vault/inbox/` and regaining window focus refreshes the **Inbox** badge and queue cleanly with zero missing-file errors.
-- [ ] Verified with Rust `Vault` / `VaultSession` integration tests (`TempDir`) and full-stack frontend integration tests backed by the real Rust stdio bridge and `MockDesktopShellAdapter` (no TypeScript **Vault** fakes).
+- [x] Creating a new **Vault** or opening an existing **Vault** automatically creates `vault/inbox/` on disk idempotently without modifying existing **Lessons**, **Themes**, **Tags**, **Assets**, or **Asset Groups**.
+- [x] Recursive scanning of `vault/inbox/` detects top-level and deeply nested files, reports normalized relative paths, optional subfolder paths, filename-stem title suggestions, MIME types, `AssetKind` classifications (including `Office`), sizes, and timestamps, and silently ignores `.`-prefixed hidden files/folders (such as `.DS_Store`), `~$*` Office lock files, partial downloads (`.crdownload`, `.download`, `.part`, `.tmp`), and symlinks.
+- [x] Files sitting in `vault/inbox/` remain purely filesystem-backed (no `vault.db` rows) and never appear in `All`, `Unassigned`, **Theme** views, global search, **Link Existing Asset** modals, or **Add to Group** modals.
+- [x] `VaultInfo` reports `inboxCount`, `VaultSnapshot` includes scanned `inboxItems` under `ADR-0005` snapshot sync, `NavSelection` supports `Inbox`, and generated `tauri-specta` TypeScript bindings stay up to date (`ADR-0004`).
+- [x] The sidebar shows **Inbox** as a top-level item above `All` and `Unassigned` with the inbox icon and a live count badge whenever `inboxCount > 0`, while `Unassigned` uses a distinct icon.
+- [x] Selecting **Inbox** hides the `Lessons | Assets` tab switcher and opens the Split-Triage workspace with an **Inbox** top bar (count, filename/subfolder-path search, `All | PDF | Office | Image | Audio | Other` filter pills, and **Open Folder in Finder**), a compact collapsible subfolder-grouped filename queue on the left (supporting click and keyboard selection), and a large live preview pane on the right (inline PDF with page controls, inline image, inline audio player, fallback card for other types, subfolder breadcrumb, **Open in Default App**, and **Reveal in Finder**).
+- [x] All Inbox OS opener/reveal actions strictly validate that the requested path resolves inside the active **Vault**'s `vault/inbox/` (rejecting path traversal or out-of-Inbox paths).
+- [x] An empty **Inbox** (and an empty search/filter match) renders a clear, helpful empty state with an **Open Folder in Finder** shortcut (or clear-filters control when filtered).
+- [x] Switching **Vaults** or externally adding/removing/renaming files in `vault/inbox/` and regaining window focus refreshes the **Inbox** badge and queue cleanly with zero missing-file errors.
+- [x] Verified with Rust `Vault` / `VaultSession` integration tests (`TempDir`) and full-stack frontend integration tests backed by the real Rust stdio bridge and `MockDesktopShellAdapter` (no TypeScript **Vault** fakes).
+
+## Comments
+
+- Resolved on integration branch `feat/vault-inbox` (commit `1dd76d7`, merged in `659eb6b`; code-review refinements in `7001659`).

@@ -1,6 +1,6 @@
 # Vault Inbox & Dock Drop Triage — Specification
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
