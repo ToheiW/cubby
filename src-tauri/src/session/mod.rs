@@ -54,6 +54,10 @@ impl VaultSession {
         self.with_vault(|vault| vault.resolve_office_asset_path(asset_id))
     }
 
+    pub fn list_asset_group_member_ids(&self, group_id: &str) -> Result<Vec<String>, VaultError> {
+        self.with_vault(|vault| vault.list_asset_group_member_ids(group_id))
+    }
+
     fn execute_query(&self, query: VaultQuery) -> Result<VaultQueryReply, VaultError> {
         match query {
             VaultQuery::ListLessons { input } => self

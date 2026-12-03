@@ -6,7 +6,7 @@
   import AppShell from '$lib/components/AppShell.svelte';
   import VaultPicker from '$lib/components/VaultPicker.svelte';
   import { setAppContext } from '$lib/context/appContext';
-  import { createOfficeThumbnailCache } from '$lib/office/officeThumbnailCache';
+  import { createOfficeThumbnailCache } from '$lib/office/officeThumbnailCache.svelte';
   import { createPdfJsRenderer, type PdfRenderer } from '$lib/pdf/pdfRenderer';
   import { createVaultStore } from '$lib/store/vaultStore.svelte';
 
@@ -29,12 +29,18 @@
     officeThumbnails,
   });
 
+  const FOCUS_REFRESH_COOLDOWN_MS = 1000;
+
   let lastClearedGeneration = 0;
+  let lastFocusRefreshAt = 0;
+  let isRefreshingOnFocus = false;
+
   $effect(() => {
     const generation = vaultStore.vaultGeneration;
     if (generation > lastClearedGeneration) {
       const hadPreviousVault = lastClearedGeneration > 0;
       lastClearedGeneration = generation;
+      lastFocusRefreshAt = 0;
       effectivePdf.clearCache();
       officeThumbnails.clearCache();
       if (hadPreviousVault) {
@@ -43,8 +49,40 @@
     }
   });
 
+  function handleWindowFocus(): void {
+    if (vaultStore.status !== 'ready' || !vaultStore.activeVault || isRefreshingOnFocus) {
+      return;
+    }
+    const now = Date.now();
+    if (now - lastFocusRefreshAt < FOCUS_REFRESH_COOLDOWN_MS) {
+      return;
+    }
+    lastFocusRefreshAt = now;
+    isRefreshingOnFocus = true;
+    const generation = vaultStore.vaultGeneration;
+
+    void (async () => {
+      try {
+        await vaultStore.refreshSnapshot();
+        if (
+          vaultStore.status === 'ready' &&
+          vaultStore.activeVault &&
+          vaultStore.vaultGeneration === generation
+        ) {
+          officeThumbnails.revalidate();
+        }
+      } finally {
+        isRefreshingOnFocus = false;
+      }
+    })();
+  }
+
   onMount(() => {
     void vaultStore.initialize();
+    window.addEventListener('focus', handleWindowFocus);
+    return () => {
+      window.removeEventListener('focus', handleWindowFocus);
+    };
   });
 </script>
 

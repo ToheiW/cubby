@@ -3,7 +3,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -22,6 +22,8 @@ pub enum ThumbnailBucket {
 }
 
 impl ThumbnailBucket {
+    pub const ALL: [ThumbnailBucket; 2] = [ThumbnailBucket::Thumbnail, ThumbnailBucket::Inspector];
+
     pub fn max_pixel_size(self) -> u32 {
         match self {
             ThumbnailBucket::Thumbnail => 480,
@@ -125,10 +127,16 @@ impl Drop for InFlightGuard<'_> {
     }
 }
 
+pub const DEFAULT_MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
+pub const DEFAULT_MAX_CACHE_ENTRIES: usize = 2000;
+
 struct ThumbnailCacheInner {
     cache_dir: PathBuf,
     thumbnailer: Arc<dyn QuickLookThumbnailer>,
     in_flight: Mutex<HashMap<String, Arc<InFlightSlot>>>,
+    evict_lock: Mutex<()>,
+    max_bytes: u64,
+    max_entries: usize,
 }
 
 #[derive(Clone)]
@@ -138,11 +146,28 @@ pub struct ThumbnailCache {
 
 impl ThumbnailCache {
     pub fn new(cache_dir: PathBuf, thumbnailer: Arc<dyn QuickLookThumbnailer>) -> Self {
+        Self::with_limits(
+            cache_dir,
+            thumbnailer,
+            DEFAULT_MAX_CACHE_BYTES,
+            DEFAULT_MAX_CACHE_ENTRIES,
+        )
+    }
+
+    pub fn with_limits(
+        cache_dir: PathBuf,
+        thumbnailer: Arc<dyn QuickLookThumbnailer>,
+        max_bytes: u64,
+        max_entries: usize,
+    ) -> Self {
         Self {
             inner: Arc::new(ThumbnailCacheInner {
                 cache_dir,
                 thumbnailer,
                 in_flight: Mutex::new(HashMap::new()),
+                evict_lock: Mutex::new(()),
+                max_bytes,
+                max_entries,
             }),
         }
     }
@@ -161,6 +186,7 @@ impl ThumbnailCache {
         let target_path = self.inner.cache_dir.join(&filename);
 
         if is_valid_cached_file(&target_path) {
+            touch_cached_file(&target_path);
             return Ok(Some(target_path));
         }
 
@@ -201,6 +227,7 @@ impl ThumbnailCache {
         bucket: ThumbnailBucket,
     ) -> Result<Option<PathBuf>, ThumbnailError> {
         if is_valid_cached_file(target_path) {
+            touch_cached_file(target_path);
             return Ok(Some(target_path.to_path_buf()));
         }
 
@@ -216,7 +243,106 @@ impl ThumbnailCache {
         };
 
         write_file_atomically(&self.inner.cache_dir, target_path, &png_bytes)?;
+        self.prune_to_limits(Some(target_path));
         Ok(Some(target_path.to_path_buf()))
+    }
+
+    fn prune_to_limits(&self, protect_path: Option<&Path>) {
+        let _guard = match self.inner.evict_lock.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+
+        let Ok(entries) = fs::read_dir(&self.inner.cache_dir) else {
+            return;
+        };
+
+        let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+        let mut total_bytes: u64 = 0;
+
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy();
+            if name.starts_with('.') || !name.ends_with(".png") {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = fs::metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let len = meta.len();
+            let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+            total_bytes = total_bytes.saturating_add(len);
+            files.push((path, len, modified));
+        }
+
+        let mut total_entries = files.len();
+        if total_bytes <= self.inner.max_bytes && total_entries <= self.inner.max_entries {
+            return;
+        }
+
+        files.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
+
+        for (path, len, _) in files {
+            if total_bytes <= self.inner.max_bytes && total_entries <= self.inner.max_entries {
+                break;
+            }
+            if protect_path.is_some_and(|protected| protected == path.as_path()) {
+                continue;
+            }
+            match fs::remove_file(&path) {
+                Ok(()) => {
+                    total_bytes = total_bytes.saturating_sub(len);
+                    total_entries = total_entries.saturating_sub(1);
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    total_bytes = total_bytes.saturating_sub(len);
+                    total_entries = total_entries.saturating_sub(1);
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    pub fn remove_for_asset(&self, asset_id: &str) {
+        if asset_id.is_empty() {
+            return;
+        }
+        self.remove_for_assets(&[asset_id.to_string()]);
+    }
+
+    pub fn remove_for_assets(&self, asset_ids: &[String]) {
+        let prefixes: Vec<String> = asset_ids
+            .iter()
+            .filter(|id| !id.is_empty())
+            .flat_map(|id| {
+                let safe_id = sanitize_asset_id(id);
+                ThumbnailBucket::ALL
+                    .into_iter()
+                    .map(move |bucket| format!("{safe_id}__{}__", bucket.as_str()))
+            })
+            .collect();
+        if prefixes.is_empty() {
+            return;
+        }
+
+        let Ok(entries) = fs::read_dir(&self.inner.cache_dir) else {
+            return;
+        };
+
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy();
+            if name.starts_with('.') || !name.ends_with(".png") {
+                continue;
+            }
+            if prefixes.iter().any(|prefix| name.starts_with(prefix)) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
     }
 }
 
@@ -224,6 +350,12 @@ fn is_valid_cached_file(path: &Path) -> bool {
     fs::metadata(path)
         .map(|meta| meta.is_file() && meta.len() > 0)
         .unwrap_or(false)
+}
+
+fn touch_cached_file(path: &Path) {
+    if let Ok(file) = fs::OpenOptions::new().write(true).open(path) {
+        let _ = file.set_modified(SystemTime::now());
+    }
 }
 
 fn sanitize_asset_id(asset_id: &str) -> String {
@@ -746,5 +878,188 @@ mod tests {
             ThumbnailBucket::Thumbnail,
         )
         .is_err());
+    }
+
+    #[test]
+    fn remove_for_assets_prunes_all_buckets_and_versions_for_deleted_ids_only() {
+        let dir = TempDir::new().expect("temp dir");
+        let cache_dir = dir.path().join("cache");
+        let src_target = dir.path().join("target.docx");
+        let src_prefix_sibling = dir.path().join("sibling.pptx");
+        let src_nested_prefix = dir.path().join("nested.xlsx");
+        fs::write(&src_target, b"v1").expect("write target v1");
+        fs::write(&src_prefix_sibling, b"sibling").expect("write sibling");
+        fs::write(&src_nested_prefix, b"nested").expect("write nested");
+
+        let fake = Arc::new(FakeQuickLookThumbnailer::returning_png());
+        let cache = ThumbnailCache::new(cache_dir.clone(), fake);
+
+        // Generate thumbnail + inspector + a second version after edit for "asset-1"
+        let t1_v1 = cache
+            .get_or_generate("asset-1", &src_target, ThumbnailBucket::Thumbnail)
+            .expect("t1 v1")
+            .expect("path");
+        let i1_v1 = cache
+            .get_or_generate("asset-1", &src_target, ThumbnailBucket::Inspector)
+            .expect("i1 v1")
+            .expect("path");
+        fs::write(&src_target, b"v2-edited-longer").expect("write target v2");
+        let t1_v2 = cache
+            .get_or_generate("asset-1", &src_target, ThumbnailBucket::Thumbnail)
+            .expect("t1 v2")
+            .expect("path");
+
+        // Generate entries for sibling IDs that share prefix with "asset-1"
+        let sibling_path = cache
+            .get_or_generate("asset-10", &src_prefix_sibling, ThumbnailBucket::Thumbnail)
+            .expect("sibling")
+            .expect("path");
+        let nested_path = cache
+            .get_or_generate(
+                "asset-1__extra",
+                &src_nested_prefix,
+                ThumbnailBucket::Thumbnail,
+            )
+            .expect("nested")
+            .expect("path");
+
+        cache.remove_for_asset("asset-1");
+
+        assert!(!t1_v1.exists(), "v1 thumbnail for asset-1 should be pruned");
+        assert!(!i1_v1.exists(), "v1 inspector for asset-1 should be pruned");
+        assert!(!t1_v2.exists(), "v2 thumbnail for asset-1 should be pruned");
+        assert!(sibling_path.exists(), "asset-10 must not be pruned");
+        assert!(nested_path.exists(), "asset-1__extra must not be pruned");
+
+        // Batch remove both remaining siblings + nonexistent ID -> best-effort & clean
+        cache.remove_for_assets(&[
+            "asset-10".to_string(),
+            "asset-1__extra".to_string(),
+            "nonexistent-id".to_string(),
+        ]);
+        assert!(!sibling_path.exists());
+        assert!(!nested_path.exists());
+
+        // Removing when cache directory does not exist at all must be a safe no-op
+        let missing_cache = ThumbnailCache::new(
+            dir.path().join("missing-cache-dir"),
+            Arc::new(FakeQuickLookThumbnailer::returning_png()),
+        );
+        missing_cache.remove_for_asset("asset-1");
+        missing_cache.remove_for_assets(&["asset-2".to_string()]);
+    }
+
+    #[test]
+    fn bounded_entry_cap_evicts_least_recently_used_entries_and_preserves_warm_hits() {
+        let dir = TempDir::new().expect("temp dir");
+        let cache_dir = dir.path().join("cache");
+        let s1 = dir.path().join("doc1.docx");
+        let s2 = dir.path().join("doc2.docx");
+        let s3 = dir.path().join("doc3.docx");
+        fs::write(&s1, b"doc1").expect("write s1");
+        fs::write(&s2, b"doc2").expect("write s2");
+        fs::write(&s3, b"doc3").expect("write s3");
+
+        let fake = Arc::new(FakeQuickLookThumbnailer::returning_png());
+        // Cap at 2 entries, generous byte limit
+        let cache = ThumbnailCache::with_limits(cache_dir.clone(), fake.clone(), 1024 * 1024, 2);
+
+        let p1 = cache
+            .get_or_generate("asset-1", &s1, ThumbnailBucket::Thumbnail)
+            .expect("p1")
+            .expect("p1 path");
+        let p2 = cache
+            .get_or_generate("asset-2", &s2, ThumbnailBucket::Thumbnail)
+            .expect("p2")
+            .expect("p2 path");
+
+        // Set explicit older timestamps on p1 and p2 so ordering is deterministic
+        let now = SystemTime::now();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&p1)
+            .unwrap()
+            .set_modified(now - Duration::from_secs(120))
+            .unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&p2)
+            .unwrap()
+            .set_modified(now - Duration::from_secs(60))
+            .unwrap();
+
+        // Warm hit on asset-1 refreshes its recency (LRU), making asset-2 the oldest entry
+        let p1_hit = cache
+            .get_or_generate("asset-1", &s1, ThumbnailBucket::Thumbnail)
+            .expect("p1 hit")
+            .expect("p1 hit path");
+        assert_eq!(p1_hit, p1);
+        assert_eq!(fake.calls().len(), 2);
+
+        // Writing asset-3 exceeds the 2-entry cap -> asset-2 (least recently used) is evicted,
+        // while asset-1 (recently hit) and asset-3 (freshly written) remain!
+        let p3 = cache
+            .get_or_generate("asset-3", &s3, ThumbnailBucket::Thumbnail)
+            .expect("p3")
+            .expect("p3 path");
+
+        assert!(p1.exists(), "recently accessed asset-1 should survive LRU eviction");
+        assert!(!p2.exists(), "least-recently-used asset-2 should be evicted");
+        assert!(p3.exists(), "newly written asset-3 should be kept");
+    }
+
+    #[test]
+    fn bounded_byte_cap_evicts_oldest_entries_and_retains_freshly_written_entry() {
+        let dir = TempDir::new().expect("temp dir");
+        let cache_dir = dir.path().join("cache");
+        let s1 = dir.path().join("a.pptx");
+        let s2 = dir.path().join("b.pptx");
+        let s3 = dir.path().join("c.pptx");
+        fs::write(&s1, b"a").expect("write s1");
+        fs::write(&s2, b"b").expect("write s2");
+        fs::write(&s3, b"c").expect("write s3");
+
+        // Each generated PNG is 100 bytes; 3rd is 180 bytes (exceeding 150-byte cap alone)
+        let fake = Arc::new(FakeQuickLookThumbnailer::with_outcomes(vec![
+            Ok(vec![1u8; 100]),
+            Ok(vec![2u8; 100]),
+            Ok(vec![3u8; 180]),
+        ]));
+        let cache = ThumbnailCache::with_limits(cache_dir.clone(), fake, 150, 100);
+
+        let p1 = cache
+            .get_or_generate("asset-a", &s1, ThumbnailBucket::Thumbnail)
+            .expect("p1")
+            .expect("p1 path");
+        let now = SystemTime::now();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&p1)
+            .unwrap()
+            .set_modified(now - Duration::from_secs(120))
+            .unwrap();
+
+        // Writing p2 (100 bytes) brings total to 200 > 150 -> evicts older p1
+        let p2 = cache
+            .get_or_generate("asset-b", &s2, ThumbnailBucket::Thumbnail)
+            .expect("p2")
+            .expect("p2 path");
+        assert!(!p1.exists(), "older p1 should be evicted to stay within 150-byte cap");
+        assert!(p2.exists(), "p2 should remain");
+
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&p2)
+            .unwrap()
+            .set_modified(now - Duration::from_secs(60))
+            .unwrap();
+
+        // Writing p3 (180 bytes > 150-byte cap alone) evicts p2 but NEVER evicts freshly written p3
+        let p3 = cache
+            .get_or_generate("asset-c", &s3, ThumbnailBucket::Thumbnail)
+            .expect("p3")
+            .expect("p3 path");
+        assert!(!p2.exists(), "p2 should be evicted when p3 exceeds byte cap");
+        assert!(p3.exists(), "freshly written p3 must be preserved");
     }
 }

@@ -203,27 +203,39 @@
     };
   });
 
+  let loadedOfficeAssetId: string | null = null;
+
   // Load high-resolution inspector preview for Office Assets
   $effect(() => {
     const currentId = asset.id;
     const currentKind = asset.kind;
     const isMissing = asset.isMissing;
-
-    officePreviewUrl = null;
-    officePreviewError = false;
+    const currentSizeBytes = asset.sizeBytes;
+    void officeThumbnails.revision;
 
     if (isMissing || currentKind !== 'office') {
+      loadedOfficeAssetId = null;
+      officePreviewUrl = null;
+      officePreviewError = false;
       isLoadingOfficePreview = false;
       return;
     }
 
+    const isSameAssetRefresh = loadedOfficeAssetId === currentId;
+    loadedOfficeAssetId = currentId;
+
     let cancelled = false;
-    isLoadingOfficePreview = true;
+    if (!isSameAssetRefresh) {
+      officePreviewUrl = null;
+      officePreviewError = false;
+      isLoadingOfficePreview = true;
+    }
 
     void officeThumbnails
-      .getThumbnailUrl(currentId, 'inspector')
+      .getThumbnailUrl(currentId, 'inspector', { sizeBytes: currentSizeBytes })
       .then((url) => {
         if (!cancelled) {
+          officePreviewError = false;
           officePreviewUrl = url;
           isLoadingOfficePreview = false;
         }

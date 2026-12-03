@@ -10,7 +10,7 @@ use tauri::{AppHandle, Manager, State};
 use tauri_specta::{collect_commands, Builder};
 
 use crate::session::{
-    StartupVaultState, VaultReply, VaultRequest, VaultSession, VaultSessionReply,
+    StartupVaultState, VaultMutation, VaultReply, VaultRequest, VaultSession, VaultSessionReply,
 };
 
 pub use modifiers::is_command_key_pressed;
@@ -24,14 +24,40 @@ fn scope_asset_protocol(app: &AppHandle, vault_root: &Path) -> Result<(), String
         .map_err(|e| format!("Failed to scope asset protocol: {e}"))
 }
 
+pub fn execute_vault_request(
+    session: &VaultSession,
+    cache: &ThumbnailCache,
+    request: VaultRequest,
+) -> Result<VaultReply, String> {
+    let deleted_asset_ids = match &request {
+        VaultRequest::Mutate(VaultMutation::DeleteAsset { asset_id }) => vec![asset_id.clone()],
+        VaultRequest::Mutate(VaultMutation::DeleteAssetGroup {
+            group_id,
+            delete_assets: true,
+        }) => session
+            .list_asset_group_member_ids(group_id)
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+
+    let reply = session.execute(request).map_err(|e| e.to_string())?;
+
+    if !deleted_asset_ids.is_empty() {
+        cache.remove_for_assets(&deleted_asset_ids);
+    }
+
+    Ok(reply)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn vault_execute(
     app: AppHandle,
     session: State<'_, VaultSession>,
+    cache: State<'_, ThumbnailCache>,
     request: VaultRequest,
 ) -> Result<VaultReply, String> {
-    let reply = session.execute(request).map_err(|e| e.to_string())?;
+    let reply = execute_vault_request(&session, &cache, request)?;
 
     if let VaultReply::Session(
         VaultSessionReply::Startup {
@@ -113,5 +139,234 @@ mod tests {
             fs::create_dir_all(parent).expect("create bindings parent dir");
         }
         fs::write(&path, normalize_newlines(&generated)).expect("write bindings.ts");
+    }
+
+    #[test]
+    fn execute_vault_request_prunes_thumbnails_on_asset_and_group_delete_only() {
+        use std::sync::Arc;
+        use tempfile::TempDir;
+
+        use crate::session::{
+            VaultMutation, VaultMutationReply, VaultSessionCmd,
+        };
+        use crate::tauri_cmd::thumbnails::{
+            resolve_and_get_office_thumbnail, QuickLookThumbnailer, ThumbnailError,
+        };
+        use crate::vault::trash::FakeTrashAdapter;
+        use crate::vault::{CreateAssetGroupInput, ImportFileAssetsInput};
+
+        struct StubThumbnailer;
+        impl QuickLookThumbnailer for StubThumbnailer {
+            fn generate_png(
+                &self,
+                _path: &Path,
+                max_pixel_size: u32,
+            ) -> Result<Vec<u8>, ThumbnailError> {
+                let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+                bytes.extend_from_slice(format!(":{max_pixel_size}").as_bytes());
+                Ok(bytes)
+            }
+        }
+
+        let dir = TempDir::new().expect("temp dir");
+        let session = VaultSession::new(
+            dir.path().join("config"),
+            dir.path().join("exports"),
+            Arc::new(FakeTrashAdapter::new()),
+        );
+        let cache_dir = dir.path().join("OSCache").join("thumbnails");
+        let cache = ThumbnailCache::new(cache_dir.clone(), Arc::new(StubThumbnailer));
+
+        let vault_path = dir.path().join("DeleteCacheVault");
+        execute_vault_request(
+            &session,
+            &cache,
+            VaultRequest::Session(VaultSessionCmd::CreateVault {
+                path: vault_path.to_string_lossy().into_owned(),
+            }),
+        )
+        .expect("create vault");
+
+        // Import 4 Office files: standalone_del, standalone_no_cache, group_del_a/b, group_ungroup_c
+        let mut paths = Vec::new();
+        for name in [
+            "standalone-del.docx",
+            "no-cache.pptx",
+            "group-del-a.docx",
+            "group-del-b.xlsx",
+            "group-ungroup.pptx",
+        ] {
+            let p = dir.path().join(name);
+            fs::write(&p, format!("content-{name}")).expect("write fixture");
+            paths.push(p.to_string_lossy().into_owned());
+        }
+
+        let imported = match execute_vault_request(
+            &session,
+            &cache,
+            VaultRequest::Mutate(VaultMutation::ImportFileAssets {
+                input: ImportFileAssetsInput {
+                    source_paths: paths,
+                    ..Default::default()
+                },
+            }),
+        )
+        .expect("import office assets")
+        {
+            VaultReply::Mutate(VaultMutationReply::ImportFileAssets { data }) => data.assets,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+
+        let standalone_del = &imported[0];
+        let no_cache = &imported[1];
+        let group_del_a = &imported[2];
+        let group_del_b = &imported[3];
+        let group_ungroup = &imported[4];
+
+        // Generate cached PNGs (both buckets) for all except no_cache
+        let standalone_thumb = resolve_and_get_office_thumbnail(
+            &session,
+            &cache,
+            &standalone_del.id,
+            ThumbnailBucket::Thumbnail,
+        )
+        .unwrap()
+        .unwrap();
+        let standalone_insp = resolve_and_get_office_thumbnail(
+            &session,
+            &cache,
+            &standalone_del.id,
+            ThumbnailBucket::Inspector,
+        )
+        .unwrap()
+        .unwrap();
+        let group_del_a_thumb = resolve_and_get_office_thumbnail(
+            &session,
+            &cache,
+            &group_del_a.id,
+            ThumbnailBucket::Thumbnail,
+        )
+        .unwrap()
+        .unwrap();
+        let group_del_b_insp = resolve_and_get_office_thumbnail(
+            &session,
+            &cache,
+            &group_del_b.id,
+            ThumbnailBucket::Inspector,
+        )
+        .unwrap()
+        .unwrap();
+        let group_ungroup_thumb = resolve_and_get_office_thumbnail(
+            &session,
+            &cache,
+            &group_ungroup.id,
+            ThumbnailBucket::Thumbnail,
+        )
+        .unwrap()
+        .unwrap();
+
+        // Create two Asset Groups
+        let group_to_delete = match execute_vault_request(
+            &session,
+            &cache,
+            VaultRequest::Mutate(VaultMutation::CreateAssetGroup {
+                input: CreateAssetGroupInput {
+                    title: Some("Delete Pack".to_string()),
+                    asset_ids: vec![group_del_a.id.clone(), group_del_b.id.clone()],
+                    theme_ids: vec![],
+                    tag_names: vec![],
+                },
+            }),
+        )
+        .expect("create group_to_delete")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateAssetGroup { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let group_to_ungroup = match execute_vault_request(
+            &session,
+            &cache,
+            VaultRequest::Mutate(VaultMutation::CreateAssetGroup {
+                input: CreateAssetGroupInput {
+                    title: Some("Ungroup Pack".to_string()),
+                    asset_ids: vec![group_ungroup.id.clone()],
+                    theme_ids: vec![],
+                    tag_names: vec![],
+                },
+            }),
+        )
+        .expect("create group_to_ungroup")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateAssetGroup { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        // 1. Delete standalone Office Asset -> prunes both buckets, keeps others intact
+        execute_vault_request(
+            &session,
+            &cache,
+            VaultRequest::Mutate(VaultMutation::DeleteAsset {
+                asset_id: standalone_del.id.clone(),
+            }),
+        )
+        .expect("delete standalone asset");
+
+        assert!(!standalone_thumb.exists());
+        assert!(!standalone_insp.exists());
+        assert!(group_del_a_thumb.exists());
+        assert!(group_del_b_insp.exists());
+        assert!(group_ungroup_thumb.exists());
+
+        // 2. Delete standalone Office Asset with zero cached files -> succeeds cleanly
+        execute_vault_request(
+            &session,
+            &cache,
+            VaultRequest::Mutate(VaultMutation::DeleteAsset {
+                asset_id: no_cache.id.clone(),
+            }),
+        )
+        .expect("delete asset without cache files must succeed");
+
+        // 3. Delete Asset Group with delete_assets: false (ungroup) -> preserves member thumbnail
+        execute_vault_request(
+            &session,
+            &cache,
+            VaultRequest::Mutate(VaultMutation::DeleteAssetGroup {
+                group_id: group_to_ungroup.id.clone(),
+                delete_assets: false,
+            }),
+        )
+        .expect("ungroup asset group");
+        assert!(
+            group_ungroup_thumb.exists(),
+            "ungrouping must keep member cached thumbnails"
+        );
+
+        // 4. Delete Asset Group with delete_assets: true -> prunes all member thumbnails
+        execute_vault_request(
+            &session,
+            &cache,
+            VaultRequest::Mutate(VaultMutation::DeleteAssetGroup {
+                group_id: group_to_delete.id.clone(),
+                delete_assets: true,
+            }),
+        )
+        .expect("delete asset group with assets");
+
+        assert!(!group_del_a_thumb.exists());
+        assert!(!group_del_b_insp.exists());
+        assert!(group_ungroup_thumb.exists());
+
+        // 5. Failed delete returns Err and preserves existing cached files
+        assert!(execute_vault_request(
+            &session,
+            &cache,
+            VaultRequest::Mutate(VaultMutation::DeleteAsset {
+                asset_id: "nonexistent-id".to_string(),
+            }),
+        )
+        .is_err());
+        assert!(group_ungroup_thumb.exists());
     }
 }

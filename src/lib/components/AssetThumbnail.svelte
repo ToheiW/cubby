@@ -71,25 +71,36 @@
     };
   });
 
+  let loadedOfficeAssetId: string | null = null;
+
   $effect(() => {
     const currentId = asset.id;
     const currentKind = asset.kind;
     const isMissing = asset.isMissing;
-
-    officeError = false;
+    const currentSizeBytes = asset.sizeBytes;
+    void officeThumbnails.revision;
 
     if (isMissing || currentKind !== 'office') {
+      loadedOfficeAssetId = null;
+      officeError = false;
       officeThumbUrl = null;
       return;
     }
 
+    const isSameAssetRefresh = loadedOfficeAssetId === currentId;
+    loadedOfficeAssetId = currentId;
+
     let cancelled = false;
-    officeThumbUrl = null;
+    if (!isSameAssetRefresh) {
+      officeError = false;
+      officeThumbUrl = null;
+    }
 
     void officeThumbnails
-      .getThumbnailUrl(currentId, 'thumbnail')
+      .getThumbnailUrl(currentId, 'thumbnail', { sizeBytes: currentSizeBytes })
       .then((url) => {
         if (!cancelled) {
+          officeError = false;
           officeThumbUrl = url;
         }
       })

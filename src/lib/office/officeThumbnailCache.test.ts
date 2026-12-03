@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ThumbnailBucket } from '$lib/adapter/desktopShell';
-import { createOfficeThumbnailCache } from './officeThumbnailCache';
+import { createOfficeThumbnailCache } from './officeThumbnailCache.svelte';
 
 describe('OfficeThumbnailCache', () => {
   it('caches resolved URLs per (assetId, bucket) and deduplicates concurrent in-flight calls', async () => {
@@ -87,5 +87,118 @@ describe('OfficeThumbnailCache', () => {
     const fresh = await cache.getThumbnailUrl('same-id', 'thumbnail');
     expect(fresh).toBe('asset://fresh-vault.png');
     expect(getOfficeThumbnailUrl).toHaveBeenCalledTimes(2);
+  });
+
+  it('revalidates on external edit, appends cache-busting ?v= only when path or size changes, and avoids churn on unchanged assets', async () => {
+    let editedVersion = 1;
+    const getOfficeThumbnailUrl = vi.fn(
+      async (assetId: string, bucket: ThumbnailBucket): Promise<string | null> => {
+        if (assetId === 'edited-path') {
+          return `asset://thumb/edited__${bucket}__h${editedVersion}.png`;
+        }
+        if (assetId === 'edited-size-same-path') {
+          return `asset://thumb/same-path.png?token=abc#page1`;
+        }
+        if (assetId === 'data-url-asset') {
+          return editedVersion === 1
+            ? 'data:image/png;base64,AAA'
+            : 'data:image/png;base64,BBB';
+        }
+        return `asset://thumb/unchanged__${bucket}__h1.png`;
+      }
+    );
+
+    const cache = createOfficeThumbnailCache({ getOfficeThumbnailUrl });
+    expect(cache.revision).toBe(0);
+
+    // Initial load -> no ?v= suffix
+    expect(await cache.getThumbnailUrl('edited-path', 'thumbnail', { sizeBytes: 100 })).toBe(
+      'asset://thumb/edited__thumbnail__h1.png'
+    );
+    expect(
+      await cache.getThumbnailUrl('edited-size-same-path', 'thumbnail', { sizeBytes: 100 })
+    ).toBe('asset://thumb/same-path.png?token=abc#page1');
+    expect(await cache.getThumbnailUrl('unchanged', 'thumbnail', { sizeBytes: 200 })).toBe(
+      'asset://thumb/unchanged__thumbnail__h1.png'
+    );
+    expect(await cache.getThumbnailUrl('data-url-asset', 'thumbnail', { sizeBytes: 50 })).toBe(
+      'data:image/png;base64,AAA'
+    );
+
+    // Simulate external edits + window focus revalidation
+    editedVersion = 2;
+    cache.revalidate();
+    expect(cache.revision).toBe(1);
+
+    // 1. New hashed path -> appends ?v=1
+    expect(await cache.getThumbnailUrl('edited-path', 'thumbnail', { sizeBytes: 100 })).toBe(
+      'asset://thumb/edited__thumbnail__h2.png?v=1'
+    );
+
+    // 2. Same base path but updated sizeBytes -> appends &v=1 before #hash
+    expect(
+      await cache.getThumbnailUrl('edited-size-same-path', 'thumbnail', { sizeBytes: 250 })
+    ).toBe('asset://thumb/same-path.png?token=abc&v=1#page1');
+
+    // 3. Unchanged path AND unchanged sizeBytes -> keeps previous display URL with zero churn
+    expect(await cache.getThumbnailUrl('unchanged', 'thumbnail', { sizeBytes: 200 })).toBe(
+      'asset://thumb/unchanged__thumbnail__h1.png'
+    );
+
+    // 4. data: URLs must never have query parameters appended
+    expect(await cache.getThumbnailUrl('data-url-asset', 'thumbnail', { sizeBytes: 75 })).toBe(
+      'data:image/png;base64,BBB'
+    );
+
+    // Warm hit after revalidation serves cached value without another IPC call
+    const callsBeforeWarmHit = getOfficeThumbnailUrl.mock.calls.length;
+    expect(await cache.getThumbnailUrl('edited-path', 'thumbnail', { sizeBytes: 100 })).toBe(
+      'asset://thumb/edited__thumbnail__h2.png?v=1'
+    );
+    expect(getOfficeThumbnailUrl).toHaveBeenCalledTimes(callsBeforeWarmHit);
+
+    // Vault switch clears revision & history so next load has no ?v=
+    cache.clearCache();
+    expect(cache.revision).toBe(0);
+    expect(await cache.getThumbnailUrl('edited-path', 'thumbnail', { sizeBytes: 100 })).toBe(
+      'asset://thumb/edited__thumbnail__h2.png'
+    );
+  });
+
+  it('invalidates cached entry when sizeBytes changes and transitions cleanly between null and available on revalidate', async () => {
+    let available = false;
+    let version = 1;
+    const getOfficeThumbnailUrl = vi.fn(async (assetId: string): Promise<string | null> => {
+      if (assetId === 'toggle') {
+        return available ? `asset://thumb/toggle_v${version}.png` : null;
+      }
+      return `asset://thumb/doc_v${version}.png`;
+    });
+
+    const cache = createOfficeThumbnailCache({ getOfficeThumbnailUrl });
+
+    // Initially unavailable (null)
+    expect(await cache.getThumbnailUrl('toggle', 'inspector', { sizeBytes: 100 })).toBeNull();
+
+    // Repaired externally + revalidated -> upgrades from null to versioned URL
+    available = true;
+    cache.revalidate();
+    expect(await cache.getThumbnailUrl('toggle', 'inspector', { sizeBytes: 120 })).toBe(
+      'asset://thumb/toggle_v1.png?v=1'
+    );
+
+    // Corrupted externally + revalidated -> falls back to null
+    available = false;
+    cache.revalidate();
+    expect(await cache.getThumbnailUrl('toggle', 'inspector', { sizeBytes: 120 })).toBeNull();
+
+    // Even without revalidate(), a changed sizeBytes invalidates the cached entry for that asset
+    expect(await cache.getThumbnailUrl('doc', 'thumbnail', { sizeBytes: 100 })).toBe(
+      'asset://thumb/doc_v1.png?v=2'
+    );
+    version = 2;
+    expect(await cache.getThumbnailUrl('doc', 'thumbnail', { sizeBytes: 300 })).toBe(
+      'asset://thumb/doc_v2.png?v=2'
+    );
   });
 });

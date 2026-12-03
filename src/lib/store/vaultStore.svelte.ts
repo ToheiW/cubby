@@ -203,6 +203,13 @@ export class VaultStore {
     }
   }
 
+  async refreshSnapshot(): Promise<void> {
+    if (this.status !== 'ready' || !this.activeVault) {
+      return;
+    }
+    await this.safeSyncSnapshot();
+  }
+
   private clearActiveLessonState(): void {
     this.activeLesson = null;
     this.activeLessonId = null;

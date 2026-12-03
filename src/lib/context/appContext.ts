@@ -1,6 +1,6 @@
 import { getContext, setContext } from 'svelte';
 import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
-import type { OfficeThumbnailCache } from '$lib/office/officeThumbnailCache';
+import type { OfficeThumbnailCache } from '$lib/office/officeThumbnailCache.svelte';
 import type { PdfRenderer } from '$lib/pdf/pdfRenderer';
 import type { AssetImport } from '$lib/store/assetImport.svelte';
 import type { AssetInspector } from '$lib/store/assetInspector.svelte';
