@@ -565,6 +565,16 @@ impl Vault {
         self.get_asset_group(&id)
     }
 
+    pub fn list_asset_group_member_ids(&self, group_id: &str) -> Result<Vec<String>, VaultError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM assets
+             WHERE group_id = ?1
+             ORDER BY group_sort_order ASC, created_at ASC, rowid ASC",
+        )?;
+        let rows = stmt.query_map(params![group_id], |row| row.get::<_, String>(0))?;
+        Ok(rows.collect::<Result<Vec<String>, _>>()?)
+    }
+
     pub fn update_asset_group(
         &self,
         input: UpdateAssetGroupInput,

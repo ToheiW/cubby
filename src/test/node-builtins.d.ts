@@ -31,6 +31,7 @@ declare module 'node:url' {
 declare module 'node:fs' {
   export interface Stats {
     size: number;
+    mtimeMs: number;
     isFile(): boolean;
     isDirectory(): boolean;
   }
@@ -41,6 +42,7 @@ declare module 'node:fs' {
   export function readdirSync(path: string): string[];
   export function unlinkSync(path: string): void;
   export function writeFileSync(path: string, data: Uint8Array | string): void;
+  export function utimesSync(path: string, atime: number | Date, mtime: number | Date): void;
   export default {
     existsSync,
     statSync,
@@ -48,6 +50,7 @@ declare module 'node:fs' {
     readdirSync,
     unlinkSync,
     writeFileSync,
+    utimesSync,
   };
 }
 
