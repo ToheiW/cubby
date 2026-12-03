@@ -242,6 +242,32 @@ describe('TauriDesktopShellAdapter', () => {
     expect(openedFiles).toEqual(['Winter/card.pdf']);
     expect(revealedFiles).toEqual(['Winter/card.pdf']);
   });
+
+  it('subscribes to and unsubscribes from inbox-changed events via onInboxChanged', async () => {
+    const registeredHandlers = new Set<() => void>();
+    const shell = createTauriDesktopShellAdapter({
+      listenInboxChanged: async (handler) => {
+        registeredHandlers.add(handler);
+        return () => {
+          registeredHandlers.delete(handler);
+        };
+      },
+    });
+
+    let count = 0;
+    const unlisten = await shell.onInboxChanged(() => {
+      count += 1;
+    });
+
+    expect(registeredHandlers.size).toBe(1);
+    for (const h of registeredHandlers) {
+      h();
+    }
+    expect(count).toBe(1);
+
+    unlisten();
+    expect(registeredHandlers.size).toBe(0);
+  });
 });
 
 describe('MockDesktopShellAdapter', () => {
@@ -351,6 +377,18 @@ describe('MockDesktopShellAdapter', () => {
     expect(shell.getQuickLookCalls()).toEqual([]);
     expect(shell.getQuickLookOpenedAssetIds()).toEqual([]);
     expect(shell.getQuickLookCloseCount()).toBe(0);
+
+    // Inbox changed emitter and unsubscribe
+    let inboxEvents = 0;
+    const unlistenInbox = await shell.onInboxChanged(() => {
+      inboxEvents += 1;
+    });
+    shell.emitInboxChanged();
+    shell.emitInboxChanged();
+    expect(inboxEvents).toBe(2);
+    unlistenInbox();
+    shell.emitInboxChanged();
+    expect(inboxEvents).toBe(2);
   });
 });
 

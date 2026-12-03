@@ -1,4 +1,5 @@
 import { convertFileSrc as tauriConvertFileSrc } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir as tauriRevealItemInDir } from '@tauri-apps/plugin-opener';
@@ -29,6 +30,7 @@ export interface TauriDesktopShellDeps {
   openInboxFolderInFinder?: () => Promise<Result<null, string>>;
   openInboxFileInDefaultApp?: (relativePath: string) => Promise<Result<null, string>>;
   revealInboxFileInFinder?: (relativePath: string) => Promise<Result<null, string>>;
+  listenInboxChanged?: (handler: () => void) => Promise<() => void>;
 }
 
 export function createTauriDesktopShellAdapter(
@@ -45,6 +47,12 @@ export function createTauriDesktopShellAdapter(
   const openInboxFolder = deps.openInboxFolderInFinder ?? commands.openInboxFolderInFinder;
   const openInboxFile = deps.openInboxFileInDefaultApp ?? commands.openInboxFileInDefaultApp;
   const revealInboxFile = deps.revealInboxFileInFinder ?? commands.revealInboxFileInFinder;
+  const listenInboxChanged =
+    deps.listenInboxChanged ??
+    ((handler: () => void) =>
+      listen('inbox-changed', () => {
+        handler();
+      }));
 
   return {
     async pickFolder(options?: PickFolderOptions): Promise<string | null> {
@@ -137,6 +145,10 @@ export function createTauriDesktopShellAdapter(
 
     async revealInboxFileInFinder(relativePath: string): Promise<void> {
       unwrapSpectaResult(await revealInboxFile(relativePath));
+    },
+
+    async onInboxChanged(handler: () => void): Promise<() => void> {
+      return listenInboxChanged(handler);
     },
   };
 }

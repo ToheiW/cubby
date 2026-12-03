@@ -42,6 +42,7 @@ declare module 'node:fs' {
   export function readFileSync(path: string, encoding: 'utf8'): string;
   export function readdirSync(path: string): string[];
   export function unlinkSync(path: string): void;
+  export function renameSync(oldPath: string, newPath: string): void;
   export function writeFileSync(path: string, data: Uint8Array | string): void;
   export function utimesSync(path: string, atime: number | Date, mtime: number | Date): void;
   export default {
@@ -51,6 +52,7 @@ declare module 'node:fs' {
     readFileSync,
     readdirSync,
     unlinkSync,
+    renameSync,
     writeFileSync,
     utimesSync,
   };

@@ -1,4 +1,5 @@
 pub mod inbox;
+pub mod inbox_watcher;
 pub mod modifiers;
 pub mod opener;
 pub mod quicklook;
@@ -17,6 +18,7 @@ use crate::session::{
 pub use inbox::{
     open_inbox_file_in_default_app, open_inbox_folder_in_finder, reveal_inbox_file_in_finder,
 };
+pub use inbox_watcher::{InboxWatcher, INBOX_CHANGED_EVENT};
 pub use modifiers::is_command_key_pressed;
 pub use opener::{open_asset_in_default_app, reveal_asset_in_finder};
 pub use quicklook::{
@@ -55,12 +57,38 @@ pub fn execute_vault_request(
     Ok(reply)
 }
 
+pub fn sync_inbox_watcher_for_reply(watcher: &InboxWatcher, reply: &VaultReply) {
+    match reply {
+        VaultReply::Session(
+            VaultSessionReply::Startup {
+                data: StartupVaultState::Opened { vault },
+            }
+            | VaultSessionReply::CreateVault { data: vault }
+            | VaultSessionReply::OpenVault { data: vault },
+        ) => {
+            if let Err(err) = watcher.watch_vault_inbox(Path::new(&vault.path)) {
+                eprintln!("Failed to start Inbox watcher for {}: {err}", vault.path);
+            }
+        }
+        VaultReply::Session(VaultSessionReply::Startup {
+            data:
+                StartupVaultState::None
+                | StartupVaultState::Missing { .. }
+                | StartupVaultState::Error { .. },
+        }) => {
+            watcher.stop();
+        }
+        _ => {}
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn vault_execute(
     app: AppHandle,
     session: State<'_, VaultSession>,
     cache: State<'_, ThumbnailCache>,
+    watcher: State<'_, InboxWatcher>,
     request: VaultRequest,
 ) -> Result<VaultReply, String> {
     let reply = execute_vault_request(&session, &cache, request)?;
@@ -75,6 +103,8 @@ pub fn vault_execute(
     {
         scope_asset_protocol(&app, Path::new(&vault.path))?;
     }
+
+    sync_inbox_watcher_for_reply(&watcher, &reply);
 
     Ok(reply)
 }
@@ -377,5 +407,98 @@ mod tests {
         )
         .is_err());
         assert!(group_ungroup_thumb.exists());
+    }
+
+    #[test]
+    fn sync_inbox_watcher_targets_active_vault_switches_and_stops_when_inactive() {
+        use std::sync::Arc;
+        use std::time::Duration;
+        use tempfile::TempDir;
+
+        use crate::session::VaultSessionCmd;
+        use crate::tauri_cmd::thumbnails::{QuickLookThumbnailer, ThumbnailError};
+        use crate::vault::trash::FakeTrashAdapter;
+        use crate::vault::VAULT_INBOX_DIRNAME;
+
+        struct NoopThumbnailer;
+        impl QuickLookThumbnailer for NoopThumbnailer {
+            fn generate_png(&self, _: &Path, _: u32) -> Result<Vec<u8>, ThumbnailError> {
+                Ok(Vec::new())
+            }
+        }
+
+        let dir = TempDir::new().expect("temp dir");
+        let session = VaultSession::new(
+            dir.path().join("config"),
+            dir.path().join("exports"),
+            Arc::new(FakeTrashAdapter::new()),
+        );
+        let cache = ThumbnailCache::new(dir.path().join("cache"), Arc::new(NoopThumbnailer));
+        let watcher = InboxWatcher::with_debounce(Duration::from_millis(100), Arc::new(|| {}));
+
+        // 1. Startup with no saved vault -> watcher stays stopped
+        let startup_none = execute_vault_request(
+            &session,
+            &cache,
+            VaultRequest::Session(VaultSessionCmd::Startup),
+        )
+        .expect("startup none");
+        sync_inbox_watcher_for_reply(&watcher, &startup_none);
+        assert_eq!(watcher.watched_dir(), None);
+
+        // 2. Create Vault A -> watcher targets Vault A's inbox/
+        let vault_a = dir.path().join("VaultA");
+        let create_a = execute_vault_request(
+            &session,
+            &cache,
+            VaultRequest::Session(VaultSessionCmd::CreateVault {
+                path: vault_a.to_string_lossy().into_owned(),
+            }),
+        )
+        .expect("create vault A");
+        sync_inbox_watcher_for_reply(&watcher, &create_a);
+        let expected_a = fs::canonicalize(vault_a.join(VAULT_INBOX_DIRNAME)).expect("canon A");
+        assert_eq!(watcher.watched_dir(), Some(expected_a.clone()));
+
+        // 3. Create Vault B -> watcher retargets to Vault B's inbox/
+        let vault_b = dir.path().join("VaultB");
+        let create_b = execute_vault_request(
+            &session,
+            &cache,
+            VaultRequest::Session(VaultSessionCmd::CreateVault {
+                path: vault_b.to_string_lossy().into_owned(),
+            }),
+        )
+        .expect("create vault B");
+        sync_inbox_watcher_for_reply(&watcher, &create_b);
+        let expected_b = fs::canonicalize(vault_b.join(VAULT_INBOX_DIRNAME)).expect("canon B");
+        assert_eq!(watcher.watched_dir(), Some(expected_b));
+
+        // 4. Open Vault A -> watcher switches back to Vault A's inbox/
+        let open_a = execute_vault_request(
+            &session,
+            &cache,
+            VaultRequest::Session(VaultSessionCmd::OpenVault {
+                path: vault_a.to_string_lossy().into_owned(),
+            }),
+        )
+        .expect("open vault A");
+        sync_inbox_watcher_for_reply(&watcher, &open_a);
+        assert_eq!(watcher.watched_dir(), Some(expected_a));
+
+        // 5. Startup when no vault is configured (fresh session) stops watcher
+        let empty_session = VaultSession::new(
+            dir.path().join("empty-config"),
+            dir.path().join("exports"),
+            Arc::new(FakeTrashAdapter::new()),
+        );
+        let startup_empty = execute_vault_request(
+            &empty_session,
+            &cache,
+            VaultRequest::Session(VaultSessionCmd::Startup),
+        )
+        .expect("startup empty");
+        sync_inbox_watcher_for_reply(&watcher, &startup_empty);
+        assert_eq!(watcher.watched_dir(), None);
     }
 }
