@@ -32,6 +32,7 @@ export interface DesktopShellAdapter {
   openInboxFolderInFinder(): Promise<void>;
   openInboxFileInDefaultApp(relativePath: string): Promise<void>;
   revealInboxFileInFinder(relativePath: string): Promise<void>;
+  onInboxChanged(handler: () => void): Promise<() => void>;
 }
 
 export function joinVaultPath(vaultRoot: string, relativePath: string): string {

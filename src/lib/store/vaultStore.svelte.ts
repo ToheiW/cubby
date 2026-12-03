@@ -208,12 +208,20 @@ export class VaultStore {
       this.lessons = snapshot.lessons;
       this.assets = snapshot.assets;
       this.assetLibraryItems = snapshot.assetLibraryItems;
+
+      const prevActivePath = this.activeInboxPath ?? this.activeInboxItem?.relativePath ?? null;
+      const prevVisible = this.filteredInboxItems;
       this.inboxItems = snapshot.inboxItems;
-      if (
-        this.activeInboxPath !== null &&
-        !snapshot.inboxItems.some((item) => item.relativePath === this.activeInboxPath)
-      ) {
-        this.activeInboxPath = snapshot.inboxItems[0]?.relativePath ?? null;
+
+      if (prevActivePath !== null) {
+        const nextVisible = this.filteredInboxItems;
+        if (!nextVisible.some((item) => item.relativePath === prevActivePath)) {
+          this.activeInboxPath = this.resolveNextInboxSelection(
+            prevActivePath,
+            prevVisible,
+            nextVisible
+          );
+        }
       }
 
       if (this.activeLessonId === requestedActiveLessonId) {
@@ -258,6 +266,63 @@ export class VaultStore {
       return;
     }
     await this.safeSyncSnapshot();
+  }
+
+  subscribeToInboxChanges(): () => void {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+
+    void this.shell
+      .onInboxChanged(() => {
+        if (disposed || this.status !== 'ready' || !this.activeVault) {
+          return;
+        }
+        void this.refreshSnapshot();
+      })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // Fallback to Vault-open and window-focus rescans if event listener setup fails
+      });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+      unlisten = null;
+    };
+  }
+
+  private resolveNextInboxSelection(
+    removedPath: string,
+    prevVisible: InboxItem[],
+    nextVisible: InboxItem[]
+  ): string | null {
+    if (nextVisible.length === 0) {
+      return null;
+    }
+    const prevIndex = prevVisible.findIndex((item) => item.relativePath === removedPath);
+    if (prevIndex < 0) {
+      return nextVisible[0].relativePath;
+    }
+    const remaining = new Set(nextVisible.map((item) => item.relativePath));
+    for (let i = prevIndex + 1; i < prevVisible.length; i += 1) {
+      const candidate = prevVisible[i].relativePath;
+      if (remaining.has(candidate)) {
+        return candidate;
+      }
+    }
+    for (let i = prevIndex - 1; i >= 0; i -= 1) {
+      const candidate = prevVisible[i].relativePath;
+      if (remaining.has(candidate)) {
+        return candidate;
+      }
+    }
+    return nextVisible[0].relativePath;
   }
 
   private clearActiveLessonState(): void {

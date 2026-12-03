@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tauri::Manager;
 
 use crate::session::VaultSession;
-use crate::tauri_cmd::{MacOsQuickLookThumbnailer, ThumbnailCache};
+use crate::tauri_cmd::{InboxWatcher, MacOsQuickLookThumbnailer, ThumbnailCache};
 use crate::vault::trash::SystemTrashAdapter;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -46,6 +46,7 @@ pub fn run() {
                 thumbnail_cache_dir,
                 Arc::new(MacOsQuickLookThumbnailer),
             ));
+            app.manage(InboxWatcher::for_app(app.handle().clone()));
             Ok(())
         })
         .invoke_handler(specta_builder.invoke_handler())
