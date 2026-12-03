@@ -55,6 +55,16 @@
     };
   }
 
+  function areAllGroupItemsSelected(items: InboxItem[]): boolean {
+    return (
+      items.length > 0 && items.every((item) => vaultStore.isInboxItemSelected(item.relativePath))
+    );
+  }
+
+  function toggleGroupSelection(items: InboxItem[]) {
+    vaultStore.toggleInboxFolderSelected(items.map((item) => item.relativePath));
+  }
+
   function handleQueueKeydown(event: KeyboardEvent) {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') {
       return;
@@ -108,43 +118,92 @@
   <div class="divide-y divide-slate-100">
     {#each groups as group (group.key)}
       {@const isCollapsed = group.subfolder !== null && Boolean(collapsedFolders[group.key])}
-      <section class="py-1">
+      {@const allSelected = areAllGroupItemsSelected(group.items)}
+      {@const regionLabel = group.subfolder ?? 'Inbox root'}
+      <section aria-label={regionLabel} class="py-1">
         {#if group.subfolder !== null}
-          <button
-            type="button"
-            aria-expanded={!isCollapsed}
-            onclick={() => toggleFolder(group.key)}
-            class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs font-semibold text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
-          >
-            <span class="flex min-w-0 items-center gap-1.5">
-              {#if isCollapsed}
-                <ChevronRight class="h-3.5 w-3.5 shrink-0 text-slate-400" />
-              {:else}
-                <ChevronDown class="h-3.5 w-3.5 shrink-0 text-slate-400" />
-              {/if}
-              <Folder class="h-3.5 w-3.5 shrink-0 text-amber-500" />
-              <span class="truncate" title={group.subfolder}>{group.subfolder}</span>
-            </span>
-            <span
-              class="shrink-0 rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500"
+          <div class="flex items-center justify-between gap-1 px-2 py-1">
+            <button
+              type="button"
+              aria-expanded={!isCollapsed}
+              onclick={() => toggleFolder(group.key)}
+              class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-1 py-0.5 text-left text-xs font-semibold text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
             >
-              {group.items.length}
+              <span class="flex min-w-0 items-center gap-1.5">
+                {#if isCollapsed}
+                  <ChevronRight class="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                {:else}
+                  <ChevronDown class="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                {/if}
+                <Folder class="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                <span class="truncate" title={group.subfolder}>{group.subfolder}</span>
+              </span>
+              <span
+                class="shrink-0 rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500"
+              >
+                {group.items.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              onclick={() => toggleGroupSelection(group.items)}
+              class="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium transition {allSelected
+                ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'}"
+            >
+              {allSelected ? 'Deselect' : 'Select all'}
+            </button>
+          </div>
+        {:else}
+          <div class="flex items-center justify-between gap-1 px-3 py-1">
+            <span class="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+              <span>Inbox root</span>
+              <span
+                class="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500"
+              >
+                {group.items.length}
+              </span>
             </span>
-          </button>
+            <button
+              type="button"
+              onclick={() => toggleGroupSelection(group.items)}
+              class="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium transition {allSelected
+                ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'}"
+            >
+              {allSelected ? 'Deselect' : 'Select all'}
+            </button>
+          </div>
         {/if}
 
         {#if !isCollapsed}
           <ul class="space-y-0.5 px-1.5 py-0.5">
             {#each group.items as item (item.relativePath)}
-              {@const isActive = vaultStore.activeInboxItem?.relativePath === item.relativePath}
-              <li>
+              {@const isActive =
+                vaultStore.selectedInboxItems.length === 0 &&
+                vaultStore.activeInboxItem?.relativePath === item.relativePath}
+              {@const isSelected = vaultStore.isInboxItemSelected(item.relativePath)}
+              <li
+                class="flex items-center gap-1 rounded-lg pl-2 transition {isSelected
+                  ? 'bg-emerald-50/80 ring-1 ring-emerald-200'
+                  : isActive
+                    ? 'bg-emerald-50 ring-1 ring-emerald-200'
+                    : 'hover:bg-slate-50'}"
+              >
+                <input
+                  type="checkbox"
+                  aria-label="Select {item.filename}"
+                  checked={isSelected}
+                  onchange={() => vaultStore.toggleInboxItemSelected(item.relativePath)}
+                  class="h-3.5 w-3.5 shrink-0 cursor-pointer rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                />
                 <button
                   type="button"
                   aria-current={isActive ? 'true' : undefined}
                   onclick={() => vaultStore.selectInboxItem(item.relativePath)}
-                  class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition {isActive
-                    ? 'bg-emerald-50 font-semibold text-emerald-950 ring-1 ring-emerald-200'
-                    : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'}"
+                  class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-2 text-left text-xs transition {isActive || isSelected
+                    ? 'font-semibold text-emerald-950'
+                    : 'text-slate-700 hover:text-slate-900'}"
                 >
                   <span class="flex min-w-0 items-center gap-2">
                     {#if item.kind === 'pdf'}

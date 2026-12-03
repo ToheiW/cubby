@@ -1684,6 +1684,275 @@ mod tests {
     }
 
     #[test]
+    fn batch_file_inbox_items_promotes_multiple_files_with_themes_tags_lesson_and_prunes_empty_subfolders() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("BatchFileVault")).expect("create vault");
+        let autumn = vault
+            .create_theme(CreateThemeInput {
+                name: "Autumn".to_string(),
+                icon: "leaf".to_string(),
+                color: "amber".to_string(),
+            })
+            .expect("autumn");
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Senses Walk".to_string(),
+                theme_ids: vec![autumn.id.clone()],
+            })
+            .expect("lesson");
+
+        let senses_dir = vault.inbox_dir().join("Teachers/Autumn/Senses");
+        let sibling_dir = vault.inbox_dir().join("Teachers/Winter");
+        fs::create_dir_all(&senses_dir).expect("create senses");
+        fs::create_dir_all(&sibling_dir).expect("create winter");
+
+        fs::write(senses_dir.join("01-leaves.pdf"), b"%PDF-1.4 leaves").expect("write leaves");
+        fs::write(senses_dir.join("02-acorn.png"), b"png-acorn").expect("write acorn");
+        fs::write(sibling_dir.join("snow.pdf"), b"%PDF-1.4 snow").expect("write snow");
+
+        let result = vault
+            .file_inbox_items(FileInboxItemsInput {
+                relative_paths: vec![
+                    "Teachers/Autumn/Senses/01-leaves.pdf".to_string(),
+                    "Teachers/Autumn/Senses/02-acorn.png".to_string(),
+                ],
+                theme_ids: vec![autumn.id.clone()],
+                tag_names: vec!["Worksheet".to_string(), "Craft".to_string()],
+                lesson_id: Some(lesson.summary.id.clone()),
+                ..Default::default()
+            })
+            .expect("batch file inbox items");
+
+        assert!(result.created_group.is_none());
+        assert_eq!(result.assets.len(), 2);
+        let titles: Vec<&str> = result.assets.iter().map(|a| a.title.as_str()).collect();
+        assert_eq!(titles, vec!["01-leaves", "02-acorn"]);
+
+        for asset in &result.assets {
+            assert_eq!(asset.theme_ids, vec![autumn.id.clone()]);
+            let tags: Vec<&str> = asset.tags.iter().map(|t| t.name.as_str()).collect();
+            assert_eq!(tags, vec!["Craft", "Worksheet"]);
+            assert_eq!(asset.lesson_ids, vec![lesson.summary.id.clone()]);
+            assert!(vault
+                .root
+                .join(asset.relative_path.as_deref().unwrap())
+                .is_file());
+        }
+
+        // Empty Teachers/Autumn/Senses and Teachers/Autumn pruned, while Teachers/Winter remains
+        assert!(!vault.inbox_dir().join("Teachers/Autumn").exists());
+        assert!(vault.inbox_dir().join("Teachers/Winter/snow.pdf").is_file());
+        assert_eq!(vault.scan_inbox().expect("scan").len(), 1);
+    }
+
+    #[test]
+    fn batch_file_inbox_items_groups_into_new_and_existing_asset_groups_per_adr_0006() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("BatchGroupVault")).expect("create vault");
+        let winter = vault
+            .create_theme(CreateThemeInput {
+                name: "Winter".to_string(),
+                icon: "snowflake".to_string(),
+                color: "sky".to_string(),
+            })
+            .expect("winter");
+        let spring = vault
+            .create_theme(CreateThemeInput {
+                name: "Spring".to_string(),
+                icon: "leaf".to_string(),
+                color: "emerald".to_string(),
+            })
+            .expect("spring");
+
+        let kit_dir = vault.inbox_dir().join("Teachers/Winter/Kit");
+        fs::create_dir_all(&kit_dir).expect("create kit");
+        fs::write(kit_dir.join("card-1.png"), b"png-1").expect("write 1");
+        fs::write(kit_dir.join("card-2.png"), b"png-2").expect("write 2");
+        fs::write(vault.inbox_dir().join("card-3.png"), b"png-3").expect("write 3");
+        fs::write(vault.inbox_dir().join("card-4.png"), b"png-4").expect("write 4");
+
+        // 1. Batch into a NEW Asset Group (staged Themes/Tags owned by the new group)
+        let created_res = vault
+            .file_inbox_items(FileInboxItemsInput {
+                relative_paths: vec![
+                    "Teachers/Winter/Kit/card-1.png".to_string(),
+                    "Teachers/Winter/Kit/card-2.png".to_string(),
+                ],
+                theme_ids: vec![winter.id.clone()],
+                tag_names: vec!["Flashcards".to_string()],
+                create_group_title: Some("Winter Flashcards".to_string()),
+                ..Default::default()
+            })
+            .expect("batch create group");
+
+        let group = created_res.created_group.expect("created group");
+        assert_eq!(group.title, "Winter Flashcards");
+        assert_eq!(group.theme_ids, vec![winter.id.clone()]);
+        assert_eq!(
+            group.tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            vec!["Flashcards"]
+        );
+        assert_eq!(group.assets.len(), 2);
+        assert_eq!(
+            group
+                .assets
+                .iter()
+                .map(|a| a.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["card-1", "card-2"]
+        );
+        assert_eq!(created_res.assets.len(), 2);
+        for asset in &created_res.assets {
+            assert_eq!(asset.group_id.as_deref(), Some(group.id.as_str()));
+            assert!(asset.theme_ids.is_empty());
+            assert!(asset.tags.is_empty());
+        }
+        assert!(!vault.inbox_dir().join("Teachers").exists());
+
+        // 2. Batch into EXISTING Asset Group (ignores staged Themes/Tags; group owns them per ADR-0006)
+        let append_res = vault
+            .file_inbox_items(FileInboxItemsInput {
+                relative_paths: vec!["card-3.png".to_string(), "card-4.png".to_string()],
+                theme_ids: vec![spring.id.clone()],
+                tag_names: vec!["IgnoredTag".to_string()],
+                group_id: Some(group.id.clone()),
+                ..Default::default()
+            })
+            .expect("batch add to existing group");
+
+        assert!(append_res.created_group.is_none());
+        assert_eq!(append_res.assets.len(), 2);
+        for asset in &append_res.assets {
+            assert_eq!(asset.group_id.as_deref(), Some(group.id.as_str()));
+            assert!(asset.theme_ids.is_empty());
+            assert!(asset.tags.is_empty());
+        }
+
+        let reloaded = vault.get_asset_group(&group.id).expect("reload group");
+        assert_eq!(
+            reloaded
+                .assets
+                .iter()
+                .map(|a| a.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["card-1", "card-2", "card-3", "card-4"]
+        );
+        assert_eq!(reloaded.theme_ids, vec![winter.id.clone()]);
+        assert_eq!(
+            reloaded.tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            vec!["Flashcards"]
+        );
+    }
+
+    #[test]
+    fn batch_file_inbox_items_rolls_back_all_relocated_files_on_mid_batch_sqlite_failure() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault =
+            Vault::create(&dir.path().join("BatchRollbackVault")).expect("create vault");
+
+        let nested = vault.inbox_dir().join("Teachers/Autumn/Senses");
+        fs::create_dir_all(&nested).expect("create nested");
+        let file_a = nested.join("01-first.pdf");
+        let file_b = nested.join("02-second.pdf");
+        let file_c = vault.inbox_dir().join("03-third.png");
+        fs::write(&file_a, b"%PDF-1.4 first").expect("write a");
+        fs::write(&file_b, b"%PDF-1.4 second").expect("write b");
+        fs::write(&file_c, b"png-third").expect("write c");
+
+        // Trigger fails specifically on the 2nd file in the batch
+        vault
+            .conn()
+            .execute_batch(
+                "CREATE TRIGGER fail_second_asset BEFORE INSERT ON assets
+                 WHEN NEW.filename = '02-second.pdf'
+                 BEGIN
+                     SELECT RAISE(ABORT, 'simulated mid-batch failure');
+                 END;",
+            )
+            .expect("create trigger");
+
+        let err = vault
+            .file_inbox_items(FileInboxItemsInput {
+                relative_paths: vec![
+                    "Teachers/Autumn/Senses/01-first.pdf".to_string(),
+                    "Teachers/Autumn/Senses/02-second.pdf".to_string(),
+                    "03-third.png".to_string(),
+                ],
+                allow_unassigned: true,
+                ..Default::default()
+            })
+            .expect_err("mid-batch sqlite failure must abort entire batch");
+        assert!(matches!(err, VaultError::Sqlite(_)));
+
+        // All 3 files must be restored to their exact original vault/inbox/ paths
+        assert_eq!(fs::read(&file_a).expect("read a"), b"%PDF-1.4 first");
+        assert_eq!(fs::read(&file_b).expect("read b"), b"%PDF-1.4 second");
+        assert_eq!(fs::read(&file_c).expect("read c"), b"png-third");
+
+        // Zero Assets committed in SQLite and zero orphan asset directories left behind
+        let asset_rows: i64 = vault
+            .conn()
+            .query_row("SELECT COUNT(*) FROM assets", [], |row| row.get(0))
+            .expect("count assets");
+        assert_eq!(asset_rows, 0);
+        let asset_dirs: Vec<_> = fs::read_dir(vault.root.join(VAULT_ASSETS_DIRNAME))
+            .expect("read assets dir")
+            .collect();
+        assert!(asset_dirs.is_empty());
+    }
+
+    #[test]
+    fn batch_trash_inbox_items_validates_upfront_trashes_all_and_prunes_empty_subfolders() {
+        use std::sync::Arc;
+        use crate::vault::trash::FakeTrashAdapter;
+
+        let dir = TempDir::new().expect("temp dir");
+        let fake_trash = Arc::new(FakeTrashAdapter::new());
+        let vault = Vault::create(&dir.path().join("BatchTrashVault"))
+            .expect("create vault")
+            .with_trash_adapter(fake_trash.clone());
+
+        let nested = vault.inbox_dir().join("Teachers/Autumn/Senses");
+        let sibling = vault.inbox_dir().join("Teachers/Spring");
+        fs::create_dir_all(&nested).expect("create nested");
+        fs::create_dir_all(&sibling).expect("create sibling");
+
+        let file_a = nested.join("a.pdf");
+        let file_b = nested.join("b.png");
+        let file_keep = sibling.join("keep.pdf");
+        fs::write(&file_a, b"%PDF-1.4 a").expect("write a");
+        fs::write(&file_b, b"png-b").expect("write b");
+        fs::write(&file_keep, b"%PDF-1.4 keep").expect("write keep");
+
+        let canon_a = fs::canonicalize(&file_a).expect("canon a");
+        let canon_b = fs::canonicalize(&file_b).expect("canon b");
+
+        // Upfront validation: if any path in the batch is missing, zero files are trashed
+        let err = vault
+            .trash_inbox_items(&[
+                "Teachers/Autumn/Senses/a.pdf".to_string(),
+                "Teachers/Autumn/Senses/does-not-exist.pdf".to_string(),
+            ])
+            .expect_err("missing path must abort entire trash batch");
+        assert!(matches!(err, VaultError::NotFound(_)));
+        assert!(fake_trash.trashed_paths().is_empty());
+        assert!(file_a.is_file());
+
+        // Valid batch trashes all checked items and prunes empty ancestor folders
+        let trashed = vault
+            .trash_inbox_items(&[
+                "Teachers/Autumn/Senses/a.pdf".to_string(),
+                "Teachers/Autumn/Senses/b.png".to_string(),
+            ])
+            .expect("batch trash");
+        assert_eq!(trashed, 2);
+        assert_eq!(fake_trash.trashed_paths(), vec![canon_a, canon_b]);
+        assert!(!vault.inbox_dir().join("Teachers/Autumn").exists());
+        assert!(file_keep.is_file());
+        assert!(vault.inbox_dir().is_dir());
+    }
+
+    #[test]
     fn add_to_inbox_copies_loose_files_and_nested_folders_preserving_hierarchy_and_hygiene() {
         let dir = TempDir::new().expect("temp dir");
         let vault = Vault::create(&dir.path().join("IntakeVault")).expect("create vault");

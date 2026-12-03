@@ -64,6 +64,7 @@ export class VaultStore {
   inboxSearchQuery = $state('');
   inboxFilterKind = $state<InboxFilterKind>('all');
   activeInboxPath = $state<string | null>(null);
+  selectedInboxPaths = $state<string[]>([]);
   isTriagingInbox = $state(false);
   inboxKeepSelectionForNext = $state(false);
   inboxStickyThemeIds = $state<string[]>([]);
@@ -145,6 +146,14 @@ export class VaultStore {
     return visible[0];
   });
 
+  selectedInboxItems = $derived.by(() => {
+    if (this.selectedInboxPaths.length === 0) {
+      return [];
+    }
+    const selectedSet = new Set(this.selectedInboxPaths);
+    return this.filteredInboxItems.filter((item) => selectedSet.has(item.relativePath));
+  });
+
   constructor(
     private readonly vault: VaultClient,
     private readonly shell: DesktopShellAdapter
@@ -223,6 +232,14 @@ export class VaultStore {
       const prevActivePath = this.activeInboxPath ?? this.activeInboxItem?.relativePath ?? null;
       const prevVisible = this.filteredInboxItems;
       this.inboxItems = snapshot.inboxItems;
+
+      if (this.selectedInboxPaths.length > 0) {
+        const existingPaths = new Set(snapshot.inboxItems.map((item) => item.relativePath));
+        const pruned = this.selectedInboxPaths.filter((p) => existingPaths.has(p));
+        if (pruned.length !== this.selectedInboxPaths.length) {
+          this.selectedInboxPaths = pruned;
+        }
+      }
 
       if (prevActivePath !== null) {
         const nextVisible = this.filteredInboxItems;
@@ -388,6 +405,7 @@ export class VaultStore {
     this.inboxSearchQuery = '';
     this.inboxFilterKind = 'all';
     this.activeInboxPath = null;
+    this.selectedInboxPaths = [];
     this.isTriagingInbox = false;
     this.inboxKeepSelectionForNext = false;
     this.inboxStickyThemeIds = [];
@@ -1376,6 +1394,43 @@ export class VaultStore {
     this.activeInboxPath = relativePath;
   }
 
+  isInboxItemSelected(relativePath: string): boolean {
+    return this.selectedInboxPaths.includes(relativePath);
+  }
+
+  toggleInboxItemSelected(relativePath: string): void {
+    if (this.selectedInboxPaths.includes(relativePath)) {
+      this.selectedInboxPaths = this.selectedInboxPaths.filter((p) => p !== relativePath);
+    } else {
+      this.selectedInboxPaths = [...this.selectedInboxPaths, relativePath];
+    }
+  }
+
+  toggleInboxFolderSelected(relativePaths: string[]): void {
+    if (relativePaths.length === 0) {
+      return;
+    }
+    const selectedSet = new Set(this.selectedInboxPaths);
+    const allSelected = relativePaths.every((p) => selectedSet.has(p));
+    if (allSelected) {
+      const toRemove = new Set(relativePaths);
+      this.selectedInboxPaths = this.selectedInboxPaths.filter((p) => !toRemove.has(p));
+    } else {
+      const next = [...this.selectedInboxPaths];
+      for (const path of relativePaths) {
+        if (!selectedSet.has(path)) {
+          selectedSet.add(path);
+          next.push(path);
+        }
+      }
+      this.selectedInboxPaths = next;
+    }
+  }
+
+  clearInboxSelection(): void {
+    this.selectedInboxPaths = [];
+  }
+
   setInboxKeepSelectionForNext(enabled: boolean): void {
     this.inboxKeepSelectionForNext = enabled;
     if (!enabled) {
@@ -1422,6 +1477,9 @@ export class VaultStore {
     try {
       const result = await this.vault.mutate({ op: 'fileInboxItems', input });
       this.activeInboxPath = nextPath;
+      if (this.selectedInboxPaths.length > 0) {
+        this.selectedInboxPaths = [];
+      }
       await this.syncSnapshot();
       if (this.filteredInboxItems.length === 0) {
         void this.closeAssetQuickLook();
@@ -1445,6 +1503,9 @@ export class VaultStore {
     try {
       const count = await this.vault.mutate({ op: 'trashInboxItems', relativePaths });
       this.activeInboxPath = nextPath;
+      if (this.selectedInboxPaths.length > 0) {
+        this.selectedInboxPaths = [];
+      }
       await this.syncSnapshot();
       if (this.filteredInboxItems.length === 0) {
         void this.closeAssetQuickLook();

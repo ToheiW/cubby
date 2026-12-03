@@ -2,6 +2,7 @@
   import { FolderOpen, Inbox, SearchX } from 'lucide-svelte';
   import { useVaultStore } from '$lib/context/appContext';
   import FileDropOverlay from './FileDropOverlay.svelte';
+  import InboxBatchTriagePanel from './InboxBatchTriagePanel.svelte';
   import InboxPreviewPane from './InboxPreviewPane.svelte';
   import InboxQueue from './InboxQueue.svelte';
 
@@ -56,7 +57,9 @@
 {:else}
   <div class="flex h-full min-h-0 w-full flex-1 overflow-hidden">
     <InboxQueue />
-    {#if vaultStore.activeInboxItem}
+    {#if vaultStore.selectedInboxItems.length > 0}
+      <InboxBatchTriagePanel items={vaultStore.selectedInboxItems} />
+    {:else if vaultStore.activeInboxItem}
       <InboxPreviewPane item={vaultStore.activeInboxItem} />
     {/if}
   </div>
