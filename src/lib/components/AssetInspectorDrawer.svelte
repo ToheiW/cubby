@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import {
     AlertCircle,
     AlertTriangle,
@@ -8,6 +9,7 @@
     ChevronLeft,
     ChevronRight,
     ExternalLink,
+    Eye,
     File,
     FileAudio,
     FileSpreadsheet,
@@ -51,6 +53,7 @@
 
   let lastAssetId = $state<string | null>(null);
   let deleteDialogOpen = $state(false);
+  let drawerEl = $state<HTMLDivElement | null>(null);
   let titleInputRef: AutosaveTitle | null = $state(null);
   let notesEditorRef: NotesEditor | null = $state(null);
 
@@ -64,6 +67,10 @@
   let officePreviewUrl = $state<string | null>(null);
   let isLoadingOfficePreview = $state(false);
   let officePreviewError = $state(false);
+  let quickLookActive = false;
+  let closedQuickLookForExit = false;
+  let syncedQuickLookAssetId: string | null = null;
+  let syncedQuickLookMissing: boolean | null = null;
 
   const activeLesson = $derived(vaultStore.activeLesson);
   const canSetAsCoverInActiveLesson = $derived(
@@ -86,6 +93,48 @@
     if (asset.id !== lastAssetId) {
       lastAssetId = asset.id;
       deleteDialogOpen = false;
+    }
+  });
+
+  // Synchronize or close the native Quick Look panel when the inspected Asset changes
+  $effect(() => {
+    const currentId = asset.id;
+    const currentKind = asset.kind;
+    const currentMissing = asset.isMissing;
+
+    if (syncedQuickLookAssetId === null) {
+      syncedQuickLookAssetId = currentId;
+      syncedQuickLookMissing = currentMissing;
+      return;
+    }
+
+    const assetChanged = currentId !== syncedQuickLookAssetId;
+    const becameMissing = !assetChanged && currentMissing && syncedQuickLookMissing === false;
+
+    syncedQuickLookAssetId = currentId;
+    syncedQuickLookMissing = currentMissing;
+
+    if (!assetChanged && !becameMissing) {
+      return;
+    }
+
+    if (currentKind === 'text' || currentMissing) {
+      quickLookActive = false;
+      void vaultStore.closeAssetQuickLook();
+    } else if (quickLookActive) {
+      closedQuickLookForExit = false;
+      void vaultStore.openAssetQuickLook(currentId).then((opened) => {
+        if (!opened) {
+          quickLookActive = false;
+        }
+      });
+    }
+  });
+
+  onDestroy(() => {
+    quickLookActive = false;
+    if (!closedQuickLookForExit) {
+      void vaultStore.closeAssetQuickLook();
     }
   });
 
@@ -213,6 +262,15 @@
     }
   }
 
+  async function handleOpenQuickLook() {
+    if (asset.kind === 'text' || asset.isMissing) {
+      return;
+    }
+    closedQuickLookForExit = false;
+    const opened = await vaultStore.openAssetQuickLook(asset.id);
+    quickLookActive = opened;
+  }
+
   function handleClose() {
     titleInputRef?.flush();
     notesEditorRef?.flush();
@@ -228,10 +286,53 @@
   async function handleConfirmDelete() {
     titleInputRef?.cancelPending();
     notesEditorRef?.cancelPending();
+    quickLookActive = false;
+    closedQuickLookForExit = true;
+    await vaultStore.closeAssetQuickLook();
     const deleted = await vaultStore.deleteAsset(asset.id);
     if (deleted) {
       deleteDialogOpen = false;
+    } else {
+      closedQuickLookForExit = false;
     }
+  }
+
+  const INTERACTIVE_SPACE_SELECTOR = [
+    'input',
+    'textarea',
+    'select',
+    'button',
+    'a[href]',
+    'audio',
+    'video',
+    'summary',
+    '[contenteditable="true"]',
+    '[contenteditable=""]',
+    '[role="button"]',
+    '[role="link"]',
+    '[role="textbox"]',
+    '[role="combobox"]',
+    '[role="listbox"]',
+    '[role="menu"]',
+    '[role="menuitem"]',
+    '[role="menuitemcheckbox"]',
+    '[role="option"]',
+  ].join(', ');
+
+  function isInteractiveKeyTarget(node: EventTarget | null): boolean {
+    if (!(node instanceof HTMLElement)) {
+      return false;
+    }
+    if (node.isContentEditable) {
+      return true;
+    }
+    return node.closest(INTERACTIVE_SPACE_SELECTOR) !== null;
+  }
+
+  function hasOpenPickerDropdown(): boolean {
+    return (
+      drawerEl?.querySelector('[aria-expanded="true"], [role="menu"], [role="listbox"]') !== null
+    );
   }
 
   function handleWindowKeydown(event: KeyboardEvent) {
@@ -241,6 +342,21 @@
     if (event.key === 'Escape') {
       event.preventDefault();
       handleClose();
+    } else if (
+      event.key === ' ' &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.repeat &&
+      !event.defaultPrevented &&
+      asset.kind !== 'text' &&
+      !asset.isMissing &&
+      !isInteractiveKeyTarget(event.target) &&
+      !isInteractiveKeyTarget(document.activeElement) &&
+      !hasOpenPickerDropdown()
+    ) {
+      event.preventDefault();
+      void handleOpenQuickLook();
     } else if (asset.kind === 'pdf' && totalPages > 1) {
       const target = event.target as HTMLElement | null;
       const isEditing =
@@ -274,6 +390,7 @@
   }}
 >
   <div
+    bind:this={drawerEl}
     role="dialog"
     aria-modal="true"
     aria-label={displayName}
@@ -446,12 +563,27 @@
               {#if isLoadingOfficePreview}
                 <p class="text-xs text-slate-500">Loading preview…</p>
               {:else if officePreviewUrl && !officePreviewError}
-                <img
-                  src={officePreviewUrl}
-                  alt={displayName}
-                  onerror={() => (officePreviewError = true)}
-                  class="max-h-72 max-w-full rounded-xl bg-white object-contain shadow-xs ring-1 ring-slate-200/80"
-                />
+                <button
+                  type="button"
+                  aria-label="Preview {displayName}"
+                  title="Click or press Space for Quick Look"
+                  onclick={() => void handleOpenQuickLook()}
+                  class="group flex max-w-full cursor-pointer flex-col items-center rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900/20"
+                >
+                  <img
+                    src={officePreviewUrl}
+                    alt={displayName}
+                    onerror={() => (officePreviewError = true)}
+                    class="max-h-72 max-w-full rounded-xl bg-white object-contain shadow-xs ring-1 ring-slate-200/80 transition group-hover:shadow-md group-hover:ring-slate-300"
+                  />
+                  <span
+                    aria-hidden="true"
+                    class="mt-2 inline-flex items-center gap-1.5 rounded-full bg-white/95 px-2.5 py-1 text-[11px] font-medium text-slate-600 shadow-2xs ring-1 ring-slate-200/80 transition group-hover:bg-slate-900 group-hover:text-white group-hover:ring-slate-900"
+                  >
+                    <Eye class="h-3 w-3" />
+                    <span>Click or press Space for Quick Look</span>
+                  </span>
+                </button>
               {:else}
                 <div class="flex w-full max-w-sm flex-col items-center gap-2.5 rounded-xl border border-slate-200 bg-white p-5 text-center shadow-2xs">
                   <div
@@ -472,7 +604,7 @@
                     </p>
                     <p class="mt-1 text-xs text-slate-500">
                       Inline thumbnail preview isn&rsquo;t available for this {officeMeta.badgeLabel}
-                      document. Use Open in Default App to view or edit it.
+                      document. Use Quick Look or Open in Default App to view or edit it.
                     </p>
                   </div>
                 </div>
@@ -489,8 +621,8 @@
                     {displayName}
                   </p>
                   <p class="mt-1 text-xs text-slate-500">
-                    Preview not available in-app for this file type ({asset.mimeType}). Use Open in
-                    Default App to view or edit it.
+                    Preview not available in-app for this file type ({asset.mimeType}). Use Quick
+                    Look or Open in Default App to view or edit it.
                   </p>
                 </div>
               </div>
@@ -522,7 +654,16 @@
               {/if}
             </div>
 
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={asset.isMissing}
+                onclick={() => void handleOpenQuickLook()}
+                class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Eye class="h-3.5 w-3.5" />
+                <span>Quick Look</span>
+              </button>
               <button
                 type="button"
                 disabled={asset.isMissing}

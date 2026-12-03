@@ -40,6 +40,8 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
   private readonly openedAssetIds: string[] = [];
   private readonly revealedAssetIds: string[] = [];
   private readonly revealedPaths: string[] = [];
+  private readonly quickLookOpenedAssetIds: string[] = [];
+  private quickLookCloseCount = 0;
   private readonly officeThumbnailCalls: OfficeThumbnailCall[] = [];
   private readonly officeThumbnailUrls = new Map<string, string | null>();
   private readonly officeThumbnailErrors = new Map<string, string>();
@@ -128,6 +130,14 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     return [...this.revealedPaths];
   }
 
+  getQuickLookOpenedAssetIds(): string[] {
+    return [...this.quickLookOpenedAssetIds];
+  }
+
+  getQuickLookCloseCount(): number {
+    return this.quickLookCloseCount;
+  }
+
   setRevealPathError(error: string | null): void {
     this.revealPathError = error;
   }
@@ -136,6 +146,8 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     this.openedAssetIds.length = 0;
     this.revealedAssetIds.length = 0;
     this.revealedPaths.length = 0;
+    this.quickLookOpenedAssetIds.length = 0;
+    this.quickLookCloseCount = 0;
     this.officeThumbnailCalls.length = 0;
   }
 
@@ -202,6 +214,14 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     }
 
     return null;
+  }
+
+  async openAssetQuickLook(assetId: string): Promise<void> {
+    this.quickLookOpenedAssetIds.push(assetId);
+  }
+
+  async closeAssetQuickLook(): Promise<void> {
+    this.quickLookCloseCount += 1;
   }
 
   async openAssetInDefaultApp(assetId: string): Promise<void> {

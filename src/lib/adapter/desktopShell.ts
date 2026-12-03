@@ -24,6 +24,8 @@ export interface DesktopShellAdapter {
   convertFileSrc(filePath: string): string;
   resolveAssetUrl(vaultRoot: string, relativePath: string): string;
   getOfficeThumbnailUrl(assetId: string, bucket: ThumbnailBucket): Promise<string | null>;
+  openAssetQuickLook(assetId: string): Promise<void>;
+  closeAssetQuickLook(): Promise<void>;
   openAssetInDefaultApp(assetId: string): Promise<void>;
   revealAssetInFinder(assetId: string): Promise<void>;
   revealPathInFinder(filePath: string): Promise<void>;

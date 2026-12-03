@@ -1,7 +1,9 @@
 #import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
 #import <QuickLookThumbnailing/QuickLookThumbnailing.h>
+#import <Quartz/Quartz.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -166,5 +168,148 @@ int32_t lv_ql_generate_thumbnail_png(
 void lv_ql_free_buffer(uint8_t *data) {
     if (data != NULL) {
         free(data);
+    }
+}
+
+@interface LVQuickLookController : NSObject <QLPreviewPanelDataSource, QLPreviewPanelDelegate>
+@property (atomic, strong, nullable) NSURL *currentURL;
++ (instancetype)shared;
+- (BOOL)hasActiveItem;
+@end
+
+@implementation LVQuickLookController
+
++ (instancetype)shared {
+    static LVQuickLookController *instance = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        instance = [[LVQuickLookController alloc] init];
+    });
+    return instance;
+}
+
+- (BOOL)hasActiveItem {
+    return self.currentURL != nil;
+}
+
+- (NSInteger)numberOfPreviewItemsInPreviewPanel:(QLPreviewPanel *)panel {
+    (void)panel;
+    return self.currentURL != nil ? 1 : 0;
+}
+
+- (id<QLPreviewItem>)previewPanel:(QLPreviewPanel *)panel previewItemAtIndex:(NSInteger)index {
+    (void)panel;
+    (void)index;
+    return self.currentURL;
+}
+
+- (BOOL)previewPanel:(QLPreviewPanel *)panel handleEvent:(NSEvent *)event {
+    if (event.type == NSEventTypeKeyDown) {
+        // Space (49) or Escape (53) dismisses the native Quick Look panel cleanly.
+        if (event.keyCode == 49 || event.keyCode == 53) {
+            [panel orderOut:nil];
+            return YES;
+        }
+    }
+    return NO;
+}
+
+@end
+
+@implementation NSWindow (LVQuickLookControl)
+
+- (BOOL)acceptsPreviewPanelControl:(QLPreviewPanel *)panel {
+    (void)panel;
+    return [LVQuickLookController shared].hasActiveItem;
+}
+
+- (void)beginPreviewPanelControl:(QLPreviewPanel *)panel {
+    LVQuickLookController *controller = [LVQuickLookController shared];
+    panel.dataSource = controller;
+    panel.delegate = controller;
+}
+
+- (void)endPreviewPanelControl:(QLPreviewPanel *)panel {
+    LVQuickLookController *controller = [LVQuickLookController shared];
+    if (panel.dataSource == controller) {
+        panel.dataSource = nil;
+    }
+    if (panel.delegate == controller) {
+        panel.delegate = nil;
+    }
+}
+
+@end
+
+int32_t lv_ql_open_preview_panel(const char *path_utf8) {
+    if (path_utf8 == NULL) {
+        return LV_QL_STATUS_ERROR;
+    }
+
+    @autoreleasepool {
+        NSString *pathStr = [NSString stringWithUTF8String:path_utf8];
+        if (pathStr == nil || pathStr.length == 0) {
+            return LV_QL_STATUS_UNAVAILABLE;
+        }
+
+        NSURL *fileURL = [NSURL fileURLWithPath:pathStr isDirectory:NO];
+        if (fileURL == nil) {
+            return LV_QL_STATUS_UNAVAILABLE;
+        }
+
+        void (^openBlock)(void) = ^{
+            @autoreleasepool {
+                LVQuickLookController *controller = [LVQuickLookController shared];
+                controller.currentURL = fileURL;
+
+                QLPreviewPanel *panel = [QLPreviewPanel sharedPreviewPanel];
+                if ([panel isVisible]) {
+                    [panel updateController];
+                    panel.currentPreviewItemIndex = 0;
+                    [panel reloadData];
+                    [panel refreshCurrentPreviewItem];
+                } else {
+                    [panel makeKeyAndOrderFront:nil];
+                    [panel updateController];
+                    panel.currentPreviewItemIndex = 0;
+                    [panel reloadData];
+                }
+            }
+        };
+
+        if ([NSThread isMainThread]) {
+            openBlock();
+        } else {
+            dispatch_async(dispatch_get_main_queue(), openBlock);
+        }
+
+        return LV_QL_STATUS_OK;
+    }
+}
+
+void lv_ql_close_preview_panel(void) {
+    @autoreleasepool {
+        if (![QLPreviewPanel sharedPreviewPanelExists]) {
+            [LVQuickLookController shared].currentURL = nil;
+            return;
+        }
+
+        void (^closeBlock)(void) = ^{
+            @autoreleasepool {
+                [LVQuickLookController shared].currentURL = nil;
+                if ([QLPreviewPanel sharedPreviewPanelExists]) {
+                    QLPreviewPanel *panel = [QLPreviewPanel sharedPreviewPanel];
+                    if ([panel isVisible]) {
+                        [panel orderOut:nil];
+                    }
+                }
+            }
+        };
+
+        if ([NSThread isMainThread]) {
+            closeBlock();
+        } else {
+            dispatch_async(dispatch_get_main_queue(), closeBlock);
+        }
     }
 }

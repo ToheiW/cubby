@@ -1,5 +1,8 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use tauri::{AppHandle, State};
+
+use crate::session::VaultSession;
 use crate::tauri_cmd::thumbnails::{QuickLookThumbnailer, ThumbnailError};
 
 /// Production `QuickLookThumbnailer` backed by macOS `QLThumbnailGenerator`.
@@ -26,6 +29,30 @@ mod macos_ffi {
             out_len: *mut usize,
         ) -> i32;
         fn lv_ql_free_buffer(data: *mut u8);
+        fn lv_ql_open_preview_panel(path_utf8: *const std::ffi::c_char) -> i32;
+        fn lv_ql_close_preview_panel();
+    }
+
+    pub fn path_to_cstring(path: &Path) -> Result<CString, String> {
+        CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| "Asset path contains interior NUL byte".to_string())
+    }
+
+    pub fn open_preview_panel(c_path: &CString) -> Result<(), String> {
+        // SAFETY: `c_path` is a valid NUL-terminated UTF-8 path; `lv_ql_open_preview_panel`
+        // copies it into an `NSString`/`NSURL` before returning.
+        let status = unsafe { lv_ql_open_preview_panel(c_path.as_ptr()) };
+        if status == LV_QL_STATUS_OK {
+            Ok(())
+        } else {
+            Err(format!("Failed to open Quick Look preview panel (status {status})"))
+        }
+    }
+
+    pub fn close_preview_panel() {
+        // SAFETY: `lv_ql_close_preview_panel` checks `sharedPreviewPanelExists` before touching
+        // AppKit panel state and dispatches to the main queue if needed.
+        unsafe { lv_ql_close_preview_panel() };
     }
 
     pub fn generate_png(path: &Path, max_pixel_size: u32) -> Result<Vec<u8>, ThumbnailError> {
@@ -96,6 +123,67 @@ impl QuickLookThumbnailer for MacOsQuickLookThumbnailer {
     }
 }
 
+pub fn resolve_quick_look_path(
+    session: &VaultSession,
+    asset_id: &str,
+) -> Result<PathBuf, String> {
+    session
+        .resolve_asset_path(asset_id)
+        .map_err(|e| e.to_string())
+}
+
+pub fn close_preview_panel_now() {
+    #[cfg(target_os = "macos")]
+    {
+        macos_ffi::close_preview_panel();
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn open_asset_quick_look(
+    app: AppHandle,
+    session: State<'_, VaultSession>,
+    asset_id: String,
+) -> Result<(), String> {
+    let path = resolve_quick_look_path(&session, &asset_id)?;
+
+    #[cfg(target_os = "macos")]
+    {
+        let c_path = macos_ffi::path_to_cstring(&path)?;
+        app.run_on_main_thread(move || {
+            let _ = macos_ffi::open_preview_panel(&c_path);
+        })
+        .map_err(|e| format!("Failed to dispatch Quick Look panel on main thread: {e}"))?;
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, path);
+        Err("Quick Look is only available on macOS".to_string())
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn close_asset_quick_look(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        app.run_on_main_thread(|| {
+            macos_ffi::close_preview_panel();
+        })
+        .map_err(|e| format!("Failed to close Quick Look panel on main thread: {e}"))?;
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -125,5 +213,90 @@ mod tests {
             matches!(missing_result, Err(ThumbnailError::Unavailable(_))),
             "expected Unavailable for missing pptx, got: {missing_result:?}"
         );
+    }
+
+    #[test]
+    fn quicklook_panel_close_is_safe_when_panel_never_opened_and_path_resolution_supports_all_file_kinds() {
+        use std::sync::Arc;
+
+        use crate::session::{
+            VaultMutation, VaultMutationReply, VaultReply, VaultRequest, VaultSession,
+            VaultSessionCmd,
+        };
+        use crate::vault::trash::FakeTrashAdapter;
+        use crate::vault::{CreateTextAssetInput, ImportFileAssetsInput};
+
+        // Closing Quick Look before any panel exists must be a clean no-op (never instantiates panel).
+        close_preview_panel_now();
+
+        let dir = TempDir::new().expect("temp dir");
+        let trash = Arc::new(FakeTrashAdapter::new());
+        let session = VaultSession::new(
+            dir.path().join("config"),
+            dir.path().join("exports"),
+            trash,
+        );
+        let vault_path = dir.path().join("QuickLookVault");
+        session
+            .execute(VaultRequest::Session(VaultSessionCmd::CreateVault {
+                path: vault_path.to_string_lossy().into_owned(),
+            }))
+            .expect("create vault");
+
+        let sample_files = [
+            ("lesson.docx", b"fake-docx".as_slice()),
+            ("deck.pdf", b"%PDF-1.4".as_slice()),
+            ("photo.png", b"fake-png".as_slice()),
+            ("song.mp3", b"fake-mp3".as_slice()),
+            ("roster.csv", b"a,b\n1,2\n".as_slice()),
+        ];
+        let mut source_paths = Vec::new();
+        for (name, bytes) in sample_files {
+            let p = dir.path().join(name);
+            fs::write(&p, bytes).expect("write fixture");
+            source_paths.push(p.to_string_lossy().into_owned());
+        }
+
+        let imported = match session
+            .execute(VaultRequest::Mutate(VaultMutation::ImportFileAssets {
+                input: ImportFileAssetsInput {
+                    source_paths,
+                    ..Default::default()
+                },
+            }))
+            .expect("import file assets")
+        {
+            VaultReply::Mutate(VaultMutationReply::ImportFileAssets { data }) => data.assets,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert_eq!(imported.len(), 5);
+
+        // Every non-missing file-backed Asset kind resolves cleanly for Quick Look.
+        for asset in &imported {
+            let resolved = resolve_quick_look_path(&session, &asset.id)
+                .expect("non-missing file-backed asset must resolve for Quick Look");
+            assert!(resolved.is_file(), "resolved path must exist on disk");
+        }
+
+        // Externally missing file is rejected cleanly.
+        let office_path = resolve_quick_look_path(&session, &imported[0].id).expect("office path");
+        fs::remove_file(&office_path).expect("delete office file on disk");
+        assert!(resolve_quick_look_path(&session, &imported[0].id).is_err());
+
+        // Text-only Asset is rejected cleanly.
+        let text_asset = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateTextAsset {
+                input: CreateTextAssetInput {
+                    title: "Warmup Chant".to_string(),
+                    notes_markdown: "Clap twice".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("create text asset")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateTextAsset { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert!(resolve_quick_look_path(&session, &text_asset.id).is_err());
     }
 }
