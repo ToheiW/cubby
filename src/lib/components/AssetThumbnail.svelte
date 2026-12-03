@@ -9,7 +9,7 @@
     Presentation,
     StickyNote,
   } from 'lucide-svelte';
-  import { usePdfRenderer } from '$lib/context/appContext';
+  import { useOfficeThumbnailCache, usePdfRenderer } from '$lib/context/appContext';
   import type { Asset } from '$lib/types';
   import { getOfficeFormatMeta } from '$lib/utils/assetDisplay';
 
@@ -23,10 +23,13 @@
   let { asset, resolveAssetUrl, variant = 'tile', maxWidth = 360 }: Props = $props();
 
   const pdfRenderer = usePdfRenderer();
+  const officeThumbnails = useOfficeThumbnailCache();
 
   let pdfDataUrl = $state<string | null>(null);
+  let officeThumbUrl = $state<string | null>(null);
   let imageError = $state(false);
   let pdfError = $state(false);
+  let officeError = $state(false);
 
   const assetUrl = $derived(
     asset.isMissing || !asset.relativePath ? '' : resolveAssetUrl(asset.relativePath)
@@ -60,6 +63,40 @@
       .catch(() => {
         if (!cancelled) {
           pdfError = true;
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  $effect(() => {
+    const currentId = asset.id;
+    const currentKind = asset.kind;
+    const isMissing = asset.isMissing;
+
+    officeError = false;
+
+    if (isMissing || currentKind !== 'office') {
+      officeThumbUrl = null;
+      return;
+    }
+
+    let cancelled = false;
+    officeThumbUrl = null;
+
+    void officeThumbnails
+      .getThumbnailUrl(currentId, 'thumbnail')
+      .then((url) => {
+        if (!cancelled) {
+          officeThumbUrl = url;
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          officeError = true;
+          officeThumbUrl = null;
         }
       });
 
@@ -104,6 +141,13 @@
   <img
     src={pdfDataUrl}
     alt={asset.title || asset.filename || 'PDF Asset'}
+    class="h-full w-full object-cover object-top bg-white"
+  />
+{:else if asset.kind === 'office' && officeThumbUrl && !officeError}
+  <img
+    src={officeThumbUrl}
+    alt={asset.title || asset.filename || 'Office Asset'}
+    onerror={() => (officeError = true)}
     class="h-full w-full object-cover object-top bg-white"
   />
 {:else if asset.kind === 'office' && officeMeta}

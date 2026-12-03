@@ -2100,10 +2100,12 @@ dependencies = [
 name = "lesson-vault"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "chrono",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "specta",
  "specta-typescript",
  "tauri",

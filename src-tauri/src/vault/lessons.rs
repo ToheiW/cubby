@@ -592,7 +592,7 @@ impl Vault {
                     "SELECT la.lesson_id, a.id
                      FROM lesson_assets la
                      INNER JOIN assets a ON a.id = la.asset_id
-                     WHERE la.lesson_id IN ({placeholders}) AND a.kind IN ('image', 'pdf')
+                     WHERE la.lesson_id IN ({placeholders}) AND a.kind IN ('image', 'pdf', 'office')
                      ORDER BY la.sort_order ASC, la.created_at ASC, la.rowid ASC"
                 );
                 let mut stmt = self.conn.prepare(&sql)?;
@@ -644,7 +644,7 @@ impl Vault {
             let sql = format!(
                 "SELECT a.group_id, a.id
                  FROM assets a
-                 WHERE a.group_id IN ({placeholders}) AND a.kind IN ('image', 'pdf')
+                 WHERE a.group_id IN ({placeholders}) AND a.kind IN ('image', 'pdf', 'office')
                  ORDER BY a.group_sort_order ASC, a.created_at ASC, a.rowid ASC"
             );
             let mut stmt = self.conn.prepare(&sql)?;
@@ -2463,6 +2463,38 @@ mod tests {
         assert_eq!(explicit_group.cover_asset_id.as_deref(), Some(ppt.id.as_str()));
         assert_eq!(
             explicit_group.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(ppt.id.as_str())
+        );
+
+        // Link Office Asset Group to a Lesson with no direct assets and verify list_lessons hydrates
+        // both direct Office covers and linked Asset Group Office covers.
+        let group_lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Group Office Lesson".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create group lesson");
+        vault
+            .link_asset_groups_to_lesson(&group_lesson.summary.id, &[group.id.clone()])
+            .expect("link office group to lesson");
+
+        let listed = vault
+            .list_lessons(ListLessonsInput::default())
+            .expect("list lessons with office covers");
+        let listed_direct = listed
+            .iter()
+            .find(|l| l.id == from_office.summary.id)
+            .expect("listed direct office lesson");
+        assert_eq!(
+            listed_direct.cover_asset.as_ref().map(|a| a.id.as_str()),
+            Some(docx.id.as_str())
+        );
+        let listed_group = listed
+            .iter()
+            .find(|l| l.id == group_lesson.summary.id)
+            .expect("listed group office lesson");
+        assert_eq!(
+            listed_group.cover_asset.as_ref().map(|a| a.id.as_str()),
             Some(ppt.id.as_str())
         );
     }

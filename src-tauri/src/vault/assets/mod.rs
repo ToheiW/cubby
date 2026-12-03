@@ -1234,6 +1234,24 @@ impl Vault {
         }
         Ok(full_path)
     }
+
+    pub fn resolve_office_asset_path(&self, asset_id: &str) -> Result<PathBuf, VaultError> {
+        let existing = self.get_asset(asset_id)?;
+        if existing.kind != AssetKind::Office {
+            return Err(VaultError::Validation(format!(
+                "Asset is not an Office document: {}",
+                existing.title
+            )));
+        }
+        let Some(ref relative_path) = existing.relative_path else {
+            return Err(VaultError::AssetFileMissing(PathBuf::from(&existing.title)));
+        };
+        let full_path = self.root.join(relative_path);
+        if !full_path.is_file() {
+            return Err(VaultError::AssetFileMissing(full_path));
+        }
+        Ok(full_path)
+    }
 }
 
 #[cfg(test)]

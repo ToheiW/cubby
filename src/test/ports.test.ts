@@ -127,6 +127,47 @@ describe('TauriDesktopShellAdapter', () => {
       'Finder could not locate path'
     );
   });
+
+  it('converts cached Office thumbnail paths via convertFileSrc, returns null when unavailable, and unwraps errors', async () => {
+    const requests: Array<{ assetId: string; bucket: string }> = [];
+    const shell = createTauriDesktopShellAdapter({
+      convertFileSrc: (filePath) => `asset://localhost/${encodeURIComponent(filePath)}`,
+      getOfficeThumbnail: async (assetId, bucket) => {
+        requests.push({ assetId, bucket });
+        if (assetId === 'office-ok') {
+          return {
+            status: 'ok',
+            data: `/Users/me/Library/Caches/app/thumbnails/${assetId}__${bucket}__abc.png`,
+          };
+        }
+        if (assetId === 'office-unavailable') {
+          return { status: 'ok', data: null };
+        }
+        return { status: 'error', error: 'Asset file is missing from disk' };
+      },
+    });
+
+    const thumbUrl = await shell.getOfficeThumbnailUrl('office-ok', 'thumbnail');
+    expect(thumbUrl).toBe(
+      `asset://localhost/${encodeURIComponent('/Users/me/Library/Caches/app/thumbnails/office-ok__thumbnail__abc.png')}`
+    );
+
+    const inspectorUrl = await shell.getOfficeThumbnailUrl('office-ok', 'inspector');
+    expect(inspectorUrl).toBe(
+      `asset://localhost/${encodeURIComponent('/Users/me/Library/Caches/app/thumbnails/office-ok__inspector__abc.png')}`
+    );
+
+    expect(await shell.getOfficeThumbnailUrl('office-unavailable', 'thumbnail')).toBeNull();
+    await expect(shell.getOfficeThumbnailUrl('office-missing', 'thumbnail')).rejects.toThrow(
+      'Asset file is missing from disk'
+    );
+    expect(requests).toEqual([
+      { assetId: 'office-ok', bucket: 'thumbnail' },
+      { assetId: 'office-ok', bucket: 'inspector' },
+      { assetId: 'office-unavailable', bucket: 'thumbnail' },
+      { assetId: 'office-missing', bucket: 'thumbnail' },
+    ]);
+  });
 });
 
 describe('MockDesktopShellAdapter', () => {
@@ -183,6 +224,37 @@ describe('MockDesktopShellAdapter', () => {
     shell.setRevealPathError(null);
     shell.clearRecordedActions();
     expect(shell.getRevealedPaths()).toEqual([]);
+
+    // Office thumbnail mock supports default null, per-bucket URLs, errors, resolvers, and call recording
+    expect(await shell.getOfficeThumbnailUrl('unconfigured', 'thumbnail')).toBeNull();
+    shell.setOfficeThumbnailUrl('doc-1', 'asset://localhost/thumb-480.png', 'thumbnail');
+    shell.setOfficeThumbnailUrl('doc-1', 'asset://localhost/inspector-960.png', 'inspector');
+    expect(await shell.getOfficeThumbnailUrl('doc-1', 'thumbnail')).toBe(
+      'asset://localhost/thumb-480.png'
+    );
+    expect(await shell.getOfficeThumbnailUrl('doc-1', 'inspector')).toBe(
+      'asset://localhost/inspector-960.png'
+    );
+
+    shell.setOfficeThumbnailError('doc-err', 'Quick Look failed');
+    await expect(shell.getOfficeThumbnailUrl('doc-err', 'thumbnail')).rejects.toThrow(
+      'Quick Look failed'
+    );
+
+    shell.setOfficeThumbnailResolver(async (assetId, bucket) => `asset://dynamic/${assetId}/${bucket}`);
+    expect(await shell.getOfficeThumbnailUrl('doc-2', 'inspector')).toBe(
+      'asset://dynamic/doc-2/inspector'
+    );
+    expect(shell.getOfficeThumbnailCalls()).toEqual([
+      { assetId: 'unconfigured', bucket: 'thumbnail' },
+      { assetId: 'doc-1', bucket: 'thumbnail' },
+      { assetId: 'doc-1', bucket: 'inspector' },
+      { assetId: 'doc-err', bucket: 'thumbnail' },
+      { assetId: 'doc-2', bucket: 'inspector' },
+    ]);
+
+    shell.clearRecordedActions();
+    expect(shell.getOfficeThumbnailCalls()).toEqual([]);
   });
 });
 

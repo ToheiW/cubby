@@ -6,6 +6,7 @@
   import AppShell from '$lib/components/AppShell.svelte';
   import VaultPicker from '$lib/components/VaultPicker.svelte';
   import { setAppContext } from '$lib/context/appContext';
+  import { createOfficeThumbnailCache } from '$lib/office/officeThumbnailCache';
   import { createPdfJsRenderer, type PdfRenderer } from '$lib/pdf/pdfRenderer';
   import { createVaultStore } from '$lib/store/vaultStore.svelte';
 
@@ -19,8 +20,14 @@
 
   const effectiveShell = (() => shell ?? createTauriDesktopShellAdapter())();
   const effectivePdf = (() => pdf ?? createPdfJsRenderer())();
+  const officeThumbnails = (() => createOfficeThumbnailCache(effectiveShell))();
   const vaultStore = (() => createVaultStore({ vault, shell: effectiveShell }))();
-  setAppContext({ store: vaultStore, shell: effectiveShell, pdf: effectivePdf });
+  setAppContext({
+    store: vaultStore,
+    shell: effectiveShell,
+    pdf: effectivePdf,
+    officeThumbnails,
+  });
 
   let lastClearedGeneration = 0;
   $effect(() => {
@@ -28,6 +35,7 @@
     if (generation > lastClearedGeneration) {
       lastClearedGeneration = generation;
       effectivePdf.clearCache();
+      officeThumbnails.clearCache();
     }
   });
 

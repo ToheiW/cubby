@@ -50,6 +50,10 @@ impl VaultSession {
         self.with_vault(|vault| vault.resolve_asset_path(asset_id))
     }
 
+    pub fn resolve_office_asset_path(&self, asset_id: &str) -> Result<PathBuf, VaultError> {
+        self.with_vault(|vault| vault.resolve_office_asset_path(asset_id))
+    }
+
     fn execute_query(&self, query: VaultQuery) -> Result<VaultQueryReply, VaultError> {
         match query {
             VaultQuery::ListLessons { input } => self
@@ -1171,5 +1175,69 @@ mod tests {
         let roundtripped: VaultReply =
             serde_json::from_value(json).expect("roundtrip VaultReply::GetAssetPickerItems");
         assert_eq!(roundtripped, reply);
+    }
+
+    #[test]
+    fn resolve_office_asset_path_verifies_office_kind_and_file_presence() {
+        let dir = TempDir::new().expect("temp dir");
+        let (closed_session, _) = test_session(&dir);
+        assert!(matches!(
+            closed_session.resolve_office_asset_path("any-id"),
+            Err(VaultError::NoActiveVault)
+        ));
+
+        let (session, _, vault_root) = open_fresh_vault(&dir, "OfficeResolveVault");
+
+        let src_docx = dir.path().join("slides.pptx");
+        let src_pdf = dir.path().join("worksheet.pdf");
+        fs::write(&src_docx, b"pptx-bytes").expect("write pptx");
+        fs::write(&src_pdf, b"%PDF-1.4").expect("write pdf");
+
+        let imported = match session
+            .execute(VaultRequest::Mutate(VaultMutation::ImportFileAssets {
+                input: ImportFileAssetsInput {
+                    source_paths: vec![
+                        src_docx.to_string_lossy().into_owned(),
+                        src_pdf.to_string_lossy().into_owned(),
+                    ],
+                    ..Default::default()
+                },
+            }))
+            .expect("import files")
+        {
+            VaultReply::Mutate(VaultMutationReply::ImportFileAssets { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        let office_asset = &imported.assets[0];
+        let pdf_asset = &imported.assets[1];
+
+        // Present Office asset resolves to existing file inside Vault
+        let resolved = session
+            .resolve_office_asset_path(&office_asset.id)
+            .expect("resolve present office asset");
+        assert_eq!(
+            resolved,
+            Path::new(&vault_root).join(office_asset.relative_path.as_deref().unwrap())
+        );
+        assert!(resolved.is_file());
+
+        // Non-Office asset (PDF) is rejected with Validation error
+        assert!(matches!(
+            session.resolve_office_asset_path(&pdf_asset.id),
+            Err(VaultError::Validation(_))
+        ));
+
+        // Externally removed Office file is rejected with AssetFileMissing
+        fs::remove_file(&resolved).expect("remove office file");
+        assert!(matches!(
+            session.resolve_office_asset_path(&office_asset.id),
+            Err(VaultError::AssetFileMissing(_))
+        ));
+
+        // Unknown asset ID is rejected with NotFound
+        assert!(matches!(
+            session.resolve_office_asset_path("missing-id"),
+            Err(VaultError::NotFound(_))
+        ));
     }
 }

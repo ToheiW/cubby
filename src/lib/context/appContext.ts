@@ -1,5 +1,6 @@
 import { getContext, setContext } from 'svelte';
 import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
+import type { OfficeThumbnailCache } from '$lib/office/officeThumbnailCache';
 import type { PdfRenderer } from '$lib/pdf/pdfRenderer';
 import type { AssetImport } from '$lib/store/assetImport.svelte';
 import type { AssetInspector } from '$lib/store/assetInspector.svelte';
@@ -10,6 +11,7 @@ export interface AppContext {
   readonly store: VaultStore;
   readonly shell: DesktopShellAdapter;
   readonly pdf: PdfRenderer;
+  readonly officeThumbnails: OfficeThumbnailCache;
 }
 
 const APP_CONTEXT_KEY = Symbol('lesson-vault:app-context');
@@ -48,4 +50,8 @@ export function useDesktopShell(): DesktopShellAdapter {
 
 export function usePdfRenderer(): PdfRenderer {
   return requireAppContext('usePdfRenderer').pdf;
+}
+
+export function useOfficeThumbnailCache(): OfficeThumbnailCache {
+  return requireAppContext('useOfficeThumbnailCache').officeThumbnails;
 }
