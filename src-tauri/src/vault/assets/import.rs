@@ -102,7 +102,7 @@ fn normalize_path(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn move_file_across_dirs(from: &Path, to: &Path) -> Result<(), std::io::Error> {
+pub(in crate::vault) fn move_file_across_dirs(from: &Path, to: &Path) -> Result<(), std::io::Error> {
     if fs::rename(from, to).is_ok() {
         return Ok(());
     }

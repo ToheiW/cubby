@@ -265,6 +265,13 @@ impl VaultSession {
             VaultMutation::ExportBundleZip { lesson_ids } => self
                 .export_bundle_zip(&lesson_ids)
                 .map(|data| VaultMutationReply::ExportBundleZip { data }),
+
+            VaultMutation::FileInboxItems { input } => self
+                .with_vault_mut(|vault| vault.file_inbox_items(input))
+                .map(|data| VaultMutationReply::FileInboxItems { data }),
+            VaultMutation::TrashInboxItems { relative_paths } => self
+                .with_vault(|vault| vault.trash_inbox_items(&relative_paths))
+                .map(|data| VaultMutationReply::TrashInboxItems { data }),
         }
     }
 
@@ -1338,5 +1345,63 @@ mod tests {
             refreshed.inbox_items[0].relative_path,
             "renamed-poster.pdf"
         );
+    }
+
+    #[test]
+    fn vault_session_files_and_trashes_inbox_items_via_protocol() {
+        let dir = TempDir::new().expect("temp dir");
+        let (session, fake_trash, _) = open_fresh_vault(&dir, "InboxMutateSession");
+        let inbox_dir = session
+            .resolve_inbox_dir_path()
+            .expect("resolve inbox dir");
+
+        let theme = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateTheme {
+                input: CreateThemeInput {
+                    name: "Spring".to_string(),
+                    icon: "flower".to_string(),
+                    color: "emerald".to_string(),
+                },
+            }))
+            .expect("create theme")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateTheme { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+
+        fs::create_dir_all(inbox_dir.join("Sub")).expect("create sub");
+        fs::write(inbox_dir.join("Sub/keep.pdf"), b"%PDF-1.4 keep").expect("write keep");
+        fs::write(inbox_dir.join("Sub/discard.pdf"), b"%PDF-1.4 discard").expect("write discard");
+
+        let filed = match session
+            .execute(VaultRequest::Mutate(VaultMutation::FileInboxItems {
+                input: crate::vault::FileInboxItemsInput {
+                    relative_paths: vec!["Sub/keep.pdf".to_string()],
+                    theme_ids: vec![theme.id.clone()],
+                    tag_names: vec!["Worksheet".to_string()],
+                    ..Default::default()
+                },
+            }))
+            .expect("file inbox item")
+        {
+            VaultReply::Mutate(VaultMutationReply::FileInboxItems { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert_eq!(filed.assets.len(), 1);
+        assert_eq!(filed.assets[0].theme_ids, vec![theme.id]);
+
+        let trashed = match session
+            .execute(VaultRequest::Mutate(VaultMutation::TrashInboxItems {
+                relative_paths: vec!["Sub/discard.pdf".to_string()],
+            }))
+            .expect("trash inbox item")
+        {
+            VaultReply::Mutate(VaultMutationReply::TrashInboxItems { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert_eq!(trashed, 1);
+        assert_eq!(fake_trash.trashed_paths().len(), 1);
+        assert!(!inbox_dir.join("Sub").exists());
+        assert!(inbox_dir.is_dir());
     }
 }

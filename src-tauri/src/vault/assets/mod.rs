@@ -24,7 +24,7 @@ use crate::vault::lessons::{dedup_ids, escape_like_pattern};
 use crate::vault::tags::{prune_orphan_tags, upsert_tag_in_tx};
 use crate::vault::{LessonDetail, LessonSummary, NavSelection, Tag, Vault, VaultError};
 
-pub(super) use import::{detect_mime_and_kind, split_filename};
+pub(super) use import::{detect_mime_and_kind, move_file_across_dirs, split_filename};
 pub use import::{ImportAssetsResult, ImportFileAssetsInput};
 #[cfg(test)]
 pub(super) use import::import_lesson_files;

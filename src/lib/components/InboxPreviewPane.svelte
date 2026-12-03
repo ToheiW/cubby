@@ -20,6 +20,7 @@
   import type { InboxItem } from '$lib/types';
   import { formatAssetBadgeLabel, getOfficeFormatMeta } from '$lib/utils/assetDisplay';
   import { formatBytes } from '$lib/utils/format';
+  import InboxTriagePanel from './InboxTriagePanel.svelte';
   import OfficeFormatIcon from './OfficeFormatIcon.svelte';
 
   interface Props {
@@ -394,4 +395,7 @@
       </div>
     {/if}
   </div>
+
+  <!-- Single-item rapid triage controls -->
+  <InboxTriagePanel {item} />
 </section>

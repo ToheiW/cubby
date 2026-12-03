@@ -17,6 +17,8 @@ export type {
   CreateLessonInput,
   CreateTextAssetInput,
   CreateThemeInput,
+  FileInboxItemsInput,
+  FileInboxItemsResult,
   ImportAssetsResult,
   ImportFileAssetsInput,
   InboxItem,
