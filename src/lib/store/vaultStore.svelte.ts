@@ -1135,6 +1135,25 @@ export class VaultStore {
     }
   }
 
+  async openAssetQuickLook(assetId: string): Promise<boolean> {
+    this.errorMessage = null;
+    try {
+      await this.shell.openAssetQuickLook(assetId);
+      return true;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return false;
+    }
+  }
+
+  async closeAssetQuickLook(): Promise<void> {
+    try {
+      await this.shell.closeAssetQuickLook();
+    } catch {
+      // Best-effort panel dismissal should never block navigation or drawer close
+    }
+  }
+
   async openAssetInDefaultApp(assetId: string): Promise<void> {
     this.errorMessage = null;
     try {

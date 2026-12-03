@@ -33,9 +33,13 @@
   $effect(() => {
     const generation = vaultStore.vaultGeneration;
     if (generation > lastClearedGeneration) {
+      const hadPreviousVault = lastClearedGeneration > 0;
       lastClearedGeneration = generation;
       effectivePdf.clearCache();
       officeThumbnails.clearCache();
+      if (hadPreviousVault) {
+        void effectiveShell.closeAssetQuickLook().catch(() => {});
+      }
     }
   });
 

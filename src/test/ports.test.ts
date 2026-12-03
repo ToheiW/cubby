@@ -168,6 +168,41 @@ describe('TauriDesktopShellAdapter', () => {
       { assetId: 'office-missing', bucket: 'thumbnail' },
     ]);
   });
+
+  it('forwards Quick Look open/close commands and unwraps tauri-specta errors', async () => {
+    const opened: string[] = [];
+    let closedCount = 0;
+    let shouldFailClose = false;
+
+    const shell = createTauriDesktopShellAdapter({
+      openAssetQuickLook: async (assetId) => {
+        if (assetId === 'missing-asset') {
+          return { status: 'error', error: 'Asset file is missing from disk' };
+        }
+        opened.push(assetId);
+        return { status: 'ok', data: null };
+      },
+      closeAssetQuickLook: async () => {
+        if (shouldFailClose) {
+          return { status: 'error', error: 'Failed to close Quick Look panel' };
+        }
+        closedCount += 1;
+        return { status: 'ok', data: null };
+      },
+    });
+
+    await expect(shell.openAssetQuickLook('asset-pptx')).resolves.toBeUndefined();
+    await expect(shell.openAssetQuickLook('missing-asset')).rejects.toThrow(
+      'Asset file is missing from disk'
+    );
+    await expect(shell.closeAssetQuickLook()).resolves.toBeUndefined();
+
+    shouldFailClose = true;
+    await expect(shell.closeAssetQuickLook()).rejects.toThrow('Failed to close Quick Look panel');
+
+    expect(opened).toEqual(['asset-pptx']);
+    expect(closedCount).toBe(1);
+  });
 });
 
 describe('MockDesktopShellAdapter', () => {
@@ -255,6 +290,17 @@ describe('MockDesktopShellAdapter', () => {
 
     shell.clearRecordedActions();
     expect(shell.getOfficeThumbnailCalls()).toEqual([]);
+
+    // Quick Look open/close call recording & reset
+    await shell.openAssetQuickLook('asset-office-1');
+    await shell.openAssetQuickLook('asset-pdf-2');
+    await shell.closeAssetQuickLook();
+    expect(shell.getQuickLookOpenedAssetIds()).toEqual(['asset-office-1', 'asset-pdf-2']);
+    expect(shell.getQuickLookCloseCount()).toBe(1);
+
+    shell.clearRecordedActions();
+    expect(shell.getQuickLookOpenedAssetIds()).toEqual([]);
+    expect(shell.getQuickLookCloseCount()).toBe(0);
   });
 });
 

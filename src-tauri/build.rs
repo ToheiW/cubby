@@ -19,9 +19,11 @@ fn compile_macos_quicklook_bridge() {
 
     for framework in [
         "Foundation",
+        "AppKit",
         "CoreGraphics",
         "ImageIO",
         "QuickLookThumbnailing",
+        "Quartz",
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
