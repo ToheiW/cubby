@@ -1,4 +1,7 @@
+import type { ThumbnailBucket } from '$lib/bindings';
 import type { FileDropEvent } from '$lib/types';
+
+export type { ThumbnailBucket };
 
 export interface PickFolderOptions {
   title?: string;
@@ -10,7 +13,8 @@ export interface PickFilesOptions {
 
 /**
  * Stateless OS-only desktop shell seam: native dialogs, webview drag-and-drop,
- * modifier key polling, asset URL conversion, and macOS opener/Finder integration.
+ * modifier key polling, asset URL conversion, Office Quick Look thumbnails, and
+ * macOS opener/Finder integration.
  */
 export interface DesktopShellAdapter {
   pickFolder(options?: PickFolderOptions): Promise<string | null>;
@@ -19,6 +23,7 @@ export interface DesktopShellAdapter {
   isCommandKeyPressed(): Promise<boolean>;
   convertFileSrc(filePath: string): string;
   resolveAssetUrl(vaultRoot: string, relativePath: string): string;
+  getOfficeThumbnailUrl(assetId: string, bucket: ThumbnailBucket): Promise<string | null>;
   openAssetInDefaultApp(assetId: string): Promise<void>;
   revealAssetInFinder(assetId: string): Promise<void>;
   revealPathInFinder(filePath: string): Promise<void>;

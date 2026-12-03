@@ -9,12 +9,17 @@ import {
   type DesktopShellAdapter,
   type PickFilesOptions,
   type PickFolderOptions,
+  type ThumbnailBucket,
 } from './desktopShell';
 import { unwrapSpectaResult } from './tauriVaultClient';
 
 export interface TauriDesktopShellDeps {
   convertFileSrc?: (filePath: string) => string;
   isCommandKeyPressed?: () => Promise<boolean>;
+  getOfficeThumbnail?: (
+    assetId: string,
+    bucket: ThumbnailBucket
+  ) => Promise<Result<string | null, string>>;
   openAssetInDefaultApp?: (assetId: string) => Promise<Result<null, string>>;
   revealAssetInFinder?: (assetId: string) => Promise<Result<null, string>>;
   revealItemInDir?: (filePath: string) => Promise<void>;
@@ -25,6 +30,7 @@ export function createTauriDesktopShellAdapter(
 ): DesktopShellAdapter {
   const toFileSrc = deps.convertFileSrc ?? tauriConvertFileSrc;
   const checkCommandKey = deps.isCommandKeyPressed ?? commands.isCommandKeyPressed;
+  const getOfficeThumb = deps.getOfficeThumbnail ?? commands.getOfficeThumbnail;
   const openAsset = deps.openAssetInDefaultApp ?? commands.openAssetInDefaultApp;
   const revealAsset = deps.revealAssetInFinder ?? commands.revealAssetInFinder;
   const revealPath = deps.revealItemInDir ?? tauriRevealItemInDir;
@@ -83,6 +89,11 @@ export function createTauriDesktopShellAdapter(
         return '';
       }
       return toFileSrc(joinVaultPath(vaultRoot, relativePath));
+    },
+
+    async getOfficeThumbnailUrl(assetId: string, bucket: ThumbnailBucket): Promise<string | null> {
+      const cachedPath = unwrapSpectaResult(await getOfficeThumb(assetId, bucket));
+      return cachedPath ? toFileSrc(cachedPath) : null;
     },
 
     async openAssetInDefaultApp(assetId: string): Promise<void> {

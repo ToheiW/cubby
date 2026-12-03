@@ -19,7 +19,12 @@
     Trash2,
     X,
   } from 'lucide-svelte';
-  import { useAssetInspector, usePdfRenderer, useVaultStore } from '$lib/context/appContext';
+  import {
+    useAssetInspector,
+    useOfficeThumbnailCache,
+    usePdfRenderer,
+    useVaultStore,
+  } from '$lib/context/appContext';
   import type { Asset } from '$lib/types';
   import {
     formatAssetBadgeLabel,
@@ -42,19 +47,23 @@
   const inspector = useAssetInspector();
   const vaultStore = useVaultStore();
   const pdfRenderer = usePdfRenderer();
+  const officeThumbnails = useOfficeThumbnailCache();
 
   let lastAssetId = $state<string | null>(null);
   let deleteDialogOpen = $state(false);
   let titleInputRef: AutosaveTitle | null = $state(null);
   let notesEditorRef: NotesEditor | null = $state(null);
 
-  // File preview state (PDF & cover action)
+  // File preview state (PDF, Office & cover action)
   let currentPage = $state(1);
   let totalPages = $state(0);
   let isLoadingPdf = $state(false);
   let pdfError = $state<string | null>(null);
   let isSettingCover = $state(false);
   let pdfCanvas = $state<HTMLCanvasElement | null>(null);
+  let officePreviewUrl = $state<string | null>(null);
+  let isLoadingOfficePreview = $state(false);
+  let officePreviewError = $state(false);
 
   const activeLesson = $derived(vaultStore.activeLesson);
   const canSetAsCoverInActiveLesson = $derived(
@@ -137,6 +146,44 @@
       .catch((err) => {
         if (!cancelled) {
           pdfError = err instanceof Error ? err.message : 'Unable to render PDF page.';
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  // Load high-resolution inspector preview for Office Assets
+  $effect(() => {
+    const currentId = asset.id;
+    const currentKind = asset.kind;
+    const isMissing = asset.isMissing;
+
+    officePreviewUrl = null;
+    officePreviewError = false;
+
+    if (isMissing || currentKind !== 'office') {
+      isLoadingOfficePreview = false;
+      return;
+    }
+
+    let cancelled = false;
+    isLoadingOfficePreview = true;
+
+    void officeThumbnails
+      .getThumbnailUrl(currentId, 'inspector')
+      .then((url) => {
+        if (!cancelled) {
+          officePreviewUrl = url;
+          isLoadingOfficePreview = false;
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          officePreviewError = true;
+          officePreviewUrl = null;
+          isLoadingOfficePreview = false;
         }
       });
 
@@ -396,28 +443,40 @@
                 <audio controls src={assetUrl} class="w-full"></audio>
               </div>
             {:else if asset.kind === 'office' && officeMeta}
-              <div class="flex w-full max-w-sm flex-col items-center gap-2.5 rounded-xl border border-slate-200 bg-white p-5 text-center shadow-2xs">
-                <div
-                  data-office-format={officeMeta.format}
-                  class="flex h-12 w-12 items-center justify-center rounded-xl ring-1 {officeMeta.tileClasses}"
-                >
-                  {#if officeMeta.format === 'powerpoint'}
-                    <Presentation class="h-6 w-6" />
-                  {:else if officeMeta.format === 'excel'}
-                    <FileSpreadsheet class="h-6 w-6" />
-                  {:else}
-                    <FileText class="h-6 w-6" />
-                  {/if}
+              {#if isLoadingOfficePreview}
+                <p class="text-xs text-slate-500">Loading preview…</p>
+              {:else if officePreviewUrl && !officePreviewError}
+                <img
+                  src={officePreviewUrl}
+                  alt={displayName}
+                  onerror={() => (officePreviewError = true)}
+                  class="max-h-72 max-w-full rounded-xl bg-white object-contain shadow-xs ring-1 ring-slate-200/80"
+                />
+              {:else}
+                <div class="flex w-full max-w-sm flex-col items-center gap-2.5 rounded-xl border border-slate-200 bg-white p-5 text-center shadow-2xs">
+                  <div
+                    data-office-format={officeMeta.format}
+                    class="flex h-12 w-12 items-center justify-center rounded-xl ring-1 {officeMeta.tileClasses}"
+                  >
+                    {#if officeMeta.format === 'powerpoint'}
+                      <Presentation class="h-6 w-6" />
+                    {:else if officeMeta.format === 'excel'}
+                      <FileSpreadsheet class="h-6 w-6" />
+                    {:else}
+                      <FileText class="h-6 w-6" />
+                    {/if}
+                  </div>
+                  <div class="w-full min-w-0">
+                    <p class="truncate text-sm font-semibold text-slate-900" title={displayName}>
+                      {displayName}
+                    </p>
+                    <p class="mt-1 text-xs text-slate-500">
+                      Inline thumbnail preview isn&rsquo;t available for this {officeMeta.badgeLabel}
+                      document. Use Open in Default App to view or edit it.
+                    </p>
+                  </div>
                 </div>
-                <div class="w-full min-w-0">
-                  <p class="truncate text-sm font-semibold text-slate-900" title={displayName}>
-                    {displayName}
-                  </p>
-                  <p class="mt-1 text-xs text-slate-500">
-                    Use Open in Default App to view or edit this {officeMeta.badgeLabel} document.
-                  </p>
-                </div>
-              </div>
+              {/if}
             {:else}
               <div class="flex w-full max-w-sm flex-col items-center gap-2.5 rounded-xl border border-slate-200 bg-white p-5 text-center shadow-2xs">
                 <div

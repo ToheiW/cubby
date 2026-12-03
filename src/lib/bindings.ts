@@ -31,6 +31,14 @@ async revealAssetInFinder(assetId: string) : Promise<Result<null, string>> {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+async getOfficeThumbnail(assetId: string, bucket: ThumbnailBucket) : Promise<Result<string | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_office_thumbnail", { assetId, bucket }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -71,6 +79,7 @@ export type PropItem = { id: string; lessonId: string; label: string; sortOrder:
 export type StartupVaultState = { status: "none" } | { status: "opened"; vault: VaultInfo } | { status: "missing"; missingPath: string } | { status: "error"; path: string; message: string }
 export type Tag = { id: string; name: string; createdAt: string }
 export type Theme = { id: string; name: string; icon: string; color: string; sortOrder: number; lessonCount: number; assetCount: number; createdAt: string; updatedAt: string }
+export type ThumbnailBucket = "thumbnail" | "inspector"
 export type UpdateAssetGroupInput = { id: string; title?: string | null; notesMarkdown?: string | null }
 export type UpdateAssetInput = { id: string; title?: string | null; notesMarkdown?: string | null }
 export type UpdateLessonInput = { id: string; title?: string | null; aimsMarkdown?: string | null }

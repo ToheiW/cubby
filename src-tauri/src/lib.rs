@@ -7,6 +7,7 @@ use std::sync::Arc;
 use tauri::Manager;
 
 use crate::session::VaultSession;
+use crate::tauri_cmd::{MacOsQuickLookThumbnailer, ThumbnailCache};
 use crate::vault::trash::SystemTrashAdapter;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -25,10 +26,25 @@ pub fn run() {
                 .path()
                 .download_dir()
                 .map_err(|e| format!("Failed to resolve Downloads directory: {e}"))?;
+            let thumbnail_cache_dir = app
+                .path()
+                .app_cache_dir()
+                .map_err(|e| format!("Failed to resolve app cache directory: {e}"))?
+                .join("thumbnails");
+            std::fs::create_dir_all(&thumbnail_cache_dir)
+                .map_err(|e| format!("Failed to create thumbnail cache directory: {e}"))?;
+            app.asset_protocol_scope()
+                .allow_directory(&thumbnail_cache_dir, true)
+                .map_err(|e| format!("Failed to scope asset protocol for thumbnails: {e}"))?;
+
             app.manage(VaultSession::new(
                 config_dir,
                 export_dir,
                 Arc::new(SystemTrashAdapter),
+            ));
+            app.manage(ThumbnailCache::new(
+                thumbnail_cache_dir,
+                Arc::new(MacOsQuickLookThumbnailer),
             ));
             Ok(())
         })

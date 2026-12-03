@@ -25,6 +25,9 @@ test-bridge = ["dep:tempfile"]
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"
+
 [dependencies]
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
@@ -37,6 +40,7 @@ chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
 trash = "5"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+sha2 = "0.10"
 specta = { version = "=2.0.0-rc.22", features = ["derive", "function"] }
 specta-typescript = "=0.0.9"
 tauri-specta = { version = "=2.0.0-rc.21", features = ["derive", "typescript"] }

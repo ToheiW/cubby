@@ -1,3 +1,28 @@
 fn main() {
+    #[cfg(target_os = "macos")]
+    compile_macos_quicklook_bridge();
+
     tauri_build::build()
+}
+
+#[cfg(target_os = "macos")]
+fn compile_macos_quicklook_bridge() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        return;
+    }
+
+    println!("cargo:rerun-if-changed=src/tauri_cmd/quicklook_macos.m");
+    cc::Build::new()
+        .file("src/tauri_cmd/quicklook_macos.m")
+        .flag("-fobjc-arc")
+        .compile("lesson_vault_quicklook");
+
+    for framework in [
+        "Foundation",
+        "CoreGraphics",
+        "ImageIO",
+        "QuickLookThumbnailing",
+    ] {
+        println!("cargo:rustc-link-lib=framework={framework}");
+    }
 }

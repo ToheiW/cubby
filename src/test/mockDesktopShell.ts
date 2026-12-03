@@ -3,19 +3,35 @@ import {
   type DesktopShellAdapter,
   type PickFilesOptions,
   type PickFolderOptions,
+  type ThumbnailBucket,
 } from '$lib/adapter/desktopShell';
 import type { FileDropEvent } from '$lib/types';
+
+export type OfficeThumbnailResolver = (
+  assetId: string,
+  bucket: ThumbnailBucket
+) => string | null | Promise<string | null>;
+
+export interface OfficeThumbnailCall {
+  assetId: string;
+  bucket: ThumbnailBucket;
+}
 
 export interface MockDesktopShellOptions {
   folderResponses?: Array<string | null>;
   fileResponses?: string[][];
   commandKeyPressed?: boolean;
+  officeThumbnailUrls?: Record<
+    string,
+    string | null | Partial<Record<ThumbnailBucket, string | null>>
+  >;
+  officeThumbnailResolver?: OfficeThumbnailResolver;
 }
 
 /**
  * Pure OS side-effect mock for `DesktopShellAdapter` (ADR-0004).
  * Holds zero Vault or domain state — only queued dialog replies, drag-drop listeners,
- * modifier key state, and recorded open/reveal calls.
+ * modifier key state, Office thumbnail responses, and recorded open/reveal calls.
  */
 export class MockDesktopShellAdapter implements DesktopShellAdapter {
   private readonly folderQueue: Array<string | null>;
@@ -24,6 +40,10 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
   private readonly openedAssetIds: string[] = [];
   private readonly revealedAssetIds: string[] = [];
   private readonly revealedPaths: string[] = [];
+  private readonly officeThumbnailCalls: OfficeThumbnailCall[] = [];
+  private readonly officeThumbnailUrls = new Map<string, string | null>();
+  private readonly officeThumbnailErrors = new Map<string, string>();
+  private officeThumbnailResolver: OfficeThumbnailResolver | null;
   private revealPathError: string | null = null;
   private commandKeyPressed: boolean;
 
@@ -31,6 +51,26 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     this.folderQueue = [...(options.folderResponses ?? [])];
     this.fileQueue = (options.fileResponses ?? []).map((batch) => [...batch]);
     this.commandKeyPressed = options.commandKeyPressed ?? false;
+    this.officeThumbnailResolver = options.officeThumbnailResolver ?? null;
+
+    if (options.officeThumbnailUrls) {
+      for (const [assetId, value] of Object.entries(options.officeThumbnailUrls)) {
+        if (value === null || typeof value === 'string') {
+          this.setOfficeThumbnailUrl(assetId, value);
+        } else {
+          if ('thumbnail' in value) {
+            this.setOfficeThumbnailUrl(assetId, value.thumbnail ?? null, 'thumbnail');
+          }
+          if ('inspector' in value) {
+            this.setOfficeThumbnailUrl(assetId, value.inspector ?? null, 'inspector');
+          }
+        }
+      }
+    }
+  }
+
+  private static thumbKey(assetId: string, bucket?: ThumbnailBucket): string {
+    return bucket ? `${assetId}::${bucket}` : assetId;
   }
 
   queueFolderResponse(...paths: Array<string | null>): void {
@@ -53,6 +93,29 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     this.commandKeyPressed = pressed;
   }
 
+  setOfficeThumbnailUrl(assetId: string, url: string | null, bucket?: ThumbnailBucket): void {
+    const key = MockDesktopShellAdapter.thumbKey(assetId, bucket);
+    this.officeThumbnailErrors.delete(key);
+    this.officeThumbnailUrls.set(key, url);
+  }
+
+  setOfficeThumbnailError(assetId: string, error: string | null, bucket?: ThumbnailBucket): void {
+    const key = MockDesktopShellAdapter.thumbKey(assetId, bucket);
+    if (error === null) {
+      this.officeThumbnailErrors.delete(key);
+    } else {
+      this.officeThumbnailErrors.set(key, error);
+    }
+  }
+
+  setOfficeThumbnailResolver(resolver: OfficeThumbnailResolver | null): void {
+    this.officeThumbnailResolver = resolver;
+  }
+
+  getOfficeThumbnailCalls(): OfficeThumbnailCall[] {
+    return this.officeThumbnailCalls.map((call) => ({ ...call }));
+  }
+
   getOpenedAssetIds(): string[] {
     return [...this.openedAssetIds];
   }
@@ -73,6 +136,7 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     this.openedAssetIds.length = 0;
     this.revealedAssetIds.length = 0;
     this.revealedPaths.length = 0;
+    this.officeThumbnailCalls.length = 0;
   }
 
   async pickFolder(_options?: PickFolderOptions): Promise<string | null> {
@@ -109,6 +173,35 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
       return '';
     }
     return this.convertFileSrc(joinVaultPath(vaultRoot, relativePath));
+  }
+
+  async getOfficeThumbnailUrl(assetId: string, bucket: ThumbnailBucket): Promise<string | null> {
+    this.officeThumbnailCalls.push({ assetId, bucket });
+
+    const bucketKey = MockDesktopShellAdapter.thumbKey(assetId, bucket);
+    const assetKey = MockDesktopShellAdapter.thumbKey(assetId);
+
+    const bucketErr = this.officeThumbnailErrors.get(bucketKey);
+    if (bucketErr !== undefined) {
+      throw new Error(bucketErr);
+    }
+    const assetErr = this.officeThumbnailErrors.get(assetKey);
+    if (assetErr !== undefined) {
+      throw new Error(assetErr);
+    }
+
+    if (this.officeThumbnailUrls.has(bucketKey)) {
+      return this.officeThumbnailUrls.get(bucketKey) ?? null;
+    }
+    if (this.officeThumbnailUrls.has(assetKey)) {
+      return this.officeThumbnailUrls.get(assetKey) ?? null;
+    }
+
+    if (this.officeThumbnailResolver) {
+      return await this.officeThumbnailResolver(assetId, bucket);
+    }
+
+    return null;
   }
 
   async openAssetInDefaultApp(assetId: string): Promise<void> {

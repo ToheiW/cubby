@@ -1,0 +1,750 @@
+use std::collections::HashMap;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::UNIX_EPOCH;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use specta::Type;
+use tauri::State;
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::session::VaultSession;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum ThumbnailBucket {
+    Thumbnail,
+    Inspector,
+}
+
+impl ThumbnailBucket {
+    pub fn max_pixel_size(self) -> u32 {
+        match self {
+            ThumbnailBucket::Thumbnail => 480,
+            ThumbnailBucket::Inspector => 960,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThumbnailBucket::Thumbnail => "thumbnail",
+            ThumbnailBucket::Inspector => "inspector",
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum ThumbnailError {
+    #[error("Content thumbnail unavailable: {0}")]
+    Unavailable(String),
+
+    #[error("Thumbnail generation failed: {0}")]
+    GenerationFailed(String),
+
+    #[error("Thumbnail cache I/O error: {0}")]
+    Io(#[from] io::Error),
+}
+
+pub trait QuickLookThumbnailer: Send + Sync {
+    fn generate_png(&self, path: &Path, max_pixel_size: u32) -> Result<Vec<u8>, ThumbnailError>;
+}
+
+enum InFlightState {
+    Pending,
+    Ready(Result<Option<PathBuf>, String>),
+}
+
+struct InFlightSlot {
+    state: Mutex<InFlightState>,
+    condvar: Condvar,
+}
+
+impl InFlightSlot {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(InFlightState::Pending),
+            condvar: Condvar::new(),
+        }
+    }
+
+    fn wait(&self) -> Result<Option<PathBuf>, ThumbnailError> {
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| ThumbnailError::GenerationFailed("Thumbnail slot lock poisoned".into()))?;
+        while matches!(*guard, InFlightState::Pending) {
+            guard = self.condvar.wait(guard).map_err(|_| {
+                ThumbnailError::GenerationFailed("Thumbnail slot lock poisoned".into())
+            })?;
+        }
+        match &*guard {
+            InFlightState::Ready(Ok(path)) => Ok(path.clone()),
+            InFlightState::Ready(Err(msg)) => Err(ThumbnailError::GenerationFailed(msg.clone())),
+            InFlightState::Pending => unreachable!(),
+        }
+    }
+
+    fn finish(&self, result: Result<Option<PathBuf>, String>) {
+        if let Ok(mut guard) = self.state.lock() {
+            *guard = InFlightState::Ready(result);
+            self.condvar.notify_all();
+        }
+    }
+}
+
+struct InFlightGuard<'a> {
+    inner: &'a ThumbnailCacheInner,
+    key: String,
+    slot: Arc<InFlightSlot>,
+    completed: bool,
+}
+
+impl<'a> InFlightGuard<'a> {
+    fn complete(mut self, result: Result<Option<PathBuf>, String>) {
+        self.completed = true;
+        if let Ok(mut map) = self.inner.in_flight.lock() {
+            map.remove(&self.key);
+        }
+        self.slot.finish(result);
+    }
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            if let Ok(mut map) = self.inner.in_flight.lock() {
+                map.remove(&self.key);
+            }
+            self.slot
+                .finish(Err("Thumbnail generation aborted unexpectedly".to_string()));
+        }
+    }
+}
+
+struct ThumbnailCacheInner {
+    cache_dir: PathBuf,
+    thumbnailer: Arc<dyn QuickLookThumbnailer>,
+    in_flight: Mutex<HashMap<String, Arc<InFlightSlot>>>,
+}
+
+#[derive(Clone)]
+pub struct ThumbnailCache {
+    inner: Arc<ThumbnailCacheInner>,
+}
+
+impl ThumbnailCache {
+    pub fn new(cache_dir: PathBuf, thumbnailer: Arc<dyn QuickLookThumbnailer>) -> Self {
+        Self {
+            inner: Arc::new(ThumbnailCacheInner {
+                cache_dir,
+                thumbnailer,
+                in_flight: Mutex::new(HashMap::new()),
+            }),
+        }
+    }
+
+    pub fn cache_dir(&self) -> &Path {
+        &self.inner.cache_dir
+    }
+
+    pub fn get_or_generate(
+        &self,
+        asset_id: &str,
+        source_path: &Path,
+        bucket: ThumbnailBucket,
+    ) -> Result<Option<PathBuf>, ThumbnailError> {
+        let (canonical_path, filename) = cache_key_for_file(asset_id, source_path, bucket)?;
+        let target_path = self.inner.cache_dir.join(&filename);
+
+        if is_valid_cached_file(&target_path) {
+            return Ok(Some(target_path));
+        }
+
+        // Deduplicate concurrent in-flight requests for the exact same cache key.
+        let leader_slot = {
+            let mut map = self.inner.in_flight.lock().map_err(|_| {
+                ThumbnailError::GenerationFailed("Thumbnail in-flight lock poisoned".into())
+            })?;
+            if let Some(existing) = map.get(&filename) {
+                let wait_slot = Arc::clone(existing);
+                drop(map);
+                return wait_slot.wait();
+            }
+            let fresh = Arc::new(InFlightSlot::new());
+            map.insert(filename.clone(), Arc::clone(&fresh));
+            fresh
+        };
+        let guard = InFlightGuard {
+            inner: &self.inner,
+            key: filename,
+            slot: leader_slot,
+            completed: false,
+        };
+
+        let result = self.generate_and_store(&canonical_path, &target_path, bucket);
+        let shared_outcome = match &result {
+            Ok(opt) => Ok(opt.clone()),
+            Err(err) => Err(err.to_string()),
+        };
+        guard.complete(shared_outcome);
+        result
+    }
+
+    fn generate_and_store(
+        &self,
+        canonical_path: &Path,
+        target_path: &Path,
+        bucket: ThumbnailBucket,
+    ) -> Result<Option<PathBuf>, ThumbnailError> {
+        if is_valid_cached_file(target_path) {
+            return Ok(Some(target_path.to_path_buf()));
+        }
+
+        let png_bytes = match self
+            .inner
+            .thumbnailer
+            .generate_png(canonical_path, bucket.max_pixel_size())
+        {
+            Ok(bytes) if bytes.is_empty() => return Ok(None),
+            Ok(bytes) => bytes,
+            Err(ThumbnailError::Unavailable(_)) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+
+        write_file_atomically(&self.inner.cache_dir, target_path, &png_bytes)?;
+        Ok(Some(target_path.to_path_buf()))
+    }
+}
+
+fn is_valid_cached_file(path: &Path) -> bool {
+    fs::metadata(path)
+        .map(|meta| meta.is_file() && meta.len() > 0)
+        .unwrap_or(false)
+}
+
+fn sanitize_asset_id(asset_id: &str) -> String {
+    let cleaned: String = asset_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "asset".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn cache_key_for_file(
+    asset_id: &str,
+    source_path: &Path,
+    bucket: ThumbnailBucket,
+) -> Result<(PathBuf, String), ThumbnailError> {
+    let canonical_path = fs::canonicalize(source_path)?;
+    let metadata = fs::metadata(&canonical_path)?;
+    if !metadata.is_file() {
+        return Err(ThumbnailError::Io(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("Source path is not a file: {}", canonical_path.display()),
+        )));
+    }
+
+    let size_bytes = metadata.len();
+    let modified = metadata.modified()?;
+    let mtime_nanos: i128 = match modified.duration_since(UNIX_EPOCH) {
+        Ok(dur) => dur.as_nanos() as i128,
+        Err(err) => -(err.duration().as_nanos() as i128),
+    };
+
+    let mut hasher = Sha256::new();
+    hasher.update(canonical_path.as_os_str().as_encoded_bytes());
+    hasher.update([0u8]);
+    hasher.update(mtime_nanos.to_le_bytes());
+    hasher.update(size_bytes.to_le_bytes());
+    hasher.update(bucket.as_str().as_bytes());
+    let digest = hasher.finalize();
+
+    let mut hash_hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hash_hex, "{byte:02x}");
+    }
+
+    let safe_id = sanitize_asset_id(asset_id);
+    let filename = format!("{safe_id}__{}__{hash_hex}.png", bucket.as_str());
+    Ok((canonical_path, filename))
+}
+
+fn write_file_atomically(
+    cache_dir: &Path,
+    target_path: &Path,
+    bytes: &[u8],
+) -> Result<(), ThumbnailError> {
+    fs::create_dir_all(cache_dir)?;
+    let tmp_path = cache_dir.join(format!(".tmp-{}.png", Uuid::new_v4()));
+
+    let write_res = (|| -> io::Result<()> {
+        let mut file = fs::File::create(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ThumbnailError::Io(err));
+    }
+
+    if let Err(err) = fs::rename(&tmp_path, target_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ThumbnailError::Io(err));
+    }
+
+    Ok(())
+}
+
+pub fn resolve_and_get_office_thumbnail(
+    session: &VaultSession,
+    cache: &ThumbnailCache,
+    asset_id: &str,
+    bucket: ThumbnailBucket,
+) -> Result<Option<PathBuf>, String> {
+    let source_path = session
+        .resolve_office_asset_path(asset_id)
+        .map_err(|e| e.to_string())?;
+    cache
+        .get_or_generate(asset_id, &source_path, bucket)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_office_thumbnail(
+    session: State<'_, VaultSession>,
+    cache: State<'_, ThumbnailCache>,
+    asset_id: String,
+    bucket: ThumbnailBucket,
+) -> Result<Option<String>, String> {
+    let source_path = session
+        .resolve_office_asset_path(&asset_id)
+        .map_err(|e| e.to_string())?;
+    let cache = cache.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        cache.get_or_generate(&asset_id, &source_path, bucket)
+    })
+    .await
+    .map_err(|e| format!("Thumbnail generation task failed: {e}"))?;
+
+    match result {
+        Ok(Some(path)) => Ok(Some(path.to_string_lossy().into_owned())),
+        Ok(None) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::fs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier, Mutex};
+    use std::thread;
+    use std::time::{Duration, SystemTime};
+
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::session::{
+        VaultMutation, VaultMutationReply, VaultReply, VaultRequest, VaultSessionCmd,
+    };
+    use crate::vault::trash::FakeTrashAdapter;
+    use crate::vault::ImportFileAssetsInput;
+
+    const FAKE_PNG_HEADER: &[u8] = b"\x89PNG\r\n\x1a\nfake-thumbnail";
+
+    struct FakeQuickLookThumbnailer {
+        calls: Mutex<Vec<(PathBuf, u32)>>,
+        outcomes: Mutex<VecDeque<Result<Vec<u8>, ThumbnailError>>>,
+        default_bytes: Vec<u8>,
+        barrier: Option<Arc<Barrier>>,
+        in_flight_active: AtomicUsize,
+        max_concurrent: AtomicUsize,
+        delay: Option<Duration>,
+    }
+
+    impl FakeQuickLookThumbnailer {
+        fn returning_png() -> Self {
+            Self {
+                calls: Mutex::new(Vec::new()),
+                outcomes: Mutex::new(VecDeque::new()),
+                default_bytes: FAKE_PNG_HEADER.to_vec(),
+                barrier: None,
+                in_flight_active: AtomicUsize::new(0),
+                max_concurrent: AtomicUsize::new(0),
+                delay: None,
+            }
+        }
+
+        fn with_outcomes(outcomes: Vec<Result<Vec<u8>, ThumbnailError>>) -> Self {
+            Self {
+                outcomes: Mutex::new(outcomes.into()),
+                ..Self::returning_png()
+            }
+        }
+
+        fn with_delay(mut self, delay: Duration) -> Self {
+            self.delay = Some(delay);
+            self
+        }
+
+        fn calls(&self) -> Vec<(PathBuf, u32)> {
+            self.calls.lock().expect("calls lock").clone()
+        }
+
+        fn max_concurrent(&self) -> usize {
+            self.max_concurrent.load(Ordering::SeqCst)
+        }
+    }
+
+    impl QuickLookThumbnailer for FakeQuickLookThumbnailer {
+        fn generate_png(&self, path: &Path, max_pixel_size: u32) -> Result<Vec<u8>, ThumbnailError> {
+            let active = self.in_flight_active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_concurrent.fetch_max(active, Ordering::SeqCst);
+
+            self.calls
+                .lock()
+                .expect("calls lock")
+                .push((path.to_path_buf(), max_pixel_size));
+
+            if let Some(ref barrier) = self.barrier {
+                barrier.wait();
+            }
+            if let Some(delay) = self.delay {
+                thread::sleep(delay);
+            }
+
+            let outcome = self
+                .outcomes
+                .lock()
+                .expect("outcomes lock")
+                .pop_front()
+                .unwrap_or_else(|| {
+                    let mut bytes = self.default_bytes.clone();
+                    bytes.extend_from_slice(format!(":{max_pixel_size}").as_bytes());
+                    Ok(bytes)
+                });
+
+            self.in_flight_active.fetch_sub(1, Ordering::SeqCst);
+            outcome
+        }
+    }
+
+    #[test]
+    fn cold_miss_generates_atomically_outside_vault_and_warm_hit_skips_generator() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_dir = dir.path().join("Vault");
+        let cache_dir = dir.path().join("AppCache").join("thumbnails");
+        fs::create_dir_all(&vault_dir).expect("create vault dir");
+
+        let source = vault_dir.join("lesson.docx");
+        fs::write(&source, b"docx-content").expect("write source");
+
+        let fake = Arc::new(FakeQuickLookThumbnailer::returning_png());
+        let cache = ThumbnailCache::new(cache_dir.clone(), fake.clone());
+
+        // Cold miss -> invokes generator at 480px and writes PNG inside cache_dir (never inside Vault)
+        let first = cache
+            .get_or_generate("asset-123", &source, ThumbnailBucket::Thumbnail)
+            .expect("cold miss result")
+            .expect("thumbnail path");
+
+        assert!(first.is_file());
+        assert!(first.starts_with(&cache_dir));
+        assert!(!first.starts_with(&vault_dir));
+        let filename = first.file_name().unwrap().to_string_lossy();
+        assert!(
+            filename.starts_with("asset-123__thumbnail__") && filename.ends_with(".png"),
+            "unexpected cache filename: {filename}"
+        );
+        assert_eq!(fake.calls().len(), 1);
+        assert_eq!(fake.calls()[0].1, 480);
+
+        // No leftover temp files in cache_dir
+        let entries: Vec<String> = fs::read_dir(&cache_dir)
+            .expect("read cache dir")
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries.len(), 1);
+        assert!(!entries[0].starts_with(".tmp-"));
+
+        // Warm hit -> returns same path without calling generator again
+        let second = cache
+            .get_or_generate("asset-123", &source, ThumbnailBucket::Thumbnail)
+            .expect("warm hit result")
+            .expect("cached path");
+        assert_eq!(second, first);
+        assert_eq!(fake.calls().len(), 1);
+    }
+
+    #[test]
+    fn two_size_buckets_generate_distinct_480px_and_960px_entries() {
+        let dir = TempDir::new().expect("temp dir");
+        let cache_dir = dir.path().join("cache");
+        let source = dir.path().join("slides.pptx");
+        fs::write(&source, b"pptx-content").expect("write source");
+
+        let fake = Arc::new(FakeQuickLookThumbnailer::returning_png());
+        let cache = ThumbnailCache::new(cache_dir, fake.clone());
+
+        let thumb_path = cache
+            .get_or_generate("asset-1", &source, ThumbnailBucket::Thumbnail)
+            .expect("thumbnail bucket")
+            .expect("thumb path");
+        let inspector_path = cache
+            .get_or_generate("asset-1", &source, ThumbnailBucket::Inspector)
+            .expect("inspector bucket")
+            .expect("inspector path");
+
+        assert_ne!(thumb_path, inspector_path);
+        assert_eq!(
+            fake.calls().iter().map(|(_, px)| *px).collect::<Vec<_>>(),
+            vec![480, 960]
+        );
+        assert!(fs::read(&thumb_path).unwrap().ends_with(b":480"));
+        assert!(fs::read(&inspector_path).unwrap().ends_with(b":960"));
+    }
+
+    #[test]
+    fn modifying_source_size_or_mtime_invalidates_cache_key_and_regenerates() {
+        let dir = TempDir::new().expect("temp dir");
+        let cache_dir = dir.path().join("cache");
+        let source = dir.path().join("tracker.xlsx");
+        fs::write(&source, b"v1-sheet").expect("write v1");
+
+        let fake = Arc::new(FakeQuickLookThumbnailer::returning_png());
+        let cache = ThumbnailCache::new(cache_dir, fake.clone());
+
+        let p1 = cache
+            .get_or_generate("asset-x", &source, ThumbnailBucket::Thumbnail)
+            .expect("v1")
+            .expect("p1");
+        assert_eq!(fake.calls().len(), 1);
+
+        // External edit changing byte size -> new cache key & regeneration
+        fs::write(&source, b"v2-sheet-longer-content").expect("write v2");
+        let p2 = cache
+            .get_or_generate("asset-x", &source, ThumbnailBucket::Thumbnail)
+            .expect("v2")
+            .expect("p2");
+        assert_ne!(p2, p1);
+        assert_eq!(fake.calls().len(), 2);
+
+        // External edit keeping exact same byte length but advancing mtime -> new cache key & regeneration
+        let same_len_bytes = b"v3-sheet-longer-content";
+        assert_eq!(same_len_bytes.len(), b"v2-sheet-longer-content".len());
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&source)
+            .expect("open source");
+        fs::write(&source, same_len_bytes).expect("write v3");
+        let future_time = SystemTime::now() + Duration::from_secs(120);
+        file.set_modified(future_time).expect("advance mtime");
+
+        let p3 = cache
+            .get_or_generate("asset-x", &source, ThumbnailBucket::Thumbnail)
+            .expect("v3")
+            .expect("p3");
+        assert_ne!(p3, p2);
+        assert_eq!(fake.calls().len(), 3);
+    }
+
+    #[test]
+    fn unavailable_or_failing_generation_never_poisons_cache_and_allows_recovery() {
+        let dir = TempDir::new().expect("temp dir");
+        let cache_dir = dir.path().join("cache");
+        let source = dir.path().join("locked.docx");
+        fs::write(&source, b"encrypted-or-corrupt").expect("write locked");
+
+        let fake = Arc::new(FakeQuickLookThumbnailer::with_outcomes(vec![
+            Err(ThumbnailError::Unavailable("password-protected".to_string())),
+            Err(ThumbnailError::GenerationFailed("transient error".to_string())),
+            Ok(Vec::new()),
+            Ok(FAKE_PNG_HEADER.to_vec()),
+        ]));
+        let cache = ThumbnailCache::new(cache_dir.clone(), fake.clone());
+
+        // 1. Unavailable content -> returns Ok(None) and writes nothing
+        assert_eq!(
+            cache
+                .get_or_generate("asset-lock", &source, ThumbnailBucket::Thumbnail)
+                .expect("unavailable should be Ok(None)"),
+            None
+        );
+
+        // 2. Hard generation failure -> returns Err and writes nothing
+        assert!(cache
+            .get_or_generate("asset-lock", &source, ThumbnailBucket::Thumbnail)
+            .is_err());
+
+        // 3. Empty bytes -> treated as unavailable Ok(None) and writes nothing
+        assert_eq!(
+            cache
+                .get_or_generate("asset-lock", &source, ThumbnailBucket::Thumbnail)
+                .expect("empty bytes should be Ok(None)"),
+            None
+        );
+
+        // Verify cache directory has zero PNGs written
+        if cache_dir.exists() {
+            assert_eq!(fs::read_dir(&cache_dir).unwrap().count(), 0);
+        }
+
+        // 4. Subsequent valid generation succeeds (cache was not poisoned)
+        let recovered = cache
+            .get_or_generate("asset-lock", &source, ThumbnailBucket::Thumbnail)
+            .expect("recovered")
+            .expect("recovered path");
+        assert!(recovered.is_file());
+        assert_eq!(fake.calls().len(), 4);
+    }
+
+    #[test]
+    fn concurrent_requests_for_same_key_deduplicate_into_single_generation() {
+        let dir = TempDir::new().expect("temp dir");
+        let cache_dir = dir.path().join("cache");
+        let source = dir.path().join("shared.pptx");
+        fs::write(&source, b"pptx-shared").expect("write source");
+
+        let fake = Arc::new(
+            FakeQuickLookThumbnailer::returning_png().with_delay(Duration::from_millis(60)),
+        );
+        let cache = ThumbnailCache::new(cache_dir, fake.clone());
+
+        let start_barrier = Arc::new(Barrier::new(6));
+        let mut handles = Vec::new();
+        for _ in 0..6 {
+            let cache = cache.clone();
+            let source = source.clone();
+            let barrier = start_barrier.clone();
+            handles.push(thread::spawn(move || {
+                barrier.wait();
+                cache
+                    .get_or_generate("asset-shared", &source, ThumbnailBucket::Thumbnail)
+                    .expect("concurrent get_or_generate")
+                    .expect("concurrent path")
+            }));
+        }
+
+        let paths: Vec<PathBuf> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        for path in &paths {
+            assert_eq!(path, &paths[0]);
+            assert!(path.is_file());
+        }
+        assert_eq!(
+            fake.calls().len(),
+            1,
+            "expected all 6 concurrent requests to share 1 generation"
+        );
+        assert_eq!(fake.max_concurrent(), 1);
+    }
+
+    #[test]
+    fn resolve_and_get_office_thumbnail_enforces_office_kind_and_presence_via_session() {
+        let dir = TempDir::new().expect("temp dir");
+        let session = VaultSession::new(
+            dir.path().join("config"),
+            dir.path().join("exports"),
+            Arc::new(FakeTrashAdapter::new()),
+        );
+        let vault_path = dir.path().join("ThumbVault");
+        session
+            .execute(VaultRequest::Session(VaultSessionCmd::CreateVault {
+                path: vault_path.to_string_lossy().into_owned(),
+            }))
+            .expect("create vault");
+
+        let src_docx = dir.path().join("reading.docx");
+        let src_pdf = dir.path().join("sheet.pdf");
+        fs::write(&src_docx, b"docx-bytes").expect("write docx");
+        fs::write(&src_pdf, b"%PDF-1.4").expect("write pdf");
+
+        let imported = match session
+            .execute(VaultRequest::Mutate(VaultMutation::ImportFileAssets {
+                input: ImportFileAssetsInput {
+                    source_paths: vec![
+                        src_docx.to_string_lossy().into_owned(),
+                        src_pdf.to_string_lossy().into_owned(),
+                    ],
+                    ..Default::default()
+                },
+            }))
+            .expect("import")
+        {
+            VaultReply::Mutate(VaultMutationReply::ImportFileAssets { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let office = &imported.assets[0];
+        let pdf = &imported.assets[1];
+
+        let cache_dir = dir.path().join("OSCache").join("thumbnails");
+        let fake = Arc::new(FakeQuickLookThumbnailer::with_outcomes(vec![
+            Ok(FAKE_PNG_HEADER.to_vec()),
+            Err(ThumbnailError::Unavailable("cannot render".to_string())),
+        ]));
+        let cache = ThumbnailCache::new(cache_dir.clone(), fake);
+
+        // Present Office asset -> returns cached PNG path outside Vault
+        let thumb = resolve_and_get_office_thumbnail(
+            &session,
+            &cache,
+            &office.id,
+            ThumbnailBucket::Thumbnail,
+        )
+        .expect("office thumb")
+        .expect("path");
+        assert!(thumb.starts_with(&cache_dir));
+        assert!(!thumb.starts_with(&vault_path));
+
+        // Unavailable content on Inspector bucket -> returns Ok(None)
+        let unavailable = resolve_and_get_office_thumbnail(
+            &session,
+            &cache,
+            &office.id,
+            ThumbnailBucket::Inspector,
+        )
+        .expect("unavailable returns Ok(None)");
+        assert_eq!(unavailable, None);
+
+        // Non-Office PDF asset -> returns Err
+        assert!(resolve_and_get_office_thumbnail(
+            &session,
+            &cache,
+            &pdf.id,
+            ThumbnailBucket::Thumbnail,
+        )
+        .is_err());
+
+        // Missing Office asset -> returns Err
+        let office_disk_path = session
+            .resolve_office_asset_path(&office.id)
+            .expect("resolve office path");
+        fs::remove_file(&office_disk_path).expect("unlink office file");
+        assert!(resolve_and_get_office_thumbnail(
+            &session,
+            &cache,
+            &office.id,
+            ThumbnailBucket::Thumbnail,
+        )
+        .is_err());
+    }
+}
