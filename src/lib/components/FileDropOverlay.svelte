@@ -62,8 +62,10 @@
         return;
       }
       if (event.type === 'enter' || event.type === 'over') {
-        isDragOver = true;
-        startPolling();
+        if (event.paths.length > 0) {
+          isDragOver = true;
+          startPolling();
+        }
       } else if (event.type === 'leave') {
         stopPolling();
         isDragOver = false;

@@ -1,21 +1,55 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
+import { tick } from 'svelte';
 import { describe, expect, it } from 'vitest';
 import App from './App.svelte';
 import { renderApp } from './test/testVaultHarness';
 
-function createMockDataTransfer() {
-  const data: Record<string, string> = {};
-  return {
-    effectAllowed: 'move',
-    dropEffect: 'move',
-    setData(type: string, value: string) {
-      data[type] = value;
-    },
-    getData(type: string) {
-      return data[type] ?? '';
-    },
-  };
+function createPointerLikeEvent(
+  type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel',
+  init: { button?: number; pointerId?: number; clientX: number; clientY: number }
+): Event {
+  const event = new MouseEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    button: init.button ?? 0,
+    clientX: init.clientX,
+    clientY: init.clientY,
+  });
+  Object.defineProperty(event, 'pointerId', { value: init.pointerId ?? 1 });
+  Object.defineProperty(event, 'isPrimary', { value: true });
+  return event;
+}
+
+async function startPointerDrag(source: Element, pointerId = 1) {
+  await fireEvent(
+    source,
+    createPointerLikeEvent('pointerdown', { button: 0, pointerId, clientX: 10, clientY: 10 })
+  );
+}
+
+async function movePointerOver(target: Element, pointerId = 1, x = 80, y = 80) {
+  await fireEvent(
+    target,
+    createPointerLikeEvent('pointermove', { pointerId, clientX: x, clientY: y })
+  );
+  await tick();
+}
+
+async function dropPointerOn(target: Element, pointerId = 1, x = 80, y = 80) {
+  await fireEvent(
+    target,
+    createPointerLikeEvent('pointerup', { button: 0, pointerId, clientX: x, clientY: y })
+  );
+  await tick();
+}
+
+async function cancelPointerDrag(target: Element, pointerId = 1) {
+  await fireEvent(
+    target,
+    createPointerLikeEvent('pointercancel', { pointerId, clientX: 80, clientY: 80 })
+  );
+  await tick();
 }
 
 describe('Asset Groups — In-App Drag-and-Drop Grouping', () => {
@@ -55,17 +89,18 @@ describe('Asset Groups — In-App Drag-and-Drop Grouping', () => {
     const hatCard = within(grid).getByTestId(`asset-card-${ctx.assets.hat.id}`);
     const groupCard = within(grid).getByTestId(`asset-group-card-${group.id}`);
 
-    expect(hatCard).toHaveAttribute('draggable', 'true');
+    // Pointer-based drag avoids HTML5 draggable="true" (which conflicts with Tauri native file drop on macOS)
+    expect(hatCard).not.toHaveAttribute('draggable', 'true');
     expect(groupCard).not.toHaveAttribute('data-drop-target');
 
-    const dataTransfer = createMockDataTransfer();
-    fireEvent.dragStart(hatCard, { dataTransfer });
-    fireEvent.dragOver(groupCard, { dataTransfer });
+    await startPointerDrag(hatCard);
+    await movePointerOver(groupCard);
 
+    expect(hatCard).toHaveAttribute('data-dragging', 'true');
     expect(groupCard).toHaveAttribute('data-drop-target', 'true');
+    expect(screen.getByTestId('asset-drag-preview')).toHaveTextContent('Snowman Hat');
 
-    fireEvent.drop(groupCard, { dataTransfer });
-    fireEvent.dragEnd(hatCard, { dataTransfer });
+    await dropPointerOn(groupCard);
 
     // Standalone Asset collapses out of top-level Grid and group count updates to 2
     await waitFor(() => {
@@ -73,6 +108,7 @@ describe('Asset Groups — In-App Drag-and-Drop Grouping', () => {
       expect(within(groupCard).getByText(/GROUP · 2/)).toBeInTheDocument();
     });
     expect(groupCard).not.toHaveAttribute('data-drop-target');
+    expect(screen.queryByTestId('asset-drag-preview')).not.toBeInTheDocument();
 
     // Verify persisted in Rust Vault
     const { inspectedAssetGroup: persisted } = await ctx.bridge.query({
@@ -115,15 +151,12 @@ describe('Asset Groups — In-App Drag-and-Drop Grouping', () => {
     const templateCard = within(grid).getByTestId(`asset-card-${ctx.assets.template.id}`);
     const photoCard = within(grid).getByTestId(`asset-card-${ctx.assets.photo.id}`);
 
-    const dataTransfer = createMockDataTransfer();
-    fireEvent.dragStart(photoCard, { dataTransfer });
+    await startPointerDrag(photoCard);
+    await movePointerOver(templateCard);
     expect(photoCard).toHaveAttribute('data-dragging', 'true');
-
-    fireEvent.dragOver(templateCard, { dataTransfer });
     expect(templateCard).toHaveAttribute('data-drop-target', 'true');
 
-    fireEvent.drop(templateCard, { dataTransfer });
-    fireEvent.dragEnd(photoCard, { dataTransfer });
+    await dropPointerOn(templateCard);
 
     // Asset Group Inspector opens with title focused
     const groupDrawer = await screen.findByTestId('asset-group-inspector-drawer');
@@ -219,14 +252,12 @@ describe('Asset Groups — In-App Drag-and-Drop Grouping', () => {
     const groupRow = within(list).getByTestId(`asset-group-row-${group.id}`);
 
     // 1. Drag standalone Asset row onto existing Asset Group row
-    expect(hatRow).toHaveAttribute('draggable', 'true');
-    const dt1 = createMockDataTransfer();
-    fireEvent.dragStart(hatRow, { dataTransfer: dt1 });
-    fireEvent.dragOver(groupRow, { dataTransfer: dt1 });
+    expect(hatRow).not.toHaveAttribute('draggable', 'true');
+    await startPointerDrag(hatRow, 1);
+    await movePointerOver(groupRow, 1);
     expect(groupRow).toHaveAttribute('data-drop-target', 'true');
 
-    fireEvent.drop(groupRow, { dataTransfer: dt1 });
-    fireEvent.dragEnd(hatRow, { dataTransfer: dt1 });
+    await dropPointerOn(groupRow, 1);
 
     await waitFor(() => {
       expect(within(list).queryByTestId(`asset-row-${ctx.assets.hat.id}`)).not.toBeInTheDocument();
@@ -238,13 +269,11 @@ describe('Asset Groups — In-App Drag-and-Drop Grouping', () => {
     const songRow = within(list).getByTestId(`asset-row-${ctx.assets.song.id}`);
     const lyricsRow = within(list).getByTestId(`asset-row-${ctx.assets.lyrics.id}`);
 
-    const dt2 = createMockDataTransfer();
-    fireEvent.dragStart(lyricsRow, { dataTransfer: dt2 });
-    fireEvent.dragOver(songRow, { dataTransfer: dt2 });
+    await startPointerDrag(lyricsRow, 2);
+    await movePointerOver(songRow, 2);
     expect(songRow).toHaveAttribute('data-drop-target', 'true');
 
-    fireEvent.drop(songRow, { dataTransfer: dt2 });
-    fireEvent.dragEnd(lyricsRow, { dataTransfer: dt2 });
+    await dropPointerOn(songRow, 2);
 
     // Asset Group Inspector opens with title focused and union of Themes/Tags
     const groupDrawer = await screen.findByTestId('asset-group-inspector-drawer');
@@ -307,39 +336,42 @@ describe('Asset Groups — In-App Drag-and-Drop Grouping', () => {
       expect(group2El).not.toHaveAttribute('draggable', 'true');
 
       // 1. Self-drop produces no highlight and no mutation
-      const dtSelf = createMockDataTransfer();
-      fireEvent.dragStart(alphaEl, { dataTransfer: dtSelf });
-      fireEvent.dragOver(alphaEl, { dataTransfer: dtSelf });
+      await startPointerDrag(alphaEl, 1);
+      await movePointerOver(alphaEl, 1);
       expect(alphaEl).not.toHaveAttribute('data-drop-target');
-      fireEvent.drop(alphaEl, { dataTransfer: dtSelf });
-      fireEvent.dragEnd(alphaEl, { dataTransfer: dtSelf });
+      await dropPointerOn(alphaEl, 1);
 
       // 2. Attempting to drag a Group onto another Group or onto a standalone Asset is a no-op
-      const dtGroup = createMockDataTransfer();
-      fireEvent.dragStart(group1El, { dataTransfer: dtGroup });
-      fireEvent.dragOver(group2El, { dataTransfer: dtGroup });
+      await startPointerDrag(group1El, 2);
+      await movePointerOver(group2El, 2);
       expect(group2El).not.toHaveAttribute('data-drop-target');
-      fireEvent.drop(group2El, { dataTransfer: dtGroup });
-      fireEvent.dragOver(alphaEl, { dataTransfer: dtGroup });
+      await dropPointerOn(group2El, 2);
+      await startPointerDrag(group1El, 3);
+      await movePointerOver(alphaEl, 3);
       expect(alphaEl).not.toHaveAttribute('data-drop-target');
-      fireEvent.drop(alphaEl, { dataTransfer: dtGroup });
-      fireEvent.dragEnd(group1El, { dataTransfer: dtGroup });
+      await dropPointerOn(alphaEl, 3);
 
-      // 3. Dragging over then dragLeave clears highlight cleanly
-      const dtLeave = createMockDataTransfer();
-      fireEvent.dragStart(alphaEl, { dataTransfer: dtLeave });
-      fireEvent.dragOver(group1El, { dataTransfer: dtLeave });
+      // 3. Dragging over a target then moving off onto container clears highlight cleanly
+      await startPointerDrag(alphaEl, 4);
+      await movePointerOver(group1El, 4);
       expect(group1El).toHaveAttribute('data-drop-target', 'true');
-      fireEvent.dragLeave(group1El, { dataTransfer: dtLeave, relatedTarget: container });
+      await movePointerOver(container, 4, 200, 200);
       expect(group1El).not.toHaveAttribute('data-drop-target');
-      fireEvent.dragEnd(alphaEl, { dataTransfer: dtLeave });
+      await dropPointerOn(container, 4, 200, 200);
 
-      // 4. Canceling a drag (dragend without drop) clears highlights and produces no mutation
-      const dtCancel = createMockDataTransfer();
-      fireEvent.dragStart(alphaEl, { dataTransfer: dtCancel });
-      fireEvent.dragOver(betaEl, { dataTransfer: dtCancel });
+      // 4. Canceling a drag (pointercancel / Escape) clears highlights and produces no mutation
+      await startPointerDrag(alphaEl, 5);
+      await movePointerOver(betaEl, 5);
       expect(betaEl).toHaveAttribute('data-drop-target', 'true');
-      fireEvent.dragEnd(alphaEl, { dataTransfer: dtCancel });
+      await cancelPointerDrag(alphaEl, 5);
+      expect(betaEl).not.toHaveAttribute('data-drop-target');
+      expect(alphaEl).not.toHaveAttribute('data-dragging');
+
+      await startPointerDrag(alphaEl, 6);
+      await movePointerOver(betaEl, 6);
+      expect(betaEl).toHaveAttribute('data-drop-target', 'true');
+      await fireEvent.keyDown(window, { key: 'Escape' });
+      await tick();
       expect(betaEl).not.toHaveAttribute('data-drop-target');
       expect(alphaEl).not.toHaveAttribute('data-dragging');
 
@@ -387,20 +419,18 @@ describe('Asset Groups — In-App Drag-and-Drop Grouping', () => {
     expect(checkbox).toBeChecked();
 
     // Drag initiated on checkbox is ignored
-    const dtCheckbox = createMockDataTransfer();
-    fireEvent.dragStart(checkbox, { dataTransfer: dtCheckbox });
-    fireEvent.dragOver(betaCard, { dataTransfer: dtCheckbox });
+    await startPointerDrag(checkbox, 1);
+    await movePointerOver(betaCard, 1);
     expect(betaCard).not.toHaveAttribute('data-drop-target');
-    fireEvent.drop(betaCard, { dataTransfer: dtCheckbox });
+    await dropPointerOn(betaCard, 1);
 
     // Hovering and starting a drag on the delete button is ignored
     const deleteBtn = within(alphaCard).getByRole('button', { name: /delete alpha pdf/i });
     await user.hover(deleteBtn);
-    const dtDelete = createMockDataTransfer();
-    fireEvent.dragStart(deleteBtn, { dataTransfer: dtDelete });
-    fireEvent.dragOver(betaCard, { dataTransfer: dtDelete });
+    await startPointerDrag(deleteBtn, 2);
+    await movePointerOver(betaCard, 2);
     expect(betaCard).not.toHaveAttribute('data-drop-target');
-    fireEvent.drop(betaCard, { dataTransfer: dtDelete });
+    await dropPointerOn(betaCard, 2);
 
     // Normal click opens Asset Inspector (not Asset Group Inspector)
     await user.click(within(alphaCard).getByRole('button', { name: /inspect alpha pdf/i }));
@@ -411,5 +441,36 @@ describe('Asset Groups — In-App Drag-and-Drop Grouping', () => {
     const { assetLibraryItems: items } = await ctx.bridge.query({ op: 'getVaultSnapshot' });
     expect(items).toHaveLength(2);
     expect(items.every((item) => item.itemKind === 'asset')).toBe(true);
+  });
+
+  it('ignores empty-path native drag-enter/over events so in-app drags never show the Vault import overlay', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'DndNoImportOverlayVault',
+      seed: {
+        fileAssets: [
+          { key: 'a', filename: 'a.pdf', title: 'Alpha PDF' },
+          { key: 'b', filename: 'b.pdf', title: 'Beta PDF' },
+        ],
+      },
+    });
+
+    await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
+    await screen.findByTestId('asset-grid');
+
+    // Tauri/wry emits enter with empty paths and over events on non-file drags
+    ctx.shell.emitFileDrop({ type: 'enter', paths: [] });
+    ctx.shell.emitFileDrop({ type: 'over', paths: [] });
+    await tick();
+    expect(screen.queryByTestId('file-drop-overlay')).not.toBeInTheDocument();
+
+    // Real Finder file drop with non-empty paths still shows the overlay
+    ctx.shell.emitFileDrop({ type: 'enter', paths: ['/tmp/external.pdf'] });
+    expect(await screen.findByTestId('file-drop-overlay')).toBeInTheDocument();
+
+    ctx.shell.emitFileDrop({ type: 'leave' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('file-drop-overlay')).not.toBeInTheDocument();
+    });
   });
 });

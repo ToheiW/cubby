@@ -73,10 +73,9 @@
       {@const isDropTarget = dragGrouping.isAssetDropTarget(asset.id)}
       <article
         data-testid="asset-card-{asset.id}"
-        draggable="true"
         data-dragging={isDragging ? 'true' : undefined}
         data-drop-target={isDropTarget ? 'true' : undefined}
-        {...dragGrouping.assetHandlers(asset.id)}
+        {...dragGrouping.assetHandlers(asset.id, asset.title)}
         class="group relative flex flex-col overflow-hidden rounded-2xl border bg-white shadow-2xs transition hover:border-slate-300 hover:shadow-sm {isDropTarget
           ? 'border-indigo-500 bg-indigo-50/30 ring-2 ring-indigo-400/80'
           : isSelected
@@ -399,3 +398,27 @@
     {/if}
   {/each}
 </div>
+
+{#if dragGrouping.draggedAssetId && dragGrouping.dragPosition}
+  <div
+    data-testid="asset-drag-preview"
+    class="pointer-events-none fixed z-50 flex max-w-xs items-center gap-2 rounded-xl border border-indigo-300 bg-white/95 px-3 py-2 shadow-lg ring-1 ring-indigo-200/70 backdrop-blur-xs"
+    style="left: {dragGrouping.dragPosition.x + 14}px; top: {dragGrouping.dragPosition.y + 14}px;"
+  >
+    <Layers class="h-4 w-4 shrink-0 text-indigo-600" />
+    <div class="min-w-0">
+      <p class="truncate text-xs font-semibold text-slate-900">
+        {dragGrouping.draggedLabel}
+      </p>
+      <p class="text-[10px] font-medium text-indigo-600">
+        {#if dragGrouping.dropTarget?.kind === 'asset'}
+          Drop to stack into new Asset Group
+        {:else if dragGrouping.dropTarget?.kind === 'group'}
+          Drop to add to Asset Group
+        {:else}
+          Drag onto an Asset or Asset Group
+        {/if}
+      </p>
+    </div>
+  </div>
+{/if}

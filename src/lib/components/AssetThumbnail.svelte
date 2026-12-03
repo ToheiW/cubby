@@ -99,6 +99,7 @@
     src={assetUrl}
     alt={asset.title || asset.filename || 'Image Asset'}
     loading="lazy"
+    draggable="false"
     onerror={() => (imageError = true)}
     class="h-full w-full object-cover"
   />
@@ -106,12 +107,14 @@
   <img
     src={pdfDataUrl}
     alt={asset.title || asset.filename || 'PDF Asset'}
+    draggable="false"
     class="h-full w-full object-cover object-top bg-white"
   />
 {:else if asset.kind === 'office' && officeThumb.url && !officeThumb.hasError}
   <img
     src={officeThumb.url}
     alt={asset.title || asset.filename || 'Office Asset'}
+    draggable="false"
     onerror={() => officeThumb.markImageError()}
     class="h-full w-full object-cover object-top bg-white"
   />
