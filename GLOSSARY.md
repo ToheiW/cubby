@@ -29,8 +29,12 @@ A flat, reusable collection of **Assets** that belong together as a single unit 
 _Avoid_: Folder, pack, kit, stack, collection
 
 **Vault**:
-The single self-contained local folder on disk that holds all **Lessons**, **Themes**, **Tags**, **Props**, and **Assets** for the application.
+The single self-contained local folder on disk that holds the **Inbox** along with all **Lessons**, **Themes**, **Tags**, **Props**, **Assets**, and **Asset Groups** for the application.
 _Avoid_: Workspace, library, repository
+
+**Inbox**:
+A staging area inside the **Vault** for newly captured files awaiting triage before they become organized **Assets**.
+_Avoid_: Drop folder, intake queue, staging area, unassigned
 
 **Bundle**:
 An ephemeral collection of **Lessons** (from one or more **Themes**) selected for a week's teaching and exported together with their **Assets**, notes, and a weekly **Prop** checklist.
