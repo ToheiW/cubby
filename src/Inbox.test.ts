@@ -614,4 +614,54 @@ describe('Vault Inbox — sidebar badge, Split-Triage shell, previews & external
       expect(screen.getByTestId('inbox-count-badge')).toHaveTextContent('1');
     });
   });
+
+  it('navigates multi-page PDF previews with ArrowRight and ArrowLeft and ignores arrow keys while typing in inputs', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { vaultName: 'PdfArrowNavVault' });
+    const vaultRoot = ctx.vaultInfo!.path;
+
+    writeInboxFile(vaultRoot, 'story-book.pdf', '%PDF-1.4 storybook');
+    ctx.pdf.setPageCount(3);
+
+    fireEvent.focus(window);
+    await waitFor(() => {
+      expect(screen.getByTestId('inbox-count-badge')).toHaveTextContent('1');
+    });
+
+    const nav = screen.getByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /inbox/i }));
+
+    const preview = await screen.findByTestId('inbox-preview-pane');
+    await waitFor(() => {
+      expect(within(preview).getByText(/page 1 of 3/i)).toBeInTheDocument();
+    });
+
+    // ArrowRight advances pages and clamps at last page
+    await fireEvent.keyDown(window, { key: 'ArrowRight' });
+    await waitFor(() => {
+      expect(within(preview).getByText(/page 2 of 3/i)).toBeInTheDocument();
+    });
+
+    await fireEvent.keyDown(window, { key: 'ArrowRight' });
+    await waitFor(() => {
+      expect(within(preview).getByText(/page 3 of 3/i)).toBeInTheDocument();
+    });
+
+    await fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(within(preview).getByText(/page 3 of 3/i)).toBeInTheDocument();
+
+    // ArrowLeft steps back
+    await fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    await waitFor(() => {
+      expect(within(preview).getByText(/page 2 of 3/i)).toBeInTheDocument();
+    });
+
+    // Typing in an input (e.g. Asset title) must NOT trigger PDF page navigation
+    const triage = screen.getByTestId('inbox-triage-panel');
+    const titleInput = within(triage).getByRole('textbox', { name: /asset title/i });
+    titleInput.focus();
+    await fireEvent.keyDown(titleInput, { key: 'ArrowLeft' });
+    await fireEvent.keyDown(titleInput, { key: 'ArrowRight' });
+    expect(within(preview).getByText(/page 2 of 3/i)).toBeInTheDocument();
+  });
 });

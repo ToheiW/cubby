@@ -176,4 +176,41 @@ describe('Inbox in-app intake and macOS Dock drops (real Rust stdio bridge)', ()
     });
     expect(screen.getByRole('button', { name: /Move originals to Trash\?/i })).toBeInTheDocument();
   });
+
+  it('preserves cold-launch Dock drops on Vault Picker and ingests them once a Vault is created', async () => {
+    const ctx = await createTestVault({ createVault: false });
+
+    const coldOne = await ctx.createFixtureFile('cold-picker-1.pdf', { content: '%PDF-1.4 cp1' });
+    const coldTwo = await ctx.createFixtureFile('cold-picker-2.png', { content: 'png-cp2' });
+    ctx.shell.queuePendingDockDrops(coldOne, coldTwo);
+
+    render(App, {
+      props: {
+        vault: ctx.vault,
+        shell: ctx.shell,
+        pdf: ctx.pdf,
+      },
+    });
+
+    await screen.findByRole('button', { name: /Create New Vault/i });
+
+    const banner = await screen.findByTestId('pending-dock-drops-banner');
+    expect(banner).toHaveTextContent('2 items waiting for Inbox…');
+
+    const newVaultDir = path.join(ctx.paths.vaultsDir, 'ColdPickerVault');
+    ctx.shell.queueFolderResponse(newVaultDir);
+
+    await fireEvent.click(screen.getByRole('button', { name: /Create New Vault/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Inbox' })).toBeInTheDocument();
+      expect(screen.getByTestId('inbox-count-badge')).toHaveTextContent('2');
+      const queue = screen.getByTestId('inbox-queue');
+      expect(queue).toHaveTextContent('cold-picker-1.pdf');
+      expect(queue).toHaveTextContent('cold-picker-2.png');
+    });
+    expect(fs.existsSync(path.join(newVaultDir, 'inbox', 'cold-picker-1.pdf'))).toBe(true);
+    expect(fs.existsSync(path.join(newVaultDir, 'inbox', 'cold-picker-2.png'))).toBe(true);
+    expect(screen.getByRole('button', { name: /Move originals to Trash\?/i })).toBeInTheDocument();
+  });
 });

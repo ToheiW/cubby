@@ -458,10 +458,11 @@ export class VaultStore {
       this.status = 'picker';
     }
 
-    await this.drainColdLaunchDockDrops(generation);
+    await this.drainColdLaunchDockDrops();
   }
 
-  private async drainColdLaunchDockDrops(generation: number): Promise<void> {
+  private async drainColdLaunchDockDrops(): Promise<void> {
+    const generation = this.vaultGeneration;
     let coldPaths: string[] = [];
     try {
       coldPaths = await this.shell.takePendingDockDrops();

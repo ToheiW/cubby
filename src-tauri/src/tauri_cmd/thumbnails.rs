@@ -488,20 +488,14 @@ pub fn resolve_and_get_inbox_office_thumbnail(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn get_office_thumbnail(
-    session: State<'_, VaultSession>,
-    cache: State<'_, ThumbnailCache>,
-    asset_id: String,
+async fn generate_office_thumbnail_async(
+    cache: ThumbnailCache,
+    cache_id: String,
+    source_path: PathBuf,
     bucket: ThumbnailBucket,
 ) -> Result<Option<String>, String> {
-    let source_path = session
-        .resolve_office_asset_path(&asset_id)
-        .map_err(|e| e.to_string())?;
-    let cache = cache.inner().clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        cache.get_or_generate(&asset_id, &source_path, bucket)
+        cache.get_or_generate(&cache_id, &source_path, bucket)
     })
     .await
     .map_err(|e| format!("Thumbnail generation task failed: {e}"))?;
@@ -515,6 +509,20 @@ pub async fn get_office_thumbnail(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn get_office_thumbnail(
+    session: State<'_, VaultSession>,
+    cache: State<'_, ThumbnailCache>,
+    asset_id: String,
+    bucket: ThumbnailBucket,
+) -> Result<Option<String>, String> {
+    let source_path = session
+        .resolve_office_asset_path(&asset_id)
+        .map_err(|e| e.to_string())?;
+    generate_office_thumbnail_async(cache.inner().clone(), asset_id, source_path, bucket).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn get_inbox_office_thumbnail(
     session: State<'_, VaultSession>,
     cache: State<'_, ThumbnailCache>,
@@ -524,18 +532,13 @@ pub async fn get_inbox_office_thumbnail(
     let source_path = session
         .resolve_inbox_office_file_path(&relative_path)
         .map_err(|e| e.to_string())?;
-    let cache = cache.inner().clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        cache.get_or_generate("inbox", &source_path, bucket)
-    })
+    generate_office_thumbnail_async(
+        cache.inner().clone(),
+        "inbox".to_string(),
+        source_path,
+        bucket,
+    )
     .await
-    .map_err(|e| format!("Thumbnail generation task failed: {e}"))?;
-
-    match result {
-        Ok(Some(path)) => Ok(Some(path.to_string_lossy().into_owned())),
-        Ok(None) => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
 }
 
 #[cfg(test)]
