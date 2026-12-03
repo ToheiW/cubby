@@ -6,12 +6,14 @@
     scopeLabel?: string;
     onDropFiles: (paths: string[], moveOriginals: boolean) => unknown | Promise<unknown>;
     pollIntervalMs?: number;
+    allowCommandMove?: boolean;
   }
 
   let {
     scopeLabel = 'Vault',
     onDropFiles,
     pollIntervalMs = 80,
+    allowCommandMove = true,
   }: Props = $props();
 
   const shell = useDesktopShell();
@@ -43,6 +45,10 @@
     };
 
     const startPolling = () => {
+      if (!allowCommandMove) {
+        isCommandMove = false;
+        return;
+      }
       void syncCommandState();
       if (pollTimer === null) {
         pollTimer = setInterval(() => {
@@ -69,10 +75,12 @@
         if (event.paths.length > 0) {
           void (async () => {
             let moveOriginals = false;
-            try {
-              moveOriginals = await shell.isCommandKeyPressed();
-            } catch {
-              moveOriginals = false;
+            if (allowCommandMove) {
+              try {
+                moveOriginals = await shell.isCommandKeyPressed();
+              } catch {
+                moveOriginals = false;
+              }
             }
             if (!disposed) {
               await onDropFiles(event.paths, moveOriginals);
@@ -134,9 +142,15 @@
           moved to macOS Trash.
         </p>
       {:else}
-        <p class="text-base font-bold text-slate-900">Drop to copy into Vault</p>
+        <p class="text-base font-bold text-slate-900">
+          Drop to copy into {allowCommandMove ? 'Vault' : scopeLabel}
+        </p>
         <p class="mt-2 text-xs text-slate-500">
-          Adding to {scopeLabel}. Hold <kbd class="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 font-sans text-[11px] font-semibold text-slate-700">⌘</kbd> to move originals to macOS Trash instead.
+          {#if allowCommandMove}
+            Adding to {scopeLabel}. Hold <kbd class="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 font-sans text-[11px] font-semibold text-slate-700">⌘</kbd> to move originals to macOS Trash instead.
+          {:else}
+            Files and nested folders will be copied non-destructively into your Vault's Inbox.
+          {/if}
         </p>
       {/if}
     </div>

@@ -32,7 +32,10 @@ pub use assets::{
     ImportAssetsResult, ImportFileAssetsInput, ListAssetsInput, UpdateAssetInput,
 };
 pub use bundle::{BundleExportResult, BundleSizeEstimate, MissingAssetWarning};
-pub use inbox::{FileInboxItemsInput, FileInboxItemsResult, InboxItem, VAULT_INBOX_DIRNAME};
+pub use inbox::{
+    AddToInboxInput, FileInboxItemsInput, FileInboxItemsResult, InboxIntakeResult, InboxItem,
+    VAULT_INBOX_DIRNAME,
+};
 pub use lessons::{
     CreateLessonFromAssetsInput, CreateLessonInput, LessonDetail, LessonSummary, ListLessonsInput,
     UpdateLessonInput,

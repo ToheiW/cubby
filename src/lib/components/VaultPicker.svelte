@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { FolderOpen, FolderPlus, AlertTriangle, BookOpen } from 'lucide-svelte';
+  import { FolderOpen, FolderPlus, AlertTriangle, BookOpen, Inbox } from 'lucide-svelte';
   import { useVaultStore } from '$lib/context/appContext';
 
   const vaultStore = useVaultStore();
@@ -20,6 +20,25 @@
         </p>
       </div>
     </div>
+
+    {#if vaultStore.pendingDockDropPaths.length > 0}
+      {@const pendingCount = vaultStore.pendingDockDropPaths.length}
+      <div
+        role="status"
+        data-testid="pending-dock-drops-banner"
+        class="mb-5 flex items-start gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-100"
+      >
+        <Inbox class="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+        <div class="min-w-0">
+          <p class="font-medium text-emerald-50">
+            {pendingCount} {pendingCount === 1 ? 'item' : 'items'} waiting for Inbox…
+          </p>
+          <p class="mt-0.5 text-xs text-emerald-200/80">
+            Open or create a Vault below to add them to your Inbox automatically.
+          </p>
+        </div>
+      </div>
+    {/if}
 
     {#if vaultStore.missingVaultPath}
       <div

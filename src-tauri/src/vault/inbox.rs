@@ -33,6 +33,21 @@ pub struct InboxItem {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct AddToInboxInput {
+    pub source_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxIntakeResult {
+    pub items: Vec<InboxItem>,
+    pub added_count: usize,
+    pub skipped_count: usize,
+    pub verified_original_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct FileInboxItemsInput {
     pub relative_paths: Vec<String>,
     #[serde(default)]
@@ -289,9 +304,303 @@ fn validate_relative_inbox_path(relative_path: &str) -> Result<PathBuf, VaultErr
     Ok(clean)
 }
 
+enum PlannedIntakeSource {
+    File {
+        source_path: PathBuf,
+        canonical_source: PathBuf,
+        filename: String,
+    },
+    Directory {
+        canonical_source: PathBuf,
+        dirname: String,
+        /// `(source_file_path, relative_subpath_within_dir, filename)`
+        files: Vec<(PathBuf, String, String)>,
+    },
+}
+
+fn collect_importable_dir_files(
+    dir: &Path,
+    prefix: &str,
+    out: &mut Vec<(PathBuf, String, String)>,
+) -> Result<(), VaultError> {
+    let entries = fs::read_dir(dir)?;
+    for entry_res in entries {
+        let entry = entry_res?;
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if file_type.is_dir() {
+            if should_ignore_inbox_entry(&name, true) {
+                continue;
+            }
+            let next_prefix = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            collect_importable_dir_files(&entry.path(), &next_prefix, out)?;
+        } else if file_type.is_file() {
+            if should_ignore_inbox_entry(&name, false) {
+                continue;
+            }
+            let rel_within_dir = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            out.push((entry.path(), rel_within_dir, name));
+        }
+    }
+    Ok(())
+}
+
+fn resolve_non_colliding_file_name(inbox_dir: &Path, filename: &str) -> String {
+    if !inbox_dir.join(filename).exists() {
+        return filename.to_string();
+    }
+    let (stem, ext) = split_filename(filename);
+    for n in 2usize.. {
+        let candidate = match ext {
+            Some(ext) => format!("{stem}-{n}.{ext}"),
+            None => format!("{stem}-{n}"),
+        };
+        if !inbox_dir.join(&candidate).exists() {
+            return candidate;
+        }
+    }
+    unreachable!("unbounded collision suffix loop")
+}
+
+fn resolve_non_colliding_dir_name(inbox_dir: &Path, dirname: &str) -> String {
+    if !inbox_dir.join(dirname).exists() {
+        return dirname.to_string();
+    }
+    for n in 2usize.. {
+        let candidate = format!("{dirname}-{n}");
+        if !inbox_dir.join(&candidate).exists() {
+            return candidate;
+        }
+    }
+    unreachable!("unbounded collision suffix loop")
+}
+
+fn copy_and_verify_file(src: &Path, dest: &Path) -> Result<fs::Metadata, std::io::Error> {
+    let expected_size = fs::metadata(src)?.len();
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::copy(src, dest)?;
+    let dest_meta = fs::metadata(dest)?;
+    if !dest_meta.is_file() || dest_meta.len() != expected_size {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "Copied file size verification failed",
+        ));
+    }
+    Ok(dest_meta)
+}
+
+fn rollback_created_targets(targets: &[PathBuf]) {
+    for target in targets.iter().rev() {
+        if target.is_dir() {
+            let _ = fs::remove_dir_all(target);
+        } else {
+            let _ = fs::remove_file(target);
+        }
+    }
+}
+
+fn build_inbox_item(relative_path: String, filename: String, meta: &fs::Metadata) -> InboxItem {
+    let subfolder = relative_path
+        .rsplit_once('/')
+        .map(|(folder, _)| folder.to_string());
+    let (mime_type, kind) = detect_mime_and_kind(&filename);
+    InboxItem {
+        relative_path,
+        title_suggestion: suggest_title_from_filename(&filename),
+        filename,
+        subfolder,
+        mime_type: mime_type.to_string(),
+        kind,
+        size_bytes: meta.len() as i64,
+        modified_at: format_modified_at(meta),
+    }
+}
+
 impl Vault {
     pub fn inbox_dir(&self) -> PathBuf {
         self.root.join(VAULT_INBOX_DIRNAME)
+    }
+
+    pub fn add_to_inbox(&self, input: AddToInboxInput) -> Result<InboxIntakeResult, VaultError> {
+        if input.source_paths.is_empty() {
+            return Ok(InboxIntakeResult {
+                items: Vec::new(),
+                added_count: 0,
+                skipped_count: 0,
+                verified_original_paths: Vec::new(),
+            });
+        }
+
+        let inbox_dir = self.inbox_dir();
+        fs::create_dir_all(&inbox_dir)?;
+        let canonical_inbox = fs::canonicalize(&inbox_dir).unwrap_or_else(|_| inbox_dir.clone());
+
+        // Validate and plan every source path upfront before writing to disk.
+        let mut planned: Vec<PlannedIntakeSource> = Vec::with_capacity(input.source_paths.len());
+        let mut skipped_count = 0usize;
+
+        for raw_path in &input.source_paths {
+            let source_path = PathBuf::from(raw_path);
+            let symlink_meta = fs::symlink_metadata(&source_path)
+                .map_err(|_| VaultError::InvalidSourceFile(source_path.clone()))?;
+            if symlink_meta.file_type().is_symlink()
+                || (!symlink_meta.is_file() && !symlink_meta.is_dir())
+            {
+                return Err(VaultError::InvalidSourceFile(source_path));
+            }
+
+            let name = source_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|n| !n.trim().is_empty())
+                .ok_or_else(|| VaultError::InvalidSourceFile(source_path.clone()))?
+                .to_string();
+
+            let canonical_source =
+                fs::canonicalize(&source_path).unwrap_or_else(|_| source_path.clone());
+            if canonical_source == canonical_inbox || canonical_source.starts_with(&canonical_inbox)
+            {
+                skipped_count += 1;
+                continue;
+            }
+
+            if symlink_meta.is_file() {
+                if should_ignore_inbox_entry(&name, false) {
+                    skipped_count += 1;
+                    continue;
+                }
+                planned.push(PlannedIntakeSource::File {
+                    source_path,
+                    canonical_source,
+                    filename: name,
+                });
+            } else {
+                if should_ignore_inbox_entry(&name, true) {
+                    skipped_count += 1;
+                    continue;
+                }
+                let mut files = Vec::new();
+                collect_importable_dir_files(&source_path, "", &mut files)?;
+                files.sort_by(|a, b| {
+                    let a_depth = a.1.matches('/').count();
+                    let b_depth = b.1.matches('/').count();
+                    a_depth
+                        .cmp(&b_depth)
+                        .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+                        .then_with(|| a.1.cmp(&b.1))
+                });
+                if files.is_empty() {
+                    return Err(VaultError::Validation(format!(
+                        "Folder contains no importable files: {}",
+                        source_path.display()
+                    )));
+                }
+                planned.push(PlannedIntakeSource::Directory {
+                    canonical_source,
+                    dirname: name,
+                    files,
+                });
+            }
+        }
+
+        let mut created_items: Vec<InboxItem> = Vec::new();
+        let mut created_top_level: Vec<PathBuf> = Vec::new();
+        let mut external_originals: Vec<PathBuf> = Vec::new();
+        let mut seen_external_originals: HashSet<PathBuf> = HashSet::new();
+
+        for source in planned {
+            match source {
+                PlannedIntakeSource::File {
+                    source_path,
+                    canonical_source,
+                    filename,
+                } => {
+                    let final_name = resolve_non_colliding_file_name(&inbox_dir, &filename);
+                    let dest_path = inbox_dir.join(&final_name);
+                    created_top_level.push(dest_path.clone());
+
+                    let dest_meta = match copy_and_verify_file(&source_path, &dest_path) {
+                        Ok(meta) => meta,
+                        Err(err) => {
+                            rollback_created_targets(&created_top_level);
+                            return Err(VaultError::Io(err));
+                        }
+                    };
+
+                    created_items.push(build_inbox_item(
+                        final_name.clone(),
+                        final_name,
+                        &dest_meta,
+                    ));
+
+                    if !canonical_source.starts_with(&self.root)
+                        && seen_external_originals.insert(canonical_source.clone())
+                    {
+                        external_originals.push(canonical_source);
+                    }
+                }
+                PlannedIntakeSource::Directory {
+                    canonical_source,
+                    dirname,
+                    files,
+                } => {
+                    let final_dirname = resolve_non_colliding_dir_name(&inbox_dir, &dirname);
+                    let dest_root = inbox_dir.join(&final_dirname);
+                    if let Err(err) = fs::create_dir_all(&dest_root) {
+                        rollback_created_targets(&created_top_level);
+                        return Err(VaultError::Io(err));
+                    }
+                    created_top_level.push(dest_root.clone());
+
+                    for (src_file, rel_within_dir, filename) in files {
+                        let dest_file = dest_root.join(&rel_within_dir);
+                        let dest_meta = match copy_and_verify_file(&src_file, &dest_file) {
+                            Ok(meta) => meta,
+                            Err(err) => {
+                                rollback_created_targets(&created_top_level);
+                                return Err(VaultError::Io(err));
+                            }
+                        };
+                        let relative_path = format!("{final_dirname}/{rel_within_dir}");
+                        created_items.push(build_inbox_item(relative_path, filename, &dest_meta));
+                    }
+
+                    if !canonical_source.starts_with(&self.root)
+                        && seen_external_originals.insert(canonical_source.clone())
+                    {
+                        external_originals.push(canonical_source);
+                    }
+                }
+            }
+        }
+
+        let mut verified_original_paths = Vec::with_capacity(external_originals.len());
+        for orig_path in external_originals {
+            if let Ok(mut guard) = self.verified_import_originals.lock() {
+                guard.insert(orig_path.clone());
+            }
+            verified_original_paths.push(orig_path.to_string_lossy().into_owned());
+        }
+
+        Ok(InboxIntakeResult {
+            added_count: created_items.len(),
+            items: created_items,
+            skipped_count,
+            verified_original_paths,
+        })
     }
 
     pub fn scan_inbox(&self) -> Result<Vec<InboxItem>, VaultError> {
@@ -1641,5 +1950,311 @@ mod tests {
         assert!(!vault.inbox_dir().join("Teachers/Autumn").exists());
         assert!(file_keep.is_file());
         assert!(vault.inbox_dir().is_dir());
+    }
+
+    #[test]
+    fn add_to_inbox_copies_loose_files_and_nested_folders_preserving_hierarchy_and_hygiene() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault = Vault::create(&dir.path().join("IntakeVault")).expect("create vault");
+
+        // External loose file
+        let loose_pdf = dir.path().join("morning-song.pdf");
+        fs::write(&loose_pdf, b"%PDF-1.4 morning song").expect("write loose pdf");
+
+        // External nested folder with valid files + ignored hygiene entries + symlinks
+        let archive = dir.path().join("Teachers");
+        let crafts = archive.join("Autumn/Crafts");
+        fs::create_dir_all(&crafts).expect("create nested dir");
+        fs::write(archive.join("overview.docx"), b"docx-overview").expect("write docx");
+        fs::write(crafts.join("leaf.png"), b"png-leaf-bytes").expect("write leaf png");
+        fs::write(archive.join(".DS_Store"), b"finder-junk").expect("write ds_store");
+        fs::create_dir_all(archive.join(".git")).expect("create .git");
+        fs::write(archive.join(".git/HEAD"), b"ref: main").expect("write git head");
+        fs::write(crafts.join("~$overview.docx"), b"lock").expect("write office lock");
+        fs::write(crafts.join("partial.pdf.crdownload"), b"partial").expect("write crdownload");
+        fs::write(crafts.join("temp.tmp"), b"temp").expect("write tmp");
+
+        #[cfg(unix)]
+        {
+            let secret = dir.path().join("outside-secret.txt");
+            fs::write(&secret, b"secret").expect("write secret");
+            symlink(&secret, crafts.join("linked.txt")).expect("symlink file");
+        }
+
+        let result = vault
+            .add_to_inbox(AddToInboxInput {
+                source_paths: vec![
+                    loose_pdf.to_string_lossy().into_owned(),
+                    archive.to_string_lossy().into_owned(),
+                ],
+            })
+            .expect("add to inbox");
+
+        assert_eq!(result.added_count, 3);
+        assert_eq!(result.skipped_count, 0);
+        let rel_paths: Vec<&str> = result
+            .items
+            .iter()
+            .map(|i| i.relative_path.as_str())
+            .collect();
+        assert_eq!(
+            rel_paths,
+            vec![
+                "morning-song.pdf",
+                "Teachers/overview.docx",
+                "Teachers/Autumn/Crafts/leaf.png",
+            ]
+        );
+
+        // Originals remain untouched (non-destructive copy)
+        assert!(loose_pdf.is_file());
+        assert!(archive.is_dir());
+        assert!(crafts.join("leaf.png").is_file());
+
+        // Ignored entries were NOT copied into vault/inbox/
+        assert!(!vault.inbox_dir().join("Teachers/.DS_Store").exists());
+        assert!(!vault.inbox_dir().join("Teachers/.git").exists());
+        assert!(!vault
+            .inbox_dir()
+            .join("Teachers/Autumn/Crafts/~$overview.docx")
+            .exists());
+        assert!(!vault
+            .inbox_dir()
+            .join("Teachers/Autumn/Crafts/partial.pdf.crdownload")
+            .exists());
+        assert!(!vault
+            .inbox_dir()
+            .join("Teachers/Autumn/Crafts/linked.txt")
+            .exists());
+
+        // Verified originals contain both canonical top-level source paths
+        let canon_pdf = fs::canonicalize(&loose_pdf)
+            .expect("canon pdf")
+            .to_string_lossy()
+            .into_owned();
+        let canon_archive = fs::canonicalize(&archive)
+            .expect("canon archive")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(result.verified_original_paths, vec![canon_pdf, canon_archive]);
+
+        // Scanner sees the exact same 3 files
+        let scanned = vault.scan_inbox().expect("scan inbox");
+        assert_eq!(scanned.len(), 3);
+    }
+
+    #[test]
+    fn add_to_inbox_auto_suffixes_file_and_folder_collisions_and_skips_paths_inside_inbox() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault = Vault::create(&dir.path().join("CollisionVault")).expect("create vault");
+
+        let ext_file = dir.path().join("sheet.pdf");
+        fs::write(&ext_file, b"%PDF-1.4 sheet").expect("write sheet");
+        let ext_no_ext = dir.path().join("README");
+        fs::write(&ext_no_ext, b"readme-content").expect("write readme");
+        let ext_dir = dir.path().join("Winter");
+        fs::create_dir_all(ext_dir.join("Songs")).expect("create winter songs");
+        fs::write(ext_dir.join("Songs/bells.mp3"), b"mp3-bells").expect("write bells");
+
+        // First intake
+        let first = vault
+            .add_to_inbox(AddToInboxInput {
+                source_paths: vec![
+                    ext_file.to_string_lossy().into_owned(),
+                    ext_no_ext.to_string_lossy().into_owned(),
+                    ext_dir.to_string_lossy().into_owned(),
+                ],
+            })
+            .expect("first intake");
+        assert_eq!(first.added_count, 3);
+
+        // Second intake of same names -> -2 suffix
+        let second = vault
+            .add_to_inbox(AddToInboxInput {
+                source_paths: vec![
+                    ext_file.to_string_lossy().into_owned(),
+                    ext_no_ext.to_string_lossy().into_owned(),
+                    ext_dir.to_string_lossy().into_owned(),
+                ],
+            })
+            .expect("second intake");
+        let second_paths: Vec<&str> = second
+            .items
+            .iter()
+            .map(|i| i.relative_path.as_str())
+            .collect();
+        assert_eq!(
+            second_paths,
+            vec!["sheet-2.pdf", "README-2", "Winter-2/Songs/bells.mp3"]
+        );
+
+        // Third intake -> -3 suffix
+        let third = vault
+            .add_to_inbox(AddToInboxInput {
+                source_paths: vec![
+                    ext_file.to_string_lossy().into_owned(),
+                    ext_dir.to_string_lossy().into_owned(),
+                ],
+            })
+            .expect("third intake");
+        let third_paths: Vec<&str> = third
+            .items
+            .iter()
+            .map(|i| i.relative_path.as_str())
+            .collect();
+        assert_eq!(
+            third_paths,
+            vec!["sheet-3.pdf", "Winter-3/Songs/bells.mp3"]
+        );
+
+        // Dropping files/folders already inside vault/inbox/ is safely skipped without duplicates
+        let existing_inbox_file = vault.inbox_dir().join("sheet.pdf");
+        let existing_inbox_dir = vault.inbox_dir().join("Winter");
+        let skipped = vault
+            .add_to_inbox(AddToInboxInput {
+                source_paths: vec![
+                    existing_inbox_file.to_string_lossy().into_owned(),
+                    existing_inbox_dir.to_string_lossy().into_owned(),
+                ],
+            })
+            .expect("skip inbox paths");
+        assert_eq!(skipped.added_count, 0);
+        assert_eq!(skipped.skipped_count, 2);
+        assert!(skipped.items.is_empty());
+        assert!(skipped.verified_original_paths.is_empty());
+        assert!(!vault.inbox_dir().join("sheet-4.pdf").exists());
+        assert!(!vault.inbox_dir().join("Winter-4").exists());
+    }
+
+    #[test]
+    fn add_to_inbox_authorizes_verified_files_and_folders_for_trash_and_rejects_unverified() {
+        use std::sync::Arc;
+        use crate::vault::trash::FakeTrashAdapter;
+
+        let dir = TempDir::new().expect("temp dir");
+        let trash = Arc::new(FakeTrashAdapter::new());
+        let vault = Vault::create(&dir.path().join("TrashVerifyVault"))
+            .expect("create vault")
+            .with_trash_adapter(trash.clone());
+
+        let loose = dir.path().join("craft.png");
+        fs::write(&loose, b"png-data").expect("write craft");
+
+        let folder = dir.path().join("Pack");
+        fs::create_dir_all(folder.join("Sub")).expect("create pack");
+        fs::write(folder.join("Sub/card.pdf"), b"%PDF-1.4 card").expect("write card");
+
+        let unverified = dir.path().join("not-imported.pdf");
+        fs::write(&unverified, b"%PDF-1.4 nope").expect("write unverified");
+
+        let result = vault
+            .add_to_inbox(AddToInboxInput {
+                source_paths: vec![
+                    loose.to_string_lossy().into_owned(),
+                    folder.to_string_lossy().into_owned(),
+                ],
+            })
+            .expect("add to inbox");
+        assert_eq!(result.verified_original_paths.len(), 2);
+
+        // Unverified external path must be rejected
+        let unverified_err = vault
+            .trash_original_files(&[unverified.clone()])
+            .expect_err("unverified path must fail");
+        assert!(matches!(unverified_err, VaultError::UnverifiedTrashPath(_)));
+        assert!(unverified.is_file());
+
+        // Path inside the Vault must be rejected
+        let inbox_copy = vault.inbox_dir().join("craft.png");
+        let inside_err = vault
+            .trash_original_files(&[inbox_copy.clone()])
+            .expect_err("vault path must fail");
+        assert!(matches!(inside_err, VaultError::UnverifiedTrashPath(_)));
+        assert!(inbox_copy.is_file());
+
+        // Verified loose file AND top-level dropped folder both trash cleanly
+        let to_trash: Vec<PathBuf> = result
+            .verified_original_paths
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        let trashed_count = vault
+            .trash_original_files(&to_trash)
+            .expect("trash verified file and folder");
+        assert_eq!(trashed_count, 2);
+        assert!(!loose.exists());
+        assert!(!folder.exists());
+        assert_eq!(trash.trashed_paths().len(), 2);
+
+        // Copies in vault/inbox/ remain completely intact
+        assert!(vault.inbox_dir().join("craft.png").is_file());
+        assert!(vault.inbox_dir().join("Pack/Sub/card.pdf").is_file());
+    }
+
+    #[test]
+    fn add_to_inbox_rejects_empty_folders_missing_paths_and_rolls_back_on_copy_failure() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault = Vault::create(&dir.path().join("RollbackVault")).expect("create vault");
+
+        // Folder with only ignored files fails cleanly
+        let ignored_only = dir.path().join("EmptyArchive");
+        fs::create_dir_all(&ignored_only).expect("create empty archive");
+        fs::write(ignored_only.join(".DS_Store"), b"junk").expect("write ds_store");
+        fs::write(ignored_only.join("~$temp.docx"), b"lock").expect("write lock");
+
+        let empty_err = vault
+            .add_to_inbox(AddToInboxInput {
+                source_paths: vec![ignored_only.to_string_lossy().into_owned()],
+            })
+            .expect_err("folder with zero importable files must fail");
+        assert!(matches!(empty_err, VaultError::Validation(_)));
+        assert!(vault.scan_inbox().expect("scan").is_empty());
+
+        // Missing path in batch fails upfront without copying earlier valid files
+        let valid_first = dir.path().join("first.pdf");
+        fs::write(&valid_first, b"%PDF-1.4 first").expect("write first");
+        let missing = dir.path().join("missing.pdf");
+        let missing_err = vault
+            .add_to_inbox(AddToInboxInput {
+                source_paths: vec![
+                    valid_first.to_string_lossy().into_owned(),
+                    missing.to_string_lossy().into_owned(),
+                ],
+            })
+            .expect_err("missing source must fail");
+        assert!(matches!(missing_err, VaultError::InvalidSourceFile(_)));
+        assert!(vault.scan_inbox().expect("scan").is_empty());
+
+        // Rollback when a mid-batch copy fails (e.g. unreadable second file on unix)
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let unreadable = dir.path().join("unreadable.pdf");
+            fs::write(&unreadable, b"%PDF-1.4 secret").expect("write unreadable");
+            fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000))
+                .expect("chmod 000");
+
+            // Only run assertion if current user cannot read chmod 000 (non-root)
+            if fs::read(&unreadable).is_err() {
+                let err = vault
+                    .add_to_inbox(AddToInboxInput {
+                        source_paths: vec![
+                            valid_first.to_string_lossy().into_owned(),
+                            unreadable.to_string_lossy().into_owned(),
+                        ],
+                    })
+                    .expect_err("unreadable file must fail and roll back");
+                assert!(matches!(err, VaultError::Io(_)));
+                assert!(
+                    !vault.inbox_dir().join("first.pdf").exists(),
+                    "first file must be rolled back on mid-batch copy failure"
+                );
+                assert!(vault.scan_inbox().expect("scan").is_empty());
+            }
+
+            // Restore permissions so TempDir cleanup succeeds
+            let _ = fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o644));
+        }
     }
 }

@@ -170,6 +170,11 @@ export class AssetImport {
     }
   }
 
+  setPendingTrashOriginals(pending: PendingTrashOriginals | null): void {
+    this.moveNotice = null;
+    this.pendingTrashOriginals = pending;
+  }
+
   dismissTrashToast(): void {
     this.pendingTrashOriginals = null;
   }
