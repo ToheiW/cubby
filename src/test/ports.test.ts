@@ -321,6 +321,38 @@ describe('TauriDesktopShellAdapter', () => {
       { relativePath: 'Winter/cards.pdf', mode: 'sync' },
     ]);
   });
+
+  it('forwards takePendingDockDrops and onDockFilesDropped through TauriDesktopShellAdapter', async () => {
+    const listeners = new Set<(event: { paths: string[]; coldLaunch: boolean }) => void>();
+    const shell = createTauriDesktopShellAdapter({
+      takePendingDockDrops: async () => ({
+        status: 'ok',
+        data: ['/tmp/cold-a.pdf', '/tmp/Teachers'],
+      }),
+      listenDockFilesDropped: async (handler) => {
+        listeners.add(handler);
+        return () => {
+          listeners.delete(handler);
+        };
+      },
+    });
+
+    await expect(shell.takePendingDockDrops()).resolves.toEqual([
+      '/tmp/cold-a.pdf',
+      '/tmp/Teachers',
+    ]);
+
+    const received: Array<{ paths: string[]; coldLaunch: boolean }> = [];
+    const unlisten = await shell.onDockFilesDropped((event) => received.push(event));
+    for (const listener of listeners) {
+      listener({ paths: ['/tmp/warm.png'], coldLaunch: false });
+    }
+    unlisten();
+    for (const listener of listeners) {
+      listener({ paths: ['/tmp/after-unlisten.png'], coldLaunch: false });
+    }
+    expect(received).toEqual([{ paths: ['/tmp/warm.png'], coldLaunch: false }]);
+  });
 });
 
 describe('MockDesktopShellAdapter', () => {

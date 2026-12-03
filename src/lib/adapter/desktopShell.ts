@@ -1,5 +1,5 @@
 import type { QuickLookMode, ThumbnailBucket } from '$lib/bindings';
-import type { FileDropEvent } from '$lib/types';
+import type { DockFilesDroppedEvent, FileDropEvent } from '$lib/types';
 
 export type { QuickLookMode, ThumbnailBucket };
 
@@ -35,6 +35,8 @@ export interface DesktopShellAdapter {
   onInboxChanged(handler: () => void): Promise<() => void>;
   getInboxOfficeThumbnailUrl(relativePath: string, bucket: ThumbnailBucket): Promise<string | null>;
   openInboxQuickLook(relativePath: string, mode?: QuickLookMode): Promise<void>;
+  onDockFilesDropped(handler: (event: DockFilesDroppedEvent) => void): Promise<() => void>;
+  takePendingDockDrops(): Promise<string[]>;
 }
 
 export function joinVaultPath(vaultRoot: string, relativePath: string): string {
