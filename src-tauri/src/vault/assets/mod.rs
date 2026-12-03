@@ -41,6 +41,17 @@ pub enum AssetKind {
 }
 
 impl AssetKind {
+    pub const ALL: [Self; 6] = [
+        Self::Image,
+        Self::Pdf,
+        Self::Office,
+        Self::Audio,
+        Self::Text,
+        Self::Other,
+    ];
+
+    pub(crate) const VISUAL_SQL_IN_CLAUSE: &'static str = "'image', 'pdf', 'office'";
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Image => "image",
@@ -1223,16 +1234,20 @@ impl Vault {
         Ok(())
     }
 
-    pub fn resolve_asset_path(&self, asset_id: &str) -> Result<PathBuf, VaultError> {
-        let existing = self.get_asset(asset_id)?;
-        let Some(ref relative_path) = existing.relative_path else {
-            return Err(VaultError::AssetFileMissing(PathBuf::from(&existing.title)));
+    fn verify_asset_file_path(&self, asset: &Asset) -> Result<PathBuf, VaultError> {
+        let Some(ref relative_path) = asset.relative_path else {
+            return Err(VaultError::AssetFileMissing(PathBuf::from(&asset.title)));
         };
         let full_path = self.root.join(relative_path);
         if !full_path.is_file() {
             return Err(VaultError::AssetFileMissing(full_path));
         }
         Ok(full_path)
+    }
+
+    pub fn resolve_asset_path(&self, asset_id: &str) -> Result<PathBuf, VaultError> {
+        let existing = self.get_asset(asset_id)?;
+        self.verify_asset_file_path(&existing)
     }
 
     pub fn resolve_office_asset_path(&self, asset_id: &str) -> Result<PathBuf, VaultError> {
@@ -1243,14 +1258,7 @@ impl Vault {
                 existing.title
             )));
         }
-        let Some(ref relative_path) = existing.relative_path else {
-            return Err(VaultError::AssetFileMissing(PathBuf::from(&existing.title)));
-        };
-        let full_path = self.root.join(relative_path);
-        if !full_path.is_file() {
-            return Err(VaultError::AssetFileMissing(full_path));
-        }
-        Ok(full_path)
+        self.verify_asset_file_path(&existing)
     }
 }
 
@@ -2977,5 +2985,16 @@ mod tests {
         assert!(after_mid_tx.tags.is_empty());
         assert!(after_mid_tx.theme_ids.is_empty());
         assert_eq!(after_mid_tx.updated_at, original_updated_at);
+    }
+
+    #[test]
+    fn visual_sql_in_clause_matches_is_visual_predicate() {
+        let expected = AssetKind::ALL
+            .into_iter()
+            .filter(|kind| kind.is_visual())
+            .map(|kind| format!("'{}'", kind.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert_eq!(AssetKind::VISUAL_SQL_IN_CLAUSE, expected);
     }
 }

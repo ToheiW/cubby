@@ -1,4 +1,4 @@
-import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
+import type { DesktopShellAdapter, QuickLookMode } from '$lib/adapter/desktopShell';
 import { createTauriDesktopShellAdapter } from '$lib/adapter/tauriDesktopShell';
 import { createTauriVaultClient } from '$lib/adapter/tauriVaultClient';
 import type { VaultClient } from '$lib/adapter/vaultClient';
@@ -1142,10 +1142,10 @@ export class VaultStore {
     }
   }
 
-  async openAssetQuickLook(assetId: string): Promise<boolean> {
+  async openAssetQuickLook(assetId: string, mode: QuickLookMode = 'open'): Promise<boolean> {
     this.errorMessage = null;
     try {
-      await this.shell.openAssetQuickLook(assetId);
+      await this.shell.openAssetQuickLook(assetId, mode);
       return true;
     } catch (err) {
       this.errorMessage = formatError(err);

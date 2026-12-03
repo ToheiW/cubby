@@ -169,17 +169,17 @@ describe('TauriDesktopShellAdapter', () => {
     ]);
   });
 
-  it('forwards Quick Look open/close commands and unwraps tauri-specta errors', async () => {
-    const opened: string[] = [];
+  it('forwards Quick Look open/toggle/sync and close commands and unwraps tauri-specta errors', async () => {
+    const opened: Array<{ assetId: string; mode: string }> = [];
     let closedCount = 0;
     let shouldFailClose = false;
 
     const shell = createTauriDesktopShellAdapter({
-      openAssetQuickLook: async (assetId) => {
+      openAssetQuickLook: async (assetId, mode) => {
         if (assetId === 'missing-asset') {
           return { status: 'error', error: 'Asset file is missing from disk' };
         }
-        opened.push(assetId);
+        opened.push({ assetId, mode });
         return { status: 'ok', data: null };
       },
       closeAssetQuickLook: async () => {
@@ -192,6 +192,8 @@ describe('TauriDesktopShellAdapter', () => {
     });
 
     await expect(shell.openAssetQuickLook('asset-pptx')).resolves.toBeUndefined();
+    await expect(shell.openAssetQuickLook('asset-pptx', 'toggle')).resolves.toBeUndefined();
+    await expect(shell.openAssetQuickLook('asset-pdf', 'sync')).resolves.toBeUndefined();
     await expect(shell.openAssetQuickLook('missing-asset')).rejects.toThrow(
       'Asset file is missing from disk'
     );
@@ -200,7 +202,11 @@ describe('TauriDesktopShellAdapter', () => {
     shouldFailClose = true;
     await expect(shell.closeAssetQuickLook()).rejects.toThrow('Failed to close Quick Look panel');
 
-    expect(opened).toEqual(['asset-pptx']);
+    expect(opened).toEqual([
+      { assetId: 'asset-pptx', mode: 'open' },
+      { assetId: 'asset-pptx', mode: 'toggle' },
+      { assetId: 'asset-pdf', mode: 'sync' },
+    ]);
     expect(closedCount).toBe(1);
   });
 });
@@ -291,14 +297,25 @@ describe('MockDesktopShellAdapter', () => {
     shell.clearRecordedActions();
     expect(shell.getOfficeThumbnailCalls()).toEqual([]);
 
-    // Quick Look open/close call recording & reset
+    // Quick Look open/toggle/sync/close call recording & reset
     await shell.openAssetQuickLook('asset-office-1');
-    await shell.openAssetQuickLook('asset-pdf-2');
+    await shell.openAssetQuickLook('asset-office-1', 'toggle');
+    await shell.openAssetQuickLook('asset-pdf-2', 'sync');
     await shell.closeAssetQuickLook();
-    expect(shell.getQuickLookOpenedAssetIds()).toEqual(['asset-office-1', 'asset-pdf-2']);
+    expect(shell.getQuickLookCalls()).toEqual([
+      { assetId: 'asset-office-1', mode: 'open' },
+      { assetId: 'asset-office-1', mode: 'toggle' },
+      { assetId: 'asset-pdf-2', mode: 'sync' },
+    ]);
+    expect(shell.getQuickLookOpenedAssetIds()).toEqual([
+      'asset-office-1',
+      'asset-office-1',
+      'asset-pdf-2',
+    ]);
     expect(shell.getQuickLookCloseCount()).toBe(1);
 
     shell.clearRecordedActions();
+    expect(shell.getQuickLookCalls()).toEqual([]);
     expect(shell.getQuickLookOpenedAssetIds()).toEqual([]);
     expect(shell.getQuickLookCloseCount()).toBe(0);
   });

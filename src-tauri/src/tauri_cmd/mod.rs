@@ -15,7 +15,9 @@ use crate::session::{
 
 pub use modifiers::is_command_key_pressed;
 pub use opener::{open_asset_in_default_app, reveal_asset_in_finder};
-pub use quicklook::{close_asset_quick_look, open_asset_quick_look, MacOsQuickLookThumbnailer};
+pub use quicklook::{
+    close_asset_quick_look, open_asset_quick_look, MacOsQuickLookThumbnailer, QuickLookMode,
+};
 pub use thumbnails::{get_office_thumbnail, ThumbnailBucket, ThumbnailCache};
 
 fn scope_asset_protocol(app: &AppHandle, vault_root: &Path) -> Result<(), String> {

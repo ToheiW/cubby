@@ -10,7 +10,7 @@ use super::invariants::{
     ensure_themes_exist, sql_placeholders, touch_lessons, SQLITE_IN_CHUNK_SIZE,
 };
 use super::tags::prune_orphan_tags;
-use super::{Asset, AssetGroup, NavSelection, PropItem, Tag, Vault, VaultError};
+use super::{Asset, AssetGroup, AssetKind, NavSelection, PropItem, Tag, Vault, VaultError};
 
 const DEFAULT_LESSON_TITLE: &str = "Untitled Lesson";
 
@@ -588,11 +588,12 @@ impl Vault {
             let placeholders = sql_placeholders(chunk.len());
 
             {
+                let visual_kinds = AssetKind::VISUAL_SQL_IN_CLAUSE;
                 let sql = format!(
                     "SELECT la.lesson_id, a.id
                      FROM lesson_assets la
                      INNER JOIN assets a ON a.id = la.asset_id
-                     WHERE la.lesson_id IN ({placeholders}) AND a.kind IN ('image', 'pdf', 'office')
+                     WHERE la.lesson_id IN ({placeholders}) AND a.kind IN ({visual_kinds})
                      ORDER BY la.sort_order ASC, la.created_at ASC, la.rowid ASC"
                 );
                 let mut stmt = self.conn.prepare(&sql)?;
@@ -641,10 +642,11 @@ impl Vault {
             HashMap::with_capacity(all_group_ids.len());
         for chunk in all_group_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
             let placeholders = sql_placeholders(chunk.len());
+            let visual_kinds = AssetKind::VISUAL_SQL_IN_CLAUSE;
             let sql = format!(
                 "SELECT a.group_id, a.id
                  FROM assets a
-                 WHERE a.group_id IN ({placeholders}) AND a.kind IN ('image', 'pdf', 'office')
+                 WHERE a.group_id IN ({placeholders}) AND a.kind IN ({visual_kinds})
                  ORDER BY a.group_sort_order ASC, a.created_at ASC, a.rowid ASC"
             );
             let mut stmt = self.conn.prepare(&sql)?;

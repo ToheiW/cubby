@@ -45,14 +45,16 @@ describe('Asset Inspector Native Quick Look Panel', () => {
     expect(within(drawer).getByText(/click or press space for quick look/i)).toBeInTheDocument();
 
     await user.click(previewImg);
-    expect(ctx.shell.getQuickLookOpenedAssetIds()).toEqual([ctx.assets.officeDeck.id]);
+    expect(ctx.shell.getQuickLookCalls()).toEqual([
+      { assetId: ctx.assets.officeDeck.id, mode: 'open' },
+    ]);
 
     const quickLookBtn = within(drawer).getByRole('button', { name: /^quick look$/i });
     expect(quickLookBtn).toBeEnabled();
     await user.click(quickLookBtn);
-    expect(ctx.shell.getQuickLookOpenedAssetIds()).toEqual([
-      ctx.assets.officeDeck.id,
-      ctx.assets.officeDeck.id,
+    expect(ctx.shell.getQuickLookCalls()).toEqual([
+      { assetId: ctx.assets.officeDeck.id, mode: 'open' },
+      { assetId: ctx.assets.officeDeck.id, mode: 'open' },
     ]);
     await user.click(within(drawer).getByRole('button', { name: /close preview/i }));
 
@@ -174,10 +176,17 @@ describe('Asset Inspector Native Quick Look Panel', () => {
     await user.click(within(docxCard).getByRole('button', { name: /inspect weather sheet/i }));
     let drawer = await screen.findByTestId('asset-inspector-drawer');
 
-    // 1. Space on non-interactive drawer area opens Quick Look
+    // 1. Space on non-interactive drawer area sends 'toggle' (opening or toggling closed if Inspector regains focus)
     (document.activeElement as HTMLElement | null)?.blur?.();
     await fireEvent.keyDown(window, { key: ' ' });
-    expect(ctx.shell.getQuickLookOpenedAssetIds()).toEqual([ctx.assets.docx.id]);
+    expect(ctx.shell.getQuickLookCalls()).toEqual([
+      { assetId: ctx.assets.docx.id, mode: 'toggle' },
+    ]);
+    await fireEvent.keyDown(window, { key: ' ' });
+    expect(ctx.shell.getQuickLookCalls()).toEqual([
+      { assetId: ctx.assets.docx.id, mode: 'toggle' },
+      { assetId: ctx.assets.docx.id, mode: 'toggle' },
+    ]);
 
     // 2. Typing Space inside Title input does NOT trigger Quick Look
     ctx.shell.clearRecordedActions();
@@ -482,9 +491,11 @@ describe('Asset Inspector Native Quick Look Panel', () => {
     );
     drawer = await screen.findByTestId('asset-inspector-drawer');
     await user.click(within(drawer).getByRole('button', { name: /^quick look$/i }));
-    expect(ctx.shell.getQuickLookOpenedAssetIds()).toEqual([ctx.assets.pptx.id]);
+    expect(ctx.shell.getQuickLookCalls()).toEqual([
+      { assetId: ctx.assets.pptx.id, mode: 'open' },
+    ]);
 
-    // Switch directly to Teacher Guide (non-missing PDF) -> Quick Look syncs to Teacher Guide without closing
+    // Switch directly to Teacher Guide (non-missing PDF) -> sends 'sync' (never 'open') so a natively dismissed panel stays closed
     await user.click(
       within(within(updatedGrid).getByTestId(`asset-card-${ctx.assets.pdf.id}`)).getByRole(
         'button',
@@ -492,12 +503,45 @@ describe('Asset Inspector Native Quick Look Panel', () => {
       )
     );
     await waitFor(() => {
-      expect(ctx.shell.getQuickLookOpenedAssetIds()).toEqual([
-        ctx.assets.pptx.id,
-        ctx.assets.pdf.id,
+      expect(ctx.shell.getQuickLookCalls()).toEqual([
+        { assetId: ctx.assets.pptx.id, mode: 'open' },
+        { assetId: ctx.assets.pdf.id, mode: 'sync' },
       ]);
     });
     expect(ctx.shell.getQuickLookCloseCount()).toBe(0);
+
+    // Pressing Space on Teacher Guide sends 'toggle', and switching back to Slide Deck sends 'sync'
+    ctx.shell.clearRecordedActions();
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    await fireEvent.keyDown(window, { key: ' ' });
+    expect(ctx.shell.getQuickLookCalls()).toEqual([
+      { assetId: ctx.assets.pdf.id, mode: 'toggle' },
+    ]);
+    await user.click(
+      within(within(updatedGrid).getByTestId(`asset-card-${ctx.assets.pptx.id}`)).getByRole(
+        'button',
+        { name: /inspect slide deck/i }
+      )
+    );
+    await waitFor(() => {
+      expect(ctx.shell.getQuickLookCalls()).toEqual([
+        { assetId: ctx.assets.pdf.id, mode: 'toggle' },
+        { assetId: ctx.assets.pptx.id, mode: 'sync' },
+      ]);
+    });
+    // Switch back to Teacher Guide so step 4 deletes Teacher Guide as before
+    await user.click(
+      within(within(updatedGrid).getByTestId(`asset-card-${ctx.assets.pdf.id}`)).getByRole(
+        'button',
+        { name: /inspect teacher guide/i }
+      )
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('asset-inspector-drawer')).toHaveAttribute(
+        'aria-label',
+        'Teacher Guide'
+      );
+    });
 
     // 4. Delete the currently inspected Asset (Teacher Guide) -> closes Quick Look
     await user.click(

@@ -12,11 +12,9 @@
     Eye,
     File,
     FileAudio,
-    FileSpreadsheet,
     FileText,
     FolderOpen,
     Image,
-    Presentation,
     StickyNote,
     Trash2,
     X,
@@ -27,6 +25,8 @@
     usePdfRenderer,
     useVaultStore,
   } from '$lib/context/appContext';
+  import { createOfficeThumbnailLoader } from '$lib/office/officeThumbnailLoader.svelte';
+  import { shouldTriggerInspectorQuickLookSpace } from '$lib/office/quickLookGuards';
   import type { Asset } from '$lib/types';
   import {
     formatAssetBadgeLabel,
@@ -37,6 +37,7 @@
   import AutosaveTitle from './AutosaveTitle.svelte';
   import DeleteAssetDialog from './DeleteAssetDialog.svelte';
   import NotesEditor from './NotesEditor.svelte';
+  import OfficeFormatIcon from './OfficeFormatIcon.svelte';
   import TagPicker from './TagPicker.svelte';
   import ThemePicker from './ThemePicker.svelte';
 
@@ -50,6 +51,7 @@
   const vaultStore = useVaultStore();
   const pdfRenderer = usePdfRenderer();
   const officeThumbnails = useOfficeThumbnailCache();
+  const officePreview = createOfficeThumbnailLoader(officeThumbnails, 'inspector', () => asset);
 
   let lastAssetId = $state<string | null>(null);
   let deleteDialogOpen = $state(false);
@@ -57,16 +59,13 @@
   let titleInputRef: AutosaveTitle | null = $state(null);
   let notesEditorRef: NotesEditor | null = $state(null);
 
-  // File preview state (PDF, Office & cover action)
+  // File preview state (PDF & cover action)
   let currentPage = $state(1);
   let totalPages = $state(0);
   let isLoadingPdf = $state(false);
   let pdfError = $state<string | null>(null);
   let isSettingCover = $state(false);
   let pdfCanvas = $state<HTMLCanvasElement | null>(null);
-  let officePreviewUrl = $state<string | null>(null);
-  let isLoadingOfficePreview = $state(false);
-  let officePreviewError = $state(false);
   let quickLookActive = false;
   let closedQuickLookForExit = false;
   let syncedQuickLookAssetId: string | null = null;
@@ -123,7 +122,7 @@
       void vaultStore.closeAssetQuickLook();
     } else if (quickLookActive) {
       closedQuickLookForExit = false;
-      void vaultStore.openAssetQuickLook(currentId).then((opened) => {
+      void vaultStore.openAssetQuickLook(currentId, 'sync').then((opened) => {
         if (!opened) {
           quickLookActive = false;
         }
@@ -203,56 +202,6 @@
     };
   });
 
-  let loadedOfficeAssetId: string | null = null;
-
-  // Load high-resolution inspector preview for Office Assets
-  $effect(() => {
-    const currentId = asset.id;
-    const currentKind = asset.kind;
-    const isMissing = asset.isMissing;
-    const currentSizeBytes = asset.sizeBytes;
-    void officeThumbnails.revision;
-
-    if (isMissing || currentKind !== 'office') {
-      loadedOfficeAssetId = null;
-      officePreviewUrl = null;
-      officePreviewError = false;
-      isLoadingOfficePreview = false;
-      return;
-    }
-
-    const isSameAssetRefresh = loadedOfficeAssetId === currentId;
-    loadedOfficeAssetId = currentId;
-
-    let cancelled = false;
-    if (!isSameAssetRefresh) {
-      officePreviewUrl = null;
-      officePreviewError = false;
-      isLoadingOfficePreview = true;
-    }
-
-    void officeThumbnails
-      .getThumbnailUrl(currentId, 'inspector', { sizeBytes: currentSizeBytes })
-      .then((url) => {
-        if (!cancelled) {
-          officePreviewError = false;
-          officePreviewUrl = url;
-          isLoadingOfficePreview = false;
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          officePreviewError = true;
-          officePreviewUrl = null;
-          isLoadingOfficePreview = false;
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  });
-
   async function handleSaveTitle(assetId: string, nextTitle: string): Promise<string | null> {
     const updated = await inspector.updateAsset({ id: assetId, title: nextTitle });
     return updated?.title ?? null;
@@ -279,7 +228,16 @@
       return;
     }
     closedQuickLookForExit = false;
-    const opened = await vaultStore.openAssetQuickLook(asset.id);
+    const opened = await vaultStore.openAssetQuickLook(asset.id, 'open');
+    quickLookActive = opened;
+  }
+
+  async function handleToggleQuickLook() {
+    if (asset.kind === 'text' || asset.isMissing) {
+      return;
+    }
+    closedQuickLookForExit = false;
+    const opened = await vaultStore.openAssetQuickLook(asset.id, 'toggle');
     quickLookActive = opened;
   }
 
@@ -309,44 +267,6 @@
     }
   }
 
-  const INTERACTIVE_SPACE_SELECTOR = [
-    'input',
-    'textarea',
-    'select',
-    'button',
-    'a[href]',
-    'audio',
-    'video',
-    'summary',
-    '[contenteditable="true"]',
-    '[contenteditable=""]',
-    '[role="button"]',
-    '[role="link"]',
-    '[role="textbox"]',
-    '[role="combobox"]',
-    '[role="listbox"]',
-    '[role="menu"]',
-    '[role="menuitem"]',
-    '[role="menuitemcheckbox"]',
-    '[role="option"]',
-  ].join(', ');
-
-  function isInteractiveKeyTarget(node: EventTarget | null): boolean {
-    if (!(node instanceof HTMLElement)) {
-      return false;
-    }
-    if (node.isContentEditable) {
-      return true;
-    }
-    return node.closest(INTERACTIVE_SPACE_SELECTOR) !== null;
-  }
-
-  function hasOpenPickerDropdown(): boolean {
-    return (
-      drawerEl?.querySelector('[aria-expanded="true"], [role="menu"], [role="listbox"]') !== null
-    );
-  }
-
   function handleWindowKeydown(event: KeyboardEvent) {
     if (deleteDialogOpen) {
       return;
@@ -355,20 +275,14 @@
       event.preventDefault();
       handleClose();
     } else if (
-      event.key === ' ' &&
-      !event.metaKey &&
-      !event.ctrlKey &&
-      !event.altKey &&
-      !event.repeat &&
-      !event.defaultPrevented &&
-      asset.kind !== 'text' &&
-      !asset.isMissing &&
-      !isInteractiveKeyTarget(event.target) &&
-      !isInteractiveKeyTarget(document.activeElement) &&
-      !hasOpenPickerDropdown()
+      shouldTriggerInspectorQuickLookSpace(event, {
+        asset,
+        deleteDialogOpen,
+        drawerEl,
+      })
     ) {
       event.preventDefault();
-      void handleOpenQuickLook();
+      void handleToggleQuickLook();
     } else if (asset.kind === 'pdf' && totalPages > 1) {
       const target = event.target as HTMLElement | null;
       const isEditing =
@@ -572,9 +486,9 @@
                 <audio controls src={assetUrl} class="w-full"></audio>
               </div>
             {:else if asset.kind === 'office' && officeMeta}
-              {#if isLoadingOfficePreview}
+              {#if officePreview.isLoading}
                 <p class="text-xs text-slate-500">Loading preview…</p>
-              {:else if officePreviewUrl && !officePreviewError}
+              {:else if officePreview.url && !officePreview.hasError}
                 <button
                   type="button"
                   aria-label="Preview {displayName}"
@@ -583,9 +497,9 @@
                   class="group flex max-w-full cursor-pointer flex-col items-center rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900/20"
                 >
                   <img
-                    src={officePreviewUrl}
+                    src={officePreview.url}
                     alt={displayName}
-                    onerror={() => (officePreviewError = true)}
+                    onerror={() => officePreview.markImageError()}
                     class="max-h-72 max-w-full rounded-xl bg-white object-contain shadow-xs ring-1 ring-slate-200/80 transition group-hover:shadow-md group-hover:ring-slate-300"
                   />
                   <span
@@ -602,13 +516,7 @@
                     data-office-format={officeMeta.format}
                     class="flex h-12 w-12 items-center justify-center rounded-xl ring-1 {officeMeta.tileClasses}"
                   >
-                    {#if officeMeta.format === 'powerpoint'}
-                      <Presentation class="h-6 w-6" />
-                    {:else if officeMeta.format === 'excel'}
-                      <FileSpreadsheet class="h-6 w-6" />
-                    {:else}
-                      <FileText class="h-6 w-6" />
-                    {/if}
+                    <OfficeFormatIcon format={officeMeta.format} class="h-6 w-6" />
                   </div>
                   <div class="w-full min-w-0">
                     <p class="truncate text-sm font-semibold text-slate-900" title={displayName}>
