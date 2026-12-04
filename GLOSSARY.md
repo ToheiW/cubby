@@ -21,15 +21,15 @@ A physical classroom item required to teach a **Lesson** (such as a tambourine o
 _Avoid_: Supply, classroom item, physical material
 
 **Asset**:
-A reusable teaching item stored in the **Vault**—either a digital file (PDF, Office document, image, audio clip, craft template) with optional notes, or a text-only note/activity idea—organized under **Themes** and **Tags**, that can exist standalone, belong to an **Asset Group**, or be linked to one or more **Lessons**.
+A reusable teaching item stored in the **Vault**—either a digital file (PDF, Office document, image, audio clip, craft template) with optional notes, or a text-only note/activity idea—organized under **Themes** and **Tags**, that can exist standalone, belong to an **Asset Group**, be linked to one or more **Lessons**, or be scheduled directly on a **Timetable Week**.
 _Avoid_: Attachment, resource, file, material
 
 **Asset Group**:
-A flat, reusable collection of **Assets** that belong together as a single unit (such as a multi-PDF craft template and its example photo), organized under **Themes** and **Tags** and linkable to one or more **Lessons**. Each **Asset** belongs to at most one **Asset Group**.
+A flat, reusable collection of **Assets** that belong together as a single unit (such as a multi-PDF craft template and its example photo), organized under **Themes** and **Tags** and reusable across **Lessons** and **Timetable Weeks**. Each **Asset** belongs to at most one **Asset Group**.
 _Avoid_: Folder, pack, kit, stack, collection
 
 **Vault**:
-The single self-contained local folder on disk that holds the **Inbox** along with all **Lessons**, **Themes**, **Tags**, **Props**, **Assets**, and **Asset Groups** for the application.
+The single self-contained local folder on disk that holds the **Inbox**, **Schedule Template**, and **Timetable Weeks** along with all **Lessons**, **Themes**, **Tags**, **Props**, **Assets**, and **Asset Groups** for the application.
 _Avoid_: Workspace, library, repository
 
 **Inbox**:
@@ -37,5 +37,25 @@ A staging area inside the **Vault** for newly captured files awaiting triage bef
 _Avoid_: Drop folder, intake queue, staging area, unassigned
 
 **Bundle**:
-An ephemeral collection of **Lessons** (from one or more **Themes**) selected for a week's teaching and exported together with their **Assets**, notes, and a weekly **Prop** checklist.
+An exported prep package assembled either from an ad-hoc selection of **Lessons** or from a **Timetable Week** (including its directly scheduled **Assets**, **Asset Groups**, and **Unscheduled Tray** items), bundled with notes, a weekly **Prop** checklist, and—when exported from the **Timetable**—a weekly schedule overview.
 _Avoid_: Pack, weekly plan, export set
+
+**Timetable**:
+The weekly calendar workspace in the **Vault** that displays **Timetable Weeks** as a visual grid of daily **Slots**.
+_Avoid_: Calendar, planner
+
+**Schedule Template**:
+The editable default weekly structure of active weekdays, shared daily time rows, and per-weekday **Slot** labels and soft planning hints (such as *Circle Time*, *IB*, or *P.E. — no plan needed*) that untouched **Timetable Weeks** inherit.
+_Avoid_: Master schedule, yearly schedule
+
+**Timetable Week**:
+A calendar week (starting Monday) persisted in the **Vault** containing its snapshotted **Slots**, week-only schedule overrides (such as days off, extra days, and row or **Slot** tweaks), optional week note, and **Unscheduled Tray**.
+_Avoid_: Weekly plan, week schedule
+
+**Slot**:
+A single day-and-time cell within a **Schedule Template** or **Timetable Week** that carries a time, optional activity label, soft planning hint, optional freeform note, and zero or more scheduled **Lessons**, **Assets**, or **Asset Groups**.
+_Avoid_: Period, block, cell
+
+**Unscheduled Tray**:
+A per-week holding area on a **Timetable Week** for **Lessons**, **Assets**, and **Asset Groups** intended for that week without an assigned **Slot**, included when exporting the week as a **Bundle**.
+_Avoid_: Parking lot, backlog, staging area
