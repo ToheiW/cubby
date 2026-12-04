@@ -5,7 +5,7 @@ use crate::mcp::protocol::{ToolAnnotations, ToolCallResult, ToolDefinition};
 use crate::vault::{CreateThemeInput, UpdateThemeInput, Vault};
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct CreateThemeArgs {
     name: String,
     #[serde(default)]
@@ -15,9 +15,8 @@ struct CreateThemeArgs {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct UpdateThemeArgs {
-    #[serde(alias = "id")]
     theme_id: String,
     #[serde(default)]
     name: Option<String>,
@@ -28,7 +27,7 @@ struct UpdateThemeArgs {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct RenameTagArgs {
     tag_id: String,
     new_name: String,
@@ -144,16 +143,18 @@ fn handle_update_theme(vault: &Vault, arguments: Value) -> ToolCallResult {
 
     let resolved_name = match args.name {
         Some(name) => name,
-        None => match vault
-            .list_themes()
-            .ok()
-            .and_then(|themes| themes.into_iter().find(|t| t.id == args.theme_id))
-        {
-            Some(existing) => existing.name,
-            None => {
-                return ToolCallResult::error(format!("Theme not found: {}", args.theme_id));
+        None => {
+            let themes = match vault.list_themes() {
+                Ok(themes) => themes,
+                Err(err) => return ToolCallResult::error(err.to_string()),
+            };
+            match themes.into_iter().find(|t| t.id == args.theme_id) {
+                Some(existing) => existing.name,
+                None => {
+                    return ToolCallResult::error(format!("Theme not found: {}", args.theme_id));
+                }
             }
-        },
+        }
     };
 
     match vault.update_theme(UpdateThemeInput {
@@ -343,5 +344,73 @@ mod tests {
             }),
         );
         assert_eq!(collision_resp["result"]["isError"], true);
+    }
+
+    #[test]
+    fn taxonomy_tools_reject_unknown_fields_and_update_theme_propagates_sqlite_errors() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault = Vault::create(&dir.path().join("TaxonomyStrictVault")).expect("create vault");
+        let mut server = McpServer::new(vault);
+
+        // Undocumented `id` alias and unknown fields must be rejected
+        for (tool, args) in [
+            (
+                "create_theme",
+                json!({ "name": "Space", "extra": true }),
+            ),
+            (
+                "update_theme",
+                json!({ "id": "t1", "color": "blue" }),
+            ),
+            (
+                "update_theme",
+                json!({ "theme_id": "t1", "unknown_field": 123 }),
+            ),
+            (
+                "rename_tag",
+                json!({ "tag_id": "tag-1", "new_name": "New", "extra": "no" }),
+            ),
+            (
+                "get_vault_overview",
+                json!({ "unexpected": true }),
+            ),
+        ] {
+            let resp = call_mcp(
+                &mut server,
+                "tools/call",
+                json!({ "name": tool, "arguments": args }),
+            );
+            assert_eq!(
+                resp["result"]["isError"], true,
+                "expected {tool} with {args} to fail"
+            );
+        }
+
+        // Dropping the themes table triggers a real SQLite error during update_theme's list_themes lookup
+        let raw_conn =
+            rusqlite::Connection::open(server.vault().root().join("vault.db")).expect("open db");
+        raw_conn
+            .execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE themes;")
+            .expect("drop themes table");
+
+        let db_err_resp = call_mcp(
+            &mut server,
+            "tools/call",
+            json!({
+                "name": "update_theme",
+                "arguments": {
+                    "theme_id": "any-id",
+                    "color": "red"
+                }
+            }),
+        );
+        assert_eq!(db_err_resp["result"]["isError"], true);
+        let msg = db_err_resp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text");
+        assert!(
+            !msg.contains("Theme not found"),
+            "SQLite error must not be masked as Theme not found, got: {msg}"
+        );
     }
 }

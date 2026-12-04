@@ -29,6 +29,7 @@ use crate::vault::trash::{SystemTrashAdapter, TrashAdapter, TrashError};
 pub use asset_groups::{
     AssetGroup, AssetLibraryItem, CreateAssetGroupInput, UpdateAssetGroupInput,
 };
+pub(crate) use assets::detect_mime_and_kind;
 pub use assets::{
     Asset, AssetFilterKind, AssetKind, BulkUpdateAssetMetadataInput, CreateFileAssetFromBytesInput,
     CreateTextAssetInput, ImportAssetsResult, ImportFileAssetsInput, ListAssetsInput,
@@ -1690,6 +1691,86 @@ mod tests {
         let verifier = Vault::open(&vault_root).expect("reopen vault");
         let themes = verifier.list_themes().expect("list themes");
         assert_eq!(themes.len(), 50);
+    }
+
+    #[test]
+    fn concurrent_transactional_writes_from_two_vault_handles_succeed_under_wal() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("ConcurrentTxVault");
+        let mut vault_a = Vault::create(&vault_root).expect("create vault A");
+        let theme = vault_a
+            .create_theme(CreateThemeInput {
+                name: "Shared Theme".to_string(),
+                icon: "sun".to_string(),
+                color: "amber".to_string(),
+            })
+            .expect("create theme");
+        let seed_asset = vault_a
+            .create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+                filename: "seed.txt".to_string(),
+                bytes: b"seed".to_vec(),
+                title: Some("Seed".to_string()),
+                notes_markdown: String::new(),
+                theme_ids: vec![theme.id.clone()],
+                tag_names: vec!["Tag-0".to_string()],
+                lesson_id: None,
+                group_id: None,
+            })
+            .expect("create seed asset");
+        let tag_id = seed_asset.tags[0].id.clone();
+
+        let mut vault_b = Vault::open(&vault_root).expect("open vault B");
+
+        let barrier = Arc::new(Barrier::new(2));
+        let barrier_a = Arc::clone(&barrier);
+        let barrier_b = Arc::clone(&barrier);
+        let theme_id_b = theme.id.clone();
+
+        let handle_a = thread::spawn(move || {
+            barrier_a.wait();
+            for i in 1..=25 {
+                vault_a
+                    .rename_tag(&tag_id, &format!("Tag-{i}"))
+                    .unwrap_or_else(|err| panic!("vault_a rename_tag {i} failed: {err}"));
+            }
+        });
+
+        let handle_b = thread::spawn(move || {
+            barrier_b.wait();
+            for i in 0..25 {
+                vault_b
+                    .create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+                        filename: format!("gen-{i:02}.txt"),
+                        bytes: format!("content-{i}").into_bytes(),
+                        title: Some(format!("Generated {i:02}")),
+                        notes_markdown: String::new(),
+                        theme_ids: vec![theme_id_b.clone()],
+                        tag_names: vec![format!("WriterB-{i:02}")],
+                        lesson_id: None,
+                        group_id: None,
+                    })
+                    .unwrap_or_else(|err| {
+                        panic!("vault_b create_file_asset_from_bytes {i} failed: {err}")
+                    });
+            }
+        });
+
+        handle_a.join().expect("thread A panicked");
+        handle_b.join().expect("thread B panicked");
+
+        let verifier = Vault::open(&vault_root).expect("reopen vault");
+        let assets = verifier
+            .list_assets(ListAssetsInput::default())
+            .expect("list assets");
+        assert_eq!(assets.len(), 26);
+        let tags = verifier.list_tags().expect("list tags");
+        assert!(
+            tags.iter().any(|t| t.name == "Tag-25"),
+            "expected final renamed tag Tag-25, got: {tags:?}"
+        );
     }
 
     #[test]

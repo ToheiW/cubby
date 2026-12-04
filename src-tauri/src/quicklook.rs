@@ -63,6 +63,7 @@ mod macos_ffi {
         fn lv_ql_free_buffer(data: *mut u8);
         fn lv_pdf_extract_text(
             path_utf8: *const std::ffi::c_char,
+            max_chars: usize,
             out_data: *mut *mut u8,
             out_len: *mut usize,
         ) -> i32;
@@ -146,14 +147,16 @@ mod macos_ffi {
         }
     }
 
-    pub fn extract_pdf_text(path: &Path) -> Option<String> {
+    pub fn extract_pdf_text(path: &Path, max_chars: usize) -> Option<String> {
         let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
         let mut data_ptr: *mut u8 = ptr::null_mut();
         let mut data_len: usize = 0;
 
         // SAFETY: `c_path` is a valid NUL-terminated UTF-8 path; `out_data` and `out_len` are
         // valid stack out-pointers. Any allocated buffer is released via `lv_ql_free_buffer`.
-        let status = unsafe { lv_pdf_extract_text(c_path.as_ptr(), &mut data_ptr, &mut data_len) };
+        let status = unsafe {
+            lv_pdf_extract_text(c_path.as_ptr(), max_chars, &mut data_ptr, &mut data_len)
+        };
 
         if status != LV_QL_STATUS_OK {
             if !data_ptr.is_null() {
@@ -239,16 +242,17 @@ impl QuickLookThumbnailer for MacOsQuickLookThumbnailer {
     }
 }
 
-/// Extracts embedded text from a PDF using native macOS PDFKit (`Quartz`).
+/// Extracts embedded text from a PDF using native macOS PDFKit (`Quartz`), stopping after
+/// `max_chars` (when non-zero) so multi-hundred-page PDFs stay bounded.
 /// Returns `None` on non-macOS targets or when the PDF cannot be opened.
-pub fn extract_pdf_text_native(path: &Path) -> Option<String> {
+pub fn extract_pdf_text_native(path: &Path, max_chars: usize) -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        macos_ffi::extract_pdf_text(path)
+        macos_ffi::extract_pdf_text(path, max_chars)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = path;
+        let _ = (path, max_chars);
         None
     }
 }

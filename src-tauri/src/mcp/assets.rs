@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::mcp::base64;
 use crate::mcp::protocol::{ToolAnnotations, ToolCallResult, ToolDefinition};
 use crate::vault::{
     AddToInboxInput, BulkUpdateAssetMetadataInput, CreateAssetGroupInput,
@@ -11,7 +12,7 @@ use crate::vault::{
 };
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct SaveGeneratedFileAssetArgs {
     filename: String,
     #[serde(default)]
@@ -33,7 +34,7 @@ struct SaveGeneratedFileAssetArgs {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct ImportFilesToVaultArgs {
     source_paths: Vec<String>,
     #[serde(default)]
@@ -53,13 +54,13 @@ struct ImportFilesToVaultArgs {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct AddToInboxArgs {
     source_paths: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct CreateTextAssetArgs {
     title: String,
     #[serde(default)]
@@ -75,7 +76,7 @@ struct CreateTextAssetArgs {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct UpdateAssetArgs {
     #[serde(default)]
     asset_id: Option<String>,
@@ -96,7 +97,7 @@ struct UpdateAssetArgs {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct ManageAssetGroupArgs {
     #[serde(default)]
     group_id: Option<String>,
@@ -108,7 +109,7 @@ struct ManageAssetGroupArgs {
     theme_ids: Option<Vec<String>>,
     #[serde(default)]
     tag_names: Option<Vec<String>>,
-    #[serde(default, alias = "asset_ids")]
+    #[serde(default)]
     add_asset_ids: Vec<String>,
     #[serde(default)]
     remove_asset_ids: Vec<String>,
@@ -406,63 +407,6 @@ fn normalize_optional_id(raw: Option<String>) -> Option<String> {
     })
 }
 
-fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
-    let bytes: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
-    if bytes.is_empty() {
-        return Ok(Vec::new());
-    }
-    if bytes.len() % 4 != 0 {
-        return Err("Invalid base64_content: length must be a multiple of 4.".to_string());
-    }
-
-    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    for (chunk_idx, chunk) in bytes.chunks_exact(4).enumerate() {
-        let is_last = chunk_idx + 1 == bytes.len() / 4;
-        let mut vals = [0u8; 4];
-        let mut pad = 0usize;
-
-        for (i, &ch) in chunk.iter().enumerate() {
-            if ch == b'=' {
-                if !is_last || i < 2 {
-                    return Err("Invalid base64_content: unexpected '=' padding.".to_string());
-                }
-                pad += 1;
-                vals[i] = 0;
-            } else {
-                if pad > 0 {
-                    return Err("Invalid base64_content: data after '=' padding.".to_string());
-                }
-                vals[i] = match ch {
-                    b'A'..=b'Z' => ch - b'A',
-                    b'a'..=b'z' => ch - b'a' + 26,
-                    b'0'..=b'9' => ch - b'0' + 52,
-                    b'+' => 62,
-                    b'/' => 63,
-                    _ => {
-                        return Err(format!(
-                            "Invalid base64_content: illegal character '{}'.",
-                            ch as char
-                        ));
-                    }
-                };
-            }
-        }
-
-        out.push((vals[0] << 2) | (vals[1] >> 4));
-        if pad < 2 {
-            out.push((vals[1] << 4) | (vals[2] >> 2));
-        }
-        if pad == 0 {
-            out.push((vals[2] << 6) | vals[3]);
-        }
-    }
-
-    Ok(out)
-}
-
 fn handle_save_generated_file_asset(vault: &mut Vault, arguments: Value) -> ToolCallResult {
     let args: SaveGeneratedFileAssetArgs = match serde_json::from_value(arguments) {
         Ok(args) => args,
@@ -475,7 +419,7 @@ fn handle_save_generated_file_asset(vault: &mut Vault, arguments: Value) -> Tool
 
     let bytes = match (args.text_content, args.base64_content) {
         (Some(text), None) => text.into_bytes(),
-        (None, Some(b64)) => match decode_base64(&b64) {
+        (None, Some(b64)) => match base64::decode_with_limit(&b64, MAX_GENERATED_ASSET_BYTES) {
             Ok(decoded) => decoded,
             Err(err) => return ToolCallResult::error(err),
         },
@@ -578,32 +522,40 @@ fn handle_import_files_to_vault(vault: &mut Vault, arguments: Value) -> ToolCall
             Err(err) => return ToolCallResult::error(err.to_string()),
         };
 
-        let mut asset_ids = Vec::with_capacity(imported.assets.len());
-        for asset in imported.assets {
+        let imported_ids: Vec<String> = imported.assets.iter().map(|a| a.id.clone()).collect();
+        for asset in &imported.assets {
             if custom_title.is_some() || args.notes_markdown.is_some() {
                 if let Err(err) = vault.update_asset(UpdateAssetInput {
                     id: asset.id.clone(),
                     title: custom_title.clone(),
                     notes_markdown: args.notes_markdown.clone(),
                 }) {
+                    for aid in &imported_ids {
+                        let _ = vault.delete_asset(aid);
+                    }
                     return ToolCallResult::error(err.to_string());
                 }
             }
-            asset_ids.push(asset.id);
         }
 
         let mut group = match vault.create_asset_group(CreateAssetGroupInput {
             title: Some(group_title),
-            asset_ids,
+            asset_ids: imported_ids.clone(),
             theme_ids: args.theme_ids,
             tag_names: args.tag_names,
         }) {
             Ok(group) => group,
-            Err(err) => return ToolCallResult::error(err.to_string()),
+            Err(err) => {
+                for aid in &imported_ids {
+                    let _ = vault.delete_asset(aid);
+                }
+                return ToolCallResult::error(err.to_string());
+            }
         };
 
         if let Some(ref lid) = lesson_id {
             if let Err(err) = vault.link_asset_groups_to_lesson(lid, &[group.id.clone()]) {
+                let _ = vault.delete_asset_group(&group.id, true);
                 return ToolCallResult::error(err.to_string());
             }
             match vault.get_asset_group(&group.id) {
@@ -785,6 +737,17 @@ fn move_asset_group_membership(
     Ok(())
 }
 
+fn dedup_preserving_order(ids: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::with_capacity(ids.len());
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        if seen.insert(id.clone()) {
+            out.push(id);
+        }
+    }
+    out
+}
+
 fn handle_update_asset(vault: &mut Vault, arguments: Value) -> ToolCallResult {
     let explicit_null_group = arguments.get("group_id").is_some_and(Value::is_null);
     let args: UpdateAssetArgs = match serde_json::from_value(arguments) {
@@ -801,6 +764,14 @@ fn handle_update_asset(vault: &mut Vault, arguments: Value) -> ToolCallResult {
         );
     }
 
+    if let Some(ref title) = args.title {
+        if title.trim().is_empty() {
+            return ToolCallResult::error("Asset title cannot be empty.");
+        }
+    }
+
+    let updating_taxonomy = args.theme_ids.is_some() || args.tag_names.is_some();
+
     match (args.asset_id, args.asset_ids) {
         (Some(_), Some(_)) => {
             ToolCallResult::error("Provide either 'asset_id' or 'asset_ids', not both.")
@@ -809,9 +780,10 @@ fn handle_update_asset(vault: &mut Vault, arguments: Value) -> ToolCallResult {
             ToolCallResult::error("Provide 'asset_id' (single) or 'asset_ids' (bulk).")
         }
         (Some(asset_id), None) => {
-            if let Err(err) = vault.get_asset(&asset_id) {
-                return ToolCallResult::error(err.to_string());
-            }
+            let existing = match vault.get_asset(&asset_id) {
+                Ok(asset) => asset,
+                Err(err) => return ToolCallResult::error(err.to_string()),
+            };
             if let Some(ref theme_ids) = args.theme_ids {
                 if let Err(err) = ensure_known_theme_ids(vault, theme_ids) {
                     return ToolCallResult::error(err.to_string());
@@ -821,6 +793,14 @@ fn handle_update_asset(vault: &mut Vault, arguments: Value) -> ToolCallResult {
                 if let Err(err) = vault.get_asset_group(gid) {
                     return ToolCallResult::error(err.to_string());
                 }
+            }
+
+            let will_be_grouped =
+                target_group_id.is_some() || (!remove_from_group && existing.group_id.is_some());
+            if will_be_grouped && updating_taxonomy {
+                return ToolCallResult::error(
+                    "Grouped Assets cannot own individual Themes or Tags (ADR-0006); update the parent Asset Group via manage_asset_group instead.",
+                );
             }
 
             if args.title.is_some() || args.notes_markdown.is_some() {
@@ -861,7 +841,8 @@ fn handle_update_asset(vault: &mut Vault, arguments: Value) -> ToolCallResult {
                 Err(err) => ToolCallResult::error(err.to_string()),
             }
         }
-        (None, Some(asset_ids)) => {
+        (None, Some(raw_asset_ids)) => {
+            let asset_ids = dedup_preserving_order(raw_asset_ids);
             if asset_ids.is_empty() {
                 return ToolCallResult::error("Provide at least one Asset ID in 'asset_ids'.");
             }
@@ -871,9 +852,11 @@ fn handle_update_asset(vault: &mut Vault, arguments: Value) -> ToolCallResult {
                 );
             }
 
+            let mut existing_assets = Vec::with_capacity(asset_ids.len());
             for aid in &asset_ids {
-                if let Err(err) = vault.get_asset(aid) {
-                    return ToolCallResult::error(err.to_string());
+                match vault.get_asset(aid) {
+                    Ok(asset) => existing_assets.push(asset),
+                    Err(err) => return ToolCallResult::error(err.to_string()),
                 }
             }
             if let Some(ref theme_ids) = args.theme_ids {
@@ -885,6 +868,14 @@ fn handle_update_asset(vault: &mut Vault, arguments: Value) -> ToolCallResult {
                 if let Err(err) = vault.get_asset_group(gid) {
                     return ToolCallResult::error(err.to_string());
                 }
+            }
+
+            let any_will_be_grouped = target_group_id.is_some()
+                || (!remove_from_group && existing_assets.iter().any(|a| a.group_id.is_some()));
+            if any_will_be_grouped && updating_taxonomy {
+                return ToolCallResult::error(
+                    "Grouped Assets cannot own individual Themes or Tags (ADR-0006); update the parent Asset Group via manage_asset_group instead.",
+                );
             }
 
             if asset_ids.len() == 1 && (args.title.is_some() || args.notes_markdown.is_some()) {
@@ -950,10 +941,13 @@ fn handle_manage_asset_group(vault: &mut Vault, arguments: Value) -> ToolCallRes
         }
     }
 
+    let add_asset_ids = dedup_preserving_order(args.add_asset_ids);
+    let remove_asset_ids = dedup_preserving_order(args.remove_asset_ids);
+
     let group_id = normalize_optional_id(args.group_id);
     match group_id {
         None => {
-            if !args.remove_asset_ids.is_empty() {
+            if !remove_asset_ids.is_empty() {
                 return ToolCallResult::error(
                     "'remove_asset_ids' cannot be used when creating a new Asset Group.",
                 );
@@ -961,7 +955,7 @@ fn handle_manage_asset_group(vault: &mut Vault, arguments: Value) -> ToolCallRes
 
             let mut group = match vault.create_asset_group(CreateAssetGroupInput {
                 title: args.title,
-                asset_ids: args.add_asset_ids,
+                asset_ids: add_asset_ids,
                 theme_ids: args.theme_ids.unwrap_or_default(),
                 tag_names: args.tag_names.unwrap_or_default(),
             }) {
@@ -987,6 +981,42 @@ fn handle_manage_asset_group(vault: &mut Vault, arguments: Value) -> ToolCallRes
                 return ToolCallResult::error(err.to_string());
             }
 
+            if let Some(ref title) = args.title {
+                if title.trim().is_empty() {
+                    return ToolCallResult::error("Asset Group title cannot be empty.");
+                }
+            }
+
+            let remove_set: HashSet<&str> = remove_asset_ids.iter().map(String::as_str).collect();
+            for aid in &add_asset_ids {
+                if remove_set.contains(aid.as_str()) {
+                    return ToolCallResult::error(format!(
+                        "Asset '{aid}' cannot appear in both 'add_asset_ids' and 'remove_asset_ids'."
+                    ));
+                }
+                let asset = match vault.get_asset(aid) {
+                    Ok(asset) => asset,
+                    Err(err) => return ToolCallResult::error(err.to_string()),
+                };
+                if asset.group_id.is_some() {
+                    return ToolCallResult::error(format!(
+                        "Asset '{aid}' already belongs to an Asset Group (ADR-0006)."
+                    ));
+                }
+            }
+
+            for aid in &remove_asset_ids {
+                let asset = match vault.get_asset(aid) {
+                    Ok(asset) => asset,
+                    Err(err) => return ToolCallResult::error(err.to_string()),
+                };
+                if asset.group_id.as_deref() != Some(gid.as_str()) {
+                    return ToolCallResult::error(format!(
+                        "Asset '{aid}' does not belong to Asset Group '{gid}'."
+                    ));
+                }
+            }
+
             if args.title.is_some() || args.notes_markdown.is_some() {
                 if let Err(err) = vault.update_asset_group(UpdateAssetGroupInput {
                     id: gid.clone(),
@@ -1009,13 +1039,13 @@ fn handle_manage_asset_group(vault: &mut Vault, arguments: Value) -> ToolCallRes
                 }
             }
 
-            if !args.add_asset_ids.is_empty() {
-                if let Err(err) = vault.add_assets_to_group(&gid, &args.add_asset_ids) {
+            if !add_asset_ids.is_empty() {
+                if let Err(err) = vault.add_assets_to_group(&gid, &add_asset_ids) {
                     return ToolCallResult::error(err.to_string());
                 }
             }
 
-            for asset_id in &args.remove_asset_ids {
+            for asset_id in &remove_asset_ids {
                 if let Err(err) = vault.remove_asset_from_group(&gid, asset_id) {
                     return ToolCallResult::error(err.to_string());
                 }
@@ -1526,5 +1556,220 @@ mod tests {
         ));
         assert!(ungrouped_a1["groupId"].is_null());
         assert_eq!(ungrouped_a1["themeIds"], json!([music.id]));
+    }
+
+    #[test]
+    fn update_asset_and_manage_asset_group_reject_invalid_requests_without_partial_mutations_and_deny_unknown_fields()
+    {
+        let dir = TempDir::new().expect("temp dir");
+        let vault = Vault::create(&dir.path().join("AtomicAssetsVault")).expect("create vault");
+        let weather = vault
+            .create_theme(CreateThemeInput {
+                name: "Weather".to_string(),
+                icon: "cloud".to_string(),
+                color: "sky".to_string(),
+            })
+            .expect("weather theme");
+        let music = vault
+            .create_theme(CreateThemeInput {
+                name: "Music".to_string(),
+                icon: "music".to_string(),
+                color: "amber".to_string(),
+            })
+            .expect("music theme");
+        let mut server = McpServer::new(vault);
+
+        // Seed 3 standalone assets and 1 group containing a1
+        let a1 = parse_tool_json(&call_mcp(
+            &mut server,
+            "tools/call",
+            json!({
+                "name": "create_text_asset",
+                "arguments": {
+                    "title": "A1 Original",
+                    "theme_ids": [weather.id],
+                    "tag_names": ["OrigA1"]
+                }
+            }),
+        ));
+        let a2 = parse_tool_json(&call_mcp(
+            &mut server,
+            "tools/call",
+            json!({
+                "name": "create_text_asset",
+                "arguments": {
+                    "title": "A2 Original",
+                    "theme_ids": [weather.id],
+                    "tag_names": ["OrigA2"]
+                }
+            }),
+        ));
+        let a3 = parse_tool_json(&call_mcp(
+            &mut server,
+            "tools/call",
+            json!({
+                "name": "create_text_asset",
+                "arguments": {
+                    "title": "A3 Original",
+                    "theme_ids": [music.id],
+                    "tag_names": ["OrigA3"]
+                }
+            }),
+        ));
+        let a1_id = a1["id"].as_str().unwrap().to_string();
+        let a2_id = a2["id"].as_str().unwrap().to_string();
+        let a3_id = a3["id"].as_str().unwrap().to_string();
+
+        let group = parse_tool_json(&call_mcp(
+            &mut server,
+            "tools/call",
+            json!({
+                "name": "manage_asset_group",
+                "arguments": {
+                    "title": "Group Original",
+                    "theme_ids": [weather.id],
+                    "tag_names": ["GroupOrig"],
+                    "add_asset_ids": [a1_id]
+                }
+            }),
+        ));
+        let g_id = group["id"].as_str().unwrap().to_string();
+
+        // 1. Single update_asset on grouped asset with title + theme_ids -> must fail with zero title change
+        let resp1 = call_mcp(
+            &mut server,
+            "tools/call",
+            json!({
+                "name": "update_asset",
+                "arguments": {
+                    "asset_id": a1_id,
+                    "title": "A1 Should Not Stick",
+                    "theme_ids": [music.id]
+                }
+            }),
+        );
+        assert_eq!(resp1["result"]["isError"], true);
+        let a1_after1 = server.vault().get_asset(&a1_id).expect("get a1");
+        assert_eq!(a1_after1.title, "A1 Original");
+
+        // 2. Single update_asset on standalone asset with group_id + theme_ids -> must fail and NOT move or strip metadata
+        let resp2 = call_mcp(
+            &mut server,
+            "tools/call",
+            json!({
+                "name": "update_asset",
+                "arguments": {
+                    "asset_id": a2_id,
+                    "title": "A2 Should Not Stick",
+                    "group_id": g_id,
+                    "theme_ids": [music.id]
+                }
+            }),
+        );
+        assert_eq!(resp2["result"]["isError"], true);
+        let a2_after2 = server.vault().get_asset(&a2_id).expect("get a2");
+        assert_eq!(a2_after2.title, "A2 Original");
+        assert!(a2_after2.group_id.is_none());
+        assert_eq!(a2_after2.theme_ids, vec![weather.id.clone()]);
+        assert_eq!(a2_after2.tags.len(), 1);
+        assert_eq!(a2_after2.tags[0].name, "OrigA2");
+
+        // 3. Bulk update_asset with duplicate IDs + group_id + tag_names -> must fail and NOT move or strip metadata
+        let resp3 = call_mcp(
+            &mut server,
+            "tools/call",
+            json!({
+                "name": "update_asset",
+                "arguments": {
+                    "asset_ids": [a2_id, a2_id, a3_id],
+                    "group_id": g_id,
+                    "tag_names": ["ShouldFail"]
+                }
+            }),
+        );
+        assert_eq!(resp3["result"]["isError"], true);
+        let a2_after3 = server.vault().get_asset(&a2_id).expect("get a2");
+        let a3_after3 = server.vault().get_asset(&a3_id).expect("get a3");
+        assert!(a2_after3.group_id.is_none());
+        assert_eq!(a2_after3.theme_ids, vec![weather.id.clone()]);
+        assert!(a3_after3.group_id.is_none());
+        assert_eq!(a3_after3.theme_ids, vec![music.id.clone()]);
+
+        // 4. manage_asset_group update with invalid add_asset_ids (a1 already grouped) -> must NOT mutate title/themes/tags
+        let resp4 = call_mcp(
+            &mut server,
+            "tools/call",
+            json!({
+                "name": "manage_asset_group",
+                "arguments": {
+                    "group_id": g_id,
+                    "title": "Group Should Not Stick",
+                    "theme_ids": [music.id],
+                    "tag_names": ["ChangedTag"],
+                    "add_asset_ids": [a1_id]
+                }
+            }),
+        );
+        assert_eq!(resp4["result"]["isError"], true);
+        let g_after4 = server.vault().get_asset_group(&g_id).expect("get group");
+        assert_eq!(g_after4.title, "Group Original");
+        assert_eq!(g_after4.theme_ids, vec![weather.id.clone()]);
+        let g4_tags: Vec<&str> = g_after4.tags.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(g4_tags, vec!["GroupOrig", "OrigA1"]);
+
+        // 5. manage_asset_group update with invalid remove_asset_ids (a2 not in group) -> must NOT mutate title
+        let resp5 = call_mcp(
+            &mut server,
+            "tools/call",
+            json!({
+                "name": "manage_asset_group",
+                "arguments": {
+                    "group_id": g_id,
+                    "title": "Group Should Not Stick Either",
+                    "remove_asset_ids": [a2_id]
+                }
+            }),
+        );
+        assert_eq!(resp5["result"]["isError"], true);
+        let g_after5 = server.vault().get_asset_group(&g_id).expect("get group");
+        assert_eq!(g_after5.title, "Group Original");
+
+        // 6. Unknown fields rejected across assets.rs tools
+        for (tool, args) in [
+            (
+                "import_files_to_vault",
+                json!({ "source_paths": ["/tmp/x.txt"], "move_originals": true }),
+            ),
+            (
+                "manage_asset_group",
+                json!({ "title": "Bad Alias", "asset_ids": [a2_id] }),
+            ),
+            (
+                "update_asset",
+                json!({ "asset_id": a2_id, "themes": [weather.id] }),
+            ),
+            (
+                "create_text_asset",
+                json!({ "title": "Note", "extra": 1 }),
+            ),
+            (
+                "save_generated_file_asset",
+                json!({ "filename": "a.txt", "text_content": "hi", "extra": true }),
+            ),
+            (
+                "add_to_inbox",
+                json!({ "source_paths": ["/tmp/x.txt"], "move_originals": true }),
+            ),
+        ] {
+            let resp = call_mcp(
+                &mut server,
+                "tools/call",
+                json!({ "name": tool, "arguments": args }),
+            );
+            assert_eq!(
+                resp["result"]["isError"], true,
+                "expected {tool} with unknown field to fail"
+            );
+        }
     }
 }

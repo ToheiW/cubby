@@ -10,7 +10,7 @@ use crate::mcp::protocol::{ToolAnnotations, ToolCallResult, ToolContent, ToolDef
 use crate::quicklook::{
     downscale_image_jpeg_native, extract_pdf_text_native, QuickLookThumbnailer,
 };
-use crate::vault::{AssetKind, Vault, VaultError, VAULT_ASSETS_DIRNAME};
+use crate::vault::{detect_mime_and_kind, AssetKind, Vault, VaultError, VAULT_ASSETS_DIRNAME};
 
 pub const DEFAULT_MAX_CHARS: usize = 16_000;
 const MAX_ALLOWED_CHARS: usize = 200_000;
@@ -18,8 +18,11 @@ const MAX_TEXT_READ_BYTES: u64 = 4 * 1024 * 1024;
 const IMAGE_MAX_PIXEL_SIZE: u32 = 1280;
 const IMAGE_MAX_RAW_BYTES: u64 = 1_048_576; // 1 MiB raw image budget
 const PREVIEW_MAX_PIXEL_SIZE: u32 = 1280;
+const PREVIEW_FALLBACK_PIXEL_SIZES: &[u32] = &[800, 512];
 const SPARSE_TEXT_THRESHOLD: usize = 40;
 const MAX_XML_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_TOTAL_XML_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_OOXML_PARTS: usize = 200;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -194,7 +197,7 @@ fn resolve_inbox_target(vault: &Vault, relative_path: &str) -> Result<ResolvedTa
         .map(|(dir, _)| dir.to_string())
         .filter(|dir| !dir.is_empty());
 
-    let (mime_type, kind) = detect_inspect_mime_and_kind(&filename);
+    let (mime_type, kind) = detect_mime_and_kind(&filename);
     let title = suggest_title(&filename);
 
     Ok(ResolvedTarget {
@@ -233,7 +236,7 @@ fn resolve_asset_target(vault: &Vault, asset_id: &str) -> Result<ResolvedTarget,
         })
         .unwrap_or_else(|| asset.title.clone());
 
-    let (detected_mime, _) = detect_inspect_mime_and_kind(&filename);
+    let (detected_mime, _) = detect_mime_and_kind(&filename);
     let mime_type = if asset.mime_type == "application/octet-stream"
         && detected_mime != "application/octet-stream"
     {
@@ -311,14 +314,35 @@ fn validate_contained_asset_path(vault: &Vault, relative_path: &str) -> Result<P
     Ok(canonical_candidate)
 }
 
+fn generate_bounded_quicklook_png(
+    thumbnailer: &dyn QuickLookThumbnailer,
+    path: &Path,
+    initial_pixel_size: u32,
+) -> Option<Vec<u8>> {
+    if let Ok(bytes) = thumbnailer.generate_png(path, initial_pixel_size) {
+        if !bytes.is_empty() && (bytes.len() as u64) <= IMAGE_MAX_RAW_BYTES {
+            return Some(bytes);
+        }
+    }
+    for &smaller in PREVIEW_FALLBACK_PIXEL_SIZES {
+        if smaller >= initial_pixel_size {
+            continue;
+        }
+        if let Ok(bytes) = thumbnailer.generate_png(path, smaller) {
+            if !bytes.is_empty() && (bytes.len() as u64) <= IMAGE_MAX_RAW_BYTES {
+                return Some(bytes);
+            }
+        }
+    }
+    None
+}
+
 fn try_quicklook_preview(
     thumbnailer: &dyn QuickLookThumbnailer,
     path: &Path,
 ) -> Option<(String, &'static str)> {
-    match thumbnailer.generate_png(path, PREVIEW_MAX_PIXEL_SIZE) {
-        Ok(bytes) if !bytes.is_empty() => Some((base64::encode(&bytes), "image/png")),
-        _ => None,
-    }
+    generate_bounded_quicklook_png(thumbnailer, path, PREVIEW_MAX_PIXEL_SIZE)
+        .map(|bytes| (base64::encode(&bytes), "image/png"))
 }
 
 fn is_visual_preview_fallback(ext: Option<&str>, kind: AssetKind) -> bool {
@@ -385,8 +409,9 @@ fn inspect_pdf_file(
     include_preview: bool,
     max_chars: usize,
 ) -> ToolCallResult {
-    let extracted_raw = extract_pdf_text_native(&target.canonical_path)
-        .filter(|s| !s.trim().is_empty())
+    // Keep PDFKit's authoritative `Some("")` for scanned/image-only PDFs; only fall back to
+    // pure-Rust stream scanning when native PDFKit is unavailable or failed to open the file (`None`).
+    let extracted_raw = extract_pdf_text_native(&target.canonical_path, max_chars.saturating_add(1))
         .or_else(|| extract_pdf_text_fallback(&target.canonical_path))
         .unwrap_or_default();
     let trimmed = extracted_raw.trim();
@@ -446,67 +471,115 @@ fn inspect_pdf_file(
     )
 }
 
+fn is_pdf_delimiter_or_ws(byte: u8) -> bool {
+    byte.is_ascii_whitespace()
+        || matches!(
+            byte,
+            b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+        )
+}
+
+fn find_pdf_keyword(bytes: &[u8], start: usize, kw: &[u8]) -> Option<usize> {
+    if kw.is_empty() || start >= bytes.len() || kw.len() > bytes.len() - start {
+        return None;
+    }
+    let mut i = start;
+    while i + kw.len() <= bytes.len() {
+        if &bytes[i..i + kw.len()] == kw {
+            let left_ok = i == 0 || is_pdf_delimiter_or_ws(bytes[i - 1]);
+            let right_ok =
+                i + kw.len() == bytes.len() || is_pdf_delimiter_or_ws(bytes[i + kw.len()]);
+            if left_ok && right_ok {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn has_pdf_text_operator(block: &[u8]) -> bool {
+    find_pdf_keyword(block, 0, b"Tj").is_some() || find_pdf_keyword(block, 0, b"TJ").is_some()
+}
+
+fn is_printable_pdf_text(text: &str) -> bool {
+    let mut total = 0usize;
+    let mut bad = 0usize;
+    for ch in text.chars() {
+        total += 1;
+        if ch == '\u{FFFD}' || (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')) {
+            bad += 1;
+        }
+    }
+    total > 0 && bad.saturating_mul(5) <= total
+}
+
 /// Minimal pure-Rust fallback for uncompressed PDF text streams (`BT ... ET` with `Tj`/`TJ`),
-/// used on non-macOS targets or if native PDFKit returns no text.
+/// used on non-macOS targets or if native PDFKit cannot open the PDF.
 fn extract_pdf_text_fallback(path: &Path) -> Option<String> {
     let file = fs::File::open(path).ok()?;
     let mut raw = Vec::new();
     file.take(MAX_XML_ENTRY_BYTES).read_to_end(&mut raw).ok()?;
-    let content = String::from_utf8_lossy(&raw);
 
     let mut chunks = Vec::new();
     let mut pos = 0;
-    while let Some(bt_rel) = content[pos..].find("BT") {
-        let bt = pos + bt_rel + 2;
-        let Some(et_rel) = content[bt..].find("ET") else {
+    while let Some(bt_idx) = find_pdf_keyword(&raw, pos, b"BT") {
+        let bt_end = bt_idx + 2;
+        let Some(et_idx) = find_pdf_keyword(&raw, bt_end, b"ET") else {
             break;
         };
-        let block = &content[bt..bt + et_rel];
-        let mut block_text = String::new();
-        let bytes = block.as_bytes();
+        let block = &raw[bt_end..et_idx];
+        pos = et_idx + 2;
+
+        if !has_pdf_text_operator(block) {
+            continue;
+        }
+
+        let mut block_bytes = Vec::new();
         let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] == b'(' {
+        while i < block.len() {
+            if block[i] == b'(' {
                 i += 1;
                 let mut depth = 1usize;
-                let mut current = String::new();
-                while i < bytes.len() && depth > 0 {
-                    match bytes[i] {
-                        b'\\' if i + 1 < bytes.len() => {
+                let mut current = Vec::new();
+                while i < block.len() && depth > 0 {
+                    match block[i] {
+                        b'\\' if i + 1 < block.len() => {
                             i += 1;
-                            match bytes[i] {
-                                b'n' => current.push('\n'),
-                                b'r' => current.push('\r'),
-                                b't' => current.push('\t'),
-                                other => current.push(other as char),
+                            match block[i] {
+                                b'n' => current.push(b'\n'),
+                                b'r' => current.push(b'\r'),
+                                b't' => current.push(b'\t'),
+                                other => current.push(other),
                             }
                         }
                         b'(' => {
                             depth += 1;
-                            current.push('(');
+                            current.push(b'(');
                         }
                         b')' => {
                             depth -= 1;
                             if depth > 0 {
-                                current.push(')');
+                                current.push(b')');
                             }
                         }
-                        other => current.push(other as char),
+                        other => current.push(other),
                     }
                     i += 1;
                 }
                 if !current.is_empty() {
-                    block_text.push_str(&current);
+                    block_bytes.extend_from_slice(&current);
                 }
             } else {
                 i += 1;
             }
         }
-        let trimmed = block_text.trim();
-        if !trimmed.is_empty() {
+
+        let decoded = String::from_utf8_lossy(&block_bytes);
+        let trimmed = decoded.trim();
+        if !trimmed.is_empty() && is_printable_pdf_text(trimmed) {
             chunks.push(trimmed.to_string());
         }
-        pos = bt + et_rel + 2;
     }
 
     if chunks.is_empty() {
@@ -523,7 +596,8 @@ fn inspect_ooxml_file(
     include_preview: bool,
     max_chars: usize,
 ) -> ToolCallResult {
-    let extracted_raw = extract_ooxml_text(&target.canonical_path, ext).unwrap_or_default();
+    let extracted_raw =
+        extract_ooxml_text(&target.canonical_path, ext, max_chars).unwrap_or_default();
     let trimmed = extracted_raw.trim();
     let is_sparse = trimmed.chars().count() < SPARSE_TEXT_THRESHOLD;
 
@@ -584,23 +658,37 @@ fn inspect_ooxml_file(
 fn read_zip_entry_string(
     archive: &mut zip::ZipArchive<fs::File>,
     name: &str,
+    remaining_budget: &mut u64,
 ) -> Option<String> {
+    if *remaining_budget == 0 {
+        return None;
+    }
     let entry = archive.by_name(name).ok()?;
+    let cap = MAX_XML_ENTRY_BYTES.min(*remaining_budget);
     let mut buf = Vec::new();
-    entry
-        .take(MAX_XML_ENTRY_BYTES)
-        .read_to_end(&mut buf)
-        .ok()?;
+    entry.take(cap).read_to_end(&mut buf).ok()?;
+    *remaining_budget = remaining_budget.saturating_sub(buf.len() as u64);
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
-fn extract_ooxml_text(path: &Path, ext: &str) -> Result<String, String> {
+fn extract_ooxml_text(path: &Path, ext: &str, max_chars: usize) -> Result<String, String> {
+    extract_ooxml_text_with_budget(path, ext, max_chars, MAX_TOTAL_XML_BYTES)
+}
+
+fn extract_ooxml_text_with_budget(
+    path: &Path,
+    ext: &str,
+    max_chars: usize,
+    total_byte_budget: u64,
+) -> Result<String, String> {
     let file = fs::File::open(path).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    let mut remaining_budget = total_byte_budget;
+    let char_budget = max_chars.saturating_add(1);
 
     match ext {
         "docx" => {
-            let xml = read_zip_entry_string(&mut archive, "word/document.xml")
+            let xml = read_zip_entry_string(&mut archive, "word/document.xml", &mut remaining_budget)
                 .ok_or_else(|| "Missing word/document.xml".to_string())?;
             Ok(extract_xml_text_runs(&xml, "w:t", "w:p", Some("w:tab"), Some("w:br")))
         }
@@ -618,22 +706,30 @@ fn extract_ooxml_text(path: &Path, ext: &str) -> Result<String, String> {
             slides.sort_by_key(|(num, _)| *num);
 
             let mut out = Vec::new();
-            for (num, name) in slides {
-                if let Some(xml) = read_zip_entry_string(&mut archive, &name) {
+            let mut total_chars = 0usize;
+            for (num, name) in slides.into_iter().take(MAX_OOXML_PARTS) {
+                if remaining_budget == 0 || total_chars >= char_budget {
+                    break;
+                }
+                if let Some(xml) = read_zip_entry_string(&mut archive, &name, &mut remaining_budget)
+                {
                     let slide_text =
                         extract_xml_text_runs(&xml, "a:t", "a:p", None, Some("a:br"));
                     let trimmed = slide_text.trim();
                     if !trimmed.is_empty() {
-                        out.push(format!("--- Slide {num} ---\n{trimmed}"));
+                        let section = format!("--- Slide {num} ---\n{trimmed}");
+                        total_chars = total_chars.saturating_add(section.chars().count() + 2);
+                        out.push(section);
                     }
                 }
             }
             Ok(out.join("\n\n"))
         }
         "xlsx" => {
-            let shared_strings = read_zip_entry_string(&mut archive, "xl/sharedStrings.xml")
-                .map(|xml| parse_xlsx_shared_strings(&xml))
-                .unwrap_or_default();
+            let shared_strings =
+                read_zip_entry_string(&mut archive, "xl/sharedStrings.xml", &mut remaining_budget)
+                    .map(|xml| parse_xlsx_shared_strings(&xml))
+                    .unwrap_or_default();
 
             let mut sheets: Vec<(usize, String)> = Vec::new();
             for i in 0..archive.len() {
@@ -648,12 +744,19 @@ fn extract_ooxml_text(path: &Path, ext: &str) -> Result<String, String> {
             sheets.sort_by_key(|(num, _)| *num);
 
             let mut out = Vec::new();
-            for (num, name) in sheets {
-                if let Some(xml) = read_zip_entry_string(&mut archive, &name) {
+            let mut total_chars = 0usize;
+            for (num, name) in sheets.into_iter().take(MAX_OOXML_PARTS) {
+                if remaining_budget == 0 || total_chars >= char_budget {
+                    break;
+                }
+                if let Some(xml) = read_zip_entry_string(&mut archive, &name, &mut remaining_budget)
+                {
                     let sheet_text = extract_xlsx_sheet(&xml, &shared_strings);
                     let trimmed = sheet_text.trim();
                     if !trimmed.is_empty() {
-                        out.push(format!("--- Sheet {num} ---\n{trimmed}"));
+                        let section = format!("--- Sheet {num} ---\n{trimmed}");
+                        total_chars = total_chars.saturating_add(section.chars().count() + 2);
+                        out.push(section);
                     }
                 }
             }
@@ -727,18 +830,50 @@ fn extract_xml_text_runs(
     out
 }
 
+/// Finds the next XML open tag `<{tag}` followed by a valid tag-name delimiter (`>`, `/`, or ASCII whitespace).
+/// Returns `(tag_start, tag_end_exclusive, is_self_closing)`.
+fn find_xml_open_tag(haystack: &str, tag: &str) -> Option<(usize, usize, bool)> {
+    let needle = format!("<{tag}");
+    let bytes = haystack.as_bytes();
+    let mut search_from = 0;
+
+    while let Some(rel) = haystack[search_from..].find(&needle) {
+        let start = search_from + rel;
+        let after_name = start + needle.len();
+        let valid_delim = bytes
+            .get(after_name)
+            .is_some_and(|b| matches!(b, b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n'));
+        if !valid_delim {
+            search_from = after_name;
+            continue;
+        }
+        let gt_rel = haystack[after_name..].find('>')?;
+        let end_exclusive = after_name + gt_rel + 1;
+        let is_self_closing = haystack[start..end_exclusive].ends_with("/>");
+        return Some((start, end_exclusive, is_self_closing));
+    }
+
+    None
+}
+
 fn parse_xlsx_shared_strings(xml: &str) -> Vec<String> {
     let mut strings = Vec::new();
     let mut pos = 0;
-    while let Some(si_start_rel) = xml[pos..].find("<si") {
-        let si_start = pos + si_start_rel;
-        let Some(si_end_rel) = xml[si_start..].find("</si>") else {
+    while let Some((rel_start, rel_end, is_self_closing)) = find_xml_open_tag(&xml[pos..], "si") {
+        let si_start = pos + rel_start;
+        let open_end = pos + rel_end;
+        if is_self_closing {
+            strings.push(String::new());
+            pos = open_end;
+            continue;
+        }
+        let Some(si_end_rel) = xml[open_end..].find("</si>") else {
             break;
         };
-        let si_block = &xml[si_start..si_start + si_end_rel];
+        let si_block = &xml[si_start..open_end + si_end_rel];
         let text = extract_xml_text_runs(si_block, "t", "si", None, None);
         strings.push(text);
-        pos = si_start + si_end_rel + 5;
+        pos = open_end + si_end_rel + 5;
     }
     strings
 }
@@ -747,29 +882,33 @@ fn extract_xlsx_sheet(xml: &str, shared_strings: &[String]) -> String {
     let mut rows = Vec::new();
     let mut pos = 0;
 
-    while let Some(row_start_rel) = xml[pos..].find("<row") {
-        let row_start = pos + row_start_rel;
-        let Some(row_end_rel) = xml[row_start..].find("</row>") else {
+    while let Some((rel_start, rel_end, is_self_closing)) = find_xml_open_tag(&xml[pos..], "row") {
+        let open_end = pos + rel_end;
+        if is_self_closing {
+            pos = open_end;
+            continue;
+        }
+        let Some(row_end_rel) = xml[open_end..].find("</row>") else {
             break;
         };
-        let row_block = &xml[row_start..row_start + row_end_rel];
+        let row_block = &xml[pos + rel_start..open_end + row_end_rel];
 
         let mut cells = Vec::new();
         let mut cpos = 0;
-        while let Some(c_start_rel) = row_block[cpos..].find("<c") {
-            let c_start = cpos + c_start_rel;
-            let Some(tag_close_rel) = row_block[c_start..].find('>') else {
-                break;
-            };
-            let open_tag = &row_block[c_start..c_start + tag_close_rel + 1];
-            if open_tag.ends_with("/>") {
-                cpos = c_start + tag_close_rel + 1;
+        while let Some((c_rel_start, c_rel_end, c_self_closing)) =
+            find_xml_open_tag(&row_block[cpos..], "c")
+        {
+            let c_start = cpos + c_rel_start;
+            let c_open_end = cpos + c_rel_end;
+            if c_self_closing {
+                cpos = c_open_end;
                 continue;
             }
-            let Some(c_end_rel) = row_block[c_start..].find("</c>") else {
+            let open_tag = &row_block[c_start..c_open_end];
+            let Some(c_end_rel) = row_block[c_open_end..].find("</c>") else {
                 break;
             };
-            let cell_block = &row_block[c_start..c_start + c_end_rel];
+            let cell_block = &row_block[c_start..c_open_end + c_end_rel];
             let cell_type = extract_xml_attr(open_tag, "t");
 
             let value = match cell_type.as_deref() {
@@ -794,44 +933,56 @@ fn extract_xlsx_sheet(xml: &str, shared_strings: &[String]) -> String {
                     cells.push(trimmed.to_string());
                 }
             }
-            cpos = c_start + c_end_rel + 4;
+            cpos = c_open_end + c_end_rel + 4;
         }
 
         if !cells.is_empty() {
             rows.push(cells.join("\t"));
         }
-        pos = row_start + row_end_rel + 6;
+        pos = open_end + row_end_rel + 6;
     }
 
     rows.join("\n")
 }
 
 fn extract_xml_attr(tag: &str, attr_name: &str) -> Option<String> {
-    let double_pat = format!("{attr_name}=\"");
-    if let Some(start) = tag.find(&double_pat) {
-        let rest = &tag[start + double_pat.len()..];
-        if let Some(end) = rest.find('"') {
-            return Some(rest[..end].to_string());
+    let bytes = tag.as_bytes();
+    let pat = format!("{attr_name}=");
+    let mut search_from = 0;
+
+    while let Some(rel) = tag[search_from..].find(&pat) {
+        let start = search_from + rel;
+        let preceded_by_ws = start > 0 && bytes[start - 1].is_ascii_whitespace();
+        let val_start = start + pat.len();
+        if preceded_by_ws {
+            if let Some(&quote) = bytes.get(val_start) {
+                if quote == b'"' || quote == b'\'' {
+                    let rest = &tag[val_start + 1..];
+                    if let Some(end) = rest.find(quote as char) {
+                        return Some(rest[..end].to_string());
+                    }
+                }
+            }
         }
+        search_from = val_start;
     }
-    let single_pat = format!("{attr_name}='");
-    if let Some(start) = tag.find(&single_pat) {
-        let rest = &tag[start + single_pat.len()..];
-        if let Some(end) = rest.find('\'') {
-            return Some(rest[..end].to_string());
-        }
-    }
+
     None
 }
 
 fn extract_first_tag_text(block: &str, tag: &str) -> Option<String> {
-    let open = format!("<{tag}");
     let close = format!("</{tag}>");
-    let start = block.find(&open)?;
-    let gt = block[start..].find('>')?;
-    let content_start = start + gt + 1;
-    let end = block[content_start..].find(&close)?;
-    Some(unescape_xml(&block[content_start..content_start + end]))
+    let mut pos = 0;
+    while let Some((_, rel_end, is_self_closing)) = find_xml_open_tag(&block[pos..], tag) {
+        let content_start = pos + rel_end;
+        if is_self_closing {
+            pos = content_start;
+            continue;
+        }
+        let end = block[content_start..].find(&close)?;
+        return Some(unescape_xml(&block[content_start..content_start + end]));
+    }
+    None
 }
 
 fn unescape_xml(input: &str) -> String {
@@ -888,25 +1039,33 @@ fn inspect_image_file(
     let within_byte_budget = target.size_bytes <= IMAGE_MAX_RAW_BYTES;
 
     if let (Some(mime), true) = (direct_mime, within_byte_budget) {
-        if let Ok(bytes) = fs::read(&target.canonical_path) {
-            let needs_downscale = image_dimensions(&bytes)
-                .map(|(w, h)| w > IMAGE_MAX_PIXEL_SIZE || h > IMAGE_MAX_PIXEL_SIZE)
-                .unwrap_or(false);
-            if !needs_downscale {
-                return build_result(
-                    target,
-                    "image",
-                    None,
-                    false,
-                    None,
-                    None,
-                    Some((base64::encode(&bytes), mime)),
-                );
+        if let Ok(file) = fs::File::open(&target.canonical_path) {
+            let mut bytes = Vec::new();
+            if file
+                .take(IMAGE_MAX_RAW_BYTES.saturating_add(1))
+                .read_to_end(&mut bytes)
+                .is_ok()
+                && (bytes.len() as u64) <= IMAGE_MAX_RAW_BYTES
+            {
+                let needs_downscale = image_dimensions(&bytes)
+                    .map(|(w, h)| w > IMAGE_MAX_PIXEL_SIZE || h > IMAGE_MAX_PIXEL_SIZE)
+                    .unwrap_or(false);
+                if !needs_downscale {
+                    return build_result(
+                        target,
+                        "image",
+                        None,
+                        false,
+                        None,
+                        None,
+                        Some((base64::encode(&bytes), mime)),
+                    );
+                }
             }
         }
     }
 
-    // Oversized or non-standard image: downscale via native ImageIO, then Quick Look fallback.
+    // Oversized or non-standard image: downscale via native ImageIO, then bounded Quick Look fallback.
     if let Some(jpeg_bytes) =
         downscale_image_jpeg_native(&target.canonical_path, IMAGE_MAX_PIXEL_SIZE)
     {
@@ -925,26 +1084,27 @@ fn inspect_image_file(
         }
     }
 
-    match thumbnailer.generate_png(&target.canonical_path, IMAGE_MAX_PIXEL_SIZE) {
-        Ok(png_bytes) if !png_bytes.is_empty() => build_result(
+    match generate_bounded_quicklook_png(thumbnailer, &target.canonical_path, IMAGE_MAX_PIXEL_SIZE)
+    {
+        Some(png_bytes) => build_result(
             target,
             "image",
             None,
             false,
             None,
             Some(format!(
-                "Image rendered via Quick Look preview to fit within {IMAGE_MAX_PIXEL_SIZE}px."
+                "Image rendered via Quick Look preview to fit within {IMAGE_MAX_PIXEL_SIZE}px and MCP size budget."
             )),
             Some((base64::encode(&png_bytes), "image/png")),
         ),
-        _ => build_result(
+        None => build_result(
             target,
             "metadata_only",
             None,
             false,
             None,
             Some(
-                "Image exceeds inline size budget and could not be downscaled; inspect via absolutePath."
+                "Image exceeds inline size budget and could not be downscaled within the MCP byte limit; inspect via absolutePath."
                     .to_string(),
             ),
             None,
@@ -1008,7 +1168,53 @@ fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
             i += 2 + seg_len;
         }
     }
+    // WebP: RIFF....WEBP followed by VP8X, VP8 , or VP8L chunk
+    if bytes.len() >= 20 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        match &bytes[12..16] {
+            b"VP8X" if bytes.len() >= 30 => {
+                let w = 1 + u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]);
+                let h = 1 + u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]);
+                return Some((w, h));
+            }
+            b"VP8 " if bytes.len() >= 30 && &bytes[23..26] == b"\x9d\x01\x2a" => {
+                let w = (u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3FFF) as u32;
+                let h = (u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3FFF) as u32;
+                return Some((w, h));
+            }
+            b"VP8L" if bytes.len() >= 25 && bytes[20] == 0x2F => {
+                let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+                let w = (bits & 0x3FFF) + 1;
+                let h = ((bits >> 14) & 0x3FFF) + 1;
+                return Some((w, h));
+            }
+            _ => {}
+        }
+    }
     None
+}
+
+fn trim_incomplete_utf8_tail(raw: &mut Vec<u8>) {
+    // Drop trailing bytes of an incomplete multi-byte UTF-8 sequence split by a byte cap.
+    let len = raw.len();
+    for back in 1..=3.min(len) {
+        let byte = raw[len - back];
+        if byte < 0x80 {
+            return;
+        }
+        if (byte & 0xC0) == 0xC0 {
+            let expected_len = if byte >= 0xF0 {
+                4
+            } else if byte >= 0xE0 {
+                3
+            } else {
+                2
+            };
+            if back < expected_len {
+                raw.truncate(len - back);
+            }
+            return;
+        }
+    }
 }
 
 fn inspect_text_file(target: &ResolvedTarget, max_chars: usize) -> ToolCallResult {
@@ -1026,19 +1232,30 @@ fn inspect_text_file(target: &ResolvedTarget, max_chars: usize) -> ToolCallResul
     let hit_byte_cap = raw.len() as u64 > read_limit;
     if hit_byte_cap {
         raw.truncate(read_limit as usize);
+        trim_incomplete_utf8_tail(&mut raw);
     }
 
     let decoded = String::from_utf8_lossy(&raw);
-    let (text, mut truncated, total_chars) = truncate_chars(&decoded, max_chars);
+    let (text, mut truncated, decoded_chars) = truncate_chars(&decoded, max_chars);
     if hit_byte_cap {
         truncated = true;
     }
 
+    let total_chars = if hit_byte_cap {
+        None
+    } else {
+        Some(decoded_chars)
+    };
+
     let note = if truncated {
-        Some(format!(
-            "Text truncated to {max_chars} characters (original length: {total_chars}{} characters).",
-            if hit_byte_cap { "+" } else { "" }
-        ))
+        Some(match total_chars {
+            Some(total) => format!(
+                "Text truncated to {max_chars} characters (original length: {total} characters)."
+            ),
+            None => format!(
+                "Text truncated to {max_chars} characters (file exceeded inline read cap)."
+            ),
+        })
     } else {
         None
     };
@@ -1048,7 +1265,7 @@ fn inspect_text_file(target: &ResolvedTarget, max_chars: usize) -> ToolCallResul
         "text",
         Some(text),
         truncated,
-        Some(total_chars),
+        total_chars,
         note,
         None,
     )
@@ -1144,54 +1361,6 @@ fn is_text_extension(ext: Option<&str>, mime_type: &str) -> bool {
         || mime_type == "image/svg+xml"
 }
 
-fn detect_inspect_mime_and_kind(filename: &str) -> (&'static str, AssetKind) {
-    match extension_lower(filename).as_deref() {
-        Some("png") => ("image/png", AssetKind::Image),
-        Some("jpg" | "jpeg") => ("image/jpeg", AssetKind::Image),
-        Some("gif") => ("image/gif", AssetKind::Image),
-        Some("webp") => ("image/webp", AssetKind::Image),
-        Some("svg") => ("image/svg+xml", AssetKind::Image),
-        Some("bmp") => ("image/bmp", AssetKind::Image),
-        Some("heic") => ("image/heic", AssetKind::Image),
-        Some("tif" | "tiff") => ("image/tiff", AssetKind::Image),
-        Some("avif") => ("image/avif", AssetKind::Image),
-        Some("pdf") => ("application/pdf", AssetKind::Pdf),
-        Some("mp3") => ("audio/mpeg", AssetKind::Audio),
-        Some("wav") => ("audio/wav", AssetKind::Audio),
-        Some("m4a") => ("audio/mp4", AssetKind::Audio),
-        Some("aac") => ("audio/aac", AssetKind::Audio),
-        Some("ogg") => ("audio/ogg", AssetKind::Audio),
-        Some("flac") => ("audio/flac", AssetKind::Audio),
-        Some("aif" | "aiff") => ("audio/aiff", AssetKind::Audio),
-        Some("opus") => ("audio/opus", AssetKind::Audio),
-        Some("txt") => ("text/plain", AssetKind::Other),
-        Some("md" | "markdown") => ("text/markdown", AssetKind::Other),
-        Some("csv") => ("text/csv", AssetKind::Other),
-        Some("tsv") => ("text/tab-separated-values", AssetKind::Other),
-        Some("json") => ("application/json", AssetKind::Other),
-        Some("html" | "htm") => ("text/html", AssetKind::Other),
-        Some("xml") => ("application/xml", AssetKind::Other),
-        Some("doc") => ("application/msword", AssetKind::Office),
-        Some("docx") => (
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            AssetKind::Office,
-        ),
-        Some("xls") => ("application/vnd.ms-excel", AssetKind::Office),
-        Some("xlsx") => (
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            AssetKind::Office,
-        ),
-        Some("ppt") => ("application/vnd.ms-powerpoint", AssetKind::Office),
-        Some("pptx") => (
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-            AssetKind::Office,
-        ),
-        Some("rtf") => ("application/rtf", AssetKind::Other),
-        Some("zip") => ("application/zip", AssetKind::Other),
-        _ => ("application/octet-stream", AssetKind::Other),
-    }
-}
-
 fn suggest_title(filename: &str) -> String {
     let stem = Path::new(filename)
         .file_stem()
@@ -1208,6 +1377,7 @@ fn suggest_title(filename: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
@@ -2058,5 +2228,203 @@ mod tests {
             .unwrap_or("")
             .to_lowercase()
             .contains("unavailable"));
+    }
+
+    #[test]
+    fn pdf_fallback_ignores_binary_bt_et_garbage_and_preserves_utf8_and_scanned_preview() {
+        let temp = TempDir::new().expect("tempdir");
+        let vault = Vault::create(&temp.path().join("ScannedPdfVault")).expect("create vault");
+
+        // 1. Binary stream with incidental BT/(...)/ET and no Tj/TJ operator must NOT extract garbage
+        let garbage_pdf = vault.inbox_dir().join("scanned_garbage.pdf");
+        let mut fake_scanned = build_minimal_pdf(&[]);
+        // Append binary-like bytes with incidental BT (long garbage string...) ET
+        fake_scanned.extend_from_slice(
+            b"\n% binary stream noise: XBT(this is 60+ chars of incidental binary garbage without Tj operator!!!)ET\n",
+        );
+        fake_scanned.extend_from_slice(
+            b"\nBT (\x01\x02\x03\x04\x05\x06\x07\x08\x01\x02\x03\x04\x05\x06\x07\x08) Tj ET\n",
+        );
+        fs::write(&garbage_pdf, &fake_scanned).expect("write scanned pdf");
+
+        assert!(
+            extract_pdf_text_fallback(&garbage_pdf).is_none(),
+            "fallback must ignore non-Tj and control-dominated BT..ET sequences"
+        );
+
+        let thumb = Arc::new(FakeThumbnailer::returning_png());
+        let mut server = McpServer::new(vault).with_thumbnailer(thumb);
+        let res = server
+            .handle_line(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "inspect_item",
+                        "arguments": { "relative_path": "scanned_garbage.pdf" }
+                    }
+                })
+                .to_string(),
+            )
+            .expect("resp")
+            .result
+            .expect("result");
+        assert_eq!(res["isError"], false);
+        let content = res["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2, "scanned PDF must still attach Quick Look preview");
+        let meta: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(meta["extractionMode"], "quicklook_preview");
+        assert_eq!(meta["previewIncluded"], true);
+
+        // 2. Valid UTF-8 text inside BT ... (...) Tj ... ET decodes without Latin-1 mojibake
+        let utf8_pdf = temp.path().join("utf8_fallback.pdf");
+        fs::write(
+            &utf8_pdf,
+            "BT /F1 12 Tf (Café — Rainy Day ☀️) Tj ET".as_bytes(),
+        )
+        .expect("write utf8 pdf");
+        let extracted = extract_pdf_text_fallback(&utf8_pdf).expect("extract utf8");
+        assert_eq!(extracted, "Café — Rainy Day ☀️");
+    }
+
+    #[test]
+    fn ooxml_extraction_enforces_cumulative_byte_budget_and_early_char_exit() {
+        let temp = TempDir::new().expect("tempdir");
+        let pptx_path = temp.path().join("many_slides.pptx");
+        let slide_body = "A".repeat(400);
+        let mut entries: Vec<(String, String)> = Vec::new();
+        for i in 1..=20 {
+            entries.push((
+                format!("ppt/slides/slide{i}.xml"),
+                format!("<p:sld><a:p><a:t>Slide{i}:{slide_body}</a:t></a:p></p:sld>"),
+            ));
+        }
+        let refs: Vec<(&str, &str)> = entries
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        write_zip_entries(&pptx_path, &refs);
+
+        // Cumulative byte budget stops reading once budget is exhausted
+        let limited_bytes = extract_ooxml_text_with_budget(&pptx_path, "pptx", 100_000, 1200)
+            .expect("extract with byte budget");
+        assert!(limited_bytes.contains("--- Slide 1 ---"));
+        assert!(
+            !limited_bytes.contains("--- Slide 10 ---"),
+            "cumulative byte budget must stop reading later slides"
+        );
+
+        // Early exit at max_chars stops reading once enough chars are accumulated
+        let limited_chars = extract_ooxml_text_with_budget(&pptx_path, "pptx", 600, 1024 * 1024)
+            .expect("extract with char budget");
+        assert!(limited_chars.contains("--- Slide 1 ---"));
+        assert!(
+            !limited_chars.contains("--- Slide 10 ---"),
+            "char budget must stop iterating slides early"
+        );
+    }
+
+    #[test]
+    fn xlsx_parser_respects_attr_whitespace_tag_delimiters_and_self_closing_tags() {
+        let shared = parse_xlsx_shared_strings(
+            r#"<sst><si><t>Raindrop</t></si><si/><si><t>Sunshine</t></si></sst>"#,
+        );
+        assert_eq!(shared, vec!["Raindrop", "", "Sunshine"]);
+
+        let sheet_xml = r#"
+            <worksheet>
+                <cols><col min="1" max="1" width="12"/></cols>
+                <sheetData>
+                    <row r="1"/>
+                    <row r="2">
+                        <c format="1" t="s"><v/><v>0</v></c>
+                        <c ext="x" t="s"><v>2</v></c>
+                        <c r="C2"><v>42</v></c>
+                    </row>
+                </sheetData>
+            </worksheet>
+        "#;
+        let extracted = extract_xlsx_sheet(sheet_xml, &shared);
+        assert_eq!(extracted, "Raindrop\tSunshine\t42");
+    }
+
+    #[test]
+    fn webp_dimensions_and_quicklook_png_byte_budget_are_enforced() {
+        // VP8X: 2000 x 1500
+        let mut vp8x = vec![0u8; 30];
+        vp8x[0..4].copy_from_slice(b"RIFF");
+        vp8x[8..12].copy_from_slice(b"WEBP");
+        vp8x[12..16].copy_from_slice(b"VP8X");
+        let w_m1 = (2000u32 - 1).to_le_bytes();
+        let h_m1 = (1500u32 - 1).to_le_bytes();
+        vp8x[24..27].copy_from_slice(&w_m1[0..3]);
+        vp8x[27..30].copy_from_slice(&h_m1[0..3]);
+        assert_eq!(image_dimensions(&vp8x), Some((2000, 1500)));
+
+        // VP8L: 1600 x 900
+        let mut vp8l = vec![0u8; 25];
+        vp8l[0..4].copy_from_slice(b"RIFF");
+        vp8l[8..12].copy_from_slice(b"WEBP");
+        vp8l[12..16].copy_from_slice(b"VP8L");
+        vp8l[20] = 0x2F;
+        let packed: u32 = (1600 - 1) | ((900 - 1) << 14);
+        vp8l[21..25].copy_from_slice(&packed.to_le_bytes());
+        assert_eq!(image_dimensions(&vp8l), Some((1600, 900)));
+
+        // VP8 lossy: 1400 x 800
+        let mut vp8 = vec![0u8; 30];
+        vp8[0..4].copy_from_slice(b"RIFF");
+        vp8[8..12].copy_from_slice(b"WEBP");
+        vp8[12..16].copy_from_slice(b"VP8 ");
+        vp8[23..26].copy_from_slice(b"\x9d\x01\x2a");
+        vp8[26..28].copy_from_slice(&1400u16.to_le_bytes());
+        vp8[28..30].copy_from_slice(&800u16.to_le_bytes());
+        assert_eq!(image_dimensions(&vp8), Some((1400, 800)));
+
+        // Quick Look PNG exceeding IMAGE_MAX_RAW_BYTES at 1280px must retry smaller size or degrade to metadata_only
+        struct SizeAwareThumbnailer {
+            calls: Mutex<Vec<u32>>,
+            always_huge: bool,
+        }
+        impl QuickLookThumbnailer for SizeAwareThumbnailer {
+            fn generate_png(
+                &self,
+                _path: &Path,
+                max_pixel_size: u32,
+            ) -> Result<Vec<u8>, ThumbnailError> {
+                self.calls.lock().unwrap().push(max_pixel_size);
+                if self.always_huge || max_pixel_size > 800 {
+                    Ok(vec![0u8; (IMAGE_MAX_RAW_BYTES as usize) + 1024])
+                } else {
+                    Ok(FAKE_PREVIEW_PNG.to_vec())
+                }
+            }
+        }
+
+        let temp = TempDir::new().expect("tempdir");
+        let dummy = temp.path().join("x.doc");
+        fs::write(&dummy, b"doc").expect("write");
+
+        let retry_thumb = SizeAwareThumbnailer {
+            calls: Mutex::new(Vec::new()),
+            always_huge: false,
+        };
+        let bounded = generate_bounded_quicklook_png(&retry_thumb, &dummy, 1280);
+        assert_eq!(bounded.as_deref(), Some(FAKE_PREVIEW_PNG));
+        assert_eq!(*retry_thumb.calls.lock().unwrap(), vec![1280, 800]);
+
+        let huge_thumb = SizeAwareThumbnailer {
+            calls: Mutex::new(Vec::new()),
+            always_huge: true,
+        };
+        assert!(generate_bounded_quicklook_png(&huge_thumb, &dummy, 1280).is_none());
+        assert_eq!(*huge_thumb.calls.lock().unwrap(), vec![1280, 800, 512]);
+
+        // UTF-8 tail trimming drops incomplete multi-byte character
+        let mut raw = "hello 🌍".as_bytes().to_vec();
+        raw.truncate(raw.len() - 2); // split 4-byte emoji
+        trim_incomplete_utf8_tail(&mut raw);
+        assert_eq!(std::str::from_utf8(&raw).unwrap(), "hello ");
     }
 }

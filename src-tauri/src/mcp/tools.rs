@@ -28,29 +28,30 @@ pub fn call_tool_with_thumbnailer(
     name: &str,
     arguments: Value,
 ) -> ToolCallResult {
-    if name == "get_vault_overview" {
-        return overview::handle_get_vault_overview(vault);
+    match name {
+        "get_vault_overview" => overview::handle_get_vault_overview(vault, arguments),
+        "inspect_item" => inspect::handle_inspect_item(vault, thumbnailer, arguments),
+        "file_inbox_items" | "trash_inbox_items" => {
+            inbox_triage::try_call_tool(vault, name, &arguments)
+                .unwrap_or_else(|| ToolCallResult::error(format!("Unknown tool: {name}")))
+        }
+        "create_lesson" => lessons::handle_create_lesson(vault, arguments),
+        "update_lesson" => lessons::handle_update_lesson(vault, arguments),
+        "create_theme" | "update_theme" | "rename_tag" => {
+            taxonomy::call_tool(vault, name, arguments)
+                .unwrap_or_else(|| ToolCallResult::error(format!("Unknown tool: {name}")))
+        }
+        "save_generated_file_asset"
+        | "import_files_to_vault"
+        | "add_to_inbox"
+        | "create_text_asset"
+        | "update_asset"
+        | "manage_asset_group" => assets::call_tool(vault, name, arguments)
+            .unwrap_or_else(|| ToolCallResult::error(format!("Unknown tool: {name}"))),
+        "search_vault" | "get_lesson" | "get_asset" | "list_inbox" => {
+            search::call_tool(vault, name, arguments)
+                .unwrap_or_else(|| ToolCallResult::error(format!("Unknown tool: {name}")))
+        }
+        _ => ToolCallResult::error(format!("Unknown tool: {name}")),
     }
-    if name == "inspect_item" {
-        return inspect::handle_inspect_item(vault, thumbnailer, arguments);
-    }
-    if let Some(result) = inbox_triage::try_call_tool(vault, name, &arguments) {
-        return result;
-    }
-    if name == "create_lesson" {
-        return lessons::handle_create_lesson(vault, arguments);
-    }
-    if name == "update_lesson" {
-        return lessons::handle_update_lesson(vault, arguments);
-    }
-    if let Some(result) = taxonomy::call_tool(vault, name, arguments.clone()) {
-        return result;
-    }
-    if let Some(result) = assets::call_tool(vault, name, arguments.clone()) {
-        return result;
-    }
-    if let Some(result) = search::call_tool(vault, name, arguments) {
-        return result;
-    }
-    ToolCallResult::error(format!("Unknown tool: {name}"))
 }

@@ -771,4 +771,46 @@ mod tests {
         assert!(keep_file.is_file());
         assert!(outside_file.is_file());
     }
+
+    #[test]
+    fn file_inbox_items_rejects_unknown_theme_id_even_when_group_id_is_provided() {
+        let temp = TempDir::new().expect("tempdir");
+        let mut vault = Vault::create(&temp.path().join("GroupThemeCheckVault")).expect("create");
+        let group = vault
+            .create_asset_group(crate::vault::CreateAssetGroupInput {
+                title: Some("Existing Pack".to_string()),
+                ..Default::default()
+            })
+            .expect("create asset group");
+        let inbox_file = vault.inbox_dir().join("sheet.pdf");
+        fs::write(&inbox_file, b"%PDF-1.4 sheet").expect("write inbox file");
+
+        let (server, responses) = run_session(
+            vault,
+            &[json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "file_inbox_items",
+                    "arguments": {
+                        "relative_paths": ["sheet.pdf"],
+                        "group_id": group.id,
+                        "theme_ids": ["nonexistent-theme-id"]
+                    }
+                }
+            })],
+        );
+
+        assert_eq!(responses[0]["result"]["isError"], true);
+        assert!(inbox_file.is_file(), "inbox file must remain untouched");
+        assert!(
+            server
+                .vault()
+                .list_assets(crate::vault::ListAssetsInput::default())
+                .expect("list assets")
+                .is_empty(),
+            "no asset should be created"
+        );
+    }
 }

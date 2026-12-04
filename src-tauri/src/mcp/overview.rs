@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::mcp::protocol::{
     JsonRpcError, ResourceContents, ResourceDefinition, ToolAnnotations, ToolCallResult,
@@ -108,7 +108,14 @@ pub fn overview_tool_definition() -> ToolDefinition {
     }
 }
 
-pub fn handle_get_vault_overview(vault: &Vault) -> ToolCallResult {
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetVaultOverviewArgs {}
+
+pub fn handle_get_vault_overview(vault: &Vault, arguments: Value) -> ToolCallResult {
+    if let Err(err) = serde_json::from_value::<GetVaultOverviewArgs>(arguments) {
+        return ToolCallResult::error(format!("Invalid get_vault_overview arguments: {err}"));
+    }
     match build_vault_overview(vault) {
         Ok(overview) => ToolCallResult::json(&overview),
         Err(err) => ToolCallResult::error(format!("Failed to load Vault overview: {err}")),

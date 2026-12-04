@@ -169,10 +169,9 @@ impl Vault {
         if let Some(ref lid) = lesson_id {
             let _ = self.get_lesson(lid)?;
         }
+        ensure_themes_exist(&self.conn, &unique_theme_ids)?;
         if let Some(ref gid) = group_id {
             let _ = self.get_asset_group(gid)?;
-        } else {
-            ensure_themes_exist(&self.conn, &unique_theme_ids)?;
         }
 
         let is_single = resolved_sources.len() == 1;

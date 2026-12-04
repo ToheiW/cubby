@@ -283,6 +283,7 @@ void lv_ql_free_buffer(uint8_t *data) {
 
 int32_t lv_pdf_extract_text(
     const char *path_utf8,
+    size_t max_chars,
     uint8_t **out_data,
     size_t *out_len
 ) {
@@ -319,6 +320,9 @@ int32_t lv_pdf_extract_text(
                     [combined appendString:@"\n\n"];
                 }
                 [combined appendString:pageText];
+            }
+            if (max_chars > 0 && combined.length > max_chars) {
+                break;
             }
         }
 

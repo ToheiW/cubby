@@ -169,7 +169,9 @@ impl Vault {
 
     pub fn rename_tag(&mut self, tag_id: &str, new_name: &str) -> Result<Tag, VaultError> {
         let normalized = normalize_tag_name(new_name)?;
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
         let existing: Option<Tag> = tx
             .query_row(

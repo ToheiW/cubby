@@ -446,7 +446,7 @@ fn mcp_e2e_inbox_triage_workflow_and_live_db_watcher_coexistence() {
         &mut server,
         10,
         "get_asset",
-        json!({ "group_id": group_id }),
+        json!({ "id": group_id }),
     ));
     assert_eq!(group_detail["entityType"], "asset_group");
     assert_eq!(group_detail["title"], "Cloud Craft Kit");

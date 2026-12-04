@@ -39,21 +39,57 @@ pub fn encode(input: &[u8]) -> String {
 }
 
 pub fn decode(input: &str) -> Result<Vec<u8>, String> {
-    let cleaned: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
+    decode_with_limit(input, usize::MAX)
+}
 
-    if cleaned.is_empty() {
+pub fn decode_with_limit(input: &str, max_decoded_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut non_ws_len = 0usize;
+    let mut last_two = [0u8; 2];
+    for byte in input.bytes() {
+        if !byte.is_ascii_whitespace() {
+            last_two[0] = last_two[1];
+            last_two[1] = byte;
+            non_ws_len += 1;
+        }
+    }
+
+    if non_ws_len == 0 {
         return Ok(Vec::new());
     }
-    if cleaned.len() % 4 != 0 {
+    if non_ws_len % 4 != 0 {
         return Err("Invalid base64 length".to_string());
     }
 
-    let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
-    for (chunk_idx, chunk) in cleaned.chunks_exact(4).enumerate() {
-        let is_last = (chunk_idx + 1) * 4 == cleaned.len();
+    let padding = match last_two {
+        [b'=', b'='] => 2,
+        [_, b'='] => 1,
+        _ => 0,
+    };
+    let decoded_len = (non_ws_len / 4) * 3 - padding;
+    if decoded_len > max_decoded_bytes {
+        return Err(format!(
+            "Base64 payload decodes to {decoded_len} bytes, exceeding the maximum allowed size of {max_decoded_bytes} bytes."
+        ));
+    }
+
+    let mut out = Vec::with_capacity(decoded_len);
+    let mut chunk = [0u8; 4];
+    let mut chunk_pos = 0usize;
+    let mut processed = 0usize;
+
+    for byte in input.bytes() {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        chunk[chunk_pos] = byte;
+        chunk_pos += 1;
+        if chunk_pos < 4 {
+            continue;
+        }
+        chunk_pos = 0;
+        processed += 4;
+        let is_last = processed == non_ws_len;
+
         let a = decode_val(chunk[0])?;
         let b = decode_val(chunk[1])?;
         let pad2 = chunk[2] == b'=';
@@ -89,5 +125,30 @@ fn decode_val(byte: u8) -> Result<u8, String> {
         b'+' => Ok(62),
         b'/' => Ok(63),
         _ => Err(format!("Invalid base64 byte: 0x{byte:02x}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_with_limit_enforces_byte_budget_and_roundtrips() {
+        let data = b"hello world!";
+        let encoded = encode(data);
+        assert_eq!(
+            decode_with_limit(&encoded, data.len()).expect("at exact limit"),
+            data
+        );
+        let err = decode_with_limit(&encoded, data.len() - 1).expect_err("over limit");
+        assert!(err.contains("exceeding the maximum allowed size"));
+
+        // Whitespace and padding handled cleanly
+        let padded = encode(b"ab");
+        assert_eq!(
+            decode_with_limit(&format!("  {padded}\n"), 2).expect("padded exact"),
+            b"ab"
+        );
+        assert!(decode_with_limit(&padded, 1).is_err());
     }
 }

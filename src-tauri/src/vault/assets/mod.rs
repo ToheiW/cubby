@@ -24,7 +24,8 @@ use crate::vault::lessons::{dedup_ids, escape_like_pattern};
 use crate::vault::tags::{prune_orphan_tags, upsert_tag_in_tx};
 use crate::vault::{LessonDetail, LessonSummary, NavSelection, Tag, Vault, VaultError};
 
-pub(super) use import::{detect_mime_and_kind, move_file_across_dirs, split_filename};
+pub(crate) use import::detect_mime_and_kind;
+pub(super) use import::{move_file_across_dirs, split_filename};
 pub use import::{
     CreateFileAssetFromBytesInput, ImportAssetsResult, ImportFileAssetsInput,
     MAX_GENERATED_ASSET_BYTES,
@@ -540,7 +541,9 @@ impl Vault {
 
         let unique_theme_ids = dedup_ids(&input.theme_ids);
 
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if input.group_id.is_none() {
             ensure_themes_exist(&tx, &unique_theme_ids)?;
         }
@@ -954,7 +957,9 @@ impl Vault {
         let unique_theme_ids = dedup_ids(theme_ids);
         let now = Utc::now().to_rfc3339();
 
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         ensure_themes_exist(&tx, &unique_theme_ids)?;
         tx.execute(
             "DELETE FROM asset_themes WHERE asset_id = ?1",
@@ -1019,7 +1024,9 @@ impl Vault {
         }
 
         let now = Utc::now().to_rfc3339();
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
         for asset_id in &unique_asset_ids {
             let existing_group_id: Option<Option<String>> = tx
@@ -1150,7 +1157,9 @@ impl Vault {
         };
 
         let now = Utc::now().to_rfc3339();
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut next_sort: i64 = tx.query_row(
             "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM lesson_assets WHERE lesson_id = ?1",
             params![lesson_id],
@@ -1191,7 +1200,9 @@ impl Vault {
         let existing_lesson = self.get_lesson(lesson_id)?;
         let now = Utc::now().to_rfc3339();
 
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute(
             "DELETE FROM lesson_assets WHERE lesson_id = ?1 AND asset_id = ?2",
             params![lesson_id, asset_id],
@@ -1227,7 +1238,9 @@ impl Vault {
         }
 
         let now = Utc::now().to_rfc3339();
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM assets WHERE id = ?1", params![asset_id])?;
         prune_orphan_tags(&tx)?;
         touch_lessons(&tx, &existing.lesson_ids, &now)?;

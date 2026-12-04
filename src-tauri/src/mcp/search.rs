@@ -753,12 +753,7 @@ fn get_asset_tool_definition() -> ToolDefinition {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GetAssetArgs {
-    #[serde(default)]
-    id: Option<String>,
-    #[serde(default)]
-    asset_id: Option<String>,
-    #[serde(default)]
-    group_id: Option<String>,
+    id: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -834,12 +829,7 @@ fn handle_get_asset(vault: &Vault, arguments: Value) -> ToolCallResult {
         Err(err) => return ToolCallResult::error(format!("Invalid get_asset arguments: {err}")),
     };
 
-    let raw_id = args
-        .id
-        .or(args.asset_id)
-        .or(args.group_id)
-        .unwrap_or_default();
-    let id = raw_id.trim();
+    let id = args.id.trim();
     if id.is_empty() {
         return ToolCallResult::error("id cannot be empty.");
     }

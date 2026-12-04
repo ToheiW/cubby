@@ -63,7 +63,7 @@ pub(in crate::vault) fn split_filename(filename: &str) -> (&str, Option<&str>) {
     (filename, None)
 }
 
-pub(in crate::vault) fn detect_mime_and_kind(filename: &str) -> (&'static str, AssetKind) {
+pub(crate) fn detect_mime_and_kind(filename: &str) -> (&'static str, AssetKind) {
     let ext = Path::new(filename)
         .extension()
         .and_then(|e| e.to_str())
@@ -91,7 +91,9 @@ pub(in crate::vault) fn detect_mime_and_kind(filename: &str) -> (&'static str, A
         Some("txt") => ("text/plain", AssetKind::Other),
         Some("md" | "markdown") => ("text/markdown", AssetKind::Other),
         Some("csv") => ("text/csv", AssetKind::Other),
+        Some("tsv") => ("text/tab-separated-values", AssetKind::Other),
         Some("html" | "htm") => ("text/html", AssetKind::Other),
+        Some("xml") => ("application/xml", AssetKind::Other),
         Some("json") => ("application/json", AssetKind::Other),
         Some("doc") => ("application/msword", AssetKind::Office),
         Some("docx") => (
