@@ -49,15 +49,20 @@ pub use snapshot::{AssetPickerInput, AssetPickerResult, VaultSnapshot, VaultSnap
 pub use tags::Tag;
 pub use themes::{CreateThemeInput, Theme, UpdateThemeInput};
 pub use timetable::{
-    AddTimetableSlotItemInput, AddTimetableUnscheduledItemInput, HideTimetableWeekRowInput,
-    MoveTimetableItemInput, ReorderTimetableWeekRowsInput, RestoreTimetableWeekRowInput,
-    SaveScheduleTemplateInput, ScheduleTemplate, ScheduleTemplateRow, ScheduleTemplateRowInput,
-    ScheduleTemplateSlot, ScheduleTemplateSlotInput, SetTimetableDayOffInput,
-    SetTimetableWeekNoteInput, TimetableItemKind, TimetableItemTarget, TimetableLibraryInput,
-    TimetableLibraryResult, TimetablePlacedItem, TimetablePlacementDestination, TimetableSlot,
-    TimetableSnapshot, TimetableWeek, TimetableWeekDay, TimetableWeekRow,
-    ToggleTimetableExtraDayInput, UpdateTimetableSlotInput, UpsertTimetableWeekRowInput,
+    AddTimetableSlotItemInput, AddTimetableUnscheduledItemInput, DeduplicatedPropEntry,
+    HideTimetableWeekRowInput, LessonPrepPlacementSource, LessonPropsEntry,
+    ListTimetableWeeksInput, ListTimetableWeeksResult, MoveTimetableItemInput,
+    ReorderTimetableWeekRowsInput, RestoreTimetableWeekRowInput, SaveScheduleTemplateInput,
+    ScheduleTemplate, ScheduleTemplateRow, ScheduleTemplateRowInput, ScheduleTemplateSlot,
+    ScheduleTemplateSlotInput, SetTimetableDayOffInput, SetTimetableWeekNoteInput,
+    TimetableDayOffSummary, TimetableItemKind, TimetableItemTarget, TimetableLibraryInput,
+    TimetableLibraryResult, TimetableOverviewSummary, TimetablePlacedItem,
+    TimetablePlacementDestination, TimetablePrepBundleEstimate, TimetableSlot, TimetableSnapshot,
+    TimetableWeek, TimetableWeekDay, TimetableWeekPrepSummary, TimetableWeekRow,
+    TimetableWeekSummary, ToggleTimetableExtraDayInput, UpdateTimetableSlotInput,
+    UpsertTimetableWeekRowInput,
 };
+pub(crate) use timetable::{format_iso_date, normalize_week_start_date, weekday_name};
 
 pub const VAULT_DB_FILENAME: &str = "vault.db";
 pub const VAULT_ASSETS_DIRNAME: &str = "assets";

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use chrono::{Duration, NaiveDate, Utc};
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension, Transaction};
 use uuid::Uuid;
 
 use super::slots::load_slot_items_by_slot;
@@ -9,10 +9,15 @@ use super::template::get_schedule_template_with_conn;
 use super::tray::load_unscheduled_items;
 use super::{
     compute_template_fingerprint, date_for_weekday, format_iso_date, normalize_optional_text,
-    normalize_week_start_date, resolve_week_start_date, SetTimetableWeekNoteInput, TimetableSlot,
-    TimetableSnapshot, TimetableWeek, TimetableWeekDay, TimetableWeekRow,
+    normalize_week_start_date, resolve_week_start_date, weekday_name, ListTimetableWeeksInput,
+    ListTimetableWeeksResult, SetTimetableWeekNoteInput, TimetableDayOffSummary,
+    TimetableItemKind, TimetableOverviewSummary, TimetableSlot, TimetableSnapshot, TimetableWeek,
+    TimetableWeekDay, TimetableWeekRow, TimetableWeekSummary,
 };
 use crate::vault::{Vault, VaultError};
+
+const DEFAULT_LIST_WEEKS_LIMIT: usize = 25;
+const MAX_LIST_WEEKS_LIMIT: usize = 100;
 
 pub(super) fn week_has_content(conn: &Connection, week_start_iso: &str) -> Result<bool, VaultError> {
     let has_slot_items: bool = conn.query_row(
@@ -379,10 +384,222 @@ pub(in crate::vault::timetable) fn ensure_week_materialized_in_tx(
 }
 
 impl Vault {
+    pub fn get_timetable_overview_summary(&self) -> Result<TimetableOverviewSummary, VaultError> {
+        let current_monday = resolve_week_start_date(None)?;
+        let planned_week_count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM timetable_weeks",
+            [],
+            |row| row.get(0),
+        )?;
+        let has_schedule_template: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schedule_template_rows)",
+            [],
+            |row| row.get::<_, i64>(0).map(|v| v != 0),
+        )?;
+        Ok(TimetableOverviewSummary {
+            current_week_start_date: format_iso_date(current_monday),
+            planned_week_count: planned_week_count.max(0) as usize,
+            has_schedule_template,
+        })
+    }
+
+    pub fn list_timetable_weeks(
+        &self,
+        input: ListTimetableWeeksInput,
+    ) -> Result<ListTimetableWeeksResult, VaultError> {
+        let from_iso = match input.from_date.as_deref() {
+            Some(raw) => Some(format_iso_date(normalize_week_start_date(raw)?)),
+            None => None,
+        };
+        let to_iso = match input.to_date.as_deref() {
+            Some(raw) => Some(format_iso_date(normalize_week_start_date(raw)?)),
+            None => None,
+        };
+
+        let item_filter = match (input.item_kind, input.item_id) {
+            (None, None) => None,
+            (Some(kind), Some(id)) => {
+                let trimmed = id.trim();
+                if trimmed.is_empty() {
+                    return Err(VaultError::Validation(
+                        "item_id cannot be empty when filtering Timetable Weeks by item."
+                            .to_string(),
+                    ));
+                }
+                Some((kind, trimmed.to_string()))
+            }
+            _ => {
+                return Err(VaultError::Validation(
+                    "Both 'item_kind' and 'item_id' must be provided together when filtering Timetable Weeks by scheduled item."
+                        .to_string(),
+                ));
+            }
+        };
+
+        let limit = match input.limit {
+            Some(0) => {
+                return Err(VaultError::Validation(
+                    "limit must be between 1 and 100.".to_string(),
+                ));
+            }
+            Some(n) if n > MAX_LIST_WEEKS_LIMIT => {
+                return Err(VaultError::Validation(format!(
+                    "limit must be between 1 and {MAX_LIST_WEEKS_LIMIT}, got {n}."
+                )));
+            }
+            Some(n) => n,
+            None => DEFAULT_LIST_WEEKS_LIMIT,
+        };
+
+        let mut clauses: Vec<String> = Vec::new();
+        let mut values: Vec<SqlValue> = Vec::new();
+
+        if let Some(from) = from_iso {
+            values.push(SqlValue::Text(from));
+            clauses.push(format!("w.week_start_date >= ?{}", values.len()));
+        }
+        if let Some(to) = to_iso {
+            values.push(SqlValue::Text(to));
+            clauses.push(format!("w.week_start_date <= ?{}", values.len()));
+        }
+        if let Some((kind, item_id)) = item_filter {
+            let id_col = match kind {
+                TimetableItemKind::Lesson => "lesson_id",
+                TimetableItemKind::Asset => "asset_id",
+                TimetableItemKind::AssetGroup => "asset_group_id",
+            };
+            values.push(SqlValue::Text(kind.as_db_str().to_string()));
+            let kind_idx = values.len();
+            values.push(SqlValue::Text(item_id));
+            let id_idx = values.len();
+            clauses.push(format!(
+                "(EXISTS (
+                    SELECT 1 FROM timetable_slot_items si
+                    WHERE si.week_start_date = w.week_start_date
+                      AND si.item_kind = ?{kind_idx}
+                      AND si.{id_col} = ?{id_idx}
+                ) OR EXISTS (
+                    SELECT 1 FROM timetable_unscheduled_items ui
+                    WHERE ui.week_start_date = w.week_start_date
+                      AND ui.item_kind = ?{kind_idx}
+                      AND ui.{id_col} = ?{id_idx}
+                ))"
+            ));
+        }
+
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", clauses.join(" AND "))
+        };
+
+        let count_sql = format!("SELECT COUNT(*) FROM timetable_weeks w {where_sql}");
+        let total_count: i64 =
+            self.conn
+                .query_row(&count_sql, params_from_iter(values.iter()), |row| {
+                    row.get(0)
+                })?;
+
+        let mut query_values = values;
+        query_values.push(SqlValue::Integer(limit as i64));
+        let limit_idx = query_values.len();
+
+        let list_sql = format!(
+            "SELECT
+                w.week_start_date,
+                w.note,
+                w.updated_at,
+                (SELECT COUNT(*) FROM timetable_slot_items si WHERE si.week_start_date = w.week_start_date) AS scheduled_count,
+                (SELECT COUNT(*) FROM timetable_unscheduled_items ui WHERE ui.week_start_date = w.week_start_date) AS unscheduled_count
+             FROM timetable_weeks w
+             {where_sql}
+             ORDER BY w.week_start_date DESC
+             LIMIT ?{limit_idx}"
+        );
+
+        struct RawWeekSummary {
+            week_start_date: String,
+            note: Option<String>,
+            updated_at: String,
+            scheduled_item_count: usize,
+            unscheduled_item_count: usize,
+        }
+
+        let raw_weeks: Vec<RawWeekSummary> = {
+            let mut stmt = self.conn.prepare(&list_sql)?;
+            let mapped = stmt.query_map(params_from_iter(query_values.iter()), |row| {
+                let scheduled: i64 = row.get(3)?;
+                let unscheduled: i64 = row.get(4)?;
+                Ok(RawWeekSummary {
+                    week_start_date: row.get(0)?,
+                    note: row.get(1)?,
+                    updated_at: row.get(2)?,
+                    scheduled_item_count: scheduled.max(0) as usize,
+                    unscheduled_item_count: unscheduled.max(0) as usize,
+                })
+            })?;
+            mapped.collect::<Result<Vec<_>, _>>()?
+        };
+
+        let mut day_off_stmt = self.conn.prepare(
+            "SELECT weekday, day_off_reason
+             FROM timetable_week_days
+             WHERE week_start_date = ?1 AND is_day_off = 1
+             ORDER BY weekday ASC",
+        )?;
+
+        let mut weeks = Vec::with_capacity(raw_weeks.len());
+        for raw in raw_weeks {
+            let monday = normalize_week_start_date(&raw.week_start_date)?;
+            let days_off: Vec<TimetableDayOffSummary> = day_off_stmt
+                .query_map(params![&raw.week_start_date], |row| {
+                    let weekday: u8 = row.get(0)?;
+                    let reason: Option<String> = row.get(1)?;
+                    Ok(TimetableDayOffSummary {
+                        weekday,
+                        day_name: weekday_name(weekday).to_string(),
+                        date: date_for_weekday(monday, weekday),
+                        reason,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+
+            weeks.push(TimetableWeekSummary {
+                week_start_date: raw.week_start_date,
+                note: raw.note,
+                scheduled_item_count: raw.scheduled_item_count,
+                unscheduled_item_count: raw.unscheduled_item_count,
+                days_off,
+                updated_at: raw.updated_at,
+            });
+        }
+
+        Ok(ListTimetableWeeksResult {
+            weeks,
+            total_count: total_count.max(0) as usize,
+        })
+    }
+
     pub fn get_timetable_week(&self, week_start_date: &str) -> Result<TimetableWeek, VaultError> {
         let monday = normalize_week_start_date(week_start_date)?;
         let (week, _) = load_timetable_week_with_meta(self, monday)?;
         Ok(week)
+    }
+
+    pub fn get_timetable_week_with_template_differs(
+        &self,
+        week_start_date: Option<&str>,
+    ) -> Result<(TimetableWeek, bool), VaultError> {
+        let monday = resolve_week_start_date(week_start_date)?;
+        let (week, stored_fingerprint) = load_timetable_week_with_meta(self, monday)?;
+        let template_differs = if week.is_materialized {
+            let template = get_schedule_template_with_conn(&self.conn)?;
+            let current_fingerprint = compute_template_fingerprint(&template);
+            stored_fingerprint.as_deref() != Some(current_fingerprint.as_str())
+        } else {
+            false
+        };
+        Ok((week, template_differs))
     }
 
     pub fn set_timetable_week_note(

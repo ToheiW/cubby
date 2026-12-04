@@ -5,7 +5,7 @@ use crate::mcp::protocol::{
     JsonRpcError, ResourceContents, ResourceDefinition, ToolAnnotations, ToolCallResult,
     ToolDefinition,
 };
-use crate::vault::{Vault, VaultError};
+use crate::vault::{TimetableOverviewSummary, Vault, VaultError};
 
 pub const VAULT_OVERVIEW_URI: &str = "vault://overview";
 
@@ -35,6 +35,7 @@ pub struct VaultOverview {
     pub inbox_count: usize,
     pub themes: Vec<OverviewTheme>,
     pub tags: Vec<OverviewTag>,
+    pub timetable: TimetableOverviewSummary,
 }
 
 pub fn build_vault_overview(vault: &Vault) -> Result<VaultOverview, VaultError> {
@@ -57,6 +58,7 @@ pub fn build_vault_overview(vault: &Vault) -> Result<VaultOverview, VaultError> 
             name: tag.name,
         })
         .collect();
+    let timetable = vault.get_timetable_overview_summary()?;
 
     Ok(VaultOverview {
         name: info.name,
@@ -66,19 +68,26 @@ pub fn build_vault_overview(vault: &Vault) -> Result<VaultOverview, VaultError> 
         inbox_count: info.inbox_count,
         themes,
         tags,
+        timetable,
     })
 }
 
 pub fn list_resources() -> Vec<ResourceDefinition> {
-    vec![ResourceDefinition {
+    let mut resources = vec![ResourceDefinition {
         uri: VAULT_OVERVIEW_URI.to_string(),
         name: "Vault Overview".to_string(),
-        description: "Summary of the active Vault including name, Theme/Lesson/Asset/Inbox counts, all Themes, and all Tags.".to_string(),
+        description: "Summary of the active Vault including name, Theme/Lesson/Asset/Inbox counts, all Themes, all Tags, and a lightweight Timetable summary.".to_string(),
         mime_type: "application/json".to_string(),
-    }]
+    }];
+    resources.extend(crate::mcp::timetable::resource_definitions());
+    resources
 }
 
 pub fn read_resource(vault: &Vault, uri: &str) -> Result<ResourceContents, JsonRpcError> {
+    if let Some(result) = crate::mcp::timetable::read_resource(vault, uri) {
+        return result;
+    }
+
     if uri != VAULT_OVERVIEW_URI {
         return Err(JsonRpcError::resource_not_found(uri));
     }
@@ -98,7 +107,7 @@ pub fn read_resource(vault: &Vault, uri: &str) -> Result<ResourceContents, JsonR
 pub fn overview_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "get_vault_overview".to_string(),
-        description: "Return the active Vault overview: Vault name, item counts (Themes, Lessons, Assets, Inbox), all Themes (id, name, icon, color), and all Tags (id, name). Call this first to learn the curriculum taxonomy before searching or saving.".to_string(),
+        description: "Return the active Vault overview: Vault name, item counts (Themes, Lessons, Assets, Inbox), all Themes (id, name, icon, color), all Tags (id, name), and a lightweight Timetable summary (currentWeekStartDate, plannedWeekCount, hasScheduleTemplate). Call this first to learn the curriculum taxonomy and Timetable state before searching, planning, or saving.".to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {},
