@@ -1076,6 +1076,74 @@ mod tests {
             .map(|g| g["id"].as_str().expect("id"))
             .collect();
         assert_eq!(linked_groups, vec![group_b.id.as_str()]);
+
+        // Verify persisted state over MCP JSON-RPC via get_lesson and search_vault
+        let get_req = json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "get_lesson",
+                "arguments": { "lesson_id": lesson_id }
+            }
+        });
+        let get_resp = server
+            .handle_line(&get_req.to_string())
+            .expect("get_lesson response");
+        let get_val = serde_json::to_value(&get_resp).expect("get val");
+        assert_eq!(get_val["result"]["isError"], false, "get_lesson: {get_val}");
+        let fetched: Value = serde_json::from_str(
+            get_val["result"]["content"][0]["text"]
+                .as_str()
+                .expect("get text"),
+        )
+        .expect("get json");
+        assert_eq!(fetched["id"], lesson_id);
+        assert_eq!(fetched["title"], "Storm & Sunshine Rhythm");
+        assert_eq!(fetched["aimsMarkdown"], "Updated aims with rhythm warm-up");
+        let fetched_props: Vec<&str> = fetched["props"]
+            .as_array()
+            .expect("fetched props")
+            .iter()
+            .map(|p| p["label"].as_str().expect("label"))
+            .collect();
+        assert_eq!(
+            fetched_props,
+            vec!["Scarves", "Bamboo Rainstick", "Thunder Drum"]
+        );
+
+        let search_req = json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "search_vault",
+                "arguments": {
+                    "query": "Bamboo Rainstick",
+                    "entity_types": ["lessons"]
+                }
+            }
+        });
+        let search_resp = server
+            .handle_line(&search_req.to_string())
+            .expect("search_vault response");
+        let search_val = serde_json::to_value(&search_resp).expect("search val");
+        assert_eq!(
+            search_val["result"]["isError"], false,
+            "search_vault: {search_val}"
+        );
+        let search_json: Value = serde_json::from_str(
+            search_val["result"]["content"][0]["text"]
+                .as_str()
+                .expect("search text"),
+        )
+        .expect("search json");
+        let lesson_hits = search_json["lessons"]["items"]
+            .as_array()
+            .expect("lesson hits");
+        assert_eq!(lesson_hits.len(), 1);
+        assert_eq!(lesson_hits[0]["id"], lesson_id);
+        assert_eq!(lesson_hits[0]["title"], "Storm & Sunshine Rhythm");
     }
 
     #[test]
