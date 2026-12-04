@@ -1,4 +1,5 @@
 pub mod cli;
+pub mod inbox_triage;
 pub mod overview;
 pub mod prompts;
 pub mod protocol;
