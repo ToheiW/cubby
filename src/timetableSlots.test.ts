@@ -214,7 +214,7 @@ describe('Timetable — Slot scheduling, freeform notes, in-place inspection & c
       expect(within(getMondayCircleSlot()).getAllByTestId('timetable-item-chip')).toHaveLength(1);
     });
 
-    await user.click(screen.getByRole('button', { name: /previous week/i }));
+    await user.click(screen.getByRole('button', { name: /^previous week$/i }));
     await waitFor(() => {
       expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 15, 2026');
       expect(within(getMondayCircleSlot()).getAllByTestId('timetable-item-chip')).toHaveLength(3);
@@ -441,7 +441,7 @@ describe('Timetable — Slot scheduling, freeform notes, in-place inspection & c
 
     // Reconcile snapshot via week navigation roundtrip (Next -> Previous)
     await user.click(screen.getByRole('button', { name: /next week/i }));
-    await user.click(screen.getByRole('button', { name: /previous week/i }));
+    await user.click(screen.getByRole('button', { name: /^previous week$/i }));
 
     await waitFor(() => {
       const chips = within(getMondaySlot()).getAllByTestId('timetable-item-chip');

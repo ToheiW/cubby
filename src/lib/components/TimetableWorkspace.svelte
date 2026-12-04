@@ -7,11 +7,13 @@
     CalendarPlus,
     ChevronLeft,
     ChevronRight,
+    Copy,
     Eye,
     EyeOff,
     Library,
     Pencil,
     Plus,
+    RefreshCw,
     SlidersHorizontal,
     Sparkles,
     StickyNote,
@@ -235,6 +237,22 @@
     <div class="flex shrink-0 items-center gap-2">
       <button
         type="button"
+        disabled={!timetable.previousWeekHasContent || timetable.isCopyingPreviousWeek}
+        title={timetable.previousWeekHasContent
+          ? 'Copy scheduled items, Slot notes, and Unscheduled Tray items from the previous week'
+          : 'Previous week has no scheduled items, Slot notes, or Unscheduled Tray items to copy'}
+        onclick={() => {
+          closeAllPopovers();
+          void timetable.copyFromPreviousWeek();
+        }}
+        class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <Copy class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+        <span>{timetable.isCopyingPreviousWeek ? 'Copying…' : 'Copy from previous week'}</span>
+      </button>
+
+      <button
+        type="button"
         aria-pressed={timetable.libraryDrawerOpen}
         aria-expanded={timetable.libraryDrawerOpen}
         onclick={() => timetable.toggleLibraryDrawer()}
@@ -307,6 +325,34 @@
           {/if}
         </div>
       {/if}
+    </div>
+  {/if}
+
+  {#if week && timetable.templateDiffers}
+    <div
+      role="status"
+      data-testid="template-differs-banner"
+      class="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-amber-200 bg-amber-50/90 px-6 py-2 text-xs text-amber-950"
+    >
+      <div class="flex min-w-0 items-center gap-2">
+        <span class="font-semibold text-amber-900">Schedule changed</span>
+        <span class="text-amber-800">
+          This week uses an earlier Schedule Template snapshot. Applying updates matching rows and
+          moves any removed-row items safely to the Unscheduled Tray.
+        </span>
+      </div>
+      <button
+        type="button"
+        disabled={timetable.isApplyingTemplate}
+        onclick={() => {
+          closeAllPopovers();
+          void timetable.applyCurrentSchedule();
+        }}
+        class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1 text-xs font-semibold text-amber-900 shadow-2xs transition hover:border-amber-400 hover:bg-amber-100/70 disabled:opacity-60"
+      >
+        <RefreshCw class="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
+        <span>{timetable.isApplyingTemplate ? 'Applying…' : 'Apply current schedule'}</span>
+      </button>
     </div>
   {/if}
 

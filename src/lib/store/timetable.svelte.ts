@@ -132,6 +132,8 @@ export class TimetableStore {
   libraryDrawerOpen = $state(false);
   isSavingTemplate = $state(false);
   isSavingWeekNote = $state(false);
+  isApplyingTemplate = $state(false);
+  isCopyingPreviousWeek = $state(false);
   error = $state<string | null>(null);
 
   activeWeekStart = $derived.by(() => this.selectedWeekStart ?? getCurrentWeekStartDate());
@@ -139,6 +141,10 @@ export class TimetableStore {
   template = $derived<ScheduleTemplate | null>(this.snapshot?.template ?? null);
 
   week = $derived<TimetableWeek | null>(this.snapshot?.week ?? null);
+
+  templateDiffers = $derived(this.snapshot?.templateDiffers ?? false);
+
+  previousWeekHasContent = $derived(this.snapshot?.previousWeekHasContent ?? false);
 
   displayedWeekStart = $derived.by(() => this.week?.weekStartDate ?? this.activeWeekStart);
 
@@ -171,6 +177,8 @@ export class TimetableStore {
     this.libraryDrawerOpen = false;
     this.isSavingTemplate = false;
     this.isSavingWeekNote = false;
+    this.isApplyingTemplate = false;
+    this.isCopyingPreviousWeek = false;
     this.error = null;
   }
 
@@ -648,6 +656,60 @@ export class TimetableStore {
         this.error = formatError(err);
       }
       return false;
+    }
+  }
+
+  async applyCurrentSchedule(): Promise<boolean> {
+    this.error = null;
+    this.isApplyingTemplate = true;
+    const generation = this.deps.getVaultGeneration();
+    const weekStartDate = this.getSnapshotInputWeekStart();
+    try {
+      await this.deps.vault.mutate({
+        op: 'applyScheduleTemplateToWeek',
+        weekStartDate,
+      });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return false;
+      }
+      await this.deps.syncSnapshot();
+      return true;
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.error = formatError(err);
+      }
+      return false;
+    } finally {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.isApplyingTemplate = false;
+      }
+    }
+  }
+
+  async copyFromPreviousWeek(): Promise<boolean> {
+    this.error = null;
+    this.isCopyingPreviousWeek = true;
+    const generation = this.deps.getVaultGeneration();
+    const weekStartDate = this.getSnapshotInputWeekStart();
+    try {
+      await this.deps.vault.mutate({
+        op: 'copyPreviousTimetableWeek',
+        weekStartDate,
+      });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return false;
+      }
+      await this.deps.syncSnapshot();
+      return true;
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.error = formatError(err);
+      }
+      return false;
+    } finally {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.isCopyingPreviousWeek = false;
+      }
     }
   }
 

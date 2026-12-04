@@ -1,6 +1,7 @@
 mod overrides;
 mod picker;
 mod slots;
+mod sync;
 mod template;
 mod tray;
 mod weeks;

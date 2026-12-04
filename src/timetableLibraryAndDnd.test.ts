@@ -229,7 +229,7 @@ describe('Timetable — Collapsible Library drawer, Unscheduled Tray & drag-and-
     await ctx.bridge.mutate({ op: 'deleteLesson', id: ctx.lessons.rain.id });
     await ctx.bridge.mutate({ op: 'ungroupAssetGroup', groupId: craftGroup.id });
     await user.click(screen.getByRole('button', { name: /next week/i }));
-    await user.click(screen.getByRole('button', { name: /previous week/i }));
+    await user.click(screen.getByRole('button', { name: /^previous week$/i }));
     await waitFor(() => {
       expect(
         within(screen.getByTestId('timetable-unscheduled-tray')).queryAllByTestId(
@@ -402,7 +402,7 @@ describe('Timetable — Collapsible Library drawer, Unscheduled Tray & drag-and-
     expect(nextSnapAfter.timetable?.week.isMaterialized).toBe(true);
 
     // 9. Navigate back to Mar 9 – 15 and confirm exact persisted ordering survived roundtrip
-    await user.click(screen.getByRole('button', { name: /previous week/i }));
+    await user.click(screen.getByRole('button', { name: /^previous week$/i }));
     await waitFor(() => {
       expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 15, 2026');
       const wedChips = within(getSlot(1, 2)).getAllByTestId('timetable-item-chip');

@@ -318,6 +318,12 @@ impl VaultSession {
             VaultMutation::UpdateTimetableSlot { input } => self
                 .with_vault_mut(|vault| vault.update_timetable_slot(input))
                 .map(|data| VaultMutationReply::UpdateTimetableSlot { data }),
+            VaultMutation::ApplyScheduleTemplateToWeek { week_start_date } => self
+                .with_vault_mut(|vault| vault.apply_schedule_template_to_week(&week_start_date))
+                .map(|data| VaultMutationReply::ApplyScheduleTemplateToWeek { data }),
+            VaultMutation::CopyPreviousTimetableWeek { week_start_date } => self
+                .with_vault_mut(|vault| vault.copy_previous_timetable_week(&week_start_date))
+                .map(|data| VaultMutationReply::CopyPreviousTimetableWeek { data }),
         }
     }
 
@@ -1885,5 +1891,159 @@ mod tests {
         assert_eq!(week.rows[0].id, row1_id);
         assert_eq!(week.rows[1].id, row0_id);
         assert!(!week.rows[1].is_hidden);
+    }
+
+    #[test]
+    fn dispatches_apply_schedule_template_and_copy_previous_week_and_reconciles_snapshot() {
+        let dir = TempDir::new().expect("temp dir");
+        let (session, _, _) = open_fresh_vault(&dir, "SessionTimetableSyncCopyVault");
+
+        let template_v1 = match session
+            .execute(VaultRequest::Mutate(VaultMutation::SaveScheduleTemplate {
+                input: crate::vault::SaveScheduleTemplateInput {
+                    active_weekdays: vec![1, 2, 3, 4, 5],
+                    rows: vec![
+                        crate::vault::ScheduleTemplateRowInput {
+                            id: None,
+                            start_time: "08:30".to_string(),
+                            end_time: None,
+                            default_label: Some("Circle Time".to_string()),
+                            slots: vec![],
+                        },
+                        crate::vault::ScheduleTemplateRowInput {
+                            id: None,
+                            start_time: "10:30".to_string(),
+                            end_time: None,
+                            default_label: Some("Music".to_string()),
+                            slots: vec![],
+                        },
+                    ],
+                },
+            }))
+            .expect("save v1 template")
+        {
+            VaultReply::Mutate(VaultMutationReply::SaveScheduleTemplate { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+
+        let lesson = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateLesson {
+                input: CreateLessonInput {
+                    title: "Opening Song".to_string(),
+                    theme_ids: vec![],
+                },
+            }))
+            .expect("create lesson")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateLesson { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+
+        // Populate 2026-03-09 Row 1 (Music) with lesson & Day Off on Tuesday
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::AddTimetableSlotItem {
+                input: crate::vault::AddTimetableSlotItemInput {
+                    week_start_date: "2026-03-09".to_string(),
+                    week_row_id: template_v1.rows[1].id.clone(),
+                    weekday: 1,
+                    item_kind: crate::vault::TimetableItemKind::Lesson,
+                    item_id: lesson.summary.id,
+                    target_index: None,
+                },
+            }))
+            .expect("add slot item");
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::SetTimetableDayOff {
+                input: crate::vault::SetTimetableDayOffInput {
+                    week_start_date: "2026-03-09".to_string(),
+                    weekday: 2,
+                    is_day_off: true,
+                    reason: Some("Holiday".to_string()),
+                },
+            }))
+            .expect("set day off");
+
+        // Edit template to remove Row 1 (Music)
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::SaveScheduleTemplate {
+                input: crate::vault::SaveScheduleTemplateInput {
+                    active_weekdays: vec![1, 2, 3, 4, 5],
+                    rows: vec![crate::vault::ScheduleTemplateRowInput {
+                        id: Some(template_v1.rows[0].id.clone()),
+                        start_time: "08:45".to_string(),
+                        end_time: None,
+                        default_label: Some("Morning Circle".to_string()),
+                        slots: vec![],
+                    }],
+                },
+            }))
+            .expect("save v2 template");
+
+        // Snapshot for 2026-03-09 reports templateDiffers = true
+        let snap_drifted = match session
+            .execute(VaultRequest::Query(VaultQuery::GetVaultSnapshot {
+                input: VaultSnapshotInput {
+                    nav_selection: NavSelection::Timetable,
+                    timetable_week_start: Some("2026-03-09".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("snapshot drifted")
+        {
+            VaultReply::Query(VaultQueryReply::GetVaultSnapshot { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert!(snap_drifted.timetable.expect("timetable").template_differs);
+
+        // ApplyScheduleTemplateToWeek updates week & moves removed-row item to Unscheduled Tray
+        let synced = match session
+            .execute(VaultRequest::Mutate(
+                VaultMutation::ApplyScheduleTemplateToWeek {
+                    week_start_date: "2026-03-09".to_string(),
+                },
+            ))
+            .expect("apply template")
+        {
+            VaultReply::Mutate(VaultMutationReply::ApplyScheduleTemplateToWeek { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert_eq!(synced.rows.len(), 1);
+        assert_eq!(synced.unscheduled_items.len(), 1);
+
+        // Next week 2026-03-16 sees previousWeekHasContent = true and copies cleanly without Day Off
+        let next_snap_before = match session
+            .execute(VaultRequest::Query(VaultQuery::GetVaultSnapshot {
+                input: VaultSnapshotInput {
+                    nav_selection: NavSelection::Timetable,
+                    timetable_week_start: Some("2026-03-16".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("next snap before copy")
+        {
+            VaultReply::Query(VaultQueryReply::GetVaultSnapshot { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert!(
+            next_snap_before
+                .timetable
+                .expect("timetable")
+                .previous_week_has_content
+        );
+
+        let copied = match session
+            .execute(VaultRequest::Mutate(
+                VaultMutation::CopyPreviousTimetableWeek {
+                    week_start_date: "2026-03-16".to_string(),
+                },
+            ))
+            .expect("copy previous week")
+        {
+            VaultReply::Mutate(VaultMutationReply::CopyPreviousTimetableWeek { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert!(copied.is_materialized);
+        assert_eq!(copied.unscheduled_items.len(), 1);
+        assert!(!copied.days[1].is_day_off);
     }
 }
