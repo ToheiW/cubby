@@ -1,6 +1,6 @@
 # Weekly Timetable & Flexible Schedule Planning — Specification
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
