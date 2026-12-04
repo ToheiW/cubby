@@ -166,6 +166,53 @@ impl Vault {
 
         self.get_asset(asset_id)
     }
+
+    pub fn rename_tag(&mut self, tag_id: &str, new_name: &str) -> Result<Tag, VaultError> {
+        let normalized = normalize_tag_name(new_name)?;
+        let tx = self.conn.transaction()?;
+
+        let existing: Option<Tag> = tx
+            .query_row(
+                "SELECT id, name, created_at FROM tags WHERE id = ?1",
+                params![tag_id],
+                |row| {
+                    Ok(Tag {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        created_at: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?;
+        let Some(existing) = existing else {
+            return Err(VaultError::NotFound(format!("Tag not found: {tag_id}")));
+        };
+
+        let collision: Option<String> = tx
+            .query_row(
+                "SELECT name FROM tags WHERE name = ?1 COLLATE NOCASE AND id != ?2",
+                params![normalized, tag_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(conflicting_name) = collision {
+            return Err(VaultError::Validation(format!(
+                "A Tag named '{conflicting_name}' already exists."
+            )));
+        }
+
+        tx.execute(
+            "UPDATE tags SET name = ?1 WHERE id = ?2",
+            params![normalized, tag_id],
+        )?;
+        tx.commit()?;
+
+        Ok(Tag {
+            id: existing.id,
+            name: normalized,
+            created_at: existing.created_at,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -523,5 +570,78 @@ mod tests {
         assert_eq!(vault.list_tags().expect("tags").len(), 1);
         vault.delete_asset(&asset.id).expect("delete asset");
         assert!(vault.list_tags().expect("tags after asset delete").is_empty());
+    }
+
+    #[test]
+    fn renames_tag_with_validation_case_collision_checks_and_persistence() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("RenameTagVault");
+
+        let (songs_id, craft_id) = {
+            let mut vault = Vault::create(&vault_root).expect("create vault");
+            let lesson = vault
+                .create_lesson(CreateLessonInput {
+                    title: "Circle Time".to_string(),
+                    theme_ids: vec![],
+                })
+                .expect("create lesson");
+            let l1 = vault
+                .attach_tag_to_lesson(&lesson.summary.id, "songs")
+                .expect("attach songs");
+            let songs_id = l1.summary.tags[0].id.clone();
+            let l2 = vault
+                .attach_tag_to_lesson(&lesson.summary.id, "Craft")
+                .expect("attach craft");
+            let craft_id = l2
+                .summary
+                .tags
+                .iter()
+                .find(|t| t.name == "Craft")
+                .expect("craft tag")
+                .id
+                .clone();
+
+            // Blank name rejected
+            assert!(matches!(
+                vault.rename_tag(&songs_id, "   "),
+                Err(VaultError::Validation(_))
+            ));
+
+            // Unknown tag ID rejected
+            assert!(matches!(
+                vault.rename_tag("nonexistent-tag", "Music"),
+                Err(VaultError::NotFound(_))
+            ));
+
+            // Case-insensitive collision with another tag rejected
+            assert!(matches!(
+                vault.rename_tag(&songs_id, "craft"),
+                Err(VaultError::Validation(_))
+            ));
+
+            // Case-only rename on the same tag succeeds
+            let recased = vault
+                .rename_tag(&songs_id, "  Songs  ")
+                .expect("recase same tag");
+            assert_eq!(recased.id, songs_id);
+            assert_eq!(recased.name, "Songs");
+
+            // Rename to a genuinely new name succeeds
+            let renamed = vault
+                .rename_tag(&songs_id, "Circle Songs")
+                .expect("rename tag");
+            assert_eq!(renamed.id, songs_id);
+            assert_eq!(renamed.name, "Circle Songs");
+
+            (songs_id, craft_id)
+        };
+
+        let reopened = Vault::open(&vault_root).expect("reopen vault");
+        let tags = reopened.list_tags().expect("list tags");
+        assert_eq!(tags.len(), 2);
+        assert_eq!(tags[0].id, songs_id);
+        assert_eq!(tags[0].name, "Circle Songs");
+        assert_eq!(tags[1].id, craft_id);
+        assert_eq!(tags[1].name, "Craft");
     }
 }

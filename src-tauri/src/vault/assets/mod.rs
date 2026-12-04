@@ -25,7 +25,10 @@ use crate::vault::tags::{prune_orphan_tags, upsert_tag_in_tx};
 use crate::vault::{LessonDetail, LessonSummary, NavSelection, Tag, Vault, VaultError};
 
 pub(super) use import::{detect_mime_and_kind, move_file_across_dirs, split_filename};
-pub use import::{ImportAssetsResult, ImportFileAssetsInput};
+pub use import::{
+    CreateFileAssetFromBytesInput, ImportAssetsResult, ImportFileAssetsInput,
+    MAX_GENERATED_ASSET_BYTES,
+};
 #[cfg(test)]
 pub(super) use import::import_lesson_files;
 

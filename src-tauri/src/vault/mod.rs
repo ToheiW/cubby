@@ -30,8 +30,9 @@ pub use asset_groups::{
     AssetGroup, AssetLibraryItem, CreateAssetGroupInput, UpdateAssetGroupInput,
 };
 pub use assets::{
-    Asset, AssetFilterKind, AssetKind, BulkUpdateAssetMetadataInput, CreateTextAssetInput,
-    ImportAssetsResult, ImportFileAssetsInput, ListAssetsInput, UpdateAssetInput,
+    Asset, AssetFilterKind, AssetKind, BulkUpdateAssetMetadataInput, CreateFileAssetFromBytesInput,
+    CreateTextAssetInput, ImportAssetsResult, ImportFileAssetsInput, ListAssetsInput,
+    UpdateAssetInput, MAX_GENERATED_ASSET_BYTES,
 };
 pub use bundle::{BundleExportResult, BundleSizeEstimate, MissingAssetWarning};
 pub use inbox::{

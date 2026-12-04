@@ -1,7 +1,9 @@
+pub mod assets;
 pub mod cli;
 pub mod overview;
 pub mod prompts;
 pub mod protocol;
+pub mod taxonomy;
 pub mod tools;
 
 use std::io::{self, BufRead, Write};

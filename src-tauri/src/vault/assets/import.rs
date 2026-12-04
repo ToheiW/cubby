@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -10,6 +10,20 @@ use super::{Asset, AssetKind, CreateAssetInput};
 use crate::vault::invariants::ensure_themes_exist;
 use crate::vault::lessons::dedup_ids;
 use crate::vault::{Vault, VaultError, VAULT_ASSETS_DIRNAME};
+
+pub const MAX_GENERATED_ASSET_BYTES: usize = 25 * 1024 * 1024;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CreateFileAssetFromBytesInput {
+    pub filename: String,
+    pub bytes: Vec<u8>,
+    pub title: Option<String>,
+    pub notes_markdown: String,
+    pub theme_ids: Vec<String>,
+    pub tag_names: Vec<String>,
+    pub lesson_id: Option<String>,
+    pub group_id: Option<String>,
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -77,6 +91,8 @@ pub(in crate::vault) fn detect_mime_and_kind(filename: &str) -> (&'static str, A
         Some("txt") => ("text/plain", AssetKind::Other),
         Some("md" | "markdown") => ("text/markdown", AssetKind::Other),
         Some("csv") => ("text/csv", AssetKind::Other),
+        Some("html" | "htm") => ("text/html", AssetKind::Other),
+        Some("json") => ("application/json", AssetKind::Other),
         Some("doc") => ("application/msword", AssetKind::Office),
         Some("docx") => (
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -100,6 +116,41 @@ pub(in crate::vault) fn detect_mime_and_kind(filename: &str) -> (&'static str, A
 
 fn normalize_path(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn sanitize_generated_filename(raw: &str) -> Result<String, VaultError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(VaultError::Validation(
+            "Filename cannot be empty.".to_string(),
+        ));
+    }
+    if trimmed.starts_with('.') {
+        return Err(VaultError::Validation(
+            "Hidden or dot-prefixed filenames are not allowed.".to_string(),
+        ));
+    }
+    if trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return Err(VaultError::Validation(
+            "Filename must not contain path separators or control characters.".to_string(),
+        ));
+    }
+    if trimmed == "." || trimmed == ".." || trimmed.contains("..") {
+        return Err(VaultError::Validation(
+            "Filename must not contain path traversal segments.".to_string(),
+        ));
+    }
+    let mut components = Path::new(trimmed).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => Ok(trimmed.to_string()),
+        _ => Err(VaultError::Validation(
+            "Filename must be a single valid file name.".to_string(),
+        )),
+    }
 }
 
 pub(in crate::vault) fn move_file_across_dirs(from: &Path, to: &Path) -> Result<(), std::io::Error> {
@@ -390,6 +441,104 @@ impl Vault {
         }
 
         Ok(trashed_count)
+    }
+
+    pub fn create_file_asset_from_bytes(
+        &mut self,
+        input: CreateFileAssetFromBytesInput,
+    ) -> Result<Asset, VaultError> {
+        let filename = sanitize_generated_filename(&input.filename)?;
+
+        if input.bytes.is_empty() {
+            return Err(VaultError::Validation(
+                "Generated file content cannot be empty.".to_string(),
+            ));
+        }
+        if input.bytes.len() > MAX_GENERATED_ASSET_BYTES {
+            return Err(VaultError::Validation(format!(
+                "Generated file exceeds the maximum allowed size of {} bytes.",
+                MAX_GENERATED_ASSET_BYTES
+            )));
+        }
+
+        if input.group_id.is_some() && input.lesson_id.is_some() {
+            return Err(VaultError::Validation(
+                "Cannot create a file Asset in both a Lesson and an Asset Group at the same time."
+                    .to_string(),
+            ));
+        }
+
+        let title = match input.title {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(VaultError::Validation(
+                        "Asset title cannot be empty.".to_string(),
+                    ));
+                }
+                trimmed.to_string()
+            }
+            None => filename.clone(),
+        };
+
+        // Always reject unknown Theme IDs upfront (even if group_id is provided).
+        let input_theme_ids = dedup_ids(&input.theme_ids);
+        ensure_themes_exist(&self.conn, &input_theme_ids)?;
+
+        let (merged_theme_ids, resolved_tag_names) = if let Some(ref group_id) = input.group_id {
+            // Verify Asset Group exists before touching disk; grouped members own no member-level Themes/Tags (ADR-0006)
+            let _ = self.get_asset_group(group_id)?;
+            (Vec::new(), Vec::new())
+        } else {
+            let mut merged_theme_ids = input_theme_ids;
+            if let Some(ref lesson_id) = input.lesson_id {
+                let lesson = self.get_lesson(lesson_id)?;
+                for theme_id in lesson.summary.theme_ids {
+                    if !merged_theme_ids.contains(&theme_id) {
+                        merged_theme_ids.push(theme_id);
+                    }
+                }
+            }
+            let merged_theme_ids = dedup_ids(&merged_theme_ids);
+            ensure_themes_exist(&self.conn, &merged_theme_ids)?;
+            (merged_theme_ids, input.tag_names)
+        };
+
+        let asset_id = Uuid::new_v4().to_string();
+        let target_dir = self.asset_dir(&asset_id);
+        fs::create_dir_all(&target_dir)?;
+
+        let tmp_path = target_dir.join(format!(".tmp-{}", Uuid::new_v4()));
+        let target_path = target_dir.join(&filename);
+        if let Err(err) = fs::write(&tmp_path, &input.bytes).and_then(|()| fs::rename(&tmp_path, &target_path)) {
+            let _ = fs::remove_dir_all(&target_dir);
+            return Err(VaultError::Io(err));
+        }
+
+        let size_bytes = input.bytes.len() as i64;
+        let (mime_type, kind) = detect_mime_and_kind(&filename);
+        let relative_path = format!("{VAULT_ASSETS_DIRNAME}/{asset_id}/{filename}");
+
+        match self.insert_asset(CreateAssetInput {
+            id: Some(asset_id),
+            title,
+            notes_markdown: input.notes_markdown,
+            filename: Some(filename),
+            relative_path: Some(relative_path),
+            mime_type: mime_type.to_string(),
+            kind,
+            size_bytes,
+            theme_ids: merged_theme_ids,
+            tag_names: resolved_tag_names,
+            lesson_id: input.lesson_id,
+            group_id: input.group_id,
+        }) {
+            Ok(asset) => Ok(asset),
+            Err(err) => {
+                let _ = fs::remove_dir_all(&target_dir);
+                Err(err)
+            }
+        }
     }
 }
 
@@ -1113,5 +1262,207 @@ mod tests {
                 asset.filename
             );
         }
+    }
+
+    #[test]
+    fn creates_file_asset_from_bytes_with_metadata_links_and_group_invariants() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("GeneratedBytesVault")).expect("create vault");
+
+        let theme = vault
+            .create_theme(CreateThemeInput {
+                name: "Weather & Seasons".to_string(),
+                icon: "cloud".to_string(),
+                color: "sky".to_string(),
+            })
+            .expect("create theme");
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Raindrop Counting".to_string(),
+                theme_ids: vec![theme.id.clone()],
+            })
+            .expect("create lesson");
+        let group = vault
+            .create_asset_group(crate::vault::CreateAssetGroupInput {
+                title: Some("Weather Printables".to_string()),
+                asset_ids: vec![],
+                theme_ids: vec![theme.id.clone()],
+                tag_names: vec!["Printable".to_string()],
+            })
+            .expect("create group");
+
+        // 1. Standalone generated HTML handout with custom title, notes, themes, tags
+        let html_bytes = b"<h1>Weather Worksheet</h1>".to_vec();
+        let html_asset = vault
+            .create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+                filename: "weather-handout.html".to_string(),
+                bytes: html_bytes.clone(),
+                title: Some("Weather Handout".to_string()),
+                notes_markdown: "Print 20 copies.".to_string(),
+                theme_ids: vec![theme.id.clone()],
+                tag_names: vec!["printable".to_string(), "Worksheet".to_string()],
+                lesson_id: None,
+                group_id: None,
+            })
+            .expect("create html asset");
+
+        assert_eq!(html_asset.title, "Weather Handout");
+        assert_eq!(html_asset.notes_markdown, "Print 20 copies.");
+        assert_eq!(html_asset.filename.as_deref(), Some("weather-handout.html"));
+        assert_eq!(
+            html_asset.relative_path.as_deref(),
+            Some(format!("assets/{}/weather-handout.html", html_asset.id).as_str())
+        );
+        assert_eq!(html_asset.mime_type, "text/html");
+        assert_eq!(html_asset.kind, AssetKind::Other);
+        assert_eq!(html_asset.size_bytes, html_bytes.len() as i64);
+        assert!(!html_asset.is_missing);
+        assert_eq!(html_asset.theme_ids, vec![theme.id.clone()]);
+        let tag_names: Vec<&str> = html_asset.tags.iter().map(|t| t.name.as_str()).collect();
+        // "printable" must reuse existing "Printable" case-insensitively
+        assert_eq!(tag_names, vec!["Printable", "Worksheet"]);
+        let written = fs::read(vault.root().join(html_asset.relative_path.as_deref().unwrap()))
+            .expect("read written file");
+        assert_eq!(written, html_bytes);
+
+        // 2. Generated SVG linked to a Lesson inherits lesson themes and defaults title to filename
+        let svg_bytes = b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".to_vec();
+        let svg_asset = vault
+            .create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+                filename: "cloud-cutout.svg".to_string(),
+                bytes: svg_bytes.clone(),
+                title: None,
+                notes_markdown: String::new(),
+                theme_ids: vec![],
+                tag_names: vec![],
+                lesson_id: Some(lesson.summary.id.clone()),
+                group_id: None,
+            })
+            .expect("create svg asset");
+        assert_eq!(svg_asset.title, "cloud-cutout.svg");
+        assert_eq!(svg_asset.mime_type, "image/svg+xml");
+        assert_eq!(svg_asset.kind, AssetKind::Image);
+        assert_eq!(svg_asset.lesson_ids, vec![lesson.summary.id.clone()]);
+        assert_eq!(svg_asset.theme_ids, vec![theme.id.clone()]);
+
+        // 3. Generated PDF inside an Asset Group follows ADR-0006 (no member-level themes/tags)
+        let pdf_asset = vault
+            .create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+                filename: "raindrop-sheet.pdf".to_string(),
+                bytes: b"%PDF-1.4 rain".to_vec(),
+                title: Some("Raindrop Sheet".to_string()),
+                notes_markdown: String::new(),
+                theme_ids: vec![],
+                tag_names: vec![],
+                lesson_id: None,
+                group_id: Some(group.id.clone()),
+            })
+            .expect("create grouped pdf asset");
+        assert_eq!(pdf_asset.group_id.as_deref(), Some(group.id.as_str()));
+        assert_eq!(pdf_asset.kind, AssetKind::Pdf);
+        assert_eq!(pdf_asset.mime_type, "application/pdf");
+        assert!(pdf_asset.theme_ids.is_empty());
+        assert!(pdf_asset.tags.is_empty());
+
+        // 4. Rejects unknown Theme ID without creating Themes or writing files
+        let before_dirs = fs::read_dir(vault.root().join(VAULT_ASSETS_DIRNAME))
+            .expect("read assets dir")
+            .count();
+        let unknown_theme_err = vault.create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+            filename: "bad-theme.txt".to_string(),
+            bytes: b"hello".to_vec(),
+            title: None,
+            notes_markdown: String::new(),
+            theme_ids: vec!["nonexistent-theme".to_string()],
+            tag_names: vec![],
+            lesson_id: None,
+            group_id: None,
+        });
+        assert!(matches!(unknown_theme_err, Err(VaultError::NotFound(_))));
+        assert_eq!(
+            fs::read_dir(vault.root().join(VAULT_ASSETS_DIRNAME))
+                .expect("read assets dir")
+                .count(),
+            before_dirs
+        );
+        assert_eq!(vault.list_themes().expect("themes").len(), 1);
+    }
+
+    #[test]
+    fn create_file_asset_from_bytes_validates_filename_payload_size_and_rolls_back_on_db_error() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("GeneratedGuardVault")).expect("create vault");
+
+        // Invalid filenames
+        for bad_name in [
+            "",
+            "   ",
+            ".",
+            "..",
+            ".env",
+            ".hidden.txt",
+            "sub/file.txt",
+            "sub\\file.txt",
+            "../escape.txt",
+            "a/../b.txt",
+            "bad\0name.txt",
+        ] {
+            let err = vault.create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+                filename: bad_name.to_string(),
+                bytes: b"data".to_vec(),
+                ..Default::default()
+            });
+            assert!(
+                matches!(err, Err(VaultError::Validation(_))),
+                "expected Validation error for filename {bad_name:?}, got {err:?}"
+            );
+        }
+
+        // Empty payload rejected
+        let empty_err = vault.create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+            filename: "empty.txt".to_string(),
+            bytes: Vec::new(),
+            ..Default::default()
+        });
+        assert!(matches!(empty_err, Err(VaultError::Validation(_))));
+
+        // Oversized payload (> 25 MiB) rejected without touching disk
+        let too_large = vec![b'a'; MAX_GENERATED_ASSET_BYTES + 1];
+        let cap_err = vault.create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+            filename: "huge.bin".to_string(),
+            bytes: too_large,
+            ..Default::default()
+        });
+        assert!(matches!(cap_err, Err(VaultError::Validation(_))));
+        assert_eq!(
+            fs::read_dir(vault.root().join(VAULT_ASSETS_DIRNAME))
+                .expect("read assets dir")
+                .count(),
+            0
+        );
+
+        // Rollback removes created asset folder if SQLite insert fails
+        vault
+            .conn()
+            .execute(
+                "CREATE TRIGGER fail_generated_insert BEFORE INSERT ON assets
+                 BEGIN SELECT RAISE(ABORT, 'simulated db failure'); END;",
+                [],
+            )
+            .expect("create trigger");
+
+        let db_err = vault.create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+            filename: "rollback.md".to_string(),
+            bytes: b"# Rollback".to_vec(),
+            ..Default::default()
+        });
+        assert!(matches!(db_err, Err(VaultError::Sqlite(_))));
+        assert_eq!(
+            fs::read_dir(vault.root().join(VAULT_ASSETS_DIRNAME))
+                .expect("read assets dir")
+                .count(),
+            0,
+            "created asset folder must be removed on SQLite rollback"
+        );
     }
 }
