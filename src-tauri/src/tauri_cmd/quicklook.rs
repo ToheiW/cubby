@@ -1,11 +1,11 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager};
 
+pub use crate::quicklook::MacOsQuickLookThumbnailer;
 use crate::session::VaultSession;
-use crate::tauri_cmd::thumbnails::{QuickLookThumbnailer, ThumbnailError};
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -27,35 +27,17 @@ impl QuickLookMode {
     }
 }
 
-/// Production `QuickLookThumbnailer` backed by macOS `QLThumbnailGenerator`.
-/// Non-macOS targets compile a clean unavailable stub so tests and cross-platform checks remain portable.
-pub struct MacOsQuickLookThumbnailer;
-
 #[cfg(target_os = "macos")]
 mod macos_ffi {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
-    use std::ptr;
 
     use crate::tauri_cmd::quicklook::QuickLookMode;
-    use crate::tauri_cmd::thumbnails::ThumbnailError;
 
     const LV_QL_STATUS_OK: i32 = 0;
-    const LV_QL_STATUS_UNAVAILABLE: i32 = 1;
-    const LV_QL_STATUS_TIMEOUT: i32 = 3;
-    const LV_QL_STATUS_CANCELLED: i32 = 4;
 
     extern "C" {
-        fn lv_ql_generate_thumbnail_png_ex(
-            path_utf8: *const std::ffi::c_char,
-            max_pixel_size: u32,
-            is_inbox: i32,
-            out_data: *mut *mut u8,
-            out_len: *mut usize,
-        ) -> i32;
-        fn lv_ql_cancel_inbox_thumbnail();
-        fn lv_ql_free_buffer(data: *mut u8);
         fn lv_ql_open_preview_panel(path_utf8: *const std::ffi::c_char, mode: i32) -> i32;
         fn lv_ql_close_preview_panel();
     }
@@ -80,119 +62,6 @@ mod macos_ffi {
         // SAFETY: `lv_ql_close_preview_panel` checks `sharedPreviewPanelExists` before touching
         // AppKit panel state and dispatches to the main queue if needed.
         unsafe { lv_ql_close_preview_panel() };
-    }
-
-    pub fn cancel_inbox_thumbnail() {
-        // SAFETY: `lv_ql_cancel_inbox_thumbnail` synchronizes access to the active inbox request
-        // and safely cancels/signals it if one is in flight.
-        unsafe { lv_ql_cancel_inbox_thumbnail() };
-    }
-
-    pub fn generate_png(
-        path: &Path,
-        max_pixel_size: u32,
-        is_inbox: bool,
-    ) -> Result<Vec<u8>, ThumbnailError> {
-        let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
-            ThumbnailError::Unavailable("Asset path contains interior NUL byte".to_string())
-        })?;
-
-        let mut data_ptr: *mut u8 = ptr::null_mut();
-        let mut data_len: usize = 0;
-
-        // SAFETY: `c_path` is a valid NUL-terminated UTF-8 path; `out_data` and `out_len` are
-        // valid stack out-pointers. When status is `LV_QL_STATUS_OK`,
-        // `lv_ql_generate_thumbnail_png_ex` allocates a heap buffer of `data_len` bytes that we
-        // copy and immediately release via `lv_ql_free_buffer`.
-        let status = unsafe {
-            lv_ql_generate_thumbnail_png_ex(
-                c_path.as_ptr(),
-                max_pixel_size,
-                if is_inbox { 1 } else { 0 },
-                &mut data_ptr,
-                &mut data_len,
-            )
-        };
-
-        if status == LV_QL_STATUS_OK {
-            if data_ptr.is_null() || data_len == 0 {
-                if !data_ptr.is_null() {
-                    unsafe { lv_ql_free_buffer(data_ptr) };
-                }
-                return Err(ThumbnailError::Unavailable(
-                    "Quick Look returned empty thumbnail".to_string(),
-                ));
-            }
-            let bytes = unsafe { std::slice::from_raw_parts(data_ptr, data_len).to_vec() };
-            unsafe { lv_ql_free_buffer(data_ptr) };
-            Ok(bytes)
-        } else {
-            if !data_ptr.is_null() {
-                unsafe { lv_ql_free_buffer(data_ptr) };
-            }
-            if status == LV_QL_STATUS_UNAVAILABLE {
-                Err(ThumbnailError::Unavailable(format!(
-                    "Quick Look content thumbnail unavailable for {}",
-                    path.display()
-                )))
-            } else if status == LV_QL_STATUS_TIMEOUT {
-                Err(ThumbnailError::GenerationFailed(format!(
-                    "Quick Look thumbnail timed out for {}",
-                    path.display()
-                )))
-            } else if status == LV_QL_STATUS_CANCELLED {
-                Err(ThumbnailError::GenerationFailed(format!(
-                    "Quick Look thumbnail superseded for {}",
-                    path.display()
-                )))
-            } else {
-                Err(ThumbnailError::GenerationFailed(format!(
-                    "Quick Look thumbnail encoding failed for {} (status {status})",
-                    path.display()
-                )))
-            }
-        }
-    }
-}
-
-impl QuickLookThumbnailer for MacOsQuickLookThumbnailer {
-    fn generate_png(&self, path: &Path, max_pixel_size: u32) -> Result<Vec<u8>, ThumbnailError> {
-        #[cfg(target_os = "macos")]
-        {
-            macos_ffi::generate_png(path, max_pixel_size, false)
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = (path, max_pixel_size);
-            Err(ThumbnailError::Unavailable(
-                "Quick Look thumbnails are only available on macOS".to_string(),
-            ))
-        }
-    }
-
-    fn generate_inbox_png(
-        &self,
-        path: &Path,
-        max_pixel_size: u32,
-    ) -> Result<Vec<u8>, ThumbnailError> {
-        #[cfg(target_os = "macos")]
-        {
-            macos_ffi::generate_png(path, max_pixel_size, true)
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = (path, max_pixel_size);
-            Err(ThumbnailError::Unavailable(
-                "Quick Look thumbnails are only available on macOS".to_string(),
-            ))
-        }
-    }
-
-    fn cancel_inbox_generation(&self) {
-        #[cfg(target_os = "macos")]
-        {
-            macos_ffi::cancel_inbox_thumbnail();
-        }
     }
 }
 
@@ -302,6 +171,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::quicklook::{QuickLookThumbnailer, ThumbnailError};
 
     #[test]
     fn macos_quicklook_thumbnailer_returns_unavailable_for_corrupt_or_missing_office_file() {

@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use specta::Type;
 use tauri::{AppHandle, Manager};
-use thiserror::Error;
 use uuid::Uuid;
 
+pub use crate::quicklook::{QuickLookThumbnailer, ThumbnailError};
 use crate::session::VaultSession;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq, Hash)]
@@ -37,36 +37,6 @@ impl ThumbnailBucket {
             ThumbnailBucket::Inspector => "inspector",
         }
     }
-}
-
-#[derive(Debug, Error)]
-pub enum ThumbnailError {
-    #[error("Content thumbnail unavailable: {0}")]
-    Unavailable(String),
-
-    #[error("Thumbnail generation failed: {0}")]
-    GenerationFailed(String),
-
-    #[error("Thumbnail cache I/O error: {0}")]
-    Io(#[from] io::Error),
-}
-
-pub trait QuickLookThumbnailer: Send + Sync {
-    fn generate_png(&self, path: &Path, max_pixel_size: u32) -> Result<Vec<u8>, ThumbnailError>;
-
-    /// Generate a thumbnail for the single active Inbox preview pane. Implementations backed by
-    /// macOS `QLThumbnailGenerator` can track and cancel superseded Inbox requests so browsing past
-    /// large documents does not stall subsequent previews.
-    fn generate_inbox_png(
-        &self,
-        path: &Path,
-        max_pixel_size: u32,
-    ) -> Result<Vec<u8>, ThumbnailError> {
-        self.generate_png(path, max_pixel_size)
-    }
-
-    /// Cancel any in-flight Inbox thumbnail generation superseded by a newer selection.
-    fn cancel_inbox_generation(&self) {}
 }
 
 enum InFlightState {
