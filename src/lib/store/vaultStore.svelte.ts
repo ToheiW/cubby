@@ -190,6 +190,7 @@ export class VaultStore {
     });
     this.timetable = new TimetableStore({
       vault: this.vault,
+      shell: this.shell,
       syncSnapshot: () => this.safeSyncSnapshot(),
       getVaultGeneration: () => this.vaultGeneration,
     });

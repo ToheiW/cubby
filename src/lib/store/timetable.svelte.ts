@@ -1,6 +1,10 @@
+import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
 import type { VaultClient } from '$lib/adapter/vaultClient';
 import { formatError } from '$lib/store/storeUtils';
 import type {
+  BundleExportResult,
+  BundleSizeEstimate,
+  BundleSizeTier,
   SaveScheduleTemplateInput,
   ScheduleTemplate,
   TimetableItemKind,
@@ -11,6 +15,7 @@ import type {
   TimetableSnapshot,
   TimetableWeek,
 } from '$lib/types';
+import { emptyBundleEstimate, getBundleSizeTier } from '$lib/utils/bundleTier';
 import {
   createKindergartenStarterSchedule,
   formatWeekDateRange,
@@ -20,6 +25,7 @@ import {
 
 export interface TimetableStoreDeps {
   vault: VaultClient;
+  shell: DesktopShellAdapter;
   syncSnapshot: () => Promise<void>;
   getVaultGeneration: () => number;
 }
@@ -132,6 +138,10 @@ export class TimetableStore {
   libraryDrawerOpen = $state(false);
   isSavingTemplate = $state(false);
   isSavingWeekNote = $state(false);
+  isExporting = $state(false);
+  lastExport = $state<BundleExportResult | null>(null);
+  lastExportRevealed = $state(false);
+  exportError = $state<string | null>(null);
   error = $state<string | null>(null);
 
   activeWeekStart = $derived.by(() => this.selectedWeekStart ?? getCurrentWeekStartDate());
@@ -147,6 +157,38 @@ export class TimetableStore {
   weekDateRangeLabel = $derived(formatWeekDateRange(this.displayedWeekStart));
 
   isCurrentWeek = $derived(this.displayedWeekStart === getCurrentWeekStartDate());
+
+  bundleEstimate = $derived<BundleSizeEstimate>(
+    this.snapshot?.bundleEstimate ?? emptyBundleEstimate()
+  );
+
+  excludedInactiveItemCount = $derived<number>(this.snapshot?.excludedInactiveItemCount ?? 0);
+
+  bundleSizeTier = $derived<BundleSizeTier>(getBundleSizeTier(this.bundleEstimate.totalBytes));
+
+  hasExportableItems = $derived.by(() => {
+    const currentWeek = this.week;
+    if (!currentWeek) {
+      return false;
+    }
+    if (currentWeek.unscheduledItems.length > 0) {
+      return true;
+    }
+    const dayOffWeekdays = new Set(
+      currentWeek.days.filter((day) => day.isDayOff).map((day) => day.weekday)
+    );
+    for (const row of currentWeek.rows) {
+      if (row.isHidden) {
+        continue;
+      }
+      for (const slot of row.slots) {
+        if (!dayOffWeekdays.has(slot.weekday) && slot.items.length > 0) {
+          return true;
+        }
+      }
+    }
+    return false;
+  });
 
   constructor(private readonly deps: TimetableStoreDeps) {}
 
@@ -164,6 +206,22 @@ export class TimetableStore {
     }
   }
 
+  private clearLastExport(): void {
+    this.lastExport = null;
+    this.lastExportRevealed = false;
+  }
+
+  private async attemptReveal(
+    zipPath: string
+  ): Promise<{ revealed: true } | { revealed: false; error: string }> {
+    try {
+      await this.deps.shell.revealPathInFinder(zipPath);
+      return { revealed: true };
+    } catch (err) {
+      return { revealed: false, error: formatError(err) };
+    }
+  }
+
   reset(): void {
     this.selectedWeekStart = null;
     this.snapshot = null;
@@ -171,11 +229,22 @@ export class TimetableStore {
     this.libraryDrawerOpen = false;
     this.isSavingTemplate = false;
     this.isSavingWeekNote = false;
+    this.isExporting = false;
+    this.clearLastExport();
+    this.exportError = null;
     this.error = null;
   }
 
   clearError(): void {
     this.error = null;
+  }
+
+  dismissExportResult(): void {
+    this.clearLastExport();
+  }
+
+  clearExportError(): void {
+    this.exportError = null;
   }
 
   openScheduleModal(): void {
@@ -197,6 +266,8 @@ export class TimetableStore {
 
   async goToWeek(weekStartIso: string): Promise<void> {
     this.error = null;
+    this.exportError = null;
+    this.clearLastExport();
     this.selectedWeekStart = weekStartIso;
     await this.deps.syncSnapshot();
   }
@@ -215,6 +286,7 @@ export class TimetableStore {
 
   async saveScheduleTemplate(input: SaveScheduleTemplateInput): Promise<boolean> {
     this.error = null;
+    this.clearLastExport();
     this.isSavingTemplate = true;
     const generation = this.deps.getVaultGeneration();
     try {
@@ -245,6 +317,7 @@ export class TimetableStore {
 
   async setWeekNote(note: string | null): Promise<boolean> {
     this.error = null;
+    this.clearLastExport();
     this.isSavingWeekNote = true;
     const generation = this.deps.getVaultGeneration();
     const weekStartDate = this.getSnapshotInputWeekStart();
@@ -281,6 +354,7 @@ export class TimetableStore {
     targetIndex?: number
   ): Promise<boolean> {
     this.error = null;
+    this.clearLastExport();
     const generation = this.deps.getVaultGeneration();
     const weekStartDate = this.getSnapshotInputWeekStart();
     try {
@@ -314,6 +388,7 @@ export class TimetableStore {
     targetIndex?: number
   ): Promise<boolean> {
     this.error = null;
+    this.clearLastExport();
     const generation = this.deps.getVaultGeneration();
     const weekStartDate = this.getSnapshotInputWeekStart();
     try {
@@ -345,6 +420,7 @@ export class TimetableStore {
     targetIndex?: number
   ): Promise<boolean> {
     this.error = null;
+    this.clearLastExport();
     const generation = this.deps.getVaultGeneration();
     const previousSnapshot = this.snapshot;
 
@@ -388,6 +464,7 @@ export class TimetableStore {
 
   async removePlacement(placementId: string): Promise<boolean> {
     this.error = null;
+    this.clearLastExport();
     const generation = this.deps.getVaultGeneration();
     try {
       await this.deps.vault.mutate({
@@ -413,6 +490,7 @@ export class TimetableStore {
     note: string | null
   ): Promise<boolean> {
     this.error = null;
+    this.clearLastExport();
     const generation = this.deps.getVaultGeneration();
     const weekStartDate = this.getSnapshotInputWeekStart();
     try {
@@ -449,6 +527,7 @@ export class TimetableStore {
     }
   ): Promise<boolean> {
     this.error = null;
+    this.clearLastExport();
     const generation = this.deps.getVaultGeneration();
     const weekStartDate = this.getSnapshotInputWeekStart();
     try {
@@ -492,6 +571,7 @@ export class TimetableStore {
     reason?: string | null
   ): Promise<boolean> {
     this.error = null;
+    this.clearLastExport();
     const generation = this.deps.getVaultGeneration();
     const weekStartDate = this.getSnapshotInputWeekStart();
     try {
@@ -519,6 +599,7 @@ export class TimetableStore {
 
   async toggleExtraDay(weekday: number, enabled: boolean): Promise<boolean> {
     this.error = null;
+    this.clearLastExport();
     const generation = this.deps.getVaultGeneration();
     const weekStartDate = this.getSnapshotInputWeekStart();
     try {
@@ -550,6 +631,7 @@ export class TimetableStore {
     defaultLabel?: string | null;
   }): Promise<boolean> {
     this.error = null;
+    this.clearLastExport();
     const generation = this.deps.getVaultGeneration();
     const weekStartDate = this.getSnapshotInputWeekStart();
     try {
@@ -578,6 +660,7 @@ export class TimetableStore {
 
   async hideWeekRow(rowId: string): Promise<boolean> {
     this.error = null;
+    this.clearLastExport();
     const generation = this.deps.getVaultGeneration();
     const weekStartDate = this.getSnapshotInputWeekStart();
     try {
@@ -603,6 +686,7 @@ export class TimetableStore {
 
   async restoreWeekRow(rowId: string): Promise<boolean> {
     this.error = null;
+    this.clearLastExport();
     const generation = this.deps.getVaultGeneration();
     const weekStartDate = this.getSnapshotInputWeekStart();
     try {
@@ -628,6 +712,7 @@ export class TimetableStore {
 
   async reorderWeekRows(orderedRowIds: string[]): Promise<boolean> {
     this.error = null;
+    this.clearLastExport();
     const generation = this.deps.getVaultGeneration();
     const weekStartDate = this.getSnapshotInputWeekStart();
     try {
@@ -648,6 +733,65 @@ export class TimetableStore {
         this.error = formatError(err);
       }
       return false;
+    }
+  }
+
+  async exportWeekBundle(): Promise<BundleExportResult | null> {
+    if (!this.week || !this.hasExportableItems || this.isExporting) {
+      return null;
+    }
+    const generation = this.deps.getVaultGeneration();
+    const weekStartDate = this.getSnapshotInputWeekStart();
+    this.exportError = null;
+    this.clearLastExport();
+    this.isExporting = true;
+    try {
+      const result = await this.deps.vault.mutate({
+        op: 'exportTimetableWeekBundle',
+        weekStartDate,
+      });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return result;
+      }
+      const revealOutcome = await this.attemptReveal(result.zipPath);
+      if (generation === this.deps.getVaultGeneration()) {
+        this.lastExport = result;
+        this.lastExportRevealed = revealOutcome.revealed;
+        if (!revealOutcome.revealed) {
+          this.exportError = `Exported ${result.zipFilename}, but could not reveal it in Finder: ${revealOutcome.error}`;
+        }
+      }
+      return result;
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.exportError = formatError(err);
+      }
+      return null;
+    } finally {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.isExporting = false;
+      }
+    }
+  }
+
+  async revealLastExport(): Promise<void> {
+    const target = this.lastExport;
+    if (!target) {
+      return;
+    }
+    const generation = this.deps.getVaultGeneration();
+    this.exportError = null;
+    const revealOutcome = await this.attemptReveal(target.zipPath);
+    if (
+      generation !== this.deps.getVaultGeneration() ||
+      this.lastExport?.zipPath !== target.zipPath
+    ) {
+      return;
+    }
+    if (revealOutcome.revealed) {
+      this.lastExportRevealed = true;
+    } else {
+      this.exportError = `Could not reveal ${target.zipFilename} in Finder: ${revealOutcome.error}`;
     }
   }
 

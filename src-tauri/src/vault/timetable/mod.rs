@@ -1,3 +1,4 @@
+mod bundle;
 mod overrides;
 mod picker;
 mod slots;
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use specta::Type;
 
-use super::{Asset, AssetGroup, LessonSummary, VaultError};
+use super::{Asset, AssetGroup, BundleSizeEstimate, LessonSummary, VaultError};
 
 pub const DEFAULT_ACTIVE_WEEKDAYS: [u8; 5] = [1, 2, 3, 4, 5];
 
@@ -194,6 +195,8 @@ pub struct TimetableSnapshot {
     pub week: TimetableWeek,
     pub template_differs: bool,
     pub previous_week_has_content: bool,
+    pub bundle_estimate: BundleSizeEstimate,
+    pub excluded_inactive_item_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]

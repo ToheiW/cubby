@@ -7,17 +7,7 @@ import type {
   BundleSizeTier,
   LessonSummary,
 } from '$lib/types';
-
-const WECHAT_AMBER_THRESHOLD_BYTES = 100 * 1024 * 1024;
-const WECHAT_RED_THRESHOLD_BYTES = 200 * 1024 * 1024;
-
-function emptyBundleEstimate(): BundleSizeEstimate {
-  return {
-    totalBytes: 0,
-    assetCount: 0,
-    missingAssets: [],
-  };
-}
+import { emptyBundleEstimate, getBundleSizeTier } from '$lib/utils/bundleTier';
 
 export interface BundleQueueDeps {
   vault: VaultClient;
@@ -38,16 +28,7 @@ export class BundleQueue {
 
   lessonIds = $derived(this.items.map((lesson) => lesson.id));
 
-  sizeTier = $derived.by<BundleSizeTier>(() => {
-    const bytes = this.estimate.totalBytes;
-    if (bytes > WECHAT_RED_THRESHOLD_BYTES) {
-      return 'red';
-    }
-    if (bytes >= WECHAT_AMBER_THRESHOLD_BYTES) {
-      return 'amber';
-    }
-    return 'green';
-  });
+  sizeTier = $derived<BundleSizeTier>(getBundleSizeTier(this.estimate.totalBytes));
 
   constructor(private readonly deps: BundleQueueDeps) {}
 

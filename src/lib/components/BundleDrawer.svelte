@@ -12,6 +12,7 @@
     X,
   } from 'lucide-svelte';
   import { useBundleQueue, useVaultStore } from '$lib/context/appContext';
+  import { getBundleSizeTierMeta } from '$lib/utils/bundleTier';
   import { createDragReorder } from '$lib/utils/dragReorder.svelte';
   import { formatBytes } from '$lib/utils/format';
   import AssetThumbnail from './AssetThumbnail.svelte';
@@ -24,30 +25,7 @@
     onReorder: (nextIds) => bundle.reorder(nextIds),
   });
 
-  const tierMeta = $derived.by(() => {
-    if (bundle.sizeTier === 'red') {
-      return {
-        containerClass: 'border-rose-200 bg-rose-50 text-rose-900',
-        badgeClass: 'bg-rose-100 text-rose-700',
-        label: 'Over 200 MB WeChat limit',
-        hint: 'Large for a single WeChat transfer — you can still export now.',
-      };
-    }
-    if (bundle.sizeTier === 'amber') {
-      return {
-        containerClass: 'border-amber-200 bg-amber-50 text-amber-900',
-        badgeClass: 'bg-amber-100 text-amber-800',
-        label: 'Approaching WeChat limit',
-        hint: 'Between 100–200 MB — double-check before sending via WeChat.',
-      };
-    }
-    return {
-      containerClass: 'border-emerald-200 bg-emerald-50/80 text-emerald-900',
-      badgeClass: 'bg-emerald-100 text-emerald-800',
-      label: 'WeChat ready',
-      hint: 'Under 100 MB — ideal size for WeChat transfer.',
-    };
-  });
+  const tierMeta = $derived(getBundleSizeTierMeta(bundle.sizeTier));
 
   const activeMissingWarnings = $derived(
     bundle.lastExport && bundle.lastExport.missingAssets.length > 0

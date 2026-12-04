@@ -12,11 +12,13 @@ declare interface NodeProcess {
 declare const process: NodeProcess;
 
 declare module 'node:path' {
+  export function basename(p: string): string;
   export function dirname(p: string): string;
   export function join(...paths: string[]): string;
   export function resolve(...paths: string[]): string;
   export function isAbsolute(p: string): boolean;
   export default {
+    basename,
     dirname,
     join,
     resolve,
@@ -139,4 +141,11 @@ declare module 'node:readline' {
   }
 
   export function createInterface(options: ReadLineOptions): Interface;
+}
+
+declare module 'node:zlib' {
+  export function inflateRawSync(buf: Uint8Array): Uint8Array;
+  export default {
+    inflateRawSync,
+  };
 }

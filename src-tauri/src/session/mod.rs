@@ -318,6 +318,9 @@ impl VaultSession {
             VaultMutation::UpdateTimetableSlot { input } => self
                 .with_vault_mut(|vault| vault.update_timetable_slot(input))
                 .map(|data| VaultMutationReply::UpdateTimetableSlot { data }),
+            VaultMutation::ExportTimetableWeekBundle { week_start_date } => self
+                .export_timetable_week_bundle(&week_start_date)
+                .map(|data| VaultMutationReply::ExportTimetableWeekBundle { data }),
         }
     }
 
@@ -327,6 +330,15 @@ impl VaultSession {
             .clone()
             .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
         self.with_vault(|vault| vault.export_bundle_to_dir(lesson_ids, &self.export_dir, &date_str))
+    }
+
+    fn export_timetable_week_bundle(
+        &self,
+        week_start_date: &str,
+    ) -> Result<BundleExportResult, VaultError> {
+        self.with_vault(|vault| {
+            vault.export_timetable_week_bundle_to_dir(week_start_date, &self.export_dir)
+        })
     }
 
     fn with_vault<T, F>(&self, f: F) -> Result<T, VaultError>
@@ -1885,5 +1897,91 @@ mod tests {
         assert_eq!(week.rows[0].id, row1_id);
         assert_eq!(week.rows[1].id, row0_id);
         assert!(!week.rows[1].is_hidden);
+    }
+
+    #[test]
+    fn export_timetable_week_bundle_writes_monday_named_zip_to_export_dir_and_snapshot_reports_estimate()
+    {
+        let dir = TempDir::new().expect("temp dir");
+        let (session, _, _) = open_fresh_vault(&dir, "TimetableBundleSessionVault");
+
+        let template = match session
+            .execute(VaultRequest::Mutate(VaultMutation::SaveScheduleTemplate {
+                input: crate::vault::SaveScheduleTemplateInput {
+                    active_weekdays: vec![1, 2],
+                    rows: vec![crate::vault::ScheduleTemplateRowInput {
+                        id: None,
+                        start_time: "08:30".to_string(),
+                        end_time: None,
+                        default_label: Some("Circle Time".to_string()),
+                        slots: vec![],
+                    }],
+                },
+            }))
+            .expect("save template")
+        {
+            VaultReply::Mutate(VaultMutationReply::SaveScheduleTemplate { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+
+        let lesson = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateLesson {
+                input: CreateLessonInput {
+                    title: "Rainy Circle".to_string(),
+                    theme_ids: vec![],
+                },
+            }))
+            .expect("create lesson")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateLesson { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::AddTimetableSlotItem {
+                input: crate::vault::AddTimetableSlotItemInput {
+                    week_start_date: "2026-03-09".to_string(),
+                    week_row_id: template.rows[0].id.clone(),
+                    weekday: 1,
+                    item_kind: crate::vault::TimetableItemKind::Lesson,
+                    item_id: lesson.summary.id,
+                    target_index: None,
+                },
+            }))
+            .expect("schedule lesson");
+
+        // Snapshot reflects non-zero live bundle estimate
+        let snap = match session
+            .execute(VaultRequest::Query(VaultQuery::GetVaultSnapshot {
+                input: VaultSnapshotInput {
+                    nav_selection: NavSelection::Timetable,
+                    timetable_week_start: Some("2026-03-09".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("get snapshot")
+        {
+            VaultReply::Query(VaultQueryReply::GetVaultSnapshot { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        let timetable = snap.timetable.expect("timetable snapshot");
+        assert!(timetable.bundle_estimate.total_bytes > 0);
+        assert_eq!(timetable.excluded_inactive_item_count, 0);
+
+        // Export uses canonical week Monday (2026-03-09), NOT session's export_date_override (2026-11-30)
+        let exported = match session
+            .execute(VaultRequest::Mutate(
+                VaultMutation::ExportTimetableWeekBundle {
+                    week_start_date: "2026-03-11".to_string(),
+                },
+            ))
+            .expect("export weekly bundle")
+        {
+            VaultReply::Mutate(VaultMutationReply::ExportTimetableWeekBundle { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert_eq!(exported.zip_filename, "Week_Prep_2026-03-09.zip");
+        assert!(Path::new(&exported.zip_path).is_file());
+        assert!(Path::new(&exported.zip_path).starts_with(dir.path().join("exports")));
     }
 }

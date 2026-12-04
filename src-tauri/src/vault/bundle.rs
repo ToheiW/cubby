@@ -11,13 +11,13 @@ use zip::{CompressionMethod, ZipWriter};
 use crate::vault::assets::split_filename;
 use crate::vault::{Asset, AssetGroup, AssetKind, LessonDetail, Vault, VaultError};
 
-const NOMINAL_TEXT_OVERHEAD_PER_LESSON_BYTES: u64 = 1024;
-const NOMINAL_TEXT_ASSET_OVERHEAD_BYTES: u64 = 256;
-const NOMINAL_GROUP_NOTES_OVERHEAD_BYTES: u64 = 256;
-const NOMINAL_CHECKLIST_OVERHEAD_BYTES: u64 = 512;
-const WEEKLY_CHECKLIST_FILENAME: &str = "00_Weekly_Prop_Checklist.txt";
-const LESSON_NOTES_FILENAME: &str = "00_Lesson_Notes.txt";
-const GROUP_NOTES_FILENAME: &str = "00_Group_Notes.txt";
+pub(super) const NOMINAL_TEXT_OVERHEAD_PER_LESSON_BYTES: u64 = 1024;
+pub(super) const NOMINAL_TEXT_ASSET_OVERHEAD_BYTES: u64 = 256;
+pub(super) const NOMINAL_GROUP_NOTES_OVERHEAD_BYTES: u64 = 256;
+pub(super) const NOMINAL_CHECKLIST_OVERHEAD_BYTES: u64 = 512;
+pub(super) const WEEKLY_CHECKLIST_FILENAME: &str = "00_Weekly_Prop_Checklist.txt";
+pub(super) const LESSON_NOTES_FILENAME: &str = "00_Lesson_Notes.txt";
+pub(super) const GROUP_NOTES_FILENAME: &str = "00_Group_Notes.txt";
 
 const WINDOWS_RESERVED_NAMES: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
@@ -37,7 +37,7 @@ fn is_windows_reserved_name(name: &str) -> bool {
         .any(|reserved| base.eq_ignore_ascii_case(reserved))
 }
 
-fn sanitize_folder_title_with_fallback(raw: &str, fallback: &str) -> String {
+pub(super) fn sanitize_folder_title_with_fallback(raw: &str, fallback: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut prev_underscore = false;
 
@@ -72,11 +72,14 @@ fn sanitize_folder_title_with_fallback(raw: &str, fallback: &str) -> String {
     sanitized
 }
 
-fn sanitize_folder_title(raw: &str) -> String {
+pub(super) fn sanitize_folder_title(raw: &str) -> String {
     sanitize_folder_title_with_fallback(raw, "Lesson")
 }
 
-fn resolve_unique_subfolder_name(raw_title: &str, used_lower: &mut HashSet<String>) -> String {
+pub(super) fn resolve_unique_subfolder_name(
+    raw_title: &str,
+    used_lower: &mut HashSet<String>,
+) -> String {
     let base = sanitize_folder_title_with_fallback(raw_title, "Asset_Group");
     let mut candidate = base.clone();
     let mut suffix: usize = 2;
@@ -118,7 +121,10 @@ fn sanitize_asset_filename(raw: &str) -> (String, Option<String>) {
     (stem, ext)
 }
 
-fn resolve_unique_asset_name(raw_filename: &str, used_lower: &mut HashSet<String>) -> String {
+pub(super) fn resolve_unique_asset_name(
+    raw_filename: &str,
+    used_lower: &mut HashSet<String>,
+) -> String {
     let (stem, ext) = sanitize_asset_filename(raw_filename);
     let mut attempt: usize = 1;
     loop {
@@ -141,7 +147,7 @@ fn resolve_unique_asset_name(raw_filename: &str, used_lower: &mut HashSet<String
     }
 }
 
-fn resolve_unique_zip_path(output_dir: &Path, date_str: &str) -> (PathBuf, String) {
+pub(super) fn resolve_unique_zip_path(output_dir: &Path, date_str: &str) -> (PathBuf, String) {
     let safe_date: String = date_str
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
@@ -167,7 +173,7 @@ fn resolve_unique_zip_path(output_dir: &Path, date_str: &str) -> (PathBuf, Strin
     }
 }
 
-fn to_crlf(input: &str) -> String {
+pub(super) fn to_crlf(input: &str) -> String {
     input
         .replace("\r\n", "\n")
         .replace('\r', "\n")
@@ -195,11 +201,11 @@ fn build_weekly_prop_checklist(lessons: &[LessonDetail], date_str: &str) -> Stri
     to_crlf(&lines.join("\n"))
 }
 
-fn is_notable_asset(asset: &Asset) -> bool {
+pub(super) fn is_notable_asset(asset: &Asset) -> bool {
     asset.kind == AssetKind::Text || !asset.notes_markdown.trim().is_empty()
 }
 
-fn append_notable_asset_lines(lines: &mut Vec<String>, asset: &Asset) {
+pub(super) fn append_notable_asset_lines(lines: &mut Vec<String>, asset: &Asset) {
     let heading = match asset.filename.as_deref() {
         Some(filename) if asset.kind != AssetKind::Text && asset.title != filename => {
             format!("### {} ({filename})", asset.title)
@@ -221,7 +227,7 @@ fn append_notable_asset_lines(lines: &mut Vec<String>, asset: &Asset) {
     lines.push(String::new());
 }
 
-fn build_group_notes(group: &AssetGroup) -> String {
+pub(super) fn build_group_notes(group: &AssetGroup) -> String {
     let mut lines = Vec::new();
     lines.push(format!("Asset Group: {}", group.title));
     lines.push("----------------------------------------".to_string());
@@ -236,7 +242,10 @@ fn build_group_notes(group: &AssetGroup) -> String {
     to_crlf(&lines.join("\n"))
 }
 
-fn build_lesson_notes(lesson: &LessonDetail, theme_names: &HashMap<String, String>) -> String {
+pub(super) fn build_lesson_notes(
+    lesson: &LessonDetail,
+    theme_names: &HashMap<String, String>,
+) -> String {
     let themes_str = if lesson.summary.theme_ids.is_empty() {
         "Unassigned".to_string()
     } else {
@@ -381,8 +390,9 @@ pub struct BundleExportResult {
     pub missing_assets: Vec<MissingAssetWarning>,
 }
 
-fn account_asset_for_estimate(
-    detail: &LessonDetail,
+pub(super) fn account_asset_for_estimate_with_context(
+    owner_id: &str,
+    owner_title: &str,
     asset: &Asset,
     group_context: Option<(&str, &str)>,
     total_bytes: &mut u64,
@@ -399,8 +409,8 @@ fn account_asset_for_estimate(
     }
     if asset.is_missing {
         missing_assets.push(MissingAssetWarning {
-            lesson_id: detail.summary.id.clone(),
-            lesson_title: detail.summary.title.clone(),
+            lesson_id: owner_id.to_string(),
+            lesson_title: owner_title.to_string(),
             asset_group_id: group_context.map(|(id, _)| id.to_string()),
             asset_group_title: group_context.map(|(_, title)| title.to_string()),
             asset_id: asset.id.clone(),
@@ -415,48 +425,64 @@ fn account_asset_for_estimate(
     }
 }
 
+pub(super) fn account_lesson_for_estimate(
+    detail: &LessonDetail,
+    total_bytes: &mut u64,
+    asset_count: &mut usize,
+    missing_assets: &mut Vec<MissingAssetWarning>,
+) {
+    *total_bytes += NOMINAL_TEXT_OVERHEAD_PER_LESSON_BYTES;
+    let mut seen_lesson_asset_ids: HashSet<&str> = HashSet::new();
+
+    for group in &detail.asset_groups {
+        if !group.notes_markdown.trim().is_empty() {
+            let notes_bytes = (group.title.len() + group.notes_markdown.len()) as u64;
+            *total_bytes += notes_bytes.max(NOMINAL_GROUP_NOTES_OVERHEAD_BYTES);
+        }
+        for asset in &group.assets {
+            if !seen_lesson_asset_ids.insert(asset.id.as_str()) {
+                continue;
+            }
+            account_asset_for_estimate_with_context(
+                &detail.summary.id,
+                &detail.summary.title,
+                asset,
+                Some((group.id.as_str(), group.title.as_str())),
+                total_bytes,
+                asset_count,
+                missing_assets,
+            );
+        }
+    }
+
+    for asset in &detail.assets {
+        if !seen_lesson_asset_ids.insert(asset.id.as_str()) {
+            continue;
+        }
+        account_asset_for_estimate_with_context(
+            &detail.summary.id,
+            &detail.summary.title,
+            asset,
+            None,
+            total_bytes,
+            asset_count,
+            missing_assets,
+        );
+    }
+}
+
 pub(super) fn estimate_bundle_size_for_lessons(lessons: &[LessonDetail]) -> BundleSizeEstimate {
     let mut total_bytes: u64 = 0;
     let mut asset_count: usize = 0;
     let mut missing_assets = Vec::new();
 
     for detail in lessons {
-        total_bytes += NOMINAL_TEXT_OVERHEAD_PER_LESSON_BYTES;
-        let mut seen_lesson_asset_ids: HashSet<&str> = HashSet::new();
-
-        for group in &detail.asset_groups {
-            if !group.notes_markdown.trim().is_empty() {
-                let notes_bytes = (group.title.len() + group.notes_markdown.len()) as u64;
-                total_bytes += notes_bytes.max(NOMINAL_GROUP_NOTES_OVERHEAD_BYTES);
-            }
-            for asset in &group.assets {
-                if !seen_lesson_asset_ids.insert(asset.id.as_str()) {
-                    continue;
-                }
-                account_asset_for_estimate(
-                    detail,
-                    asset,
-                    Some((group.id.as_str(), group.title.as_str())),
-                    &mut total_bytes,
-                    &mut asset_count,
-                    &mut missing_assets,
-                );
-            }
-        }
-
-        for asset in &detail.assets {
-            if !seen_lesson_asset_ids.insert(asset.id.as_str()) {
-                continue;
-            }
-            account_asset_for_estimate(
-                detail,
-                asset,
-                None,
-                &mut total_bytes,
-                &mut asset_count,
-                &mut missing_assets,
-            );
-        }
+        account_lesson_for_estimate(
+            detail,
+            &mut total_bytes,
+            &mut asset_count,
+            &mut missing_assets,
+        );
     }
 
     if !lessons.is_empty() {
@@ -468,6 +494,123 @@ pub(super) fn estimate_bundle_size_for_lessons(lessons: &[LessonDetail]) -> Bund
         asset_count,
         missing_assets,
     }
+}
+
+pub(super) fn write_lesson_folder_to_zip(
+    vault_root: &Path,
+    zip: &mut ZipWriter<File>,
+    options: SimpleFileOptions,
+    folder_path: &str,
+    lesson: &LessonDetail,
+    theme_names: &HashMap<String, String>,
+    exported_asset_count: &mut usize,
+    missing_assets: &mut Vec<MissingAssetWarning>,
+) -> Result<(), VaultError> {
+    // 00_Lesson_Notes.txt
+    let notes_text = build_lesson_notes(lesson, theme_names);
+    zip.start_file(format!("{folder_path}/{LESSON_NOTES_FILENAME}"), options)?;
+    zip.write_all(notes_text.as_bytes())?;
+
+    // Reserve 00_Lesson_Notes.txt so no Asset or Group subfolder overwrites it
+    let mut used_entry_names = HashSet::new();
+    used_entry_names.insert(LESSON_NOTES_FILENAME.to_lowercase());
+
+    let grouped_asset_ids: HashSet<&str> = lesson
+        .asset_groups
+        .iter()
+        .flat_map(|group| group.assets.iter().map(|asset| asset.id.as_str()))
+        .collect();
+
+    for asset in &lesson.assets {
+        if grouped_asset_ids.contains(asset.id.as_str()) {
+            continue;
+        }
+        if asset.kind == AssetKind::Text {
+            continue;
+        }
+        let Some(ref relative_path) = asset.relative_path else {
+            continue;
+        };
+        let filename = asset
+            .filename
+            .as_deref()
+            .unwrap_or(asset.title.as_str());
+        let disk_path = vault_root.join(relative_path);
+        if asset.is_missing || !disk_path.is_file() {
+            missing_assets.push(MissingAssetWarning {
+                lesson_id: lesson.summary.id.clone(),
+                lesson_title: lesson.summary.title.clone(),
+                asset_group_id: None,
+                asset_group_title: None,
+                asset_id: asset.id.clone(),
+                filename: filename.to_string(),
+            });
+            continue;
+        }
+
+        let safe_name = resolve_unique_asset_name(filename, &mut used_entry_names);
+        let entry_path = format!("{folder_path}/{safe_name}");
+        zip.start_file(entry_path, options)?;
+        let mut asset_file = File::open(&disk_path)?;
+        io::copy(&mut asset_file, zip)?;
+        *exported_asset_count += 1;
+    }
+
+    for group in &lesson.asset_groups {
+        let group_folder = resolve_unique_subfolder_name(&group.title, &mut used_entry_names);
+        let mut used_group_entry_names = HashSet::new();
+        let mut wrote_group_entry = false;
+
+        if !group.notes_markdown.trim().is_empty() {
+            used_group_entry_names.insert(GROUP_NOTES_FILENAME.to_lowercase());
+            let group_notes_text = build_group_notes(group);
+            zip.start_file(
+                format!("{folder_path}/{group_folder}/{GROUP_NOTES_FILENAME}"),
+                options,
+            )?;
+            zip.write_all(group_notes_text.as_bytes())?;
+            wrote_group_entry = true;
+        }
+
+        for asset in &group.assets {
+            if asset.kind == AssetKind::Text {
+                continue;
+            }
+            let Some(ref relative_path) = asset.relative_path else {
+                continue;
+            };
+            let filename = asset
+                .filename
+                .as_deref()
+                .unwrap_or(asset.title.as_str());
+            let disk_path = vault_root.join(relative_path);
+            if asset.is_missing || !disk_path.is_file() {
+                missing_assets.push(MissingAssetWarning {
+                    lesson_id: lesson.summary.id.clone(),
+                    lesson_title: lesson.summary.title.clone(),
+                    asset_group_id: Some(group.id.clone()),
+                    asset_group_title: Some(group.title.clone()),
+                    asset_id: asset.id.clone(),
+                    filename: filename.to_string(),
+                });
+                continue;
+            }
+
+            let safe_name = resolve_unique_asset_name(filename, &mut used_group_entry_names);
+            let entry_path = format!("{folder_path}/{group_folder}/{safe_name}");
+            zip.start_file(entry_path, options)?;
+            let mut asset_file = File::open(&disk_path)?;
+            io::copy(&mut asset_file, zip)?;
+            *exported_asset_count += 1;
+            wrote_group_entry = true;
+        }
+
+        if !wrote_group_entry {
+            zip.add_directory(format!("{folder_path}/{group_folder}/"), options)?;
+        }
+    }
+
+    Ok(())
 }
 
 impl Vault {
@@ -526,112 +669,16 @@ impl Vault {
                     suffix += 1;
                 }
                 let folder_name = format!("{:02}_{unique_title}", idx + 1);
-
-                // 00_Lesson_Notes.txt
-                let notes_text = build_lesson_notes(lesson, &theme_names);
-                zip.start_file(format!("{folder_name}/{LESSON_NOTES_FILENAME}"), options)?;
-                zip.write_all(notes_text.as_bytes())?;
-
-                // Reserve 00_Lesson_Notes.txt so no Asset or Group subfolder overwrites it
-                let mut used_entry_names = HashSet::new();
-                used_entry_names.insert(LESSON_NOTES_FILENAME.to_lowercase());
-
-                let grouped_asset_ids: HashSet<&str> = lesson
-                    .asset_groups
-                    .iter()
-                    .flat_map(|group| group.assets.iter().map(|asset| asset.id.as_str()))
-                    .collect();
-
-                for asset in &lesson.assets {
-                    if grouped_asset_ids.contains(asset.id.as_str()) {
-                        continue;
-                    }
-                    if asset.kind == AssetKind::Text {
-                        continue;
-                    }
-                    let Some(ref relative_path) = asset.relative_path else {
-                        continue;
-                    };
-                    let filename = asset
-                        .filename
-                        .as_deref()
-                        .unwrap_or(asset.title.as_str());
-                    let disk_path = self.root.join(relative_path);
-                    if asset.is_missing || !disk_path.is_file() {
-                        missing_assets.push(MissingAssetWarning {
-                            lesson_id: lesson.summary.id.clone(),
-                            lesson_title: lesson.summary.title.clone(),
-                            asset_group_id: None,
-                            asset_group_title: None,
-                            asset_id: asset.id.clone(),
-                            filename: filename.to_string(),
-                        });
-                        continue;
-                    }
-
-                    let safe_name = resolve_unique_asset_name(filename, &mut used_entry_names);
-                    let entry_path = format!("{folder_name}/{safe_name}");
-                    zip.start_file(entry_path, options)?;
-                    let mut asset_file = File::open(&disk_path)?;
-                    io::copy(&mut asset_file, &mut zip)?;
-                    exported_asset_count += 1;
-                }
-
-                for group in &lesson.asset_groups {
-                    let group_folder =
-                        resolve_unique_subfolder_name(&group.title, &mut used_entry_names);
-                    let mut used_group_entry_names = HashSet::new();
-                    let mut wrote_group_entry = false;
-
-                    if !group.notes_markdown.trim().is_empty() {
-                        used_group_entry_names.insert(GROUP_NOTES_FILENAME.to_lowercase());
-                        let group_notes_text = build_group_notes(group);
-                        zip.start_file(
-                            format!("{folder_name}/{group_folder}/{GROUP_NOTES_FILENAME}"),
-                            options,
-                        )?;
-                        zip.write_all(group_notes_text.as_bytes())?;
-                        wrote_group_entry = true;
-                    }
-
-                    for asset in &group.assets {
-                        if asset.kind == AssetKind::Text {
-                            continue;
-                        }
-                        let Some(ref relative_path) = asset.relative_path else {
-                            continue;
-                        };
-                        let filename = asset
-                            .filename
-                            .as_deref()
-                            .unwrap_or(asset.title.as_str());
-                        let disk_path = self.root.join(relative_path);
-                        if asset.is_missing || !disk_path.is_file() {
-                            missing_assets.push(MissingAssetWarning {
-                                lesson_id: lesson.summary.id.clone(),
-                                lesson_title: lesson.summary.title.clone(),
-                                asset_group_id: Some(group.id.clone()),
-                                asset_group_title: Some(group.title.clone()),
-                                asset_id: asset.id.clone(),
-                                filename: filename.to_string(),
-                            });
-                            continue;
-                        }
-
-                        let safe_name =
-                            resolve_unique_asset_name(filename, &mut used_group_entry_names);
-                        let entry_path = format!("{folder_name}/{group_folder}/{safe_name}");
-                        zip.start_file(entry_path, options)?;
-                        let mut asset_file = File::open(&disk_path)?;
-                        io::copy(&mut asset_file, &mut zip)?;
-                        exported_asset_count += 1;
-                        wrote_group_entry = true;
-                    }
-
-                    if !wrote_group_entry {
-                        zip.add_directory(format!("{folder_name}/{group_folder}/"), options)?;
-                    }
-                }
+                write_lesson_folder_to_zip(
+                    &self.root,
+                    &mut zip,
+                    options,
+                    &folder_name,
+                    lesson,
+                    &theme_names,
+                    &mut exported_asset_count,
+                    &mut missing_assets,
+                )?;
             }
 
             zip.finish()?;

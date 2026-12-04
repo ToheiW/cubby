@@ -418,11 +418,16 @@ impl Vault {
         let prev_monday_iso = format_iso_date(monday - Duration::days(7));
         let previous_week_has_content = week_has_content(&self.conn, &prev_monday_iso)?;
 
+        let (bundle_estimate, excluded_inactive_item_count) =
+            self.estimate_timetable_week_bundle(&week)?;
+
         Ok(TimetableSnapshot {
             template,
             week,
             template_differs,
             previous_week_has_content,
+            bundle_estimate,
+            excluded_inactive_item_count,
         })
     }
 }

@@ -35,6 +35,7 @@
   } from '$lib/utils/timetableDate';
   import ScheduleTemplateModal from './ScheduleTemplateModal.svelte';
   import TimetableDayOffPopover from './TimetableDayOffPopover.svelte';
+  import TimetableExportBar from './TimetableExportBar.svelte';
   import TimetableExtraDayPopover from './TimetableExtraDayPopover.svelte';
   import TimetableLibraryDrawer from './TimetableLibraryDrawer.svelte';
   import TimetableSlotCard from './TimetableSlotCard.svelte';
@@ -233,6 +234,10 @@
     </div>
 
     <div class="flex shrink-0 items-center gap-2">
+      {#if week && !showFirstRunSetup}
+        <TimetableExportBar section="controls" />
+      {/if}
+
       <button
         type="button"
         aria-pressed={timetable.libraryDrawerOpen}
@@ -308,6 +313,7 @@
         </div>
       {/if}
     </div>
+    <TimetableExportBar section="banners" />
   {/if}
 
   {#if timetable.error}
