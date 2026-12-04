@@ -281,6 +281,147 @@ void lv_ql_free_buffer(uint8_t *data) {
     }
 }
 
+int32_t lv_pdf_extract_text(
+    const char *path_utf8,
+    uint8_t **out_data,
+    size_t *out_len
+) {
+    if (path_utf8 == NULL || out_data == NULL || out_len == NULL) {
+        return LV_QL_STATUS_ERROR;
+    }
+
+    *out_data = NULL;
+    *out_len = 0;
+
+    @autoreleasepool {
+        NSString *pathStr = [NSString stringWithUTF8String:path_utf8];
+        if (pathStr == nil || pathStr.length == 0) {
+            return LV_QL_STATUS_UNAVAILABLE;
+        }
+
+        NSURL *fileURL = [NSURL fileURLWithPath:pathStr isDirectory:NO];
+        if (fileURL == nil) {
+            return LV_QL_STATUS_UNAVAILABLE;
+        }
+
+        PDFDocument *doc = [[PDFDocument alloc] initWithURL:fileURL];
+        if (doc == nil) {
+            return LV_QL_STATUS_UNAVAILABLE;
+        }
+
+        NSMutableString *combined = [NSMutableString string];
+        NSUInteger pageCount = doc.pageCount;
+        for (NSUInteger i = 0; i < pageCount; i++) {
+            PDFPage *page = [doc pageAtIndex:i];
+            NSString *pageText = page.string;
+            if (pageText != nil && pageText.length > 0) {
+                if (combined.length > 0) {
+                    [combined appendString:@"\n\n"];
+                }
+                [combined appendString:pageText];
+            }
+        }
+
+        if (combined.length == 0) {
+            return LV_QL_STATUS_OK;
+        }
+
+        NSData *utf8Data = [combined dataUsingEncoding:NSUTF8StringEncoding];
+        if (utf8Data == nil || utf8Data.length == 0) {
+            return LV_QL_STATUS_OK;
+        }
+
+        uint8_t *buf = (uint8_t *)malloc(utf8Data.length);
+        if (buf == NULL) {
+            return LV_QL_STATUS_ERROR;
+        }
+        memcpy(buf, utf8Data.bytes, utf8Data.length);
+        *out_data = buf;
+        *out_len = utf8Data.length;
+        return LV_QL_STATUS_OK;
+    }
+}
+
+int32_t lv_image_downscale_jpeg(
+    const char *path_utf8,
+    uint32_t max_pixel_size,
+    uint8_t **out_data,
+    size_t *out_len
+) {
+    if (path_utf8 == NULL || max_pixel_size == 0 || out_data == NULL || out_len == NULL) {
+        return LV_QL_STATUS_ERROR;
+    }
+
+    *out_data = NULL;
+    *out_len = 0;
+
+    @autoreleasepool {
+        NSString *pathStr = [NSString stringWithUTF8String:path_utf8];
+        if (pathStr == nil || pathStr.length == 0) {
+            return LV_QL_STATUS_UNAVAILABLE;
+        }
+
+        NSURL *fileURL = [NSURL fileURLWithPath:pathStr isDirectory:NO];
+        if (fileURL == nil) {
+            return LV_QL_STATUS_UNAVAILABLE;
+        }
+
+        CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)fileURL, NULL);
+        if (source == NULL) {
+            return LV_QL_STATUS_UNAVAILABLE;
+        }
+
+        NSDictionary *thumbOpts = @{
+            (NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+            (NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
+            (NSString *)kCGImageSourceThumbnailMaxPixelSize: @(max_pixel_size),
+        };
+        CGImageRef cgImage = CGImageSourceCreateThumbnailAtIndex(
+            source,
+            0,
+            (__bridge CFDictionaryRef)thumbOpts
+        );
+        CFRelease(source);
+
+        if (cgImage == NULL) {
+            return LV_QL_STATUS_UNAVAILABLE;
+        }
+
+        int32_t status = LV_QL_STATUS_ERROR;
+        CFMutableDataRef jpegData = CFDataCreateMutable(kCFAllocatorDefault, 0);
+        if (jpegData != NULL) {
+            CGImageDestinationRef dest = CGImageDestinationCreateWithData(
+                jpegData,
+                CFSTR("public.jpeg"),
+                1,
+                NULL
+            );
+            if (dest != NULL) {
+                NSDictionary *encOpts = @{
+                    (NSString *)kCGImageDestinationLossyCompressionQuality: @(0.85),
+                };
+                CGImageDestinationAddImage(dest, cgImage, (__bridge CFDictionaryRef)encOpts);
+                if (CGImageDestinationFinalize(dest)) {
+                    CFIndex dataLen = CFDataGetLength(jpegData);
+                    if (dataLen > 0) {
+                        uint8_t *buf = (uint8_t *)malloc((size_t)dataLen);
+                        if (buf != NULL) {
+                            memcpy(buf, CFDataGetBytePtr(jpegData), (size_t)dataLen);
+                            *out_data = buf;
+                            *out_len = (size_t)dataLen;
+                            status = LV_QL_STATUS_OK;
+                        }
+                    }
+                }
+                CFRelease(dest);
+            }
+            CFRelease(jpegData);
+        }
+        CGImageRelease(cgImage);
+        return status;
+    }
+}
+
 @interface LVQuickLookController : NSObject <QLPreviewPanelDataSource, QLPreviewPanelDelegate>
 @property (atomic, strong, nullable) NSURL *currentURL;
 + (instancetype)shared;

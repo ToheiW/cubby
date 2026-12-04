@@ -1,5 +1,7 @@
+pub mod base64;
 pub mod cli;
 pub mod inbox_triage;
+pub mod inspect;
 pub mod overview;
 pub mod prompts;
 pub mod protocol;
@@ -7,6 +9,7 @@ pub mod search;
 pub mod tools;
 
 use std::io::{self, BufRead, Write};
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 
@@ -14,6 +17,7 @@ use crate::mcp::protocol::{
     JsonRpcError, JsonRpcRequest, JsonRpcResponse, DEFAULT_PROTOCOL_VERSION, JSONRPC_VERSION,
     SUPPORTED_PROTOCOL_VERSIONS,
 };
+use crate::quicklook::{MacOsQuickLookThumbnailer, QuickLookThumbnailer};
 use crate::vault::Vault;
 
 pub const SERVER_NAME: &str = "lesson-vault-mcp";
@@ -23,11 +27,20 @@ const SERVER_INSTRUCTIONS: &str = "Connected to a single Lesson Asset & Prep Vau
 
 pub struct McpServer {
     vault: Vault,
+    thumbnailer: Arc<dyn QuickLookThumbnailer>,
 }
 
 impl McpServer {
     pub fn new(vault: Vault) -> Self {
-        Self { vault }
+        Self {
+            vault,
+            thumbnailer: Arc::new(MacOsQuickLookThumbnailer),
+        }
+    }
+
+    pub fn with_thumbnailer(mut self, thumbnailer: Arc<dyn QuickLookThumbnailer>) -> Self {
+        self.thumbnailer = thumbnailer;
+        self
     }
 
     pub fn vault(&self) -> &Vault {
@@ -136,7 +149,8 @@ impl McpServer {
             }
         };
 
-        let result = tools::call_tool(&mut self.vault, name, arguments);
+        let result =
+            tools::call_tool_with_thumbnailer(&mut self.vault, self.thumbnailer.as_ref(), name, arguments);
         serde_json::to_value(result).map_err(|e| JsonRpcError::internal_error(e.to_string()))
     }
 
