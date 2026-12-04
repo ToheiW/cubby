@@ -8,8 +8,9 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use super::{
-    format_iso_date, normalize_week_start_date, TimetableItemTarget, TimetablePlacedItem,
-    TimetableWeek,
+    format_iso_date, normalize_week_start_date, DeduplicatedPropEntry, LessonPrepPlacementSource,
+    LessonPropsEntry, TimetableItemTarget, TimetablePlacedItem, TimetablePrepBundleEstimate,
+    TimetableWeek, TimetableWeekPrepSummary,
 };
 use crate::vault::bundle::{
     account_asset_for_estimate_with_context, account_lesson_for_estimate,
@@ -198,74 +199,157 @@ fn account_direct_bucket_for_estimate(
     }
 }
 
+fn compute_bundle_estimate_from_plan(plan: &TimetableBundlePlan) -> BundleSizeEstimate {
+    if plan.is_empty() {
+        return BundleSizeEstimate {
+            total_bytes: 0,
+            asset_count: 0,
+            missing_assets: Vec::new(),
+        };
+    }
+
+    let mut total_bytes: u64 =
+        NOMINAL_WEEKLY_TIMETABLE_OVERHEAD_BYTES + NOMINAL_CHECKLIST_OVERHEAD_BYTES;
+    let mut asset_count: usize = 0;
+    let mut missing_assets: Vec<MissingAssetWarning> = Vec::new();
+
+    for lesson in &plan.scheduled_lessons {
+        account_lesson_for_estimate(
+            lesson,
+            &mut total_bytes,
+            &mut asset_count,
+            &mut missing_assets,
+        );
+    }
+
+    account_direct_bucket_for_estimate(
+        TIMETABLE_ASSETS_OWNER_ID,
+        TIMETABLE_ASSETS_OWNER_TITLE,
+        &plan.scheduled_direct_assets,
+        &plan.scheduled_direct_groups,
+        &mut total_bytes,
+        &mut asset_count,
+        &mut missing_assets,
+    );
+
+    for lesson in &plan.unscheduled_lessons {
+        account_lesson_for_estimate(
+            lesson,
+            &mut total_bytes,
+            &mut asset_count,
+            &mut missing_assets,
+        );
+    }
+
+    account_direct_bucket_for_estimate(
+        UNSCHEDULED_ASSETS_OWNER_ID,
+        UNSCHEDULED_ASSETS_OWNER_TITLE,
+        &plan.unscheduled_direct_assets,
+        &plan.unscheduled_direct_groups,
+        &mut total_bytes,
+        &mut asset_count,
+        &mut missing_assets,
+    );
+
+    BundleSizeEstimate {
+        total_bytes,
+        asset_count,
+        missing_assets,
+    }
+}
+
+fn build_prep_summary_from_plan(plan: &TimetableBundlePlan) -> TimetableWeekPrepSummary {
+    let estimate = compute_bundle_estimate_from_plan(plan);
+
+    let mut props_by_lesson: Vec<LessonPropsEntry> =
+        Vec::with_capacity(plan.scheduled_lessons.len() + plan.unscheduled_lessons.len());
+    let mut deduplicated_props: Vec<DeduplicatedPropEntry> = Vec::new();
+    let mut prop_index_by_key: HashMap<String, usize> = HashMap::new();
+
+    let all_lessons = plan
+        .scheduled_lessons
+        .iter()
+        .map(|lesson| (LessonPrepPlacementSource::Scheduled, lesson))
+        .chain(
+            plan.unscheduled_lessons
+                .iter()
+                .map(|lesson| (LessonPrepPlacementSource::Unscheduled, lesson)),
+        );
+
+    for (placement_source, lesson) in all_lessons {
+        let mut lesson_props: Vec<String> = Vec::with_capacity(lesson.props.len());
+        let mut seen_keys_in_lesson: HashSet<String> = HashSet::new();
+
+        for prop in &lesson.props {
+            let trimmed = prop.label.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            lesson_props.push(trimmed.to_string());
+
+            let key = trimmed.to_lowercase();
+            if !seen_keys_in_lesson.insert(key.clone()) {
+                continue;
+            }
+
+            if let Some(&idx) = prop_index_by_key.get(&key) {
+                deduplicated_props[idx]
+                    .lesson_titles
+                    .push(lesson.summary.title.clone());
+            } else {
+                let idx = deduplicated_props.len();
+                prop_index_by_key.insert(key, idx);
+                deduplicated_props.push(DeduplicatedPropEntry {
+                    label: trimmed.to_string(),
+                    lesson_titles: vec![lesson.summary.title.clone()],
+                });
+            }
+        }
+
+        props_by_lesson.push(LessonPropsEntry {
+            lesson_id: lesson.summary.id.clone(),
+            lesson_title: lesson.summary.title.clone(),
+            placement_source,
+            props: lesson_props,
+        });
+    }
+
+    TimetableWeekPrepSummary {
+        props_by_lesson,
+        deduplicated_props,
+        missing_assets: estimate.missing_assets,
+        excluded_inactive_item_count: plan.excluded_inactive_item_count,
+        bundle_estimate: TimetablePrepBundleEstimate {
+            asset_count: estimate.asset_count,
+            total_bytes: estimate.total_bytes,
+        },
+    }
+}
+
 impl Vault {
     pub(in crate::vault::timetable) fn estimate_timetable_week_bundle(
         &self,
         week: &TimetableWeek,
     ) -> Result<(BundleSizeEstimate, usize), VaultError> {
         let plan = build_timetable_bundle_plan(self, week)?;
-        if plan.is_empty() {
-            return Ok((
-                BundleSizeEstimate {
-                    total_bytes: 0,
-                    asset_count: 0,
-                    missing_assets: Vec::new(),
-                },
-                plan.excluded_inactive_item_count,
-            ));
-        }
+        let estimate = compute_bundle_estimate_from_plan(&plan);
+        Ok((estimate, plan.excluded_inactive_item_count))
+    }
 
-        let mut total_bytes: u64 =
-            NOMINAL_WEEKLY_TIMETABLE_OVERHEAD_BYTES + NOMINAL_CHECKLIST_OVERHEAD_BYTES;
-        let mut asset_count: usize = 0;
-        let mut missing_assets: Vec<MissingAssetWarning> = Vec::new();
+    pub fn get_timetable_week_prep_summary_for_week(
+        &self,
+        week: &TimetableWeek,
+    ) -> Result<TimetableWeekPrepSummary, VaultError> {
+        let plan = build_timetable_bundle_plan(self, week)?;
+        Ok(build_prep_summary_from_plan(&plan))
+    }
 
-        for lesson in &plan.scheduled_lessons {
-            account_lesson_for_estimate(
-                lesson,
-                &mut total_bytes,
-                &mut asset_count,
-                &mut missing_assets,
-            );
-        }
-
-        account_direct_bucket_for_estimate(
-            TIMETABLE_ASSETS_OWNER_ID,
-            TIMETABLE_ASSETS_OWNER_TITLE,
-            &plan.scheduled_direct_assets,
-            &plan.scheduled_direct_groups,
-            &mut total_bytes,
-            &mut asset_count,
-            &mut missing_assets,
-        );
-
-        for lesson in &plan.unscheduled_lessons {
-            account_lesson_for_estimate(
-                lesson,
-                &mut total_bytes,
-                &mut asset_count,
-                &mut missing_assets,
-            );
-        }
-
-        account_direct_bucket_for_estimate(
-            UNSCHEDULED_ASSETS_OWNER_ID,
-            UNSCHEDULED_ASSETS_OWNER_TITLE,
-            &plan.unscheduled_direct_assets,
-            &plan.unscheduled_direct_groups,
-            &mut total_bytes,
-            &mut asset_count,
-            &mut missing_assets,
-        );
-
-        Ok((
-            BundleSizeEstimate {
-                total_bytes,
-                asset_count,
-                missing_assets,
-            },
-            plan.excluded_inactive_item_count,
-        ))
+    pub fn get_timetable_week_prep_summary(
+        &self,
+        week_start_date: &str,
+    ) -> Result<TimetableWeekPrepSummary, VaultError> {
+        let week = self.get_timetable_week(week_start_date)?;
+        self.get_timetable_week_prep_summary_for_week(&week)
     }
 
     pub fn export_timetable_week_bundle_to_dir(

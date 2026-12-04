@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use specta::Type;
 
-use super::{Asset, AssetGroup, BundleSizeEstimate, LessonSummary, VaultError};
+use super::{
+    Asset, AssetGroup, BundleSizeEstimate, LessonSummary, MissingAssetWarning, VaultError,
+};
 
 pub const DEFAULT_ACTIVE_WEEKDAYS: [u8; 5] = [1, 2, 3, 4, 5];
 
@@ -198,6 +200,91 @@ pub struct TimetableSnapshot {
     pub previous_week_has_content: bool,
     pub bundle_estimate: BundleSizeEstimate,
     pub excluded_inactive_item_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TimetableOverviewSummary {
+    pub current_week_start_date: String,
+    pub planned_week_count: usize,
+    pub has_schedule_template: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TimetableDayOffSummary {
+    pub weekday: u8,
+    pub day_name: String,
+    pub date: String,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TimetableWeekSummary {
+    pub week_start_date: String,
+    pub note: Option<String>,
+    pub scheduled_item_count: usize,
+    pub unscheduled_item_count: usize,
+    pub days_off: Vec<TimetableDayOffSummary>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ListTimetableWeeksInput {
+    pub from_date: Option<String>,
+    pub to_date: Option<String>,
+    pub item_kind: Option<TimetableItemKind>,
+    pub item_id: Option<String>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ListTimetableWeeksResult {
+    pub weeks: Vec<TimetableWeekSummary>,
+    pub total_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum LessonPrepPlacementSource {
+    Scheduled,
+    Unscheduled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LessonPropsEntry {
+    pub lesson_id: String,
+    pub lesson_title: String,
+    pub placement_source: LessonPrepPlacementSource,
+    pub props: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeduplicatedPropEntry {
+    pub label: String,
+    pub lesson_titles: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TimetablePrepBundleEstimate {
+    pub asset_count: usize,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TimetableWeekPrepSummary {
+    pub props_by_lesson: Vec<LessonPropsEntry>,
+    pub deduplicated_props: Vec<DeduplicatedPropEntry>,
+    pub missing_assets: Vec<MissingAssetWarning>,
+    pub excluded_inactive_item_count: usize,
+    pub bundle_estimate: TimetablePrepBundleEstimate,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -420,7 +507,20 @@ pub(super) fn validate_time_override(raw: &str, field_name: &str) -> Result<Stri
     validate_time_hhmm(trimmed, field_name)
 }
 
-pub(super) fn normalize_week_start_date(raw: &str) -> Result<NaiveDate, VaultError> {
+pub(crate) fn weekday_name(weekday: u8) -> &'static str {
+    match weekday {
+        1 => "Monday",
+        2 => "Tuesday",
+        3 => "Wednesday",
+        4 => "Thursday",
+        5 => "Friday",
+        6 => "Saturday",
+        7 => "Sunday",
+        _ => "Day",
+    }
+}
+
+pub(crate) fn normalize_week_start_date(raw: &str) -> Result<NaiveDate, VaultError> {
     let trimmed = raw.trim();
     let date = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").map_err(|_| {
         VaultError::Validation(format!(
@@ -431,7 +531,7 @@ pub(super) fn normalize_week_start_date(raw: &str) -> Result<NaiveDate, VaultErr
     Ok(date - Duration::days(offset))
 }
 
-pub(super) fn resolve_week_start_date(raw: Option<&str>) -> Result<NaiveDate, VaultError> {
+pub(crate) fn resolve_week_start_date(raw: Option<&str>) -> Result<NaiveDate, VaultError> {
     match raw.map(str::trim).filter(|s| !s.is_empty()) {
         Some(value) => normalize_week_start_date(value),
         None => {
@@ -442,7 +542,7 @@ pub(super) fn resolve_week_start_date(raw: Option<&str>) -> Result<NaiveDate, Va
     }
 }
 
-pub(super) fn format_iso_date(date: NaiveDate) -> String {
+pub(crate) fn format_iso_date(date: NaiveDate) -> String {
     date.format("%Y-%m-%d").to_string()
 }
 

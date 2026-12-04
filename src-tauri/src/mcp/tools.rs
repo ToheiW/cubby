@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use crate::mcp::protocol::{ToolCallResult, ToolDefinition};
-use crate::mcp::{assets, inbox_triage, inspect, lessons, overview, search, taxonomy};
+use crate::mcp::{assets, inbox_triage, inspect, lessons, overview, search, taxonomy, timetable};
 use crate::quicklook::{MacOsQuickLookThumbnailer, QuickLookThumbnailer};
 use crate::vault::Vault;
 
@@ -15,6 +15,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
     tools.extend(lessons::tool_definitions());
     tools.extend(taxonomy::tool_definitions());
     tools.extend(assets::tool_definitions());
+    tools.extend(timetable::tool_definitions());
     tools
 }
 
@@ -52,6 +53,7 @@ pub fn call_tool_with_thumbnailer(
             search::call_tool(vault, name, arguments)
                 .unwrap_or_else(|| ToolCallResult::error(format!("Unknown tool: {name}")))
         }
-        _ => ToolCallResult::error(format!("Unknown tool: {name}")),
+        _ => timetable::call_tool(vault, name, arguments)
+            .unwrap_or_else(|| ToolCallResult::error(format!("Unknown tool: {name}"))),
     }
 }

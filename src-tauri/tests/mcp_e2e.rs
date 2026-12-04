@@ -110,6 +110,9 @@ fn mcp_tool_surface_safety_audit() {
         ("get_asset", (true, false)),
         ("list_inbox", (true, false)),
         ("inspect_item", (true, false)),
+        ("get_schedule_template", (true, false)),
+        ("list_timetable_weeks", (true, false)),
+        ("get_timetable_week", (true, false)),
         // Non-destructive write tools
         ("create_theme", (false, false)),
         ("update_theme", (false, false)),

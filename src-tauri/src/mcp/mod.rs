@@ -9,6 +9,7 @@ pub mod prompts;
 pub mod protocol;
 pub mod search;
 pub mod taxonomy;
+pub mod timetable;
 pub mod tools;
 
 use std::io::{self, BufRead, Write};
