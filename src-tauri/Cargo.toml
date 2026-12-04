@@ -15,6 +15,10 @@ name = "lesson-vault"
 path = "src/main.rs"
 
 [[bin]]
+name = "lesson-vault-mcp"
+path = "src/bin/lesson_vault_mcp.rs"
+
+[[bin]]
 name = "vault_test_bridge"
 path = "src/bin/vault_test_bridge.rs"
 required-features = ["test-bridge"]
