@@ -133,7 +133,9 @@ function applyOptimisticPlacementMove(
 
 export class TimetableStore {
   private selectedWeekStart = $state<string | null>(null);
+  private exportSeq = 0;
   snapshot = $state<TimetableSnapshot | null>(null);
+  snapshotRevision = $state(0);
   scheduleModalOpen = $state(false);
   libraryDrawerOpen = $state(false);
   isSavingTemplate = $state(false);
@@ -207,6 +209,7 @@ export class TimetableStore {
 
   applySnapshot(snapshot: TimetableSnapshot | null): void {
     this.snapshot = snapshot;
+    this.snapshotRevision += 1;
     if (snapshot) {
       this.selectedWeekStart = snapshot.week.weekStartDate;
     }
@@ -230,7 +233,9 @@ export class TimetableStore {
 
   reset(): void {
     this.selectedWeekStart = null;
+    this.exportSeq += 1;
     this.snapshot = null;
+    this.snapshotRevision = 0;
     this.scheduleModalOpen = false;
     this.libraryDrawerOpen = false;
     this.isSavingTemplate = false;
@@ -262,6 +267,7 @@ export class TimetableStore {
 
   closeScheduleModal(): void {
     this.scheduleModalOpen = false;
+    this.error = null;
   }
 
   toggleLibraryDrawer(): void {
@@ -273,6 +279,7 @@ export class TimetableStore {
   }
 
   async goToWeek(weekStartIso: string): Promise<void> {
+    this.exportSeq += 1;
     this.error = null;
     this.exportError = null;
     this.clearLastExport();
@@ -460,9 +467,13 @@ export class TimetableStore {
       return true;
     } catch (err) {
       if (generation === this.deps.getVaultGeneration()) {
-        this.error = formatError(err);
-        if (previousSnapshot) {
-          this.snapshot = previousSnapshot;
+        const stillOnSameWeek =
+          !previousSnapshot || this.selectedWeekStart === previousSnapshot.week.weekStartDate;
+        if (stillOnSameWeek) {
+          this.error = formatError(err);
+          if (previousSnapshot) {
+            this.snapshot = previousSnapshot;
+          }
         }
         await this.deps.syncSnapshot();
       }
@@ -806,6 +817,7 @@ export class TimetableStore {
     }
     const generation = this.deps.getVaultGeneration();
     const weekStartDate = this.getSnapshotInputWeekStart();
+    const seq = ++this.exportSeq;
     this.exportError = null;
     this.clearLastExport();
     this.isExporting = true;
@@ -818,7 +830,11 @@ export class TimetableStore {
         return result;
       }
       const revealOutcome = await this.attemptReveal(result.zipPath);
-      if (generation === this.deps.getVaultGeneration()) {
+      if (
+        generation === this.deps.getVaultGeneration() &&
+        this.selectedWeekStart === weekStartDate &&
+        seq === this.exportSeq
+      ) {
         this.lastExport = result;
         this.lastExportRevealed = revealOutcome.revealed;
         if (!revealOutcome.revealed) {
@@ -827,7 +843,11 @@ export class TimetableStore {
       }
       return result;
     } catch (err) {
-      if (generation === this.deps.getVaultGeneration()) {
+      if (
+        generation === this.deps.getVaultGeneration() &&
+        this.selectedWeekStart === weekStartDate &&
+        seq === this.exportSeq
+      ) {
         this.exportError = formatError(err);
       }
       return null;

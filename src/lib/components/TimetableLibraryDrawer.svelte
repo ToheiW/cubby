@@ -30,6 +30,7 @@
     tags: Tag[];
     themesById: ReadonlyMap<string, Theme>;
     dnd: TimetableDndController;
+    refreshKey?: unknown;
     queryLibraryItems: (input: TimetableLibraryInput) => Promise<TimetableItemTarget[]>;
     onAddToUnscheduledTray: (itemKind: TimetableItemKind, itemId: string) => Promise<void>;
     onClose: () => void;
@@ -40,6 +41,7 @@
     tags,
     themesById,
     dnd,
+    refreshKey,
     queryLibraryItems,
     onAddToUnscheduledTray,
     onClose,
@@ -70,11 +72,25 @@
   );
 
   $effect(() => {
+    void refreshKey;
+    const validThemeId =
+      selectedThemeId && themes.some((theme) => theme.id === selectedThemeId)
+        ? selectedThemeId
+        : '';
+    const validTagId =
+      selectedTagId && tags.some((tag) => tag.id === selectedTagId) ? selectedTagId : '';
+    if (validThemeId !== selectedThemeId) {
+      selectedThemeId = validThemeId;
+    }
+    if (validTagId !== selectedTagId) {
+      selectedTagId = validTagId;
+    }
+
     const seq = ++querySeq;
     const input: TimetableLibraryInput = {
       itemKind: selectedKind,
-      themeId: selectedThemeId || null,
-      tagId: selectedTagId || null,
+      themeId: validThemeId || null,
+      tagId: validTagId || null,
       searchQuery: searchQuery.trim() || null,
     };
     isLoading = true;

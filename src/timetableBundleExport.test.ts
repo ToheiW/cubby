@@ -1,8 +1,9 @@
 import path from 'node:path';
-import { screen, waitFor, within } from '@testing-library/svelte';
+import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { renderApp } from './test/testVaultHarness';
+import type { VaultClient } from '$lib/adapter/vaultClient';
+import { createTestVault, renderApp } from './test/testVaultHarness';
 import { readZipEntryNames, readZipTextEntry } from './test/zipUtils';
 import App from './App.svelte';
 
@@ -568,5 +569,109 @@ describe('Timetable — Weekly Bundle export & live WeChat size estimate', () =>
       );
     });
     expect(ctx.shell.getRevealedPaths()).toHaveLength(1);
+  });
+
+  it('does not leak an in-flight export success banner or error onto a newly navigated week', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-03-11T10:00:00'));
+
+    const user = userEvent.setup();
+    const ctx = await createTestVault({
+      vaultName: 'ExportWeekRaceVault',
+      seed: {
+        lessons: [{ key: 'onlyLesson', title: 'Monday Circle' }],
+      },
+    });
+    const template = await ctx.bridge.mutate({
+      op: 'saveScheduleTemplate',
+      input: {
+        activeWeekdays: [1, 2, 3, 4, 5],
+        rows: [
+          { startTime: '08:30', endTime: '09:00', defaultLabel: 'Circle Time', slots: [] },
+        ],
+      },
+    });
+    await ctx.bridge.mutate({
+      op: 'addTimetableSlotItem',
+      input: {
+        weekStartDate: '2026-03-09',
+        weekRowId: template.rows[0].id,
+        weekday: 1,
+        itemKind: 'lesson',
+        itemId: ctx.lessons.onlyLesson.id,
+      },
+    });
+
+    const createDeferred = () => {
+      let resolve!: () => void;
+      const promise = new Promise<void>((res) => {
+        resolve = res;
+      });
+      return { promise, resolve };
+    };
+
+    let exportGate = createDeferred();
+    let exportStarted = createDeferred();
+    let failExport = false;
+
+    const gatedVault: VaultClient = {
+      session: (cmd) => ctx.vault.session(cmd),
+      query: (q) => ctx.vault.query(q),
+      async mutate(m) {
+        if (m.op === 'exportTimetableWeekBundle') {
+          exportStarted.resolve();
+          await exportGate.promise;
+          if (failExport) {
+            throw new Error('Disk write error during export');
+          }
+        }
+        return ctx.vault.mutate(m);
+      },
+    };
+
+    render(App, { props: { vault: gatedVault, shell: ctx.shell, pdf: ctx.pdf } });
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await screen.findByTestId('timetable-grid');
+
+    // 1. Start export on Mar 9 – 15, navigate to Mar 16 – 22 before export resolves
+    await user.click(screen.getByRole('button', { name: /export week as bundle/i }));
+    await exportStarted.promise;
+
+    await user.click(screen.getByRole('button', { name: /next week/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 22, 2026');
+    });
+
+    // Release the in-flight export -> success banner must NOT appear on Mar 16 – 22
+    exportGate.resolve();
+    await waitFor(() => {
+      expect(ctx.shell.getRevealedPaths()).toHaveLength(1);
+    });
+    expect(screen.queryByTestId('timetable-bundle-export-success')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('timetable-bundle-export-error')).not.toBeInTheDocument();
+
+    // 2. Navigate back to Mar 9 – 15, start a failing export, navigate away -> error must NOT leak onto Mar 16 – 22
+    await user.click(screen.getByRole('button', { name: /^previous week$/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 15, 2026');
+    });
+
+    failExport = true;
+    exportGate = createDeferred();
+    exportStarted = createDeferred();
+
+    await user.click(screen.getByRole('button', { name: /export week as bundle/i }));
+    await exportStarted.promise;
+
+    await user.click(screen.getByRole('button', { name: /next week/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 22, 2026');
+    });
+
+    exportGate.resolve();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByTestId('timetable-bundle-export-error')).not.toBeInTheDocument();
   });
 });

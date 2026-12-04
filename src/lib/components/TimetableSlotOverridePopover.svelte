@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { untrack } from 'svelte';
   import { RotateCcw, SlidersHorizontal, X } from 'lucide-svelte';
   import type { TimetableSlot, TimetableWeekDay, TimetableWeekRow } from '$lib/types';
-  import { formatTimeRange, getWeekdayMeta } from '$lib/utils/timetableDate';
+  import { popoverDismiss } from '$lib/utils/popoverDismiss';
+  import { formatTimeRange, getWeekdayMeta, isValidHhmm } from '$lib/utils/timetableDate';
 
   interface Props {
     row: TimetableWeekRow;
@@ -27,12 +28,11 @@
     onClose,
   }: Props = $props();
 
-  let labelDraft = $state('');
-  let timeDraft = $state('');
-  let noPlanDraft = $state(false);
+  let labelDraft = $state(untrack(() => slot?.labelOverride ?? ''));
+  let timeDraft = $state(untrack(() => slot?.timeOverride ?? ''));
+  let noPlanDraft = $state(untrack(() => slot?.effectiveNoPlanNeeded ?? false));
   let validationError = $state<string | null>(null);
   let isSubmitting = $state(false);
-  let popoverEl: HTMLDivElement | null = $state(null);
 
   const meta = $derived(getWeekdayMeta(day.weekday));
   const defaultLabel = $derived(slot?.baseLabel ?? row.defaultLabel ?? null);
@@ -43,22 +43,6 @@
       Boolean(slot?.timeOverride) ||
       slot?.noPlanNeededOverride !== null && slot?.noPlanNeededOverride !== undefined
   );
-
-  $effect(() => {
-    labelDraft = slot?.labelOverride ?? '';
-    timeDraft = slot?.timeOverride ?? '';
-    noPlanDraft = slot?.effectiveNoPlanNeeded ?? false;
-    validationError = null;
-  });
-
-  function isValidHhmm(value: string): boolean {
-    const trimmed = value.trim();
-    if (!/^\d{2}:\d{2}$/.test(trimmed)) {
-      return false;
-    }
-    const [hh, mm] = trimmed.split(':').map((n) => Number.parseInt(n, 10));
-    return hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59;
-  }
 
   function isValidTimeOverride(value: string): boolean {
     const trimmed = value.trim();
@@ -75,28 +59,6 @@
     }
     return parts.every((part) => isValidHhmm(part));
   }
-
-  onMount(() => {
-    function handlePointerDown(event: MouseEvent) {
-      if (popoverEl && !popoverEl.contains(event.target as Node)) {
-        onClose();
-      }
-    }
-
-    function handleKeydown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-      }
-    }
-
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeydown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeydown);
-    };
-  });
 
   async function handleSubmit(event: SubmitEvent) {
     event.preventDefault();
@@ -150,7 +112,7 @@
 </script>
 
 <div
-  bind:this={popoverEl}
+  use:popoverDismiss={{ onClose, triggerKey: `slot-override:${row.id}:${day.weekday}` }}
   role="dialog"
   aria-label="Override {meta.shortLabel} Slot"
   data-testid="slot-override-popover"

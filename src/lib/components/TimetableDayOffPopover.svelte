@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { untrack } from 'svelte';
   import { CalendarOff, Trash2, X } from 'lucide-svelte';
   import type { TimetableWeekDay } from '$lib/types';
+  import { popoverDismiss } from '$lib/utils/popoverDismiss';
   import { formatDayHeaderDate, getWeekdayMeta } from '$lib/utils/timetableDate';
 
   interface Props {
@@ -20,39 +21,11 @@
     onClose,
   }: Props = $props();
 
-  let isDayOff = $state(false);
-  let reason = $state('');
+  let isDayOff = $state(untrack(() => day.isDayOff));
+  let reason = $state(untrack(() => day.dayOffReason ?? ''));
   let isSubmitting = $state(false);
-  let popoverEl: HTMLDivElement | null = $state(null);
 
   const meta = $derived(getWeekdayMeta(day.weekday));
-
-  $effect(() => {
-    isDayOff = day.isDayOff;
-    reason = day.dayOffReason ?? '';
-  });
-
-  onMount(() => {
-    function handlePointerDown(event: MouseEvent) {
-      if (popoverEl && !popoverEl.contains(event.target as Node)) {
-        onClose();
-      }
-    }
-
-    function handleKeydown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-      }
-    }
-
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeydown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeydown);
-    };
-  });
 
   async function handleSubmit(event: SubmitEvent) {
     event.preventDefault();
@@ -84,7 +57,7 @@
 </script>
 
 <div
-  bind:this={popoverEl}
+  use:popoverDismiss={{ onClose, triggerKey: `day-off:${day.weekday}` }}
   role="dialog"
   aria-label="{meta.longLabel} Day Off settings"
   data-testid="day-off-popover"

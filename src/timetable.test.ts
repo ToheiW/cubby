@@ -312,4 +312,95 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
       expect(screen.getByLabelText(/week title or note/i)).toHaveValue('Vault A Field Trip');
     });
   });
+
+  it('preserves unsaved ScheduleTemplateModal edits across background snapshot refreshes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-03-11T10:00:00'));
+
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { vaultName: 'ModalRefreshDraftVault' });
+
+    await ctx.bridge.mutate({
+      op: 'saveScheduleTemplate',
+      input: {
+        activeWeekdays: [1, 2, 3, 4, 5],
+        rows: [
+          {
+            startTime: '08:30',
+            endTime: '09:00',
+            defaultLabel: 'Circle Time',
+            slots: [],
+          },
+        ],
+      },
+    });
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await screen.findByTestId('timetable-grid');
+
+    await user.click(screen.getByRole('button', { name: /edit schedule/i }));
+    const dialog = await screen.findByRole('dialog', { name: /edit schedule template/i });
+
+    // Edit unsaved draft state in the open modal
+    await user.click(within(dialog).getByRole('button', { name: /toggle saturday/i }));
+    const labelInput = within(dialog).getByLabelText(/row 1 default label/i);
+    await user.clear(labelInput);
+    await user.type(labelInput, 'Morning Assembly Draft');
+
+    // Trigger a real background refreshSnapshot() and wait until it completes (new sidebar Theme appears)
+    await ctx.bridge.mutate({
+      op: 'createTheme',
+      input: { name: 'Background Refresh Marker', icon: 'sun', color: 'sky' },
+    });
+    ctx.shell.emitInboxChanged();
+    await within(nav).findByText('Background Refresh Marker');
+
+    // Unsaved edits in ScheduleTemplateModal must remain intact
+    expect(within(dialog).getByLabelText(/row 1 default label/i)).toHaveValue(
+      'Morning Assembly Draft'
+    );
+    expect(within(dialog).getByRole('button', { name: /toggle saturday/i })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+  });
+
+  it('displays backend save errors inside ScheduleTemplateModal and uses Glossary Slot terminology', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-03-11T10:00:00'));
+
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { vaultName: 'ModalSaveErrorVault' });
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await screen.findByTestId('timetable-empty-setup');
+
+    await user.click(screen.getAllByRole('button', { name: /edit schedule/i })[0]);
+    const dialog = await screen.findByRole('dialog', { name: /edit schedule template/i });
+
+    // Glossary compliance: uses "Slots", not "periods"
+    expect(within(dialog).getByText(/flag routine slots like p\.e\. or lunch/i)).toBeInTheDocument();
+    expect(dialog.textContent).not.toMatch(/\bperiods\b/i);
+
+    await user.click(within(dialog).getByRole('button', { name: /add time row/i }));
+
+    // Backend save failure stays visible inside the modal's alert banner
+    ctx.vault.setFault('saveScheduleTemplate', 'Disk full saving schedule');
+    await user.click(within(dialog).getByRole('button', { name: /save schedule/i }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(/disk full saving schedule/i);
+    });
+    expect(screen.getByRole('dialog', { name: /edit schedule template/i })).toBeInTheDocument();
+
+    // Clearing fault and retrying succeeds and closes modal
+    ctx.vault.clearFaults();
+    await user.click(within(dialog).getByRole('button', { name: /save schedule/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /edit schedule template/i })).not.toBeInTheDocument();
+    });
+    expect(await screen.findByTestId('timetable-grid')).toBeInTheDocument();
+  });
 });

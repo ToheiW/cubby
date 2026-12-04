@@ -180,6 +180,7 @@
           type="button"
           aria-label="Override Slot"
           aria-expanded={isOverrideOpen}
+          data-popover-trigger="slot-override:{row.id}:{day.weekday}"
           data-has-override={hasSlotOverride ? 'true' : 'false'}
           title="Override Slot for this week"
           onclick={() => (isOverrideOpen ? onCloseOverride() : onOpenOverride())}
@@ -204,6 +205,7 @@
           type="button"
           aria-label="Add item"
           aria-expanded={isPickerOpen}
+          data-popover-trigger="slot-picker:{row.id}:{day.weekday}"
           title="Add Lesson, Asset, or Asset Group"
           onclick={() => (isPickerOpen ? onClosePicker() : onOpenPicker())}
           class="flex h-5 w-5 items-center justify-center rounded-md text-slate-400 transition hover:bg-slate-100 hover:text-slate-800"
@@ -269,6 +271,7 @@
       slotLabel={slotContextLabel}
       {themesById}
       alignRight={alignPickerRight}
+      triggerKey="slot-picker:{row.id}:{day.weekday}"
       {queryLibraryItems}
       onSelect={onAddItem}
       onClose={onClosePicker}

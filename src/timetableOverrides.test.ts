@@ -473,4 +473,133 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
     expect(nextRows[0]).toHaveTextContent('Circle Time');
     expect(nextRows[1]).toHaveTextContent('10:30–11:15');
   });
+
+  it('preserves unsaved drafts in Day Off, Slot Override, and Week Row popovers across background snapshot refreshes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-03-11T10:00:00'));
+
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { vaultName: 'PopoverRefreshDraftVault' });
+    await seedTwoRowTemplate(ctx);
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await screen.findByTestId('timetable-grid');
+
+    const triggerBackgroundRefresh = async (markerName: string) => {
+      await ctx.bridge.mutate({
+        op: 'createTheme',
+        input: { name: markerName, icon: 'sun', color: 'sky' },
+      });
+      ctx.shell.emitInboxChanged();
+      await within(nav).findByText(markerName);
+    };
+
+    // 1. Day Off popover preserves draft
+    const tueHeader = screen
+      .getAllByTestId('timetable-day-header')
+      .find((el) => el.getAttribute('data-weekday') === '2')!;
+    await user.click(within(tueHeader).getByRole('button', { name: /day off.*tuesday/i }));
+    const dayOffPopover = await screen.findByTestId('day-off-popover');
+    await user.type(within(dayOffPopover).getByLabelText(/day off reason/i), 'Unsaved Holiday');
+    await triggerBackgroundRefresh('Refresh Marker 1');
+    expect(within(dayOffPopover).getByLabelText(/day off reason/i)).toHaveValue('Unsaved Holiday');
+    expect(within(dayOffPopover).getByRole('checkbox', { name: /mark as day off/i })).toBeChecked();
+    await user.keyboard('{Escape}');
+
+    // 2. Slot Override popover preserves draft
+    const firstRow = screen.getAllByTestId('timetable-row')[0];
+    const monSlot = within(firstRow).getAllByTestId('timetable-slot')[0];
+    await user.click(within(monSlot).getByRole('button', { name: /override slot/i }));
+    const slotPopover = await screen.findByTestId('slot-override-popover');
+    await user.type(within(slotPopover).getByLabelText(/slot label/i), 'Unsaved Assembly');
+    await user.type(within(slotPopover).getByLabelText(/displayed time/i), '08:45');
+    await triggerBackgroundRefresh('Refresh Marker 2');
+    expect(within(slotPopover).getByLabelText(/slot label/i)).toHaveValue('Unsaved Assembly');
+    expect(within(slotPopover).getByLabelText(/displayed time/i)).toHaveValue('08:45');
+    await user.keyboard('{Escape}');
+
+    // 3. Week Row popover preserves draft
+    await user.click(within(firstRow).getByRole('button', { name: /edit row/i }));
+    const rowPopover = await screen.findByTestId('week-row-popover');
+    const rowLabelInput = within(rowPopover).getByLabelText(/default label/i);
+    await user.clear(rowLabelInput);
+    await user.type(rowLabelInput, 'Unsaved Row Title');
+    await triggerBackgroundRefresh('Refresh Marker 3');
+    expect(within(rowPopover).getByLabelText(/default label/i)).toHaveValue('Unsaved Row Title');
+  });
+
+  it('toggles all 5 Timetable popovers closed via their trigger buttons and closes open popovers when opening the Unscheduled Tray picker', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-03-11T10:00:00'));
+
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { vaultName: 'PopoverToggleCloseVault' });
+    await seedTwoRowTemplate(ctx);
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await screen.findByTestId('timetable-grid');
+
+    // 1. Extra Day popover toggles closed on second trigger click
+    const extraDayBtn = screen.getByRole('button', { name: /\+ extra day/i });
+    await user.click(extraDayBtn);
+    expect(await screen.findByTestId('extra-day-popover')).toBeInTheDocument();
+    await user.click(extraDayBtn);
+    expect(screen.queryByTestId('extra-day-popover')).not.toBeInTheDocument();
+
+    // 2. Day Off popover toggles closed on second trigger click
+    const tueHeader = screen
+      .getAllByTestId('timetable-day-header')
+      .find((el) => el.getAttribute('data-weekday') === '2')!;
+    const dayOffBtn = within(tueHeader).getByRole('button', { name: /day off.*tuesday/i });
+    await user.click(dayOffBtn);
+    expect(await screen.findByTestId('day-off-popover')).toBeInTheDocument();
+    await user.click(dayOffBtn);
+    expect(screen.queryByTestId('day-off-popover')).not.toBeInTheDocument();
+
+    // 3. Week Row popover (edit & add) toggles closed on second trigger click
+    const firstRow = screen.getAllByTestId('timetable-row')[0];
+    const editRowBtn = within(firstRow).getByRole('button', { name: /edit row/i });
+    await user.click(editRowBtn);
+    expect(await screen.findByTestId('week-row-popover')).toBeInTheDocument();
+    await user.click(editRowBtn);
+    expect(screen.queryByTestId('week-row-popover')).not.toBeInTheDocument();
+
+    const addRowBtn = screen.getByRole('button', { name: /\+ add row/i });
+    await user.click(addRowBtn);
+    expect(await screen.findByTestId('week-row-popover')).toBeInTheDocument();
+    await user.click(addRowBtn);
+    expect(screen.queryByTestId('week-row-popover')).not.toBeInTheDocument();
+
+    // 4. Slot Override popover toggles closed on second trigger click
+    const monSlot = within(firstRow).getAllByTestId('timetable-slot')[0];
+    const overrideBtn = within(monSlot).getByRole('button', { name: /override slot/i });
+    await user.click(overrideBtn);
+    expect(await screen.findByTestId('slot-override-popover')).toBeInTheDocument();
+    await user.click(overrideBtn);
+    expect(screen.queryByTestId('slot-override-popover')).not.toBeInTheDocument();
+
+    // 5. Slot Picker popover (Slot & Unscheduled Tray) toggles closed on second trigger click
+    const slotPickerBtn = within(monSlot).getByRole('button', { name: /add item/i });
+    await user.click(slotPickerBtn);
+    expect(await screen.findByTestId('slot-picker-popover')).toBeInTheDocument();
+    await user.click(slotPickerBtn);
+    expect(screen.queryByTestId('slot-picker-popover')).not.toBeInTheDocument();
+
+    const tray = screen.getByTestId('timetable-unscheduled-tray');
+    const trayPickerBtn = within(tray).getByRole('button', { name: /add unscheduled item/i });
+    await user.click(trayPickerBtn);
+    expect(await screen.findByTestId('slot-picker-popover')).toBeInTheDocument();
+    await user.click(trayPickerBtn);
+    expect(screen.queryByTestId('slot-picker-popover')).not.toBeInTheDocument();
+
+    // 6. Keyboard-activating Unscheduled Tray picker closes any other open popover
+    await user.click(extraDayBtn);
+    expect(await screen.findByTestId('extra-day-popover')).toBeInTheDocument();
+    trayPickerBtn.focus();
+    await user.keyboard('{Enter}');
+    expect(await screen.findByTestId('slot-picker-popover')).toBeInTheDocument();
+    expect(screen.queryByTestId('extra-day-popover')).not.toBeInTheDocument();
+  });
 });

@@ -99,6 +99,21 @@ export function formatTimeRange(startTime: string, endTime: string | null): stri
   return endTime ? `${startTime}–${endTime}` : startTime;
 }
 
+export function isValidHhmm(value: string): boolean {
+  const trimmed = value.trim();
+  if (!/^\d{2}:\d{2}$/.test(trimmed)) {
+    return false;
+  }
+  const [hh, mm] = trimmed.split(':').map((n) => Number.parseInt(n, 10));
+  return hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59;
+}
+
+export function isoDateForWeekday(mondayIso: string, weekday: number): string {
+  const utc = parseIsoDateUtc(mondayIso);
+  utc.setUTCDate(utc.getUTCDate() + (weekday - 1));
+  return formatUtcDateParts(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate());
+}
+
 export function createKindergartenStarterSchedule(): SaveScheduleTemplateInput {
   return {
     activeWeekdays: [1, 2, 3, 4, 5],

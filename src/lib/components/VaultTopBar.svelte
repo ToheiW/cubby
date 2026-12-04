@@ -36,8 +36,11 @@
   const shellModals = useShellModals();
 
   const isInboxView = $derived(!vaultStore.activeLesson && vaultStore.navSelection.kind === 'inbox');
-  const isTimetableView = $derived(
-    !vaultStore.activeLesson && vaultStore.navSelection.kind === 'timetable'
+  const isTimetableContext = $derived(vaultStore.navSelection.kind === 'timetable');
+  const isTimetableView = $derived(!vaultStore.activeLesson && isTimetableContext);
+  const isNonLibraryLessonDetail = $derived(
+    Boolean(vaultStore.activeLesson) &&
+      (vaultStore.navSelection.kind === 'timetable' || vaultStore.navSelection.kind === 'inbox')
   );
   const INBOX_FILTER_PILLS: Array<{ value: InboxFilterKind; label: string }> = [
     { value: 'all', label: 'All' },
@@ -221,95 +224,99 @@
       {sectionHeading}
     </h1>
 
-    <!-- Lessons | Assets segmented tab switcher -->
-    <div
-      role="tablist"
-      aria-label="Vault view"
-      class="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-slate-100/80 p-0.5"
-    >
-      <button
-        type="button"
-        role="tab"
-        aria-selected={vaultStore.activeTab === 'lessons'}
-        onclick={() => void vaultStore.setActiveTab('lessons')}
-        class="rounded-md px-2.5 py-1 text-xs font-semibold transition {vaultStore.activeTab ===
-        'lessons'
-          ? 'bg-white text-slate-900 shadow-2xs'
-          : 'text-slate-500 hover:text-slate-800'}"
+    {#if !isNonLibraryLessonDetail}
+      <!-- Lessons | Assets segmented tab switcher -->
+      <div
+        role="tablist"
+        aria-label="Vault view"
+        class="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-slate-100/80 p-0.5"
       >
-        Lessons
-      </button>
-      <button
-        type="button"
-        role="tab"
-        aria-selected={vaultStore.activeTab === 'assets'}
-        onclick={() => void vaultStore.setActiveTab('assets')}
-        class="rounded-md px-2.5 py-1 text-xs font-semibold transition {vaultStore.activeTab ===
-        'assets'
-          ? 'bg-white text-slate-900 shadow-2xs'
-          : 'text-slate-500 hover:text-slate-800'}"
-      >
-        Assets
-      </button>
-    </div>
-
-    <span class="hidden text-xs text-slate-400 sm:inline">
-      {#if vaultStore.activeTab === 'assets'}
-        ({vaultStore.assetLibraryItems.length} {vaultStore.assetLibraryItems.length === 1 ? 'Asset' : 'Assets'})
-      {:else}
-        ({vaultStore.lessons.length} {vaultStore.lessons.length === 1 ? 'Lesson' : 'Lessons'})
-      {/if}
-    </span>
-
-    {#if vaultStore.activeTab === 'lessons' && vaultStore.activeTag}
-      <span
-        data-testid="active-tag-filter"
-        class="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 py-0.5 pl-2 pr-1 text-xs font-medium text-amber-900"
-      >
-        <Hash class="h-3 w-3 shrink-0 text-amber-500" />
-        <span class="max-w-[160px] truncate">{vaultStore.activeTag.name}</span>
         <button
           type="button"
-          aria-label="Clear Tag filter"
-          onclick={() => void vaultStore.clearTagFilter()}
-          class="rounded p-0.5 text-amber-700 transition hover:bg-amber-200/70 hover:text-amber-950"
+          role="tab"
+          aria-selected={vaultStore.activeTab === 'lessons'}
+          onclick={() => void vaultStore.setActiveTab('lessons')}
+          class="rounded-md px-2.5 py-1 text-xs font-semibold transition {vaultStore.activeTab ===
+          'lessons'
+            ? 'bg-white text-slate-900 shadow-2xs'
+            : 'text-slate-500 hover:text-slate-800'}"
         >
-          <X class="h-3 w-3" />
+          Lessons
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={vaultStore.activeTab === 'assets'}
+          onclick={() => void vaultStore.setActiveTab('assets')}
+          class="rounded-md px-2.5 py-1 text-xs font-semibold transition {vaultStore.activeTab ===
+          'assets'
+            ? 'bg-white text-slate-900 shadow-2xs'
+            : 'text-slate-500 hover:text-slate-800'}"
+        >
+          Assets
+        </button>
+      </div>
+
+      <span class="hidden text-xs text-slate-400 sm:inline">
+        {#if vaultStore.activeTab === 'assets'}
+          ({vaultStore.assetLibraryItems.length} {vaultStore.assetLibraryItems.length === 1 ? 'Asset' : 'Assets'})
+        {:else}
+          ({vaultStore.lessons.length} {vaultStore.lessons.length === 1 ? 'Lesson' : 'Lessons'})
+        {/if}
       </span>
+
+      {#if vaultStore.activeTab === 'lessons' && vaultStore.activeTag}
+        <span
+          data-testid="active-tag-filter"
+          class="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 py-0.5 pl-2 pr-1 text-xs font-medium text-amber-900"
+        >
+          <Hash class="h-3 w-3 shrink-0 text-amber-500" />
+          <span class="max-w-[160px] truncate">{vaultStore.activeTag.name}</span>
+          <button
+            type="button"
+            aria-label="Clear Tag filter"
+            onclick={() => void vaultStore.clearTagFilter()}
+            class="rounded p-0.5 text-amber-700 transition hover:bg-amber-200/70 hover:text-amber-950"
+          >
+            <X class="h-3 w-3" />
+          </button>
+        </span>
+      {/if}
     {/if}
   </div>
 
   <div class="flex shrink-0 items-center gap-2.5">
-    <!-- Instant search input -->
-    <div class="relative flex w-56 items-center sm:w-72">
-      <Search
-        class="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400"
-        aria-hidden="true"
-      />
-      <input
-        type="search"
-        aria-label={vaultStore.activeTab === 'assets' ? 'Search Assets' : 'Search Lessons'}
-        placeholder={vaultStore.activeTab === 'assets'
-          ? 'Search Assets, filenames, notes, Tags…'
-          : 'Search Lessons, notes, Props, Tags, Assets…'}
-        value={vaultStore.searchQuery}
-        oninput={handleSearchInput}
-        onkeydown={handleSearchKeydown}
-        class="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-7 text-xs text-slate-900 placeholder:text-slate-400 transition focus:border-slate-400 focus:bg-white focus:outline-none"
-      />
-      {#if vaultStore.searchQuery.length > 0}
-        <button
-          type="button"
-          aria-label="Clear search"
-          title="Clear search"
-          onclick={() => void vaultStore.clearSearch()}
-          class="absolute right-1.5 rounded p-0.5 text-slate-400 transition hover:bg-slate-200/70 hover:text-slate-700"
-        >
-          <X class="h-3.5 w-3.5" />
-        </button>
-      {/if}
-    </div>
+    {#if !isNonLibraryLessonDetail}
+      <!-- Instant search input -->
+      <div class="relative flex w-56 items-center sm:w-72">
+        <Search
+          class="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400"
+          aria-hidden="true"
+        />
+        <input
+          type="search"
+          aria-label={vaultStore.activeTab === 'assets' ? 'Search Assets' : 'Search Lessons'}
+          placeholder={vaultStore.activeTab === 'assets'
+            ? 'Search Assets, filenames, notes, Tags…'
+            : 'Search Lessons, notes, Props, Tags, Assets…'}
+          value={vaultStore.searchQuery}
+          oninput={handleSearchInput}
+          onkeydown={handleSearchKeydown}
+          class="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-7 text-xs text-slate-900 placeholder:text-slate-400 transition focus:border-slate-400 focus:bg-white focus:outline-none"
+        />
+        {#if vaultStore.searchQuery.length > 0}
+          <button
+            type="button"
+            aria-label="Clear search"
+            title="Clear search"
+            onclick={() => void vaultStore.clearSearch()}
+            class="absolute right-1.5 rounded p-0.5 text-slate-400 transition hover:bg-slate-200/70 hover:text-slate-700"
+          >
+            <X class="h-3.5 w-3.5" />
+          </button>
+        {/if}
+      </div>
+    {/if}
 
     {#if !vaultStore.activeLesson}
       <!-- Grid / List view toggle -->
@@ -377,30 +384,32 @@
       </button>
     {/if}
 
-    <!-- Collapsible Weekly Bundle toggle with live count badge -->
-    <button
-      type="button"
-      aria-label="Toggle Bundle drawer"
-      aria-expanded={bundle.drawerOpen}
-      onclick={() => bundle.toggleDrawer()}
-      class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition {bundle.drawerOpen
-        ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-        : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'}"
-    >
-      <Package
-        class="h-3.5 w-3.5 {bundle.items.length > 0 ? 'text-emerald-600' : 'text-slate-400'}"
-      />
-      <span>Bundle</span>
-      <span
-        data-testid="bundle-count-badge"
-        class="inline-flex min-w-[18px] items-center justify-center rounded-full px-1.5 py-0.2 text-[10px] font-bold {bundle
-          .items.length > 0
-          ? 'bg-emerald-500 text-white'
-          : 'bg-slate-100 text-slate-500'}"
+    {#if !isTimetableContext}
+      <!-- Collapsible Weekly Bundle toggle with live count badge -->
+      <button
+        type="button"
+        aria-label="Toggle Bundle drawer"
+        aria-expanded={bundle.drawerOpen}
+        onclick={() => bundle.toggleDrawer()}
+        class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition {bundle.drawerOpen
+          ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'}"
       >
-        {bundle.items.length}
-      </span>
-    </button>
+        <Package
+          class="h-3.5 w-3.5 {bundle.items.length > 0 ? 'text-emerald-600' : 'text-slate-400'}"
+        />
+        <span>Bundle</span>
+        <span
+          data-testid="bundle-count-badge"
+          class="inline-flex min-w-[18px] items-center justify-center rounded-full px-1.5 py-0.2 text-[10px] font-bold {bundle
+            .items.length > 0
+            ? 'bg-emerald-500 text-white'
+            : 'bg-slate-100 text-slate-500'}"
+        >
+          {bundle.items.length}
+        </span>
+      </button>
+    {/if}
   </div>
 </header>
 

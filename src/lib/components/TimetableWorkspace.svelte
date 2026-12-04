@@ -93,6 +93,12 @@
   const todayIso = $derived(getTodayIsoDate());
 
   $effect(() => {
+    if (showFirstRunSetup && timetable.libraryDrawerOpen) {
+      timetable.closeLibraryDrawer();
+    }
+  });
+
+  $effect(() => {
     const weekStart = week?.weekStartDate ?? null;
     const serverNote = week?.note ?? '';
     const syncKey = `${weekStart ?? ''}::${serverNote}`;
@@ -256,18 +262,20 @@
         <span>{timetable.isCopyingPreviousWeek ? 'Copying…' : 'Copy from previous week'}</span>
       </button>
 
-      <button
-        type="button"
-        aria-pressed={timetable.libraryDrawerOpen}
-        aria-expanded={timetable.libraryDrawerOpen}
-        onclick={() => timetable.toggleLibraryDrawer()}
-        class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-2xs transition {timetable.libraryDrawerOpen
-          ? 'border-slate-900 bg-slate-900 text-white hover:bg-slate-800'
-          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'}"
-      >
-        <Library class="h-3.5 w-3.5 {timetable.libraryDrawerOpen ? 'text-emerald-400' : 'text-slate-500'}" />
-        <span>Library</span>
-      </button>
+      {#if week && !showFirstRunSetup}
+        <button
+          type="button"
+          aria-pressed={timetable.libraryDrawerOpen}
+          aria-expanded={timetable.libraryDrawerOpen}
+          onclick={() => timetable.toggleLibraryDrawer()}
+          class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-2xs transition {timetable.libraryDrawerOpen
+            ? 'border-slate-900 bg-slate-900 text-white hover:bg-slate-800'
+            : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'}"
+        >
+          <Library class="h-3.5 w-3.5 {timetable.libraryDrawerOpen ? 'text-emerald-400' : 'text-slate-500'}" />
+          <span>Library</span>
+        </button>
+      {/if}
 
       <button
         type="button"
@@ -307,6 +315,7 @@
           <button
             type="button"
             aria-expanded={extraDayMenuOpen}
+            data-popover-trigger="extra-day"
             onclick={() => {
               const wasOpen = extraDayMenuOpen;
               closeAllPopovers();
@@ -362,7 +371,7 @@
     </div>
   {/if}
 
-  {#if timetable.error}
+  {#if timetable.error && !timetable.scheduleModalOpen}
     <div
       role="alert"
       class="mx-6 mt-4 flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800"
@@ -498,6 +507,7 @@
                       type="button"
                       aria-label="Day Off settings for {meta.longLabel}"
                       aria-expanded={openDayOffWeekday === day.weekday}
+                      data-popover-trigger="day-off:{day.weekday}"
                       title={day.isDayOff ? 'Edit Day Off' : 'Mark Day Off'}
                       onclick={() => {
                         const wasOpen = openDayOffWeekday === day.weekday;
@@ -517,9 +527,11 @@
                   <button
                     type="button"
                     data-testid="day-off-banner"
+                    data-popover-trigger="day-off:{day.weekday}"
                     onclick={() => {
+                      const wasOpen = openDayOffWeekday === day.weekday;
                       closeAllPopovers();
-                      openDayOffWeekday = day.weekday;
+                      openDayOffWeekday = wasOpen ? null : day.weekday;
                     }}
                     class="flex w-full items-center gap-1 rounded-md border border-amber-200/90 bg-amber-100/80 px-2 py-0.5 text-left text-[10px] font-semibold text-amber-900 transition hover:bg-amber-100"
                   >
@@ -595,6 +607,7 @@
                     <button
                       type="button"
                       aria-label="Edit row {rowDisplayName}"
+                      data-popover-trigger="week-row:{row.id}"
                       title="Edit row for this week"
                       onclick={() => {
                         const wasOpen = editingRowId === row.id;
@@ -708,6 +721,7 @@
               <button
                 type="button"
                 aria-expanded={addRowPopoverOpen}
+                data-popover-trigger="week-row:new"
                 onclick={() => {
                   const wasOpen = addRowPopoverOpen;
                   closeAllPopovers();
@@ -767,7 +781,10 @@
           {themesById}
           {dnd}
           isPickerOpen={openPickerKey === 'unscheduled'}
-          onOpenPicker={() => (openPickerKey = 'unscheduled')}
+          onOpenPicker={() => {
+            closeAllPopovers();
+            openPickerKey = 'unscheduled';
+          }}
           onClosePicker={() => {
             if (openPickerKey === 'unscheduled') {
               openPickerKey = null;
@@ -785,12 +802,13 @@
       {/if}
     </div>
 
-    {#if timetable.libraryDrawerOpen}
+    {#if timetable.libraryDrawerOpen && week && !showFirstRunSetup}
       <TimetableLibraryDrawer
         themes={vaultStore.themes}
         tags={vaultStore.tags}
         {themesById}
         {dnd}
+        refreshKey={timetable.snapshotRevision}
         queryLibraryItems={(input) => timetable.queryLibraryItems(input)}
         onAddToUnscheduledTray={async (itemKind, itemId) => {
           await timetable.addUnscheduledItem(itemKind, itemId);
@@ -805,6 +823,7 @@
   <ScheduleTemplateModal
     template={timetable.template}
     isSaving={timetable.isSavingTemplate}
+    saveError={timetable.error}
     onSave={handleSaveSchedule}
     onClose={() => timetable.closeScheduleModal()}
   />

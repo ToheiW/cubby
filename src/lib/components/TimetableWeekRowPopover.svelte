@@ -1,7 +1,9 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { untrack } from 'svelte';
   import { Clock, X } from 'lucide-svelte';
   import type { TimetableWeekRow } from '$lib/types';
+  import { popoverDismiss } from '$lib/utils/popoverDismiss';
+  import { isValidHhmm } from '$lib/utils/timetableDate';
 
   interface Props {
     row?: TimetableWeekRow | null;
@@ -17,52 +19,13 @@
 
   let { row = null, openUpward = false, onSave, onClose }: Props = $props();
 
-  let startTime = $state('15:00');
-  let endTime = $state('');
-  let defaultLabel = $state('');
+  let startTime = $state(untrack(() => row?.startTime ?? '15:00'));
+  let endTime = $state(untrack(() => row?.endTime ?? ''));
+  let defaultLabel = $state(untrack(() => row?.defaultLabel ?? ''));
   let validationError = $state<string | null>(null);
   let isSubmitting = $state(false);
-  let popoverEl: HTMLDivElement | null = $state(null);
 
   const isEditing = $derived(row !== null);
-
-  $effect(() => {
-    startTime = row?.startTime ?? '15:00';
-    endTime = row?.endTime ?? '';
-    defaultLabel = row?.defaultLabel ?? '';
-    validationError = null;
-  });
-
-  function isValidHhmm(value: string): boolean {
-    const trimmed = value.trim();
-    if (!/^\d{2}:\d{2}$/.test(trimmed)) {
-      return false;
-    }
-    const [hh, mm] = trimmed.split(':').map((n) => Number.parseInt(n, 10));
-    return hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59;
-  }
-
-  onMount(() => {
-    function handlePointerDown(event: MouseEvent) {
-      if (popoverEl && !popoverEl.contains(event.target as Node)) {
-        onClose();
-      }
-    }
-
-    function handleKeydown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-      }
-    }
-
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeydown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeydown);
-    };
-  });
 
   async function handleSubmit(event: SubmitEvent) {
     event.preventDefault();
@@ -99,7 +62,7 @@
 </script>
 
 <div
-  bind:this={popoverEl}
+  use:popoverDismiss={{ onClose, triggerKey: row ? `week-row:${row.id}` : 'week-row:new' }}
   role="dialog"
   aria-label={isEditing ? 'Edit week row' : 'Add week-only row'}
   data-testid="week-row-popover"

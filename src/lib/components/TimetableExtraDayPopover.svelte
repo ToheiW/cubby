@@ -1,8 +1,13 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import { CalendarPlus, Plus, Trash2, X } from 'lucide-svelte';
   import type { TimetableWeekDay } from '$lib/types';
-  import { WEEKDAY_META, formatDayHeaderDate, getWeekdayMeta } from '$lib/utils/timetableDate';
+  import { popoverDismiss } from '$lib/utils/popoverDismiss';
+  import {
+    WEEKDAY_META,
+    formatDayHeaderDate,
+    getWeekdayMeta,
+    isoDateForWeekday,
+  } from '$lib/utils/timetableDate';
 
   interface Props {
     weekStartDate: string;
@@ -14,42 +19,12 @@
   let { weekStartDate, days, onToggleExtraDay, onClose }: Props = $props();
 
   let isSubmitting = $state(false);
-  let popoverEl: HTMLDivElement | null = $state(null);
-
-  function isoDateForWeekday(mondayIso: string, weekday: number): string {
-    const [y, m, d] = mondayIso.split('-').map((n) => Number.parseInt(n, 10));
-    const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + (weekday - 1)));
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
-  }
 
   const activeWeekdaySet = $derived(new Set(days.map((d) => d.weekday)));
   const inactiveWeekdays = $derived(
     WEEKDAY_META.filter((m) => !activeWeekdaySet.has(m.weekday))
   );
   const activeExtraDays = $derived(days.filter((d) => d.isExtraDay));
-
-  onMount(() => {
-    function handlePointerDown(event: MouseEvent) {
-      if (popoverEl && !popoverEl.contains(event.target as Node)) {
-        onClose();
-      }
-    }
-
-    function handleKeydown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-      }
-    }
-
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeydown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeydown);
-    };
-  });
 
   async function handleToggle(weekday: number, enabled: boolean) {
     if (isSubmitting) {
@@ -66,7 +41,7 @@
 </script>
 
 <div
-  bind:this={popoverEl}
+  use:popoverDismiss={{ onClose, triggerKey: 'extra-day' }}
   role="dialog"
   aria-label="Extra days for this week"
   data-testid="extra-day-popover"

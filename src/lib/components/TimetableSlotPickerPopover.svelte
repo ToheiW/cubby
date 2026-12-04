@@ -19,6 +19,7 @@
   } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import { formatAssetBadgeLabel, getOfficeFormatMeta } from '$lib/utils/assetDisplay';
+  import { popoverDismiss } from '$lib/utils/popoverDismiss';
   import OfficeFormatIcon from './OfficeFormatIcon.svelte';
 
   interface Props {
@@ -26,6 +27,7 @@
     themesById: ReadonlyMap<string, Theme>;
     alignRight?: boolean;
     openUpward?: boolean;
+    triggerKey?: string;
     queryLibraryItems: (input: TimetableLibraryInput) => Promise<TimetableItemTarget[]>;
     onSelect: (itemKind: TimetableItemKind, itemId: string) => Promise<void> | void;
     onClose: () => void;
@@ -36,6 +38,7 @@
     themesById,
     alignRight = false,
     openUpward = false,
+    triggerKey,
     queryLibraryItems,
     onSelect,
     onClose,
@@ -55,31 +58,10 @@
   let isSelecting = $state(false);
   let loadError = $state<string | null>(null);
   let searchInputEl: HTMLInputElement | null = $state(null);
-  let popoverEl: HTMLDivElement | null = $state(null);
   let querySeq = 0;
 
   onMount(() => {
     searchInputEl?.focus();
-
-    function handlePointerDown(event: MouseEvent) {
-      if (popoverEl && !popoverEl.contains(event.target as Node)) {
-        onClose();
-      }
-    }
-
-    function handleKeydown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-      }
-    }
-
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeydown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeydown);
-    };
   });
 
   $effect(() => {
@@ -174,7 +156,7 @@
 </script>
 
 <div
-  bind:this={popoverEl}
+  use:popoverDismiss={{ onClose, triggerKey }}
   role="dialog"
   aria-label="Add item to {slotLabel}"
   data-testid="slot-picker-popover"

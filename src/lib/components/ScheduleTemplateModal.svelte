@@ -1,15 +1,18 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { ArrowDown, ArrowUp, Plus, Sparkles, Trash2, X } from 'lucide-svelte';
   import type { SaveScheduleTemplateInput, ScheduleTemplate } from '$lib/types';
   import {
     WEEKDAY_META,
     createKindergartenStarterSchedule,
     getWeekdayMeta,
+    isValidHhmm,
   } from '$lib/utils/timetableDate';
 
   interface Props {
     template: ScheduleTemplate;
     isSaving?: boolean;
+    saveError?: string | null;
     onSave: (input: SaveScheduleTemplateInput) => Promise<boolean>;
     onClose: () => void;
   }
@@ -28,7 +31,7 @@
     slotsByWeekday: Record<number, EditableSlot>;
   }
 
-  let { template, isSaving = false, onSave, onClose }: Props = $props();
+  let { template, isSaving = false, saveError = null, onSave, onClose }: Props = $props();
 
   let nextClientKey = 1;
   function makeClientKey(prefix: string): string {
@@ -63,24 +66,10 @@
     });
   }
 
-  let activeWeekdays = $state<number[]>([1, 2, 3, 4, 5]);
-  let rows = $state<EditableRow[]>([]);
+  let activeWeekdays = $state<number[]>(untrack(() => [...template.activeWeekdays]));
+  let rows = $state<EditableRow[]>(untrack(() => hydrateRowsFromTemplate(template)));
   let validationError = $state<string | null>(null);
-
-  $effect(() => {
-    activeWeekdays = [...template.activeWeekdays];
-    rows = hydrateRowsFromTemplate(template);
-    validationError = null;
-  });
-
-  function isValidTime(value: string): boolean {
-    const trimmed = value.trim();
-    if (!/^\d{2}:\d{2}$/.test(trimmed)) {
-      return false;
-    }
-    const [hh, mm] = trimmed.split(':').map((n) => Number.parseInt(n, 10));
-    return hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59;
-  }
+  const displayError = $derived(validationError ?? saveError);
 
   function toggleWeekday(weekday: number) {
     validationError = null;
@@ -158,11 +147,11 @@
 
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i];
-      if (!isValidTime(row.startTime)) {
+      if (!isValidHhmm(row.startTime)) {
         validationError = `Row ${i + 1}: Start time must use 24-hour HH:MM format (e.g. 08:30).`;
         return;
       }
-      if (row.endTime.trim().length > 0 && !isValidTime(row.endTime)) {
+      if (row.endTime.trim().length > 0 && !isValidHhmm(row.endTime)) {
         validationError = `Row ${i + 1}: End time must use 24-hour HH:MM format (e.g. 09:15).`;
         return;
       }
@@ -233,12 +222,12 @@
 
     <form onsubmit={handleSubmit} class="flex min-h-0 flex-1 flex-col">
       <div class="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 py-5">
-        {#if validationError}
+        {#if displayError}
           <div
             role="alert"
             class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-700"
           >
-            {validationError}
+            {displayError}
           </div>
         {/if}
 
@@ -277,7 +266,7 @@
             <div>
               <div class="text-xs font-semibold text-slate-800">Daily Time Rows & Slot Labels</div>
               <p class="mt-0.5 text-[11px] text-slate-500">
-                Leave a weekday Slot blank to inherit the row default label. Flag routine periods
+                Leave a weekday Slot blank to inherit the row default label. Flag routine Slots
                 like P.E. or Lunch as "No plan needed".
               </p>
             </div>

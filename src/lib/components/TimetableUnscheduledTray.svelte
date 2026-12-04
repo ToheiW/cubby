@@ -87,6 +87,7 @@
         type="button"
         aria-label="Add unscheduled item"
         aria-expanded={isPickerOpen}
+        data-popover-trigger="slot-picker:unscheduled"
         title="Add Lesson, Asset, or Asset Group to Unscheduled Tray"
         onclick={() => (isPickerOpen ? onClosePicker() : onOpenPicker())}
         class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
@@ -101,6 +102,7 @@
           {themesById}
           alignRight={true}
           openUpward={true}
+          triggerKey="slot-picker:unscheduled"
           {queryLibraryItems}
           onSelect={onAddItem}
           onClose={onClosePicker}

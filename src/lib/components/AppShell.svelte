@@ -122,7 +122,7 @@
         </main>
       {/if}
 
-      {#if bundle.drawerOpen && !isTimetableView}
+      {#if bundle.drawerOpen && vaultStore.navSelection.kind !== 'timetable'}
         <BundleDrawer />
       {/if}
     </div>

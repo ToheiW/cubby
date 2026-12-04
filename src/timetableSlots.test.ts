@@ -454,4 +454,73 @@ describe('Timetable — Slot scheduling, freeform notes, in-place inspection & c
     const drawer = await screen.findByRole('dialog', { name: /keep song/i });
     expect(within(drawer).getByDisplayValue('Keep Song')).toBeInTheDocument();
   });
+
+  it('hides inapplicable library VaultTopBar controls and manual Bundle drawer when inspecting a Lesson from Timetable while preserving Back to Timetable', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-03-11T10:00:00'));
+
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'TimetableLessonTopBarVault',
+      seed: {
+        lessons: [{ key: 'weatherStory', title: 'Weather Story' }],
+      },
+    });
+    const template = await seedTwoRowTemplate(ctx);
+    await ctx.bridge.mutate({
+      op: 'addTimetableSlotItem',
+      input: {
+        weekStartDate: '2026-03-16',
+        weekRowId: template.rows[0].id,
+        weekday: 1,
+        itemKind: 'lesson',
+        itemId: ctx.lessons.weatherStory.id,
+      },
+    });
+
+    // Open manual Bundle drawer on library view first to confirm it stays hidden on Timetable LessonDetail
+    await user.click(await screen.findByRole('button', { name: /toggle bundle drawer/i }));
+    expect(screen.getByRole('heading', { name: /^weekly bundle$/i })).toBeInTheDocument();
+
+    const nav = screen.getByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await screen.findByTestId('timetable-grid');
+
+    await user.click(screen.getByRole('button', { name: /next week/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 22, 2026');
+    });
+
+    // Open placed Lesson from Timetable
+    const grid = screen.getByTestId('timetable-grid');
+    const mondaySlot = within(within(grid).getAllByTestId('timetable-row')[0]).getAllByTestId(
+      'timetable-slot'
+    )[0];
+    await user.click(within(mondaySlot).getByRole('button', { name: /^weather story/i }));
+
+    const backBtn = await screen.findByRole('button', { name: /back to timetable/i });
+    expect(screen.getByDisplayValue('Weather Story')).toBeInTheDocument();
+
+    // Library tabs, (0 Lessons) count, scoped search, and manual Bundle toggle/drawer must be hidden
+    expect(screen.queryByRole('tablist', { name: /vault view/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/\(0 lessons\)/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('searchbox', { name: /search lessons|search assets/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /toggle bundle drawer/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /^weekly bundle$/i })).not.toBeInTheDocument();
+
+    // Back to Timetable returns straight to Mar 16 – 22, 2026
+    await user.click(backBtn);
+    await waitFor(() => {
+      expect(screen.getByTestId('timetable-grid')).toBeInTheDocument();
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 22, 2026');
+    });
+
+    // Switching back to All restores library controls and manual Bundle drawer
+    await user.click(within(nav).getByRole('button', { name: /^all$/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('tablist', { name: /vault view/i })).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: /toggle bundle drawer/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /^weekly bundle$/i })).toBeInTheDocument();
+  });
 });
