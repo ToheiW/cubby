@@ -1,21 +1,44 @@
 use serde_json::Value;
 
-use crate::mcp::lessons;
-use crate::mcp::overview;
 use crate::mcp::protocol::{ToolCallResult, ToolDefinition};
+use crate::mcp::{inspect, lessons, overview, search};
+use crate::quicklook::{MacOsQuickLookThumbnailer, QuickLookThumbnailer};
 use crate::vault::Vault;
 
 pub fn list_tools() -> Vec<ToolDefinition> {
-    let mut tools = vec![overview::overview_tool_definition()];
+    let mut tools = vec![
+        overview::overview_tool_definition(),
+        inspect::inspect_item_tool_definition(),
+    ];
+    tools.extend(search::tool_definitions());
     tools.extend(lessons::tool_definitions());
     tools
 }
 
 pub fn call_tool(vault: &mut Vault, name: &str, arguments: Value) -> ToolCallResult {
-    match name {
-        "get_vault_overview" => overview::handle_get_vault_overview(vault),
-        "create_lesson" => lessons::handle_create_lesson(vault, arguments),
-        "update_lesson" => lessons::handle_update_lesson(vault, arguments),
-        _ => ToolCallResult::error(format!("Unknown tool: {name}")),
+    call_tool_with_thumbnailer(vault, &MacOsQuickLookThumbnailer, name, arguments)
+}
+
+pub fn call_tool_with_thumbnailer(
+    vault: &mut Vault,
+    thumbnailer: &dyn QuickLookThumbnailer,
+    name: &str,
+    arguments: Value,
+) -> ToolCallResult {
+    if name == "get_vault_overview" {
+        return overview::handle_get_vault_overview(vault);
     }
+    if name == "inspect_item" {
+        return inspect::handle_inspect_item(vault, thumbnailer, arguments);
+    }
+    if name == "create_lesson" {
+        return lessons::handle_create_lesson(vault, arguments);
+    }
+    if name == "update_lesson" {
+        return lessons::handle_update_lesson(vault, arguments);
+    }
+    if let Some(result) = search::call_tool(vault, name, arguments) {
+        return result;
+    }
+    ToolCallResult::error(format!("Unknown tool: {name}"))
 }

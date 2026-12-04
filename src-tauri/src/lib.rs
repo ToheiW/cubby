@@ -1,4 +1,5 @@
 pub mod mcp;
+pub mod quicklook;
 pub mod session;
 pub mod tauri_cmd;
 pub mod vault;
