@@ -3,6 +3,7 @@
     CalendarDays,
     ChevronLeft,
     ChevronRight,
+    Library,
     SlidersHorizontal,
     Sparkles,
     StickyNote,
@@ -17,6 +18,7 @@
     TimetableItemTarget,
     TimetableSlot,
   } from '$lib/types';
+  import { createTimetableDnd } from '$lib/utils/timetableDnd.svelte';
   import {
     formatDayHeaderDate,
     formatTimeRange,
@@ -24,7 +26,9 @@
     getWeekdayMeta,
   } from '$lib/utils/timetableDate';
   import ScheduleTemplateModal from './ScheduleTemplateModal.svelte';
+  import TimetableLibraryDrawer from './TimetableLibraryDrawer.svelte';
   import TimetableSlotCard from './TimetableSlotCard.svelte';
+  import TimetableUnscheduledTray from './TimetableUnscheduledTray.svelte';
 
   const vaultStore = useVaultStore();
   const inspector = useAssetInspector();
@@ -32,7 +36,28 @@
 
   let noteDraft = $state('');
   let lastSyncedWeekKey = $state<string | null>(null);
-  let openPickerSlotKey = $state<string | null>(null);
+  let openPickerKey = $state<string | null>(null);
+
+  const dnd = createTimetableDnd({
+    onDropLibrary: async (itemKind, itemId, destination, targetIndex) => {
+      openPickerKey = null;
+      if (destination.kind === 'unscheduled') {
+        await timetable.addUnscheduledItem(itemKind, itemId, targetIndex);
+      } else {
+        await timetable.addSlotItem(
+          destination.weekRowId,
+          destination.weekday,
+          itemKind,
+          itemId,
+          targetIndex
+        );
+      }
+    },
+    onMovePlaced: async (placementId, destination, targetIndex) => {
+      openPickerKey = null;
+      await timetable.movePlacement(placementId, destination, targetIndex);
+    },
+  });
 
   const week = $derived(timetable.week);
   const themesById = $derived(new Map(vaultStore.themes.map((t) => [t.id, t])));
@@ -49,7 +74,7 @@
     if (syncKey !== lastSyncedWeekKey) {
       noteDraft = serverNote;
       lastSyncedWeekKey = syncKey;
-      openPickerSlotKey = null;
+      openPickerKey = null;
     }
   });
 
@@ -82,7 +107,7 @@
   }
 
   function handleInspectItem(target: TimetableItemTarget) {
-    openPickerSlotKey = null;
+    openPickerKey = null;
     switch (target.itemKind) {
       case 'lesson':
         void vaultStore.openLesson(target.lesson.id);
@@ -163,6 +188,19 @@
     <div class="flex shrink-0 items-center gap-2">
       <button
         type="button"
+        aria-pressed={timetable.libraryDrawerOpen}
+        aria-expanded={timetable.libraryDrawerOpen}
+        onclick={() => timetable.toggleLibraryDrawer()}
+        class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-2xs transition {timetable.libraryDrawerOpen
+          ? 'border-slate-900 bg-slate-900 text-white hover:bg-slate-800'
+          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'}"
+      >
+        <Library class="h-3.5 w-3.5 {timetable.libraryDrawerOpen ? 'text-emerald-400' : 'text-slate-500'}" />
+        <span>Library</span>
+      </button>
+
+      <button
+        type="button"
         onclick={() => timetable.openScheduleModal()}
         class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
       >
@@ -210,159 +248,198 @@
     </div>
   {/if}
 
-  <!-- Workspace body -->
-  <div class="min-h-0 flex-1 overflow-auto p-6">
-    {#if !week}
-      <div class="flex h-full items-center justify-center text-sm text-slate-400">
-        Loading Timetable…
-      </div>
-    {:else if showFirstRunSetup}
-      <!-- Calm first-run setup state -->
-      <div
-        data-testid="timetable-empty-setup"
-        class="mx-auto mt-10 max-w-lg rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-2xs"
-      >
-        <div
-          class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600"
-        >
-          <CalendarDays class="h-6 w-6" />
+  <!-- Workspace body + collapsible Library drawer -->
+  <div class="flex min-h-0 flex-1 overflow-hidden">
+    <div class="min-h-0 min-w-0 flex-1 overflow-auto p-6">
+      {#if !week}
+        <div class="flex h-full items-center justify-center text-sm text-slate-400">
+          Loading Timetable…
         </div>
-        <h2 class="mt-4 text-base font-semibold text-slate-900">
-          Set up your weekly Timetable
-        </h2>
-        <p class="mt-2 text-sm leading-relaxed text-slate-500">
-          Define your normal Schedule Template with daily time rows and per-weekday Slot labels, or
-          start from an editable kindergarten schedule in one click.
-        </p>
-
-        <div class="mt-6 flex flex-wrap items-center justify-center gap-3">
-          <button
-            type="button"
-            disabled={timetable.isSavingTemplate}
-            onclick={() => void timetable.applyStarterSchedule()}
-            class="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800 disabled:opacity-60"
-          >
-            <Sparkles class="h-3.5 w-3.5 text-emerald-400" />
-            <span>Use Kindergarten Starter Schedule</span>
-          </button>
-
-          <button
-            type="button"
-            onclick={() => timetable.openScheduleModal()}
-            class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
-          >
-            <SlidersHorizontal class="h-3.5 w-3.5 text-slate-500" />
-            <span>Edit Schedule</span>
-          </button>
-        </div>
-      </div>
-    {:else}
-      <!-- Weekly grid -->
-      <div
-        data-testid="timetable-grid"
-        class="min-w-[680px] rounded-2xl border border-slate-200 bg-white shadow-2xs"
-      >
+      {:else if showFirstRunSetup}
+        <!-- Calm first-run setup state -->
         <div
-          class="grid overflow-hidden rounded-t-2xl border-b border-slate-200 bg-slate-50/90"
-          style:grid-template-columns="116px repeat({week.days.length}, minmax(130px, 1fr))"
+          data-testid="timetable-empty-setup"
+          class="mx-auto mt-10 max-w-lg rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-2xs"
         >
           <div
-            class="flex items-center border-r border-slate-200 px-3.5 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400"
+            class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600"
           >
-            Time
+            <CalendarDays class="h-6 w-6" />
           </div>
-          {#each week.days as day (day.weekday)}
-            {@const meta = getWeekdayMeta(day.weekday)}
-            {@const isToday = day.date === todayIso}
-            <div
-              data-testid="timetable-day-header"
-              data-weekday={day.weekday}
-              data-date={day.date}
-              class="flex items-center justify-between gap-2 border-r border-slate-200 px-3.5 py-2.5 last:border-r-0 {isToday
-                ? 'bg-emerald-50/60'
-                : ''}"
-            >
-              <div class="min-w-0">
-                <div
-                  class="text-xs font-semibold {isToday ? 'text-emerald-800' : 'text-slate-900'}"
-                >
-                  {meta.longLabel}
-                </div>
-                <div
-                  class="text-[11px] {isToday
-                    ? 'font-medium text-emerald-600'
-                    : 'text-slate-500'}"
-                >
-                  {formatDayHeaderDate(day.date)}
-                </div>
-              </div>
-              {#if isToday}
-                <span
-                  class="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white"
-                >
-                  Today
-                </span>
-              {/if}
-            </div>
-          {/each}
-        </div>
+          <h2 class="mt-4 text-base font-semibold text-slate-900">
+            Set up your weekly Timetable
+          </h2>
+          <p class="mt-2 text-sm leading-relaxed text-slate-500">
+            Define your normal Schedule Template with daily time rows and per-weekday Slot labels, or
+            start from an editable kindergarten schedule in one click.
+          </p>
 
-        <div class="divide-y divide-slate-200">
-          {#each visibleRows as row (row.id)}
-            <div
-              data-testid="timetable-row"
-              data-row-id={row.id}
-              class="grid"
-              style:grid-template-columns="116px repeat({week.days.length}, minmax(130px, 1fr))"
+          <div class="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              disabled={timetable.isSavingTemplate}
+              onclick={() => void timetable.applyStarterSchedule()}
+              class="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800 disabled:opacity-60"
             >
-              <!-- Time rail -->
+              <Sparkles class="h-3.5 w-3.5 text-emerald-400" />
+              <span>Use Kindergarten Starter Schedule</span>
+            </button>
+
+            <button
+              type="button"
+              onclick={() => timetable.openScheduleModal()}
+              class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
+            >
+              <SlidersHorizontal class="h-3.5 w-3.5 text-slate-500" />
+              <span>Edit Schedule</span>
+            </button>
+          </div>
+        </div>
+      {:else}
+        <!-- Weekly grid -->
+        <div
+          data-testid="timetable-grid"
+          class="min-w-[680px] rounded-2xl border border-slate-200 bg-white shadow-2xs"
+        >
+          <div
+            class="grid overflow-hidden rounded-t-2xl border-b border-slate-200 bg-slate-50/90"
+            style:grid-template-columns="116px repeat({week.days.length}, minmax(130px, 1fr))"
+          >
+            <div
+              class="flex items-center border-r border-slate-200 px-3.5 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400"
+            >
+              Time
+            </div>
+            {#each week.days as day (day.weekday)}
+              {@const meta = getWeekdayMeta(day.weekday)}
+              {@const isToday = day.date === todayIso}
               <div
-                class="flex flex-col justify-start border-r border-slate-200 bg-slate-50/40 px-3.5 py-3"
+                data-testid="timetable-day-header"
+                data-weekday={day.weekday}
+                data-date={day.date}
+                class="flex items-center justify-between gap-2 border-r border-slate-200 px-3.5 py-2.5 last:border-r-0 {isToday
+                  ? 'bg-emerald-50/60'
+                  : ''}"
               >
-                <div class="text-xs font-semibold tabular-nums text-slate-800">
-                  {formatTimeRange(row.startTime, row.endTime)}
-                </div>
-                {#if row.defaultLabel}
-                  <div class="mt-0.5 truncate text-[11px] text-slate-400" title={row.defaultLabel}>
-                    {row.defaultLabel}
+                <div class="min-w-0">
+                  <div
+                    class="text-xs font-semibold {isToday ? 'text-emerald-800' : 'text-slate-900'}"
+                  >
+                    {meta.longLabel}
                   </div>
+                  <div
+                    class="text-[11px] {isToday
+                      ? 'font-medium text-emerald-600'
+                      : 'text-slate-500'}"
+                  >
+                    {formatDayHeaderDate(day.date)}
+                  </div>
+                </div>
+                {#if isToday}
+                  <span
+                    class="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white"
+                  >
+                    Today
+                  </span>
                 {/if}
               </div>
+            {/each}
+          </div>
 
-              <!-- Day Slots -->
-              {#each week.days as day, dayIdx (day.weekday)}
-                {@const slot = findSlotForDay(row.slots, day.weekday)}
-                {@const slotKey = `${row.id}:${day.weekday}`}
-                <TimetableSlotCard
-                  {row}
-                  {day}
-                  {slot}
-                  {themesById}
-                  isPickerOpen={openPickerSlotKey === slotKey}
-                  alignPickerRight={week.days.length > 2 && dayIdx >= week.days.length - 1}
-                  onOpenPicker={() => (openPickerSlotKey = slotKey)}
-                  onClosePicker={() => {
-                    if (openPickerSlotKey === slotKey) {
-                      openPickerSlotKey = null;
-                    }
-                  }}
-                  onAddItem={async (itemKind, itemId) => {
-                    await timetable.addSlotItem(row.id, day.weekday, itemKind, itemId);
-                  }}
-                  onRemoveItem={async (placementId) => {
-                    await timetable.removePlacement(placementId);
-                  }}
-                  onInspectItem={handleInspectItem}
-                  onSaveNote={async (note) => {
-                    await timetable.setSlotFreeformNote(row.id, day.weekday, note);
-                  }}
-                  queryLibraryItems={(input) => timetable.queryLibraryItems(input)}
-                />
-              {/each}
-            </div>
-          {/each}
+          <div class="divide-y divide-slate-200">
+            {#each visibleRows as row (row.id)}
+              <div
+                data-testid="timetable-row"
+                data-row-id={row.id}
+                class="grid"
+                style:grid-template-columns="116px repeat({week.days.length}, minmax(130px, 1fr))"
+              >
+                <!-- Time rail -->
+                <div
+                  class="flex flex-col justify-start border-r border-slate-200 bg-slate-50/40 px-3.5 py-3"
+                >
+                  <div class="text-xs font-semibold tabular-nums text-slate-800">
+                    {formatTimeRange(row.startTime, row.endTime)}
+                  </div>
+                  {#if row.defaultLabel}
+                    <div class="mt-0.5 truncate text-[11px] text-slate-400" title={row.defaultLabel}>
+                      {row.defaultLabel}
+                    </div>
+                  {/if}
+                </div>
+
+                <!-- Day Slots -->
+                {#each week.days as day, dayIdx (day.weekday)}
+                  {@const slot = findSlotForDay(row.slots, day.weekday)}
+                  {@const slotKey = `slot:${row.id}:${day.weekday}`}
+                  <TimetableSlotCard
+                    {row}
+                    {day}
+                    {slot}
+                    {themesById}
+                    {dnd}
+                    isPickerOpen={openPickerKey === slotKey}
+                    alignPickerRight={week.days.length > 2 && dayIdx >= week.days.length - 1}
+                    onOpenPicker={() => (openPickerKey = slotKey)}
+                    onClosePicker={() => {
+                      if (openPickerKey === slotKey) {
+                        openPickerKey = null;
+                      }
+                    }}
+                    onAddItem={async (itemKind, itemId) => {
+                      await timetable.addSlotItem(row.id, day.weekday, itemKind, itemId);
+                    }}
+                    onRemoveItem={async (placementId) => {
+                      await timetable.removePlacement(placementId);
+                    }}
+                    onInspectItem={handleInspectItem}
+                    onSaveNote={async (note) => {
+                      await timetable.setSlotFreeformNote(row.id, day.weekday, note);
+                    }}
+                    queryLibraryItems={(input) => timetable.queryLibraryItems(input)}
+                  />
+                {/each}
+              </div>
+            {/each}
+          </div>
         </div>
-      </div>
+
+        <!-- Per-week Unscheduled Tray -->
+        <TimetableUnscheduledTray
+          items={week.unscheduledItems}
+          {themesById}
+          {dnd}
+          isPickerOpen={openPickerKey === 'unscheduled'}
+          onOpenPicker={() => (openPickerKey = 'unscheduled')}
+          onClosePicker={() => {
+            if (openPickerKey === 'unscheduled') {
+              openPickerKey = null;
+            }
+          }}
+          onAddItem={async (itemKind, itemId) => {
+            await timetable.addUnscheduledItem(itemKind, itemId);
+          }}
+          onRemoveItem={async (placementId) => {
+            await timetable.removePlacement(placementId);
+          }}
+          onInspectItem={handleInspectItem}
+          queryLibraryItems={(input) => timetable.queryLibraryItems(input)}
+        />
+      {/if}
+    </div>
+
+    {#if timetable.libraryDrawerOpen}
+      <TimetableLibraryDrawer
+        themes={vaultStore.themes}
+        tags={vaultStore.tags}
+        {themesById}
+        {dnd}
+        queryLibraryItems={(input) => timetable.queryLibraryItems(input)}
+        onAddToUnscheduledTray={async (itemKind, itemId) => {
+          await timetable.addUnscheduledItem(itemKind, itemId);
+        }}
+        onClose={() => timetable.closeLibraryDrawer()}
+      />
     {/if}
   </div>
 </div>

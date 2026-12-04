@@ -6,6 +6,8 @@ import type {
   TimetableItemKind,
   TimetableItemTarget,
   TimetableLibraryInput,
+  TimetablePlacedItem,
+  TimetablePlacementDestination,
   TimetableSnapshot,
   TimetableWeek,
 } from '$lib/types';
@@ -22,10 +24,112 @@ export interface TimetableStoreDeps {
   getVaultGeneration: () => number;
 }
 
+function renumberItems(items: TimetablePlacedItem[]): TimetablePlacedItem[] {
+  return items.map((item, idx) =>
+    item.sortOrder === idx ? item : { ...item, sortOrder: idx }
+  );
+}
+
+function applyOptimisticPlacementMove(
+  snapshot: TimetableSnapshot,
+  placementId: string,
+  destination: TimetablePlacementDestination,
+  targetIndex?: number
+): TimetableSnapshot | null {
+  let movedItem: TimetablePlacedItem | null = null;
+  let nextUnscheduled = [...snapshot.week.unscheduledItems];
+
+  const unscheduledIdx = nextUnscheduled.findIndex((item) => item.id === placementId);
+  if (unscheduledIdx >= 0) {
+    [movedItem] = nextUnscheduled.splice(unscheduledIdx, 1);
+  }
+
+  const nextRows = snapshot.week.rows.map((row) => {
+    let rowChanged = false;
+    const nextSlots = row.slots.map((slot) => {
+      const idx = slot.items.findIndex((item) => item.id === placementId);
+      if (idx < 0) {
+        return slot;
+      }
+      rowChanged = true;
+      const clonedItems = [...slot.items];
+      const [removed] = clonedItems.splice(idx, 1);
+      movedItem = removed;
+      return {
+        ...slot,
+        items: renumberItems(clonedItems),
+      };
+    });
+    return rowChanged ? { ...row, slots: nextSlots } : row;
+  });
+
+  if (!movedItem) {
+    return null;
+  }
+
+  if (destination.kind === 'unscheduled') {
+    const insertAt =
+      targetIndex === undefined
+        ? nextUnscheduled.length
+        : Math.max(0, Math.min(targetIndex, nextUnscheduled.length));
+    nextUnscheduled.splice(insertAt, 0, movedItem);
+    nextUnscheduled = renumberItems(nextUnscheduled);
+    return {
+      ...snapshot,
+      week: {
+        ...snapshot.week,
+        rows: nextRows,
+        unscheduledItems: nextUnscheduled,
+      },
+    };
+  }
+
+  let inserted = false;
+  const finalRows = nextRows.map((row) => {
+    const matchesRow =
+      row.id === destination.weekRowId ||
+      row.sourceTemplateRowId === destination.weekRowId;
+    if (!matchesRow) {
+      return row;
+    }
+    const nextSlots = row.slots.map((slot) => {
+      if (slot.weekday !== destination.weekday) {
+        return slot;
+      }
+      inserted = true;
+      const clonedItems = [...slot.items];
+      const insertAt =
+        targetIndex === undefined
+          ? clonedItems.length
+          : Math.max(0, Math.min(targetIndex, clonedItems.length));
+      clonedItems.splice(insertAt, 0, movedItem!);
+      return {
+        ...slot,
+        items: renumberItems(clonedItems),
+      };
+    });
+    return { ...row, slots: nextSlots };
+  });
+
+  if (!inserted) {
+    return null;
+  }
+
+  return {
+    ...snapshot,
+    week: {
+      ...snapshot.week,
+      rows: finalRows,
+      unscheduledItems: renumberItems(nextUnscheduled),
+    },
+  };
+}
+
 export class TimetableStore {
   private selectedWeekStart = $state<string | null>(null);
   snapshot = $state<TimetableSnapshot | null>(null);
   scheduleModalOpen = $state(false);
+  libraryDrawerOpen = $state(false);
   isSavingTemplate = $state(false);
   isSavingWeekNote = $state(false);
   error = $state<string | null>(null);
@@ -64,6 +168,7 @@ export class TimetableStore {
     this.selectedWeekStart = null;
     this.snapshot = null;
     this.scheduleModalOpen = false;
+    this.libraryDrawerOpen = false;
     this.isSavingTemplate = false;
     this.isSavingWeekNote = false;
     this.error = null;
@@ -80,6 +185,14 @@ export class TimetableStore {
 
   closeScheduleModal(): void {
     this.scheduleModalOpen = false;
+  }
+
+  toggleLibraryDrawer(): void {
+    this.libraryDrawerOpen = !this.libraryDrawerOpen;
+  }
+
+  closeLibraryDrawer(): void {
+    this.libraryDrawerOpen = false;
   }
 
   async goToWeek(weekStartIso: string): Promise<void> {
@@ -164,7 +277,8 @@ export class TimetableStore {
     weekRowId: string,
     weekday: number,
     itemKind: TimetableItemKind,
-    itemId: string
+    itemId: string,
+    targetIndex?: number
   ): Promise<boolean> {
     this.error = null;
     const generation = this.deps.getVaultGeneration();
@@ -178,6 +292,7 @@ export class TimetableStore {
           weekday,
           itemKind,
           itemId,
+          ...(targetIndex !== undefined ? { targetIndex } : {}),
         },
       });
       if (generation !== this.deps.getVaultGeneration()) {
@@ -188,6 +303,84 @@ export class TimetableStore {
     } catch (err) {
       if (generation === this.deps.getVaultGeneration()) {
         this.error = formatError(err);
+      }
+      return false;
+    }
+  }
+
+  async addUnscheduledItem(
+    itemKind: TimetableItemKind,
+    itemId: string,
+    targetIndex?: number
+  ): Promise<boolean> {
+    this.error = null;
+    const generation = this.deps.getVaultGeneration();
+    const weekStartDate = this.getSnapshotInputWeekStart();
+    try {
+      await this.deps.vault.mutate({
+        op: 'addTimetableUnscheduledItem',
+        input: {
+          weekStartDate,
+          itemKind,
+          itemId,
+          ...(targetIndex !== undefined ? { targetIndex } : {}),
+        },
+      });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return false;
+      }
+      await this.deps.syncSnapshot();
+      return true;
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.error = formatError(err);
+      }
+      return false;
+    }
+  }
+
+  async movePlacement(
+    placementId: string,
+    destination: TimetablePlacementDestination,
+    targetIndex?: number
+  ): Promise<boolean> {
+    this.error = null;
+    const generation = this.deps.getVaultGeneration();
+    const previousSnapshot = this.snapshot;
+
+    if (previousSnapshot) {
+      const optimistic = applyOptimisticPlacementMove(
+        previousSnapshot,
+        placementId,
+        destination,
+        targetIndex
+      );
+      if (optimistic) {
+        this.snapshot = optimistic;
+      }
+    }
+
+    try {
+      await this.deps.vault.mutate({
+        op: 'moveTimetableItem',
+        input: {
+          placementId,
+          destination,
+          ...(targetIndex !== undefined ? { targetIndex } : {}),
+        },
+      });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return false;
+      }
+      await this.deps.syncSnapshot();
+      return true;
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.error = formatError(err);
+        if (previousSnapshot) {
+          this.snapshot = previousSnapshot;
+        }
+        await this.deps.syncSnapshot();
       }
       return false;
     }

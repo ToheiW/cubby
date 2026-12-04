@@ -6,10 +6,12 @@
     TimetableItemKind,
     TimetableItemTarget,
     TimetableLibraryInput,
+    TimetablePlacementDestination,
     TimetableSlot,
     TimetableWeekDay,
     TimetableWeekRow,
   } from '$lib/types';
+  import { slotZoneKey, type TimetableDndController } from '$lib/utils/timetableDnd.svelte';
   import { getWeekdayMeta } from '$lib/utils/timetableDate';
   import TimetableItemChip from './TimetableItemChip.svelte';
   import TimetableSlotPickerPopover from './TimetableSlotPickerPopover.svelte';
@@ -19,6 +21,7 @@
     day: TimetableWeekDay;
     slot: TimetableSlot | null;
     themesById: ReadonlyMap<string, Theme>;
+    dnd: TimetableDndController;
     isPickerOpen: boolean;
     alignPickerRight?: boolean;
     onOpenPicker: () => void;
@@ -35,6 +38,7 @@
     day,
     slot,
     themesById,
+    dnd,
     isPickerOpen,
     alignPickerRight = false,
     onOpenPicker,
@@ -57,6 +61,13 @@
   const slotContextLabel = $derived(
     slot?.effectiveLabel ? `${weekdayMeta.shortLabel} ${slot.effectiveLabel}` : `${weekdayMeta.shortLabel} ${row.startTime}`
   );
+  const zoneKey = $derived(slotZoneKey(row.id, day.weekday));
+  const slotDestination = $derived<TimetablePlacementDestination>({
+    kind: 'slot',
+    weekRowId: row.id,
+    weekday: day.weekday,
+  });
+  const isDropOver = $derived(dnd.isZoneOver(zoneKey));
 
   async function startEditingNote() {
     noteDraft = freeformNote ?? '';
@@ -92,18 +103,26 @@
 </script>
 
 <div
+  role="region"
+  aria-label="{slotContextLabel} Slot"
   data-testid="timetable-slot"
   data-row-id={row.id}
   data-weekday={day.weekday}
   data-no-plan-needed={isQuiet ? 'true' : 'false'}
+  data-drop-over={isDropOver ? 'true' : 'false'}
+  ondragover={(event) => dnd.handleZoneDragOver(event, zoneKey)}
+  ondragleave={(event) => dnd.handleZoneDragLeave(event, zoneKey)}
+  ondrop={(event) => dnd.handleDropOnZone(event, slotDestination)}
   class="relative min-h-[96px] border-r border-slate-200 p-2 last:border-r-0 {isQuiet
     ? 'bg-slate-50/80'
     : 'bg-white'}"
 >
   <div
-    class="flex h-full flex-col gap-1.5 rounded-xl border px-2.5 py-2 transition {isQuiet
-      ? 'border-dashed border-slate-200 bg-slate-100/50 text-slate-400'
-      : 'border-slate-200/80 bg-white text-slate-800'}"
+    class="flex h-full flex-col gap-1.5 rounded-xl border px-2.5 py-2 transition {isDropOver
+      ? 'border-emerald-400 bg-emerald-50/40 ring-2 ring-emerald-300/60'
+      : isQuiet
+        ? 'border-dashed border-slate-200 bg-slate-100/50 text-slate-400'
+        : 'border-slate-200/80 bg-white text-slate-800'}"
   >
     <!-- Slot header row -->
     <div class="flex items-start justify-between gap-1.5">
@@ -147,13 +166,19 @@
 
     <!-- Placed items -->
     {#if placedItems.length > 0}
-      <div class="flex flex-col gap-1.5">
-        {#each placedItems as placement (placement.id)}
+      <div role="list" class="flex flex-col gap-1.5">
+        {#each placedItems as placement, idx (placement.id)}
           <TimetableItemChip
             {placement}
             {themesById}
+            isDragging={dnd.isDraggingPlacement(placement.id)}
+            isDropTarget={dnd.isChipOver(placement.id)}
             onInspect={onInspectItem}
             onRemove={(id) => void onRemoveItem(id)}
+            ondragstart={(event) => dnd.startPlacedDrag(event, placement.id)}
+            ondragover={(event) => dnd.handleChipDragOver(event, zoneKey, placement.id)}
+            ondrop={(event) => dnd.handleDropOnChip(event, slotDestination, idx, placement.id)}
+            ondragend={() => dnd.endDrag()}
           />
         {/each}
       </div>

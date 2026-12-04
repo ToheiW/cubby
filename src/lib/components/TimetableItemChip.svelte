@@ -4,6 +4,7 @@
     File,
     FileAudio,
     FileText,
+    GripVertical,
     Image,
     Layers,
     StickyNote,
@@ -17,11 +18,32 @@
   interface Props {
     placement: TimetablePlacedItem;
     themesById: ReadonlyMap<string, Theme>;
+    draggable?: boolean;
+    isDragging?: boolean;
+    isDropTarget?: boolean;
+    removeTooltip?: string;
     onInspect: (target: TimetableItemTarget) => void;
     onRemove: (placementId: string) => void;
+    ondragstart?: (event: DragEvent) => void;
+    ondragover?: (event: DragEvent) => void;
+    ondrop?: (event: DragEvent) => void;
+    ondragend?: () => void;
   }
 
-  let { placement, themesById, onInspect, onRemove }: Props = $props();
+  let {
+    placement,
+    themesById,
+    draggable = true,
+    isDragging = false,
+    isDropTarget = false,
+    removeTooltip = 'Remove from Slot',
+    onInspect,
+    onRemove,
+    ondragstart,
+    ondragover,
+    ondrop,
+    ondragend,
+  }: Props = $props();
 
   const target = $derived(placement.target);
 
@@ -85,13 +107,34 @@
 </script>
 
 <div
+  role="listitem"
   data-testid="timetable-item-chip"
   data-placement-id={placement.id}
   data-item-kind={target.itemKind}
   data-asset-kind={assetKind ?? undefined}
   data-theme-color={primaryTheme?.color ?? undefined}
-  class="group/chip relative flex items-stretch gap-1.5 rounded-lg border border-slate-200/90 bg-white py-1.5 pl-1.5 pr-1 text-left shadow-2xs transition hover:border-slate-300 hover:bg-slate-50/70"
+  {draggable}
+  {ondragstart}
+  {ondragover}
+  {ondrop}
+  {ondragend}
+  class="group/chip relative flex items-stretch gap-1 rounded-lg border bg-white py-1.5 pl-1 pr-1 text-left shadow-2xs transition {draggable
+    ? 'cursor-grab active:cursor-grabbing'
+    : ''} {isDragging
+    ? 'border-emerald-300 opacity-50'
+    : isDropTarget
+      ? 'border-emerald-500 ring-2 ring-emerald-400/50'
+      : 'border-slate-200/90 hover:border-slate-300 hover:bg-slate-50/70'}"
 >
+  {#if draggable}
+    <span
+      aria-hidden="true"
+      class="flex shrink-0 items-center text-slate-300 transition group-hover/chip:text-slate-400"
+    >
+      <GripVertical class="h-3 w-3" />
+    </span>
+  {/if}
+
   <!-- Theme color accent stripe -->
   <span
     aria-hidden="true"
@@ -144,7 +187,7 @@
   <button
     type="button"
     aria-label="Remove {title}"
-    title="Remove from Slot"
+    title={removeTooltip}
     onclick={(event) => {
       event.stopPropagation();
       onRemove(placement.id);

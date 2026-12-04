@@ -12,68 +12,21 @@ use super::{
 };
 use crate::vault::{LessonSummary, Vault, VaultError};
 
-struct RawSlotItemRow {
-    id: String,
-    week_row_id: String,
-    weekday: u8,
-    item_kind: TimetableItemKind,
-    lesson_id: Option<String>,
-    asset_id: Option<String>,
-    asset_group_id: Option<String>,
-    sort_order: i64,
+pub(super) struct RawPlacedItem {
+    pub id: String,
+    pub item_kind: TimetableItemKind,
+    pub lesson_id: Option<String>,
+    pub asset_id: Option<String>,
+    pub asset_group_id: Option<String>,
+    pub sort_order: i64,
 }
 
-pub(super) fn load_slot_items_by_slot(
+pub(super) fn hydrate_raw_items(
     vault: &Vault,
-    week_start_iso: &str,
-) -> Result<HashMap<(String, u8), Vec<TimetablePlacedItem>>, VaultError> {
-    let raw_rows: Vec<RawSlotItemRow> = {
-        let mut stmt = vault.conn.prepare(
-            "SELECT id, week_row_id, weekday, item_kind, lesson_id, asset_id, asset_group_id, sort_order
-             FROM timetable_slot_items
-             WHERE week_start_date = ?1
-             ORDER BY sort_order ASC, created_at ASC, id ASC",
-        )?;
-        let mapped = stmt.query_map(params![week_start_iso], |row| {
-            let id: String = row.get(0)?;
-            let week_row_id: String = row.get(1)?;
-            let weekday: u8 = row.get(2)?;
-            let kind_str: String = row.get(3)?;
-            let lesson_id: Option<String> = row.get(4)?;
-            let asset_id: Option<String> = row.get(5)?;
-            let asset_group_id: Option<String> = row.get(6)?;
-            let sort_order: i64 = row.get(7)?;
-            Ok((
-                id,
-                week_row_id,
-                weekday,
-                kind_str,
-                lesson_id,
-                asset_id,
-                asset_group_id,
-                sort_order,
-            ))
-        })?;
-        let mut out = Vec::new();
-        for entry in mapped {
-            let (id, week_row_id, weekday, kind_str, lesson_id, asset_id, asset_group_id, sort_order) =
-                entry?;
-            out.push(RawSlotItemRow {
-                id,
-                week_row_id,
-                weekday,
-                item_kind: TimetableItemKind::from_db_str(&kind_str)?,
-                lesson_id,
-                asset_id,
-                asset_group_id,
-                sort_order,
-            });
-        }
-        out
-    };
-
+    raw_rows: Vec<RawPlacedItem>,
+) -> Result<Vec<TimetablePlacedItem>, VaultError> {
     if raw_rows.is_empty() {
-        return Ok(HashMap::new());
+        return Ok(Vec::new());
     }
 
     let mut lesson_ids = Vec::new();
@@ -109,7 +62,7 @@ pub(super) fn load_slot_items_by_slot(
     let assets_by_id = vault.get_assets_by_ids(&asset_ids)?;
     let groups_by_id = vault.get_asset_groups_by_ids(&group_ids)?;
 
-    let mut by_slot: HashMap<(String, u8), Vec<TimetablePlacedItem>> = HashMap::new();
+    let mut items = Vec::with_capacity(raw_rows.len());
     for row in raw_rows {
         let target = match row.item_kind {
             TimetableItemKind::Lesson => {
@@ -142,14 +95,71 @@ pub(super) fn load_slot_items_by_slot(
             }
         };
 
-        by_slot
-            .entry((row.week_row_id, row.weekday))
-            .or_default()
-            .push(TimetablePlacedItem {
-                id: row.id,
-                sort_order: row.sort_order,
-                target,
+        items.push(TimetablePlacedItem {
+            id: row.id,
+            sort_order: row.sort_order,
+            target,
+        });
+    }
+
+    Ok(items)
+}
+
+pub(super) fn load_slot_items_by_slot(
+    vault: &Vault,
+    week_start_iso: &str,
+) -> Result<HashMap<(String, u8), Vec<TimetablePlacedItem>>, VaultError> {
+    let mut slot_keys: HashMap<String, (String, u8)> = HashMap::new();
+    let raw_rows: Vec<RawPlacedItem> = {
+        let mut stmt = vault.conn.prepare(
+            "SELECT id, week_row_id, weekday, item_kind, lesson_id, asset_id, asset_group_id, sort_order
+             FROM timetable_slot_items
+             WHERE week_start_date = ?1
+             ORDER BY sort_order ASC, created_at ASC, id ASC",
+        )?;
+        let mapped = stmt.query_map(params![week_start_iso], |row| {
+            let id: String = row.get(0)?;
+            let week_row_id: String = row.get(1)?;
+            let weekday: u8 = row.get(2)?;
+            let kind_str: String = row.get(3)?;
+            let lesson_id: Option<String> = row.get(4)?;
+            let asset_id: Option<String> = row.get(5)?;
+            let asset_group_id: Option<String> = row.get(6)?;
+            let sort_order: i64 = row.get(7)?;
+            Ok((
+                id,
+                week_row_id,
+                weekday,
+                kind_str,
+                lesson_id,
+                asset_id,
+                asset_group_id,
+                sort_order,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for entry in mapped {
+            let (id, week_row_id, weekday, kind_str, lesson_id, asset_id, asset_group_id, sort_order) =
+                entry?;
+            slot_keys.insert(id.clone(), (week_row_id, weekday));
+            out.push(RawPlacedItem {
+                id,
+                item_kind: TimetableItemKind::from_db_str(&kind_str)?,
+                lesson_id,
+                asset_id,
+                asset_group_id,
+                sort_order,
             });
+        }
+        out
+    };
+
+    let hydrated = hydrate_raw_items(vault, raw_rows)?;
+    let mut by_slot: HashMap<(String, u8), Vec<TimetablePlacedItem>> = HashMap::new();
+    for item in hydrated {
+        if let Some(key) = slot_keys.remove(&item.id) {
+            by_slot.entry(key).or_default().push(item);
+        }
     }
 
     Ok(by_slot)
@@ -229,6 +239,35 @@ pub(super) fn ensure_item_target_exists_in_tx(
     }
 }
 
+pub(super) fn list_slot_item_ids_in_tx(
+    tx: &Transaction<'_>,
+    week_start_iso: &str,
+    week_row_id: &str,
+    weekday: u8,
+) -> Result<Vec<String>, VaultError> {
+    let mut stmt = tx.prepare(
+        "SELECT id
+         FROM timetable_slot_items
+         WHERE week_start_date = ?1 AND week_row_id = ?2 AND weekday = ?3
+         ORDER BY sort_order ASC, created_at ASC, id ASC",
+    )?;
+    let rows = stmt.query_map(params![week_start_iso, week_row_id, weekday], |row| {
+        row.get::<_, String>(0)
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub(super) fn write_slot_sort_orders_in_tx(
+    tx: &Transaction<'_>,
+    ordered_ids: &[String],
+) -> Result<(), VaultError> {
+    let mut stmt = tx.prepare("UPDATE timetable_slot_items SET sort_order = ?1 WHERE id = ?2")?;
+    for (idx, id) in ordered_ids.iter().enumerate() {
+        stmt.execute(params![idx as i64, id])?;
+    }
+    Ok(())
+}
+
 impl Vault {
     pub fn add_timetable_slot_item(
         &mut self,
@@ -247,13 +286,12 @@ impl Vault {
             resolve_week_row_id_in_tx(&tx, &week_start_iso, &input.week_row_id)?;
         ensure_week_day_exists_in_tx(&tx, &week_start_iso, weekday)?;
 
-        let next_sort_order: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(sort_order) + 1, 0)
-             FROM timetable_slot_items
-             WHERE week_start_date = ?1 AND week_row_id = ?2 AND weekday = ?3",
-            params![week_start_iso, resolved_row_id, weekday],
-            |row| row.get(0),
-        )?;
+        let mut existing_ids =
+            list_slot_item_ids_in_tx(&tx, &week_start_iso, &resolved_row_id, weekday)?;
+        let insert_at = input
+            .target_index
+            .map(|idx| idx.min(existing_ids.len()))
+            .unwrap_or(existing_ids.len());
 
         let (lesson_id, asset_id, asset_group_id) = match input.item_kind {
             TimetableItemKind::Lesson => (Some(input.item_id.as_str()), None, None),
@@ -274,10 +312,13 @@ impl Vault {
                 lesson_id,
                 asset_id,
                 asset_group_id,
-                next_sort_order,
+                insert_at as i64,
                 now
             ],
         )?;
+
+        existing_ids.insert(insert_at, placement_id);
+        write_slot_sort_orders_in_tx(&tx, &existing_ids)?;
 
         tx.execute(
             "UPDATE timetable_weeks SET updated_at = ?1 WHERE week_start_date = ?2",

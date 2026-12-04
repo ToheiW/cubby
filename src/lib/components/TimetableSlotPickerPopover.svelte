@@ -25,6 +25,7 @@
     slotLabel: string;
     themesById: ReadonlyMap<string, Theme>;
     alignRight?: boolean;
+    openUpward?: boolean;
     queryLibraryItems: (input: TimetableLibraryInput) => Promise<TimetableItemTarget[]>;
     onSelect: (itemKind: TimetableItemKind, itemId: string) => Promise<void> | void;
     onClose: () => void;
@@ -34,6 +35,7 @@
     slotLabel,
     themesById,
     alignRight = false,
+    openUpward = false,
     queryLibraryItems,
     onSelect,
     onClose,
@@ -176,9 +178,9 @@
   role="dialog"
   aria-label="Add item to {slotLabel}"
   data-testid="slot-picker-popover"
-  class="absolute {alignRight
-    ? 'right-0'
-    : 'left-0'} top-full z-30 mt-1.5 w-72 rounded-xl border border-slate-200 bg-white p-2.5 shadow-xl ring-1 ring-slate-900/5"
+  class="absolute {alignRight ? 'right-0' : 'left-0'} {openUpward
+    ? 'bottom-full mb-1.5'
+    : 'top-full mt-1.5'} z-30 w-72 rounded-xl border border-slate-200 bg-white p-2.5 shadow-xl ring-1 ring-slate-900/5"
 >
   <div class="flex items-center justify-between gap-2 pb-2">
     <span class="truncate text-[11px] font-semibold text-slate-600">Add to {slotLabel}</span>

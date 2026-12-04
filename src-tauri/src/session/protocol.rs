@@ -2,11 +2,12 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::vault::{
-    AddTimetableSlotItemInput, AddToInboxInput, Asset, AssetGroup, BulkUpdateAssetMetadataInput,
-    BundleExportResult, CreateAssetGroupInput, CreateLessonFromAssetsInput, CreateLessonInput,
-    CreateTextAssetInput, CreateThemeInput, FileInboxItemsInput, FileInboxItemsResult,
-    ImportAssetsResult, ImportFileAssetsInput, InboxIntakeResult, LessonDetail, LessonSummary,
-    ListAssetsInput, ListLessonsInput, PropItem, SaveScheduleTemplateInput, ScheduleTemplate,
+    AddTimetableSlotItemInput, AddTimetableUnscheduledItemInput, AddToInboxInput, Asset,
+    AssetGroup, BulkUpdateAssetMetadataInput, BundleExportResult, CreateAssetGroupInput,
+    CreateLessonFromAssetsInput, CreateLessonInput, CreateTextAssetInput, CreateThemeInput,
+    FileInboxItemsInput, FileInboxItemsResult, ImportAssetsResult, ImportFileAssetsInput,
+    InboxIntakeResult, LessonDetail, LessonSummary, ListAssetsInput, ListLessonsInput,
+    MoveTimetableItemInput, PropItem, SaveScheduleTemplateInput, ScheduleTemplate,
     SetTimetableWeekNoteInput, Theme, TimetableLibraryInput, TimetableLibraryResult, TimetableWeek,
     UpdateAssetGroupInput, UpdateAssetInput, UpdateLessonInput, UpdateThemeInput,
     UpdateTimetableSlotInput, VaultInfo,
@@ -384,7 +385,7 @@ pub enum VaultMutation {
         relative_paths: Vec<String>,
     },
 
-    // Timetable (5)
+    // Timetable (7)
     #[serde(rename_all = "camelCase")]
     SaveScheduleTemplate {
         input: SaveScheduleTemplateInput,
@@ -396,6 +397,14 @@ pub enum VaultMutation {
     #[serde(rename_all = "camelCase")]
     AddTimetableSlotItem {
         input: AddTimetableSlotItemInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    AddTimetableUnscheduledItem {
+        input: AddTimetableUnscheduledItemInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    MoveTimetableItem {
+        input: MoveTimetableItemInput,
     },
     #[serde(rename_all = "camelCase")]
     RemoveTimetableItem {
@@ -602,7 +611,7 @@ pub enum VaultMutationReply {
         data: usize,
     },
 
-    // Timetable (5)
+    // Timetable (7)
     #[serde(rename_all = "camelCase")]
     SaveScheduleTemplate {
         data: ScheduleTemplate,
@@ -613,6 +622,14 @@ pub enum VaultMutationReply {
     },
     #[serde(rename_all = "camelCase")]
     AddTimetableSlotItem {
+        data: TimetableWeek,
+    },
+    #[serde(rename_all = "camelCase")]
+    AddTimetableUnscheduledItem {
+        data: TimetableWeek,
+    },
+    #[serde(rename_all = "camelCase")]
+    MoveTimetableItem {
         data: TimetableWeek,
     },
     #[serde(rename_all = "camelCase")]

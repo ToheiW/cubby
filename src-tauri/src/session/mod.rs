@@ -288,6 +288,12 @@ impl VaultSession {
             VaultMutation::AddTimetableSlotItem { input } => self
                 .with_vault_mut(|vault| vault.add_timetable_slot_item(input))
                 .map(|data| VaultMutationReply::AddTimetableSlotItem { data }),
+            VaultMutation::AddTimetableUnscheduledItem { input } => self
+                .with_vault_mut(|vault| vault.add_timetable_unscheduled_item(input))
+                .map(|data| VaultMutationReply::AddTimetableUnscheduledItem { data }),
+            VaultMutation::MoveTimetableItem { input } => self
+                .with_vault_mut(|vault| vault.move_timetable_item(input))
+                .map(|data| VaultMutationReply::MoveTimetableItem { data }),
             VaultMutation::RemoveTimetableItem { placement_id } => self
                 .with_vault_mut(|vault| vault.remove_timetable_item(&placement_id))
                 .map(|data| VaultMutationReply::RemoveTimetableItem { data }),
@@ -1629,6 +1635,7 @@ mod tests {
                     weekday: 5,
                     item_kind: crate::vault::TimetableItemKind::Lesson,
                     item_id: lesson.summary.id.clone(),
+                    target_index: None,
                 },
             }))
             .expect("add slot item")
@@ -1638,6 +1645,51 @@ mod tests {
         };
         assert_eq!(after_add.rows[0].slots[4].items.len(), 1);
         let placement_id = after_add.rows[0].slots[4].items[0].id.clone();
+
+        let after_tray_add = match session
+            .execute(VaultRequest::Mutate(
+                VaultMutation::AddTimetableUnscheduledItem {
+                    input: crate::vault::AddTimetableUnscheduledItemInput {
+                        week_start_date: "2026-03-09".to_string(),
+                        item_kind: crate::vault::TimetableItemKind::Lesson,
+                        item_id: lesson.summary.id.clone(),
+                        target_index: None,
+                    },
+                },
+            ))
+            .expect("add unscheduled item")
+        {
+            VaultReply::Mutate(VaultMutationReply::AddTimetableUnscheduledItem { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert_eq!(after_tray_add.unscheduled_items.len(), 1);
+        let tray_placement_id = after_tray_add.unscheduled_items[0].id.clone();
+
+        let after_move = match session
+            .execute(VaultRequest::Mutate(VaultMutation::MoveTimetableItem {
+                input: crate::vault::MoveTimetableItemInput {
+                    placement_id: tray_placement_id.clone(),
+                    destination: crate::vault::TimetablePlacementDestination::Slot {
+                        week_row_id: row_id.clone(),
+                        weekday: 5,
+                    },
+                    target_index: Some(0),
+                },
+            }))
+            .expect("move tray item into slot")
+        {
+            VaultReply::Mutate(VaultMutationReply::MoveTimetableItem { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert!(after_move.unscheduled_items.is_empty());
+        assert_eq!(after_move.rows[0].slots[4].items.len(), 2);
+        assert_eq!(after_move.rows[0].slots[4].items[0].id, tray_placement_id);
+
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::RemoveTimetableItem {
+                placement_id: tray_placement_id,
+            }))
+            .expect("remove moved placement");
 
         session
             .execute(VaultRequest::Mutate(VaultMutation::UpdateTimetableSlot {

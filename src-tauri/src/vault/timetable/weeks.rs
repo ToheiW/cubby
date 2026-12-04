@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use super::slots::load_slot_items_by_slot;
 use super::template::get_schedule_template_with_conn;
+use super::tray::load_unscheduled_items;
 use super::{
     compute_template_fingerprint, date_for_weekday, format_iso_date, normalize_optional_text,
     normalize_week_start_date, resolve_week_start_date, SetTimetableWeekNoteInput, TimetableSlot,
@@ -125,6 +126,7 @@ fn load_timetable_week_with_meta(
                 is_materialized: false,
                 days,
                 rows,
+                unscheduled_items: Vec::new(),
             },
             None,
         ));
@@ -232,6 +234,7 @@ fn load_timetable_week_with_meta(
     }
 
     let mut items_by_slot = load_slot_items_by_slot(vault, &week_start_iso)?;
+    let unscheduled_items = load_unscheduled_items(vault, &week_start_iso)?;
 
     let rows: Vec<TimetableWeekRow> = raw_rows
         .into_iter()
@@ -303,6 +306,7 @@ fn load_timetable_week_with_meta(
             is_materialized: true,
             days,
             rows,
+            unscheduled_items,
         },
         Some(stored_fingerprint),
     ))

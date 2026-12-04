@@ -46,10 +46,11 @@ pub use snapshot::{AssetPickerInput, AssetPickerResult, VaultSnapshot, VaultSnap
 pub use tags::Tag;
 pub use themes::{CreateThemeInput, Theme, UpdateThemeInput};
 pub use timetable::{
-    AddTimetableSlotItemInput, SaveScheduleTemplateInput, ScheduleTemplate, ScheduleTemplateRow,
-    ScheduleTemplateRowInput, ScheduleTemplateSlot, ScheduleTemplateSlotInput,
-    SetTimetableWeekNoteInput, TimetableItemKind, TimetableItemTarget, TimetableLibraryInput,
-    TimetableLibraryResult, TimetablePlacedItem, TimetableSlot, TimetableSnapshot, TimetableWeek,
+    AddTimetableSlotItemInput, AddTimetableUnscheduledItemInput, MoveTimetableItemInput,
+    SaveScheduleTemplateInput, ScheduleTemplate, ScheduleTemplateRow, ScheduleTemplateRowInput,
+    ScheduleTemplateSlot, ScheduleTemplateSlotInput, SetTimetableWeekNoteInput, TimetableItemKind,
+    TimetableItemTarget, TimetableLibraryInput, TimetableLibraryResult, TimetablePlacedItem,
+    TimetablePlacementDestination, TimetableSlot, TimetableSnapshot, TimetableWeek,
     TimetableWeekDay, TimetableWeekRow, UpdateTimetableSlotInput,
 };
 
