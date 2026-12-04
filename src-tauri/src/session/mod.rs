@@ -73,6 +73,14 @@ impl VaultSession {
         self.with_vault(|vault| vault.list_asset_group_member_ids(group_id))
     }
 
+    pub fn data_version(&self) -> Result<Option<i64>, VaultError> {
+        let guard = self.vault.lock().map_err(|_| VaultError::LockPoisoned)?;
+        match guard.as_ref() {
+            Some(vault) => vault.data_version().map(Some),
+            None => Ok(None),
+        }
+    }
+
     fn execute_query(&self, query: VaultQuery) -> Result<VaultQueryReply, VaultError> {
         match query {
             VaultQuery::ListLessons { input } => self

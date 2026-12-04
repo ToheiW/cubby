@@ -4,6 +4,7 @@ pub mod inspect;
 pub mod overview;
 pub mod prompts;
 pub mod protocol;
+pub mod search;
 pub mod tools;
 
 use std::io::{self, BufRead, Write};

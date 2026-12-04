@@ -17,6 +17,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -58,6 +59,7 @@ pub use timetable::{
 
 pub const VAULT_DB_FILENAME: &str = "vault.db";
 pub const VAULT_ASSETS_DIRNAME: &str = "assets";
+const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(5000);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -144,6 +146,7 @@ struct VaultStats {
 
 fn open_connection(path: &Path) -> Result<Connection, VaultError> {
     let mut conn = Connection::open(path)?;
+    conn.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
     migrations::run_migrations(&mut conn)?;
@@ -215,6 +218,13 @@ impl Vault {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub fn data_version(&self) -> Result<i64, VaultError> {
+        let version: i64 = self
+            .conn
+            .query_row("PRAGMA data_version", [], |row| row.get(0))?;
+        Ok(version)
     }
 
     #[cfg(test)]
@@ -1621,6 +1631,114 @@ mod tests {
         assert_eq!(
             stored_size, 5,
             "read hydration must not perform silent UPDATE assets SET size_bytes writes"
+        );
+    }
+
+    #[test]
+    fn concurrent_writes_from_two_vault_handles_succeed_under_busy_timeout() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("ConcurrentVault");
+        let vault_a = Vault::create(&vault_root).expect("create vault A");
+        let vault_b = Vault::open(&vault_root).expect("open vault B");
+
+        let busy_timeout: i64 = vault_a
+            .conn()
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .expect("query busy_timeout");
+        assert!(
+            busy_timeout >= 5000,
+            "expected PRAGMA busy_timeout >= 5000ms, got {busy_timeout}"
+        );
+
+        let barrier = Arc::new(Barrier::new(2));
+        let barrier_a = Arc::clone(&barrier);
+        let barrier_b = Arc::clone(&barrier);
+
+        let handle_a = thread::spawn(move || {
+            barrier_a.wait();
+            for i in 0..25 {
+                vault_a
+                    .create_theme(CreateThemeInput {
+                        name: format!("Theme A-{i:02}"),
+                        icon: "sun".to_string(),
+                        color: "amber".to_string(),
+                    })
+                    .unwrap_or_else(|err| panic!("vault_a write {i} failed: {err}"));
+            }
+        });
+
+        let handle_b = thread::spawn(move || {
+            barrier_b.wait();
+            for i in 0..25 {
+                vault_b
+                    .create_theme(CreateThemeInput {
+                        name: format!("Theme B-{i:02}"),
+                        icon: "cloud".to_string(),
+                        color: "sky".to_string(),
+                    })
+                    .unwrap_or_else(|err| panic!("vault_b write {i} failed: {err}"));
+            }
+        });
+
+        handle_a.join().expect("thread A panicked");
+        handle_b.join().expect("thread B panicked");
+
+        let verifier = Vault::open(&vault_root).expect("reopen vault");
+        let themes = verifier.list_themes().expect("list themes");
+        assert_eq!(themes.len(), 50);
+    }
+
+    #[test]
+    fn data_version_advances_only_on_external_connection_commits() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("DataVersionVault");
+        let vault_a = Vault::create(&vault_root).expect("create vault A");
+        let vault_b = Vault::open(&vault_root).expect("open vault B");
+
+        let v0 = vault_a.data_version().expect("initial data_version");
+
+        // Same-connection write must NOT advance data_version
+        vault_a
+            .create_theme(CreateThemeInput {
+                name: "Self Write".to_string(),
+                icon: "sun".to_string(),
+                color: "amber".to_string(),
+            })
+            .expect("self write");
+        assert_eq!(
+            vault_a.data_version().expect("after self write"),
+            v0,
+            "same-connection write must not advance PRAGMA data_version"
+        );
+
+        // External-connection commit MUST advance data_version
+        vault_b
+            .create_theme(CreateThemeInput {
+                name: "External Write".to_string(),
+                icon: "cloud".to_string(),
+                color: "sky".to_string(),
+            })
+            .expect("external write");
+        let v1 = vault_a.data_version().expect("after external write");
+        assert!(
+            v1 > v0,
+            "external commit must advance PRAGMA data_version (v0={v0}, v1={v1})"
+        );
+
+        // Subsequent same-connection write still does NOT advance data_version
+        vault_a
+            .create_theme(CreateThemeInput {
+                name: "Second Self Write".to_string(),
+                icon: "star".to_string(),
+                color: "teal".to_string(),
+            })
+            .expect("second self write");
+        assert_eq!(
+            vault_a.data_version().expect("after second self write"),
+            v1
         );
     }
 }

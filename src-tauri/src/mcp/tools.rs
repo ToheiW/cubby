@@ -1,15 +1,17 @@
 use serde_json::Value;
 
-use crate::mcp::{inspect, overview};
 use crate::mcp::protocol::{ToolCallResult, ToolDefinition};
+use crate::mcp::{inspect, overview, search};
 use crate::quicklook::{MacOsQuickLookThumbnailer, QuickLookThumbnailer};
 use crate::vault::Vault;
 
 pub fn list_tools() -> Vec<ToolDefinition> {
-    vec![
+    let mut tools = vec![
         overview::overview_tool_definition(),
         inspect::inspect_item_tool_definition(),
-    ]
+    ];
+    tools.extend(search::tool_definitions());
+    tools
 }
 
 pub fn call_tool(vault: &mut Vault, name: &str, arguments: Value) -> ToolCallResult {
@@ -22,9 +24,14 @@ pub fn call_tool_with_thumbnailer(
     name: &str,
     arguments: Value,
 ) -> ToolCallResult {
-    match name {
-        "get_vault_overview" => overview::handle_get_vault_overview(vault),
-        "inspect_item" => inspect::handle_inspect_item(vault, thumbnailer, arguments),
-        _ => ToolCallResult::error(format!("Unknown tool: {name}")),
+    if name == "get_vault_overview" {
+        return overview::handle_get_vault_overview(vault);
     }
+    if name == "inspect_item" {
+        return inspect::handle_inspect_item(vault, thumbnailer, arguments);
+    }
+    if let Some(result) = search::call_tool(vault, name, arguments) {
+        return result;
+    }
+    ToolCallResult::error(format!("Unknown tool: {name}"))
 }

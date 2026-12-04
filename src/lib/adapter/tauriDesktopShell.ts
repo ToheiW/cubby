@@ -31,6 +31,7 @@ export interface TauriDesktopShellDeps {
   openInboxFileInDefaultApp?: (relativePath: string) => Promise<Result<null, string>>;
   revealInboxFileInFinder?: (relativePath: string) => Promise<Result<null, string>>;
   listenInboxChanged?: (handler: () => void) => Promise<() => void>;
+  listenVaultChanged?: (handler: () => void) => Promise<() => void>;
   getInboxOfficeThumbnail?: (
     relativePath: string,
     bucket: ThumbnailBucket
@@ -63,6 +64,12 @@ export function createTauriDesktopShellAdapter(
     deps.listenInboxChanged ??
     ((handler: () => void) =>
       tauriListen('inbox-changed', () => {
+        handler();
+      }));
+  const listenVaultChanged =
+    deps.listenVaultChanged ??
+    ((handler: () => void) =>
+      tauriListen('vault-changed', () => {
         handler();
       }));
   const getInboxOfficeThumb = deps.getInboxOfficeThumbnail ?? commands.getInboxOfficeThumbnail;
@@ -170,6 +177,10 @@ export function createTauriDesktopShellAdapter(
 
     async onInboxChanged(handler: () => void): Promise<() => void> {
       return listenInboxChanged(handler);
+    },
+
+    async onVaultChanged(handler: () => void): Promise<() => void> {
+      return listenVaultChanged(handler);
     },
 
     async getInboxOfficeThumbnailUrl(

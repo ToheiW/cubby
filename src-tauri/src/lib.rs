@@ -10,7 +10,7 @@ use tauri::Manager;
 
 use crate::session::VaultSession;
 use crate::tauri_cmd::{
-    InboxWatcher, MacOsQuickLookThumbnailer, PendingDockDrops, ThumbnailCache,
+    InboxWatcher, MacOsQuickLookThumbnailer, PendingDockDrops, ThumbnailCache, VaultDbWatcher,
 };
 use crate::vault::trash::SystemTrashAdapter;
 
@@ -51,6 +51,7 @@ pub fn run() {
                 Arc::new(MacOsQuickLookThumbnailer),
             ));
             app.manage(InboxWatcher::for_app(app.handle().clone()));
+            app.manage(VaultDbWatcher::for_app(app.handle().clone()));
             app.manage(PendingDockDrops::new());
             Ok(())
         })
