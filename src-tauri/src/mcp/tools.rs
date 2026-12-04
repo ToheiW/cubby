@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use crate::mcp::protocol::{ToolCallResult, ToolDefinition};
-use crate::mcp::{inbox_triage, inspect, overview, search};
+use crate::mcp::{inbox_triage, inspect, lessons, overview, search};
 use crate::quicklook::{MacOsQuickLookThumbnailer, QuickLookThumbnailer};
 use crate::vault::Vault;
 
@@ -12,6 +12,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
     ];
     tools.extend(search::tool_definitions());
     tools.extend(inbox_triage::tool_definitions());
+    tools.extend(lessons::tool_definitions());
     tools
 }
 
@@ -33,6 +34,12 @@ pub fn call_tool_with_thumbnailer(
     }
     if let Some(result) = inbox_triage::try_call_tool(vault, name, &arguments) {
         return result;
+    }
+    if name == "create_lesson" {
+        return lessons::handle_create_lesson(vault, arguments);
+    }
+    if name == "update_lesson" {
+        return lessons::handle_update_lesson(vault, arguments);
     }
     if let Some(result) = search::call_tool(vault, name, arguments) {
         return result;

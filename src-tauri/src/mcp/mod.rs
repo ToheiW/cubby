@@ -2,6 +2,7 @@ pub mod base64;
 pub mod cli;
 pub mod inbox_triage;
 pub mod inspect;
+pub mod lessons;
 pub mod overview;
 pub mod prompts;
 pub mod protocol;
