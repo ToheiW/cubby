@@ -339,6 +339,35 @@ export class VaultStore {
     };
   }
 
+  subscribeToVaultChanges(): () => void {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+
+    void this.shell
+      .onVaultChanged(() => {
+        if (disposed || this.status !== 'ready' || !this.activeVault) {
+          return;
+        }
+        void this.refreshSnapshot();
+      })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // Fallback to Vault-open and window-focus refreshes if event listener setup fails
+      });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+      unlisten = null;
+    };
+  }
+
   private resolveNextInboxSelection(
     removedPath: string,
     prevVisible: InboxItem[],

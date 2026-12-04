@@ -65,6 +65,7 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
   private readonly fileQueue: string[][];
   private readonly dropHandlers = new Set<(event: FileDropEvent) => void>();
   private readonly inboxChangedHandlers = new Set<() => void>();
+  private readonly vaultChangedHandlers = new Set<() => void>();
   private readonly dockDropHandlers = new Set<(event: DockFilesDroppedEvent) => void>();
   private readonly pendingDockDrops: string[];
   private readonly openedAssetIds: string[] = [];
@@ -148,6 +149,12 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
 
   emitInboxChanged(): void {
     for (const handler of this.inboxChangedHandlers) {
+      handler();
+    }
+  }
+
+  emitVaultChanged(): void {
+    for (const handler of this.vaultChangedHandlers) {
       handler();
     }
   }
@@ -386,6 +393,13 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     this.inboxChangedHandlers.add(handler);
     return () => {
       this.inboxChangedHandlers.delete(handler);
+    };
+  }
+
+  async onVaultChanged(handler: () => void): Promise<() => void> {
+    this.vaultChangedHandlers.add(handler);
+    return () => {
+      this.vaultChangedHandlers.delete(handler);
     };
   }
 

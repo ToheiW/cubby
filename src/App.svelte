@@ -98,10 +98,12 @@
 
     void vaultStore.initialize();
     const unsubscribeInbox = vaultStore.subscribeToInboxChanges();
+    const unsubscribeVault = vaultStore.subscribeToVaultChanges();
     window.addEventListener('focus', handleWindowFocus);
     return () => {
       disposed = true;
       unsubscribeInbox();
+      unsubscribeVault();
       window.removeEventListener('focus', handleWindowFocus);
       if (unlistenDockDrops) {
         unlistenDockDrops();
