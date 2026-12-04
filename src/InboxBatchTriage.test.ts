@@ -63,9 +63,15 @@ describe('Vault Inbox — batch triage & per-folder bulk filing', () => {
     expect(screen.queryByTestId('inbox-batch-triage-panel')).not.toBeInTheDocument();
     expect(await screen.findByTestId('inbox-preview-pane')).toBeInTheDocument();
 
-    // Filter by PDF, then click Select all on Teachers/Autumn/Senses -> selects ONLY visible PDF
-    const filterGroup = screen.getByRole('group', { name: /filter inbox by file type/i });
-    await user.click(within(filterGroup).getByRole('button', { name: /^pdf$/i }));
+    // Filter by PDF via Row 2 Type dropdown, then click Select all on Teachers/Autumn/Senses -> selects ONLY visible PDF
+    const inboxKindTrigger = screen.getByRole('button', { name: /filter inbox by file type/i });
+    await user.click(inboxKindTrigger);
+    await user.click(
+      within(screen.getByRole('menu', { name: /filter inbox by file type/i })).getByRole(
+        'menuitemradio',
+        { name: /^pdf$/i }
+      )
+    );
 
     const sensesSection = within(queue).getByRole('region', { name: 'Teachers/Autumn/Senses' });
     await user.click(within(sensesSection).getByRole('button', { name: /select all/i }));
@@ -312,9 +318,15 @@ describe('Vault Inbox — batch triage & per-folder bulk filing', () => {
     expect(within(batchPanel).getByRole('heading', { name: /2 items selected/i })).toBeInTheDocument();
     expect(within(batchPanel).queryByText('vanishing.pdf')).not.toBeInTheDocument();
 
-    // 2. Filter to PDF only -> Batch Triage scopes to visible PDF (flower.pdf) and excludes hidden garden.png
-    const filterGroup = screen.getByRole('group', { name: /filter inbox by file type/i });
-    await user.click(within(filterGroup).getByRole('button', { name: /^pdf$/i }));
+    // 2. Filter to PDF only via Row 2 Type dropdown -> Batch Triage scopes to visible PDF (flower.pdf) and excludes hidden garden.png
+    const inboxKindTrigger = screen.getByRole('button', { name: /filter inbox by file type/i });
+    await user.click(inboxKindTrigger);
+    await user.click(
+      within(screen.getByRole('menu', { name: /filter inbox by file type/i })).getByRole(
+        'menuitemradio',
+        { name: /^pdf$/i }
+      )
+    );
 
     batchPanel = await screen.findByTestId('inbox-batch-triage-panel');
     expect(within(batchPanel).getByRole('heading', { name: /1 item selected/i })).toBeInTheDocument();
@@ -334,7 +346,13 @@ describe('Vault Inbox — batch triage & per-folder bulk filing', () => {
     );
 
     // Clearing filters returns cleanly to single-item preview of garden.png (not stuck in batch mode)
-    await user.click(within(filterGroup).getByRole('button', { name: /^all$/i }));
+    await user.click(inboxKindTrigger);
+    await user.click(
+      within(screen.getByRole('menu', { name: /filter inbox by file type/i })).getByRole(
+        'menuitemradio',
+        { name: /^all$/i }
+      )
+    );
     expect(screen.queryByTestId('inbox-batch-triage-panel')).not.toBeInTheDocument();
     const preview = await screen.findByTestId('inbox-preview-pane');
     expect(within(preview).getByRole('heading', { name: 'garden.png' })).toBeInTheDocument();

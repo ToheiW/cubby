@@ -92,13 +92,20 @@ describe('Office Assets — Classification, Filtering, Format Badges & Cover Eli
     await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
     const grid = await screen.findByTestId('asset-grid');
 
-    // Filter bar renders Office pill right after PDF
+    // Filter bar renders compact Type dropdown with Office option right after PDF
     const filterBar = screen.getByTestId('asset-filter-bar');
-    const kindGroup = within(filterBar).getByRole('group', { name: /asset kind/i });
-    const kindButtons = within(kindGroup)
-      .getAllByRole('button')
+    const kindTrigger = within(filterBar).getByRole('button', { name: /asset kind/i });
+    expect(kindTrigger).toHaveTextContent('Type');
+    expect(kindTrigger).toHaveAttribute('aria-expanded', 'false');
+    await user.click(kindTrigger);
+    expect(kindTrigger).toHaveAttribute('aria-expanded', 'true');
+    const kindMenu = within(filterBar).getByRole('menu', { name: /asset kind/i });
+    const kindButtons = within(kindMenu)
+      .getAllByRole('menuitemradio')
       .map((btn) => btn.textContent?.trim());
     expect(kindButtons).toEqual(['All', 'Groups', 'PDF', 'Office', 'Image', 'Audio', 'Text', 'Other']);
+    await user.keyboard('{Escape}');
+    expect(kindTrigger).toHaveAttribute('aria-expanded', 'false');
 
     // Format-specific badges and distinct Word/PowerPoint/Excel color-coded icons in Grid
     const expectedCards: Array<{
@@ -124,8 +131,15 @@ describe('Office Assets — Classification, Filtering, Format Badges & Cover Eli
     const rtfCard = within(grid).getByTestId(`asset-card-${ctx.assets.rtf.id}`);
     expect(within(rtfCard).getByText('File')).toBeInTheDocument();
 
-    // Filter by Office pill -> shows only the 6 Office Assets
-    await user.click(within(kindGroup).getByRole('button', { name: /^office$/i }));
+    // Filter by Office via Type dropdown -> shows only the 6 Office Assets and updates trigger label
+    await user.click(kindTrigger);
+    await user.click(
+      within(within(filterBar).getByRole('menu', { name: /asset kind/i })).getByRole(
+        'menuitemradio',
+        { name: /^office$/i }
+      )
+    );
+    expect(kindTrigger).toHaveTextContent('Office');
     await waitFor(() => {
       expect(within(grid).queryByTestId(`asset-card-${ctx.assets.pdf.id}`)).not.toBeInTheDocument();
       expect(within(grid).queryByTestId(`asset-card-${ctx.assets.rtf.id}`)).not.toBeInTheDocument();
@@ -146,8 +160,15 @@ describe('Office Assets — Classification, Filtering, Format Badges & Cover Eli
     expect(within(grid).getByTestId(`asset-card-${ctx.assets.doc.id}`)).toBeInTheDocument();
     expect(within(grid).getByTestId(`asset-card-${ctx.assets.pptx.id}`)).toBeInTheDocument();
 
-    // Combine with Tag (#Slides) -> narrows to Story Deck only
-    await user.click(within(filterBar).getByRole('button', { name: /slides/i }));
+    // Combine with Tag (#Slides) via searchable Tags popover -> narrows to Story Deck only
+    await user.click(within(filterBar).getByRole('button', { name: /^tags/i }));
+    await user.click(
+      within(within(filterBar).getByRole('menu', { name: /asset tags/i })).getByRole(
+        'menuitemcheckbox',
+        { name: /slides/i }
+      )
+    );
+    await user.keyboard('{Escape}');
     await waitFor(() => {
       expect(within(grid).queryByTestId(`asset-card-${ctx.assets.doc.id}`)).not.toBeInTheDocument();
     });
@@ -182,9 +203,11 @@ describe('Office Assets — Classification, Filtering, Format Badges & Cover Eli
     await user.click(await screen.findByRole('button', { name: /link existing asset/i }));
 
     const linkDialog = await screen.findByRole('dialog', { name: /link existing assets/i });
-    const modalKindGroup = within(linkDialog).getByRole('group', { name: /asset kind/i });
-    const modalKindButtons = within(modalKindGroup)
-      .getAllByRole('button')
+    const modalKindTrigger = within(linkDialog).getByRole('button', { name: /asset kind/i });
+    await user.click(modalKindTrigger);
+    const modalKindMenu = within(linkDialog).getByRole('menu', { name: /asset kind/i });
+    const modalKindButtons = within(modalKindMenu)
+      .getAllByRole('menuitemradio')
       .map((btn) => btn.textContent?.trim());
     expect(modalKindButtons).toEqual([
       'All',
@@ -197,7 +220,7 @@ describe('Office Assets — Classification, Filtering, Format Badges & Cover Eli
       'Other',
     ]);
 
-    await user.click(within(modalKindGroup).getByRole('button', { name: /^office$/i }));
+    await user.click(within(modalKindMenu).getByRole('menuitemradio', { name: /^office$/i }));
     await waitFor(() => {
       expect(
         within(linkDialog).queryByTestId(`link-asset-row-${ctx.assets.pdf.id}`)

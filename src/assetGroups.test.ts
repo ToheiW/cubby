@@ -176,10 +176,18 @@ describe('Asset Groups — Tracer Bullet (Create, Display & Inspect)', () => {
     await user.click(screen.getByRole('tab', { name: /^assets$/i }));
 
     const filterBar = await screen.findByTestId('asset-filter-bar');
-    await user.click(within(filterBar).getByRole('button', { name: /craft/i }));
+    await user.click(within(filterBar).getByRole('button', { name: /^tags/i }));
+    await user.click(
+      within(within(filterBar).getByRole('menu', { name: /asset tags/i })).getByRole(
+        'menuitemcheckbox',
+        { name: /craft/i }
+      )
+    );
+    await user.keyboard('{Escape}');
 
-    // Click New Group in top bar
-    await user.click(screen.getByRole('button', { name: /new group/i }));
+    // Click New Group inside the consolidated Add Files split menu
+    await user.click(screen.getByRole('button', { name: /more file import options/i }));
+    await user.click(await screen.findByRole('menuitem', { name: /new group/i }));
 
     const drawer = await screen.findByTestId('asset-group-inspector-drawer');
     const titleInput = within(drawer).getByLabelText(/asset group title/i);
@@ -197,7 +205,13 @@ describe('Asset Groups — Tracer Bullet (Create, Display & Inspect)', () => {
     await waitFor(() => {
       expect(within(drawer).getByText('Sensory')).toBeInTheDocument();
     });
-    expect(within(screen.getByTestId('asset-filter-bar')).getByText('Sensory')).toBeInTheDocument();
+    await user.click(within(screen.getByTestId('asset-filter-bar')).getByRole('button', { name: /^tags/i }));
+    expect(
+      within(
+        within(screen.getByTestId('asset-filter-bar')).getByRole('menu', { name: /asset tags/i })
+      ).getByRole('menuitemcheckbox', { name: /sensory/i })
+    ).toBeInTheDocument();
+    await user.keyboard('{Escape}');
 
     // Persistence failure surfaces visible save error alert
     ctx.vault.setFault('updateAssetGroup', 'Disk is read-only');
@@ -674,8 +688,10 @@ describe('Asset Groups — Search, Filters & Mixed Bulk Metadata', () => {
     await user.click(screen.getByRole('tab', { name: /^assets$/i }));
 
     const filterBar = await screen.findByTestId('asset-filter-bar');
-    const kindGroup = within(filterBar).getByRole('group', { name: /asset kind/i });
-    const kindButtons = within(kindGroup).getAllByRole('button');
+    const kindTrigger = within(filterBar).getByRole('button', { name: /asset kind/i });
+    await user.click(kindTrigger);
+    const kindMenu = within(filterBar).getByRole('menu', { name: /asset kind/i });
+    const kindButtons = within(kindMenu).getAllByRole('menuitemradio');
     expect(kindButtons.map((b) => b.textContent?.trim())).toEqual([
       'All',
       'Groups',
@@ -687,8 +703,9 @@ describe('Asset Groups — Search, Filters & Mixed Bulk Metadata', () => {
       'Other',
     ]);
 
-    // 1. Groups pill -> shows ONLY Asset Groups (craftGroup & usedMemberGroup), hides standalone Assets
-    await user.click(within(kindGroup).getByRole('button', { name: /^Groups$/i }));
+    // 1. Groups option -> shows ONLY Asset Groups (craftGroup & usedMemberGroup), hides standalone Assets
+    await user.click(within(kindMenu).getByRole('menuitemradio', { name: /^Groups$/i }));
+    expect(kindTrigger).toHaveTextContent('Groups');
     await waitFor(() => {
       expect(screen.getByTestId(`asset-group-card-${craftGroup.id}`)).toBeInTheDocument();
       expect(screen.getByTestId(`asset-group-card-${usedMemberGroup.id}`)).toBeInTheDocument();
@@ -700,8 +717,15 @@ describe('Asset Groups — Search, Filters & Mixed Bulk Metadata', () => {
       ).not.toBeInTheDocument();
     });
 
-    // 2. PDF pill -> shows standalonePdf AND craftGroup (contains PDF member), hides standaloneImg & usedMemberGroup
-    await user.click(within(kindGroup).getByRole('button', { name: /^PDF$/i }));
+    // 2. PDF option -> shows standalonePdf AND craftGroup (contains PDF member), hides standaloneImg & usedMemberGroup
+    await user.click(kindTrigger);
+    await user.click(
+      within(within(filterBar).getByRole('menu', { name: /asset kind/i })).getByRole(
+        'menuitemradio',
+        { name: /^PDF$/i }
+      )
+    );
+    expect(kindTrigger).toHaveTextContent('PDF');
     await waitFor(() => {
       expect(screen.getByTestId(`asset-card-${ctx.assets.standalonePdf.id}`)).toBeInTheDocument();
       expect(screen.getByTestId(`asset-group-card-${craftGroup.id}`)).toBeInTheDocument();
@@ -713,8 +737,14 @@ describe('Asset Groups — Search, Filters & Mixed Bulk Metadata', () => {
       ).not.toBeInTheDocument();
     });
 
-    // 3. Image pill -> shows standaloneImg AND craftGroup (contains Image member)
-    await user.click(within(kindGroup).getByRole('button', { name: /^Image$/i }));
+    // 3. Image option -> shows standaloneImg AND craftGroup (contains Image member)
+    await user.click(kindTrigger);
+    await user.click(
+      within(within(filterBar).getByRole('menu', { name: /asset kind/i })).getByRole(
+        'menuitemradio',
+        { name: /^Image$/i }
+      )
+    );
     await waitFor(() => {
       expect(screen.getByTestId(`asset-card-${ctx.assets.standaloneImg.id}`)).toBeInTheDocument();
       expect(screen.getByTestId(`asset-group-card-${craftGroup.id}`)).toBeInTheDocument();
@@ -723,17 +753,23 @@ describe('Asset Groups — Search, Filters & Mixed Bulk Metadata', () => {
       ).not.toBeInTheDocument();
     });
 
-    // Clear filters -> verify scoped Tag pills include group-only tag in Winter and exclude SpringOnly
+    // Clear filters -> verify scoped Tags popover includes group-only tag in Winter and excludes SpringOnly
     await user.click(within(filterBar).getByRole('button', { name: /clear filters/i }));
-    const tagGroup = await within(filterBar).findByRole('group', { name: /asset tags/i });
-    expect(within(tagGroup).getByRole('button', { name: /Craft/i })).toBeInTheDocument();
-    expect(within(tagGroup).getByRole('button', { name: /Preschool/i })).toBeInTheDocument();
-    expect(within(tagGroup).getByRole('button', { name: /GroupExclusive/i })).toBeInTheDocument();
-    expect(within(tagGroup).queryByRole('button', { name: /SpringOnly/i })).not.toBeInTheDocument();
+    await user.click(within(filterBar).getByRole('button', { name: /^tags/i }));
+    const tagMenu = await within(filterBar).findByRole('menu', { name: /asset tags/i });
+    expect(within(tagMenu).getByRole('menuitemcheckbox', { name: /Craft/i })).toBeInTheDocument();
+    expect(within(tagMenu).getByRole('menuitemcheckbox', { name: /Preschool/i })).toBeInTheDocument();
+    expect(
+      within(tagMenu).getByRole('menuitemcheckbox', { name: /GroupExclusive/i })
+    ).toBeInTheDocument();
+    expect(
+      within(tagMenu).queryByRole('menuitemcheckbox', { name: /SpringOnly/i })
+    ).not.toBeInTheDocument();
 
-    // 4. Multi-Tag AND matching: Craft + Preschool -> standalonePdf + craftGroup (hides standaloneImg & usedMemberGroup)
-    await user.click(within(tagGroup).getByRole('button', { name: /Craft/i }));
-    await user.click(within(tagGroup).getByRole('button', { name: /Preschool/i }));
+    // 4. Multi-Tag AND matching (popover stays open): Craft + Preschool -> standalonePdf + craftGroup
+    await user.click(within(tagMenu).getByRole('menuitemcheckbox', { name: /Craft/i }));
+    await user.click(within(tagMenu).getByRole('menuitemcheckbox', { name: /Preschool/i }));
+    await user.keyboard('{Escape}');
     await waitFor(() => {
       expect(screen.getByTestId(`asset-card-${ctx.assets.standalonePdf.id}`)).toBeInTheDocument();
       expect(screen.getByTestId(`asset-group-card-${craftGroup.id}`)).toBeInTheDocument();
@@ -784,7 +820,7 @@ describe('Asset Groups — Search, Filters & Mixed Bulk Metadata', () => {
 
     await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
     const filterBar = await screen.findByTestId('asset-filter-bar');
-    const kindGroup = within(filterBar).getByRole('group', { name: /asset kind/i });
+    const kindTrigger = within(filterBar).getByRole('button', { name: /asset kind/i });
 
     // Select 2 standalone Assets -> Group button is visible
     await user.click(await screen.findByRole('checkbox', { name: /select snow song/i }));
@@ -795,7 +831,13 @@ describe('Asset Groups — Search, Filters & Mixed Bulk Metadata', () => {
     expect(within(selectionBar).getByRole('button', { name: /^Group$/i })).toBeInTheDocument();
 
     // Switch filter to Groups -> standalone Assets hidden, selection persists, select Snowman Craft
-    await user.click(within(kindGroup).getByRole('button', { name: /^Groups$/i }));
+    await user.click(kindTrigger);
+    await user.click(
+      within(within(filterBar).getByRole('menu', { name: /asset kind/i })).getByRole(
+        'menuitemradio',
+        { name: /^Groups$/i }
+      )
+    );
     const groupCheckbox = await screen.findByRole('checkbox', { name: /select snowman craft/i });
     await user.click(groupCheckbox);
     expect(groupCheckbox).toBeChecked();
@@ -999,9 +1041,15 @@ describe('Asset Groups — Add, Import, Finder-Drop & Create Text Assets (Ticket
       expect((await ctx.trashedPaths()).length).toBe(1);
     });
 
-    // 2. Add Files via split menu in Move mode -> imports & immediately trashes original
+    // 2. Add Files via split menu in Move mode (drawer split menu omits New Text Asset / New Group) -> imports & immediately trashes original
     ctx.shell.queueFileResponse([moveFile]);
     await user.click(within(groupDrawer).getByRole('button', { name: /more file import options/i }));
+    expect(
+      within(groupDrawer).queryByRole('menuitem', { name: /new text asset/i })
+    ).not.toBeInTheDocument();
+    expect(
+      within(groupDrawer).queryByRole('menuitem', { name: /new group/i })
+    ).not.toBeInTheDocument();
     await user.click(
       within(groupDrawer).getByRole('menuitem', { name: /move files into vault/i })
     );
@@ -1171,38 +1219,60 @@ describe('Asset Groups — Add, Import, Finder-Drop & Create Text Assets (Ticket
       within(dialog).queryByTestId(`link-asset-group-row-${otherGroup.id}`)
     ).not.toBeInTheDocument();
 
-    // Shared AssetFilterBar hides Groups kind pill and hides Unused toggle
+    // Shared AssetFilterBar hides Groups kind option and hides Unused toggle
     const filterBar = within(dialog).getByTestId('asset-filter-bar');
-    const kindGroup = within(filterBar).getByRole('group', { name: /asset kind/i });
-    expect(within(kindGroup).queryByRole('button', { name: /^Groups$/i })).not.toBeInTheDocument();
-    expect(within(kindGroup).getByRole('button', { name: /^Image$/i })).toBeInTheDocument();
+    const kindTrigger = within(filterBar).getByRole('button', { name: /asset kind/i });
+    await user.click(kindTrigger);
+    const kindMenu = within(filterBar).getByRole('menu', { name: /asset kind/i });
+    expect(
+      within(kindMenu).queryByRole('menuitemradio', { name: /^Groups$/i })
+    ).not.toBeInTheDocument();
+    expect(within(kindMenu).getByRole('menuitemradio', { name: /^Image$/i })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
     expect(within(filterBar).queryByRole('button', { name: /unused/i })).not.toBeInTheDocument();
 
-    // Scoped Tag pills include StandaloneOnly and exclude Asset Group-only Tags
-    const tagGroup = within(filterBar).getByRole('group', { name: /asset tags/i });
-    expect(within(tagGroup).getByRole('button', { name: /standaloneonly/i })).toBeInTheDocument();
-    expect(within(tagGroup).queryByRole('button', { name: /grouponlytag/i })).not.toBeInTheDocument();
-    expect(within(tagGroup).queryByRole('button', { name: /othergrouptag/i })).not.toBeInTheDocument();
+    // Scoped Tags popover includes StandaloneOnly and excludes Asset Group-only Tags
+    await user.click(within(filterBar).getByRole('button', { name: /^tags/i }));
+    const tagMenu = within(filterBar).getByRole('menu', { name: /asset tags/i });
+    expect(
+      within(tagMenu).getByRole('menuitemcheckbox', { name: /standaloneonly/i })
+    ).toBeInTheDocument();
+    expect(
+      within(tagMenu).queryByRole('menuitemcheckbox', { name: /grouponlytag/i })
+    ).not.toBeInTheDocument();
+    expect(
+      within(tagMenu).queryByRole('menuitemcheckbox', { name: /othergrouptag/i })
+    ).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
 
     // Combine search text + kind + Tag filters, then click Clear filters to reset all three
     const modalSearch = within(dialog).getByRole('searchbox', { name: /search assets/i });
     await user.type(modalSearch, 'Scarf');
-    await user.click(within(kindGroup).getByRole('button', { name: /^Image$/i }));
-    await user.click(within(tagGroup).getByRole('button', { name: /standaloneonly/i }));
+    await user.click(kindTrigger);
+    await user.click(
+      within(within(filterBar).getByRole('menu', { name: /asset kind/i })).getByRole(
+        'menuitemradio',
+        { name: /^Image$/i }
+      )
+    );
+    await user.click(within(filterBar).getByRole('button', { name: /^tags/i }));
+    await user.click(
+      within(within(filterBar).getByRole('menu', { name: /asset tags/i })).getByRole(
+        'menuitemcheckbox',
+        { name: /standaloneonly/i }
+      )
+    );
+    await user.keyboard('{Escape}');
 
     const clearBtn = await within(filterBar).findByRole('button', { name: /clear filters/i });
     await user.click(clearBtn);
 
     await waitFor(() => {
       expect(modalSearch).toHaveValue('');
-      expect(within(kindGroup).getByRole('button', { name: /^All$/i })).toHaveAttribute(
-        'aria-pressed',
-        'true'
-      );
-      expect(within(tagGroup).getByRole('button', { name: /standaloneonly/i })).toHaveAttribute(
-        'aria-pressed',
-        'false'
-      );
+      expect(kindTrigger).toHaveTextContent('Type');
+      expect(
+        within(filterBar).queryByRole('button', { name: /remove tag filter standaloneonly/i })
+      ).not.toBeInTheDocument();
       expect(within(filterBar).queryByRole('button', { name: /clear filters/i })).not.toBeInTheDocument();
     });
   });

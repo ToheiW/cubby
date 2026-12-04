@@ -199,6 +199,9 @@
   }
 
   function handleKeydown(event: KeyboardEvent) {
+    if (event.defaultPrevented) {
+      return;
+    }
     if (event.key === 'Escape' && !isSubmitting) {
       event.preventDefault();
       onClose();
@@ -309,7 +312,6 @@
         showGroupsFilter={includeGroups}
         showUnusedToggle={false}
         hasExtraActiveFilters={searchQuery.trim().length > 0}
-        embedded={true}
         onToggleTag={toggleTag}
         onSelectKind={(kind) => {
           selectedKind = kind;

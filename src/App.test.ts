@@ -673,6 +673,70 @@ describe('Freeform Tags, inline autocomplete & pill filtering', () => {
       expect(within(filteredList).queryByText('Texture Collage')).not.toBeInTheDocument();
     });
   });
+
+  it('filters Lessons via the searchable Row 2 Tags popover, shows active-tag-filter chip, and clears by re-clicking or chip ×', async () => {
+    const user = userEvent.setup();
+    await renderWithTaggedLessons();
+
+    const toolbar = await screen.findByTestId('vault-toolbar');
+    expect(within(toolbar).getByRole('searchbox', { name: /search lessons/i })).toBeInTheDocument();
+    expect(within(toolbar).getByRole('group', { name: /view mode/i })).toBeInTheDocument();
+
+    // Open searchable Tags popover on Lessons Row 2 and filter tag list
+    const tagsTrigger = within(toolbar).getByRole('button', { name: /^tags/i });
+    await user.click(tagsTrigger);
+    const tagSearch = within(toolbar).getByRole('searchbox', { name: /filter tags/i });
+    await user.type(tagSearch, 'song');
+
+    const tagMenu = within(toolbar).getByRole('menu', { name: /lesson tags/i });
+    expect(
+      within(tagMenu).getByRole('menuitemcheckbox', { name: /songs\/tambourins/i })
+    ).toBeInTheDocument();
+    expect(
+      within(tagMenu).queryByRole('menuitemcheckbox', { name: /craft/i })
+    ).not.toBeInTheDocument();
+
+    // Selecting a Tag filters Lessons, closes single-select popover, and shows active-tag-filter chip
+    await user.click(within(tagMenu).getByRole('menuitemcheckbox', { name: /songs\/tambourins/i }));
+    expect(within(toolbar).queryByRole('menu', { name: /lesson tags/i })).not.toBeInTheDocument();
+    expect(await within(toolbar).findByTestId('active-tag-filter')).toHaveTextContent(
+      'Songs/Tambourins'
+    );
+    await waitFor(() => {
+      const grid = screen.getByTestId('lesson-grid');
+      expect(within(grid).getByText('Tambourine Circle')).toBeInTheDocument();
+      expect(within(grid).queryByText('Texture Collage')).not.toBeInTheDocument();
+    });
+
+    // Re-opening Tags popover and clicking the active Tag toggles the filter off
+    await user.click(tagsTrigger);
+    const reopenedMenu = within(toolbar).getByRole('menu', { name: /lesson tags/i });
+    const activeOption = within(reopenedMenu).getByRole('menuitemcheckbox', {
+      name: /songs\/tambourins/i,
+    });
+    expect(activeOption).toHaveAttribute('aria-checked', 'true');
+    await user.click(activeOption);
+
+    expect(screen.queryByTestId('active-tag-filter')).not.toBeInTheDocument();
+    await waitFor(() => {
+      const grid = screen.getByTestId('lesson-grid');
+      expect(within(grid).getByText('Tambourine Circle')).toBeInTheDocument();
+      expect(within(grid).getByText('Texture Collage')).toBeInTheDocument();
+      expect(within(grid).getByText('Unassigned Paper Hats')).toBeInTheDocument();
+    });
+
+    // Selecting Craft again and dismissing via chip × restores all Lessons
+    await user.click(tagsTrigger);
+    await user.click(
+      within(within(toolbar).getByRole('menu', { name: /lesson tags/i })).getByRole(
+        'menuitemcheckbox',
+        { name: /craft/i }
+      )
+    );
+    expect(await within(toolbar).findByTestId('active-tag-filter')).toHaveTextContent('Craft');
+    await user.click(within(toolbar).getByRole('button', { name: /clear tag filter/i }));
+    expect(screen.queryByTestId('active-tag-filter')).not.toBeInTheDocument();
+  });
 });
 
 describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
@@ -1449,16 +1513,16 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
       },
     });
 
-    // Top-bar Bundle toggle button shows 0 initially and drawer is closed
+    // Top-bar Bundle toggle button hides the count badge when empty and drawer is closed
     const bundleToggle = await screen.findByRole('button', { name: /toggle bundle drawer/i });
-    expect(within(bundleToggle).getByText('0')).toBeInTheDocument();
+    expect(within(bundleToggle).queryByTestId('bundle-count-badge')).not.toBeInTheDocument();
     expect(screen.queryByTestId('bundle-drawer')).not.toBeInTheDocument();
 
     // 1. Add Sound Matching from Grid view (under The Senses Theme) -> green tier (30 MB)
     await user.click(screen.getByRole('button', { name: 'The Senses' }));
     await screen.findByText('Sound Matching');
     await user.click(screen.getByRole('button', { name: /add sound matching to bundle/i }));
-    expect(within(bundleToggle).getByText('1')).toBeInTheDocument();
+    expect(within(bundleToggle).getByTestId('bundle-count-badge')).toHaveTextContent('1');
 
     // Open Bundle drawer -> verify green WeChat size badge
     await user.click(bundleToggle);
@@ -1549,7 +1613,7 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
     expect(within(bundleToggle).getByText('2')).toBeInTheDocument();
 
     await user.click(within(drawer).getByRole('button', { name: /clear all/i }));
-    expect(within(bundleToggle).getByText('0')).toBeInTheDocument();
+    expect(within(bundleToggle).queryByTestId('bundle-count-badge')).not.toBeInTheDocument();
   });
 
   it('surfaces a dismissible Bundle export error alert via withVaultFaults without faking backend state', async () => {
@@ -1899,9 +1963,11 @@ describe('Standalone file Asset import and ⌘ Copy vs. Move UX', () => {
     await user.click(within(nav).getByRole('button', { name: /^Christmas$/i }));
     await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
 
-    // Split button defaults to Copy ("Add Files")
+    // Split button defaults to Copy ("Add Files"); New Text Asset and New Group are consolidated into its menu
     const primaryBtn = await screen.findByRole('button', { name: /^Add Files$/i });
     expect(primaryBtn).toHaveAttribute('data-mode', 'copy');
+    expect(screen.queryByRole('button', { name: /^New Text Asset$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^New Group$/i })).not.toBeInTheDocument();
 
     // 1. Default click copies into Christmas Assets and shows opt-in "Move originals to Trash?" toast
     ctx.shell.queueFileResponse([treeSheet]);
@@ -1913,7 +1979,7 @@ describe('Standalone file Asset import and ⌘ Copy vs. Move UX', () => {
     ).toBeInTheDocument();
     expect(await ctx.trashedPaths()).toEqual([]);
 
-    // 2. Open ▾ menu and choose explicit "Move Files into Vault… (originals → Trash)"
+    // 2. Open ▾ menu and verify Copy, Move, New Text Asset, and New Group items, then choose Move
     await user.click(screen.getByRole('button', { name: /more file import options/i }));
     const moveMenuItem = await screen.findByRole('menuitem', {
       name: /move files into vault.*originals → trash/i,
@@ -1921,6 +1987,8 @@ describe('Standalone file Asset import and ⌘ Copy vs. Move UX', () => {
     expect(
       screen.getByRole('menuitem', { name: /copy files into vault/i })
     ).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: /new text asset/i })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: /new group/i })).toBeInTheDocument();
 
     ctx.shell.queueFileResponse([ornament]);
     await user.click(moveMenuItem);
@@ -2142,47 +2210,112 @@ describe('Assets filter bar (Multi-Tag AND, Kind, Unused) and expanded Search', 
 
     const filterBar = await screen.findByTestId('asset-filter-bar');
 
-    // Scoped Tag pills show only Tags used by Assets in Christmas (Craft, Game, Worksheet), NOT Song or LessonOnly
-    expect(within(filterBar).getByRole('button', { name: /craft/i })).toBeInTheDocument();
-    expect(within(filterBar).getByRole('button', { name: /game/i })).toBeInTheDocument();
-    expect(within(filterBar).getByRole('button', { name: /worksheet/i })).toBeInTheDocument();
-    expect(within(filterBar).queryByRole('button', { name: /song/i })).not.toBeInTheDocument();
-    expect(within(filterBar).queryByRole('button', { name: /lessononly/i })).not.toBeInTheDocument();
+    // No inline Tag chips rendered before selection; Tags popover holds only scoped Christmas Asset Tags
+    expect(within(filterBar).queryByText('Craft')).not.toBeInTheDocument();
+    const tagsTrigger = within(filterBar).getByRole('button', { name: /^tags/i });
+    expect(within(tagsTrigger).queryByTestId('tag-filter-count')).not.toBeInTheDocument();
+    await user.click(tagsTrigger);
 
-    // Click Craft -> matches Origami Paper Tree & Christmas Freeze Dance, while Game & Worksheet pills stay visible
-    await user.click(within(filterBar).getByRole('button', { name: /craft/i }));
+    const tagSearch = within(filterBar).getByRole('searchbox', { name: /filter tags/i });
+    const tagMenu = within(filterBar).getByRole('menu', { name: /asset tags/i });
+    expect(within(tagMenu).getByRole('menuitemcheckbox', { name: /craft/i })).toBeInTheDocument();
+    expect(within(tagMenu).getByRole('menuitemcheckbox', { name: /game/i })).toBeInTheDocument();
+    expect(
+      within(tagMenu).getByRole('menuitemcheckbox', { name: /worksheet/i })
+    ).toBeInTheDocument();
+    expect(
+      within(tagMenu).queryByRole('menuitemcheckbox', { name: /song/i })
+    ).not.toBeInTheDocument();
+    expect(
+      within(tagMenu).queryByRole('menuitemcheckbox', { name: /lessononly/i })
+    ).not.toBeInTheDocument();
+
+    // Live filter inside Tags popover narrows list and clears cleanly
+    await user.type(tagSearch, 'cra');
+    expect(within(tagMenu).getByRole('menuitemcheckbox', { name: /craft/i })).toBeInTheDocument();
+    expect(
+      within(tagMenu).queryByRole('menuitemcheckbox', { name: /game/i })
+    ).not.toBeInTheDocument();
+
+    // Click Craft -> matches Origami Paper Tree & Christmas Freeze Dance; popover stays open for multi-select
+    await user.click(within(tagMenu).getByRole('menuitemcheckbox', { name: /craft/i }));
     await waitFor(() => {
       expect(screen.queryByText('Santa Hat Flashcard')).not.toBeInTheDocument();
     });
     expect(screen.getByText('Origami Paper Tree')).toBeInTheDocument();
     expect(screen.getByText('Christmas Freeze Dance')).toBeInTheDocument();
-    expect(within(filterBar).getByRole('button', { name: /game/i })).toBeInTheDocument();
-    expect(within(filterBar).getByRole('button', { name: /worksheet/i })).toBeInTheDocument();
+    expect(within(tagsTrigger).getByTestId('tag-filter-count')).toHaveTextContent('1');
 
-    // Add Game -> AND semantics narrow to ONLY Christmas Freeze Dance; Worksheet pill still visible!
-    await user.click(within(filterBar).getByRole('button', { name: /game/i }));
+    // Clear tag search to verify Game & Worksheet are still scope-retained, then add Game (AND semantics)
+    await user.click(within(filterBar).getByRole('button', { name: /clear tag filter search/i }));
+    expect(within(tagMenu).getByRole('menuitemcheckbox', { name: /game/i })).toBeInTheDocument();
+    expect(
+      within(tagMenu).getByRole('menuitemcheckbox', { name: /worksheet/i })
+    ).toBeInTheDocument();
+
+    await user.click(within(tagMenu).getByRole('menuitemcheckbox', { name: /game/i }));
     await waitFor(() => {
       expect(screen.queryByText('Origami Paper Tree')).not.toBeInTheDocument();
     });
     expect(screen.getByText('Christmas Freeze Dance')).toBeInTheDocument();
-    expect(within(filterBar).getByRole('button', { name: /worksheet/i })).toBeInTheDocument();
+    expect(within(tagsTrigger).getByTestId('tag-filter-count')).toHaveTextContent('2');
+    expect(
+      within(tagMenu).getByRole('menuitemcheckbox', { name: /worksheet/i })
+    ).toBeInTheDocument();
 
-    // One-click Clear filters restores all 3 Christmas Assets
+    // Close popover: only active Tags render inline as removable chips; removing Game chip widens back to Craft
+    await user.keyboard('{Escape}');
+    expect(within(filterBar).queryByRole('menu', { name: /asset tags/i })).not.toBeInTheDocument();
+    expect(
+      within(filterBar).getByRole('button', { name: /remove tag filter craft/i })
+    ).toBeInTheDocument();
+    expect(
+      within(filterBar).getByRole('button', { name: /remove tag filter game/i })
+    ).toBeInTheDocument();
+    expect(within(filterBar).queryByText('Worksheet')).not.toBeInTheDocument();
+
+    await user.click(within(filterBar).getByRole('button', { name: /remove tag filter game/i }));
+    expect(await screen.findByText('Origami Paper Tree')).toBeInTheDocument();
+    expect(within(tagsTrigger).getByTestId('tag-filter-count')).toHaveTextContent('1');
+
+    // One-click Clear filters restores all 3 Christmas Assets and hides count badge
     await user.click(within(filterBar).getByRole('button', { name: /clear filters/i }));
     expect(await screen.findByText('Santa Hat Flashcard')).toBeInTheDocument();
     expect(screen.getByText('Origami Paper Tree')).toBeInTheDocument();
     expect(screen.getByText('Christmas Freeze Dance')).toBeInTheDocument();
+    expect(within(tagsTrigger).queryByTestId('tag-filter-count')).not.toBeInTheDocument();
 
-    // Kind selector: Text -> only Christmas Freeze Dance
-    const kindGroup = within(filterBar).getByRole('group', { name: /asset kind/i });
-    await user.click(within(kindGroup).getByRole('button', { name: /^Text$/i }));
+    // Opening Type dropdown while Tags popover is open dismisses Tags cleanly without stealing focus back
+    const kindTrigger = within(filterBar).getByRole('button', { name: /asset kind/i });
+    await user.click(tagsTrigger);
+    expect(within(filterBar).getByRole('menu', { name: /asset tags/i })).toBeInTheDocument();
+    await user.click(kindTrigger);
+    expect(within(filterBar).queryByRole('menu', { name: /asset tags/i })).not.toBeInTheDocument();
+    expect(within(filterBar).getByRole('menu', { name: /asset kind/i })).toBeInTheDocument();
+    expect(tagsTrigger).not.toHaveFocus();
+
+    // Kind selector dropdown: Text -> only Christmas Freeze Dance
+    await user.click(
+      within(within(filterBar).getByRole('menu', { name: /asset kind/i })).getByRole(
+        'menuitemradio',
+        { name: /^Text$/i }
+      )
+    );
+    expect(kindTrigger).toHaveTextContent('Text');
     await waitFor(() => {
       expect(screen.queryByText('Origami Paper Tree')).not.toBeInTheDocument();
     });
     expect(screen.getByText('Christmas Freeze Dance')).toBeInTheDocument();
 
     // Kind All + Unused toggle -> excludes linked Origami Paper Tree, keeps Christmas Freeze Dance & Santa Hat Flashcard
-    await user.click(within(kindGroup).getByRole('button', { name: /^All$/i }));
+    await user.click(kindTrigger);
+    await user.click(
+      within(within(filterBar).getByRole('menu', { name: /asset kind/i })).getByRole(
+        'menuitemradio',
+        { name: /^All$/i }
+      )
+    );
+    expect(kindTrigger).toHaveTextContent('Type');
     await user.click(within(filterBar).getByRole('button', { name: /^Unused$/i }));
     await waitFor(() => {
       expect(screen.queryByText('Origami Paper Tree')).not.toBeInTheDocument();
@@ -2351,9 +2484,15 @@ describe('Lesson-first linking (Link Existing Asset modal inside Lesson Detail)'
     expect(linkedCheckbox).toBeDisabled();
     expect(linkedCheckbox).toBeChecked();
 
-    // Filter by Tag pill (#Craft) -> narrows to Star Flashcard
-    const tagGroup = within(dialog).getByRole('group', { name: /asset tags/i });
-    await user.click(within(tagGroup).getByRole('button', { name: /craft/i }));
+    // Filter by Tag (#Craft) via Tags popover -> narrows to Star Flashcard
+    await user.click(within(dialog).getByRole('button', { name: /^tags/i }));
+    await user.click(
+      within(within(dialog).getByRole('menu', { name: /asset tags/i })).getByRole(
+        'menuitemcheckbox',
+        { name: /craft/i }
+      )
+    );
+    await user.keyboard('{Escape}');
     await waitFor(() => {
       expect(within(dialog).queryByText('Christmas Freeze Dance')).not.toBeInTheDocument();
     });
@@ -2363,10 +2502,16 @@ describe('Lesson-first linking (Link Existing Asset modal inside Lesson Detail)'
     const starRow = within(dialog).getByTestId(`link-asset-row-${ctx.assets.star.id}`);
     await user.click(within(starRow).getByRole('checkbox'));
 
-    // Clear Tag filter, filter by Kind (Text) -> shows Christmas Freeze Dance, select it too
-    await user.click(within(tagGroup).getByRole('button', { name: /craft/i }));
-    const kindGroup = within(dialog).getByRole('group', { name: /asset kind/i });
-    await user.click(within(kindGroup).getByRole('button', { name: /^Text$/i }));
+    // Clear Tag filter via inline chip, filter by Kind (Text) -> shows Christmas Freeze Dance, select it too
+    await user.click(within(dialog).getByRole('button', { name: /remove tag filter craft/i }));
+    const modalKindTrigger = within(dialog).getByRole('button', { name: /asset kind/i });
+    await user.click(modalKindTrigger);
+    await user.click(
+      within(within(dialog).getByRole('menu', { name: /asset kind/i })).getByRole(
+        'menuitemradio',
+        { name: /^Text$/i }
+      )
+    );
     await waitFor(() => {
       expect(within(dialog).queryByText('Star Flashcard')).not.toBeInTheDocument();
     });
@@ -2374,7 +2519,13 @@ describe('Lesson-first linking (Link Existing Asset modal inside Lesson Detail)'
     await user.click(within(freezeRow).getByRole('checkbox'));
 
     // Switch scope to Unassigned -> shows Quick Stretches
-    await user.click(within(kindGroup).getByRole('button', { name: /^All$/i }));
+    await user.click(modalKindTrigger);
+    await user.click(
+      within(within(dialog).getByRole('menu', { name: /asset kind/i })).getByRole(
+        'menuitemradio',
+        { name: /^All$/i }
+      )
+    );
     await user.selectOptions(scopeSelect, 'unassigned');
     expect(await within(dialog).findByText('Quick Stretches')).toBeInTheDocument();
     expect(within(dialog).queryByText('Raindrop Counting Sheet')).not.toBeInTheDocument();
@@ -2479,8 +2630,9 @@ describe('Text Assets, Asset Inspector Drawer, live sync & Vault deletion', () =
     await user.click(within(nav).getByRole('button', { name: /^Christmas$/i }));
     await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
 
-    // Open New Text Asset modal and cancel via Escape -> creates no placeholder
-    await user.click(screen.getByRole('button', { name: /new text asset/i }));
+    // Open New Text Asset modal via Add Files menu and cancel via Escape -> creates no placeholder
+    await user.click(screen.getByRole('button', { name: /more file import options/i }));
+    await user.click(await screen.findByRole('menuitem', { name: /new text asset/i }));
     const cancelDialog = await screen.findByRole('dialog', { name: /new text asset/i });
     expect(within(cancelDialog).getByText('Christmas')).toBeInTheDocument();
     await user.keyboard('{Escape}');
@@ -2492,8 +2644,9 @@ describe('Text Assets, Asset Inspector Drawer, live sync & Vault deletion', () =
         .assets
     ).toHaveLength(2);
 
-    // Open New Text Asset modal again and submit a standalone text Asset
-    await user.click(screen.getByRole('button', { name: /new text asset/i }));
+    // Open New Text Asset modal again via Add Files menu and submit a standalone text Asset
+    await user.click(screen.getByRole('button', { name: /more file import options/i }));
+    await user.click(await screen.findByRole('menuitem', { name: /new text asset/i }));
     const createDialog = await screen.findByRole('dialog', { name: /new text asset/i });
     await user.type(within(createDialog).getByLabelText(/asset title/i), 'Christmas Freeze Dance');
     await user.type(
@@ -2517,9 +2670,34 @@ describe('Text Assets, Asset Inspector Drawer, live sync & Vault deletion', () =
     expect(within(assetGrid).getByText('Game')).toBeInTheDocument();
     expect(within(assetGrid).getByText('Unused')).toBeInTheDocument();
 
-    // Switch to Lessons tab, open Jingle Bells Circle, and create a Text Asset inside Lesson detail
+    // Activate Asset Tag filter "Game" -> New Text Asset from Add Files menu inherits both Theme & Asset Tag filter
+    const filterBar = screen.getByTestId('asset-filter-bar');
+    await user.click(within(filterBar).getByRole('button', { name: /^tags/i }));
+    await user.click(
+      within(within(filterBar).getByRole('menu', { name: /asset tags/i })).getByRole(
+        'menuitemcheckbox',
+        { name: /game/i }
+      )
+    );
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button', { name: /more file import options/i }));
+    await user.click(await screen.findByRole('menuitem', { name: /new text asset/i }));
+    const inheritedDialog = await screen.findByRole('dialog', { name: /new text asset/i });
+    expect(within(inheritedDialog).getByText('Christmas')).toBeInTheDocument();
+    expect(within(inheritedDialog).getByRole('button', { name: /remove tag game/i })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /new text asset/i })).not.toBeInTheDocument();
+    });
+
+    // Switch to Lessons tab, open Jingle Bells Circle, and verify LessonAssetsZone's split menu omits New Text Asset / New Group
     await user.click(screen.getByRole('tab', { name: /^Lessons$/i }));
     await user.click(await screen.findByText('Jingle Bells Circle'));
+    await user.click(await screen.findByRole('button', { name: /more file import options/i }));
+    expect(screen.getByRole('menuitem', { name: /copy files into vault/i })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /new text asset/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /new group/i })).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
     await user.click(await screen.findByRole('button', { name: /new text asset/i }));
     const lessonDialog = await screen.findByRole('dialog', { name: /new text asset/i });
     expect(within(lessonDialog).getByText('Christmas')).toBeInTheDocument();
@@ -2712,9 +2890,16 @@ describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson
     await user.click(within(nav).getByRole('button', { name: /^Christmas$/i }));
     await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
 
-    // Filter to #Craft and check Origami Paper Tree
+    // Filter to #Craft via Tags popover and check Origami Paper Tree
     const filterBar = await screen.findByTestId('asset-filter-bar');
-    await user.click(within(filterBar).getByRole('button', { name: /#?Craft/i }));
+    await user.click(within(filterBar).getByRole('button', { name: /^tags/i }));
+    await user.click(
+      within(within(filterBar).getByRole('menu', { name: /asset tags/i })).getByRole(
+        'menuitemcheckbox',
+        { name: /craft/i }
+      )
+    );
+    await user.keyboard('{Escape}');
     const treeCheckbox = await screen.findByRole('checkbox', {
       name: /select origami paper tree/i,
     });
@@ -2726,8 +2911,15 @@ describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson
     expect(within(selectionBar).getByText(/1 Asset selected/i)).toBeInTheDocument();
 
     // Switch filter to #Game -> Origami Paper Tree is hidden, selection persists, check Christmas Freeze Dance
-    await user.click(within(filterBar).getByRole('button', { name: /#?Craft/i }));
-    await user.click(within(filterBar).getByRole('button', { name: /#?Game/i }));
+    await user.click(within(filterBar).getByRole('button', { name: /remove tag filter craft/i }));
+    await user.click(within(filterBar).getByRole('button', { name: /^tags/i }));
+    await user.click(
+      within(within(filterBar).getByRole('menu', { name: /asset tags/i })).getByRole(
+        'menuitemcheckbox',
+        { name: /game/i }
+      )
+    );
+    await user.keyboard('{Escape}');
     const freezeCheckbox = await screen.findByRole('checkbox', {
       name: /select christmas freeze dance/i,
     });
@@ -2868,9 +3060,10 @@ describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson
     // Select Lessons-tab Tag filter "Warm-up" by clicking its Tag pill on the Lesson card
     await user.click(await screen.findByRole('button', { name: /filter by tag warm-up/i }));
 
-    // Switch to Assets tab (no assetFilterTagIds active) and open New Text Asset
+    // Switch to Assets tab (no assetFilterTagIds active) and open New Text Asset via Add Files menu
     await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
-    await user.click(screen.getByRole('button', { name: /new text asset/i }));
+    await user.click(screen.getByRole('button', { name: /more file import options/i }));
+    await user.click(await screen.findByRole('menuitem', { name: /new text asset/i }));
 
     const dialog = await screen.findByRole('dialog', { name: /new text asset/i });
     expect(within(dialog).queryByText('Warm-up')).not.toBeInTheDocument();

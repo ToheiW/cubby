@@ -160,14 +160,29 @@ describe('Vault Inbox — sidebar badge, Split-Triage shell, previews & external
       expect(img?.getAttribute('src')).toContain(encodeURIComponent('flashcard.png'));
     });
 
-    // File-type filter pills filter the queue
-    const filterGroup = screen.getByRole('group', { name: /filter inbox by file type/i });
-    await user.click(within(filterGroup).getByRole('button', { name: /^office$/i }));
+    // File-type Type dropdown on Row 2 filters the queue
+    const inboxKindTrigger = screen.getByRole('button', { name: /filter inbox by file type/i });
+    expect(inboxKindTrigger).toHaveTextContent('Type');
+    await user.click(inboxKindTrigger);
+    await user.click(
+      within(screen.getByRole('menu', { name: /filter inbox by file type/i })).getByRole(
+        'menuitemradio',
+        { name: /^office$/i }
+      )
+    );
+    expect(inboxKindTrigger).toHaveTextContent('Office');
     expect(within(queue).getByText('slides.pptx')).toBeInTheDocument();
     expect(within(queue).queryByText('worksheet.pdf')).not.toBeInTheDocument();
 
     // Search by subfolder path + clear-filters empty state
-    await user.click(within(filterGroup).getByRole('button', { name: /^all$/i }));
+    await user.click(inboxKindTrigger);
+    await user.click(
+      within(screen.getByRole('menu', { name: /filter inbox by file type/i })).getByRole(
+        'menuitemradio',
+        { name: /^all$/i }
+      )
+    );
+    expect(inboxKindTrigger).toHaveTextContent('Type');
     const inboxSearch = screen.getByRole('searchbox', { name: /search inbox/i });
     await user.type(inboxSearch, 'Teachers/Notes');
     expect(within(queue).getByText('readme.txt')).toBeInTheDocument();

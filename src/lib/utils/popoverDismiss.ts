@@ -1,11 +1,18 @@
+export type PopoverDismissReason = 'outside' | 'escape';
+
 export interface PopoverDismissOptions {
-  onClose: () => void;
+  onClose: (reason: PopoverDismissReason) => void;
   /**
    * Optional identifier matched against `[data-popover-trigger]` on the clicked
    * element or its ancestor so clicking the popover's own trigger button toggles
    * it closed via `click` rather than closing on `mousedown` and re-opening on `click`.
    */
   triggerKey?: string;
+  /**
+   * When true, stops Escape propagation so enclosing modals or drawers remain open
+   * when dismissing this popover.
+   */
+  stopEscapePropagation?: boolean;
 }
 
 /**
@@ -29,18 +36,21 @@ export function popoverDismiss(node: HTMLElement, initialOptions: PopoverDismiss
         return;
       }
     }
-    options.onClose();
+    options.onClose('outside');
   }
 
   function handleKeydown(event: KeyboardEvent) {
     if (event.key === 'Escape') {
       event.preventDefault();
-      options.onClose();
+      if (options.stopEscapePropagation) {
+        event.stopPropagation();
+      }
+      options.onClose('escape');
     }
   }
 
   document.addEventListener('mousedown', handlePointerDown);
-  document.addEventListener('keydown', handleKeydown);
+  window.addEventListener('keydown', handleKeydown, true);
 
   return {
     update(nextOptions: PopoverDismissOptions) {
@@ -48,7 +58,7 @@ export function popoverDismiss(node: HTMLElement, initialOptions: PopoverDismiss
     },
     destroy() {
       document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeydown);
+      window.removeEventListener('keydown', handleKeydown, true);
     },
   };
 }

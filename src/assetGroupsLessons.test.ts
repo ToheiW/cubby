@@ -431,30 +431,56 @@ describe('Asset Groups — Lessons Integration, Covers & Lesson Search (Ticket 0
     await within(dialog).findByTestId(`link-asset-group-row-${group.id}`);
     expect(within(dialog).getByTestId(`link-asset-row-${ctx.assets.banner.id}`)).toBeInTheDocument();
 
-    // Shared AssetFilterBar is embedded: shows Groups kind pill and hides Unused toggle
+    // Shared AssetFilterBar is embedded: shows compact Type dropdown with Groups option and hides Unused toggle
     const filterBar = within(dialog).getByTestId('asset-filter-bar');
-    const kindGroup = within(filterBar).getByRole('group', { name: /asset kind/i });
-    const groupsPill = within(kindGroup).getByRole('button', { name: /^Groups$/i });
-    expect(groupsPill).toBeInTheDocument();
+    const kindTrigger = within(filterBar).getByRole('button', { name: /asset kind/i });
+    expect(kindTrigger).toHaveTextContent('Type');
     expect(within(filterBar).queryByRole('button', { name: /unused/i })).not.toBeInTheDocument();
 
-    // Clicking Groups pill narrows list to Asset Groups only
-    await user.click(groupsPill);
+    // Opening Type dropdown and pressing Escape closes only the dropdown, keeping LinkExistingAssetModal open
+    await user.click(kindTrigger);
+    expect(within(filterBar).getByRole('menu', { name: /asset kind/i })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(within(filterBar).queryByRole('menu', { name: /asset kind/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: /link existing assets/i })).toBeInTheDocument();
+
+    // Selecting Groups from Type dropdown narrows list to Asset Groups only
+    await user.click(kindTrigger);
+    const kindMenu = within(filterBar).getByRole('menu', { name: /asset kind/i });
+    await user.click(within(kindMenu).getByRole('menuitemradio', { name: /^Groups$/i }));
+    expect(kindTrigger).toHaveTextContent('Groups');
     await waitFor(() => {
       expect(within(dialog).queryByTestId(`link-asset-row-${ctx.assets.banner.id}`)).not.toBeInTheDocument();
     });
     expect(within(dialog).getByTestId(`link-asset-group-row-${group.id}`)).toBeInTheDocument();
 
-    // Reset kind to All and activate WinterOnly Tag filter
-    await user.click(within(kindGroup).getByRole('button', { name: /^All$/i }));
+    // Reset kind to All and activate WinterOnly Tag filter via searchable Tags popover
+    await user.click(kindTrigger);
+    await user.click(
+      within(within(filterBar).getByRole('menu', { name: /asset kind/i })).getByRole(
+        'menuitemradio',
+        { name: /^All$/i }
+      )
+    );
+    expect(kindTrigger).toHaveTextContent('Type');
     await within(dialog).findByTestId(`link-asset-row-${ctx.assets.banner.id}`);
 
-    const tagGroup = within(filterBar).getByRole('group', { name: /asset tags/i });
-    const winterTagPill = within(tagGroup).getByRole('button', { name: /winteronly/i });
-    await user.click(winterTagPill);
+    const tagsTrigger = within(filterBar).getByRole('button', { name: /^tags/i });
+    await user.click(tagsTrigger);
+    const tagMenu = within(filterBar).getByRole('menu', { name: /asset tags/i });
+    const winterTagOption = within(tagMenu).getByRole('menuitemcheckbox', { name: /winteronly/i });
+    await user.click(winterTagOption);
     await waitFor(() => {
-      expect(winterTagPill).toHaveAttribute('aria-pressed', 'true');
+      expect(winterTagOption).toHaveAttribute('aria-checked', 'true');
     });
+
+    // Escape closes only the Tags popover and leaves LinkExistingAssetModal open
+    await user.keyboard('{Escape}');
+    expect(within(filterBar).queryByRole('menu', { name: /asset tags/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: /link existing assets/i })).toBeInTheDocument();
+    expect(
+      within(filterBar).getByRole('button', { name: /remove tag filter winteronly/i })
+    ).toBeInTheDocument();
 
     // Switch Theme scope to Spring: stale WinterOnly tag must prune in EXACTLY 1 getAssetPickerItems round-trip
     querySpy.mockClear();
@@ -462,9 +488,19 @@ describe('Asset Groups — Lessons Integration, Covers & Lesson Search (Ticket 0
     await user.selectOptions(scopeSelect, `theme:${ctx.themes.spring.id}`);
 
     await within(dialog).findByTestId(`link-asset-row-${ctx.assets.flower.id}`);
-    const springTagGroup = within(filterBar).getByRole('group', { name: /asset tags/i });
-    expect(within(springTagGroup).getByRole('button', { name: /springonly/i })).toBeInTheDocument();
-    expect(within(springTagGroup).queryByRole('button', { name: /winteronly/i })).not.toBeInTheDocument();
+    expect(
+      within(filterBar).queryByRole('button', { name: /remove tag filter winteronly/i })
+    ).not.toBeInTheDocument();
+
+    await user.click(within(filterBar).getByRole('button', { name: /^tags/i }));
+    const springTagMenu = within(filterBar).getByRole('menu', { name: /asset tags/i });
+    expect(
+      within(springTagMenu).getByRole('menuitemcheckbox', { name: /springonly/i })
+    ).toBeInTheDocument();
+    expect(
+      within(springTagMenu).queryByRole('menuitemcheckbox', { name: /winteronly/i })
+    ).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
 
     // Wait a tick to ensure no redundant second IPC call fires after syncing effectiveTagIds
     await new Promise((resolve) => setTimeout(resolve, 25));
@@ -475,23 +511,38 @@ describe('Asset Groups — Lessons Integration, Covers & Lesson Search (Ticket 0
     // Combine search text + kind + Tag filters, then click Clear filters to reset all three together
     const modalSearch = within(dialog).getByRole('searchbox', { name: /search assets/i });
     await user.type(modalSearch, 'Flower');
-    await user.click(within(kindGroup).getByRole('button', { name: /^PDF$/i }));
-    await user.click(within(springTagGroup).getByRole('button', { name: /springonly/i }));
+    await user.click(kindTrigger);
+    await user.click(
+      within(within(filterBar).getByRole('menu', { name: /asset kind/i })).getByRole(
+        'menuitemradio',
+        { name: /^PDF$/i }
+      )
+    );
+    await user.click(within(filterBar).getByRole('button', { name: /^tags/i }));
+    await user.click(
+      within(within(filterBar).getByRole('menu', { name: /asset tags/i })).getByRole(
+        'menuitemcheckbox',
+        { name: /springonly/i }
+      )
+    );
+    await user.keyboard('{Escape}');
 
     const clearBtn = await within(filterBar).findByRole('button', { name: /clear filters/i });
     await user.click(clearBtn);
 
     await waitFor(() => {
       expect(modalSearch).toHaveValue('');
-      expect(within(kindGroup).getByRole('button', { name: /^All$/i })).toHaveAttribute(
-        'aria-pressed',
-        'true'
-      );
-      expect(within(springTagGroup).getByRole('button', { name: /springonly/i })).toHaveAttribute(
-        'aria-pressed',
-        'false'
-      );
+      expect(kindTrigger).toHaveTextContent('Type');
+      expect(
+        within(filterBar).queryByRole('button', { name: /remove tag filter springonly/i })
+      ).not.toBeInTheDocument();
       expect(within(filterBar).queryByRole('button', { name: /clear filters/i })).not.toBeInTheDocument();
+    });
+
+    // Pressing Escape when no filter popover is open closes LinkExistingAssetModal itself
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /link existing assets/i })).not.toBeInTheDocument();
     });
   });
 });
