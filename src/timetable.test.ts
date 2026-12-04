@@ -96,7 +96,7 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
     expect(activitySlots[2]).toHaveAttribute('data-no-plan-needed', 'false');
 
     // Week navigation: Previous Week (<), Next Week (>), and Today
-    await user.click(screen.getByRole('button', { name: /previous week/i }));
+    await user.click(screen.getByRole('button', { name: /^previous week$/i }));
     await waitFor(() => {
       expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 2 – 8, 2026');
     });
@@ -214,7 +214,7 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
     });
 
     // Materialized previous week (Mar 9 – 15) retains its original snapshot (5 days, 08:30 first, note intact)
-    await user.click(screen.getByRole('button', { name: /previous week/i }));
+    await user.click(screen.getByRole('button', { name: /^previous week$/i }));
     await waitFor(() => {
       expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 15, 2026');
     });

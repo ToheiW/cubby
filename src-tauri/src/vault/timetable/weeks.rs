@@ -14,7 +14,7 @@ use super::{
 };
 use crate::vault::{Vault, VaultError};
 
-fn week_has_content(conn: &Connection, week_start_iso: &str) -> Result<bool, VaultError> {
+pub(super) fn week_has_content(conn: &Connection, week_start_iso: &str) -> Result<bool, VaultError> {
     let has_slot_items: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM timetable_slot_items WHERE week_start_date = ?1)",
         params![week_start_iso],

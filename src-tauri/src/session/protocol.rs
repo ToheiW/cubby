@@ -387,7 +387,7 @@ pub enum VaultMutation {
         relative_paths: Vec<String>,
     },
 
-    // Timetable (14)
+    // Timetable (16)
     #[serde(rename_all = "camelCase")]
     SaveScheduleTemplate {
         input: SaveScheduleTemplateInput,
@@ -439,6 +439,14 @@ pub enum VaultMutation {
     #[serde(rename_all = "camelCase")]
     UpdateTimetableSlot {
         input: UpdateTimetableSlotInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    ApplyScheduleTemplateToWeek {
+        week_start_date: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    CopyPreviousTimetableWeek {
+        week_start_date: String,
     },
     #[serde(rename_all = "camelCase")]
     ExportTimetableWeekBundle {
@@ -641,7 +649,7 @@ pub enum VaultMutationReply {
         data: usize,
     },
 
-    // Timetable (14)
+    // Timetable (16)
     #[serde(rename_all = "camelCase")]
     SaveScheduleTemplate {
         data: ScheduleTemplate,
@@ -692,6 +700,14 @@ pub enum VaultMutationReply {
     },
     #[serde(rename_all = "camelCase")]
     UpdateTimetableSlot {
+        data: TimetableWeek,
+    },
+    #[serde(rename_all = "camelCase")]
+    ApplyScheduleTemplateToWeek {
+        data: TimetableWeek,
+    },
+    #[serde(rename_all = "camelCase")]
+    CopyPreviousTimetableWeek {
         data: TimetableWeek,
     },
     #[serde(rename_all = "camelCase")]
