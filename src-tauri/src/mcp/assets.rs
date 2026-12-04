@@ -1317,7 +1317,7 @@ mod tests {
     #[test]
     fn mcp_create_text_asset_update_asset_and_manage_asset_group_enforce_adr0006() {
         let dir = TempDir::new().expect("tempdir");
-        let mut vault = Vault::create(&dir.path().join("OrganizeMcpVault")).expect("create vault");
+        let vault = Vault::create(&dir.path().join("OrganizeMcpVault")).expect("create vault");
         let music = vault
             .create_theme(CreateThemeInput {
                 name: "Music".to_string(),
