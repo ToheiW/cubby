@@ -10,6 +10,7 @@ mod props;
 mod snapshot;
 mod tags;
 mod themes;
+mod timetable;
 pub mod trash;
 
 use std::collections::HashSet;
@@ -44,6 +45,11 @@ pub use props::PropItem;
 pub use snapshot::{AssetPickerInput, AssetPickerResult, VaultSnapshot, VaultSnapshotInput};
 pub use tags::Tag;
 pub use themes::{CreateThemeInput, Theme, UpdateThemeInput};
+pub use timetable::{
+    SaveScheduleTemplateInput, ScheduleTemplate, ScheduleTemplateRow, ScheduleTemplateRowInput,
+    ScheduleTemplateSlot, ScheduleTemplateSlotInput, SetTimetableWeekNoteInput, TimetableSlot,
+    TimetableSnapshot, TimetableWeek, TimetableWeekDay, TimetableWeekRow,
+};
 
 pub const VAULT_DB_FILENAME: &str = "vault.db";
 pub const VAULT_ASSETS_DIRNAME: &str = "assets";
@@ -54,6 +60,7 @@ pub enum NavSelection {
     #[default]
     All,
     Inbox,
+    Timetable,
     Unassigned,
     #[serde(rename_all = "camelCase")]
     Theme {
@@ -788,8 +795,8 @@ mod tests {
             .expect("link asset theme");
         }
 
-        let vault = Vault::open(&vault_root).expect("open and migrate v3 -> v4");
-        assert_eq!(vault.migration_version().expect("version"), 4);
+        let vault = Vault::open(&vault_root).expect("open and migrate v3 -> v4+");
+        assert!(vault.migration_version().expect("version") >= 4);
         assert!(vault.foreign_keys_enabled().expect("fk enabled"));
 
         // All six Office formats (including uppercase/mixed-case, MIME-only, and missing on disk) migrated to office
@@ -834,8 +841,8 @@ mod tests {
 
         // Reopening is idempotent and indexes exist
         drop(vault);
-        let reopened = Vault::open(&vault_root).expect("reopen v4 vault");
-        assert_eq!(reopened.migration_version().expect("version"), 4);
+        let reopened = Vault::open(&vault_root).expect("reopen v4+ vault");
+        assert!(reopened.migration_version().expect("version") >= 4);
         assert_eq!(reopened.get_asset("a_docx").expect("docx").kind, AssetKind::Office);
         let index_names: Vec<String> = {
             let mut stmt = reopened
@@ -849,6 +856,146 @@ mod tests {
         };
         assert!(index_names.contains(&"idx_assets_kind".to_string()));
         assert!(index_names.contains(&"idx_assets_group_id".to_string()));
+    }
+
+    #[test]
+    fn migrates_v4_vault_to_v5_adding_timetable_tables_without_data_loss() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("LegacyV4Vault");
+        std::fs::create_dir_all(vault_root.join(VAULT_ASSETS_DIRNAME).join("a1"))
+            .expect("create asset dir");
+        std::fs::create_dir_all(vault_root.join(VAULT_INBOX_DIRNAME)).expect("create inbox dir");
+        std::fs::write(vault_root.join("assets/a1/song.mp3"), b"mp3-bytes").expect("write mp3");
+        std::fs::write(vault_root.join("inbox/draft.pdf"), b"%PDF-1.4").expect("write inbox file");
+
+        let db_path = vault_root.join(VAULT_DB_FILENAME);
+        {
+            let conn = Connection::open(&db_path).expect("open raw v4");
+            conn.pragma_update(None, "foreign_keys", "OFF").expect("fk off");
+            conn.execute_batch(
+                "CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    applied_at TEXT NOT NULL
+                );",
+            )
+            .expect("create schema_migrations");
+            conn.execute_batch(include_str!("migrations/0001_initial.sql")).expect("v1");
+            conn.execute_batch(include_str!("migrations/0002_reusable_assets.sql")).expect("v2");
+            conn.execute_batch(include_str!("migrations/0003_asset_groups.sql")).expect("v3");
+            conn.execute_batch(include_str!("migrations/0004_office_asset_kind.sql")).expect("v4");
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at)
+                 VALUES (1, '2026-01-01T00:00:00Z'),
+                        (2, '2026-01-02T00:00:00Z'),
+                        (3, '2026-01-03T00:00:00Z'),
+                        (4, '2026-01-04T00:00:00Z')",
+                [],
+            )
+            .expect("record v1..v4");
+            conn.pragma_update(None, "foreign_keys", "ON").expect("fk on");
+
+            conn.execute(
+                "INSERT INTO themes (id, name, icon, color, sort_order, created_at, updated_at)
+                 VALUES ('t1', 'Music', 'music', 'violet', 0, '2026-01-04T00:00:00Z', '2026-01-04T00:00:00Z')",
+                [],
+            )
+            .expect("insert theme");
+            conn.execute(
+                "INSERT INTO tags (id, name, created_at) VALUES ('tag1', 'Songs', '2026-01-04T00:00:00Z')",
+                [],
+            )
+            .expect("insert tag");
+            conn.execute(
+                "INSERT INTO lessons (id, title, aims_markdown, cover_asset_id, created_at, updated_at)
+                 VALUES ('l1', 'Morning Circle', 'Sing together', NULL, '2026-01-04T00:00:00Z', '2026-01-04T00:00:00Z')",
+                [],
+            )
+            .expect("insert lesson");
+            conn.execute(
+                "INSERT INTO lesson_themes (lesson_id, theme_id) VALUES ('l1', 't1')",
+                [],
+            )
+            .expect("insert lesson theme");
+            conn.execute(
+                "INSERT INTO lesson_tags (lesson_id, tag_id) VALUES ('l1', 'tag1')",
+                [],
+            )
+            .expect("insert lesson tag");
+            conn.execute(
+                "INSERT INTO props (id, lesson_id, label, sort_order, created_at)
+                 VALUES ('p1', 'l1', 'Tambourine', 0, '2026-01-04T00:00:00Z')",
+                [],
+            )
+            .expect("insert prop");
+            conn.execute(
+                "INSERT INTO asset_groups (id, title, notes_markdown, cover_asset_id, created_at, updated_at)
+                 VALUES ('g1', 'Song Pack', '', NULL, '2026-01-04T00:00:00Z', '2026-01-04T00:00:00Z')",
+                [],
+            )
+            .expect("insert group");
+            conn.execute(
+                "INSERT INTO assets (id, title, notes_markdown, filename, relative_path, mime_type, kind, size_bytes, created_at, updated_at, group_id, group_sort_order)
+                 VALUES ('a1', 'Hello Song', '', 'song.mp3', 'assets/a1/song.mp3', 'audio/mpeg', 'audio', 9, '2026-01-04T00:00:00Z', '2026-01-04T00:00:00Z', 'g1', 0)",
+                [],
+            )
+            .expect("insert asset");
+        }
+
+        let vault = Vault::open(&vault_root).expect("open and migrate v4 -> v5");
+        assert_eq!(vault.migration_version().expect("version"), 5);
+        assert!(vault.foreign_keys_enabled().expect("fk enabled"));
+
+        // All pre-existing entities and Inbox remain completely intact
+        let info = vault.info().expect("vault info");
+        assert_eq!(info.theme_count, 1);
+        assert_eq!(info.lesson_count, 1);
+        assert_eq!(info.asset_count, 1); // 1 group containing 1 asset
+        assert_eq!(info.inbox_count, 1);
+
+        let lesson = vault.get_lesson("l1").expect("preserved lesson");
+        assert_eq!(lesson.summary.title, "Morning Circle");
+        assert_eq!(lesson.props.len(), 1);
+        assert_eq!(lesson.props[0].label, "Tambourine");
+        assert_eq!(lesson.summary.tags.len(), 1);
+        let group = vault.get_asset_group("g1").expect("preserved group");
+        assert_eq!(group.title, "Song Pack");
+        assert_eq!(group.assets.len(), 1);
+        assert_eq!(group.assets[0].id, "a1");
+
+        // All v5 Timetable tables exist and enforce foreign keys / check constraints
+        let table_names: Vec<String> = {
+            let mut stmt = vault
+                .conn()
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+                .expect("query tables");
+            stmt.query_map([], |row| row.get(0))
+                .expect("map tables")
+                .collect::<Result<Vec<_>, _>>()
+                .expect("collect tables")
+        };
+        for expected in [
+            "schedule_template_config",
+            "schedule_template_rows",
+            "schedule_template_slots",
+            "timetable_weeks",
+            "timetable_week_days",
+            "timetable_week_rows",
+            "timetable_week_slots",
+            "timetable_slot_items",
+            "timetable_unscheduled_items",
+        ] {
+            assert!(
+                table_names.iter().any(|t| t == expected),
+                "missing v5 table: {expected}"
+            );
+        }
+
+        // Polymorphic CHECK constraint rejects invalid item_kind/FK combinations
+        let bad_slot_fk = vault.conn().execute(
+            "INSERT INTO timetable_week_slots (week_row_id, weekday) VALUES ('nonexistent-row', 1)",
+            [],
+        );
+        assert!(bad_slot_fk.is_err(), "expected FK enforcement on timetable_week_slots");
     }
 
     #[test]
@@ -866,6 +1013,14 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&unassigned).expect("serialize unassigned"),
             serde_json::json!({ "kind": "unassigned" })
+        );
+
+        let timetable: NavSelection =
+            serde_json::from_str(r#"{"kind":"timetable"}"#).expect("deserialize timetable");
+        assert_eq!(timetable, NavSelection::Timetable);
+        assert_eq!(
+            serde_json::to_value(&timetable).expect("serialize timetable"),
+            serde_json::json!({ "kind": "timetable" })
         );
 
         let theme: NavSelection =

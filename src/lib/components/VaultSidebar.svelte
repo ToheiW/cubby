@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     BookOpen,
+    CalendarDays,
     ChevronDown,
     CircleDashed,
     FolderOpen,
@@ -144,6 +145,19 @@
             {vaultStore.activeVault?.inboxCount}
           </span>
         {/if}
+      </button>
+
+      <button
+        type="button"
+        aria-current={vaultStore.navSelection.kind === 'timetable' ? 'page' : undefined}
+        onclick={() => void vaultStore.selectNav({ kind: 'timetable' })}
+        class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition {vaultStore
+          .navSelection.kind === 'timetable'
+          ? 'bg-white/10 text-white'
+          : 'text-slate-300 hover:bg-white/5 hover:text-white'}"
+      >
+        <CalendarDays class="h-4 w-4 shrink-0 text-slate-400" />
+        <span>Timetable</span>
       </button>
 
       <button

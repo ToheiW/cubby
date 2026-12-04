@@ -1090,7 +1090,7 @@ impl Vault {
 
         match input.filter {
             NavSelection::All => {}
-            NavSelection::Inbox => return Ok(Vec::new()),
+            NavSelection::Inbox | NavSelection::Timetable => return Ok(Vec::new()),
             NavSelection::Unassigned => {
                 conditions.push(
                     "NOT EXISTS (SELECT 1 FROM asset_group_themes agt WHERE agt.group_id = ag.id)"

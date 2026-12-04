@@ -30,6 +30,11 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("migrations/0004_office_asset_kind.sql"),
         disable_foreign_keys: true,
     },
+    Migration {
+        version: 5,
+        sql: include_str!("migrations/0005_weekly_timetable.sql"),
+        disable_foreign_keys: false,
+    },
 ];
 
 fn verify_foreign_keys(conn: &Connection) -> Result<(), VaultError> {

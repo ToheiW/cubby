@@ -275,6 +275,13 @@ impl VaultSession {
             VaultMutation::TrashInboxItems { relative_paths } => self
                 .with_vault(|vault| vault.trash_inbox_items(&relative_paths))
                 .map(|data| VaultMutationReply::TrashInboxItems { data }),
+
+            VaultMutation::SaveScheduleTemplate { input } => self
+                .with_vault_mut(|vault| vault.save_schedule_template(input))
+                .map(|data| VaultMutationReply::SaveScheduleTemplate { data }),
+            VaultMutation::SetTimetableWeekNote { input } => self
+                .with_vault_mut(|vault| vault.set_timetable_week_note(input))
+                .map(|data| VaultMutationReply::SetTimetableWeekNote { data }),
         }
     }
 
@@ -1500,5 +1507,77 @@ mod tests {
             .expect("import move");
         assert_eq!(fake_trash.trashed_batches().len(), 4);
         assert_eq!(fake_trash.trashed_batches()[3].len(), 3);
+    }
+
+    #[test]
+    fn dispatches_timetable_mutations_and_reconciles_via_vault_snapshot() {
+        use crate::vault::{
+            SaveScheduleTemplateInput, ScheduleTemplateRowInput, ScheduleTemplateSlotInput,
+            SetTimetableWeekNoteInput,
+        };
+
+        let dir = TempDir::new().expect("temp dir");
+        let (session, _, _) = open_fresh_vault(&dir, "TimetableSessionVault");
+
+        let saved_template = match session
+            .execute(VaultRequest::Mutate(VaultMutation::SaveScheduleTemplate {
+                input: SaveScheduleTemplateInput {
+                    active_weekdays: vec![1, 2, 3, 4, 5],
+                    rows: vec![ScheduleTemplateRowInput {
+                        id: None,
+                        start_time: "08:30".to_string(),
+                        end_time: Some("09:15".to_string()),
+                        default_label: Some("Circle Time".to_string()),
+                        slots: vec![ScheduleTemplateSlotInput {
+                            weekday: 5,
+                            label_override: Some("Show & Tell".to_string()),
+                            no_plan_needed: true,
+                        }],
+                    }],
+                },
+            }))
+            .expect("save schedule template")
+        {
+            VaultReply::Mutate(VaultMutationReply::SaveScheduleTemplate { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert_eq!(saved_template.rows.len(), 1);
+
+        let updated_week = match session
+            .execute(VaultRequest::Mutate(VaultMutation::SetTimetableWeekNote {
+                input: SetTimetableWeekNoteInput {
+                    week_start_date: "2026-03-11".to_string(),
+                    note: Some("Spring Theme Week".to_string()),
+                },
+            }))
+            .expect("set week note")
+        {
+            VaultReply::Mutate(VaultMutationReply::SetTimetableWeekNote { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert_eq!(updated_week.week_start_date, "2026-03-09");
+        assert!(updated_week.is_materialized);
+        assert_eq!(updated_week.note.as_deref(), Some("Spring Theme Week"));
+
+        let snapshot = match session
+            .execute(VaultRequest::Query(VaultQuery::GetVaultSnapshot {
+                input: VaultSnapshotInput {
+                    nav_selection: NavSelection::Timetable,
+                    timetable_week_start: Some("2026-03-09".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("get snapshot")
+        {
+            VaultReply::Query(VaultQueryReply::GetVaultSnapshot { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        let timetable = snapshot.timetable.expect("timetable snapshot");
+        assert_eq!(timetable.week.note.as_deref(), Some("Spring Theme Week"));
+        assert_eq!(
+            timetable.week.rows[0].slots[4].effective_label.as_deref(),
+            Some("Show & Tell")
+        );
+        assert!(timetable.week.rows[0].slots[4].effective_no_plan_needed);
     }
 }

@@ -6,8 +6,9 @@ use crate::vault::{
     CreateAssetGroupInput, CreateLessonFromAssetsInput, CreateLessonInput, CreateTextAssetInput,
     CreateThemeInput, FileInboxItemsInput, FileInboxItemsResult, ImportAssetsResult,
     ImportFileAssetsInput, InboxIntakeResult, LessonDetail, LessonSummary, ListAssetsInput,
-    ListLessonsInput, PropItem, Theme, UpdateAssetGroupInput, UpdateAssetInput, UpdateLessonInput,
-    UpdateThemeInput, VaultInfo,
+    ListLessonsInput, PropItem, SaveScheduleTemplateInput, ScheduleTemplate,
+    SetTimetableWeekNoteInput, Theme, TimetableWeek, UpdateAssetGroupInput, UpdateAssetInput,
+    UpdateLessonInput, UpdateThemeInput, VaultInfo,
 };
 pub use crate::vault::{
     AssetPickerInput, AssetPickerResult, VaultSnapshot, VaultSnapshotInput,
@@ -371,6 +372,16 @@ pub enum VaultMutation {
     TrashInboxItems {
         relative_paths: Vec<String>,
     },
+
+    // Timetable (2)
+    #[serde(rename_all = "camelCase")]
+    SaveScheduleTemplate {
+        input: SaveScheduleTemplateInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetTimetableWeekNote {
+        input: SetTimetableWeekNoteInput,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -566,5 +577,15 @@ pub enum VaultMutationReply {
     #[serde(rename_all = "camelCase")]
     TrashInboxItems {
         data: usize,
+    },
+
+    // Timetable (2)
+    #[serde(rename_all = "camelCase")]
+    SaveScheduleTemplate {
+        data: ScheduleTemplate,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetTimetableWeekNote {
+        data: TimetableWeek,
     },
 }

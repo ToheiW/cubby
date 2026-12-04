@@ -11,6 +11,9 @@ export function getSectionHeading(
   if (navSelection.kind === 'inbox') {
     return 'Inbox';
   }
+  if (navSelection.kind === 'timetable') {
+    return 'Timetable';
+  }
   if (navSelection.kind === 'unassigned') {
     return 'Unassigned';
   }

@@ -36,6 +36,9 @@
   const shellModals = useShellModals();
 
   const isInboxView = $derived(!vaultStore.activeLesson && vaultStore.navSelection.kind === 'inbox');
+  const isTimetableView = $derived(
+    !vaultStore.activeLesson && vaultStore.navSelection.kind === 'timetable'
+  );
   const INBOX_FILTER_PILLS: Array<{ value: InboxFilterKind; label: string }> = [
     { value: 'all', label: 'All' },
     { value: 'pdf', label: 'PDF' },
@@ -98,7 +101,9 @@
 </script>
 
 <!-- Top bar -->
-{#if isInboxView}
+{#if isTimetableView}
+  <!-- TimetableWorkspace renders its own dedicated week navigation and controls header -->
+{:else if isInboxView}
   <header
     class="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-6"
   >

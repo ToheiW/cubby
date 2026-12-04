@@ -7,7 +7,7 @@ use crate::vault::bundle::estimate_bundle_size_for_lessons;
 use crate::vault::{
     Asset, AssetFilterKind, AssetGroup, AssetLibraryItem, BundleSizeEstimate, InboxItem,
     LessonDetail, LessonSummary, ListAssetsInput, ListLessonsInput, NavSelection, Tag, Theme,
-    Vault, VaultError, VaultInfo,
+    TimetableSnapshot, Vault, VaultError, VaultInfo,
 };
 
 fn default_true() -> bool {
@@ -54,6 +54,9 @@ pub struct VaultSnapshotInput {
     #[serde(default)]
     #[specta(optional)]
     pub bundle_lesson_ids: Vec<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub timetable_week_start: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -77,6 +80,7 @@ pub struct VaultSnapshot {
     pub bundle_items: Vec<LessonSummary>,
     pub bundle_estimate: BundleSizeEstimate,
     pub inbox_items: Vec<InboxItem>,
+    pub timetable: Option<TimetableSnapshot>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -212,6 +216,12 @@ impl Vault {
             .map(|detail| detail.summary)
             .collect();
 
+        let timetable = if effective_nav_selection == NavSelection::Timetable {
+            Some(self.get_timetable_snapshot(input.timetable_week_start.as_deref())?)
+        } else {
+            None
+        };
+
         tx.commit()?;
 
         Ok(VaultSnapshot {
@@ -233,6 +243,7 @@ impl Vault {
             bundle_items,
             bundle_estimate,
             inbox_items,
+            timetable,
         })
     }
 
@@ -1077,5 +1088,88 @@ mod tests {
             &search_standalone_text.items[0],
             AssetLibraryItem::Asset { asset } if asset.id == text_asset.id
         ));
+    }
+
+    #[test]
+    fn get_vault_snapshot_reconciles_timetable_projection_only_when_nav_is_timetable() {
+        use crate::vault::{
+            SaveScheduleTemplateInput, ScheduleTemplateRowInput, ScheduleTemplateSlotInput,
+            SetTimetableWeekNoteInput,
+        };
+
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault =
+            Vault::create(&dir.path().join("TimetableSnapshotVault")).expect("create vault");
+
+        vault
+            .create_lesson(CreateLessonInput {
+                title: "Circle Song".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson");
+        vault
+            .save_schedule_template(SaveScheduleTemplateInput {
+                active_weekdays: vec![1, 2, 3, 4, 5],
+                rows: vec![ScheduleTemplateRowInput {
+                    id: None,
+                    start_time: "08:30".to_string(),
+                    end_time: Some("09:00".to_string()),
+                    default_label: Some("Circle Time".to_string()),
+                    slots: vec![ScheduleTemplateSlotInput {
+                        weekday: 2,
+                        label_override: Some("P.E.".to_string()),
+                        no_plan_needed: true,
+                    }],
+                }],
+            })
+            .expect("save schedule template");
+
+        // Non-timetable nav omits timetable projection and returns library items
+        let all_snap = vault
+            .get_vault_snapshot(VaultSnapshotInput::default())
+            .expect("all snapshot");
+        assert!(all_snap.timetable.is_none());
+        assert_eq!(all_snap.lessons.len(), 1);
+
+        // Timetable nav returns template + resolved week and leaves library lists empty
+        let tt_snap = vault
+            .get_vault_snapshot(VaultSnapshotInput {
+                nav_selection: NavSelection::Timetable,
+                timetable_week_start: Some("2026-03-11".to_string()),
+                ..Default::default()
+            })
+            .expect("timetable snapshot");
+        assert!(vault.conn().is_autocommit());
+        assert_eq!(tt_snap.effective_nav_selection, NavSelection::Timetable);
+        assert!(tt_snap.lessons.is_empty());
+        assert!(tt_snap.assets.is_empty());
+        assert!(tt_snap.asset_library_items.is_empty());
+        assert_eq!(tt_snap.vault.lesson_count, 1);
+
+        let tt = tt_snap.timetable.expect("timetable snapshot present");
+        assert_eq!(tt.week.week_start_date, "2026-03-09");
+        assert!(!tt.week.is_materialized);
+        assert!(!tt.template_differs);
+        assert_eq!(tt.template.rows.len(), 1);
+        assert_eq!(tt.week.rows[0].slots[1].effective_label.as_deref(), Some("P.E."));
+        assert!(tt.week.rows[0].slots[1].effective_no_plan_needed);
+
+        vault
+            .set_timetable_week_note(SetTimetableWeekNoteInput {
+                week_start_date: "2026-03-09".to_string(),
+                note: Some("Parent Visit Week".to_string()),
+            })
+            .expect("set week note");
+
+        let refreshed = vault
+            .get_vault_snapshot(VaultSnapshotInput {
+                nav_selection: NavSelection::Timetable,
+                timetable_week_start: Some("2026-03-09".to_string()),
+                ..Default::default()
+            })
+            .expect("refreshed timetable snapshot");
+        let refreshed_tt = refreshed.timetable.expect("timetable present");
+        assert!(refreshed_tt.week.is_materialized);
+        assert_eq!(refreshed_tt.week.note.as_deref(), Some("Parent Visit Week"));
     }
 }

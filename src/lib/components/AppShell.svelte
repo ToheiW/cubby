@@ -16,12 +16,17 @@
   import LessonsCanvas from './LessonsCanvas.svelte';
   import NewTextAssetModal from './NewTextAssetModal.svelte';
   import ThemeModal from './ThemeModal.svelte';
+  import TimetableWorkspace from './TimetableWorkspace.svelte';
   import VaultSidebar from './VaultSidebar.svelte';
   import VaultTopBar from './VaultTopBar.svelte';
 
   const vaultStore = useVaultStore();
   const bundle = useBundleQueue();
   const inspector = useAssetInspector();
+
+  const isTimetableView = $derived(
+    !vaultStore.activeLesson && vaultStore.navSelection.kind === 'timetable'
+  );
 
   let themeModalMode = $state<'create' | 'edit' | null>(null);
   let editingTheme = $state<Theme | null>(null);
@@ -101,6 +106,10 @@
         <main class="flex min-h-0 min-w-0 flex-1 overflow-hidden">
           <InboxWorkspace />
         </main>
+      {:else if isTimetableView}
+        <main class="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+          <TimetableWorkspace />
+        </main>
       {:else}
         <main class="min-w-0 flex-1 overflow-y-auto p-6">
           {#if vaultStore.activeLesson}
@@ -113,7 +122,7 @@
         </main>
       {/if}
 
-      {#if bundle.drawerOpen}
+      {#if bundle.drawerOpen && !isTimetableView}
         <BundleDrawer />
       {/if}
     </div>

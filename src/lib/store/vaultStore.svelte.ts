@@ -5,6 +5,7 @@ import type { VaultClient } from '$lib/adapter/vaultClient';
 import { AssetImport } from '$lib/store/assetImport.svelte';
 import { AssetInspector } from '$lib/store/assetInspector.svelte';
 import { BundleQueue } from '$lib/store/bundleQueue.svelte';
+import { TimetableStore } from '$lib/store/timetable.svelte';
 import { formatError, reorderByIds } from '$lib/store/storeUtils';
 import type {
   Asset,
@@ -79,6 +80,7 @@ export class VaultStore {
   readonly import: AssetImport;
 
   readonly inspector: AssetInspector;
+  readonly timetable: TimetableStore;
 
   private _vaultGeneration = $state(0);
   private syncSeq = 0;
@@ -186,6 +188,11 @@ export class VaultStore {
         await this.openLesson(lessonId);
       },
     });
+    this.timetable = new TimetableStore({
+      vault: this.vault,
+      syncSnapshot: () => this.safeSyncSnapshot(),
+      getVaultGeneration: () => this.vaultGeneration,
+    });
   }
 
   private async syncSnapshot(): Promise<void> {
@@ -210,6 +217,10 @@ export class VaultStore {
       inspectedAssetId: requestedInspectedAssetId,
       inspectedAssetGroupId: requestedInspectedAssetGroupId,
       bundleLessonIds: requestedBundleIds,
+      timetableWeekStart:
+        this.navSelection.kind === 'timetable'
+          ? this.timetable.getSnapshotInputWeekStart()
+          : null,
     };
 
     try {
@@ -273,6 +284,8 @@ export class VaultStore {
         snapshot.bundleItems,
         snapshot.bundleEstimate
       );
+
+      this.timetable.applySnapshot(snapshot.timetable);
     } catch (err) {
       if (generation !== this.vaultGeneration || seq !== this.syncSeq) {
         return;
@@ -418,6 +431,7 @@ export class VaultStore {
     this.import.reset();
     this.inspector.reset();
     this.bundle.reset();
+    this.timetable.reset();
   }
 
   async initialize(): Promise<void> {
