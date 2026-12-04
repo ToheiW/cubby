@@ -33,6 +33,7 @@ export interface DesktopShellAdapter {
   openInboxFileInDefaultApp(relativePath: string): Promise<void>;
   revealInboxFileInFinder(relativePath: string): Promise<void>;
   onInboxChanged(handler: () => void): Promise<() => void>;
+  onVaultChanged(handler: () => void): Promise<() => void>;
   getInboxOfficeThumbnailUrl(relativePath: string, bucket: ThumbnailBucket): Promise<string | null>;
   openInboxQuickLook(relativePath: string, mode?: QuickLookMode): Promise<void>;
   onDockFilesDropped(handler: (event: DockFilesDroppedEvent) => void): Promise<() => void>;

@@ -269,6 +269,32 @@ describe('TauriDesktopShellAdapter', () => {
     expect(registeredHandlers.size).toBe(0);
   });
 
+  it('subscribes to and unsubscribes from vault-changed events via onVaultChanged', async () => {
+    const registeredHandlers = new Set<() => void>();
+    const shell = createTauriDesktopShellAdapter({
+      listenVaultChanged: async (handler) => {
+        registeredHandlers.add(handler);
+        return () => {
+          registeredHandlers.delete(handler);
+        };
+      },
+    });
+
+    let count = 0;
+    const unlisten = await shell.onVaultChanged(() => {
+      count += 1;
+    });
+
+    expect(registeredHandlers.size).toBe(1);
+    for (const h of registeredHandlers) {
+      h();
+    }
+    expect(count).toBe(1);
+
+    unlisten();
+    expect(registeredHandlers.size).toBe(0);
+  });
+
   it('forwards Inbox Office thumbnail and Inbox Quick Look commands, converts paths, and unwraps errors', async () => {
     const thumbRequests: Array<{ relativePath: string; bucket: string }> = [];
     const qlCalls: Array<{ relativePath: string; mode: string }> = [];
@@ -474,6 +500,18 @@ describe('MockDesktopShellAdapter', () => {
     unlistenInbox();
     shell.emitInboxChanged();
     expect(inboxEvents).toBe(2);
+
+    // Vault changed emitter and unsubscribe
+    let vaultEvents = 0;
+    const unlistenVault = await shell.onVaultChanged(() => {
+      vaultEvents += 1;
+    });
+    shell.emitVaultChanged();
+    shell.emitVaultChanged();
+    expect(vaultEvents).toBe(2);
+    unlistenVault();
+    shell.emitVaultChanged();
+    expect(vaultEvents).toBe(2);
 
     // Inbox Office thumbnail & Inbox Quick Look mocking/recording
     expect(await shell.getInboxOfficeThumbnailUrl('unconfigured.docx', 'inspector')).toBeNull();
