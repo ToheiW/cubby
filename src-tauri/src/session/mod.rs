@@ -285,6 +285,24 @@ impl VaultSession {
             VaultMutation::SetTimetableWeekNote { input } => self
                 .with_vault_mut(|vault| vault.set_timetable_week_note(input))
                 .map(|data| VaultMutationReply::SetTimetableWeekNote { data }),
+            VaultMutation::SetTimetableDayOff { input } => self
+                .with_vault_mut(|vault| vault.set_timetable_day_off(input))
+                .map(|data| VaultMutationReply::SetTimetableDayOff { data }),
+            VaultMutation::ToggleTimetableExtraDay { input } => self
+                .with_vault_mut(|vault| vault.toggle_timetable_extra_day(input))
+                .map(|data| VaultMutationReply::ToggleTimetableExtraDay { data }),
+            VaultMutation::UpsertTimetableWeekRow { input } => self
+                .with_vault_mut(|vault| vault.upsert_timetable_week_row(input))
+                .map(|data| VaultMutationReply::UpsertTimetableWeekRow { data }),
+            VaultMutation::HideTimetableWeekRow { input } => self
+                .with_vault_mut(|vault| vault.hide_timetable_week_row(input))
+                .map(|data| VaultMutationReply::HideTimetableWeekRow { data }),
+            VaultMutation::RestoreTimetableWeekRow { input } => self
+                .with_vault_mut(|vault| vault.restore_timetable_week_row(input))
+                .map(|data| VaultMutationReply::RestoreTimetableWeekRow { data }),
+            VaultMutation::ReorderTimetableWeekRows { input } => self
+                .with_vault_mut(|vault| vault.reorder_timetable_week_rows(input))
+                .map(|data| VaultMutationReply::ReorderTimetableWeekRows { data }),
             VaultMutation::AddTimetableSlotItem { input } => self
                 .with_vault_mut(|vault| vault.add_timetable_slot_item(input))
                 .map(|data| VaultMutationReply::AddTimetableSlotItem { data }),
@@ -1744,5 +1762,128 @@ mod tests {
                 .items
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn dispatches_timetable_week_override_mutations_and_reconciles_via_snapshot() {
+        let dir = TempDir::new().expect("temp dir");
+        let (session, _, _) = open_fresh_vault(&dir, "SessionTimetableOverridesVault");
+
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::SaveScheduleTemplate {
+                input: crate::vault::SaveScheduleTemplateInput {
+                    active_weekdays: vec![1, 2, 3, 4, 5],
+                    rows: vec![crate::vault::ScheduleTemplateRowInput {
+                        id: None,
+                        start_time: "08:30".to_string(),
+                        end_time: Some("09:00".to_string()),
+                        default_label: Some("Circle Time".to_string()),
+                        slots: vec![],
+                    }],
+                },
+            }))
+            .expect("save template");
+
+        // Day Off
+        let after_day_off = match session
+            .execute(VaultRequest::Mutate(VaultMutation::SetTimetableDayOff {
+                input: crate::vault::SetTimetableDayOffInput {
+                    week_start_date: "2026-03-09".to_string(),
+                    weekday: 1,
+                    is_day_off: true,
+                    reason: Some("Holiday".to_string()),
+                },
+            }))
+            .expect("set day off")
+        {
+            VaultReply::Mutate(VaultMutationReply::SetTimetableDayOff { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert!(after_day_off.days[0].is_day_off);
+        assert_eq!(after_day_off.days[0].day_off_reason.as_deref(), Some("Holiday"));
+
+        // Extra Day
+        let after_extra = match session
+            .execute(VaultRequest::Mutate(VaultMutation::ToggleTimetableExtraDay {
+                input: crate::vault::ToggleTimetableExtraDayInput {
+                    week_start_date: "2026-03-09".to_string(),
+                    weekday: 6,
+                    enabled: true,
+                },
+            }))
+            .expect("enable extra day")
+        {
+            VaultReply::Mutate(VaultMutationReply::ToggleTimetableExtraDay { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert_eq!(after_extra.days.len(), 6);
+        assert!(after_extra.days[5].is_extra_day);
+
+        // Week-only row upsert, hide, reorder, restore
+        let after_add_row = match session
+            .execute(VaultRequest::Mutate(VaultMutation::UpsertTimetableWeekRow {
+                input: crate::vault::UpsertTimetableWeekRowInput {
+                    week_start_date: "2026-03-09".to_string(),
+                    row_id: None,
+                    start_time: "15:00".to_string(),
+                    end_time: None,
+                    default_label: Some("Parent Showcase".to_string()),
+                },
+            }))
+            .expect("add week row")
+        {
+            VaultReply::Mutate(VaultMutationReply::UpsertTimetableWeekRow { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert_eq!(after_add_row.rows.len(), 2);
+        let row0_id = after_add_row.rows[0].id.clone();
+        let row1_id = after_add_row.rows[1].id.clone();
+
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::ReorderTimetableWeekRows {
+                input: crate::vault::ReorderTimetableWeekRowsInput {
+                    week_start_date: "2026-03-09".to_string(),
+                    ordered_row_ids: vec![row1_id.clone(), row0_id.clone()],
+                },
+            }))
+            .expect("reorder rows");
+
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::HideTimetableWeekRow {
+                input: crate::vault::HideTimetableWeekRowInput {
+                    week_start_date: "2026-03-09".to_string(),
+                    row_id: row0_id.clone(),
+                },
+            }))
+            .expect("hide row");
+
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::RestoreTimetableWeekRow {
+                input: crate::vault::RestoreTimetableWeekRowInput {
+                    week_start_date: "2026-03-09".to_string(),
+                    row_id: row0_id.clone(),
+                },
+            }))
+            .expect("restore row");
+
+        let snap = match session
+            .execute(VaultRequest::Query(VaultQuery::GetVaultSnapshot {
+                input: VaultSnapshotInput {
+                    nav_selection: NavSelection::Timetable,
+                    timetable_week_start: Some("2026-03-09".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("get snapshot")
+        {
+            VaultReply::Query(VaultQueryReply::GetVaultSnapshot { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        let week = snap.timetable.expect("timetable snapshot").week;
+        assert_eq!(week.days.len(), 6);
+        assert!(week.days[0].is_day_off);
+        assert_eq!(week.rows[0].id, row1_id);
+        assert_eq!(week.rows[1].id, row0_id);
+        assert!(!week.rows[1].is_hidden);
     }
 }

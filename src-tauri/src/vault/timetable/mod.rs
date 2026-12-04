@@ -1,3 +1,4 @@
+mod overrides;
 mod picker;
 mod slots;
 mod template;
@@ -206,6 +207,62 @@ pub struct SetTimetableWeekNoteInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct SetTimetableDayOffInput {
+    pub week_start_date: String,
+    pub weekday: u8,
+    pub is_day_off: bool,
+    #[serde(default)]
+    #[specta(optional)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ToggleTimetableExtraDayInput {
+    pub week_start_date: String,
+    pub weekday: u8,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertTimetableWeekRowInput {
+    pub week_start_date: String,
+    #[serde(default)]
+    #[specta(optional)]
+    pub row_id: Option<String>,
+    pub start_time: String,
+    #[serde(default)]
+    #[specta(optional)]
+    pub end_time: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub default_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HideTimetableWeekRowInput {
+    pub week_start_date: String,
+    pub row_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreTimetableWeekRowInput {
+    pub week_start_date: String,
+    pub row_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReorderTimetableWeekRowsInput {
+    pub week_start_date: String,
+    pub ordered_row_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct AddTimetableSlotItemInput {
     pub week_start_date: String,
     pub week_row_id: String,
@@ -344,6 +401,19 @@ pub(super) fn validate_time_hhmm(raw: &str, field_name: &str) -> Result<String, 
         )));
     }
     Ok(format!("{hour:02}:{minute:02}"))
+}
+
+pub(super) fn validate_time_override(raw: &str, field_name: &str) -> Result<String, VaultError> {
+    let trimmed = raw.trim();
+    if let Some((start_raw, end_raw)) = trimmed
+        .split_once('–')
+        .or_else(|| trimmed.split_once('-'))
+    {
+        let start = validate_time_hhmm(start_raw, field_name)?;
+        let end = validate_time_hhmm(end_raw, field_name)?;
+        return Ok(format!("{start}–{end}"));
+    }
+    validate_time_hhmm(trimmed, field_name)
 }
 
 pub(super) fn normalize_week_start_date(raw: &str) -> Result<NaiveDate, VaultError> {
@@ -1699,5 +1769,598 @@ mod tests {
             })
             .expect_err("missing placement should fail");
         assert!(matches!(missing_err, VaultError::NotFound(_)));
+    }
+
+    #[test]
+    fn set_timetable_day_off_lazily_materializes_preserves_items_and_notes_and_isolates_template_and_other_weeks() {
+        use crate::vault::{CreateLessonInput, CreateTextAssetInput};
+
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("DayOffVault")).expect("create vault");
+
+        let template_before = vault
+            .save_schedule_template(sample_template_input())
+            .expect("save template");
+
+        // 1. Marking Day Off on an untouched week lazily materializes it with trimmed reason
+        let mon_off = vault
+            .set_timetable_day_off(SetTimetableDayOffInput {
+                week_start_date: "2026-03-11".to_string(), // Wed normalizes to Mon 2026-03-09
+                weekday: 1,
+                is_day_off: true,
+                reason: Some("  National Day  ".to_string()),
+            })
+            .expect("mark monday day off");
+        assert!(mon_off.is_materialized);
+        assert_eq!(mon_off.week_start_date, "2026-03-09");
+        assert!(mon_off.days[0].is_day_off);
+        assert_eq!(mon_off.days[0].day_off_reason.as_deref(), Some("National Day"));
+        assert!(!mon_off.days[1].is_day_off);
+
+        // Template and adjacent week remain untouched
+        assert_eq!(vault.get_schedule_template().expect("tpl"), template_before);
+        let next_week = vault
+            .get_timetable_week("2026-03-16")
+            .expect("next week");
+        assert!(!next_week.is_materialized);
+        assert!(!next_week.days[0].is_day_off);
+
+        // 2. Pre-placed items and freeform notes on Tuesday survive Day Off and remain movable
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Rainy Craft".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("lesson");
+        let asset = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Hello Chant".to_string(),
+                ..Default::default()
+            })
+            .expect("asset");
+
+        let row0_id = mon_off.rows[0].id.clone();
+        vault
+            .add_timetable_slot_item(AddTimetableSlotItemInput {
+                week_start_date: "2026-03-09".to_string(),
+                week_row_id: row0_id.clone(),
+                weekday: 2,
+                item_kind: TimetableItemKind::Lesson,
+                item_id: lesson.summary.id.clone(),
+                target_index: None,
+            })
+            .expect("add lesson to tuesday");
+        vault
+            .add_timetable_slot_item(AddTimetableSlotItemInput {
+                week_start_date: "2026-03-09".to_string(),
+                week_row_id: row0_id.clone(),
+                weekday: 2,
+                item_kind: TimetableItemKind::Asset,
+                item_id: asset.id.clone(),
+                target_index: None,
+            })
+            .expect("add asset to tuesday");
+        vault
+            .update_timetable_slot(UpdateTimetableSlotInput {
+                week_start_date: "2026-03-09".to_string(),
+                week_row_id: row0_id.clone(),
+                weekday: 2,
+                freeform_note: Some("Assembly note".to_string()),
+                ..Default::default()
+            })
+            .expect("set note on tuesday");
+
+        let tue_off = vault
+            .set_timetable_day_off(SetTimetableDayOffInput {
+                week_start_date: "2026-03-09".to_string(),
+                weekday: 2,
+                is_day_off: true,
+                reason: Some("Teacher Prep".to_string()),
+            })
+            .expect("mark tuesday day off");
+        assert!(tue_off.days[1].is_day_off);
+        assert_eq!(tue_off.days[1].day_off_reason.as_deref(), Some("Teacher Prep"));
+        assert_eq!(tue_off.rows[0].slots[1].items.len(), 2);
+        assert_eq!(
+            tue_off.rows[0].slots[1].freeform_note.as_deref(),
+            Some("Assembly note")
+        );
+
+        // Items on Day Off can still be dragged to an active day or Unscheduled Tray
+        let lesson_pid = tue_off.rows[0].slots[1].items[0].id.clone();
+        let asset_pid = tue_off.rows[0].slots[1].items[1].id.clone();
+        vault
+            .move_timetable_item(MoveTimetableItemInput {
+                placement_id: lesson_pid,
+                destination: TimetablePlacementDestination::Slot {
+                    week_row_id: row0_id.clone(),
+                    weekday: 3,
+                },
+                target_index: None,
+            })
+            .expect("move lesson off day off to wednesday");
+        let after_moves = vault
+            .move_timetable_item(MoveTimetableItemInput {
+                placement_id: asset_pid,
+                destination: TimetablePlacementDestination::Unscheduled,
+                target_index: None,
+            })
+            .expect("move asset off day off to tray");
+        assert!(after_moves.rows[0].slots[1].items.is_empty());
+        assert_eq!(after_moves.rows[0].slots[2].items.len(), 1);
+        assert_eq!(after_moves.unscheduled_items.len(), 1);
+
+        // 3. Updating reason and toggling Day Off back off clears reason
+        let updated_reason = vault
+            .set_timetable_day_off(SetTimetableDayOffInput {
+                week_start_date: "2026-03-09".to_string(),
+                weekday: 2,
+                is_day_off: true,
+                reason: Some("   ".to_string()),
+            })
+            .expect("clear reason while still day off");
+        assert!(updated_reason.days[1].is_day_off);
+        assert_eq!(updated_reason.days[1].day_off_reason, None);
+
+        let cleared = vault
+            .set_timetable_day_off(SetTimetableDayOffInput {
+                week_start_date: "2026-03-09".to_string(),
+                weekday: 1,
+                is_day_off: false,
+                reason: Some("Ignored when false".to_string()),
+            })
+            .expect("clear monday day off");
+        assert!(!cleared.days[0].is_day_off);
+        assert_eq!(cleared.days[0].day_off_reason, None);
+
+        // 4. Inactive weekday (Saturday) rejected with NotFound
+        let inactive_err = vault
+            .set_timetable_day_off(SetTimetableDayOffInput {
+                week_start_date: "2026-03-09".to_string(),
+                weekday: 6,
+                is_day_off: true,
+                reason: None,
+            })
+            .expect_err("inactive weekday should fail");
+        assert!(matches!(inactive_err, VaultError::NotFound(_)));
+    }
+
+    #[test]
+    fn toggle_timetable_extra_day_activates_weekend_and_safely_moves_items_to_unscheduled_tray_when_disabled() {
+        use crate::vault::{CreateAssetGroupInput, CreateLessonInput, CreateTextAssetInput};
+
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("ExtraDayVault")).expect("create vault");
+
+        let template_before = vault
+            .save_schedule_template(sample_template_input())
+            .expect("save template");
+
+        // 1. Activate Saturday on an untouched week -> lazily materializes with Saturday as extra day
+        let with_sat = vault
+            .toggle_timetable_extra_day(ToggleTimetableExtraDayInput {
+                week_start_date: "2026-03-10".to_string(), // Tue normalizes to Mon 2026-03-09
+                weekday: 6,
+                enabled: true,
+            })
+            .expect("enable saturday extra day");
+        assert!(with_sat.is_materialized);
+        assert_eq!(with_sat.week_start_date, "2026-03-09");
+        assert_eq!(
+            with_sat.days.iter().map(|d| d.weekday).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5, 6]
+        );
+        let sat = with_sat.days.last().expect("saturday");
+        assert_eq!(sat.weekday, 6);
+        assert_eq!(sat.date, "2026-03-14");
+        assert!(sat.is_extra_day);
+        assert!(!sat.is_day_off);
+
+        // Template and next week remain Mon–Fri
+        assert_eq!(vault.get_schedule_template().expect("tpl"), template_before);
+        let next_week = vault.get_timetable_week("2026-03-16").expect("next week");
+        assert!(!next_week.is_materialized);
+        assert_eq!(
+            next_week.days.iter().map(|d| d.weekday).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5]
+        );
+
+        // 2. Seed existing tray item + two items + freeform note on Saturday
+        let tray_asset = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Existing Backup".to_string(),
+                ..Default::default()
+            })
+            .expect("tray asset");
+        let sat_lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Make-Up Circle".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("sat lesson");
+        let sat_group = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Saturday Craft Kit".to_string()),
+                asset_ids: vec![],
+                theme_ids: vec![],
+                tag_names: vec![],
+            })
+            .expect("sat group");
+
+        let row0_id = with_sat.rows[0].id.clone();
+        let row1_id = with_sat.rows[1].id.clone();
+
+        let after_tray = vault
+            .add_timetable_unscheduled_item(AddTimetableUnscheduledItemInput {
+                week_start_date: "2026-03-09".to_string(),
+                item_kind: TimetableItemKind::Asset,
+                item_id: tray_asset.id.clone(),
+                target_index: None,
+            })
+            .expect("seed tray");
+        let tray_pid = after_tray.unscheduled_items[0].id.clone();
+
+        let after_sat_lesson = vault
+            .add_timetable_slot_item(AddTimetableSlotItemInput {
+                week_start_date: "2026-03-09".to_string(),
+                week_row_id: row0_id.clone(),
+                weekday: 6,
+                item_kind: TimetableItemKind::Lesson,
+                item_id: sat_lesson.summary.id.clone(),
+                target_index: None,
+            })
+            .expect("place sat lesson");
+        let sat_lesson_pid = after_sat_lesson.rows[0].slots[5].items[0].id.clone();
+
+        let after_sat_group = vault
+            .add_timetable_slot_item(AddTimetableSlotItemInput {
+                week_start_date: "2026-03-09".to_string(),
+                week_row_id: row1_id.clone(),
+                weekday: 6,
+                item_kind: TimetableItemKind::AssetGroup,
+                item_id: sat_group.id.clone(),
+                target_index: None,
+            })
+            .expect("place sat group");
+        let sat_group_pid = after_sat_group.rows[1].slots[5].items[0].id.clone();
+
+        vault
+            .update_timetable_slot(UpdateTimetableSlotInput {
+                week_start_date: "2026-03-09".to_string(),
+                week_row_id: row0_id.clone(),
+                weekday: 6,
+                freeform_note: Some("Make-up day note".to_string()),
+                ..Default::default()
+            })
+            .expect("sat note");
+
+        // 3. Disable Saturday -> Saturday removed and its items move safely into Unscheduled Tray
+        let without_sat = vault
+            .toggle_timetable_extra_day(ToggleTimetableExtraDayInput {
+                week_start_date: "2026-03-09".to_string(),
+                weekday: 6,
+                enabled: false,
+            })
+            .expect("disable saturday extra day");
+        assert_eq!(
+            without_sat.days.iter().map(|d| d.weekday).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5]
+        );
+        assert_eq!(
+            without_sat
+                .unscheduled_items
+                .iter()
+                .map(|i| i.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![tray_pid.as_str(), sat_lesson_pid.as_str(), sat_group_pid.as_str()]
+        );
+        assert_eq!(
+            without_sat
+                .unscheduled_items
+                .iter()
+                .map(|i| i.sort_order)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
+
+        // Re-enabling Saturday starts clean without stale notes
+        let re_enabled = vault
+            .toggle_timetable_extra_day(ToggleTimetableExtraDayInput {
+                week_start_date: "2026-03-09".to_string(),
+                weekday: 6,
+                enabled: true,
+            })
+            .expect("re-enable saturday");
+        assert_eq!(re_enabled.rows[0].slots[5].freeform_note, None);
+        assert!(re_enabled.rows[0].slots[5].items.is_empty());
+
+        // 4. Attempting to disable a non-extra template weekday (Monday) fails with Validation
+        let err = vault
+            .toggle_timetable_extra_day(ToggleTimetableExtraDayInput {
+                week_start_date: "2026-03-09".to_string(),
+                weekday: 1,
+                enabled: false,
+            })
+            .expect_err("cannot disable non-extra template weekday");
+        assert!(matches!(err, VaultError::Validation(_)));
+    }
+
+    #[test]
+    fn update_timetable_slot_overrides_label_time_no_plan_needed_and_resets_cleanly_for_week_only() {
+        use crate::vault::CreateLessonInput;
+
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("SlotOverrideVault")).expect("create vault");
+
+        let template_before = vault
+            .save_schedule_template(sample_template_input())
+            .expect("save template");
+        let ib_tpl_row_id = template_before.rows[1].id.clone();
+
+        // 1. Override Tuesday P.E. (base_label="P.E.", base_no_plan_needed=true) on an untouched week
+        let overridden = vault
+            .update_timetable_slot(UpdateTimetableSlotInput {
+                week_start_date: "2026-03-09".to_string(),
+                week_row_id: ib_tpl_row_id.clone(),
+                weekday: 2,
+                freeform_note: Some("Rainy indoor switch".to_string()),
+                label_override: Some("  Indoor Craft  ".to_string()),
+                time_override: Some("11:00".to_string()),
+                no_plan_needed_override: Some(false),
+                clear_no_plan_needed_override: false,
+            })
+            .expect("override tuesday slot");
+        assert!(overridden.is_materialized);
+        let tue = &overridden.rows[1].slots[1];
+        assert_eq!(tue.base_label.as_deref(), Some("P.E."));
+        assert_eq!(tue.label_override.as_deref(), Some("Indoor Craft"));
+        assert_eq!(tue.effective_label.as_deref(), Some("Indoor Craft"));
+        assert_eq!(tue.time_override.as_deref(), Some("11:00"));
+        assert!(tue.base_no_plan_needed);
+        assert_eq!(tue.no_plan_needed_override, Some(false));
+        assert!(!tue.effective_no_plan_needed);
+        assert_eq!(tue.freeform_note.as_deref(), Some("Rainy indoor switch"));
+
+        // 2. Time override supports HH:MM-HH:MM range normalized to en-dash and rejects invalid times
+        let row1_id = overridden.rows[1].id.clone();
+        let range_overridden = vault
+            .update_timetable_slot(UpdateTimetableSlotInput {
+                week_start_date: "2026-03-09".to_string(),
+                week_row_id: row1_id.clone(),
+                weekday: 3,
+                time_override: Some("11:00-11:45".to_string()),
+                no_plan_needed_override: Some(true),
+                ..Default::default()
+            })
+            .expect("override wednesday with range and no-plan-needed");
+        let wed = &range_overridden.rows[1].slots[2];
+        assert_eq!(wed.time_override.as_deref(), Some("11:00–11:45"));
+        assert_eq!(wed.effective_label.as_deref(), Some("Music"));
+        assert!(wed.effective_no_plan_needed);
+
+        let bad_time = vault
+            .update_timetable_slot(UpdateTimetableSlotInput {
+                week_start_date: "2026-03-09".to_string(),
+                week_row_id: row1_id.clone(),
+                weekday: 3,
+                time_override: Some("25:99".to_string()),
+                ..Default::default()
+            })
+            .expect_err("invalid time override should fail");
+        assert!(matches!(bad_time, VaultError::Validation(_)));
+
+        // 3. Soft constraint: placing a Lesson into an overridden "no plan needed" Slot still succeeds
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Assembly Song".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("lesson");
+        let with_lesson = vault
+            .add_timetable_slot_item(AddTimetableSlotItemInput {
+                week_start_date: "2026-03-09".to_string(),
+                week_row_id: row1_id.clone(),
+                weekday: 3,
+                item_kind: TimetableItemKind::Lesson,
+                item_id: lesson.summary.id,
+                target_index: None,
+            })
+            .expect("place lesson into no-plan-needed slot");
+        assert_eq!(with_lesson.rows[1].slots[2].items.len(), 1);
+
+        // 4. Clearing overrides reverts Tuesday back to row/slot default while preserving freeform_note
+        let reset = vault
+            .update_timetable_slot(UpdateTimetableSlotInput {
+                week_start_date: "2026-03-09".to_string(),
+                week_row_id: row1_id,
+                weekday: 2,
+                freeform_note: None,
+                label_override: Some("".to_string()),
+                time_override: Some("".to_string()),
+                no_plan_needed_override: None,
+                clear_no_plan_needed_override: true,
+            })
+            .expect("reset tuesday overrides");
+        let tue_reset = &reset.rows[1].slots[1];
+        assert_eq!(tue_reset.label_override, None);
+        assert_eq!(tue_reset.effective_label.as_deref(), Some("P.E."));
+        assert_eq!(tue_reset.time_override, None);
+        assert_eq!(tue_reset.no_plan_needed_override, None);
+        assert!(tue_reset.effective_no_plan_needed);
+        assert_eq!(
+            tue_reset.freeform_note.as_deref(),
+            Some("Rainy indoor switch")
+        );
+
+        // 5. Template and other weeks remain untouched
+        assert_eq!(vault.get_schedule_template().expect("tpl"), template_before);
+        let next_week = vault.get_timetable_week("2026-03-16").expect("next week");
+        assert!(!next_week.is_materialized);
+        assert_eq!(next_week.rows[1].slots[2].time_override, None);
+        assert!(!next_week.rows[1].slots[2].effective_no_plan_needed);
+    }
+
+    #[test]
+    fn week_row_overrides_support_add_edit_reorder_and_non_destructive_hide_restore() {
+        use crate::vault::CreateLessonInput;
+
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("WeekRowVault")).expect("create vault");
+
+        let template_before = vault
+            .save_schedule_template(sample_template_input())
+            .expect("save template");
+
+        // 1. Add a week-only row on an untouched week -> lazily materializes
+        let with_showcase = vault
+            .upsert_timetable_week_row(UpsertTimetableWeekRowInput {
+                week_start_date: "2026-03-09".to_string(),
+                row_id: None,
+                start_time: "15:00".to_string(),
+                end_time: Some("16:00".to_string()),
+                default_label: Some("  Parent Showcase  ".to_string()),
+            })
+            .expect("add week-only row");
+        assert!(with_showcase.is_materialized);
+        assert_eq!(with_showcase.rows.len(), 3);
+        let circle_id = with_showcase.rows[0].id.clone();
+        let ib_id = with_showcase.rows[1].id.clone();
+        let showcase_id = with_showcase.rows[2].id.clone();
+        assert_eq!(with_showcase.rows[2].source_template_row_id, None);
+        assert_eq!(with_showcase.rows[2].start_time, "15:00");
+        assert_eq!(with_showcase.rows[2].end_time.as_deref(), Some("16:00"));
+        assert_eq!(
+            with_showcase.rows[2].default_label.as_deref(),
+            Some("Parent Showcase")
+        );
+        assert_eq!(
+            with_showcase.rows[2].slots[0].effective_label.as_deref(),
+            Some("Parent Showcase")
+        );
+
+        // 2. Place a Lesson and freeform note in Circle Time row, then edit the row's time & default label
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Welcome Song".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("lesson");
+        vault
+            .add_timetable_slot_item(AddTimetableSlotItemInput {
+                week_start_date: "2026-03-09".to_string(),
+                week_row_id: circle_id.clone(),
+                weekday: 1,
+                item_kind: TimetableItemKind::Lesson,
+                item_id: lesson.summary.id.clone(),
+                target_index: None,
+            })
+            .expect("place lesson in circle row");
+        vault
+            .update_timetable_slot(UpdateTimetableSlotInput {
+                week_start_date: "2026-03-09".to_string(),
+                week_row_id: circle_id.clone(),
+                weekday: 1,
+                freeform_note: Some("Bring parent sign-in sheet".to_string()),
+                ..Default::default()
+            })
+            .expect("set note in circle row");
+
+        let edited = vault
+            .upsert_timetable_week_row(UpsertTimetableWeekRowInput {
+                week_start_date: "2026-03-09".to_string(),
+                row_id: Some(circle_id.clone()),
+                start_time: "08:45".to_string(),
+                end_time: Some("09:15".to_string()),
+                default_label: Some("Morning Gathering".to_string()),
+            })
+            .expect("edit circle row");
+        assert_eq!(edited.rows[0].start_time, "08:45");
+        assert_eq!(edited.rows[0].end_time.as_deref(), Some("09:15"));
+        assert_eq!(
+            edited.rows[0].default_label.as_deref(),
+            Some("Morning Gathering")
+        );
+        assert_eq!(
+            edited.rows[0].slots[0].effective_label.as_deref(),
+            Some("Morning Gathering")
+        );
+        assert_eq!(edited.rows[0].slots[0].items.len(), 1);
+        assert_eq!(
+            edited.rows[0].slots[0].freeform_note.as_deref(),
+            Some("Bring parent sign-in sheet")
+        );
+
+        // Invalid time rejected
+        let bad_time = vault
+            .upsert_timetable_week_row(UpsertTimetableWeekRowInput {
+                week_start_date: "2026-03-09".to_string(),
+                row_id: None,
+                start_time: "99:00".to_string(),
+                end_time: None,
+                default_label: None,
+            })
+            .expect_err("invalid row time should fail");
+        assert!(matches!(bad_time, VaultError::Validation(_)));
+
+        // 3. Hide Circle Time row -> non-destructive (is_hidden=true, items & note preserved)
+        let hidden = vault
+            .hide_timetable_week_row(HideTimetableWeekRowInput {
+                week_start_date: "2026-03-09".to_string(),
+                row_id: circle_id.clone(),
+            })
+            .expect("hide circle row");
+        assert!(hidden.rows[0].is_hidden);
+        assert_eq!(hidden.rows[0].slots[0].items.len(), 1);
+        assert_eq!(
+            hidden.rows[0].slots[0].freeform_note.as_deref(),
+            Some("Bring parent sign-in sheet")
+        );
+
+        // 4. Reorder visible rows [showcase, ib] while circle is hidden -> circle stays at index 0
+        let reordered = vault
+            .reorder_timetable_week_rows(ReorderTimetableWeekRowsInput {
+                week_start_date: "2026-03-09".to_string(),
+                ordered_row_ids: vec![showcase_id.clone(), ib_id.clone()],
+            })
+            .expect("reorder visible rows");
+        assert_eq!(
+            reordered.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec![circle_id.as_str(), showcase_id.as_str(), ib_id.as_str()]
+        );
+        assert_eq!(
+            reordered.rows.iter().map(|r| r.sort_order).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
+
+        // Duplicate row ID rejected
+        let dup_err = vault
+            .reorder_timetable_week_rows(ReorderTimetableWeekRowsInput {
+                week_start_date: "2026-03-09".to_string(),
+                ordered_row_ids: vec![showcase_id.clone(), showcase_id.clone()],
+            })
+            .expect_err("duplicate row id should fail");
+        assert!(matches!(dup_err, VaultError::Validation(_)));
+
+        // 5. Restore Circle Time row -> visible again with preserved Lesson and freeform note
+        let restored = vault
+            .restore_timetable_week_row(RestoreTimetableWeekRowInput {
+                week_start_date: "2026-03-09".to_string(),
+                row_id: circle_id.clone(),
+            })
+            .expect("restore circle row");
+        assert!(!restored.rows[0].is_hidden);
+        assert_eq!(restored.rows[0].slots[0].items.len(), 1);
+        assert_eq!(
+            restored.rows[0].slots[0].freeform_note.as_deref(),
+            Some("Bring parent sign-in sheet")
+        );
+
+        // 6. Template and adjacent week remain completely untouched
+        assert_eq!(vault.get_schedule_template().expect("tpl"), template_before);
+        let next_week = vault.get_timetable_week("2026-03-16").expect("next week");
+        assert!(!next_week.is_materialized);
+        assert_eq!(next_week.rows.len(), 2);
+        assert_eq!(next_week.rows[0].start_time, "08:30");
+        assert_eq!(next_week.rows[0].default_label.as_deref(), Some("Circle Time"));
     }
 }

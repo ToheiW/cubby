@@ -438,6 +438,219 @@ export class TimetableStore {
     }
   }
 
+  async updateSlotOverrides(
+    weekRowId: string,
+    weekday: number,
+    overrides: {
+      labelOverride?: string | null;
+      timeOverride?: string | null;
+      noPlanNeededOverride?: boolean | null;
+      clearNoPlanNeededOverride?: boolean;
+    }
+  ): Promise<boolean> {
+    this.error = null;
+    const generation = this.deps.getVaultGeneration();
+    const weekStartDate = this.getSnapshotInputWeekStart();
+    try {
+      await this.deps.vault.mutate({
+        op: 'updateTimetableSlot',
+        input: {
+          weekStartDate,
+          weekRowId,
+          weekday,
+          ...(overrides.labelOverride !== undefined
+            ? { labelOverride: overrides.labelOverride ?? '' }
+            : {}),
+          ...(overrides.timeOverride !== undefined
+            ? { timeOverride: overrides.timeOverride ?? '' }
+            : {}),
+          ...(overrides.noPlanNeededOverride !== undefined &&
+          overrides.noPlanNeededOverride !== null
+            ? { noPlanNeededOverride: overrides.noPlanNeededOverride }
+            : {}),
+          ...(overrides.clearNoPlanNeededOverride
+            ? { clearNoPlanNeededOverride: true }
+            : {}),
+        },
+      });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return false;
+      }
+      await this.deps.syncSnapshot();
+      return true;
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.error = formatError(err);
+      }
+      return false;
+    }
+  }
+
+  async setDayOff(
+    weekday: number,
+    isDayOff: boolean,
+    reason?: string | null
+  ): Promise<boolean> {
+    this.error = null;
+    const generation = this.deps.getVaultGeneration();
+    const weekStartDate = this.getSnapshotInputWeekStart();
+    try {
+      await this.deps.vault.mutate({
+        op: 'setTimetableDayOff',
+        input: {
+          weekStartDate,
+          weekday,
+          isDayOff,
+          reason: isDayOff ? (reason ?? null) : null,
+        },
+      });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return false;
+      }
+      await this.deps.syncSnapshot();
+      return true;
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.error = formatError(err);
+      }
+      return false;
+    }
+  }
+
+  async toggleExtraDay(weekday: number, enabled: boolean): Promise<boolean> {
+    this.error = null;
+    const generation = this.deps.getVaultGeneration();
+    const weekStartDate = this.getSnapshotInputWeekStart();
+    try {
+      await this.deps.vault.mutate({
+        op: 'toggleTimetableExtraDay',
+        input: {
+          weekStartDate,
+          weekday,
+          enabled,
+        },
+      });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return false;
+      }
+      await this.deps.syncSnapshot();
+      return true;
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.error = formatError(err);
+      }
+      return false;
+    }
+  }
+
+  async upsertWeekRow(input: {
+    rowId?: string | null;
+    startTime: string;
+    endTime?: string | null;
+    defaultLabel?: string | null;
+  }): Promise<boolean> {
+    this.error = null;
+    const generation = this.deps.getVaultGeneration();
+    const weekStartDate = this.getSnapshotInputWeekStart();
+    try {
+      await this.deps.vault.mutate({
+        op: 'upsertTimetableWeekRow',
+        input: {
+          weekStartDate,
+          ...(input.rowId ? { rowId: input.rowId } : {}),
+          startTime: input.startTime,
+          endTime: input.endTime ?? null,
+          defaultLabel: input.defaultLabel ?? null,
+        },
+      });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return false;
+      }
+      await this.deps.syncSnapshot();
+      return true;
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.error = formatError(err);
+      }
+      return false;
+    }
+  }
+
+  async hideWeekRow(rowId: string): Promise<boolean> {
+    this.error = null;
+    const generation = this.deps.getVaultGeneration();
+    const weekStartDate = this.getSnapshotInputWeekStart();
+    try {
+      await this.deps.vault.mutate({
+        op: 'hideTimetableWeekRow',
+        input: {
+          weekStartDate,
+          rowId,
+        },
+      });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return false;
+      }
+      await this.deps.syncSnapshot();
+      return true;
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.error = formatError(err);
+      }
+      return false;
+    }
+  }
+
+  async restoreWeekRow(rowId: string): Promise<boolean> {
+    this.error = null;
+    const generation = this.deps.getVaultGeneration();
+    const weekStartDate = this.getSnapshotInputWeekStart();
+    try {
+      await this.deps.vault.mutate({
+        op: 'restoreTimetableWeekRow',
+        input: {
+          weekStartDate,
+          rowId,
+        },
+      });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return false;
+      }
+      await this.deps.syncSnapshot();
+      return true;
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.error = formatError(err);
+      }
+      return false;
+    }
+  }
+
+  async reorderWeekRows(orderedRowIds: string[]): Promise<boolean> {
+    this.error = null;
+    const generation = this.deps.getVaultGeneration();
+    const weekStartDate = this.getSnapshotInputWeekStart();
+    try {
+      await this.deps.vault.mutate({
+        op: 'reorderTimetableWeekRows',
+        input: {
+          weekStartDate,
+          orderedRowIds,
+        },
+      });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return false;
+      }
+      await this.deps.syncSnapshot();
+      return true;
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.error = formatError(err);
+      }
+      return false;
+    }
+  }
+
   async queryLibraryItems(input: TimetableLibraryInput = {}): Promise<TimetableItemTarget[]> {
     const result = await this.deps.vault.query({
       op: 'getTimetableLibraryItems',

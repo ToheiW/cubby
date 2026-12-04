@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::weeks::ensure_week_materialized_in_tx;
 use super::{
-    format_iso_date, normalize_optional_text, normalize_week_start_date, validate_time_hhmm,
+    format_iso_date, normalize_optional_text, normalize_week_start_date, validate_time_override,
     validate_weekday, AddTimetableSlotItemInput, TimetableItemKind, TimetableItemTarget,
     TimetablePlacedItem, TimetableWeek, UpdateTimetableSlotInput,
 };
@@ -385,7 +385,7 @@ impl Vault {
         let weekday = validate_weekday(input.weekday)?;
         let validated_time_override = match input.time_override {
             Some(raw) => match normalize_optional_text(Some(raw)) {
-                Some(t) => Some(Some(validate_time_hhmm(&t, "Slot time override")?)),
+                Some(t) => Some(Some(validate_time_override(&t, "Slot time override")?)),
                 None => Some(None),
             },
             None => None,

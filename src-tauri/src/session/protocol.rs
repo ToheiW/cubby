@@ -5,12 +5,14 @@ use crate::vault::{
     AddTimetableSlotItemInput, AddTimetableUnscheduledItemInput, AddToInboxInput, Asset,
     AssetGroup, BulkUpdateAssetMetadataInput, BundleExportResult, CreateAssetGroupInput,
     CreateLessonFromAssetsInput, CreateLessonInput, CreateTextAssetInput, CreateThemeInput,
-    FileInboxItemsInput, FileInboxItemsResult, ImportAssetsResult, ImportFileAssetsInput,
-    InboxIntakeResult, LessonDetail, LessonSummary, ListAssetsInput, ListLessonsInput,
-    MoveTimetableItemInput, PropItem, SaveScheduleTemplateInput, ScheduleTemplate,
-    SetTimetableWeekNoteInput, Theme, TimetableLibraryInput, TimetableLibraryResult, TimetableWeek,
-    UpdateAssetGroupInput, UpdateAssetInput, UpdateLessonInput, UpdateThemeInput,
-    UpdateTimetableSlotInput, VaultInfo,
+    FileInboxItemsInput, FileInboxItemsResult, HideTimetableWeekRowInput, ImportAssetsResult,
+    ImportFileAssetsInput, InboxIntakeResult, LessonDetail, LessonSummary, ListAssetsInput,
+    ListLessonsInput, MoveTimetableItemInput, PropItem, ReorderTimetableWeekRowsInput,
+    RestoreTimetableWeekRowInput, SaveScheduleTemplateInput, ScheduleTemplate,
+    SetTimetableDayOffInput, SetTimetableWeekNoteInput, Theme, TimetableLibraryInput,
+    TimetableLibraryResult, TimetableWeek, ToggleTimetableExtraDayInput, UpdateAssetGroupInput,
+    UpdateAssetInput, UpdateLessonInput, UpdateThemeInput, UpdateTimetableSlotInput,
+    UpsertTimetableWeekRowInput, VaultInfo,
 };
 pub use crate::vault::{
     AssetPickerInput, AssetPickerResult, VaultSnapshot, VaultSnapshotInput,
@@ -385,7 +387,7 @@ pub enum VaultMutation {
         relative_paths: Vec<String>,
     },
 
-    // Timetable (7)
+    // Timetable (13)
     #[serde(rename_all = "camelCase")]
     SaveScheduleTemplate {
         input: SaveScheduleTemplateInput,
@@ -393,6 +395,30 @@ pub enum VaultMutation {
     #[serde(rename_all = "camelCase")]
     SetTimetableWeekNote {
         input: SetTimetableWeekNoteInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetTimetableDayOff {
+        input: SetTimetableDayOffInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    ToggleTimetableExtraDay {
+        input: ToggleTimetableExtraDayInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpsertTimetableWeekRow {
+        input: UpsertTimetableWeekRowInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    HideTimetableWeekRow {
+        input: HideTimetableWeekRowInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    RestoreTimetableWeekRow {
+        input: RestoreTimetableWeekRowInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReorderTimetableWeekRows {
+        input: ReorderTimetableWeekRowsInput,
     },
     #[serde(rename_all = "camelCase")]
     AddTimetableSlotItem {
@@ -611,13 +637,37 @@ pub enum VaultMutationReply {
         data: usize,
     },
 
-    // Timetable (7)
+    // Timetable (13)
     #[serde(rename_all = "camelCase")]
     SaveScheduleTemplate {
         data: ScheduleTemplate,
     },
     #[serde(rename_all = "camelCase")]
     SetTimetableWeekNote {
+        data: TimetableWeek,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetTimetableDayOff {
+        data: TimetableWeek,
+    },
+    #[serde(rename_all = "camelCase")]
+    ToggleTimetableExtraDay {
+        data: TimetableWeek,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpsertTimetableWeekRow {
+        data: TimetableWeek,
+    },
+    #[serde(rename_all = "camelCase")]
+    HideTimetableWeekRow {
+        data: TimetableWeek,
+    },
+    #[serde(rename_all = "camelCase")]
+    RestoreTimetableWeekRow {
+        data: TimetableWeek,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReorderTimetableWeekRows {
         data: TimetableWeek,
     },
     #[serde(rename_all = "camelCase")]

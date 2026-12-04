@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { Plus, StickyNote } from 'lucide-svelte';
+  import { Clock, Plus, SlidersHorizontal, StickyNote } from 'lucide-svelte';
   import type {
     Theme,
     TimetableItemKind,
@@ -14,6 +14,7 @@
   import { slotZoneKey, type TimetableDndController } from '$lib/utils/timetableDnd.svelte';
   import { getWeekdayMeta } from '$lib/utils/timetableDate';
   import TimetableItemChip from './TimetableItemChip.svelte';
+  import TimetableSlotOverridePopover from './TimetableSlotOverridePopover.svelte';
   import TimetableSlotPickerPopover from './TimetableSlotPickerPopover.svelte';
 
   interface Props {
@@ -23,13 +24,22 @@
     themesById: ReadonlyMap<string, Theme>;
     dnd: TimetableDndController;
     isPickerOpen: boolean;
+    isOverrideOpen: boolean;
     alignPickerRight?: boolean;
     onOpenPicker: () => void;
     onClosePicker: () => void;
+    onOpenOverride: () => void;
+    onCloseOverride: () => void;
     onAddItem: (itemKind: TimetableItemKind, itemId: string) => Promise<void>;
     onRemoveItem: (placementId: string) => Promise<void>;
     onInspectItem: (target: TimetableItemTarget) => void;
     onSaveNote: (note: string | null) => Promise<void>;
+    onSaveOverrides: (overrides: {
+      labelOverride: string | null;
+      timeOverride: string | null;
+      noPlanNeededOverride: boolean | null;
+      clearNoPlanNeededOverride: boolean;
+    }) => Promise<boolean>;
     queryLibraryItems: (input: TimetableLibraryInput) => Promise<TimetableItemTarget[]>;
   }
 
@@ -40,13 +50,17 @@
     themesById,
     dnd,
     isPickerOpen,
+    isOverrideOpen,
     alignPickerRight = false,
     onOpenPicker,
     onClosePicker,
+    onOpenOverride,
+    onCloseOverride,
     onAddItem,
     onRemoveItem,
     onInspectItem,
     onSaveNote,
+    onSaveOverrides,
     queryLibraryItems,
   }: Props = $props();
 
@@ -55,6 +69,12 @@
   let noteInputEl: HTMLInputElement | null = $state(null);
 
   const isQuiet = $derived(slot?.effectiveNoPlanNeeded ?? false);
+  const isDayOff = $derived(day.isDayOff);
+  const hasSlotOverride = $derived(
+    Boolean(slot?.labelOverride) ||
+      Boolean(slot?.timeOverride) ||
+      (slot?.noPlanNeededOverride !== null && slot?.noPlanNeededOverride !== undefined)
+  );
   const placedItems = $derived(slot?.items ?? []);
   const freeformNote = $derived(slot?.freeformNote ?? null);
   const weekdayMeta = $derived(getWeekdayMeta(day.weekday));
@@ -108,25 +128,40 @@
   data-testid="timetable-slot"
   data-row-id={row.id}
   data-weekday={day.weekday}
+  data-day-off={isDayOff ? 'true' : 'false'}
   data-no-plan-needed={isQuiet ? 'true' : 'false'}
   data-drop-over={isDropOver ? 'true' : 'false'}
   ondragover={(event) => dnd.handleZoneDragOver(event, zoneKey)}
   ondragleave={(event) => dnd.handleZoneDragLeave(event, zoneKey)}
   ondrop={(event) => dnd.handleDropOnZone(event, slotDestination)}
-  class="relative min-h-[96px] border-r border-slate-200 p-2 last:border-r-0 {isQuiet
-    ? 'bg-slate-50/80'
-    : 'bg-white'}"
+  class="relative min-h-[96px] border-r border-slate-200 p-2 last:border-r-0 {isDayOff
+    ? 'bg-slate-100/80'
+    : isQuiet
+      ? 'bg-slate-50/80'
+      : 'bg-white'}"
 >
   <div
     class="flex h-full flex-col gap-1.5 rounded-xl border px-2.5 py-2 transition {isDropOver
       ? 'border-emerald-400 bg-emerald-50/40 ring-2 ring-emerald-300/60'
-      : isQuiet
-        ? 'border-dashed border-slate-200 bg-slate-100/50 text-slate-400'
-        : 'border-slate-200/80 bg-white text-slate-800'}"
+      : isDayOff
+        ? 'border-dashed border-amber-200/90 bg-slate-100/60 text-slate-500 opacity-75'
+        : isQuiet
+          ? 'border-dashed border-slate-200 bg-slate-100/50 text-slate-400'
+          : 'border-slate-200/80 bg-white text-slate-800'}"
   >
     <!-- Slot header row -->
     <div class="flex items-start justify-between gap-1.5">
-      <div class="min-w-0">
+      <div class="min-w-0 space-y-0.5">
+        {#if slot?.timeOverride}
+          <span
+            data-testid="slot-time-override"
+            data-time-overridden="true"
+            class="inline-flex items-center gap-1 rounded-md border border-amber-300/90 bg-amber-100/90 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-amber-900"
+          >
+            <Clock class="h-2.5 w-2.5 shrink-0 text-amber-700" aria-hidden="true" />
+            <span>{slot.timeOverride}</span>
+          </span>
+        {/if}
         {#if slot?.effectiveLabel}
           <span
             class="block truncate text-xs font-semibold leading-snug {isQuiet
@@ -141,6 +176,20 @@
       </div>
 
       <div class="flex shrink-0 items-center gap-0.5">
+        <button
+          type="button"
+          aria-label="Override Slot"
+          aria-expanded={isOverrideOpen}
+          data-has-override={hasSlotOverride ? 'true' : 'false'}
+          title="Override Slot for this week"
+          onclick={() => (isOverrideOpen ? onCloseOverride() : onOpenOverride())}
+          class="flex h-5 w-5 items-center justify-center rounded-md transition {hasSlotOverride
+            ? 'bg-amber-100 text-amber-800 hover:bg-amber-200/80'
+            : 'text-slate-400 hover:bg-slate-100 hover:text-slate-700'}"
+        >
+          <SlidersHorizontal class="h-3 w-3" />
+        </button>
+
         <button
           type="button"
           aria-label={freeformNote ? 'Edit note' : 'Add note'}
@@ -223,6 +272,17 @@
       {queryLibraryItems}
       onSelect={onAddItem}
       onClose={onClosePicker}
+    />
+  {/if}
+
+  {#if isOverrideOpen}
+    <TimetableSlotOverridePopover
+      {row}
+      {day}
+      {slot}
+      alignRight={alignPickerRight}
+      onSave={onSaveOverrides}
+      onClose={onCloseOverride}
     />
   {/if}
 </div>
