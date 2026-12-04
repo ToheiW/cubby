@@ -1,3 +1,5 @@
+mod picker;
+mod slots;
 mod template;
 mod weeks;
 
@@ -6,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use specta::Type;
 
-use super::VaultError;
+use super::{Asset, AssetGroup, LessonSummary, VaultError};
 
 pub const DEFAULT_ACTIVE_WEEKDAYS: [u8; 5] = [1, 2, 3, 4, 5];
 
@@ -84,6 +86,65 @@ pub struct TimetableWeekDay {
     pub day_off_reason: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum TimetableItemKind {
+    Lesson,
+    Asset,
+    AssetGroup,
+}
+
+impl TimetableItemKind {
+    pub const fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Lesson => "lesson",
+            Self::Asset => "asset",
+            Self::AssetGroup => "asset_group",
+        }
+    }
+
+    pub fn from_db_str(raw: &str) -> Result<Self, VaultError> {
+        match raw {
+            "lesson" => Ok(Self::Lesson),
+            "asset" => Ok(Self::Asset),
+            "asset_group" => Ok(Self::AssetGroup),
+            other => Err(VaultError::Validation(format!(
+                "Invalid Timetable item kind: {other}"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(
+    tag = "itemKind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum TimetableItemTarget {
+    #[serde(rename_all = "camelCase")]
+    Lesson {
+        lesson: LessonSummary,
+        prop_count: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    Asset {
+        asset: Asset,
+    },
+    #[serde(rename_all = "camelCase")]
+    AssetGroup {
+        group: AssetGroup,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TimetablePlacedItem {
+    pub id: String,
+    pub sort_order: i64,
+    pub target: TimetableItemTarget,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TimetableSlot {
@@ -97,6 +158,7 @@ pub struct TimetableSlot {
     pub no_plan_needed_override: Option<bool>,
     pub effective_no_plan_needed: bool,
     pub freeform_note: Option<String>,
+    pub items: Vec<TimetablePlacedItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -138,6 +200,62 @@ pub struct SetTimetableWeekNoteInput {
     #[serde(default)]
     #[specta(optional)]
     pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AddTimetableSlotItemInput {
+    pub week_start_date: String,
+    pub week_row_id: String,
+    pub weekday: u8,
+    pub item_kind: TimetableItemKind,
+    pub item_id: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateTimetableSlotInput {
+    pub week_start_date: String,
+    pub week_row_id: String,
+    pub weekday: u8,
+    #[serde(default)]
+    #[specta(optional)]
+    pub freeform_note: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub label_override: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub time_override: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub no_plan_needed_override: Option<bool>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub clear_no_plan_needed_override: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TimetableLibraryInput {
+    #[serde(default)]
+    #[specta(optional)]
+    pub item_kind: Option<TimetableItemKind>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub theme_id: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub tag_id: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub search_query: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TimetableLibraryResult {
+    pub items: Vec<TimetableItemTarget>,
 }
 
 pub(super) fn normalize_optional_text(raw: Option<String>) -> Option<String> {
@@ -572,5 +690,559 @@ mod tests {
             .expect("clear note");
         assert_eq!(cleared.note, None);
         assert_eq!(cleared.rows.len(), 2);
+    }
+
+    #[test]
+    fn add_timetable_slot_item_lazily_materializes_preserves_mixed_order_allows_no_plan_needed_and_reuse() {
+        use crate::vault::{
+            CreateAssetGroupInput, CreateLessonInput, CreateTextAssetInput, CreateThemeInput,
+        };
+
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault =
+            Vault::create(&dir.path().join("SlotPlacementVault")).expect("create vault");
+
+        let template = vault
+            .save_schedule_template(sample_template_input())
+            .expect("save template");
+        let circle_template_row_id = template.rows[0].id.clone();
+        let ib_template_row_id = template.rows[1].id.clone();
+
+        let theme = vault
+            .create_theme(CreateThemeInput {
+                name: "Weather".to_string(),
+                icon: "sun".to_string(),
+                color: "sky".to_string(),
+            })
+            .expect("create theme");
+
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Rainstorm Song".to_string(),
+                theme_ids: vec![theme.id.clone()],
+            })
+            .expect("create lesson");
+        vault
+            .add_prop(&lesson.summary.id, "Rainstick")
+            .expect("add prop 1");
+        vault
+            .add_prop(&lesson.summary.id, "Blue scarf")
+            .expect("add prop 2");
+
+        let song_asset = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Hello Chant".to_string(),
+                notes_markdown: "Clap twice".to_string(),
+                theme_ids: Some(vec![theme.id.clone()]),
+                ..Default::default()
+            })
+            .expect("create standalone asset");
+
+        let member_a = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Craft Step 1".to_string(),
+                ..Default::default()
+            })
+            .expect("member a");
+        let member_b = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Craft Step 2".to_string(),
+                ..Default::default()
+            })
+            .expect("member b");
+        let group = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Rain Craft Kit".to_string()),
+                asset_ids: vec![member_a.id.clone(), member_b.id.clone()],
+                theme_ids: vec![theme.id.clone()],
+                tag_names: vec![],
+            })
+            .expect("create group");
+
+        // Untouched week starts unmaterialized
+        let untouched = vault.get_timetable_week("2026-03-09").expect("untouched");
+        assert!(!untouched.is_materialized);
+
+        // 1. Adding a Lesson to an untouched week lazily materializes it (accepting projected template row id)
+        let week_after_lesson = vault
+            .add_timetable_slot_item(AddTimetableSlotItemInput {
+                week_start_date: "2026-03-11".to_string(), // Wednesday normalizes to Monday 2026-03-09
+                week_row_id: circle_template_row_id.clone(),
+                weekday: 1,
+                item_kind: TimetableItemKind::Lesson,
+                item_id: lesson.summary.id.clone(),
+            })
+            .expect("add lesson to untouched week");
+        assert_eq!(week_after_lesson.week_start_date, "2026-03-09");
+        assert!(week_after_lesson.is_materialized);
+        let materialized_circle_row_id = week_after_lesson.rows[0].id.clone();
+        let materialized_ib_row_id = week_after_lesson.rows[1].id.clone();
+
+        // 2. Append standalone Asset and Asset Group into the SAME Slot -> preserved mixed order
+        vault
+            .add_timetable_slot_item(AddTimetableSlotItemInput {
+                week_start_date: "2026-03-09".to_string(),
+                week_row_id: materialized_circle_row_id.clone(),
+                weekday: 1,
+                item_kind: TimetableItemKind::Asset,
+                item_id: song_asset.id.clone(),
+            })
+            .expect("add asset");
+        let week_after_mix = vault
+            .add_timetable_slot_item(AddTimetableSlotItemInput {
+                week_start_date: "2026-03-09".to_string(),
+                week_row_id: materialized_circle_row_id.clone(),
+                weekday: 1,
+                item_kind: TimetableItemKind::AssetGroup,
+                item_id: group.id.clone(),
+            })
+            .expect("add group");
+
+        let mon_circle = &week_after_mix.rows[0].slots[0];
+        assert_eq!(mon_circle.items.len(), 3);
+        match &mon_circle.items[0].target {
+            TimetableItemTarget::Lesson {
+                lesson: l,
+                prop_count,
+            } => {
+                assert_eq!(l.id, lesson.summary.id);
+                assert_eq!(l.title, "Rainstorm Song");
+                assert_eq!(l.theme_ids, vec![theme.id.clone()]);
+                assert_eq!(*prop_count, 2);
+            }
+            other => panic!("expected Lesson first, got {other:?}"),
+        }
+        match &mon_circle.items[1].target {
+            TimetableItemTarget::Asset { asset: a } => {
+                assert_eq!(a.id, song_asset.id);
+                assert_eq!(a.title, "Hello Chant");
+                assert_eq!(a.theme_ids, vec![theme.id.clone()]);
+            }
+            other => panic!("expected Asset second, got {other:?}"),
+        }
+        match &mon_circle.items[2].target {
+            TimetableItemTarget::AssetGroup { group: g } => {
+                assert_eq!(g.id, group.id);
+                assert_eq!(g.title, "Rain Craft Kit");
+                assert_eq!(g.assets.len(), 2);
+                assert_eq!(g.theme_ids, vec![theme.id.clone()]);
+            }
+            other => panic!("expected AssetGroup third, got {other:?}"),
+        }
+
+        // 3. Placing into a "no plan needed" Slot (Tuesday P.E.) succeeds with zero blocking,
+        //    and reusing the same Lesson / Asset / Asset Group across Slots & weeks does not duplicate Vault records
+        let week_after_pe = vault
+            .add_timetable_slot_item(AddTimetableSlotItemInput {
+                week_start_date: "2026-03-09".to_string(),
+                week_row_id: materialized_ib_row_id,
+                weekday: 2, // Tuesday P.E. (no_plan_needed = true)
+                item_kind: TimetableItemKind::Lesson,
+                item_id: lesson.summary.id.clone(),
+            })
+            .expect("add lesson to no_plan_needed slot");
+        let tue_pe = &week_after_pe.rows[1].slots[1];
+        assert!(tue_pe.effective_no_plan_needed);
+        assert_eq!(tue_pe.items.len(), 1);
+
+        let next_week = vault
+            .add_timetable_slot_item(AddTimetableSlotItemInput {
+                week_start_date: "2026-03-16".to_string(),
+                week_row_id: ib_template_row_id,
+                weekday: 1,
+                item_kind: TimetableItemKind::Asset,
+                item_id: song_asset.id.clone(),
+            })
+            .expect("reuse asset in next week");
+        assert!(next_week.is_materialized);
+        assert_eq!(next_week.rows[1].slots[0].items.len(), 1);
+
+        // Vault record counts remain unchanged (1 Lesson, 1 standalone Asset + 1 Asset Group = 2 library items)
+        let info = vault.info().expect("vault info");
+        assert_eq!(info.lesson_count, 1);
+        assert_eq!(info.asset_count, 2);
+    }
+
+    #[test]
+    fn update_timetable_slot_freeform_note_lazily_materializes_and_remove_item_preserves_vault_records() {
+        use crate::vault::{CreateLessonInput, CreateTextAssetInput};
+
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault =
+            Vault::create(&dir.path().join("SlotNotesAndRemoveVault")).expect("create vault");
+
+        let template = vault
+            .save_schedule_template(sample_template_input())
+            .expect("save template");
+        let ib_template_row_id = template.rows[1].id.clone();
+
+        // Untouched week -> adding freeform note on "no plan needed" Tuesday P.E. Slot lazily materializes
+        let week_with_note = vault
+            .update_timetable_slot(UpdateTimetableSlotInput {
+                week_start_date: "2026-03-09".to_string(),
+                week_row_id: ib_template_row_id,
+                weekday: 2,
+                freeform_note: Some("  Leo's Birthday  ".to_string()),
+                ..Default::default()
+            })
+            .expect("set freeform note on untouched week");
+
+        assert!(week_with_note.is_materialized);
+        let tue_slot = &week_with_note.rows[1].slots[1];
+        assert_eq!(tue_slot.effective_label.as_deref(), Some("P.E."));
+        assert!(tue_slot.effective_no_plan_needed);
+        assert_eq!(tue_slot.freeform_note.as_deref(), Some("Leo's Birthday"));
+
+        // Omitting freeform_note preserves existing note
+        let row1_id = week_with_note.rows[1].id.clone();
+        let preserved = vault
+            .update_timetable_slot(UpdateTimetableSlotInput {
+                week_start_date: "2026-03-09".to_string(),
+                week_row_id: row1_id.clone(),
+                weekday: 2,
+                ..Default::default()
+            })
+            .expect("noop update preserves note");
+        assert_eq!(
+            preserved.rows[1].slots[1].freeform_note.as_deref(),
+            Some("Leo's Birthday")
+        );
+
+        // Clearing with whitespace removes freeform_note
+        let cleared = vault
+            .update_timetable_slot(UpdateTimetableSlotInput {
+                week_start_date: "2026-03-09".to_string(),
+                week_row_id: row1_id.clone(),
+                weekday: 2,
+                freeform_note: Some("   ".to_string()),
+                ..Default::default()
+            })
+            .expect("clear freeform note");
+        assert_eq!(cleared.rows[1].slots[1].freeform_note, None);
+
+        // Place a Lesson and Asset, remove only the Lesson placement -> Lesson stays in Vault
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Morning Welcome".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson");
+        let asset = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Birthday Chant".to_string(),
+                ..Default::default()
+            })
+            .expect("create asset");
+
+        vault
+            .add_timetable_slot_item(AddTimetableSlotItemInput {
+                week_start_date: "2026-03-09".to_string(),
+                week_row_id: row1_id.clone(),
+                weekday: 2,
+                item_kind: TimetableItemKind::Lesson,
+                item_id: lesson.summary.id.clone(),
+            })
+            .expect("add lesson");
+        let week_two = vault
+            .add_timetable_slot_item(AddTimetableSlotItemInput {
+                week_start_date: "2026-03-09".to_string(),
+                week_row_id: row1_id,
+                weekday: 2,
+                item_kind: TimetableItemKind::Asset,
+                item_id: asset.id.clone(),
+            })
+            .expect("add asset");
+
+        let lesson_placement_id = week_two.rows[1].slots[1].items[0].id.clone();
+        vault
+            .remove_timetable_item(&lesson_placement_id)
+            .expect("remove lesson placement");
+
+        let after_remove = vault
+            .get_timetable_week("2026-03-09")
+            .expect("reload week");
+        assert_eq!(after_remove.rows[1].slots[1].items.len(), 1);
+        assert!(matches!(
+            &after_remove.rows[1].slots[1].items[0].target,
+            TimetableItemTarget::Asset { asset: a } if a.id == asset.id
+        ));
+
+        // Underlying Lesson still exists in Vault
+        let still_exists = vault
+            .get_lesson(&lesson.summary.id)
+            .expect("lesson remains in vault");
+        assert_eq!(still_exists.summary.title, "Morning Welcome");
+
+        // Removing nonexistent placement fails with NotFound
+        let err = vault
+            .remove_timetable_item("nonexistent-placement")
+            .expect_err("missing placement should fail");
+        assert!(matches!(err, VaultError::NotFound(_)));
+    }
+
+    #[test]
+    fn deleting_or_ungrouping_vault_entities_cascades_slot_cleanup_and_grouping_standalone_asset_keeps_placement_valid() {
+        use crate::vault::{CreateAssetGroupInput, CreateLessonInput, CreateTextAssetInput};
+
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault =
+            Vault::create(&dir.path().join("SlotCascadeVault")).expect("create vault");
+
+        let template = vault
+            .save_schedule_template(sample_template_input())
+            .expect("save template");
+        let row0_id = template.rows[0].id.clone();
+
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Doomed Lesson".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson");
+        let doomed_asset = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Doomed Song".to_string(),
+                ..Default::default()
+            })
+            .expect("create doomed asset");
+        let movable_asset = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Standalone Story".to_string(),
+                ..Default::default()
+            })
+            .expect("create movable asset");
+        let group_to_delete = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Deleted Group".to_string()),
+                asset_ids: vec![],
+                theme_ids: vec![],
+                tag_names: vec![],
+            })
+            .expect("create group to delete");
+        let group_to_ungroup = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Ungrouped Kit".to_string()),
+                asset_ids: vec![],
+                theme_ids: vec![],
+                tag_names: vec![],
+            })
+            .expect("create group to ungroup");
+        let target_group = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Destination Group".to_string()),
+                asset_ids: vec![],
+                theme_ids: vec![],
+                tag_names: vec![],
+            })
+            .expect("create destination group");
+
+        // Place across two different weeks
+        for week in ["2026-03-09", "2026-03-16"] {
+            vault
+                .add_timetable_slot_item(AddTimetableSlotItemInput {
+                    week_start_date: week.to_string(),
+                    week_row_id: row0_id.clone(),
+                    weekday: 1,
+                    item_kind: TimetableItemKind::Lesson,
+                    item_id: lesson.summary.id.clone(),
+                })
+                .expect("place lesson");
+            vault
+                .add_timetable_slot_item(AddTimetableSlotItemInput {
+                    week_start_date: week.to_string(),
+                    week_row_id: row0_id.clone(),
+                    weekday: 1,
+                    item_kind: TimetableItemKind::Asset,
+                    item_id: doomed_asset.id.clone(),
+                })
+                .expect("place doomed asset");
+            vault
+                .add_timetable_slot_item(AddTimetableSlotItemInput {
+                    week_start_date: week.to_string(),
+                    week_row_id: row0_id.clone(),
+                    weekday: 1,
+                    item_kind: TimetableItemKind::AssetGroup,
+                    item_id: group_to_delete.id.clone(),
+                })
+                .expect("place deleted group");
+            vault
+                .add_timetable_slot_item(AddTimetableSlotItemInput {
+                    week_start_date: week.to_string(),
+                    week_row_id: row0_id.clone(),
+                    weekday: 1,
+                    item_kind: TimetableItemKind::AssetGroup,
+                    item_id: group_to_ungroup.id.clone(),
+                })
+                .expect("place ungrouped group");
+            vault
+                .add_timetable_slot_item(AddTimetableSlotItemInput {
+                    week_start_date: week.to_string(),
+                    week_row_id: row0_id.clone(),
+                    weekday: 1,
+                    item_kind: TimetableItemKind::Asset,
+                    item_id: movable_asset.id.clone(),
+                })
+                .expect("place movable asset");
+        }
+
+        // Delete Lesson, delete Asset, delete Asset Group, ungroup Asset Group
+        vault
+            .delete_lesson(&lesson.summary.id)
+            .expect("delete lesson");
+        vault
+            .delete_asset(&doomed_asset.id)
+            .expect("delete asset");
+        vault
+            .delete_asset_group(&group_to_delete.id, false)
+            .expect("delete asset group");
+        vault
+            .ungroup_asset_group(&group_to_ungroup.id)
+            .expect("ungroup asset group");
+
+        // Move standalone Asset into Destination Group
+        vault
+            .add_assets_to_group(&target_group.id, &[movable_asset.id.clone()])
+            .expect("move standalone asset into group");
+
+        // Both weeks should contain ONLY the movable_asset placement, cleanly hydrated with its new group_id
+        for week_iso in ["2026-03-09", "2026-03-16"] {
+            let week = vault.get_timetable_week(week_iso).expect("load week");
+            let items = &week.rows[0].slots[0].items;
+            assert_eq!(items.len(), 1, "expected only movable asset in {week_iso}");
+            match &items[0].target {
+                TimetableItemTarget::Asset { asset } => {
+                    assert_eq!(asset.id, movable_asset.id);
+                    assert_eq!(asset.group_id.as_deref(), Some(target_group.id.as_str()));
+                }
+                other => panic!("expected Asset, got {other:?}"),
+            }
+        }
+
+        // Verify zero ghost rows remain in SQLite
+        let raw_count: i64 = vault
+            .conn()
+            .query_row("SELECT COUNT(*) FROM timetable_slot_items", [], |r| r.get(0))
+            .expect("count raw slot items");
+        assert_eq!(raw_count, 2);
+    }
+
+    #[test]
+    fn get_timetable_library_items_searches_and_filters_lessons_standalone_assets_and_groups() {
+        use crate::vault::{
+            CreateAssetGroupInput, CreateLessonInput, CreateTextAssetInput, CreateThemeInput,
+        };
+
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault =
+            Vault::create(&dir.path().join("TimetablePickerVault")).expect("create vault");
+
+        let weather = vault
+            .create_theme(CreateThemeInput {
+                name: "Weather".to_string(),
+                icon: "sun".to_string(),
+                color: "sky".to_string(),
+            })
+            .expect("create weather theme");
+        let music = vault
+            .create_theme(CreateThemeInput {
+                name: "Music".to_string(),
+                icon: "music".to_string(),
+                color: "violet".to_string(),
+            })
+            .expect("create music theme");
+
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Rainy Day Circle".to_string(),
+                theme_ids: vec![weather.id.clone()],
+            })
+            .expect("create lesson");
+        vault
+            .attach_tag_to_lesson(&lesson.summary.id, "Songs")
+            .expect("attach tag to lesson");
+        vault
+            .add_prop(&lesson.summary.id, "Umbrella")
+            .expect("add prop");
+
+        let standalone_asset = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Sunny Greeting Chant".to_string(),
+                theme_ids: Some(vec![music.id.clone()]),
+                tag_names: vec!["Songs".to_string()],
+                ..Default::default()
+            })
+            .expect("create standalone asset");
+
+        let grouped_member = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Cloud Template Page 1".to_string(),
+                ..Default::default()
+            })
+            .expect("create grouped member");
+
+        let group = vault
+            .create_asset_group(CreateAssetGroupInput {
+                title: Some("Rain Craft Bundle".to_string()),
+                asset_ids: vec![grouped_member.id.clone()],
+                theme_ids: vec![weather.id.clone()],
+                tag_names: vec!["Crafts".to_string()],
+            })
+            .expect("create group");
+
+        let songs_tag_id = standalone_asset.tags[0].id.clone();
+
+        // Unfiltered returns Lesson (with prop_count=1), standalone Asset, and Asset Group — NOT grouped member
+        let all = vault
+            .get_timetable_library_items(TimetableLibraryInput::default())
+            .expect("all items");
+        assert_eq!(all.items.len(), 3);
+        assert!(all.items.iter().any(|item| matches!(
+            item,
+            TimetableItemTarget::Lesson { lesson: l, prop_count: 1 } if l.id == lesson.summary.id
+        )));
+        assert!(all.items.iter().any(|item| matches!(
+            item,
+            TimetableItemTarget::Asset { asset: a } if a.id == standalone_asset.id
+        )));
+        assert!(all.items.iter().any(|item| matches!(
+            item,
+            TimetableItemTarget::AssetGroup { group: g } if g.id == group.id && g.assets.len() == 1
+        )));
+
+        // Filter by item_kind
+        let only_assets = vault
+            .get_timetable_library_items(TimetableLibraryInput {
+                item_kind: Some(TimetableItemKind::Asset),
+                ..Default::default()
+            })
+            .expect("only assets");
+        assert_eq!(only_assets.items.len(), 1);
+
+        // Filter by theme_id
+        let weather_items = vault
+            .get_timetable_library_items(TimetableLibraryInput {
+                theme_id: Some(weather.id.clone()),
+                ..Default::default()
+            })
+            .expect("weather items");
+        assert_eq!(weather_items.items.len(), 2); // Rainy Day Circle + Rain Craft Bundle
+
+        // Filter by tag_id
+        let songs_items = vault
+            .get_timetable_library_items(TimetableLibraryInput {
+                tag_id: Some(songs_tag_id),
+                ..Default::default()
+            })
+            .expect("songs items");
+        assert_eq!(songs_items.items.len(), 2); // Rainy Day Circle + Sunny Greeting Chant
+
+        // Search text across Lessons, standalone Assets, and Asset Groups
+        let rain_search = vault
+            .get_timetable_library_items(TimetableLibraryInput {
+                search_query: Some("Rain".to_string()),
+                ..Default::default()
+            })
+            .expect("search rain");
+        assert_eq!(rain_search.items.len(), 2);
     }
 }

@@ -461,6 +461,35 @@ impl Vault {
             .expect("single AssetGroupBaseRow hydrates to one AssetGroup"))
     }
 
+    pub(super) fn get_asset_groups_by_ids(
+        &self,
+        group_ids: &[String],
+    ) -> Result<HashMap<String, AssetGroup>, VaultError> {
+        let unique_ids = dedup_ids(group_ids);
+        if unique_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let mut base_rows = Vec::with_capacity(unique_ids.len());
+        for chunk in unique_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+            let placeholders = sql_placeholders(chunk.len());
+            let sql = format!(
+                "SELECT id, title, notes_markdown, cover_asset_id, created_at, updated_at
+                 FROM asset_groups
+                 WHERE id IN ({placeholders})"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows =
+                stmt.query_map(params_from_iter(chunk.iter()), AssetGroupBaseRow::from_row)?;
+            for row in rows {
+                base_rows.push(row?);
+            }
+        }
+
+        let hydrated = self.hydrate_asset_groups_batch(base_rows, None)?;
+        Ok(hydrated.into_iter().map(|g| (g.id.clone(), g)).collect())
+    }
+
     pub fn create_asset_group(
         &mut self,
         input: CreateAssetGroupInput,

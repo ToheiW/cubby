@@ -1,0 +1,439 @@
+use std::collections::HashMap;
+
+use chrono::Utc;
+use rusqlite::{params, OptionalExtension, Transaction};
+use uuid::Uuid;
+
+use super::weeks::ensure_week_materialized_in_tx;
+use super::{
+    format_iso_date, normalize_optional_text, normalize_week_start_date, validate_time_hhmm,
+    validate_weekday, AddTimetableSlotItemInput, TimetableItemKind, TimetableItemTarget,
+    TimetablePlacedItem, TimetableWeek, UpdateTimetableSlotInput,
+};
+use crate::vault::{LessonSummary, Vault, VaultError};
+
+struct RawSlotItemRow {
+    id: String,
+    week_row_id: String,
+    weekday: u8,
+    item_kind: TimetableItemKind,
+    lesson_id: Option<String>,
+    asset_id: Option<String>,
+    asset_group_id: Option<String>,
+    sort_order: i64,
+}
+
+pub(super) fn load_slot_items_by_slot(
+    vault: &Vault,
+    week_start_iso: &str,
+) -> Result<HashMap<(String, u8), Vec<TimetablePlacedItem>>, VaultError> {
+    let raw_rows: Vec<RawSlotItemRow> = {
+        let mut stmt = vault.conn.prepare(
+            "SELECT id, week_row_id, weekday, item_kind, lesson_id, asset_id, asset_group_id, sort_order
+             FROM timetable_slot_items
+             WHERE week_start_date = ?1
+             ORDER BY sort_order ASC, created_at ASC, id ASC",
+        )?;
+        let mapped = stmt.query_map(params![week_start_iso], |row| {
+            let id: String = row.get(0)?;
+            let week_row_id: String = row.get(1)?;
+            let weekday: u8 = row.get(2)?;
+            let kind_str: String = row.get(3)?;
+            let lesson_id: Option<String> = row.get(4)?;
+            let asset_id: Option<String> = row.get(5)?;
+            let asset_group_id: Option<String> = row.get(6)?;
+            let sort_order: i64 = row.get(7)?;
+            Ok((
+                id,
+                week_row_id,
+                weekday,
+                kind_str,
+                lesson_id,
+                asset_id,
+                asset_group_id,
+                sort_order,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for entry in mapped {
+            let (id, week_row_id, weekday, kind_str, lesson_id, asset_id, asset_group_id, sort_order) =
+                entry?;
+            out.push(RawSlotItemRow {
+                id,
+                week_row_id,
+                weekday,
+                item_kind: TimetableItemKind::from_db_str(&kind_str)?,
+                lesson_id,
+                asset_id,
+                asset_group_id,
+                sort_order,
+            });
+        }
+        out
+    };
+
+    if raw_rows.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let mut lesson_ids = Vec::new();
+    let mut asset_ids = Vec::new();
+    let mut group_ids = Vec::new();
+    for row in &raw_rows {
+        match row.item_kind {
+            TimetableItemKind::Lesson => {
+                if let Some(id) = &row.lesson_id {
+                    lesson_ids.push(id.clone());
+                }
+            }
+            TimetableItemKind::Asset => {
+                if let Some(id) = &row.asset_id {
+                    asset_ids.push(id.clone());
+                }
+            }
+            TimetableItemKind::AssetGroup => {
+                if let Some(id) = &row.asset_group_id {
+                    group_ids.push(id.clone());
+                }
+            }
+        }
+    }
+
+    let lessons_by_id: HashMap<String, LessonSummary> = vault
+        .get_lesson_summaries_by_ids(&lesson_ids)?
+        .into_iter()
+        .map(|l| (l.id.clone(), l))
+        .collect();
+    let lesson_id_refs: Vec<&str> = lessons_by_id.keys().map(String::as_str).collect();
+    let prop_counts_by_lesson = vault.list_lessons_prop_counts_batch(&lesson_id_refs)?;
+    let assets_by_id = vault.get_assets_by_ids(&asset_ids)?;
+    let groups_by_id = vault.get_asset_groups_by_ids(&group_ids)?;
+
+    let mut by_slot: HashMap<(String, u8), Vec<TimetablePlacedItem>> = HashMap::new();
+    for row in raw_rows {
+        let target = match row.item_kind {
+            TimetableItemKind::Lesson => {
+                let Some(lesson_id) = row.lesson_id.as_deref() else {
+                    continue;
+                };
+                let Some(lesson) = lessons_by_id.get(lesson_id).cloned() else {
+                    continue;
+                };
+                let prop_count = prop_counts_by_lesson.get(lesson_id).copied().unwrap_or(0);
+                TimetableItemTarget::Lesson { lesson, prop_count }
+            }
+            TimetableItemKind::Asset => {
+                let Some(asset_id) = row.asset_id.as_deref() else {
+                    continue;
+                };
+                let Some(asset) = assets_by_id.get(asset_id).cloned() else {
+                    continue;
+                };
+                TimetableItemTarget::Asset { asset }
+            }
+            TimetableItemKind::AssetGroup => {
+                let Some(group_id) = row.asset_group_id.as_deref() else {
+                    continue;
+                };
+                let Some(group) = groups_by_id.get(group_id).cloned() else {
+                    continue;
+                };
+                TimetableItemTarget::AssetGroup { group }
+            }
+        };
+
+        by_slot
+            .entry((row.week_row_id, row.weekday))
+            .or_default()
+            .push(TimetablePlacedItem {
+                id: row.id,
+                sort_order: row.sort_order,
+                target,
+            });
+    }
+
+    Ok(by_slot)
+}
+
+pub(super) fn resolve_week_row_id_in_tx(
+    tx: &Transaction<'_>,
+    week_start_iso: &str,
+    requested_row_id: &str,
+) -> Result<String, VaultError> {
+    let exact: Option<String> = tx
+        .query_row(
+            "SELECT id FROM timetable_week_rows WHERE week_start_date = ?1 AND id = ?2",
+            params![week_start_iso, requested_row_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(id) = exact {
+        return Ok(id);
+    }
+
+    let by_source: Option<String> = tx
+        .query_row(
+            "SELECT id FROM timetable_week_rows WHERE week_start_date = ?1 AND source_template_row_id = ?2",
+            params![week_start_iso, requested_row_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    by_source.ok_or_else(|| {
+        VaultError::NotFound(format!(
+            "Timetable week row not found in week {week_start_iso}: {requested_row_id}"
+        ))
+    })
+}
+
+pub(super) fn ensure_week_day_exists_in_tx(
+    tx: &Transaction<'_>,
+    week_start_iso: &str,
+    weekday: u8,
+) -> Result<(), VaultError> {
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM timetable_week_days WHERE week_start_date = ?1 AND weekday = ?2)",
+        params![week_start_iso, weekday],
+        |row| row.get::<_, i64>(0).map(|v| v != 0),
+    )?;
+    if exists {
+        Ok(())
+    } else {
+        Err(VaultError::NotFound(format!(
+            "Weekday {weekday} is not active in Timetable week {week_start_iso}"
+        )))
+    }
+}
+
+pub(super) fn ensure_item_target_exists_in_tx(
+    tx: &Transaction<'_>,
+    item_kind: TimetableItemKind,
+    item_id: &str,
+) -> Result<(), VaultError> {
+    let sql = match item_kind {
+        TimetableItemKind::Lesson => "SELECT EXISTS(SELECT 1 FROM lessons WHERE id = ?1)",
+        TimetableItemKind::Asset => "SELECT EXISTS(SELECT 1 FROM assets WHERE id = ?1)",
+        TimetableItemKind::AssetGroup => "SELECT EXISTS(SELECT 1 FROM asset_groups WHERE id = ?1)",
+    };
+    let exists: bool = tx.query_row(sql, params![item_id], |row| {
+        row.get::<_, i64>(0).map(|v| v != 0)
+    })?;
+    if exists {
+        Ok(())
+    } else {
+        let label = match item_kind {
+            TimetableItemKind::Lesson => "Lesson",
+            TimetableItemKind::Asset => "Asset",
+            TimetableItemKind::AssetGroup => "Asset Group",
+        };
+        Err(VaultError::NotFound(format!("{label} not found: {item_id}")))
+    }
+}
+
+impl Vault {
+    pub fn add_timetable_slot_item(
+        &mut self,
+        input: AddTimetableSlotItemInput,
+    ) -> Result<TimetableWeek, VaultError> {
+        let monday = normalize_week_start_date(&input.week_start_date)?;
+        let week_start_iso = format_iso_date(monday);
+        let weekday = validate_weekday(input.weekday)?;
+        let now = Utc::now().to_rfc3339();
+        let placement_id = Uuid::new_v4().to_string();
+
+        let tx = self.conn.transaction()?;
+        ensure_item_target_exists_in_tx(&tx, input.item_kind, &input.item_id)?;
+        ensure_week_materialized_in_tx(&tx, &week_start_iso)?;
+        let resolved_row_id =
+            resolve_week_row_id_in_tx(&tx, &week_start_iso, &input.week_row_id)?;
+        ensure_week_day_exists_in_tx(&tx, &week_start_iso, weekday)?;
+
+        let next_sort_order: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(sort_order) + 1, 0)
+             FROM timetable_slot_items
+             WHERE week_start_date = ?1 AND week_row_id = ?2 AND weekday = ?3",
+            params![week_start_iso, resolved_row_id, weekday],
+            |row| row.get(0),
+        )?;
+
+        let (lesson_id, asset_id, asset_group_id) = match input.item_kind {
+            TimetableItemKind::Lesson => (Some(input.item_id.as_str()), None, None),
+            TimetableItemKind::Asset => (None, Some(input.item_id.as_str()), None),
+            TimetableItemKind::AssetGroup => (None, None, Some(input.item_id.as_str())),
+        };
+
+        tx.execute(
+            "INSERT INTO timetable_slot_items
+             (id, week_start_date, week_row_id, weekday, item_kind, lesson_id, asset_id, asset_group_id, sort_order, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                placement_id,
+                week_start_iso,
+                resolved_row_id,
+                weekday,
+                input.item_kind.as_db_str(),
+                lesson_id,
+                asset_id,
+                asset_group_id,
+                next_sort_order,
+                now
+            ],
+        )?;
+
+        tx.execute(
+            "UPDATE timetable_weeks SET updated_at = ?1 WHERE week_start_date = ?2",
+            params![now, week_start_iso],
+        )?;
+
+        tx.commit()?;
+        self.get_timetable_week(&week_start_iso)
+    }
+
+    pub fn remove_timetable_item(&mut self, placement_id: &str) -> Result<(), VaultError> {
+        let now = Utc::now().to_rfc3339();
+        let tx = self.conn.transaction()?;
+
+        let slot_week: Option<String> = tx
+            .query_row(
+                "SELECT week_start_date FROM timetable_slot_items WHERE id = ?1",
+                params![placement_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        let affected_week = if let Some(week) = slot_week {
+            tx.execute(
+                "DELETE FROM timetable_slot_items WHERE id = ?1",
+                params![placement_id],
+            )?;
+            week
+        } else {
+            let tray_week: Option<String> = tx
+                .query_row(
+                    "SELECT week_start_date FROM timetable_unscheduled_items WHERE id = ?1",
+                    params![placement_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(week) = tray_week else {
+                return Err(VaultError::NotFound(format!(
+                    "Timetable placement not found: {placement_id}"
+                )));
+            };
+            tx.execute(
+                "DELETE FROM timetable_unscheduled_items WHERE id = ?1",
+                params![placement_id],
+            )?;
+            week
+        };
+
+        tx.execute(
+            "UPDATE timetable_weeks SET updated_at = ?1 WHERE week_start_date = ?2",
+            params![now, affected_week],
+        )?;
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn update_timetable_slot(
+        &mut self,
+        input: UpdateTimetableSlotInput,
+    ) -> Result<TimetableWeek, VaultError> {
+        let monday = normalize_week_start_date(&input.week_start_date)?;
+        let week_start_iso = format_iso_date(monday);
+        let weekday = validate_weekday(input.weekday)?;
+        let validated_time_override = match input.time_override {
+            Some(raw) => match normalize_optional_text(Some(raw)) {
+                Some(t) => Some(Some(validate_time_hhmm(&t, "Slot time override")?)),
+                None => Some(None),
+            },
+            None => None,
+        };
+        let now = Utc::now().to_rfc3339();
+
+        let tx = self.conn.transaction()?;
+        ensure_week_materialized_in_tx(&tx, &week_start_iso)?;
+        let resolved_row_id =
+            resolve_week_row_id_in_tx(&tx, &week_start_iso, &input.week_row_id)?;
+        ensure_week_day_exists_in_tx(&tx, &week_start_iso, weekday)?;
+
+        let existing: Option<(
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            i64,
+            Option<i64>,
+            Option<String>,
+        )> = tx
+            .query_row(
+                "SELECT base_label, label_override, time_override, base_no_plan_needed, no_plan_needed_override, freeform_note
+                 FROM timetable_week_slots
+                 WHERE week_row_id = ?1 AND weekday = ?2",
+                params![resolved_row_id, weekday],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+
+        let (
+            base_label,
+            mut label_override,
+            mut time_override,
+            base_no_plan_needed,
+            mut no_plan_needed_override,
+            mut freeform_note,
+        ) = existing.unwrap_or((None, None, None, 0, None, None));
+
+        if let Some(raw_note) = input.freeform_note {
+            freeform_note = normalize_optional_text(Some(raw_note));
+        }
+        if let Some(raw_label) = input.label_override {
+            label_override = normalize_optional_text(Some(raw_label));
+        }
+        if let Some(next_time) = validated_time_override {
+            time_override = next_time;
+        }
+        if input.clear_no_plan_needed_override {
+            no_plan_needed_override = None;
+        } else if let Some(next_flag) = input.no_plan_needed_override {
+            no_plan_needed_override = Some(i64::from(next_flag));
+        }
+
+        tx.execute(
+            "INSERT INTO timetable_week_slots
+             (week_row_id, weekday, base_label, label_override, time_override, base_no_plan_needed, no_plan_needed_override, freeform_note)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(week_row_id, weekday) DO UPDATE SET
+               label_override = excluded.label_override,
+               time_override = excluded.time_override,
+               no_plan_needed_override = excluded.no_plan_needed_override,
+               freeform_note = excluded.freeform_note",
+            params![
+                resolved_row_id,
+                weekday,
+                base_label,
+                label_override,
+                time_override,
+                base_no_plan_needed,
+                no_plan_needed_override,
+                freeform_note
+            ],
+        )?;
+
+        tx.execute(
+            "UPDATE timetable_weeks SET updated_at = ?1 WHERE week_start_date = ?2",
+            params![now, week_start_iso],
+        )?;
+
+        tx.commit()?;
+        self.get_timetable_week(&week_start_iso)
+    }
+}

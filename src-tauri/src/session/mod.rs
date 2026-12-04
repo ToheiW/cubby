@@ -93,6 +93,9 @@ impl VaultSession {
             VaultQuery::GetAssetPickerItems { input } => self
                 .with_vault(|vault| vault.get_asset_picker_items(input))
                 .map(|data| VaultQueryReply::GetAssetPickerItems { data }),
+            VaultQuery::GetTimetableLibraryItems { input } => self
+                .with_vault(|vault| vault.get_timetable_library_items(input))
+                .map(|data| VaultQueryReply::GetTimetableLibraryItems { data }),
         }
     }
 
@@ -282,6 +285,15 @@ impl VaultSession {
             VaultMutation::SetTimetableWeekNote { input } => self
                 .with_vault_mut(|vault| vault.set_timetable_week_note(input))
                 .map(|data| VaultMutationReply::SetTimetableWeekNote { data }),
+            VaultMutation::AddTimetableSlotItem { input } => self
+                .with_vault_mut(|vault| vault.add_timetable_slot_item(input))
+                .map(|data| VaultMutationReply::AddTimetableSlotItem { data }),
+            VaultMutation::RemoveTimetableItem { placement_id } => self
+                .with_vault_mut(|vault| vault.remove_timetable_item(&placement_id))
+                .map(|data| VaultMutationReply::RemoveTimetableItem { data }),
+            VaultMutation::UpdateTimetableSlot { input } => self
+                .with_vault_mut(|vault| vault.update_timetable_slot(input))
+                .map(|data| VaultMutationReply::UpdateTimetableSlot { data }),
         }
     }
 
@@ -1579,5 +1591,106 @@ mod tests {
             Some("Show & Tell")
         );
         assert!(timetable.week.rows[0].slots[4].effective_no_plan_needed);
+
+        // Slice 2: Slot scheduling, freeform note, picker query, removal, and snapshot reconciliation
+        let lesson = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateLesson {
+                input: CreateLessonInput {
+                    title: "Welcome Circle".to_string(),
+                    theme_ids: vec![],
+                },
+            }))
+            .expect("create lesson")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateLesson { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+
+        let library = match session
+            .execute(VaultRequest::Query(VaultQuery::GetTimetableLibraryItems {
+                input: crate::vault::TimetableLibraryInput {
+                    search_query: Some("Welcome".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("query timetable library")
+        {
+            VaultReply::Query(VaultQueryReply::GetTimetableLibraryItems { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert_eq!(library.items.len(), 1);
+
+        let row_id = timetable.week.rows[0].id.clone();
+        let after_add = match session
+            .execute(VaultRequest::Mutate(VaultMutation::AddTimetableSlotItem {
+                input: crate::vault::AddTimetableSlotItemInput {
+                    week_start_date: "2026-03-09".to_string(),
+                    week_row_id: row_id.clone(),
+                    weekday: 5,
+                    item_kind: crate::vault::TimetableItemKind::Lesson,
+                    item_id: lesson.summary.id.clone(),
+                },
+            }))
+            .expect("add slot item")
+        {
+            VaultReply::Mutate(VaultMutationReply::AddTimetableSlotItem { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert_eq!(after_add.rows[0].slots[4].items.len(), 1);
+        let placement_id = after_add.rows[0].slots[4].items[0].id.clone();
+
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::UpdateTimetableSlot {
+                input: crate::vault::UpdateTimetableSlotInput {
+                    week_start_date: "2026-03-09".to_string(),
+                    week_row_id: row_id,
+                    weekday: 5,
+                    freeform_note: Some("Leo's Birthday".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("update slot note");
+
+        let snap_after_edit = match session
+            .execute(VaultRequest::Query(VaultQuery::GetVaultSnapshot {
+                input: VaultSnapshotInput {
+                    nav_selection: NavSelection::Timetable,
+                    timetable_week_start: Some("2026-03-09".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("get snapshot after slot edits")
+        {
+            VaultReply::Query(VaultQueryReply::GetVaultSnapshot { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        let slot = &snap_after_edit.timetable.expect("timetable").week.rows[0].slots[4];
+        assert_eq!(slot.items.len(), 1);
+        assert_eq!(slot.freeform_note.as_deref(), Some("Leo's Birthday"));
+
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::RemoveTimetableItem {
+                placement_id,
+            }))
+            .expect("remove placement");
+
+        let snap_after_remove = match session
+            .execute(VaultRequest::Query(VaultQuery::GetVaultSnapshot {
+                input: VaultSnapshotInput {
+                    nav_selection: NavSelection::Timetable,
+                    timetable_week_start: Some("2026-03-09".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("get snapshot after remove")
+        {
+            VaultReply::Query(VaultQueryReply::GetVaultSnapshot { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert!(
+            snap_after_remove.timetable.expect("timetable").week.rows[0].slots[4]
+                .items
+                .is_empty()
+        );
     }
 }

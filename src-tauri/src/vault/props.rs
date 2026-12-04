@@ -107,6 +107,37 @@ impl Vault {
         Ok(by_lesson)
     }
 
+    pub(super) fn list_lessons_prop_counts_batch(
+        &self,
+        lesson_ids: &[&str],
+    ) -> Result<HashMap<String, usize>, VaultError> {
+        if lesson_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let mut counts: HashMap<String, usize> = HashMap::with_capacity(lesson_ids.len());
+        for chunk in lesson_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+            let placeholders = sql_placeholders(chunk.len());
+            let sql = format!(
+                "SELECT lesson_id, COUNT(*)
+                 FROM props
+                 WHERE lesson_id IN ({placeholders})
+                 GROUP BY lesson_id"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(chunk.iter()), |row| {
+                let lesson_id: String = row.get(0)?;
+                let count: i64 = row.get(1)?;
+                Ok((lesson_id, usize::try_from(count).unwrap_or(0)))
+            })?;
+            for row in rows {
+                let (lesson_id, count) = row?;
+                counts.insert(lesson_id, count);
+            }
+        }
+        Ok(counts)
+    }
+
     pub fn add_prop(&self, lesson_id: &str, label: &str) -> Result<PropItem, VaultError> {
         let label = normalize_label(label)?;
         ensure_lesson_exists(&self.conn, lesson_id)?;

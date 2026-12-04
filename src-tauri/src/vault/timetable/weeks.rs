@@ -4,6 +4,7 @@ use chrono::{Duration, NaiveDate, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use uuid::Uuid;
 
+use super::slots::load_slot_items_by_slot;
 use super::template::get_schedule_template_with_conn;
 use super::{
     compute_template_fingerprint, date_for_weekday, format_iso_date, normalize_optional_text,
@@ -47,9 +48,10 @@ fn week_has_content(conn: &Connection, week_start_iso: &str) -> Result<bool, Vau
 }
 
 fn load_timetable_week_with_meta(
-    conn: &Connection,
+    vault: &Vault,
     monday: NaiveDate,
 ) -> Result<(TimetableWeek, Option<String>), VaultError> {
+    let conn = &vault.conn;
     let week_start_iso = format_iso_date(monday);
     let week_meta: Option<(Option<String>, String)> = conn
         .query_row(
@@ -98,6 +100,7 @@ fn load_timetable_week_with_meta(
                             no_plan_needed_override: None,
                             effective_no_plan_needed: slot.no_plan_needed,
                             freeform_note: None,
+                            items: Vec::new(),
                         }
                     })
                     .collect();
@@ -228,6 +231,8 @@ fn load_timetable_week_with_meta(
         }
     }
 
+    let mut items_by_slot = load_slot_items_by_slot(vault, &week_start_iso)?;
+
     let rows: Vec<TimetableWeekRow> = raw_rows
         .into_iter()
         .map(|row| {
@@ -235,6 +240,9 @@ fn load_timetable_week_with_meta(
                 .iter()
                 .map(|day| {
                     let stored = slot_map.remove(&(row.id.clone(), day.weekday));
+                    let items = items_by_slot
+                        .remove(&(row.id.clone(), day.weekday))
+                        .unwrap_or_default();
                     let (
                         base_label,
                         label_override,
@@ -270,6 +278,7 @@ fn load_timetable_week_with_meta(
                         no_plan_needed_override,
                         effective_no_plan_needed,
                         freeform_note,
+                        items,
                     }
                 })
                 .collect();
@@ -368,7 +377,7 @@ pub(in crate::vault::timetable) fn ensure_week_materialized_in_tx(
 impl Vault {
     pub fn get_timetable_week(&self, week_start_date: &str) -> Result<TimetableWeek, VaultError> {
         let monday = normalize_week_start_date(week_start_date)?;
-        let (week, _) = load_timetable_week_with_meta(&self.conn, monday)?;
+        let (week, _) = load_timetable_week_with_meta(self, monday)?;
         Ok(week)
     }
 
@@ -399,7 +408,7 @@ impl Vault {
         let monday = resolve_week_start_date(week_start_date)?;
         let template = get_schedule_template_with_conn(&self.conn)?;
         let current_fingerprint = compute_template_fingerprint(&template);
-        let (week, stored_fingerprint) = load_timetable_week_with_meta(&self.conn, monday)?;
+        let (week, stored_fingerprint) = load_timetable_week_with_meta(self, monday)?;
         let template_differs = week.is_materialized
             && stored_fingerprint.as_deref() != Some(current_fingerprint.as_str());
         let prev_monday_iso = format_iso_date(monday - Duration::days(7));

@@ -3,6 +3,9 @@ import { formatError } from '$lib/store/storeUtils';
 import type {
   SaveScheduleTemplateInput,
   ScheduleTemplate,
+  TimetableItemKind,
+  TimetableItemTarget,
+  TimetableLibraryInput,
   TimetableSnapshot,
   TimetableWeek,
 } from '$lib/types';
@@ -155,5 +158,98 @@ export class TimetableStore {
         this.isSavingWeekNote = false;
       }
     }
+  }
+
+  async addSlotItem(
+    weekRowId: string,
+    weekday: number,
+    itemKind: TimetableItemKind,
+    itemId: string
+  ): Promise<boolean> {
+    this.error = null;
+    const generation = this.deps.getVaultGeneration();
+    const weekStartDate = this.getSnapshotInputWeekStart();
+    try {
+      await this.deps.vault.mutate({
+        op: 'addTimetableSlotItem',
+        input: {
+          weekStartDate,
+          weekRowId,
+          weekday,
+          itemKind,
+          itemId,
+        },
+      });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return false;
+      }
+      await this.deps.syncSnapshot();
+      return true;
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.error = formatError(err);
+      }
+      return false;
+    }
+  }
+
+  async removePlacement(placementId: string): Promise<boolean> {
+    this.error = null;
+    const generation = this.deps.getVaultGeneration();
+    try {
+      await this.deps.vault.mutate({
+        op: 'removeTimetableItem',
+        placementId,
+      });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return false;
+      }
+      await this.deps.syncSnapshot();
+      return true;
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.error = formatError(err);
+      }
+      return false;
+    }
+  }
+
+  async setSlotFreeformNote(
+    weekRowId: string,
+    weekday: number,
+    note: string | null
+  ): Promise<boolean> {
+    this.error = null;
+    const generation = this.deps.getVaultGeneration();
+    const weekStartDate = this.getSnapshotInputWeekStart();
+    try {
+      await this.deps.vault.mutate({
+        op: 'updateTimetableSlot',
+        input: {
+          weekStartDate,
+          weekRowId,
+          weekday,
+          freeformNote: note ?? '',
+        },
+      });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return false;
+      }
+      await this.deps.syncSnapshot();
+      return true;
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.error = formatError(err);
+      }
+      return false;
+    }
+  }
+
+  async queryLibraryItems(input: TimetableLibraryInput = {}): Promise<TimetableItemTarget[]> {
+    const result = await this.deps.vault.query({
+      op: 'getTimetableLibraryItems',
+      input,
+    });
+    return result.items;
   }
 }

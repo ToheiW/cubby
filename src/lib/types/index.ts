@@ -2,6 +2,7 @@ import type { DockFilesDroppedPayload, ListAssetsInput } from '$lib/bindings';
 
 // Domain DTOs & wire input types generated from Rust via `tauri-specta` v2.
 export type {
+  AddTimetableSlotItemInput,
   AddToInboxInput,
   Asset,
   AssetFilterKind,
@@ -42,6 +43,11 @@ export type {
   StartupVaultState,
   Tag,
   Theme,
+  TimetableItemKind,
+  TimetableItemTarget,
+  TimetableLibraryInput,
+  TimetableLibraryResult,
+  TimetablePlacedItem,
   TimetableSlot,
   TimetableSnapshot,
   TimetableWeek,
@@ -51,6 +57,7 @@ export type {
   UpdateAssetInput,
   UpdateLessonInput,
   UpdateThemeInput,
+  UpdateTimetableSlotInput,
   VaultInfo,
   VaultSnapshot,
   VaultSnapshotInput,

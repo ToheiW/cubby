@@ -46,9 +46,11 @@ pub use snapshot::{AssetPickerInput, AssetPickerResult, VaultSnapshot, VaultSnap
 pub use tags::Tag;
 pub use themes::{CreateThemeInput, Theme, UpdateThemeInput};
 pub use timetable::{
-    SaveScheduleTemplateInput, ScheduleTemplate, ScheduleTemplateRow, ScheduleTemplateRowInput,
-    ScheduleTemplateSlot, ScheduleTemplateSlotInput, SetTimetableWeekNoteInput, TimetableSlot,
-    TimetableSnapshot, TimetableWeek, TimetableWeekDay, TimetableWeekRow,
+    AddTimetableSlotItemInput, SaveScheduleTemplateInput, ScheduleTemplate, ScheduleTemplateRow,
+    ScheduleTemplateRowInput, ScheduleTemplateSlot, ScheduleTemplateSlotInput,
+    SetTimetableWeekNoteInput, TimetableItemKind, TimetableItemTarget, TimetableLibraryInput,
+    TimetableLibraryResult, TimetablePlacedItem, TimetableSlot, TimetableSnapshot, TimetableWeek,
+    TimetableWeekDay, TimetableWeekRow, UpdateTimetableSlotInput,
 };
 
 pub const VAULT_DB_FILENAME: &str = "vault.db";

@@ -7,8 +7,16 @@
     Sparkles,
     StickyNote,
   } from 'lucide-svelte';
-  import { useTimetableStore } from '$lib/context/appContext';
-  import type { SaveScheduleTemplateInput, TimetableSlot } from '$lib/types';
+  import {
+    useAssetInspector,
+    useTimetableStore,
+    useVaultStore,
+  } from '$lib/context/appContext';
+  import type {
+    SaveScheduleTemplateInput,
+    TimetableItemTarget,
+    TimetableSlot,
+  } from '$lib/types';
   import {
     formatDayHeaderDate,
     formatTimeRange,
@@ -16,13 +24,18 @@
     getWeekdayMeta,
   } from '$lib/utils/timetableDate';
   import ScheduleTemplateModal from './ScheduleTemplateModal.svelte';
+  import TimetableSlotCard from './TimetableSlotCard.svelte';
 
+  const vaultStore = useVaultStore();
+  const inspector = useAssetInspector();
   const timetable = useTimetableStore();
 
   let noteDraft = $state('');
   let lastSyncedWeekKey = $state<string | null>(null);
+  let openPickerSlotKey = $state<string | null>(null);
 
   const week = $derived(timetable.week);
+  const themesById = $derived(new Map(vaultStore.themes.map((t) => [t.id, t])));
   const visibleRows = $derived((week?.rows ?? []).filter((row) => !row.isHidden));
   const showFirstRunSetup = $derived(
     week !== null && !timetable.hasTemplateRows && visibleRows.length === 0
@@ -36,6 +49,7 @@
     if (syncKey !== lastSyncedWeekKey) {
       noteDraft = serverNote;
       lastSyncedWeekKey = syncKey;
+      openPickerSlotKey = null;
     }
   });
 
@@ -65,6 +79,21 @@
 
   function findSlotForDay(slots: TimetableSlot[], weekday: number): TimetableSlot | null {
     return slots.find((slot) => slot.weekday === weekday) ?? null;
+  }
+
+  function handleInspectItem(target: TimetableItemTarget) {
+    openPickerSlotKey = null;
+    switch (target.itemKind) {
+      case 'lesson':
+        void vaultStore.openLesson(target.lesson.id);
+        break;
+      case 'asset':
+        void inspector.open(target.asset);
+        break;
+      case 'assetGroup':
+        void inspector.openGroup(target.group);
+        break;
+    }
   }
 
   async function handleSaveSchedule(input: SaveScheduleTemplateInput): Promise<boolean> {
@@ -231,10 +260,10 @@
       <!-- Weekly grid -->
       <div
         data-testid="timetable-grid"
-        class="min-w-[680px] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs"
+        class="min-w-[680px] rounded-2xl border border-slate-200 bg-white shadow-2xs"
       >
         <div
-          class="grid border-b border-slate-200 bg-slate-50/90"
+          class="grid overflow-hidden rounded-t-2xl border-b border-slate-200 bg-slate-50/90"
           style:grid-template-columns="116px repeat({week.days.length}, minmax(130px, 1fr))"
         >
           <div
@@ -301,46 +330,34 @@
               </div>
 
               <!-- Day Slots -->
-              {#each week.days as day (day.weekday)}
+              {#each week.days as day, dayIdx (day.weekday)}
                 {@const slot = findSlotForDay(row.slots, day.weekday)}
-                {@const isQuiet = slot?.effectiveNoPlanNeeded ?? false}
-                <div
-                  data-testid="timetable-slot"
-                  data-row-id={row.id}
-                  data-weekday={day.weekday}
-                  data-no-plan-needed={isQuiet ? 'true' : 'false'}
-                  class="min-h-[88px] border-r border-slate-200 p-2.5 last:border-r-0 {isQuiet
-                    ? 'bg-slate-50/80'
-                    : 'bg-white'}"
-                >
-                  <div
-                    class="flex h-full flex-col rounded-xl border px-2.5 py-2 {isQuiet
-                      ? 'border-dashed border-slate-200 bg-slate-100/50 text-slate-400'
-                      : 'border-slate-200/80 bg-white text-slate-800'}"
-                  >
-                    <div class="flex items-start justify-between gap-1.5">
-                      {#if slot?.effectiveLabel}
-                        <span
-                          class="text-xs font-semibold leading-snug {isQuiet
-                            ? 'text-slate-400'
-                            : 'text-slate-800'}"
-                        >
-                          {slot.effectiveLabel}
-                        </span>
-                      {:else}
-                        <span class="text-[11px] italic text-slate-300">Open Slot</span>
-                      {/if}
-                    </div>
-
-                    {#if isQuiet}
-                      <span
-                        class="mt-auto pt-2 text-[10px] font-medium tracking-wide text-slate-400"
-                      >
-                        No plan needed
-                      </span>
-                    {/if}
-                  </div>
-                </div>
+                {@const slotKey = `${row.id}:${day.weekday}`}
+                <TimetableSlotCard
+                  {row}
+                  {day}
+                  {slot}
+                  {themesById}
+                  isPickerOpen={openPickerSlotKey === slotKey}
+                  alignPickerRight={week.days.length > 2 && dayIdx >= week.days.length - 1}
+                  onOpenPicker={() => (openPickerSlotKey = slotKey)}
+                  onClosePicker={() => {
+                    if (openPickerSlotKey === slotKey) {
+                      openPickerSlotKey = null;
+                    }
+                  }}
+                  onAddItem={async (itemKind, itemId) => {
+                    await timetable.addSlotItem(row.id, day.weekday, itemKind, itemId);
+                  }}
+                  onRemoveItem={async (placementId) => {
+                    await timetable.removePlacement(placementId);
+                  }}
+                  onInspectItem={handleInspectItem}
+                  onSaveNote={async (note) => {
+                    await timetable.setSlotFreeformNote(row.id, day.weekday, note);
+                  }}
+                  queryLibraryItems={(input) => timetable.queryLibraryItems(input)}
+                />
               {/each}
             </div>
           {/each}

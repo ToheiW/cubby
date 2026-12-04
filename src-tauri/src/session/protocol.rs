@@ -2,13 +2,14 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::vault::{
-    AddToInboxInput, Asset, AssetGroup, BulkUpdateAssetMetadataInput, BundleExportResult,
-    CreateAssetGroupInput, CreateLessonFromAssetsInput, CreateLessonInput, CreateTextAssetInput,
-    CreateThemeInput, FileInboxItemsInput, FileInboxItemsResult, ImportAssetsResult,
-    ImportFileAssetsInput, InboxIntakeResult, LessonDetail, LessonSummary, ListAssetsInput,
-    ListLessonsInput, PropItem, SaveScheduleTemplateInput, ScheduleTemplate,
-    SetTimetableWeekNoteInput, Theme, TimetableWeek, UpdateAssetGroupInput, UpdateAssetInput,
-    UpdateLessonInput, UpdateThemeInput, VaultInfo,
+    AddTimetableSlotItemInput, AddToInboxInput, Asset, AssetGroup, BulkUpdateAssetMetadataInput,
+    BundleExportResult, CreateAssetGroupInput, CreateLessonFromAssetsInput, CreateLessonInput,
+    CreateTextAssetInput, CreateThemeInput, FileInboxItemsInput, FileInboxItemsResult,
+    ImportAssetsResult, ImportFileAssetsInput, InboxIntakeResult, LessonDetail, LessonSummary,
+    ListAssetsInput, ListLessonsInput, PropItem, SaveScheduleTemplateInput, ScheduleTemplate,
+    SetTimetableWeekNoteInput, Theme, TimetableLibraryInput, TimetableLibraryResult, TimetableWeek,
+    UpdateAssetGroupInput, UpdateAssetInput, UpdateLessonInput, UpdateThemeInput,
+    UpdateTimetableSlotInput, VaultInfo,
 };
 pub use crate::vault::{
     AssetPickerInput, AssetPickerResult, VaultSnapshot, VaultSnapshotInput,
@@ -119,6 +120,12 @@ pub enum VaultQuery {
         #[specta(optional)]
         input: AssetPickerInput,
     },
+    #[serde(rename_all = "camelCase")]
+    GetTimetableLibraryItems {
+        #[serde(default)]
+        #[specta(optional)]
+        input: TimetableLibraryInput,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -147,6 +154,10 @@ pub enum VaultQueryReply {
     #[serde(rename_all = "camelCase")]
     GetAssetPickerItems {
         data: AssetPickerResult,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetTimetableLibraryItems {
+        data: TimetableLibraryResult,
     },
 }
 
@@ -373,7 +384,7 @@ pub enum VaultMutation {
         relative_paths: Vec<String>,
     },
 
-    // Timetable (2)
+    // Timetable (5)
     #[serde(rename_all = "camelCase")]
     SaveScheduleTemplate {
         input: SaveScheduleTemplateInput,
@@ -381,6 +392,18 @@ pub enum VaultMutation {
     #[serde(rename_all = "camelCase")]
     SetTimetableWeekNote {
         input: SetTimetableWeekNoteInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    AddTimetableSlotItem {
+        input: AddTimetableSlotItemInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    RemoveTimetableItem {
+        placement_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateTimetableSlot {
+        input: UpdateTimetableSlotInput,
     },
 }
 
@@ -579,13 +602,25 @@ pub enum VaultMutationReply {
         data: usize,
     },
 
-    // Timetable (2)
+    // Timetable (5)
     #[serde(rename_all = "camelCase")]
     SaveScheduleTemplate {
         data: ScheduleTemplate,
     },
     #[serde(rename_all = "camelCase")]
     SetTimetableWeekNote {
+        data: TimetableWeek,
+    },
+    #[serde(rename_all = "camelCase")]
+    AddTimetableSlotItem {
+        data: TimetableWeek,
+    },
+    #[serde(rename_all = "camelCase")]
+    RemoveTimetableItem {
+        data: (),
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateTimetableSlot {
         data: TimetableWeek,
     },
 }
