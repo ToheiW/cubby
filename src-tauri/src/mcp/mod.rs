@@ -1,4 +1,5 @@
 pub mod cli;
+pub mod lessons;
 pub mod overview;
 pub mod prompts;
 pub mod protocol;
