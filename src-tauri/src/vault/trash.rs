@@ -3,9 +3,9 @@ use std::sync::Mutex;
 
 use thiserror::Error;
 
-/// Conservative AppleScript payload budget per `osascript` invocation on macOS
-/// (well under the 1 MiB `ARG_MAX` ceiling while keeping normal batches of up to
-/// ~2,500 paths in a single Finder Trash call).
+/// Conservative per-call batch budget for OS trash invocations (keeps batches
+/// bounded on platforms that invoke external tools while remaining a single
+/// call for typical sets of up to ~2,500 paths).
 const MAX_BATCH_SCRIPT_BYTES: usize = 256 * 1024;
 const PER_PATH_SCRIPT_OVERHEAD: usize = 20;
 
@@ -50,13 +50,28 @@ fn split_trash_batches(paths: &[PathBuf], max_script_bytes: usize) -> Vec<&[Path
     batches
 }
 
+fn build_system_trash_context() -> trash::TrashContext {
+    #[allow(unused_mut)]
+    let mut ctx = trash::TrashContext::new();
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        // Use NSFileManager in-process instead of AppleScript/Finder so Trash
+        // works reliably in headless/sandboxed MCP processes without requiring
+        // Finder Automation permissions.
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    ctx
+}
+
 #[derive(Debug, Default)]
 pub struct SystemTrashAdapter;
 
 impl TrashAdapter for SystemTrashAdapter {
     fn trash_paths(&self, paths: &[PathBuf]) -> Result<(), TrashError> {
+        let ctx = build_system_trash_context();
         for batch in split_trash_batches(paths, MAX_BATCH_SCRIPT_BYTES) {
-            trash::delete_all(batch).map_err(|err| TrashError::Failed {
+            ctx.delete_all(batch).map_err(|err| TrashError::Failed {
                 path: batch[0].clone(),
                 message: err.to_string(),
             })?;
@@ -187,5 +202,14 @@ mod tests {
         assert!(!a.exists() && !b.exists());
         assert_eq!(fake.trashed_paths(), vec![a.clone(), b.clone()]);
         assert_eq!(fake.trashed_batches(), vec![vec![a, b]]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn system_trash_context_uses_ns_file_manager_on_macos() {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+
+        let ctx = build_system_trash_context();
+        assert!(matches!(ctx.delete_method(), DeleteMethod::NsFileManager));
     }
 }

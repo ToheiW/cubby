@@ -16,13 +16,23 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 Cubby ships a standalone, headless Rust `stdio` Model Context Protocol (MCP) server binary (`lesson-vault-mcp`) backed directly by the Rust **Vault** engine. AI assistants can search your **Vault**, inspect **Inbox** files, save new **Lessons**/**Assets**/**Asset Groups**, and triage your **Inbox** whether Cubby is open or closed — and when Cubby is open side-by-side, external MCP writes automatically trigger a live GUI refresh.
 
-### 1. Build the Binary
+### 1. Build & Install the Binary
+
+On macOS, `npm run install:mac` (which runs `scripts/install-macos.sh`) builds and installs both `Cubby.app` and `lesson-vault-mcp` into `/Applications/Cubby.app`:
+
+```bash
+npm run install:mac
+```
+
+The installed MCP binary is placed at `/Applications/Cubby.app/Contents/MacOS/lesson-vault-mcp`.
+
+To build just the MCP binary without reinstalling the app:
 
 ```bash
 cargo build --manifest-path src-tauri/Cargo.toml --release --bin lesson-vault-mcp
 ```
 
-The compiled binary is at `src-tauri/target/release/lesson-vault-mcp` (or `src-tauri/target/debug/lesson-vault-mcp` for debug builds).
+Because `.cargo/config.toml` sets a shared `target-dir`, standalone `cargo build` places the binary at `/tmp/lesson-vault-cargo-target/release/lesson-vault-mcp` (unless `CARGO_TARGET_DIR` is overridden).
 
 ### 2. Vault Resolution Order
 
@@ -40,10 +50,10 @@ Run `--print-config` to print a ready-to-paste `mcpServers` JSON snippet with th
 
 ```bash
 # Auto-discover Cubby's last-opened Vault
-./src-tauri/target/release/lesson-vault-mcp --print-config
+/Applications/Cubby.app/Contents/MacOS/lesson-vault-mcp --print-config
 
 # Or pin to a specific Vault path
-./src-tauri/target/release/lesson-vault-mcp --print-config --vault "/path/to/MyVault"
+/Applications/Cubby.app/Contents/MacOS/lesson-vault-mcp --print-config --vault "/path/to/MyVault"
 ```
 
 Example output:

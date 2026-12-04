@@ -15,3 +15,15 @@
     appearance: none;
   }
 }
+
+.grid-card-virtual {
+  content-visibility: auto;
+  contain: layout style;
+  contain-intrinsic-size: auto 240px;
+}
+
+.list-row-virtual {
+  content-visibility: auto;
+  contain: layout style;
+  contain-intrinsic-size: auto 68px;
+}

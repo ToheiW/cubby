@@ -64,7 +64,7 @@
       tabindex="0"
       onclick={() => onOpenLesson(lesson.id)}
       onkeydown={(e) => handleCardKeydown(e, lesson.id)}
-      class="group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-slate-200/90 bg-white text-left shadow-xs transition duration-150 hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+      class="grid-card-virtual group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-slate-200/90 bg-white text-left shadow-xs transition duration-150 hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
     >
       <!-- 16:10 cover thumbnail or clean empty placeholder -->
       <div
@@ -97,9 +97,9 @@
             e.stopPropagation();
             void onToggleLessonInBundle(lesson);
           }}
-          class="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold shadow-sm backdrop-blur-xs transition {inBundle
+          class="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold shadow-sm transition {inBundle
             ? 'bg-emerald-500 text-white hover:bg-emerald-600'
-            : 'bg-white/90 text-slate-700 ring-1 ring-slate-200/80 hover:bg-white hover:text-emerald-700'}"
+            : 'bg-white/95 text-slate-700 ring-1 ring-slate-200/80 hover:bg-white hover:text-emerald-700'}"
         >
           {#if inBundle}
             <Check class="h-3.5 w-3.5" />

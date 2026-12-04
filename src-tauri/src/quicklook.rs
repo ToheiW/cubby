@@ -31,6 +31,18 @@ pub trait QuickLookThumbnailer: Send + Sync {
 
     /// Cancel any in-flight Inbox thumbnail generation superseded by a newer selection.
     fn cancel_inbox_generation(&self) {}
+
+    /// Generate a page-1 JPEG thumbnail for a PDF file. Defaults to unavailable so test fakes
+    /// that only exercise Office thumbnails continue working unchanged.
+    fn generate_pdf_jpeg(
+        &self,
+        _path: &Path,
+        _max_pixel_size: u32,
+    ) -> Result<Vec<u8>, ThumbnailError> {
+        Err(ThumbnailError::Unavailable(
+            "Native PDF thumbnails are unavailable".to_string(),
+        ))
+    }
 }
 
 /// Production `QuickLookThumbnailer` backed by macOS `QLThumbnailGenerator`.
@@ -68,6 +80,12 @@ mod macos_ffi {
             out_len: *mut usize,
         ) -> i32;
         fn lv_image_downscale_jpeg(
+            path_utf8: *const std::ffi::c_char,
+            max_pixel_size: u32,
+            out_data: *mut *mut u8,
+            out_len: *mut usize,
+        ) -> i32;
+        fn lv_pdf_render_thumbnail_jpeg(
             path_utf8: *const std::ffi::c_char,
             max_pixel_size: u32,
             out_data: *mut *mut u8,
@@ -199,6 +217,58 @@ mod macos_ffi {
         unsafe { lv_ql_free_buffer(data_ptr) };
         Some(bytes)
     }
+
+    pub fn render_pdf_thumbnail_jpeg(
+        path: &Path,
+        max_pixel_size: u32,
+    ) -> Result<Vec<u8>, ThumbnailError> {
+        let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+            ThumbnailError::Unavailable("Asset path contains interior NUL byte".to_string())
+        })?;
+
+        let mut data_ptr: *mut u8 = ptr::null_mut();
+        let mut data_len: usize = 0;
+
+        // SAFETY: `c_path` is a valid NUL-terminated UTF-8 path; `out_data` and `out_len` are
+        // valid stack out-pointers. Any allocated buffer is released via `lv_ql_free_buffer`.
+        let status = unsafe {
+            lv_pdf_render_thumbnail_jpeg(
+                c_path.as_ptr(),
+                max_pixel_size,
+                &mut data_ptr,
+                &mut data_len,
+            )
+        };
+
+        if status == LV_QL_STATUS_OK {
+            if data_ptr.is_null() || data_len == 0 {
+                if !data_ptr.is_null() {
+                    unsafe { lv_ql_free_buffer(data_ptr) };
+                }
+                return Err(ThumbnailError::Unavailable(
+                    "CoreGraphics returned empty PDF thumbnail".to_string(),
+                ));
+            }
+            let bytes = unsafe { std::slice::from_raw_parts(data_ptr, data_len).to_vec() };
+            unsafe { lv_ql_free_buffer(data_ptr) };
+            Ok(bytes)
+        } else {
+            if !data_ptr.is_null() {
+                unsafe { lv_ql_free_buffer(data_ptr) };
+            }
+            if status == LV_QL_STATUS_UNAVAILABLE {
+                Err(ThumbnailError::Unavailable(format!(
+                    "CoreGraphics PDF thumbnail unavailable for {}",
+                    path.display()
+                )))
+            } else {
+                Err(ThumbnailError::GenerationFailed(format!(
+                    "CoreGraphics PDF thumbnail rendering failed for {} (status {status})",
+                    path.display()
+                )))
+            }
+        }
+    }
 }
 
 impl QuickLookThumbnailer for MacOsQuickLookThumbnailer {
@@ -238,6 +308,24 @@ impl QuickLookThumbnailer for MacOsQuickLookThumbnailer {
         #[cfg(target_os = "macos")]
         {
             macos_ffi::cancel_inbox_thumbnail();
+        }
+    }
+
+    fn generate_pdf_jpeg(
+        &self,
+        path: &Path,
+        max_pixel_size: u32,
+    ) -> Result<Vec<u8>, ThumbnailError> {
+        #[cfg(target_os = "macos")]
+        {
+            macos_ffi::render_pdf_thumbnail_jpeg(path, max_pixel_size)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (path, max_pixel_size);
+            Err(ThumbnailError::Unavailable(
+                "Native PDF thumbnails are only available on macOS".to_string(),
+            ))
         }
     }
 }

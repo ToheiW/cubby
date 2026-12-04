@@ -80,6 +80,14 @@ async getInboxOfficeThumbnail(relativePath: string, bucket: ThumbnailBucket) : P
     else return { status: "error", error: e  as any };
 }
 },
+async getPdfThumbnail(assetId: string, bucket: ThumbnailBucket) : Promise<Result<string | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_pdf_thumbnail", { assetId, bucket }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async openAssetQuickLook(assetId: string, mode: QuickLookMode) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("open_asset_quick_look", { assetId, mode }) };

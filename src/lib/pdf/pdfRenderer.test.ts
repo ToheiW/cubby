@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createCachedPdfRenderer, createPdfJsRenderer } from './pdfRenderer';
+import {
+  createCachedPdfRenderer,
+  createPdfJsRenderer,
+  isPdfRenderAbortedError,
+} from './pdfRenderer';
 
 describe('PdfRenderer seam & session cache', () => {
-  it('caches thumbnail data URLs per session and deduplicates concurrent requests', async () => {
+  it('caches thumbnail data URLs per session, exposes synchronous cache lookups, and deduplicates concurrent requests', async () => {
     const renderThumbnail = vi.fn(
       async (url: string, maxWidth?: number) => `data:image/png;base64,thumb:${url}:${maxWidth ?? 360}`
     );
@@ -16,6 +20,8 @@ describe('PdfRenderer seam & session cache', () => {
       clearCache: () => {},
     });
 
+    expect(cached.getCachedThumbnail?.('asset://localhost/worksheet.pdf', 320)).toBeNull();
+
     const [first, second] = await Promise.all([
       cached.renderThumbnail('asset://localhost/worksheet.pdf', 320),
       cached.renderThumbnail('asset://localhost/worksheet.pdf', 320),
@@ -25,12 +31,65 @@ describe('PdfRenderer seam & session cache', () => {
     expect(first).toBe('data:image/png;base64,thumb:asset://localhost/worksheet.pdf:320');
     expect(second).toBe(first);
     expect(third).toBe(first);
+    expect(cached.getCachedThumbnail?.('asset://localhost/worksheet.pdf', 320)).toBe(first);
     expect(renderThumbnail).toHaveBeenCalledTimes(1);
 
     // Clearing cache forces a fresh render
     cached.clearCache();
+    expect(cached.getCachedThumbnail?.('asset://localhost/worksheet.pdf', 320)).toBeNull();
     await cached.renderThumbnail('asset://localhost/worksheet.pdf', 320);
     expect(renderThumbnail).toHaveBeenCalledTimes(2);
+  });
+
+  it('aborts an in-flight thumbnail only when all waiters abort', async () => {
+    let innerAborted = false;
+    let resolveInner!: (value: string) => void;
+    const renderThumbnail = vi.fn(
+      (_url: string, _maxWidth?: number, opts?: { signal?: AbortSignal }) =>
+        new Promise<string>((resolve) => {
+          resolveInner = resolve;
+          opts?.signal?.addEventListener('abort', () => {
+            innerAborted = true;
+          });
+        })
+    );
+
+    const cached = createCachedPdfRenderer({
+      renderThumbnail,
+      getPageCount: vi.fn(async () => 1),
+      renderPageToCanvas: vi.fn(async () => ({ width: 100, height: 100 })),
+      clearCache: () => {},
+    });
+
+    const c1 = new AbortController();
+    const c2 = new AbortController();
+    const p1 = cached.renderThumbnail('asset://localhost/a.pdf', 360, { signal: c1.signal });
+    const p2 = cached.renderThumbnail('asset://localhost/a.pdf', 360, { signal: c2.signal });
+
+    // Aborting only one waiter must NOT abort the shared inner render
+    c1.abort();
+    await expect(p1).rejects.toSatisfy((err: unknown) => isPdfRenderAbortedError(err));
+    expect(innerAborted).toBe(false);
+
+    resolveInner('data:image/png;base64,ok');
+    await expect(p2).resolves.toBe('data:image/png;base64,ok');
+  });
+
+  it('prefers nativeThumbnailResolver when available and caches across widths', async () => {
+    const nativeResolver = vi.fn(async (assetId: string) => `asset://localhost/cache/${assetId}.jpg`);
+    const renderer = createPdfJsRenderer({ nativeThumbnailResolver: nativeResolver });
+
+    const gridThumb = await renderer.renderThumbnail('asset://localhost/doc.pdf', 360, {
+      assetId: 'asset-42',
+    });
+    const listThumb = await renderer.renderThumbnail('asset://localhost/doc.pdf', 120, {
+      assetId: 'asset-42',
+    });
+
+    expect(gridThumb).toBe('asset://localhost/cache/asset-42.jpg');
+    expect(listThumb).toBe('asset://localhost/cache/asset-42.jpg');
+    expect(nativeResolver).toHaveBeenCalledTimes(1);
+    expect(renderer.getCachedThumbnail?.('asset://localhost/doc.pdf', 360)).toBe(gridThumb);
   });
 
   it('creates independent PdfJsRenderer instances per App mount instead of a global singleton', () => {

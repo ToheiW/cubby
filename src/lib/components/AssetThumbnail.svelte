@@ -9,8 +9,10 @@
   } from 'lucide-svelte';
   import { useOfficeThumbnailCache, usePdfRenderer } from '$lib/context/appContext';
   import { createOfficeThumbnailLoader } from '$lib/office/officeThumbnailLoader.svelte';
+  import { isPdfRenderAbortedError } from '$lib/pdf/pdfRenderer';
   import type { Asset } from '$lib/types';
   import { getOfficeFormatMeta } from '$lib/utils/assetDisplay';
+  import { observeViewport } from '$lib/utils/viewportObserver';
   import OfficeFormatIcon from './OfficeFormatIcon.svelte';
 
   interface Props {
@@ -24,49 +26,105 @@
 
   const pdfRenderer = usePdfRenderer();
   const officeThumbnails = useOfficeThumbnailCache();
-  const officeThumb = createOfficeThumbnailLoader(officeThumbnails, 'thumbnail', () => asset);
 
+  let containerEl = $state<HTMLDivElement | null>(null);
+  let isNearViewport = $state(false);
   let pdfDataUrl = $state<string | null>(null);
   let imageError = $state(false);
   let pdfError = $state(false);
+  let loadedPdfKey: string | null = null;
 
+  const assetId = $derived(asset.id);
+  const assetKind = $derived(asset.kind);
+  const assetIsMissing = $derived(asset.isMissing);
   const assetUrl = $derived(
-    asset.isMissing || !asset.relativePath ? '' : resolveAssetUrl(asset.relativePath)
+    assetIsMissing || !asset.relativePath ? '' : resolveAssetUrl(asset.relativePath)
   );
   const officeMeta = $derived(getOfficeFormatMeta(asset));
 
-  $effect(() => {
-    const currentUrl = assetUrl;
-    const currentKind = asset.kind;
-    const isMissing = asset.isMissing;
-    const targetWidth = maxWidth;
+  const officeThumb = createOfficeThumbnailLoader(
+    officeThumbnails,
+    'thumbnail',
+    () => asset,
+    () => isNearViewport
+  );
 
+  $effect(() => {
+    const el = containerEl;
+    if (!el) {
+      return;
+    }
+    return observeViewport(el, (visible) => {
+      isNearViewport = visible;
+    });
+  });
+
+  // Reset image error only when the underlying image URL or missing status actually changes
+  $effect(() => {
+    void assetUrl;
+    void assetKind;
+    void assetIsMissing;
     imageError = false;
-    pdfError = false;
+  });
+
+  // Lazy-load PDF thumbnails only when near the viewport, without flashing or re-fetching on unchanged snapshots
+  $effect(() => {
+    const currentId = assetId;
+    const currentUrl = assetUrl;
+    const currentKind = assetKind;
+    const isMissing = assetIsMissing;
+    const targetWidth = maxWidth;
+    const visible = isNearViewport;
 
     if (isMissing || currentKind !== 'pdf' || !currentUrl) {
+      loadedPdfKey = null;
       pdfDataUrl = null;
+      pdfError = false;
+      return;
+    }
+
+    const requestKey = `${currentUrl}::${targetWidth}`;
+    if (loadedPdfKey === requestKey) {
+      return;
+    }
+
+    loadedPdfKey = null;
+    pdfDataUrl = null;
+    pdfError = false;
+
+    const cached = pdfRenderer.getCachedThumbnail?.(currentUrl, targetWidth) ?? null;
+    if (cached) {
+      loadedPdfKey = requestKey;
+      pdfDataUrl = cached;
+      pdfError = false;
+      return;
+    }
+
+    if (!visible) {
       return;
     }
 
     let cancelled = false;
-    pdfDataUrl = null;
+    const controller = new AbortController();
 
     void pdfRenderer
-      .renderThumbnail(currentUrl, targetWidth)
+      .renderThumbnail(currentUrl, targetWidth, { signal: controller.signal, assetId: currentId })
       .then((dataUrl) => {
         if (!cancelled) {
+          loadedPdfKey = requestKey;
           pdfDataUrl = dataUrl;
+          pdfError = false;
         }
       })
-      .catch(() => {
-        if (!cancelled) {
+      .catch((err) => {
+        if (!cancelled && !isPdfRenderAbortedError(err)) {
           pdfError = true;
         }
       });
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
   });
 
@@ -86,63 +144,68 @@
   }
 </script>
 
-{#if asset.isMissing}
-  <div
-    class="flex h-full w-full items-center justify-center bg-amber-50 text-amber-600 {variant === 'tile'
-      ? 'rounded-lg ring-1 ring-amber-200/80'
-      : ''}"
-  >
-    <AlertTriangle class={variant === 'cover' ? 'h-6 w-6' : 'h-5 w-5'} />
-  </div>
-{:else if asset.kind === 'image' && assetUrl && !imageError}
-  <img
-    src={assetUrl}
-    alt={asset.title || asset.filename || 'Image Asset'}
-    loading="lazy"
-    draggable="false"
-    onerror={() => (imageError = true)}
-    class="h-full w-full object-cover"
-  />
-{:else if asset.kind === 'pdf' && pdfDataUrl && !pdfError}
-  <img
-    src={pdfDataUrl}
-    alt={asset.title || asset.filename || 'PDF Asset'}
-    draggable="false"
-    class="h-full w-full object-cover object-top bg-white"
-  />
-{:else if asset.kind === 'office' && officeThumb.url && !officeThumb.hasError}
-  <img
-    src={officeThumb.url}
-    alt={asset.title || asset.filename || 'Office Asset'}
-    draggable="false"
-    onerror={() => officeThumb.markImageError()}
-    class="h-full w-full object-cover object-top bg-white"
-  />
-{:else if asset.kind === 'office' && officeMeta}
-  <div
-    data-office-format={officeMeta.format}
-    class="flex h-full w-full items-center justify-center {variant === 'tile'
-      ? `rounded-lg ring-1 ${officeMeta.tileClasses}`
-      : officeMeta.coverClasses}"
-  >
-    <OfficeFormatIcon format={officeMeta.format} class={variant === 'cover' ? 'h-7 w-7' : 'h-5 w-5'} />
-  </div>
-{:else}
-  <div
-    class="flex h-full w-full items-center justify-center {variant === 'tile'
-      ? `rounded-lg ring-1 ${kindBadgeClasses(asset.kind)}`
-      : 'bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100/80 text-slate-400'}"
-  >
-    {#if asset.kind === 'image'}
-      <FileImage class={variant === 'cover' ? 'h-6 w-6' : 'h-5 w-5'} />
-    {:else if asset.kind === 'pdf'}
-      <FileText class={variant === 'cover' ? 'h-6 w-6' : 'h-5 w-5'} />
-    {:else if asset.kind === 'audio'}
-      <FileAudio class={variant === 'cover' ? 'h-6 w-6' : 'h-5 w-5'} />
-    {:else if asset.kind === 'text'}
-      <StickyNote class={variant === 'cover' ? 'h-6 w-6' : 'h-5 w-5'} />
-    {:else}
-      <File class={variant === 'cover' ? 'h-6 w-6' : 'h-5 w-5'} />
-    {/if}
-  </div>
-{/if}
+<div bind:this={containerEl} class="h-full w-full">
+  {#if assetIsMissing}
+    <div
+      class="flex h-full w-full items-center justify-center bg-amber-50 text-amber-600 {variant === 'tile'
+        ? 'rounded-lg ring-1 ring-amber-200/80'
+        : ''}"
+    >
+      <AlertTriangle class={variant === 'cover' ? 'h-6 w-6' : 'h-5 w-5'} />
+    </div>
+  {:else if assetKind === 'image' && assetUrl && !imageError}
+    <img
+      src={assetUrl}
+      alt={asset.title || asset.filename || 'Image Asset'}
+      loading="lazy"
+      decoding="async"
+      draggable="false"
+      onerror={() => (imageError = true)}
+      class="h-full w-full object-cover"
+    />
+  {:else if assetKind === 'pdf' && pdfDataUrl && !pdfError}
+    <img
+      src={pdfDataUrl}
+      alt={asset.title || asset.filename || 'PDF Asset'}
+      decoding="async"
+      draggable="false"
+      class="h-full w-full object-cover object-top bg-white"
+    />
+  {:else if assetKind === 'office' && officeThumb.url && !officeThumb.hasError}
+    <img
+      src={officeThumb.url}
+      alt={asset.title || asset.filename || 'Office Asset'}
+      decoding="async"
+      draggable="false"
+      onerror={() => officeThumb.markImageError()}
+      class="h-full w-full object-cover object-top bg-white"
+    />
+  {:else if assetKind === 'office' && officeMeta}
+    <div
+      data-office-format={officeMeta.format}
+      class="flex h-full w-full items-center justify-center {variant === 'tile'
+        ? `rounded-lg ring-1 ${officeMeta.tileClasses}`
+        : officeMeta.coverClasses}"
+    >
+      <OfficeFormatIcon format={officeMeta.format} class={variant === 'cover' ? 'h-7 w-7' : 'h-5 w-5'} />
+    </div>
+  {:else}
+    <div
+      class="flex h-full w-full items-center justify-center {variant === 'tile'
+        ? `rounded-lg ring-1 ${kindBadgeClasses(assetKind)}`
+        : 'bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100/80 text-slate-400'}"
+    >
+      {#if assetKind === 'image'}
+        <FileImage class={variant === 'cover' ? 'h-6 w-6' : 'h-5 w-5'} />
+      {:else if assetKind === 'pdf'}
+        <FileText class={variant === 'cover' ? 'h-6 w-6' : 'h-5 w-5'} />
+      {:else if assetKind === 'audio'}
+        <FileAudio class={variant === 'cover' ? 'h-6 w-6' : 'h-5 w-5'} />
+      {:else if assetKind === 'text'}
+        <StickyNote class={variant === 'cover' ? 'h-6 w-6' : 'h-5 w-5'} />
+      {:else}
+        <File class={variant === 'cover' ? 'h-6 w-6' : 'h-5 w-5'} />
+      {/if}
+    </div>
+  {/if}
+</div>

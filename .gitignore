@@ -19,3 +19,6 @@ Thumbs.db
 *.log
 
 screenshots/
+
+# Local notes
+vault_advice.md

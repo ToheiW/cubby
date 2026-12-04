@@ -1278,6 +1278,17 @@ impl Vault {
         }
         self.verify_asset_file_path(&existing)
     }
+
+    pub fn resolve_pdf_asset_path(&self, asset_id: &str) -> Result<PathBuf, VaultError> {
+        let existing = self.get_asset(asset_id)?;
+        if existing.kind != AssetKind::Pdf {
+            return Err(VaultError::Validation(format!(
+                "Asset is not a PDF document: {}",
+                existing.title
+            )));
+        }
+        self.verify_asset_file_path(&existing)
+    }
 }
 
 #[cfg(test)]

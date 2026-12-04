@@ -426,6 +426,153 @@ int32_t lv_image_downscale_jpeg(
     }
 }
 
+int32_t lv_pdf_render_thumbnail_jpeg(
+    const char *path_utf8,
+    uint32_t max_pixel_size,
+    uint8_t **out_data,
+    size_t *out_len
+) {
+    if (path_utf8 == NULL || max_pixel_size == 0 || out_data == NULL || out_len == NULL) {
+        return LV_QL_STATUS_ERROR;
+    }
+
+    *out_data = NULL;
+    *out_len = 0;
+
+    @autoreleasepool {
+        NSString *pathStr = [NSString stringWithUTF8String:path_utf8];
+        if (pathStr == nil || pathStr.length == 0) {
+            return LV_QL_STATUS_UNAVAILABLE;
+        }
+
+        NSURL *fileURL = [NSURL fileURLWithPath:pathStr isDirectory:NO];
+        if (fileURL == nil) {
+            return LV_QL_STATUS_UNAVAILABLE;
+        }
+
+        CGPDFDocumentRef doc = CGPDFDocumentCreateWithURL((__bridge CFURLRef)fileURL);
+        if (doc == NULL) {
+            return LV_QL_STATUS_UNAVAILABLE;
+        }
+
+        if ((CGPDFDocumentIsEncrypted(doc) && !CGPDFDocumentIsUnlocked(doc)) ||
+            CGPDFDocumentGetNumberOfPages(doc) < 1) {
+            CGPDFDocumentRelease(doc);
+            return LV_QL_STATUS_UNAVAILABLE;
+        }
+
+        CGPDFPageRef page = CGPDFDocumentGetPage(doc, 1);
+        if (page == NULL) {
+            CGPDFDocumentRelease(doc);
+            return LV_QL_STATUS_UNAVAILABLE;
+        }
+
+        CGRect box = CGPDFPageGetBoxRect(page, kCGPDFCropBox);
+        if (CGRectIsEmpty(box) || box.size.width <= 0 || box.size.height <= 0) {
+            box = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
+        }
+        if (CGRectIsEmpty(box) || box.size.width <= 0 || box.size.height <= 0) {
+            CGPDFDocumentRelease(doc);
+            return LV_QL_STATUS_UNAVAILABLE;
+        }
+
+        int rotation = CGPDFPageGetRotationAngle(page);
+        CGFloat pageW = box.size.width;
+        CGFloat pageH = box.size.height;
+        if (rotation == 90 || rotation == 270 || rotation == -90 || rotation == -270) {
+            CGFloat tmp = pageW;
+            pageW = pageH;
+            pageH = tmp;
+        }
+
+        CGFloat maxDim = pageW > pageH ? pageW : pageH;
+        CGFloat scale = (CGFloat)max_pixel_size / maxDim;
+        if (scale > 2.0) {
+            scale = 2.0;
+        }
+        size_t width = (size_t)fmax(1.0, round(pageW * scale));
+        size_t height = (size_t)fmax(1.0, round(pageH * scale));
+
+        CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+        if (colorSpace == NULL) {
+            CGPDFDocumentRelease(doc);
+            return LV_QL_STATUS_ERROR;
+        }
+
+        CGContextRef ctx = CGBitmapContextCreate(
+            NULL,
+            width,
+            height,
+            8,
+            0,
+            colorSpace,
+            (CGBitmapInfo)(kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big)
+        );
+        CGColorSpaceRelease(colorSpace);
+        if (ctx == NULL) {
+            CGPDFDocumentRelease(doc);
+            return LV_QL_STATUS_ERROR;
+        }
+
+        CGRect targetRect = CGRectMake(0, 0, (CGFloat)width, (CGFloat)height);
+        CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
+        CGContextFillRect(ctx, targetRect);
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+        CGContextSetRenderingIntent(ctx, kCGRenderingIntentDefault);
+
+        CGAffineTransform transform = CGPDFPageGetDrawingTransform(
+            page,
+            kCGPDFCropBox,
+            targetRect,
+            0,
+            true
+        );
+        CGContextConcatCTM(ctx, transform);
+        CGContextDrawPDFPage(ctx, page);
+
+        CGImageRef cgImage = CGBitmapContextCreateImage(ctx);
+        CGContextRelease(ctx);
+        CGPDFDocumentRelease(doc);
+
+        if (cgImage == NULL) {
+            return LV_QL_STATUS_ERROR;
+        }
+
+        int32_t status = LV_QL_STATUS_ERROR;
+        CFMutableDataRef jpegData = CFDataCreateMutable(kCFAllocatorDefault, 0);
+        if (jpegData != NULL) {
+            CGImageDestinationRef dest = CGImageDestinationCreateWithData(
+                jpegData,
+                CFSTR("public.jpeg"),
+                1,
+                NULL
+            );
+            if (dest != NULL) {
+                NSDictionary *encOpts = @{
+                    (NSString *)kCGImageDestinationLossyCompressionQuality: @(0.82),
+                };
+                CGImageDestinationAddImage(dest, cgImage, (__bridge CFDictionaryRef)encOpts);
+                if (CGImageDestinationFinalize(dest)) {
+                    CFIndex dataLen = CFDataGetLength(jpegData);
+                    if (dataLen > 0) {
+                        uint8_t *buf = (uint8_t *)malloc((size_t)dataLen);
+                        if (buf != NULL) {
+                            memcpy(buf, CFDataGetBytePtr(jpegData), (size_t)dataLen);
+                            *out_data = buf;
+                            *out_len = (size_t)dataLen;
+                            status = LV_QL_STATUS_OK;
+                        }
+                    }
+                }
+                CFRelease(dest);
+            }
+            CFRelease(jpegData);
+        }
+        CGImageRelease(cgImage);
+        return status;
+    }
+}
+
 @interface LVQuickLookController : NSObject <QLPreviewPanelDataSource, QLPreviewPanelDelegate>
 @property (atomic, strong, nullable) NSURL *currentURL;
 + (instancetype)shared;

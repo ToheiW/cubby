@@ -32,7 +32,8 @@ pub use quicklook::{
     MacOsQuickLookThumbnailer, QuickLookMode,
 };
 pub use thumbnails::{
-    get_inbox_office_thumbnail, get_office_thumbnail, ThumbnailBucket, ThumbnailCache,
+    get_inbox_office_thumbnail, get_office_thumbnail, get_pdf_thumbnail, ThumbnailBucket,
+    ThumbnailCache,
 };
 pub use vault_db_watcher::{VaultDbWatcher, VAULT_CHANGED_EVENT};
 
@@ -178,6 +179,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             dock_drop::take_pending_dock_drops,
             thumbnails::get_office_thumbnail,
             thumbnails::get_inbox_office_thumbnail,
+            thumbnails::get_pdf_thumbnail,
             quicklook::open_asset_quick_look,
             quicklook::open_inbox_quick_look,
             quicklook::close_asset_quick_look,

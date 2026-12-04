@@ -91,7 +91,7 @@
           data-dragging={isDragging ? 'true' : undefined}
           data-drop-target={isDropTarget ? 'true' : undefined}
           {...dragGrouping.assetHandlers(asset.id, asset.title)}
-          class="group flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition {isDropTarget
+          class="list-row-virtual group flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition {isDropTarget
             ? 'bg-indigo-50/80 ring-2 ring-inset ring-indigo-400'
             : isSelected
               ? 'bg-emerald-50/50 hover:bg-emerald-50/70'
@@ -219,10 +219,10 @@
           data-testid="asset-group-row-{group.id}"
           data-drop-target={isDropTarget ? 'true' : undefined}
           {...dragGrouping.groupHandlers(group.id)}
-          class="bg-white transition {isDropTarget ? 'bg-indigo-50/80 ring-2 ring-inset ring-indigo-400' : ''}"
+          class="list-row-virtual bg-white transition {isDropTarget ? 'bg-indigo-50/80 ring-2 ring-inset ring-indigo-400' : ''}"
         >
           <div
-            class="group flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition {isDropTarget
+            class="list-row-virtual group flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition {isDropTarget
               ? 'bg-indigo-50/60'
               : isSelected
                 ? 'bg-emerald-50/50 hover:bg-emerald-50/70'

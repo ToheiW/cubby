@@ -1,0 +1,4 @@
+[build]
+# Share compiled Rust artifacts across git worktrees and sandboxed worker copies.
+# Override at any time via the CARGO_TARGET_DIR environment variable.
+target-dir = "/tmp/lesson-vault-cargo-target"

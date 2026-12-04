@@ -183,4 +183,54 @@ describe('createPdfJsRenderer — concurrent canvas render cancellation & serial
 
     await expect(renderer.renderPageToCanvas(invalidUrl, 1, canvas, 1)).rejects.toThrow();
   });
+
+  it('prioritizes interactive inspector rendering ahead of queued background thumbnail bursts', async () => {
+    const urls = Array.from({ length: 40 }, (_, i) =>
+      writeTempPdf(
+        `burst-${i}.pdf`,
+        buildTestPdfBytes([
+          { width: 612, height: 792 },
+          { width: 612, height: 792 },
+        ])
+      )
+    );
+
+    const renderer = createPdfJsRenderer();
+    const origDocument = (globalThis as Record<string, unknown>).document;
+    const hadDocument = 'document' in globalThis;
+    (globalThis as Record<string, unknown>).document = {
+      createElement: (tag: string) => (tag === 'canvas' ? createStubCanvas() : {}),
+    };
+
+    try {
+      // Warm PDF.js module once
+      await renderer.getPageCount(urls[0]);
+
+      // Queue 40 background thumbnail renders
+      const thumbPromises = urls.map((u) => renderer.renderThumbnail(u, 360));
+
+      // Immediately open the last PDF in the inspector while thumbnails are queued
+      const tStart = performance.now();
+      const count = await renderer.getPageCount(urls[urls.length - 1]);
+      const dims = await renderer.renderPageToCanvas(
+        urls[urls.length - 1],
+        1,
+        createStubCanvas(),
+        1
+      );
+      const elapsedMs = performance.now() - tStart;
+
+      expect(count).toBe(2);
+      expect(dims).toEqual({ width: 612, height: 792 });
+      expect(elapsedMs).toBeLessThan(250);
+
+      await Promise.all(thumbPromises);
+    } finally {
+      if (hadDocument) {
+        (globalThis as Record<string, unknown>).document = origDocument;
+      } else {
+        delete (globalThis as Record<string, unknown>).document;
+      }
+    }
+  });
 });

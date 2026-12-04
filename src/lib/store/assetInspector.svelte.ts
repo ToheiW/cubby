@@ -1,5 +1,5 @@
 import type { VaultClient } from '$lib/adapter/vaultClient';
-import { formatError, reorderByIds } from '$lib/store/storeUtils';
+import { formatError, reconcileListByKey, reorderByIds, structuralEqual } from '$lib/store/storeUtils';
 import type {
   Asset,
   AssetGroup,
@@ -287,8 +287,10 @@ export class AssetInspector {
   ): void {
     if ((this.asset?.id ?? null) === requestedAssetId) {
       if (asset) {
-        this.asset = asset;
-        this.lessons = lessons;
+        if (!structuralEqual(this.asset, asset)) {
+          this.asset = asset;
+        }
+        this.lessons = reconcileListByKey(this.lessons, lessons, (l) => l.id);
         this.isLoadingLessons = false;
       } else if (requestedAssetId !== null) {
         this.asset = null;
@@ -299,8 +301,10 @@ export class AssetInspector {
 
     if ((this.group?.id ?? null) === requestedGroupId) {
       if (group) {
-        this.group = group;
-        this.groupLessons = groupLessons;
+        if (!structuralEqual(this.group, group)) {
+          this.group = group;
+        }
+        this.groupLessons = reconcileListByKey(this.groupLessons, groupLessons, (l) => l.id);
         this.isLoadingGroupLessons = false;
       } else if (requestedGroupId !== null) {
         this.group = null;

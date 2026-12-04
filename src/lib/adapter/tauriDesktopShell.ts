@@ -22,6 +22,10 @@ export interface TauriDesktopShellDeps {
     assetId: string,
     bucket: ThumbnailBucket
   ) => Promise<Result<string | null, string>>;
+  getPdfThumbnail?: (
+    assetId: string,
+    bucket: ThumbnailBucket
+  ) => Promise<Result<string | null, string>>;
   openAssetQuickLook?: (assetId: string, mode: QuickLookMode) => Promise<Result<null, string>>;
   closeAssetQuickLook?: () => Promise<Result<null, string>>;
   openAssetInDefaultApp?: (assetId: string) => Promise<Result<null, string>>;
@@ -52,6 +56,7 @@ export function createTauriDesktopShellAdapter(
   const toFileSrc = deps.convertFileSrc ?? tauriConvertFileSrc;
   const checkCommandKey = deps.isCommandKeyPressed ?? commands.isCommandKeyPressed;
   const getOfficeThumb = deps.getOfficeThumbnail ?? commands.getOfficeThumbnail;
+  const getPdfThumb = deps.getPdfThumbnail ?? commands.getPdfThumbnail;
   const openQuickLook = deps.openAssetQuickLook ?? commands.openAssetQuickLook;
   const closeQuickLook = deps.closeAssetQuickLook ?? commands.closeAssetQuickLook;
   const openAsset = deps.openAssetInDefaultApp ?? commands.openAssetInDefaultApp;
@@ -140,6 +145,11 @@ export function createTauriDesktopShellAdapter(
 
     async getOfficeThumbnailUrl(assetId: string, bucket: ThumbnailBucket): Promise<string | null> {
       const cachedPath = unwrapSpectaResult(await getOfficeThumb(assetId, bucket));
+      return cachedPath ? toFileSrc(cachedPath) : null;
+    },
+
+    async getPdfThumbnailUrl(assetId: string, bucket: ThumbnailBucket): Promise<string | null> {
+      const cachedPath = unwrapSpectaResult(await getPdfThumb(assetId, bucket));
       return cachedPath ? toFileSrc(cachedPath) : null;
     },
 

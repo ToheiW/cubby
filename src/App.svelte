@@ -19,7 +19,13 @@
   let { vault, shell, pdf }: Props = $props();
 
   const effectiveShell = (() => shell ?? createTauriDesktopShellAdapter())();
-  const effectivePdf = (() => pdf ?? createPdfJsRenderer())();
+  const effectivePdf = (() =>
+    pdf ??
+    createPdfJsRenderer({
+      nativeThumbnailResolver: effectiveShell.getPdfThumbnailUrl
+        ? (assetId) => effectiveShell.getPdfThumbnailUrl!(assetId, 'thumbnail')
+        : undefined,
+    }))();
   const officeThumbnails = (() => createOfficeThumbnailCache(effectiveShell))();
   const vaultStore = (() => createVaultStore({ vault, shell: effectiveShell }))();
   setAppContext({

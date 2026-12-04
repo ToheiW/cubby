@@ -76,7 +76,7 @@
         data-dragging={isDragging ? 'true' : undefined}
         data-drop-target={isDropTarget ? 'true' : undefined}
         {...dragGrouping.assetHandlers(asset.id, asset.title)}
-        class="group relative flex flex-col overflow-hidden rounded-2xl border bg-white shadow-2xs transition hover:border-slate-300 hover:shadow-sm {isDropTarget
+        class="grid-card-virtual group relative flex flex-col overflow-hidden rounded-2xl border bg-white shadow-2xs transition hover:border-slate-300 hover:shadow-sm {isDropTarget
           ? 'border-indigo-500 bg-indigo-50/30 ring-2 ring-indigo-400/80'
           : isSelected
             ? 'border-emerald-400 ring-2 ring-emerald-200/70'
@@ -127,7 +127,7 @@
 
             <!-- Kind badge -->
             <span
-              class="absolute left-9 top-2.5 rounded-md bg-white/90 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-700 shadow-2xs ring-1 ring-slate-200/80 backdrop-blur-xs"
+              class="absolute left-9 top-2.5 rounded-md bg-white/95 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-700 shadow-2xs ring-1 ring-slate-200/80"
             >
               {formatAssetBadgeLabel(asset)}
             </span>
@@ -223,7 +223,7 @@
       {@const isDropTarget = dragGrouping.isGroupDropTarget(group.id)}
       {@const visualMembers = getVisualMembers(group)}
       {@const collageMembers = visualMembers.slice(0, 4)}
-      <div class="relative pt-1.5">
+      <div class="grid-card-virtual relative pt-1.5">
         <!-- Stacked card backing layer -->
         <div
           aria-hidden="true"
@@ -302,7 +302,7 @@
 
               <!-- GROUP + item count badge -->
               <span
-                class="absolute left-9 top-2.5 inline-flex items-center gap-1 rounded-md bg-indigo-600/95 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white shadow-2xs backdrop-blur-xs"
+                class="absolute left-9 top-2.5 inline-flex items-center gap-1 rounded-md bg-indigo-600/95 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white shadow-2xs"
               >
                 <Layers class="h-3 w-3" />
                 <span>GROUP · {group.assets.length}</span>

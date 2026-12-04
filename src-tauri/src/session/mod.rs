@@ -54,6 +54,10 @@ impl VaultSession {
         self.with_vault(|vault| vault.resolve_office_asset_path(asset_id))
     }
 
+    pub fn resolve_pdf_asset_path(&self, asset_id: &str) -> Result<PathBuf, VaultError> {
+        self.with_vault(|vault| vault.resolve_pdf_asset_path(asset_id))
+    }
+
     pub fn resolve_inbox_dir_path(&self) -> Result<PathBuf, VaultError> {
         self.with_vault(|vault| vault.resolve_inbox_dir_path())
     }

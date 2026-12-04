@@ -6,7 +6,12 @@ import { AssetImport } from '$lib/store/assetImport.svelte';
 import { AssetInspector } from '$lib/store/assetInspector.svelte';
 import { BundleQueue } from '$lib/store/bundleQueue.svelte';
 import { TimetableStore } from '$lib/store/timetable.svelte';
-import { formatError, reorderByIds } from '$lib/store/storeUtils';
+import {
+  formatError,
+  reconcileListByKey,
+  reorderByIds,
+  structuralEqual,
+} from '$lib/store/storeUtils';
 import type {
   Asset,
   AssetFilterKind,
@@ -230,20 +235,40 @@ export class VaultStore {
         return;
       }
 
-      this.activeVault = snapshot.vault;
-      this.navSelection = snapshot.effectiveNavSelection;
-      this.activeTagId = snapshot.effectiveActiveTagId;
-      this.assetFilterTagIds = snapshot.effectiveAssetFilterTagIds;
-      this.themes = snapshot.themes;
-      this.tags = snapshot.tags;
-      this.scopedAssetTags = snapshot.scopedAssetTags;
-      this.lessons = snapshot.lessons;
-      this.assets = snapshot.assets;
-      this.assetLibraryItems = snapshot.assetLibraryItems;
+      if (!structuralEqual(this.activeVault, snapshot.vault)) {
+        this.activeVault = snapshot.vault;
+      }
+      if (!structuralEqual(this.navSelection, snapshot.effectiveNavSelection)) {
+        this.navSelection = snapshot.effectiveNavSelection;
+      }
+      if (this.activeTagId !== snapshot.effectiveActiveTagId) {
+        this.activeTagId = snapshot.effectiveActiveTagId;
+      }
+      if (!structuralEqual(this.assetFilterTagIds, snapshot.effectiveAssetFilterTagIds)) {
+        this.assetFilterTagIds = snapshot.effectiveAssetFilterTagIds;
+      }
+      this.themes = reconcileListByKey(this.themes, snapshot.themes, (t) => t.id);
+      this.tags = reconcileListByKey(this.tags, snapshot.tags, (t) => t.id);
+      this.scopedAssetTags = reconcileListByKey(
+        this.scopedAssetTags,
+        snapshot.scopedAssetTags,
+        (t) => t.id
+      );
+      this.lessons = reconcileListByKey(this.lessons, snapshot.lessons, (l) => l.id);
+      this.assets = reconcileListByKey(this.assets, snapshot.assets, (a) => a.id);
+      this.assetLibraryItems = reconcileListByKey(
+        this.assetLibraryItems,
+        snapshot.assetLibraryItems,
+        (item) => (item.itemKind === 'asset' ? `asset:${item.asset.id}` : `group:${item.group.id}`)
+      );
 
       const prevActivePath = this.activeInboxPath ?? this.activeInboxItem?.relativePath ?? null;
       const prevVisible = this.filteredInboxItems;
-      this.inboxItems = snapshot.inboxItems;
+      this.inboxItems = reconcileListByKey(
+        this.inboxItems,
+        snapshot.inboxItems,
+        (item) => item.relativePath
+      );
 
       if (this.selectedInboxPaths.length > 0) {
         const existingPaths = new Set(snapshot.inboxItems.map((item) => item.relativePath));

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -114,6 +115,8 @@ impl Drop for InFlightGuard<'_> {
 pub const DEFAULT_MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 pub const DEFAULT_MAX_CACHE_ENTRIES: usize = 2000;
 pub const DEFAULT_MAX_CONCURRENT_GENERATIONS: usize = 1;
+pub const DEFAULT_MAX_CONCURRENT_PDF_GENERATIONS: usize = 4;
+const PRUNE_EVERY_N_WRITES: usize = 32;
 
 struct GenerationLimiter {
     active: Mutex<usize>,
@@ -166,6 +169,8 @@ struct ThumbnailCacheInner {
     thumbnailer: Arc<dyn QuickLookThumbnailer>,
     in_flight: Mutex<HashMap<String, Arc<InFlightSlot>>>,
     limiter: GenerationLimiter,
+    pdf_limiter: GenerationLimiter,
+    writes_since_prune: AtomicUsize,
     evict_lock: Mutex<()>,
     max_bytes: u64,
     max_entries: usize,
@@ -204,6 +209,8 @@ impl ThumbnailCache {
                 thumbnailer,
                 in_flight: Mutex::new(HashMap::new()),
                 limiter: GenerationLimiter::new(DEFAULT_MAX_CONCURRENT_GENERATIONS),
+                pdf_limiter: GenerationLimiter::new(DEFAULT_MAX_CONCURRENT_PDF_GENERATIONS),
+                writes_since_prune: AtomicUsize::new(0),
                 evict_lock: Mutex::new(()),
                 max_bytes,
                 max_entries,
@@ -230,6 +237,85 @@ impl ThumbnailCache {
         bucket: ThumbnailBucket,
     ) -> Result<Option<PathBuf>, ThumbnailError> {
         self.get_or_generate_inner("inbox", source_path, bucket, true)
+    }
+
+    pub fn get_or_generate_pdf(
+        &self,
+        asset_id: &str,
+        source_path: &Path,
+        bucket: ThumbnailBucket,
+    ) -> Result<Option<PathBuf>, ThumbnailError> {
+        let (canonical_path, filename) =
+            cache_key_for_file_with_ext(asset_id, source_path, bucket, "jpg")?;
+        let target_path = self.inner.cache_dir.join(&filename);
+
+        if is_valid_cached_file(&target_path) {
+            touch_cached_file(&target_path);
+            return Ok(Some(target_path));
+        }
+
+        let leader_slot = {
+            let mut map = self.inner.in_flight.lock().map_err(|_| {
+                ThumbnailError::GenerationFailed("Thumbnail in-flight lock poisoned".into())
+            })?;
+            if let Some(existing) = map.get(&filename) {
+                let wait_slot = Arc::clone(existing);
+                drop(map);
+                return wait_slot.wait();
+            }
+            let fresh = Arc::new(InFlightSlot::new());
+            map.insert(filename.clone(), Arc::clone(&fresh));
+            fresh
+        };
+        let guard = InFlightGuard {
+            inner: &self.inner,
+            key: filename,
+            slot: leader_slot,
+            completed: false,
+        };
+
+        let result = self.generate_and_store_pdf(&canonical_path, &target_path, bucket);
+        let shared_outcome = match &result {
+            Ok(opt) => Ok(opt.clone()),
+            Err(err) => Err(err.to_string()),
+        };
+        guard.complete(shared_outcome);
+        result
+    }
+
+    fn generate_and_store_pdf(
+        &self,
+        canonical_path: &Path,
+        target_path: &Path,
+        bucket: ThumbnailBucket,
+    ) -> Result<Option<PathBuf>, ThumbnailError> {
+        if is_valid_cached_file(target_path) {
+            touch_cached_file(target_path);
+            return Ok(Some(target_path.to_path_buf()));
+        }
+
+        let _permit = self.inner.pdf_limiter.acquire()?;
+
+        if is_valid_cached_file(target_path) {
+            touch_cached_file(target_path);
+            return Ok(Some(target_path.to_path_buf()));
+        }
+
+        let generated = self
+            .inner
+            .thumbnailer
+            .generate_pdf_jpeg(canonical_path, bucket.max_pixel_size());
+
+        let jpeg_bytes = match generated {
+            Ok(bytes) if bytes.is_empty() => return Ok(None),
+            Ok(bytes) => bytes,
+            Err(ThumbnailError::Unavailable(_)) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+
+        write_file_atomically(&self.inner.cache_dir, target_path, &jpeg_bytes)?;
+        self.maybe_prune_to_limits(target_path);
+        Ok(Some(target_path.to_path_buf()))
     }
 
     fn get_or_generate_inner(
@@ -320,8 +406,19 @@ impl ThumbnailCache {
         };
 
         write_file_atomically(&self.inner.cache_dir, target_path, &png_bytes)?;
-        self.prune_to_limits(target_path);
+        self.maybe_prune_to_limits(target_path);
         Ok(Some(target_path.to_path_buf()))
+    }
+
+    fn maybe_prune_to_limits(&self, protect_path: &Path) {
+        let should_prune = self.inner.max_entries < PRUNE_EVERY_N_WRITES
+            || self.inner.max_bytes < 1024 * 1024
+            || (self.inner.writes_since_prune.fetch_add(1, Ordering::Relaxed) + 1)
+                % PRUNE_EVERY_N_WRITES
+                == 0;
+        if should_prune {
+            self.prune_to_limits(protect_path);
+        }
     }
 
     fn prune_to_limits(&self, protect_path: &Path) {
@@ -340,7 +437,7 @@ impl ThumbnailCache {
         for entry in entries.flatten() {
             let file_name = entry.file_name();
             let name = file_name.to_string_lossy();
-            if name.starts_with('.') || !name.ends_with(".png") {
+            if !is_cache_image_filename(&name) {
                 continue;
             }
             let path = entry.path();
@@ -416,7 +513,7 @@ impl ThumbnailCache {
         for entry in entries.flatten() {
             let file_name = entry.file_name();
             let name = file_name.to_string_lossy();
-            if name.starts_with('.') || !name.ends_with(".png") {
+            if !is_cache_image_filename(&name) {
                 continue;
             }
             if prefixes.iter().any(|prefix| name.starts_with(prefix)) {
@@ -424,6 +521,10 @@ impl ThumbnailCache {
             }
         }
     }
+}
+
+fn is_cache_image_filename(name: &str) -> bool {
+    !name.starts_with('.') && (name.ends_with(".png") || name.ends_with(".jpg"))
 }
 
 fn is_valid_cached_file(path: &Path) -> bool {
@@ -469,6 +570,15 @@ fn cache_key_for_file(
     source_path: &Path,
     bucket: ThumbnailBucket,
 ) -> Result<(PathBuf, String), ThumbnailError> {
+    cache_key_for_file_with_ext(asset_id, source_path, bucket, "png")
+}
+
+fn cache_key_for_file_with_ext(
+    asset_id: &str,
+    source_path: &Path,
+    bucket: ThumbnailBucket,
+    ext: &str,
+) -> Result<(PathBuf, String), ThumbnailError> {
     let canonical_path = fs::canonicalize(source_path)?;
     let metadata = fs::metadata(&canonical_path)?;
     if !metadata.is_file() {
@@ -499,7 +609,7 @@ fn cache_key_for_file(
         let _ = write!(&mut hash_hex, "{byte:02x}");
     }
 
-    let filename = format!("{}{hash_hex}.png", bucket_key_prefix(asset_id, bucket));
+    let filename = format!("{}{hash_hex}.{ext}", bucket_key_prefix(asset_id, bucket));
     Ok((canonical_path, filename))
 }
 
@@ -559,6 +669,20 @@ pub fn resolve_and_get_inbox_office_thumbnail(
         .map_err(|e| e.to_string())
 }
 
+pub fn resolve_and_get_pdf_thumbnail(
+    session: &VaultSession,
+    cache: &ThumbnailCache,
+    asset_id: &str,
+    bucket: ThumbnailBucket,
+) -> Result<Option<PathBuf>, String> {
+    let source_path = session
+        .resolve_pdf_asset_path(asset_id)
+        .map_err(|e| e.to_string())?;
+    cache
+        .get_or_generate_pdf(asset_id, &source_path, bucket)
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_office_thumbnail(
@@ -586,6 +710,22 @@ pub async fn get_inbox_office_thumbnail(
         let session = app.state::<VaultSession>();
         let cache = app.state::<ThumbnailCache>();
         resolve_and_get_inbox_office_thumbnail(&session, &cache, &relative_path, bucket)
+    })
+    .await?;
+    Ok(path.map(|p| p.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_pdf_thumbnail(
+    app: AppHandle,
+    asset_id: String,
+    bucket: ThumbnailBucket,
+) -> Result<Option<String>, String> {
+    let path = super::run_vault_blocking(move || {
+        let session = app.state::<VaultSession>();
+        let cache = app.state::<ThumbnailCache>();
+        resolve_and_get_pdf_thumbnail(&session, &cache, &asset_id, bucket)
     })
     .await?;
     Ok(path.map(|p| p.to_string_lossy().into_owned()))
@@ -680,6 +820,14 @@ mod tests {
 
             self.in_flight_active.fetch_sub(1, Ordering::SeqCst);
             outcome
+        }
+
+        fn generate_pdf_jpeg(
+            &self,
+            path: &Path,
+            max_pixel_size: u32,
+        ) -> Result<Vec<u8>, ThumbnailError> {
+            self.generate_png(path, max_pixel_size)
         }
     }
 
@@ -1305,5 +1453,145 @@ mod tests {
             fake.max_concurrent()
         );
         assert_eq!(fake.calls().len(), 6);
+    }
+
+    #[test]
+    fn pdf_thumbnail_caches_jpeg_outside_vault_skips_generator_on_warm_hit_and_prunes_on_delete() {
+        let dir = TempDir::new().expect("temp dir");
+        let config_dir = dir.path().join("config");
+        let export_dir = dir.path().join("downloads");
+        let vault_path = dir.path().join("PdfThumbVault");
+        let session = VaultSession::new(config_dir, export_dir, Arc::new(FakeTrashAdapter::new()));
+        session
+            .execute(VaultRequest::Session(VaultSessionCmd::CreateVault {
+                path: vault_path.to_string_lossy().into_owned(),
+            }))
+            .expect("create vault");
+
+        let pdf_src = dir.path().join("worksheet.pdf");
+        let docx_src = dir.path().join("notes.docx");
+        fs::write(&pdf_src, b"%PDF-1.4 sample").expect("write pdf");
+        fs::write(&docx_src, b"docx-sample").expect("write docx");
+
+        let imported = match session
+            .execute(VaultRequest::Mutate(VaultMutation::ImportFileAssets {
+                input: ImportFileAssetsInput {
+                    source_paths: vec![
+                        pdf_src.to_string_lossy().into_owned(),
+                        docx_src.to_string_lossy().into_owned(),
+                    ],
+                    lesson_id: None,
+                    group_id: None,
+                    theme_ids: vec![],
+                    tag_names: vec![],
+                    move_originals: false,
+                },
+            }))
+            .expect("import assets")
+        {
+            VaultReply::Mutate(VaultMutationReply::ImportFileAssets { data }) => data,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+
+        let pdf_asset = imported
+            .assets
+            .iter()
+            .find(|a| a.filename.as_deref() == Some("worksheet.pdf"))
+            .expect("pdf asset");
+        let docx_asset = imported
+            .assets
+            .iter()
+            .find(|a| a.filename.as_deref() == Some("notes.docx"))
+            .expect("docx asset");
+
+        let cache_dir = dir.path().join("AppCache").join("thumbnails");
+        let fake = Arc::new(FakeQuickLookThumbnailer::returning_png());
+        let cache = ThumbnailCache::new(cache_dir.clone(), fake.clone());
+
+        let first = resolve_and_get_pdf_thumbnail(
+            &session,
+            &cache,
+            &pdf_asset.id,
+            ThumbnailBucket::Thumbnail,
+        )
+        .expect("cold miss")
+        .expect("cached path");
+        assert!(first.is_file());
+        assert!(first.starts_with(&cache_dir));
+        assert!(!first.starts_with(&vault_path));
+        assert_eq!(first.extension().and_then(|e| e.to_str()), Some("jpg"));
+        assert_eq!(fake.calls().len(), 1);
+
+        // Warm hit returns same file without re-invoking generator
+        let second = resolve_and_get_pdf_thumbnail(
+            &session,
+            &cache,
+            &pdf_asset.id,
+            ThumbnailBucket::Thumbnail,
+        )
+        .expect("warm hit")
+        .expect("cached path");
+        assert_eq!(second, first);
+        assert_eq!(fake.calls().len(), 1);
+
+        // Non-PDF asset is rejected without invoking generator
+        assert!(resolve_and_get_pdf_thumbnail(
+            &session,
+            &cache,
+            &docx_asset.id,
+            ThumbnailBucket::Thumbnail,
+        )
+        .is_err());
+        assert_eq!(fake.calls().len(), 1);
+
+        // Removing cached entries for the asset deletes .jpg files too
+        cache.remove_for_asset(&pdf_asset.id);
+        assert!(!first.exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_coregraphics_renders_real_pdf_to_valid_jpeg_thumbnail() {
+        use crate::quicklook::MacOsQuickLookThumbnailer;
+
+        let dir = TempDir::new().expect("temp dir");
+        let pdf_path = dir.path().join("real.pdf");
+        let stream = "0.2 0.4 0.8 rg 36 36 200 100 re f";
+        let obj1 = "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+        let obj2 = "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n";
+        let obj3 = "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>\nendobj\n";
+        let obj4 = format!(
+            "4 0 obj\n<< /Length {} >>\nstream\n{stream}\nendstream\nendobj\n",
+            stream.len()
+        );
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut offsets = vec![0usize];
+        for obj in [obj1, obj2, obj3, obj4.as_str()] {
+            offsets.push(pdf.len());
+            pdf.push_str(obj);
+        }
+        let xref = pdf.len();
+        pdf.push_str("xref\n0 5\n0000000000 65535 f \n");
+        for off in &offsets[1..] {
+            pdf.push_str(&format!("{off:010} 00000 n \n"));
+        }
+        pdf.push_str(&format!(
+            "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+        ));
+        fs::write(&pdf_path, pdf.as_bytes()).expect("write valid pdf");
+
+        let cache_dir = dir.path().join("cache");
+        let cache = ThumbnailCache::new(cache_dir, Arc::new(MacOsQuickLookThumbnailer));
+
+        let cached_path = cache
+            .get_or_generate_pdf("pdf-real", &pdf_path, ThumbnailBucket::Thumbnail)
+            .expect("native pdf render")
+            .expect("cached jpeg path");
+        let bytes = fs::read(&cached_path).expect("read cached jpeg");
+        assert!(
+            bytes.len() > 100 && bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+            "expected valid JPEG header and non-empty body, got {} bytes",
+            bytes.len()
+        );
     }
 }

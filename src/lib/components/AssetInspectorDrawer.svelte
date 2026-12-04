@@ -309,7 +309,7 @@
 
 <!-- Slide-over backdrop & right-side Asset Inspector drawer (grid stays mounted underneath) -->
 <div
-  class="fixed inset-0 z-40 flex justify-end bg-slate-950/30 backdrop-blur-[1px]"
+  class="fixed inset-0 z-40 flex justify-end bg-slate-950/35"
   role="presentation"
   onclick={(e) => {
     if (e.target === e.currentTarget) {
