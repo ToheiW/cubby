@@ -1,5 +1,6 @@
 pub mod parsing;
 pub mod read;
+pub mod schedule;
 pub mod views;
 
 use serde_json::Value;
@@ -45,9 +46,16 @@ pub fn read_resource(vault: &Vault, uri: &str) -> Option<Result<ResourceContents
 }
 
 pub fn tool_definitions() -> Vec<ToolDefinition> {
-    read::tool_definitions()
+    let mut tools = read::tool_definitions();
+    tools.extend(schedule::tool_definitions());
+    tools
 }
 
 pub fn call_tool(vault: &mut Vault, name: &str, arguments: Value) -> Option<ToolCallResult> {
-    read::call_tool(vault, name, arguments)
+    match name {
+        "schedule_timetable_items" | "update_timetable_slot" => {
+            schedule::call_tool(vault, name, arguments)
+        }
+        _ => read::call_tool(vault, name, arguments),
+    }
 }
