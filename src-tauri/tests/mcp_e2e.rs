@@ -126,6 +126,7 @@ fn mcp_tool_surface_safety_audit() {
         ("create_lesson", (false, false)),
         ("update_lesson", (false, false)),
         ("file_inbox_items", (false, false)),
+        ("manage_timetable_week", (false, false)),
         // Recoverable destructive tool (macOS Trash on vault/inbox/ only)
         ("trash_inbox_items", (false, true)),
     ]);

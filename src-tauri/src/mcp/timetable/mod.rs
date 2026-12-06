@@ -1,3 +1,4 @@
+pub mod manage;
 pub mod parsing;
 pub mod read;
 pub mod views;
@@ -45,9 +46,17 @@ pub fn read_resource(vault: &Vault, uri: &str) -> Option<Result<ResourceContents
 }
 
 pub fn tool_definitions() -> Vec<ToolDefinition> {
-    read::tool_definitions()
+    let mut tools = read::tool_definitions();
+    tools.extend(manage::tool_definitions());
+    tools
 }
 
 pub fn call_tool(vault: &mut Vault, name: &str, arguments: Value) -> Option<ToolCallResult> {
-    read::call_tool(vault, name, arguments)
+    match name {
+        "get_schedule_template" | "list_timetable_weeks" | "get_timetable_week" => {
+            read::call_tool(vault, name, arguments)
+        }
+        "manage_timetable_week" => manage::call_tool(vault, name, arguments),
+        _ => None,
+    }
 }
