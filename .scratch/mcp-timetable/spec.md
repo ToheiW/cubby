@@ -1,6 +1,6 @@
 # Timetable MCP Support (`lesson-vault-mcp`) — Specification
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
