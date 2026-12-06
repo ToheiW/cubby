@@ -3,7 +3,7 @@ use serde::Serialize;
 use crate::mcp::timetable::parsing::weekday_display_name;
 use crate::vault::{
     TimetablePlacedItem, TimetableWeek, TimetableWeekDay, TimetableWeekPrepSummary,
-    TimetableWeekRow,
+    TimetableWeekRow, TimetableWriteWarning,
 };
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -66,4 +66,11 @@ impl McpTimetableWeekView {
             prep_summary,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpTimetableWeekMutationResponse {
+    pub week: McpTimetableWeekView,
+    pub warnings: Vec<TimetableWriteWarning>,
 }

@@ -268,6 +268,90 @@ pub(super) fn write_slot_sort_orders_in_tx(
     Ok(())
 }
 
+pub(super) fn apply_slot_patch_in_tx(
+    tx: &Transaction<'_>,
+    resolved_row_id: &str,
+    weekday: u8,
+    freeform_note_patch: Option<String>,
+    label_override_patch: Option<String>,
+    validated_time_override: Option<Option<String>>,
+    no_plan_needed_override_patch: Option<bool>,
+    clear_no_plan_needed_override: bool,
+) -> Result<(), VaultError> {
+    let existing: Option<(
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        i64,
+        Option<i64>,
+        Option<String>,
+    )> = tx
+        .query_row(
+            "SELECT base_label, label_override, time_override, base_no_plan_needed, no_plan_needed_override, freeform_note
+             FROM timetable_week_slots
+             WHERE week_row_id = ?1 AND weekday = ?2",
+            params![resolved_row_id, weekday],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .optional()?;
+
+    let (
+        base_label,
+        mut label_override,
+        mut time_override,
+        base_no_plan_needed,
+        mut no_plan_needed_override,
+        mut freeform_note,
+    ) = existing.unwrap_or((None, None, None, 0, None, None));
+
+    if let Some(raw_note) = freeform_note_patch {
+        freeform_note = normalize_optional_text(Some(raw_note));
+    }
+    if let Some(raw_label) = label_override_patch {
+        label_override = normalize_optional_text(Some(raw_label));
+    }
+    if let Some(next_time) = validated_time_override {
+        time_override = next_time;
+    }
+    if clear_no_plan_needed_override {
+        no_plan_needed_override = None;
+    } else if let Some(next_flag) = no_plan_needed_override_patch {
+        no_plan_needed_override = Some(i64::from(next_flag));
+    }
+
+    tx.execute(
+        "INSERT INTO timetable_week_slots
+         (week_row_id, weekday, base_label, label_override, time_override, base_no_plan_needed, no_plan_needed_override, freeform_note)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(week_row_id, weekday) DO UPDATE SET
+           label_override = excluded.label_override,
+           time_override = excluded.time_override,
+           no_plan_needed_override = excluded.no_plan_needed_override,
+           freeform_note = excluded.freeform_note",
+        params![
+            resolved_row_id,
+            weekday,
+            base_label,
+            label_override,
+            time_override,
+            base_no_plan_needed,
+            no_plan_needed_override,
+            freeform_note
+        ],
+    )?;
+
+    Ok(())
+}
+
 impl Vault {
     pub fn add_timetable_slot_item(
         &mut self,
@@ -398,75 +482,15 @@ impl Vault {
             resolve_week_row_id_in_tx(&tx, &week_start_iso, &input.week_row_id)?;
         ensure_week_day_exists_in_tx(&tx, &week_start_iso, weekday)?;
 
-        let existing: Option<(
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            i64,
-            Option<i64>,
-            Option<String>,
-        )> = tx
-            .query_row(
-                "SELECT base_label, label_override, time_override, base_no_plan_needed, no_plan_needed_override, freeform_note
-                 FROM timetable_week_slots
-                 WHERE week_row_id = ?1 AND weekday = ?2",
-                params![resolved_row_id, weekday],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                    ))
-                },
-            )
-            .optional()?;
-
-        let (
-            base_label,
-            mut label_override,
-            mut time_override,
-            base_no_plan_needed,
-            mut no_plan_needed_override,
-            mut freeform_note,
-        ) = existing.unwrap_or((None, None, None, 0, None, None));
-
-        if let Some(raw_note) = input.freeform_note {
-            freeform_note = normalize_optional_text(Some(raw_note));
-        }
-        if let Some(raw_label) = input.label_override {
-            label_override = normalize_optional_text(Some(raw_label));
-        }
-        if let Some(next_time) = validated_time_override {
-            time_override = next_time;
-        }
-        if input.clear_no_plan_needed_override {
-            no_plan_needed_override = None;
-        } else if let Some(next_flag) = input.no_plan_needed_override {
-            no_plan_needed_override = Some(i64::from(next_flag));
-        }
-
-        tx.execute(
-            "INSERT INTO timetable_week_slots
-             (week_row_id, weekday, base_label, label_override, time_override, base_no_plan_needed, no_plan_needed_override, freeform_note)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(week_row_id, weekday) DO UPDATE SET
-               label_override = excluded.label_override,
-               time_override = excluded.time_override,
-               no_plan_needed_override = excluded.no_plan_needed_override,
-               freeform_note = excluded.freeform_note",
-            params![
-                resolved_row_id,
-                weekday,
-                base_label,
-                label_override,
-                time_override,
-                base_no_plan_needed,
-                no_plan_needed_override,
-                freeform_note
-            ],
+        apply_slot_patch_in_tx(
+            &tx,
+            &resolved_row_id,
+            weekday,
+            input.freeform_note,
+            input.label_override,
+            validated_time_override,
+            input.no_plan_needed_override,
+            input.clear_no_plan_needed_override,
         )?;
 
         tx.execute(

@@ -1,3 +1,4 @@
+mod batch;
 mod bundle;
 mod overrides;
 mod picker;
@@ -422,6 +423,87 @@ pub struct UpdateTimetableSlotInput {
     #[serde(default)]
     #[specta(optional)]
     pub clear_no_plan_needed_override: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TimetableWriteWarningCode {
+    NoPlanNeededSlot,
+    DayOff,
+    HiddenRow,
+    DuplicateInSlot,
+    DuplicateInUnscheduledTray,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TimetableWriteWarning {
+    pub code: TimetableWriteWarningCode,
+    pub message: String,
+    pub operation_index: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub week_row_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weekday: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub day_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_kind: Option<TimetableItemKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TimetableBatchOperation {
+    Add {
+        destination: TimetablePlacementDestination,
+        item_kind: TimetableItemKind,
+        item_id: String,
+        target_index: Option<usize>,
+    },
+    Move {
+        placement_id: String,
+        destination: TimetablePlacementDestination,
+        target_index: Option<usize>,
+    },
+    Remove {
+        placement_id: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleTimetableItemsBatchInput {
+    pub week_start_date: String,
+    pub operations: Vec<TimetableBatchOperation>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TimetableSlotPatch {
+    pub week_row_id: String,
+    pub weekday: u8,
+    pub freeform_note: Option<String>,
+    pub label_override: Option<String>,
+    pub time_override: Option<String>,
+    pub no_plan_needed_override: Option<bool>,
+    pub clear_no_plan_needed_override: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateTimetableSlotsBatchInput {
+    pub week_start_date: String,
+    pub updates: Vec<TimetableSlotPatch>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TimetableBatchMutationResult {
+    pub week: TimetableWeek,
+    pub template_differs: bool,
+    pub warnings: Vec<TimetableWriteWarning>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]

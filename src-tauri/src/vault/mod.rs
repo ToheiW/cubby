@@ -54,12 +54,14 @@ pub use timetable::{
     ListTimetableWeeksInput, ListTimetableWeeksResult, MoveTimetableItemInput,
     ReorderTimetableWeekRowsInput, RestoreTimetableWeekRowInput, SaveScheduleTemplateInput,
     ScheduleTemplate, ScheduleTemplateRow, ScheduleTemplateRowInput, ScheduleTemplateSlot,
-    ScheduleTemplateSlotInput, SetTimetableDayOffInput, SetTimetableWeekNoteInput,
+    ScheduleTemplateSlotInput, ScheduleTimetableItemsBatchInput, SetTimetableDayOffInput,
+    SetTimetableWeekNoteInput, TimetableBatchMutationResult, TimetableBatchOperation,
     TimetableDayOffSummary, TimetableItemKind, TimetableItemTarget, TimetableLibraryInput,
     TimetableLibraryResult, TimetableOverviewSummary, TimetablePlacedItem,
-    TimetablePlacementDestination, TimetablePrepBundleEstimate, TimetableSlot, TimetableSnapshot,
-    TimetableWeek, TimetableWeekDay, TimetableWeekPrepSummary, TimetableWeekRow,
-    TimetableWeekSummary, ToggleTimetableExtraDayInput, UpdateTimetableSlotInput,
+    TimetablePlacementDestination, TimetablePrepBundleEstimate, TimetableSlot, TimetableSlotPatch,
+    TimetableSnapshot, TimetableWeek, TimetableWeekDay, TimetableWeekPrepSummary, TimetableWeekRow,
+    TimetableWeekSummary, TimetableWriteWarning, TimetableWriteWarningCode,
+    ToggleTimetableExtraDayInput, UpdateTimetableSlotInput, UpdateTimetableSlotsBatchInput,
     UpsertTimetableWeekRowInput,
 };
 pub(crate) use timetable::{format_iso_date, normalize_week_start_date, weekday_name};

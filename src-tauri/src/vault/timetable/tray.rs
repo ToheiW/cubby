@@ -79,7 +79,7 @@ pub(super) fn write_unscheduled_sort_orders_in_tx(
     Ok(())
 }
 
-enum SourceLocation {
+pub(super) enum SourceLocation {
     Slot {
         week_row_id: String,
         weekday: u8,
@@ -87,18 +87,18 @@ enum SourceLocation {
     Unscheduled,
 }
 
-struct LocatedPlacement {
-    id: String,
-    week_start_date: String,
-    source: SourceLocation,
-    item_kind: String,
-    lesson_id: Option<String>,
-    asset_id: Option<String>,
-    asset_group_id: Option<String>,
-    created_at: String,
+pub(super) struct LocatedPlacement {
+    pub id: String,
+    pub week_start_date: String,
+    pub source: SourceLocation,
+    pub item_kind: String,
+    pub lesson_id: Option<String>,
+    pub asset_id: Option<String>,
+    pub asset_group_id: Option<String>,
+    pub created_at: String,
 }
 
-fn locate_placement_in_tx(
+pub(super) fn locate_placement_in_tx(
     tx: &Transaction<'_>,
     placement_id: &str,
 ) -> Result<LocatedPlacement, VaultError> {
@@ -204,6 +204,162 @@ fn locate_placement_in_tx(
     )))
 }
 
+pub(super) fn apply_move_located_placement_in_tx(
+    tx: &Transaction<'_>,
+    located: LocatedPlacement,
+    destination: TimetablePlacementDestination,
+    target_index: Option<usize>,
+) -> Result<(), VaultError> {
+    let week_start_iso = located.week_start_date.clone();
+    match (located.source, destination) {
+        (
+            SourceLocation::Slot {
+                week_row_id: src_row_id,
+                weekday: src_weekday,
+            },
+            TimetablePlacementDestination::Slot {
+                week_row_id: dest_row_req,
+                weekday: dest_weekday_raw,
+            },
+        ) => {
+            let dest_weekday = validate_weekday(dest_weekday_raw)?;
+            let dest_row_id = resolve_week_row_id_in_tx(tx, &week_start_iso, &dest_row_req)?;
+            ensure_week_day_exists_in_tx(tx, &week_start_iso, dest_weekday)?;
+
+            if src_row_id == dest_row_id && src_weekday == dest_weekday {
+                let mut ids =
+                    list_slot_item_ids_in_tx(tx, &week_start_iso, &src_row_id, src_weekday)?;
+                ids.retain(|id| id != &located.id);
+                let insert_at = target_index
+                    .map(|idx| idx.min(ids.len()))
+                    .unwrap_or(ids.len());
+                ids.insert(insert_at, located.id);
+                write_slot_sort_orders_in_tx(tx, &ids)?;
+            } else {
+                let mut src_ids =
+                    list_slot_item_ids_in_tx(tx, &week_start_iso, &src_row_id, src_weekday)?;
+                src_ids.retain(|id| id != &located.id);
+
+                let mut dest_ids =
+                    list_slot_item_ids_in_tx(tx, &week_start_iso, &dest_row_id, dest_weekday)?;
+                dest_ids.retain(|id| id != &located.id);
+                let insert_at = target_index
+                    .map(|idx| idx.min(dest_ids.len()))
+                    .unwrap_or(dest_ids.len());
+
+                tx.execute(
+                    "UPDATE timetable_slot_items
+                     SET week_row_id = ?1, weekday = ?2, sort_order = ?3
+                     WHERE id = ?4",
+                    params![dest_row_id, dest_weekday, insert_at as i64, located.id],
+                )?;
+
+                dest_ids.insert(insert_at, located.id);
+                write_slot_sort_orders_in_tx(tx, &src_ids)?;
+                write_slot_sort_orders_in_tx(tx, &dest_ids)?;
+            }
+        }
+        (
+            SourceLocation::Slot {
+                week_row_id: src_row_id,
+                weekday: src_weekday,
+            },
+            TimetablePlacementDestination::Unscheduled,
+        ) => {
+            let mut src_ids =
+                list_slot_item_ids_in_tx(tx, &week_start_iso, &src_row_id, src_weekday)?;
+            src_ids.retain(|id| id != &located.id);
+
+            let mut dest_ids = list_unscheduled_item_ids_in_tx(tx, &week_start_iso)?;
+            dest_ids.retain(|id| id != &located.id);
+            let insert_at = target_index
+                .map(|idx| idx.min(dest_ids.len()))
+                .unwrap_or(dest_ids.len());
+
+            tx.execute(
+                "DELETE FROM timetable_slot_items WHERE id = ?1",
+                params![located.id],
+            )?;
+            tx.execute(
+                "INSERT INTO timetable_unscheduled_items
+                 (id, week_start_date, item_kind, lesson_id, asset_id, asset_group_id, sort_order, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    located.id,
+                    week_start_iso,
+                    located.item_kind,
+                    located.lesson_id,
+                    located.asset_id,
+                    located.asset_group_id,
+                    insert_at as i64,
+                    located.created_at
+                ],
+            )?;
+
+            dest_ids.insert(insert_at, located.id);
+            write_slot_sort_orders_in_tx(tx, &src_ids)?;
+            write_unscheduled_sort_orders_in_tx(tx, &dest_ids)?;
+        }
+        (
+            SourceLocation::Unscheduled,
+            TimetablePlacementDestination::Slot {
+                week_row_id: dest_row_req,
+                weekday: dest_weekday_raw,
+            },
+        ) => {
+            let dest_weekday = validate_weekday(dest_weekday_raw)?;
+            let dest_row_id = resolve_week_row_id_in_tx(tx, &week_start_iso, &dest_row_req)?;
+            ensure_week_day_exists_in_tx(tx, &week_start_iso, dest_weekday)?;
+
+            let mut src_ids = list_unscheduled_item_ids_in_tx(tx, &week_start_iso)?;
+            src_ids.retain(|id| id != &located.id);
+
+            let mut dest_ids =
+                list_slot_item_ids_in_tx(tx, &week_start_iso, &dest_row_id, dest_weekday)?;
+            dest_ids.retain(|id| id != &located.id);
+            let insert_at = target_index
+                .map(|idx| idx.min(dest_ids.len()))
+                .unwrap_or(dest_ids.len());
+
+            tx.execute(
+                "DELETE FROM timetable_unscheduled_items WHERE id = ?1",
+                params![located.id],
+            )?;
+            tx.execute(
+                "INSERT INTO timetable_slot_items
+                 (id, week_start_date, week_row_id, weekday, item_kind, lesson_id, asset_id, asset_group_id, sort_order, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    located.id,
+                    week_start_iso,
+                    dest_row_id,
+                    dest_weekday,
+                    located.item_kind,
+                    located.lesson_id,
+                    located.asset_id,
+                    located.asset_group_id,
+                    insert_at as i64,
+                    located.created_at
+                ],
+            )?;
+
+            dest_ids.insert(insert_at, located.id);
+            write_unscheduled_sort_orders_in_tx(tx, &src_ids)?;
+            write_slot_sort_orders_in_tx(tx, &dest_ids)?;
+        }
+        (SourceLocation::Unscheduled, TimetablePlacementDestination::Unscheduled) => {
+            let mut ids = list_unscheduled_item_ids_in_tx(tx, &week_start_iso)?;
+            ids.retain(|id| id != &located.id);
+            let insert_at = target_index
+                .map(|idx| idx.min(ids.len()))
+                .unwrap_or(ids.len());
+            ids.insert(insert_at, located.id);
+            write_unscheduled_sort_orders_in_tx(tx, &ids)?;
+        }
+    }
+    Ok(())
+}
+
 impl Vault {
     pub fn add_timetable_unscheduled_item(
         &mut self,
@@ -267,160 +423,7 @@ impl Vault {
 
         let located = locate_placement_in_tx(&tx, &input.placement_id)?;
         let week_start_iso = located.week_start_date.clone();
-
-        match (located.source, input.destination) {
-            (
-                SourceLocation::Slot {
-                    week_row_id: src_row_id,
-                    weekday: src_weekday,
-                },
-                TimetablePlacementDestination::Slot {
-                    week_row_id: dest_row_req,
-                    weekday: dest_weekday_raw,
-                },
-            ) => {
-                let dest_weekday = validate_weekday(dest_weekday_raw)?;
-                let dest_row_id =
-                    resolve_week_row_id_in_tx(&tx, &week_start_iso, &dest_row_req)?;
-                ensure_week_day_exists_in_tx(&tx, &week_start_iso, dest_weekday)?;
-
-                if src_row_id == dest_row_id && src_weekday == dest_weekday {
-                    let mut ids =
-                        list_slot_item_ids_in_tx(&tx, &week_start_iso, &src_row_id, src_weekday)?;
-                    ids.retain(|id| id != &located.id);
-                    let insert_at = input
-                        .target_index
-                        .map(|idx| idx.min(ids.len()))
-                        .unwrap_or(ids.len());
-                    ids.insert(insert_at, located.id);
-                    write_slot_sort_orders_in_tx(&tx, &ids)?;
-                } else {
-                    let mut src_ids =
-                        list_slot_item_ids_in_tx(&tx, &week_start_iso, &src_row_id, src_weekday)?;
-                    src_ids.retain(|id| id != &located.id);
-
-                    let mut dest_ids =
-                        list_slot_item_ids_in_tx(&tx, &week_start_iso, &dest_row_id, dest_weekday)?;
-                    dest_ids.retain(|id| id != &located.id);
-                    let insert_at = input
-                        .target_index
-                        .map(|idx| idx.min(dest_ids.len()))
-                        .unwrap_or(dest_ids.len());
-
-                    tx.execute(
-                        "UPDATE timetable_slot_items
-                         SET week_row_id = ?1, weekday = ?2, sort_order = ?3
-                         WHERE id = ?4",
-                        params![dest_row_id, dest_weekday, insert_at as i64, located.id],
-                    )?;
-
-                    dest_ids.insert(insert_at, located.id);
-                    write_slot_sort_orders_in_tx(&tx, &src_ids)?;
-                    write_slot_sort_orders_in_tx(&tx, &dest_ids)?;
-                }
-            }
-            (
-                SourceLocation::Slot {
-                    week_row_id: src_row_id,
-                    weekday: src_weekday,
-                },
-                TimetablePlacementDestination::Unscheduled,
-            ) => {
-                let mut src_ids =
-                    list_slot_item_ids_in_tx(&tx, &week_start_iso, &src_row_id, src_weekday)?;
-                src_ids.retain(|id| id != &located.id);
-
-                let mut dest_ids = list_unscheduled_item_ids_in_tx(&tx, &week_start_iso)?;
-                dest_ids.retain(|id| id != &located.id);
-                let insert_at = input
-                    .target_index
-                    .map(|idx| idx.min(dest_ids.len()))
-                    .unwrap_or(dest_ids.len());
-
-                tx.execute(
-                    "DELETE FROM timetable_slot_items WHERE id = ?1",
-                    params![located.id],
-                )?;
-                tx.execute(
-                    "INSERT INTO timetable_unscheduled_items
-                     (id, week_start_date, item_kind, lesson_id, asset_id, asset_group_id, sort_order, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    params![
-                        located.id,
-                        week_start_iso,
-                        located.item_kind,
-                        located.lesson_id,
-                        located.asset_id,
-                        located.asset_group_id,
-                        insert_at as i64,
-                        located.created_at
-                    ],
-                )?;
-
-                dest_ids.insert(insert_at, located.id);
-                write_slot_sort_orders_in_tx(&tx, &src_ids)?;
-                write_unscheduled_sort_orders_in_tx(&tx, &dest_ids)?;
-            }
-            (
-                SourceLocation::Unscheduled,
-                TimetablePlacementDestination::Slot {
-                    week_row_id: dest_row_req,
-                    weekday: dest_weekday_raw,
-                },
-            ) => {
-                let dest_weekday = validate_weekday(dest_weekday_raw)?;
-                let dest_row_id =
-                    resolve_week_row_id_in_tx(&tx, &week_start_iso, &dest_row_req)?;
-                ensure_week_day_exists_in_tx(&tx, &week_start_iso, dest_weekday)?;
-
-                let mut src_ids = list_unscheduled_item_ids_in_tx(&tx, &week_start_iso)?;
-                src_ids.retain(|id| id != &located.id);
-
-                let mut dest_ids =
-                    list_slot_item_ids_in_tx(&tx, &week_start_iso, &dest_row_id, dest_weekday)?;
-                dest_ids.retain(|id| id != &located.id);
-                let insert_at = input
-                    .target_index
-                    .map(|idx| idx.min(dest_ids.len()))
-                    .unwrap_or(dest_ids.len());
-
-                tx.execute(
-                    "DELETE FROM timetable_unscheduled_items WHERE id = ?1",
-                    params![located.id],
-                )?;
-                tx.execute(
-                    "INSERT INTO timetable_slot_items
-                     (id, week_start_date, week_row_id, weekday, item_kind, lesson_id, asset_id, asset_group_id, sort_order, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                    params![
-                        located.id,
-                        week_start_iso,
-                        dest_row_id,
-                        dest_weekday,
-                        located.item_kind,
-                        located.lesson_id,
-                        located.asset_id,
-                        located.asset_group_id,
-                        insert_at as i64,
-                        located.created_at
-                    ],
-                )?;
-
-                dest_ids.insert(insert_at, located.id);
-                write_unscheduled_sort_orders_in_tx(&tx, &src_ids)?;
-                write_slot_sort_orders_in_tx(&tx, &dest_ids)?;
-            }
-            (SourceLocation::Unscheduled, TimetablePlacementDestination::Unscheduled) => {
-                let mut ids = list_unscheduled_item_ids_in_tx(&tx, &week_start_iso)?;
-                ids.retain(|id| id != &located.id);
-                let insert_at = input
-                    .target_index
-                    .map(|idx| idx.min(ids.len()))
-                    .unwrap_or(ids.len());
-                ids.insert(insert_at, located.id);
-                write_unscheduled_sort_orders_in_tx(&tx, &ids)?;
-            }
-        }
+        apply_move_located_placement_in_tx(&tx, located, input.destination, input.target_index)?;
 
         tx.execute(
             "UPDATE timetable_weeks SET updated_at = ?1 WHERE week_start_date = ?2",
