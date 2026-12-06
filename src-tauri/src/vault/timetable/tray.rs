@@ -79,7 +79,7 @@ pub(super) fn write_unscheduled_sort_orders_in_tx(
     Ok(())
 }
 
-pub(super) enum SourceLocation {
+pub(super) enum PlacementLocation {
     Slot {
         week_row_id: String,
         weekday: u8,
@@ -90,12 +90,103 @@ pub(super) enum SourceLocation {
 pub(super) struct LocatedPlacement {
     pub id: String,
     pub week_start_date: String,
-    pub source: SourceLocation,
+    pub source: PlacementLocation,
     pub item_kind: String,
     pub lesson_id: Option<String>,
     pub asset_id: Option<String>,
     pub asset_group_id: Option<String>,
     pub created_at: String,
+}
+
+pub(super) fn resolve_destination_in_tx(
+    tx: &Transaction<'_>,
+    week_start_iso: &str,
+    destination: TimetablePlacementDestination,
+) -> Result<PlacementLocation, VaultError> {
+    match destination {
+        TimetablePlacementDestination::Slot {
+            week_row_id,
+            weekday,
+        } => {
+            let weekday = validate_weekday(weekday)?;
+            let week_row_id = resolve_week_row_id_in_tx(tx, week_start_iso, &week_row_id)?;
+            ensure_week_day_exists_in_tx(tx, week_start_iso, weekday)?;
+            Ok(PlacementLocation::Slot {
+                week_row_id,
+                weekday,
+            })
+        }
+        TimetablePlacementDestination::Unscheduled => Ok(PlacementLocation::Unscheduled),
+    }
+}
+
+pub(super) fn insert_unscheduled_item_in_tx(
+    tx: &Transaction<'_>,
+    week_start_iso: &str,
+    item_kind: TimetableItemKind,
+    item_id: &str,
+    target_index: Option<usize>,
+    now: &str,
+) -> Result<String, VaultError> {
+    let placement_id = Uuid::new_v4().to_string();
+    let mut existing_ids = list_unscheduled_item_ids_in_tx(tx, week_start_iso)?;
+    let insert_at = target_index
+        .map(|idx| idx.min(existing_ids.len()))
+        .unwrap_or(existing_ids.len());
+    let (lesson_id, asset_id, asset_group_id) = item_kind.fk_columns(item_id);
+
+    tx.execute(
+        "INSERT INTO timetable_unscheduled_items
+         (id, week_start_date, item_kind, lesson_id, asset_id, asset_group_id, sort_order, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            placement_id,
+            week_start_iso,
+            item_kind.as_db_str(),
+            lesson_id,
+            asset_id,
+            asset_group_id,
+            insert_at as i64,
+            now
+        ],
+    )?;
+
+    existing_ids.insert(insert_at, placement_id.clone());
+    write_unscheduled_sort_orders_in_tx(tx, &existing_ids)?;
+    Ok(placement_id)
+}
+
+pub(super) fn remove_located_placement_in_tx(
+    tx: &Transaction<'_>,
+    located: &LocatedPlacement,
+) -> Result<(), VaultError> {
+    match &located.source {
+        PlacementLocation::Slot {
+            week_row_id,
+            weekday,
+        } => {
+            tx.execute(
+                "DELETE FROM timetable_slot_items WHERE id = ?1",
+                params![located.id],
+            )?;
+            let remaining = list_slot_item_ids_in_tx(
+                tx,
+                &located.week_start_date,
+                week_row_id,
+                *weekday,
+            )?;
+            write_slot_sort_orders_in_tx(tx, &remaining)?;
+        }
+        PlacementLocation::Unscheduled => {
+            tx.execute(
+                "DELETE FROM timetable_unscheduled_items WHERE id = ?1",
+                params![located.id],
+            )?;
+            let remaining = list_unscheduled_item_ids_in_tx(tx, &located.week_start_date)?;
+            write_unscheduled_sort_orders_in_tx(tx, &remaining)?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn locate_placement_in_tx(
@@ -146,7 +237,7 @@ pub(super) fn locate_placement_in_tx(
         return Ok(LocatedPlacement {
             id: placement_id.to_string(),
             week_start_date,
-            source: SourceLocation::Slot {
+            source: PlacementLocation::Slot {
                 week_row_id,
                 weekday,
             },
@@ -190,7 +281,7 @@ pub(super) fn locate_placement_in_tx(
         return Ok(LocatedPlacement {
             id: placement_id.to_string(),
             week_start_date,
-            source: SourceLocation::Unscheduled,
+            source: PlacementLocation::Unscheduled,
             item_kind,
             lesson_id,
             asset_id,
@@ -207,25 +298,21 @@ pub(super) fn locate_placement_in_tx(
 pub(super) fn apply_move_located_placement_in_tx(
     tx: &Transaction<'_>,
     located: LocatedPlacement,
-    destination: TimetablePlacementDestination,
+    destination: PlacementLocation,
     target_index: Option<usize>,
 ) -> Result<(), VaultError> {
     let week_start_iso = located.week_start_date.clone();
     match (located.source, destination) {
         (
-            SourceLocation::Slot {
+            PlacementLocation::Slot {
                 week_row_id: src_row_id,
                 weekday: src_weekday,
             },
-            TimetablePlacementDestination::Slot {
-                week_row_id: dest_row_req,
-                weekday: dest_weekday_raw,
+            PlacementLocation::Slot {
+                week_row_id: dest_row_id,
+                weekday: dest_weekday,
             },
         ) => {
-            let dest_weekday = validate_weekday(dest_weekday_raw)?;
-            let dest_row_id = resolve_week_row_id_in_tx(tx, &week_start_iso, &dest_row_req)?;
-            ensure_week_day_exists_in_tx(tx, &week_start_iso, dest_weekday)?;
-
             if src_row_id == dest_row_id && src_weekday == dest_weekday {
                 let mut ids =
                     list_slot_item_ids_in_tx(tx, &week_start_iso, &src_row_id, src_weekday)?;
@@ -260,11 +347,11 @@ pub(super) fn apply_move_located_placement_in_tx(
             }
         }
         (
-            SourceLocation::Slot {
+            PlacementLocation::Slot {
                 week_row_id: src_row_id,
                 weekday: src_weekday,
             },
-            TimetablePlacementDestination::Unscheduled,
+            PlacementLocation::Unscheduled,
         ) => {
             let mut src_ids =
                 list_slot_item_ids_in_tx(tx, &week_start_iso, &src_row_id, src_weekday)?;
@@ -301,16 +388,12 @@ pub(super) fn apply_move_located_placement_in_tx(
             write_unscheduled_sort_orders_in_tx(tx, &dest_ids)?;
         }
         (
-            SourceLocation::Unscheduled,
-            TimetablePlacementDestination::Slot {
-                week_row_id: dest_row_req,
-                weekday: dest_weekday_raw,
+            PlacementLocation::Unscheduled,
+            PlacementLocation::Slot {
+                week_row_id: dest_row_id,
+                weekday: dest_weekday,
             },
         ) => {
-            let dest_weekday = validate_weekday(dest_weekday_raw)?;
-            let dest_row_id = resolve_week_row_id_in_tx(tx, &week_start_iso, &dest_row_req)?;
-            ensure_week_day_exists_in_tx(tx, &week_start_iso, dest_weekday)?;
-
             let mut src_ids = list_unscheduled_item_ids_in_tx(tx, &week_start_iso)?;
             src_ids.retain(|id| id != &located.id);
 
@@ -347,7 +430,7 @@ pub(super) fn apply_move_located_placement_in_tx(
             write_unscheduled_sort_orders_in_tx(tx, &src_ids)?;
             write_slot_sort_orders_in_tx(tx, &dest_ids)?;
         }
-        (SourceLocation::Unscheduled, TimetablePlacementDestination::Unscheduled) => {
+        (PlacementLocation::Unscheduled, PlacementLocation::Unscheduled) => {
             let mut ids = list_unscheduled_item_ids_in_tx(tx, &week_start_iso)?;
             ids.retain(|id| id != &located.id);
             let insert_at = target_index
@@ -368,42 +451,19 @@ impl Vault {
         let monday = normalize_week_start_date(&input.week_start_date)?;
         let week_start_iso = format_iso_date(monday);
         let now = Utc::now().to_rfc3339();
-        let placement_id = Uuid::new_v4().to_string();
 
         let tx = self.conn.transaction()?;
         ensure_item_target_exists_in_tx(&tx, input.item_kind, &input.item_id)?;
         ensure_week_materialized_in_tx(&tx, &week_start_iso)?;
 
-        let mut existing_ids = list_unscheduled_item_ids_in_tx(&tx, &week_start_iso)?;
-        let insert_at = input
-            .target_index
-            .map(|idx| idx.min(existing_ids.len()))
-            .unwrap_or(existing_ids.len());
-
-        let (lesson_id, asset_id, asset_group_id) = match input.item_kind {
-            TimetableItemKind::Lesson => (Some(input.item_id.as_str()), None, None),
-            TimetableItemKind::Asset => (None, Some(input.item_id.as_str()), None),
-            TimetableItemKind::AssetGroup => (None, None, Some(input.item_id.as_str())),
-        };
-
-        tx.execute(
-            "INSERT INTO timetable_unscheduled_items
-             (id, week_start_date, item_kind, lesson_id, asset_id, asset_group_id, sort_order, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                placement_id,
-                week_start_iso,
-                input.item_kind.as_db_str(),
-                lesson_id,
-                asset_id,
-                asset_group_id,
-                insert_at as i64,
-                now
-            ],
+        insert_unscheduled_item_in_tx(
+            &tx,
+            &week_start_iso,
+            input.item_kind,
+            &input.item_id,
+            input.target_index,
+            &now,
         )?;
-
-        existing_ids.insert(insert_at, placement_id);
-        write_unscheduled_sort_orders_in_tx(&tx, &existing_ids)?;
 
         tx.execute(
             "UPDATE timetable_weeks SET updated_at = ?1 WHERE week_start_date = ?2",
@@ -423,7 +483,8 @@ impl Vault {
 
         let located = locate_placement_in_tx(&tx, &input.placement_id)?;
         let week_start_iso = located.week_start_date.clone();
-        apply_move_located_placement_in_tx(&tx, located, input.destination, input.target_index)?;
+        let resolved_dest = resolve_destination_in_tx(&tx, &week_start_iso, input.destination)?;
+        apply_move_located_placement_in_tx(&tx, located, resolved_dest, input.target_index)?;
 
         tx.execute(
             "UPDATE timetable_weeks SET updated_at = ?1 WHERE week_start_date = ?2",

@@ -1,11 +1,7 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::vault::{format_iso_date, normalize_week_start_date, weekday_name, TimetableItemKind};
-
-pub fn weekday_display_name(weekday: u8) -> &'static str {
-    weekday_name(weekday)
-}
+use crate::vault::{format_iso_date, normalize_week_start_date, TimetableItemKind};
 
 /// Accepts either an ISO weekday integer (`1` = Monday .. `7` = Sunday)
 /// or a case-insensitive full/abbreviated day name (`monday`/`mon` .. `sunday`/`sun`).

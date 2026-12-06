@@ -11,8 +11,8 @@ use super::{
     compute_template_fingerprint, date_for_weekday, format_iso_date, normalize_optional_text,
     normalize_week_start_date, resolve_week_start_date, weekday_name, ListTimetableWeeksInput,
     ListTimetableWeeksResult, SetTimetableWeekNoteInput, TimetableDayOffSummary,
-    TimetableItemKind, TimetableOverviewSummary, TimetableSlot, TimetableSnapshot, TimetableWeek,
-    TimetableWeekDay, TimetableWeekRow, TimetableWeekSummary,
+    TimetableOverviewSummary, TimetableSlot, TimetableSnapshot, TimetableWeek, TimetableWeekDay,
+    TimetableWeekRow, TimetableWeekSummary,
 };
 use crate::vault::{Vault, VaultError};
 
@@ -463,11 +463,7 @@ impl Vault {
             clauses.push(format!("w.week_start_date <= ?{}", values.len()));
         }
         if let Some((kind, item_id)) = item_filter {
-            let id_col = match kind {
-                TimetableItemKind::Lesson => "lesson_id",
-                TimetableItemKind::Asset => "asset_id",
-                TimetableItemKind::AssetGroup => "asset_group_id",
-            };
+            let id_col = kind.id_column();
             values.push(SqlValue::Text(kind.as_db_str().to_string()));
             let kind_idx = values.len();
             values.push(SqlValue::Text(item_id));

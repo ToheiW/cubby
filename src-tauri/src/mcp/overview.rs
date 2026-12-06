@@ -72,36 +72,34 @@ pub fn build_vault_overview(vault: &Vault) -> Result<VaultOverview, VaultError> 
     })
 }
 
-pub fn list_resources() -> Vec<ResourceDefinition> {
-    let mut resources = vec![ResourceDefinition {
+pub fn resource_definitions() -> Vec<ResourceDefinition> {
+    vec![ResourceDefinition {
         uri: VAULT_OVERVIEW_URI.to_string(),
         name: "Vault Overview".to_string(),
         description: "Summary of the active Vault including name, Theme/Lesson/Asset/Inbox counts, all Themes, all Tags, and a lightweight Timetable summary.".to_string(),
         mime_type: "application/json".to_string(),
-    }];
-    resources.extend(crate::mcp::timetable::resource_definitions());
-    resources
+    }]
 }
 
-pub fn read_resource(vault: &Vault, uri: &str) -> Result<ResourceContents, JsonRpcError> {
-    if let Some(result) = crate::mcp::timetable::read_resource(vault, uri) {
-        return result;
-    }
-
+pub fn read_resource(vault: &Vault, uri: &str) -> Option<Result<ResourceContents, JsonRpcError>> {
     if uri != VAULT_OVERVIEW_URI {
-        return Err(JsonRpcError::resource_not_found(uri));
+        return None;
     }
 
-    let overview = build_vault_overview(vault)
-        .map_err(|err| JsonRpcError::internal_error(format!("Failed to read Vault overview: {err}")))?;
-    let text = serde_json::to_string_pretty(&overview)
-        .map_err(|err| JsonRpcError::internal_error(format!("Failed to serialize Vault overview: {err}")))?;
+    let result = build_vault_overview(vault)
+        .map_err(|err| JsonRpcError::internal_error(format!("Failed to read Vault overview: {err}")))
+        .and_then(|overview| {
+            serde_json::to_string_pretty(&overview).map_err(|err| {
+                JsonRpcError::internal_error(format!("Failed to serialize Vault overview: {err}"))
+            })
+        })
+        .map(|text| ResourceContents {
+            uri: VAULT_OVERVIEW_URI.to_string(),
+            mime_type: "application/json".to_string(),
+            text,
+        });
 
-    Ok(ResourceContents {
-        uri: VAULT_OVERVIEW_URI.to_string(),
-        mime_type: "application/json".to_string(),
-        text,
-    })
+    Some(result)
 }
 
 pub fn overview_tool_definition() -> ToolDefinition {

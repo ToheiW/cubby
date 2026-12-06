@@ -18,10 +18,12 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
     ]
 }
 
-pub fn call_tool(vault: &mut Vault, name: &str, arguments: Value) -> Option<ToolCallResult> {
+pub fn call_tool(vault: &mut Vault, name: &str, arguments: &Value) -> Option<ToolCallResult> {
     match name {
-        "schedule_timetable_items" => Some(handle_schedule_timetable_items(vault, arguments)),
-        "update_timetable_slot" => Some(handle_update_timetable_slot(vault, arguments)),
+        "schedule_timetable_items" => {
+            Some(handle_schedule_timetable_items(vault, arguments.clone()))
+        }
+        "update_timetable_slot" => Some(handle_update_timetable_slot(vault, arguments.clone())),
         _ => None,
     }
 }

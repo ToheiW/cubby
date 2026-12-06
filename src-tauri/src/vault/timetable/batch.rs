@@ -1,21 +1,21 @@
 use chrono::Utc;
 use rusqlite::{params, OptionalExtension, Transaction};
-use uuid::Uuid;
 
 use super::slots::{
     apply_slot_patch_in_tx, ensure_item_target_exists_in_tx, ensure_week_day_exists_in_tx,
-    list_slot_item_ids_in_tx, resolve_week_row_id_in_tx, write_slot_sort_orders_in_tx,
+    insert_slot_item_in_tx, resolve_week_row_id_in_tx, SlotPatchFields,
 };
 use super::tray::{
-    apply_move_located_placement_in_tx, list_unscheduled_item_ids_in_tx, locate_placement_in_tx,
-    write_unscheduled_sort_orders_in_tx, LocatedPlacement, SourceLocation,
+    apply_move_located_placement_in_tx, insert_unscheduled_item_in_tx, locate_placement_in_tx,
+    remove_located_placement_in_tx, resolve_destination_in_tx, LocatedPlacement,
+    PlacementLocation,
 };
 use super::weeks::ensure_week_materialized_in_tx;
 use super::{
-    format_iso_date, normalize_optional_text, normalize_week_start_date, validate_time_override,
-    validate_weekday, weekday_name, ScheduleTimetableItemsBatchInput, TimetableBatchMutationResult,
-    TimetableBatchOperation, TimetableItemKind, TimetablePlacementDestination,
-    TimetableWriteWarning, TimetableWriteWarningCode, UpdateTimetableSlotsBatchInput,
+    format_iso_date, normalize_week_start_date, validate_weekday, weekday_name,
+    ScheduleTimetableItemsBatchInput, TimetableBatchMutationResult, TimetableBatchOperation,
+    TimetableItemKind, TimetableWriteWarning, TimetableWriteWarningCode,
+    UpdateTimetableSlotsBatchInput,
 };
 use crate::vault::{Vault, VaultError};
 
@@ -124,11 +124,7 @@ fn slot_has_duplicate_item_in_tx(
     item_id: &str,
     exclude_placement_id: Option<&str>,
 ) -> Result<bool, VaultError> {
-    let col = match item_kind {
-        TimetableItemKind::Lesson => "lesson_id",
-        TimetableItemKind::Asset => "asset_id",
-        TimetableItemKind::AssetGroup => "asset_group_id",
-    };
+    let col = item_kind.id_column();
     let sql = if exclude_placement_id.is_some() {
         format!(
             "SELECT EXISTS(
@@ -188,11 +184,7 @@ fn unscheduled_has_duplicate_item_in_tx(
     item_id: &str,
     exclude_placement_id: Option<&str>,
 ) -> Result<bool, VaultError> {
-    let col = match item_kind {
-        TimetableItemKind::Lesson => "lesson_id",
-        TimetableItemKind::Asset => "asset_id",
-        TimetableItemKind::AssetGroup => "asset_group_id",
-    };
+    let col = item_kind.id_column();
     let sql = if exclude_placement_id.is_some() {
         format!(
             "SELECT EXISTS(
@@ -226,6 +218,81 @@ fn unscheduled_has_duplicate_item_in_tx(
         )?,
     };
     Ok(exists)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_placement_warnings_in_tx(
+    tx: &Transaction<'_>,
+    week_start_iso: &str,
+    destination: &PlacementLocation,
+    item_kind: TimetableItemKind,
+    item_id: &str,
+    exclude_placement_id: Option<&str>,
+    operation_index: usize,
+    warnings: &mut Vec<TimetableWriteWarning>,
+) -> Result<(), VaultError> {
+    match destination {
+        PlacementLocation::Slot {
+            week_row_id,
+            weekday,
+        } => {
+            collect_slot_target_warnings_in_tx(
+                tx,
+                week_start_iso,
+                week_row_id,
+                *weekday,
+                operation_index,
+                true,
+                warnings,
+            )?;
+            if slot_has_duplicate_item_in_tx(
+                tx,
+                week_start_iso,
+                week_row_id,
+                *weekday,
+                item_kind,
+                item_id,
+                exclude_placement_id,
+            )? {
+                let day_label = weekday_name(*weekday);
+                warnings.push(TimetableWriteWarning {
+                    code: TimetableWriteWarningCode::DuplicateInSlot,
+                    message: format!(
+                        "Item {item_id} is already scheduled in the {day_label} Slot (row {week_row_id})."
+                    ),
+                    operation_index,
+                    week_row_id: Some(week_row_id.clone()),
+                    weekday: Some(*weekday),
+                    day_name: Some(day_label.to_string()),
+                    item_kind: Some(item_kind),
+                    item_id: Some(item_id.to_string()),
+                });
+            }
+        }
+        PlacementLocation::Unscheduled => {
+            if unscheduled_has_duplicate_item_in_tx(
+                tx,
+                week_start_iso,
+                item_kind,
+                item_id,
+                exclude_placement_id,
+            )? {
+                warnings.push(TimetableWriteWarning {
+                    code: TimetableWriteWarningCode::DuplicateInUnscheduledTray,
+                    message: format!(
+                        "Item {item_id} is already in the Unscheduled Tray for week {week_start_iso}."
+                    ),
+                    operation_index,
+                    week_row_id: None,
+                    weekday: None,
+                    day_name: None,
+                    item_kind: Some(item_kind),
+                    item_id: Some(item_id.to_string()),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 fn located_item_ref(located: &LocatedPlacement) -> Result<(TimetableItemKind, String), VaultError> {
@@ -277,133 +344,44 @@ impl Vault {
                     }
                     ensure_item_target_exists_in_tx(&tx, item_kind, trimmed_item_id)?;
 
-                    let placement_id = Uuid::new_v4().to_string();
-                    let (lesson_id, asset_id, asset_group_id) = match item_kind {
-                        TimetableItemKind::Lesson => (Some(trimmed_item_id), None, None),
-                        TimetableItemKind::Asset => (None, Some(trimmed_item_id), None),
-                        TimetableItemKind::AssetGroup => (None, None, Some(trimmed_item_id)),
-                    };
+                    let resolved_dest =
+                        resolve_destination_in_tx(&tx, &week_start_iso, destination)?;
+                    collect_placement_warnings_in_tx(
+                        &tx,
+                        &week_start_iso,
+                        &resolved_dest,
+                        item_kind,
+                        trimmed_item_id,
+                        None,
+                        op_index,
+                        &mut warnings,
+                    )?;
 
-                    match destination {
-                        TimetablePlacementDestination::Slot {
+                    match resolved_dest {
+                        PlacementLocation::Slot {
                             week_row_id,
                             weekday,
                         } => {
-                            let weekday = validate_weekday(weekday)?;
-                            let resolved_row_id =
-                                resolve_week_row_id_in_tx(&tx, &week_start_iso, &week_row_id)?;
-                            ensure_week_day_exists_in_tx(&tx, &week_start_iso, weekday)?;
-
-                            collect_slot_target_warnings_in_tx(
+                            insert_slot_item_in_tx(
                                 &tx,
                                 &week_start_iso,
-                                &resolved_row_id,
-                                weekday,
-                                op_index,
-                                true,
-                                &mut warnings,
-                            )?;
-                            if slot_has_duplicate_item_in_tx(
-                                &tx,
-                                &week_start_iso,
-                                &resolved_row_id,
+                                &week_row_id,
                                 weekday,
                                 item_kind,
                                 trimmed_item_id,
-                                None,
-                            )? {
-                                let day_label = weekday_name(weekday);
-                                warnings.push(TimetableWriteWarning {
-                                    code: TimetableWriteWarningCode::DuplicateInSlot,
-                                    message: format!(
-                                        "Item {trimmed_item_id} is already scheduled in the {day_label} Slot (row {resolved_row_id})."
-                                    ),
-                                    operation_index: op_index,
-                                    week_row_id: Some(resolved_row_id.clone()),
-                                    weekday: Some(weekday),
-                                    day_name: Some(day_label.to_string()),
-                                    item_kind: Some(item_kind),
-                                    item_id: Some(trimmed_item_id.to_string()),
-                                });
-                            }
-
-                            let mut existing_ids = list_slot_item_ids_in_tx(
-                                &tx,
-                                &week_start_iso,
-                                &resolved_row_id,
-                                weekday,
+                                target_index,
+                                &now,
                             )?;
-                            let insert_at = target_index
-                                .map(|idx| idx.min(existing_ids.len()))
-                                .unwrap_or(existing_ids.len());
-
-                            tx.execute(
-                                "INSERT INTO timetable_slot_items
-                                 (id, week_start_date, week_row_id, weekday, item_kind, lesson_id, asset_id, asset_group_id, sort_order, created_at)
-                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                                params![
-                                    placement_id,
-                                    week_start_iso,
-                                    resolved_row_id,
-                                    weekday,
-                                    item_kind.as_db_str(),
-                                    lesson_id,
-                                    asset_id,
-                                    asset_group_id,
-                                    insert_at as i64,
-                                    now
-                                ],
-                            )?;
-
-                            existing_ids.insert(insert_at, placement_id);
-                            write_slot_sort_orders_in_tx(&tx, &existing_ids)?;
                         }
-                        TimetablePlacementDestination::Unscheduled => {
-                            if unscheduled_has_duplicate_item_in_tx(
+                        PlacementLocation::Unscheduled => {
+                            insert_unscheduled_item_in_tx(
                                 &tx,
                                 &week_start_iso,
                                 item_kind,
                                 trimmed_item_id,
-                                None,
-                            )? {
-                                warnings.push(TimetableWriteWarning {
-                                    code: TimetableWriteWarningCode::DuplicateInUnscheduledTray,
-                                    message: format!(
-                                        "Item {trimmed_item_id} is already in the Unscheduled Tray for week {week_start_iso}."
-                                    ),
-                                    operation_index: op_index,
-                                    week_row_id: None,
-                                    weekday: None,
-                                    day_name: None,
-                                    item_kind: Some(item_kind),
-                                    item_id: Some(trimmed_item_id.to_string()),
-                                });
-                            }
-
-                            let mut existing_ids =
-                                list_unscheduled_item_ids_in_tx(&tx, &week_start_iso)?;
-                            let insert_at = target_index
-                                .map(|idx| idx.min(existing_ids.len()))
-                                .unwrap_or(existing_ids.len());
-
-                            tx.execute(
-                                "INSERT INTO timetable_unscheduled_items
-                                 (id, week_start_date, item_kind, lesson_id, asset_id, asset_group_id, sort_order, created_at)
-                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                                params![
-                                    placement_id,
-                                    week_start_iso,
-                                    item_kind.as_db_str(),
-                                    lesson_id,
-                                    asset_id,
-                                    asset_group_id,
-                                    insert_at as i64,
-                                    now
-                                ],
+                                target_index,
+                                &now,
                             )?;
-
-                            existing_ids.insert(insert_at, placement_id);
-                            write_unscheduled_sort_orders_in_tx(&tx, &existing_ids)?;
                         }
                     }
                 }
@@ -426,85 +404,20 @@ impl Vault {
                         )));
                     }
                     let (item_kind, item_id) = located_item_ref(&located)?;
-                    let resolved_destination = match destination {
-                        TimetablePlacementDestination::Slot {
-                            week_row_id,
-                            weekday,
-                        } => {
-                            let dest_weekday = validate_weekday(weekday)?;
-                            let dest_row_id =
-                                resolve_week_row_id_in_tx(&tx, &week_start_iso, &week_row_id)?;
-                            ensure_week_day_exists_in_tx(&tx, &week_start_iso, dest_weekday)?;
-
-                            collect_slot_target_warnings_in_tx(
-                                &tx,
-                                &week_start_iso,
-                                &dest_row_id,
-                                dest_weekday,
-                                op_index,
-                                true,
-                                &mut warnings,
-                            )?;
-                            if slot_has_duplicate_item_in_tx(
-                                &tx,
-                                &week_start_iso,
-                                &dest_row_id,
-                                dest_weekday,
-                                item_kind,
-                                &item_id,
-                                Some(&located.id),
-                            )? {
-                                let day_label = weekday_name(dest_weekday);
-                                warnings.push(TimetableWriteWarning {
-                                    code: TimetableWriteWarningCode::DuplicateInSlot,
-                                    message: format!(
-                                        "Item {item_id} is already scheduled in the {day_label} Slot (row {dest_row_id})."
-                                    ),
-                                    operation_index: op_index,
-                                    week_row_id: Some(dest_row_id.clone()),
-                                    weekday: Some(dest_weekday),
-                                    day_name: Some(day_label.to_string()),
-                                    item_kind: Some(item_kind),
-                                    item_id: Some(item_id),
-                                });
-                            }
-
-                            TimetablePlacementDestination::Slot {
-                                week_row_id: dest_row_id,
-                                weekday: dest_weekday,
-                            }
-                        }
-                        TimetablePlacementDestination::Unscheduled => {
-                            if unscheduled_has_duplicate_item_in_tx(
-                                &tx,
-                                &week_start_iso,
-                                item_kind,
-                                &item_id,
-                                Some(&located.id),
-                            )? {
-                                warnings.push(TimetableWriteWarning {
-                                    code: TimetableWriteWarningCode::DuplicateInUnscheduledTray,
-                                    message: format!(
-                                        "Item {item_id} is already in the Unscheduled Tray for week {week_start_iso}."
-                                    ),
-                                    operation_index: op_index,
-                                    week_row_id: None,
-                                    weekday: None,
-                                    day_name: None,
-                                    item_kind: Some(item_kind),
-                                    item_id: Some(item_id),
-                                });
-                            }
-                            TimetablePlacementDestination::Unscheduled
-                        }
-                    };
-
-                    apply_move_located_placement_in_tx(
+                    let resolved_dest =
+                        resolve_destination_in_tx(&tx, &week_start_iso, destination)?;
+                    collect_placement_warnings_in_tx(
                         &tx,
-                        located,
-                        resolved_destination,
-                        target_index,
+                        &week_start_iso,
+                        &resolved_dest,
+                        item_kind,
+                        &item_id,
+                        Some(&located.id),
+                        op_index,
+                        &mut warnings,
                     )?;
+
+                    apply_move_located_placement_in_tx(&tx, located, resolved_dest, target_index)?;
                 }
                 TimetableBatchOperation::Remove { placement_id } => {
                     let trimmed_id = placement_id.trim();
@@ -520,33 +433,7 @@ impl Vault {
                             located.week_start_date
                         )));
                     }
-                    match located.source {
-                        SourceLocation::Slot {
-                            week_row_id,
-                            weekday,
-                        } => {
-                            tx.execute(
-                                "DELETE FROM timetable_slot_items WHERE id = ?1",
-                                params![located.id],
-                            )?;
-                            let remaining = list_slot_item_ids_in_tx(
-                                &tx,
-                                &week_start_iso,
-                                &week_row_id,
-                                weekday,
-                            )?;
-                            write_slot_sort_orders_in_tx(&tx, &remaining)?;
-                        }
-                        SourceLocation::Unscheduled => {
-                            tx.execute(
-                                "DELETE FROM timetable_unscheduled_items WHERE id = ?1",
-                                params![located.id],
-                            )?;
-                            let remaining =
-                                list_unscheduled_item_ids_in_tx(&tx, &week_start_iso)?;
-                            write_unscheduled_sort_orders_in_tx(&tx, &remaining)?;
-                        }
-                    }
+                    remove_located_placement_in_tx(&tx, &located)?;
                 }
             }
         }
@@ -598,14 +485,6 @@ impl Vault {
             }
 
             let weekday = validate_weekday(patch.weekday)?;
-            let validated_time_override = match patch.time_override {
-                Some(raw) => match normalize_optional_text(Some(raw)) {
-                    Some(t) => Some(Some(validate_time_override(&t, "Slot time override")?)),
-                    None => Some(None),
-                },
-                None => None,
-            };
-
             let resolved_row_id =
                 resolve_week_row_id_in_tx(&tx, &week_start_iso, trimmed_row_id)?;
             ensure_week_day_exists_in_tx(&tx, &week_start_iso, weekday)?;
@@ -620,16 +499,8 @@ impl Vault {
                 &mut warnings,
             )?;
 
-            apply_slot_patch_in_tx(
-                &tx,
-                &resolved_row_id,
-                weekday,
-                patch.freeform_note,
-                patch.label_override,
-                validated_time_override,
-                patch.no_plan_needed_override,
-                patch.clear_no_plan_needed_override,
-            )?;
+            let patch_fields = SlotPatchFields::from(&patch);
+            apply_slot_patch_in_tx(&tx, &resolved_row_id, weekday, &patch_fields)?;
         }
 
         tx.execute(

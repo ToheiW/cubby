@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-- [ ] The Rust **Vault** engine generalizes previous-week copying into `copy_timetable_week(source_week_date, target_week_date)` (with `copy_previous_timetable_week` delegating to it for `target - 7 days`), rejecting identical normalized source and target weeks and empty source weeks while preserving existing row matching, **Unscheduled Tray** fallback, non-destructive append, empty-note fill, and Day-Off/week-note exclusion rules.
+- [ ] The Rust **Vault** engine generalizes previous-week copying into `copy_timetable_week(source_week_date, target_week_date)` (with `copy_previous_timetable_week` delegating to it for `target - 7 days`), rejecting identical normalized source and target weeks and empty source weeks while preserving existing row matching, **Unscheduled Tray** fallback, non-destructive append, preserving existing **Slot** notes by merging/appending distinct non-empty notes, and Day-Off/week-note exclusion rules.
 - [ ] `manage_timetable_week` (`readOnlyHint: false`, `destructiveHint: false`) requires an explicit `week_date` (normalized to Monday) and a discriminated `action` supporting:
   - `set_note` (set or clear the **Timetable Week**'s optional `note`),
   - `set_day_off` (mark or clear a Day Off with optional `reason`, accepting integer or named `weekday`, preserving existing placements intact),
