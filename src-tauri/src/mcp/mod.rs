@@ -27,7 +27,7 @@ use crate::vault::Vault;
 pub const SERVER_NAME: &str = "lesson-vault-mcp";
 pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const SERVER_INSTRUCTIONS: &str = "Connected to a single Lesson Asset & Prep Vault. Read vault://overview (or call get_vault_overview) first to see existing Themes, Tags, and counts before searching, organizing, or saving Lessons, Assets, Asset Groups, or Inbox items.";
+const SERVER_INSTRUCTIONS: &str = "Connected to a single Lesson Asset & Prep Vault. Read vault://overview (or call get_vault_overview) first to see existing Themes, Tags, counts, and a lightweight Timetable summary before searching, organizing, saving Lessons, Assets, Asset Groups, or Inbox items, or inspecting and planning Timetable Weeks (via vault://schedule-template, get_schedule_template, list_timetable_weeks, get_timetable_week, schedule_timetable_items, update_timetable_slot, and manage_timetable_week).";
 
 pub struct McpServer {
     vault: Vault,
@@ -283,6 +283,12 @@ mod tests {
         assert!(responses[0]["result"]["capabilities"]["tools"].is_object());
         assert!(responses[0]["result"]["capabilities"]["resources"].is_object());
         assert!(responses[0]["result"]["capabilities"]["prompts"].is_object());
+        let instructions = responses[0]["result"]["instructions"]
+            .as_str()
+            .expect("initialize instructions");
+        assert!(instructions.contains("vault://overview"));
+        assert!(instructions.contains("Timetable"));
+        assert!(instructions.contains("Inbox"));
 
         assert_eq!(responses[1]["jsonrpc"], "2.0");
         assert_eq!(responses[1]["id"], 2);
@@ -403,6 +409,9 @@ mod tests {
             "delete_lesson",
             "delete_theme",
             "trash_original_files",
+            "save_schedule_template",
+            "export_timetable_week_bundle_to_dir",
+            "export_bundle",
         ] {
             assert!(
                 !tools.iter().any(|t| t["name"] == forbidden),

@@ -7,6 +7,7 @@ use crate::vault::Vault;
 
 pub const TRIAGE_INBOX_PROMPT: &str = "triage-inbox";
 pub const SAVE_TO_VAULT_PROMPT: &str = "save-to-vault";
+pub const PLAN_WEEK_PROMPT: &str = "plan-week";
 
 pub fn list_prompts() -> Vec<PromptDefinition> {
     vec![
@@ -29,6 +30,23 @@ pub fn list_prompts() -> Vec<PromptDefinition> {
                     .to_string(),
                 required: false,
             }],
+        },
+        PromptDefinition {
+            name: PLAN_WEEK_PROMPT.to_string(),
+            description: "Plan a Timetable Week using existing Lessons, Assets, and Asset Groups in the Vault while respecting Days Off, hidden rows, and noPlanNeeded soft hints, batch-scheduling Slots and the Unscheduled Tray, and concluding with the weekly Prop checklist and missing-file warnings.".to_string(),
+            arguments: vec![
+                PromptArgument {
+                    name: "week_date".to_string(),
+                    description: "Optional YYYY-MM-DD date within the target Timetable Week (normalized to Monday; defaults to the current week when omitted).".to_string(),
+                    required: false,
+                },
+                PromptArgument {
+                    name: "goal".to_string(),
+                    description: "Optional Theme, topic, or teaching goal for the Timetable Week."
+                        .to_string(),
+                    required: false,
+                },
+            ],
         },
     ]
 }
@@ -131,6 +149,43 @@ pub fn get_prompt(
                 }],
             })
         }
+        PLAN_WEEK_PROMPT => {
+            let week_date = optional_string_arg(&arguments, "week_date")?;
+            let goal = optional_string_arg(&arguments, "goal")?;
+
+            let mut context_lines = String::new();
+            if let Some(date) = week_date {
+                context_lines.push_str(&format!("\nTarget week date requested by the teacher: {date}"));
+            }
+            if let Some(goal_text) = goal {
+                context_lines.push_str(&format!("\nWeekly Theme or teaching goal: {goal_text}"));
+            }
+            if !context_lines.is_empty() {
+                context_lines.push('\n');
+            }
+
+            let text = format!(
+                "Plan a Timetable Week in the Vault \"{vault_name}\" following these steps:\n\
+{context_lines}\n\
+1. Read `vault://overview` (or call `get_vault_overview`) to inspect existing Themes, Tags, and the lightweight Timetable summary (`currentWeekStartDate`, `plannedWeekCount`, `hasScheduleTemplate`), and inspect `vault://schedule-template` (or call `get_schedule_template`) when helpful.\n\
+2. Call `get_timetable_week` for the target `week_date` (or omit `week_date` for the current week) to inspect the weekly grid: active weekdays with `dayName`/`date`, Days Off, hidden rows, existing placements, and each Slot's effective label and `effectiveNoPlanNeeded` soft hint.\n\
+3. Call `list_timetable_weeks` to review recent planned Timetable Weeks (or check when specific Lessons, Assets, or Asset Groups were last scheduled) to keep continuity and avoid unintended repetition—or use `manage_timetable_week` (`copy_week`) if the teacher wants to reuse a prior week.\n\
+4. Respect the week's schedule structure and soft-hint guardrails:\n\
+   - Avoid scheduling new activities on Days Off, hidden rows, or Slots marked `noPlanNeeded` unless the teacher explicitly asks (if you intentionally write there, review the returned `warnings`).\n\
+   - Use `manage_timetable_week` if the teacher asks to set a week note, mark or clear Days Off, toggle an extra day, tweak week-only rows, or sync with the Schedule Template.\n\
+5. Search existing Lessons, Assets, and Asset Groups in the Vault first using `search_vault` (and `get_lesson` / `get_asset` for details) before creating any new Lessons or Assets.\n\
+6. Schedule items efficiently in a single atomic batch with `schedule_timetable_items` across target Slots and the Unscheduled Tray (using flexible weekday names or ISO 1–7 integers and explicit `week_row_id` values), and use `update_timetable_slot` for any Slot notes, label overrides, time overrides, or `noPlanNeeded` overrides.\n\
+7. Finish by calling `get_timetable_week` with `include_prep_summary: true` and present a concise summary of the planned Timetable Week, the weekly Prop checklist (`propsByLesson` and `deduplicatedProps`), any `missingAssets` warnings, excluded inactive items, and the Bundle size estimate."
+            );
+
+            Ok(GetPromptResult {
+                description: "Workflow prompt for planning a Timetable Week using existing Vault materials and producing a weekly Prop checklist.".to_string(),
+                messages: vec![PromptMessage {
+                    role: "user".to_string(),
+                    content: PromptContent::Text { text },
+                }],
+            })
+        }
         _ => Err(JsonRpcError::invalid_params(format!(
             "Unknown prompt: {name}"
         ))),
@@ -145,6 +200,7 @@ mod tests {
     use serde_json::{json, Value};
     use tempfile::TempDir;
 
+    use crate::mcp::overview::list_resources;
     use crate::mcp::tools::list_tools;
     use crate::mcp::McpServer;
     use crate::vault::Vault;
@@ -170,7 +226,7 @@ mod tests {
     }
 
     #[test]
-    fn prompts_list_exposes_triage_inbox_and_save_to_vault() {
+    fn prompts_list_exposes_triage_inbox_save_to_vault_and_plan_week() {
         let temp = TempDir::new().expect("tempdir");
         let vault = Vault::create(&temp.path().join("PromptVault")).expect("create vault");
 
@@ -191,13 +247,30 @@ mod tests {
             .map(|p| p["name"].as_str().expect("prompt name"))
             .collect();
 
-        assert_eq!(names, vec!["triage-inbox", "save-to-vault"]);
+        assert_eq!(names, vec!["triage-inbox", "save-to-vault", "plan-week"]);
         for prompt in prompts {
             assert!(
                 !prompt["description"].as_str().unwrap_or("").trim().is_empty(),
                 "prompt description must be non-empty"
             );
         }
+
+        let plan_week = prompts
+            .iter()
+            .find(|p| p["name"] == "plan-week")
+            .expect("plan-week prompt");
+        let arg_names: Vec<(&str, bool)> = plan_week["arguments"]
+            .as_array()
+            .expect("plan-week arguments")
+            .iter()
+            .map(|arg| {
+                (
+                    arg["name"].as_str().expect("arg name"),
+                    arg["required"].as_bool().expect("arg required"),
+                )
+            })
+            .collect();
+        assert_eq!(arg_names, vec![("week_date", false), ("goal", false)]);
     }
 
     #[test]
@@ -332,5 +405,123 @@ mod tests {
             .as_str()
             .expect("guided text");
         assert!(guided_text.contains("Raindrop counting worksheet"));
+    }
+
+    #[test]
+    fn prompts_get_plan_week_guides_timetable_workflow_and_prep_summary() {
+        let temp = TempDir::new().expect("tempdir");
+        let vault = Vault::create(&temp.path().join("PlanWeekPromptVault")).expect("create vault");
+
+        let responses = run_mcp(
+            vault,
+            &[
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "prompts/get",
+                    "params": { "name": "plan-week" }
+                }),
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "prompts/get",
+                    "params": {
+                        "name": "plan-week",
+                        "arguments": {
+                            "week_date": "2026-12-09",
+                            "goal": "Weather & Seasons crafts and circle songs"
+                        }
+                    }
+                }),
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "prompts/get",
+                    "params": {
+                        "name": "plan-week",
+                        "arguments": { "week_date": 20261209 }
+                    }
+                }),
+            ],
+        );
+
+        assert!(responses[0].get("error").is_none());
+        let messages = responses[0]["result"]["messages"]
+            .as_array()
+            .expect("messages array");
+        assert!(!messages.is_empty());
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(messages[0]["content"]["type"], "text");
+
+        let text = messages[0]["content"]["text"].as_str().expect("prompt text");
+        let registered_tools: HashSet<String> =
+            list_tools().into_iter().map(|t| t.name).collect();
+        let registered_resources: HashSet<String> =
+            list_resources().into_iter().map(|r| r.uri).collect();
+
+        for required_tool in [
+            "get_vault_overview",
+            "get_schedule_template",
+            "list_timetable_weeks",
+            "get_timetable_week",
+            "search_vault",
+            "schedule_timetable_items",
+            "update_timetable_slot",
+            "manage_timetable_week",
+        ] {
+            assert!(
+                registered_tools.contains(required_tool),
+                "expected {required_tool} to be registered"
+            );
+            assert!(
+                text.contains(required_tool),
+                "plan-week prompt must reference {required_tool}"
+            );
+        }
+
+        for required_resource in ["vault://overview", "vault://schedule-template"] {
+            assert!(
+                registered_resources.contains(required_resource),
+                "expected resource {required_resource} to be registered"
+            );
+            assert!(
+                text.contains(required_resource),
+                "plan-week prompt must reference {required_resource}"
+            );
+        }
+
+        // Ensure every vault:// URI referenced in the prompt is a registered resource
+        for token in text.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, ':' | '/' | '-' | '_')) {
+            if token.starts_with("vault://") {
+                assert!(
+                    registered_resources.contains(token),
+                    "plan-week prompt references unregistered resource {token}"
+                );
+            }
+        }
+
+        // Verify workflow guidance requirements
+        assert!(text.contains("Days Off"));
+        assert!(text.contains("hidden rows"));
+        assert!(text.contains("noPlanNeeded"));
+        assert!(text.contains("Lessons"));
+        assert!(text.contains("Assets"));
+        assert!(text.contains("Asset Groups"));
+        assert!(text.contains("Slots"));
+        assert!(text.contains("Unscheduled Tray"));
+        assert!(text.contains("include_prep_summary"));
+        assert!(text.contains("Prop"));
+        assert!(text.contains("missing"));
+
+        // Verify optional arguments are interpolated
+        assert!(responses[1].get("error").is_none());
+        let guided_text = responses[1]["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .expect("guided text");
+        assert!(guided_text.contains("2026-12-09"));
+        assert!(guided_text.contains("Weather & Seasons crafts and circle songs"));
+
+        // Non-string argument returns invalid_params
+        assert_eq!(responses[2]["error"]["code"], -32602);
     }
 }
