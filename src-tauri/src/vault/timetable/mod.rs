@@ -110,6 +110,25 @@ impl TimetableItemKind {
         }
     }
 
+    pub(super) const fn id_column(self) -> &'static str {
+        match self {
+            Self::Lesson => "lesson_id",
+            Self::Asset => "asset_id",
+            Self::AssetGroup => "asset_group_id",
+        }
+    }
+
+    pub(super) fn fk_columns<'a>(
+        self,
+        id: &'a str,
+    ) -> (Option<&'a str>, Option<&'a str>, Option<&'a str>) {
+        match self {
+            Self::Lesson => (Some(id), None, None),
+            Self::Asset => (None, Some(id), None),
+            Self::AssetGroup => (None, None, Some(id)),
+        }
+    }
+
     pub fn from_db_str(raw: &str) -> Result<Self, VaultError> {
         match raw {
             "lesson" => Ok(Self::Lesson),

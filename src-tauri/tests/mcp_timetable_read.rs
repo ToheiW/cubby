@@ -1,38 +1,18 @@
+mod common;
+
 use std::fs;
-use std::io::Cursor;
 
 use chrono::{Datelike, Duration, Local};
-use lesson_vault_lib::mcp::McpServer;
+use common::{parse_tool_ok, run_stdio_session, sample_template_input};
 use lesson_vault_lib::vault::{
     AddTimetableSlotItemInput, AddTimetableUnscheduledItemInput, CreateAssetGroupInput,
     CreateFileAssetFromBytesInput, CreateLessonInput, CreateTextAssetInput,
     HideTimetableWeekRowInput, SaveScheduleTemplateInput, ScheduleTemplateRowInput,
-    ScheduleTemplateSlotInput, SetTimetableDayOffInput, SetTimetableWeekNoteInput,
-    TimetableItemKind, UpdateTimetableSlotInput, Vault,
+    SetTimetableDayOffInput, SetTimetableWeekNoteInput, TimetableItemKind,
+    UpdateTimetableSlotInput, Vault,
 };
 use serde_json::{json, Value};
 use tempfile::TempDir;
-
-fn run_stdio_session(vault: Vault, messages: &[Value]) -> Vec<Value> {
-    let mut input = String::new();
-    for msg in messages {
-        input.push_str(&serde_json::to_string(msg).expect("serialize request"));
-        input.push('\n');
-    }
-
-    let mut output = Vec::new();
-    let mut server = McpServer::new(vault);
-    server
-        .serve(Cursor::new(input.as_bytes()), &mut output)
-        .expect("serve stdio");
-
-    String::from_utf8(output)
-        .expect("utf8 stdout")
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| serde_json::from_str::<Value>(line).expect("parse response json"))
-        .collect()
-}
 
 fn current_local_monday_iso() -> String {
     let today = Local::now().date_naive();
@@ -40,39 +20,6 @@ fn current_local_monday_iso() -> String {
     (today - Duration::days(offset))
         .format("%Y-%m-%d")
         .to_string()
-}
-
-fn sample_template_input() -> SaveScheduleTemplateInput {
-    SaveScheduleTemplateInput {
-        active_weekdays: vec![1, 2, 3, 4, 5],
-        rows: vec![
-            ScheduleTemplateRowInput {
-                id: None,
-                start_time: "08:30".to_string(),
-                end_time: Some("09:00".to_string()),
-                default_label: Some("Circle Time".to_string()),
-                slots: vec![],
-            },
-            ScheduleTemplateRowInput {
-                id: None,
-                start_time: "10:30".to_string(),
-                end_time: Some("11:15".to_string()),
-                default_label: Some("IB".to_string()),
-                slots: vec![
-                    ScheduleTemplateSlotInput {
-                        weekday: 2,
-                        label_override: Some("P.E.".to_string()),
-                        no_plan_needed: true,
-                    },
-                    ScheduleTemplateSlotInput {
-                        weekday: 4,
-                        label_override: Some("Music".to_string()),
-                        no_plan_needed: false,
-                    },
-                ],
-            },
-        ],
-    }
 }
 
 #[test]
@@ -107,13 +54,7 @@ fn overview_resource_and_tool_include_timetable_summary() {
             .expect("overview resource text"),
     )
     .expect("overview resource json");
-    let tool_overview: Value = serde_json::from_str(
-        initial_responses[1]["result"]["content"][0]["text"]
-            .as_str()
-            .expect("overview tool text"),
-    )
-    .expect("overview tool json");
-    assert_eq!(initial_responses[1]["result"]["isError"], false);
+    let tool_overview = parse_tool_ok(&initial_responses[1]);
     assert_eq!(resource_overview, tool_overview);
     assert_eq!(
         resource_overview["timetable"],
@@ -170,12 +111,7 @@ fn overview_resource_and_tool_include_timetable_summary() {
             .expect("updated overview resource text"),
     )
     .expect("updated overview resource json");
-    let updated_tool: Value = serde_json::from_str(
-        updated_responses[1]["result"]["content"][0]["text"]
-            .as_str()
-            .expect("updated overview tool text"),
-    )
-    .expect("updated overview tool json");
+    let updated_tool = parse_tool_ok(&updated_responses[1]);
     assert_eq!(updated_resource, updated_tool);
     assert_eq!(
         updated_resource["timetable"],
@@ -267,13 +203,7 @@ fn schedule_template_resource_and_tool_return_identical_payload_and_validate_arg
     assert_eq!(tool["inputSchema"]["additionalProperties"], false);
 
     // tools/call get_schedule_template matches vault://schedule-template
-    assert_eq!(responses[3]["result"]["isError"], false);
-    let tool_payload: Value = serde_json::from_str(
-        responses[3]["result"]["content"][0]["text"]
-            .as_str()
-            .expect("tool text"),
-    )
-    .expect("valid tool json");
+    let tool_payload = parse_tool_ok(&responses[3]);
     assert_eq!(tool_payload, resource_payload);
 
     // unknown arg produces structured isError: true without dropping stdio connection
@@ -470,22 +400,8 @@ fn list_timetable_weeks_supports_ordering_filters_item_lookup_limits_and_validat
 
     assert_eq!(responses.len(), 9);
 
-    let parse_ok = |idx: usize| -> Value {
-        assert_eq!(
-            responses[idx]["result"]["isError"], false,
-            "response {idx} failed: {}",
-            responses[idx]
-        );
-        serde_json::from_str(
-            responses[idx]["result"]["content"][0]["text"]
-                .as_str()
-                .expect("tool text"),
-        )
-        .expect("json")
-    };
-
     // 1. Newest-first ordering & summary fields
-    let all = parse_ok(0);
+    let all = parse_tool_ok(&responses[0]);
     assert_eq!(all["totalCount"], 3);
     let weeks = all["weeks"].as_array().expect("weeks array");
     let starts: Vec<&str> = weeks
@@ -510,7 +426,7 @@ fn list_timetable_weeks_supports_ordering_filters_item_lookup_limits_and_validat
     assert!(w1["updatedAt"].as_str().is_some_and(|s| !s.is_empty()));
 
     // 2. Date-range filter
-    let ranged = parse_ok(1);
+    let ranged = parse_tool_ok(&responses[1]);
     assert_eq!(ranged["totalCount"], 2);
     let ranged_starts: Vec<&str> = ranged["weeks"]
         .as_array()
@@ -521,7 +437,7 @@ fn list_timetable_weeks_supports_ordering_filters_item_lookup_limits_and_validat
     assert_eq!(ranged_starts, vec!["2026-03-16", "2026-03-09"]);
 
     // 3. Lesson found in both Slot (2026-03-09) and Unscheduled Tray (2026-03-23)
-    let by_lesson = parse_ok(2);
+    let by_lesson = parse_tool_ok(&responses[2]);
     assert_eq!(by_lesson["totalCount"], 2);
     let lesson_starts: Vec<&str> = by_lesson["weeks"]
         .as_array()
@@ -532,12 +448,12 @@ fn list_timetable_weeks_supports_ordering_filters_item_lookup_limits_and_validat
     assert_eq!(lesson_starts, vec!["2026-03-23", "2026-03-09"]);
 
     // 4. Asset Group found in 2026-03-16
-    let by_group = parse_ok(3);
+    let by_group = parse_tool_ok(&responses[3]);
     assert_eq!(by_group["totalCount"], 1);
     assert_eq!(by_group["weeks"][0]["weekStartDate"], "2026-03-16");
 
     // 5. Limit pagination
-    let limited = parse_ok(4);
+    let limited = parse_tool_ok(&responses[4]);
     assert_eq!(limited["totalCount"], 3);
     assert_eq!(limited["weeks"].as_array().expect("limited weeks").len(), 2);
     assert_eq!(limited["weeks"][0]["weekStartDate"], "2026-03-23");
@@ -614,13 +530,7 @@ fn get_timetable_week_handles_default_week_midweek_normalization_untouched_proje
             ],
         );
 
-        assert_eq!(responses[0]["result"]["isError"], false);
-        let current_week: Value = serde_json::from_str(
-            responses[0]["result"]["content"][0]["text"]
-                .as_str()
-                .expect("text"),
-        )
-        .expect("json");
+        let current_week = parse_tool_ok(&responses[0]);
         assert_eq!(current_week["weekStartDate"], expected_current_monday);
         assert_eq!(current_week["isMaterialized"], false);
         assert_eq!(current_week["templateDiffers"], false);
@@ -629,13 +539,7 @@ fn get_timetable_week_handles_default_week_midweek_normalization_untouched_proje
             "prepSummary must be omitted by default"
         );
 
-        assert_eq!(responses[1]["result"]["isError"], false);
-        let projected: Value = serde_json::from_str(
-            responses[1]["result"]["content"][0]["text"]
-                .as_str()
-                .expect("text"),
-        )
-        .expect("json");
+        let projected = parse_tool_ok(&responses[1]);
         assert_eq!(projected["weekStartDate"], "2026-03-09");
         assert_eq!(projected["isMaterialized"], false);
         assert_eq!(projected["templateDiffers"], false);
@@ -748,12 +652,7 @@ fn get_timetable_week_handles_default_week_midweek_normalization_untouched_proje
             ],
         );
 
-        let mat_week: Value = serde_json::from_str(
-            responses[0]["result"]["content"][0]["text"]
-                .as_str()
-                .expect("text"),
-        )
-        .expect("json");
+        let mat_week = parse_tool_ok(&responses[0]);
         assert_eq!(mat_week["weekStartDate"], "2026-03-09");
         assert_eq!(mat_week["isMaterialized"], true);
         assert_eq!(mat_week["templateDiffers"], true);
@@ -774,12 +673,7 @@ fn get_timetable_week_handles_default_week_midweek_normalization_untouched_proje
             "Morning Welcome"
         );
 
-        let future_week: Value = serde_json::from_str(
-            responses[1]["result"]["content"][0]["text"]
-                .as_str()
-                .expect("text"),
-        )
-        .expect("json");
+        let future_week = parse_tool_ok(&responses[1]);
         assert_eq!(future_week["weekStartDate"], "2026-03-16");
         assert_eq!(future_week["isMaterialized"], false);
         assert_eq!(future_week["templateDiffers"], false);
@@ -985,21 +879,10 @@ fn get_timetable_week_prep_summary_matches_bundle_exclusion_dedup_missing_assets
         ],
     );
 
-    let without_prep: Value = serde_json::from_str(
-        responses[0]["result"]["content"][0]["text"]
-            .as_str()
-            .expect("text"),
-    )
-    .expect("json");
+    let without_prep = parse_tool_ok(&responses[0]);
     assert!(without_prep.get("prepSummary").is_none());
 
-    assert_eq!(responses[1]["result"]["isError"], false);
-    let with_prep: Value = serde_json::from_str(
-        responses[1]["result"]["content"][0]["text"]
-            .as_str()
-            .expect("text"),
-    )
-    .expect("json");
+    let with_prep = parse_tool_ok(&responses[1]);
     let prep = &with_prep["prepSummary"];
 
     assert_eq!(prep["excludedInactiveItemCount"], 2);

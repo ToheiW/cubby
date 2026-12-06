@@ -4,11 +4,12 @@ use chrono::Utc;
 use rusqlite::{params, OptionalExtension, Transaction};
 use uuid::Uuid;
 
+use super::tray::{locate_placement_in_tx, remove_located_placement_in_tx};
 use super::weeks::ensure_week_materialized_in_tx;
 use super::{
     format_iso_date, normalize_optional_text, normalize_week_start_date, validate_time_override,
     validate_weekday, AddTimetableSlotItemInput, TimetableItemKind, TimetableItemTarget,
-    TimetablePlacedItem, TimetableWeek, UpdateTimetableSlotInput,
+    TimetablePlacedItem, TimetableSlotPatch, TimetableWeek, UpdateTimetableSlotInput,
 };
 use crate::vault::{LessonSummary, Vault, VaultError};
 
@@ -268,16 +269,93 @@ pub(super) fn write_slot_sort_orders_in_tx(
     Ok(())
 }
 
+pub(super) fn insert_slot_item_in_tx(
+    tx: &Transaction<'_>,
+    week_start_iso: &str,
+    resolved_row_id: &str,
+    weekday: u8,
+    item_kind: TimetableItemKind,
+    item_id: &str,
+    target_index: Option<usize>,
+    now: &str,
+) -> Result<String, VaultError> {
+    let placement_id = Uuid::new_v4().to_string();
+    let mut existing_ids =
+        list_slot_item_ids_in_tx(tx, week_start_iso, resolved_row_id, weekday)?;
+    let insert_at = target_index
+        .map(|idx| idx.min(existing_ids.len()))
+        .unwrap_or(existing_ids.len());
+    let (lesson_id, asset_id, asset_group_id) = item_kind.fk_columns(item_id);
+
+    tx.execute(
+        "INSERT INTO timetable_slot_items
+         (id, week_start_date, week_row_id, weekday, item_kind, lesson_id, asset_id, asset_group_id, sort_order, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            placement_id,
+            week_start_iso,
+            resolved_row_id,
+            weekday,
+            item_kind.as_db_str(),
+            lesson_id,
+            asset_id,
+            asset_group_id,
+            insert_at as i64,
+            now
+        ],
+    )?;
+
+    existing_ids.insert(insert_at, placement_id.clone());
+    write_slot_sort_orders_in_tx(tx, &existing_ids)?;
+    Ok(placement_id)
+}
+
+pub(super) struct SlotPatchFields<'a> {
+    pub freeform_note: Option<&'a str>,
+    pub label_override: Option<&'a str>,
+    pub time_override: Option<&'a str>,
+    pub no_plan_needed_override: Option<bool>,
+    pub clear_no_plan_needed_override: bool,
+}
+
+impl<'a> From<&'a UpdateTimetableSlotInput> for SlotPatchFields<'a> {
+    fn from(input: &'a UpdateTimetableSlotInput) -> Self {
+        Self {
+            freeform_note: input.freeform_note.as_deref(),
+            label_override: input.label_override.as_deref(),
+            time_override: input.time_override.as_deref(),
+            no_plan_needed_override: input.no_plan_needed_override,
+            clear_no_plan_needed_override: input.clear_no_plan_needed_override,
+        }
+    }
+}
+
+impl<'a> From<&'a TimetableSlotPatch> for SlotPatchFields<'a> {
+    fn from(patch: &'a TimetableSlotPatch) -> Self {
+        Self {
+            freeform_note: patch.freeform_note.as_deref(),
+            label_override: patch.label_override.as_deref(),
+            time_override: patch.time_override.as_deref(),
+            no_plan_needed_override: patch.no_plan_needed_override,
+            clear_no_plan_needed_override: patch.clear_no_plan_needed_override,
+        }
+    }
+}
+
 pub(super) fn apply_slot_patch_in_tx(
     tx: &Transaction<'_>,
     resolved_row_id: &str,
     weekday: u8,
-    freeform_note_patch: Option<String>,
-    label_override_patch: Option<String>,
-    validated_time_override: Option<Option<String>>,
-    no_plan_needed_override_patch: Option<bool>,
-    clear_no_plan_needed_override: bool,
+    patch: &SlotPatchFields<'_>,
 ) -> Result<(), VaultError> {
+    let validated_time_override = match patch.time_override {
+        Some(raw) => match normalize_optional_text(Some(raw.to_string())) {
+            Some(t) => Some(Some(validate_time_override(&t, "Slot time override")?)),
+            None => Some(None),
+        },
+        None => None,
+    };
+
     let existing: Option<(
         Option<String>,
         Option<String>,
@@ -313,18 +391,18 @@ pub(super) fn apply_slot_patch_in_tx(
         mut freeform_note,
     ) = existing.unwrap_or((None, None, None, 0, None, None));
 
-    if let Some(raw_note) = freeform_note_patch {
-        freeform_note = normalize_optional_text(Some(raw_note));
+    if let Some(raw_note) = patch.freeform_note {
+        freeform_note = normalize_optional_text(Some(raw_note.to_string()));
     }
-    if let Some(raw_label) = label_override_patch {
-        label_override = normalize_optional_text(Some(raw_label));
+    if let Some(raw_label) = patch.label_override {
+        label_override = normalize_optional_text(Some(raw_label.to_string()));
     }
     if let Some(next_time) = validated_time_override {
         time_override = next_time;
     }
-    if clear_no_plan_needed_override {
+    if patch.clear_no_plan_needed_override {
         no_plan_needed_override = None;
-    } else if let Some(next_flag) = no_plan_needed_override_patch {
+    } else if let Some(next_flag) = patch.no_plan_needed_override {
         no_plan_needed_override = Some(i64::from(next_flag));
     }
 
@@ -361,7 +439,6 @@ impl Vault {
         let week_start_iso = format_iso_date(monday);
         let weekday = validate_weekday(input.weekday)?;
         let now = Utc::now().to_rfc3339();
-        let placement_id = Uuid::new_v4().to_string();
 
         let tx = self.conn.transaction()?;
         ensure_item_target_exists_in_tx(&tx, input.item_kind, &input.item_id)?;
@@ -370,39 +447,16 @@ impl Vault {
             resolve_week_row_id_in_tx(&tx, &week_start_iso, &input.week_row_id)?;
         ensure_week_day_exists_in_tx(&tx, &week_start_iso, weekday)?;
 
-        let mut existing_ids =
-            list_slot_item_ids_in_tx(&tx, &week_start_iso, &resolved_row_id, weekday)?;
-        let insert_at = input
-            .target_index
-            .map(|idx| idx.min(existing_ids.len()))
-            .unwrap_or(existing_ids.len());
-
-        let (lesson_id, asset_id, asset_group_id) = match input.item_kind {
-            TimetableItemKind::Lesson => (Some(input.item_id.as_str()), None, None),
-            TimetableItemKind::Asset => (None, Some(input.item_id.as_str()), None),
-            TimetableItemKind::AssetGroup => (None, None, Some(input.item_id.as_str())),
-        };
-
-        tx.execute(
-            "INSERT INTO timetable_slot_items
-             (id, week_start_date, week_row_id, weekday, item_kind, lesson_id, asset_id, asset_group_id, sort_order, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![
-                placement_id,
-                week_start_iso,
-                resolved_row_id,
-                weekday,
-                input.item_kind.as_db_str(),
-                lesson_id,
-                asset_id,
-                asset_group_id,
-                insert_at as i64,
-                now
-            ],
+        insert_slot_item_in_tx(
+            &tx,
+            &week_start_iso,
+            &resolved_row_id,
+            weekday,
+            input.item_kind,
+            &input.item_id,
+            input.target_index,
+            &now,
         )?;
-
-        existing_ids.insert(insert_at, placement_id);
-        write_slot_sort_orders_in_tx(&tx, &existing_ids)?;
 
         tx.execute(
             "UPDATE timetable_weeks SET updated_at = ?1 WHERE week_start_date = ?2",
@@ -417,39 +471,9 @@ impl Vault {
         let now = Utc::now().to_rfc3339();
         let tx = self.conn.transaction()?;
 
-        let slot_week: Option<String> = tx
-            .query_row(
-                "SELECT week_start_date FROM timetable_slot_items WHERE id = ?1",
-                params![placement_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-
-        let affected_week = if let Some(week) = slot_week {
-            tx.execute(
-                "DELETE FROM timetable_slot_items WHERE id = ?1",
-                params![placement_id],
-            )?;
-            week
-        } else {
-            let tray_week: Option<String> = tx
-                .query_row(
-                    "SELECT week_start_date FROM timetable_unscheduled_items WHERE id = ?1",
-                    params![placement_id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let Some(week) = tray_week else {
-                return Err(VaultError::NotFound(format!(
-                    "Timetable placement not found: {placement_id}"
-                )));
-            };
-            tx.execute(
-                "DELETE FROM timetable_unscheduled_items WHERE id = ?1",
-                params![placement_id],
-            )?;
-            week
-        };
+        let located = locate_placement_in_tx(&tx, placement_id)?;
+        let affected_week = located.week_start_date.clone();
+        remove_located_placement_in_tx(&tx, &located)?;
 
         tx.execute(
             "UPDATE timetable_weeks SET updated_at = ?1 WHERE week_start_date = ?2",
@@ -467,13 +491,6 @@ impl Vault {
         let monday = normalize_week_start_date(&input.week_start_date)?;
         let week_start_iso = format_iso_date(monday);
         let weekday = validate_weekday(input.weekday)?;
-        let validated_time_override = match input.time_override {
-            Some(raw) => match normalize_optional_text(Some(raw)) {
-                Some(t) => Some(Some(validate_time_override(&t, "Slot time override")?)),
-                None => Some(None),
-            },
-            None => None,
-        };
         let now = Utc::now().to_rfc3339();
 
         let tx = self.conn.transaction()?;
@@ -482,16 +499,8 @@ impl Vault {
             resolve_week_row_id_in_tx(&tx, &week_start_iso, &input.week_row_id)?;
         ensure_week_day_exists_in_tx(&tx, &week_start_iso, weekday)?;
 
-        apply_slot_patch_in_tx(
-            &tx,
-            &resolved_row_id,
-            weekday,
-            input.freeform_note,
-            input.label_override,
-            validated_time_override,
-            input.no_plan_needed_override,
-            input.clear_no_plan_needed_override,
-        )?;
+        let patch = SlotPatchFields::from(&input);
+        apply_slot_patch_in_tx(&tx, &resolved_row_id, weekday, &patch)?;
 
         tx.execute(
             "UPDATE timetable_weeks SET updated_at = ?1 WHERE week_start_date = ?2",

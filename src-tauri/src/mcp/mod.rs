@@ -7,6 +7,7 @@ pub mod lessons;
 pub mod overview;
 pub mod prompts;
 pub mod protocol;
+pub mod resources;
 pub mod search;
 pub mod taxonomy;
 pub mod timetable;
@@ -121,7 +122,7 @@ impl McpServer {
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tools::list_tools() })),
             "tools/call" => self.handle_tools_call(params),
-            "resources/list" => Ok(json!({ "resources": overview::list_resources() })),
+            "resources/list" => Ok(json!({ "resources": resources::list_resources() })),
             "resources/read" => self.handle_resources_read(params),
             "prompts/list" => Ok(json!({ "prompts": prompts::list_prompts() })),
             "prompts/get" => self.handle_prompts_get(params),
@@ -167,7 +168,7 @@ impl McpServer {
                 JsonRpcError::invalid_params("resources/read requires a string 'uri'")
             })?;
 
-        let contents = overview::read_resource(&self.vault, uri)?;
+        let contents = resources::read_resource(&self.vault, uri)?;
         Ok(json!({ "contents": [contents] }))
     }
 

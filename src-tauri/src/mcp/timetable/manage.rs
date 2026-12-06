@@ -16,9 +16,9 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
     vec![manage_timetable_week_tool_definition()]
 }
 
-pub fn call_tool(vault: &mut Vault, name: &str, arguments: Value) -> Option<ToolCallResult> {
+pub fn call_tool(vault: &mut Vault, name: &str, arguments: &Value) -> Option<ToolCallResult> {
     match name {
-        "manage_timetable_week" => Some(handle_manage_timetable_week(vault, arguments)),
+        "manage_timetable_week" => Some(handle_manage_timetable_week(vault, arguments.clone())),
         _ => None,
     }
 }
@@ -154,7 +154,75 @@ enum ManageTimetableWeekArgs {
     },
 }
 
-fn handle_manage_timetable_week(vault: &mut Vault, arguments: Value) -> ToolCallResult {
+impl ManageTimetableWeekArgs {
+    fn week_date(&self) -> &str {
+        match self {
+            Self::SetNote { week_date, .. }
+            | Self::SetDayOff { week_date, .. }
+            | Self::ToggleExtraDay { week_date, .. }
+            | Self::UpsertRow { week_date, .. }
+            | Self::HideRow { week_date, .. }
+            | Self::RestoreRow { week_date, .. }
+            | Self::ReorderRows { week_date, .. }
+            | Self::ApplyScheduleTemplate { week_date }
+            | Self::CopyWeek { week_date, .. } => week_date,
+        }
+    }
+}
+
+const KNOWN_ACTION_SCHEMA_FIELDS: &[&str] = &[
+    "note",
+    "weekday",
+    "is_day_off",
+    "reason",
+    "enabled",
+    "row_id",
+    "start_time",
+    "end_time",
+    "default_label",
+    "ordered_row_ids",
+    "source_week_date",
+];
+
+fn action_owned_fields(action: &str) -> Option<&'static [&'static str]> {
+    match action {
+        "set_note" => Some(&["note"]),
+        "set_day_off" => Some(&["weekday", "is_day_off", "reason"]),
+        "toggle_extra_day" => Some(&["weekday", "enabled"]),
+        "upsert_row" => Some(&["row_id", "start_time", "end_time", "default_label"]),
+        "hide_row" | "restore_row" => Some(&["row_id"]),
+        "reorder_rows" => Some(&["ordered_row_ids"]),
+        "apply_schedule_template" => Some(&[]),
+        "copy_week" => Some(&["source_week_date"]),
+        _ => None,
+    }
+}
+
+/// Strips explicit `null` values for known `manage_timetable_week` schema fields
+/// that do not belong to the selected `action`, so clients populating unused flat-schema
+/// nullable properties with `null` still pass `deny_unknown_fields`, while unknown fields
+/// and non-null cross-action fields remain strictly rejected.
+fn strip_unused_null_schema_fields(arguments: &mut Value) {
+    let Some(map) = arguments.as_object_mut() else {
+        return;
+    };
+    let Some(owned) = map
+        .get("action")
+        .and_then(Value::as_str)
+        .and_then(action_owned_fields)
+    else {
+        return;
+    };
+    map.retain(|key, value| {
+        !(value.is_null()
+            && KNOWN_ACTION_SCHEMA_FIELDS.contains(&key.as_str())
+            && !owned.contains(&key.as_str()))
+    });
+}
+
+fn handle_manage_timetable_week(vault: &mut Vault, mut arguments: Value) -> ToolCallResult {
+    strip_unused_null_schema_fields(&mut arguments);
+
     let args: ManageTimetableWeekArgs = match serde_json::from_value(arguments) {
         Ok(parsed) => parsed,
         Err(err) => {
@@ -164,145 +232,88 @@ fn handle_manage_timetable_week(vault: &mut Vault, arguments: Value) -> ToolCall
         }
     };
 
-    let normalized_week_date = match args {
-        ManageTimetableWeekArgs::SetNote { week_date, note } => {
-            let normalized = match parse_required_week_date(&week_date, "week_date") {
-                Ok(date) => date,
-                Err(err) => return ToolCallResult::error(err),
-            };
-            if let Err(err) = vault.set_timetable_week_note(SetTimetableWeekNoteInput {
-                week_start_date: normalized.clone(),
+    let normalized_week_date = match parse_required_week_date(args.week_date(), "week_date") {
+        Ok(date) => date,
+        Err(err) => return ToolCallResult::error(err),
+    };
+
+    let mutation_result = match args {
+        ManageTimetableWeekArgs::SetNote { note, .. } => vault
+            .set_timetable_week_note(SetTimetableWeekNoteInput {
+                week_start_date: normalized_week_date.clone(),
                 note,
-            }) {
-                return ToolCallResult::error(err.to_string());
-            }
-            normalized
-        }
+            })
+            .map(|_| ()),
         ManageTimetableWeekArgs::SetDayOff {
-            week_date,
             weekday,
             is_day_off,
             reason,
-        } => {
-            let normalized = match parse_required_week_date(&week_date, "week_date") {
-                Ok(date) => date,
-                Err(err) => return ToolCallResult::error(err),
-            };
-            if let Err(err) = vault.set_timetable_day_off(SetTimetableDayOffInput {
-                week_start_date: normalized.clone(),
+            ..
+        } => vault
+            .set_timetable_day_off(SetTimetableDayOffInput {
+                week_start_date: normalized_week_date.clone(),
                 weekday: weekday.0,
                 is_day_off,
                 reason,
-            }) {
-                return ToolCallResult::error(err.to_string());
-            }
-            normalized
-        }
+            })
+            .map(|_| ()),
         ManageTimetableWeekArgs::ToggleExtraDay {
-            week_date,
-            weekday,
-            enabled,
-        } => {
-            let normalized = match parse_required_week_date(&week_date, "week_date") {
-                Ok(date) => date,
-                Err(err) => return ToolCallResult::error(err),
-            };
-            if let Err(err) = vault.toggle_timetable_extra_day(ToggleTimetableExtraDayInput {
-                week_start_date: normalized.clone(),
+            weekday, enabled, ..
+        } => vault
+            .toggle_timetable_extra_day(ToggleTimetableExtraDayInput {
+                week_start_date: normalized_week_date.clone(),
                 weekday: weekday.0,
                 enabled,
-            }) {
-                return ToolCallResult::error(err.to_string());
-            }
-            normalized
-        }
+            })
+            .map(|_| ()),
         ManageTimetableWeekArgs::UpsertRow {
-            week_date,
             row_id,
             start_time,
             end_time,
             default_label,
-        } => {
-            let normalized = match parse_required_week_date(&week_date, "week_date") {
-                Ok(date) => date,
-                Err(err) => return ToolCallResult::error(err),
-            };
-            if let Err(err) = vault.upsert_timetable_week_row(UpsertTimetableWeekRowInput {
-                week_start_date: normalized.clone(),
+            ..
+        } => vault
+            .upsert_timetable_week_row(UpsertTimetableWeekRowInput {
+                week_start_date: normalized_week_date.clone(),
                 row_id,
                 start_time,
                 end_time,
                 default_label,
-            }) {
-                return ToolCallResult::error(err.to_string());
-            }
-            normalized
-        }
-        ManageTimetableWeekArgs::HideRow { week_date, row_id } => {
-            let normalized = match parse_required_week_date(&week_date, "week_date") {
-                Ok(date) => date,
-                Err(err) => return ToolCallResult::error(err),
-            };
-            if let Err(err) = vault.hide_timetable_week_row(HideTimetableWeekRowInput {
-                week_start_date: normalized.clone(),
+            })
+            .map(|_| ()),
+        ManageTimetableWeekArgs::HideRow { row_id, .. } => vault
+            .hide_timetable_week_row(HideTimetableWeekRowInput {
+                week_start_date: normalized_week_date.clone(),
                 row_id,
-            }) {
-                return ToolCallResult::error(err.to_string());
-            }
-            normalized
-        }
-        ManageTimetableWeekArgs::RestoreRow { week_date, row_id } => {
-            let normalized = match parse_required_week_date(&week_date, "week_date") {
-                Ok(date) => date,
-                Err(err) => return ToolCallResult::error(err),
-            };
-            if let Err(err) = vault.restore_timetable_week_row(RestoreTimetableWeekRowInput {
-                week_start_date: normalized.clone(),
+            })
+            .map(|_| ()),
+        ManageTimetableWeekArgs::RestoreRow { row_id, .. } => vault
+            .restore_timetable_week_row(RestoreTimetableWeekRowInput {
+                week_start_date: normalized_week_date.clone(),
                 row_id,
-            }) {
-                return ToolCallResult::error(err.to_string());
-            }
-            normalized
-        }
+            })
+            .map(|_| ()),
         ManageTimetableWeekArgs::ReorderRows {
-            week_date,
-            ordered_row_ids,
+            ordered_row_ids, ..
         } => {
-            let normalized = match parse_required_week_date(&week_date, "week_date") {
-                Ok(date) => date,
-                Err(err) => return ToolCallResult::error(err),
-            };
             if ordered_row_ids.is_empty() {
                 return ToolCallResult::error(
                     "ordered_row_ids must contain at least one Timetable Week row ID.",
                 );
             }
-            if let Err(err) = vault.reorder_timetable_week_rows(ReorderTimetableWeekRowsInput {
-                week_start_date: normalized.clone(),
-                ordered_row_ids,
-            }) {
-                return ToolCallResult::error(err.to_string());
-            }
-            normalized
+            vault
+                .reorder_timetable_week_rows(ReorderTimetableWeekRowsInput {
+                    week_start_date: normalized_week_date.clone(),
+                    ordered_row_ids,
+                })
+                .map(|_| ())
         }
-        ManageTimetableWeekArgs::ApplyScheduleTemplate { week_date } => {
-            let normalized = match parse_required_week_date(&week_date, "week_date") {
-                Ok(date) => date,
-                Err(err) => return ToolCallResult::error(err),
-            };
-            if let Err(err) = vault.apply_schedule_template_to_week(&normalized) {
-                return ToolCallResult::error(err.to_string());
-            }
-            normalized
-        }
+        ManageTimetableWeekArgs::ApplyScheduleTemplate { .. } => vault
+            .apply_schedule_template_to_week(&normalized_week_date)
+            .map(|_| ()),
         ManageTimetableWeekArgs::CopyWeek {
-            week_date,
-            source_week_date,
+            source_week_date, ..
         } => {
-            let normalized_target = match parse_required_week_date(&week_date, "week_date") {
-                Ok(date) => date,
-                Err(err) => return ToolCallResult::error(err),
-            };
             let normalized_source = match parse_optional_week_date(
                 source_week_date.as_deref(),
                 "source_week_date",
@@ -310,16 +321,20 @@ fn handle_manage_timetable_week(vault: &mut Vault, arguments: Value) -> ToolCall
                 Ok(date) => date,
                 Err(err) => return ToolCallResult::error(err),
             };
-            let copy_result = match normalized_source {
-                Some(source) => vault.copy_timetable_week(&source, &normalized_target),
-                None => vault.copy_previous_timetable_week(&normalized_target),
-            };
-            if let Err(err) = copy_result {
-                return ToolCallResult::error(err.to_string());
+            match normalized_source {
+                Some(source) => vault
+                    .copy_timetable_week(&source, &normalized_week_date)
+                    .map(|_| ()),
+                None => vault
+                    .copy_previous_timetable_week(&normalized_week_date)
+                    .map(|_| ()),
             }
-            normalized_target
         }
     };
+
+    if let Err(err) = mutation_result {
+        return ToolCallResult::error(err.to_string());
+    }
 
     match vault.get_timetable_week_with_template_differs(Some(&normalized_week_date)) {
         Ok((week, template_differs)) => {

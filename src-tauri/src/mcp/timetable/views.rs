@@ -1,8 +1,7 @@
 use serde::Serialize;
 
-use crate::mcp::timetable::parsing::weekday_display_name;
 use crate::vault::{
-    TimetablePlacedItem, TimetableWeek, TimetableWeekDay, TimetableWeekPrepSummary,
+    weekday_name, TimetablePlacedItem, TimetableWeek, TimetableWeekDay, TimetableWeekPrepSummary,
     TimetableWeekRow, TimetableWriteWarning,
 };
 
@@ -21,7 +20,7 @@ impl From<TimetableWeekDay> for McpTimetableWeekDay {
     fn from(day: TimetableWeekDay) -> Self {
         Self {
             weekday: day.weekday,
-            day_name: weekday_display_name(day.weekday).to_string(),
+            day_name: weekday_name(day.weekday).to_string(),
             date: day.date,
             is_extra_day: day.is_extra_day,
             is_day_off: day.is_day_off,

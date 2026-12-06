@@ -14,11 +14,11 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
     ]
 }
 
-pub fn call_tool(vault: &Vault, name: &str, arguments: Value) -> Option<ToolCallResult> {
+pub fn call_tool(vault: &Vault, name: &str, arguments: &Value) -> Option<ToolCallResult> {
     match name {
-        "get_schedule_template" => Some(handle_get_schedule_template(vault, arguments)),
-        "list_timetable_weeks" => Some(handle_list_timetable_weeks(vault, arguments)),
-        "get_timetable_week" => Some(handle_get_timetable_week(vault, arguments)),
+        "get_schedule_template" => Some(handle_get_schedule_template(vault, arguments.clone())),
+        "list_timetable_weeks" => Some(handle_list_timetable_weeks(vault, arguments.clone())),
+        "get_timetable_week" => Some(handle_get_timetable_week(vault, arguments.clone())),
         _ => None,
     }
 }

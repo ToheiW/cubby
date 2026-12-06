@@ -200,7 +200,7 @@ mod tests {
     use serde_json::{json, Value};
     use tempfile::TempDir;
 
-    use crate::mcp::overview::list_resources;
+    use crate::mcp::resources::list_resources;
     use crate::mcp::tools::list_tools;
     use crate::mcp::McpServer;
     use crate::vault::Vault;

@@ -1,91 +1,21 @@
-use std::io::Cursor;
+mod common;
 
-use lesson_vault_lib::mcp::McpServer;
+use common::{parse_tool_ok, run_stdio_session, sample_three_row_template_input};
 use lesson_vault_lib::vault::{
     AddTimetableSlotItemInput, AddTimetableUnscheduledItemInput, CreateLessonInput,
     CreateTextAssetInput, SaveScheduleTemplateInput, ScheduleTemplateRowInput,
-    ScheduleTemplateSlotInput, SetTimetableDayOffInput, SetTimetableWeekNoteInput,
-    TimetableItemKind, UpdateTimetableSlotInput, Vault,
+    SetTimetableDayOffInput, SetTimetableWeekNoteInput, TimetableItemKind,
+    UpdateTimetableSlotInput, Vault,
 };
-use serde_json::{json, Value};
+use serde_json::json;
 use tempfile::TempDir;
-
-fn run_stdio_session(vault: Vault, messages: &[Value]) -> Vec<Value> {
-    let mut input = String::new();
-    for msg in messages {
-        input.push_str(&serde_json::to_string(msg).expect("serialize request"));
-        input.push('\n');
-    }
-
-    let mut output = Vec::new();
-    let mut server = McpServer::new(vault);
-    server
-        .serve(Cursor::new(input.as_bytes()), &mut output)
-        .expect("serve stdio");
-
-    String::from_utf8(output)
-        .expect("utf8 stdout")
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| serde_json::from_str::<Value>(line).expect("parse response json"))
-        .collect()
-}
-
-fn parse_tool_json(response: &Value) -> Value {
-    assert!(
-        response.get("error").is_none(),
-        "unexpected JSON-RPC error: {response}"
-    );
-    let result = &response["result"];
-    assert_eq!(
-        result["isError"], false,
-        "expected tool success, got error: {result}"
-    );
-    let text = result["content"][0]["text"]
-        .as_str()
-        .expect("tool text payload");
-    serde_json::from_str(text).expect("valid tool json")
-}
-
-fn sample_template_input() -> SaveScheduleTemplateInput {
-    SaveScheduleTemplateInput {
-        active_weekdays: vec![1, 2, 3, 4, 5],
-        rows: vec![
-            ScheduleTemplateRowInput {
-                id: None,
-                start_time: "08:30".to_string(),
-                end_time: Some("09:00".to_string()),
-                default_label: Some("Circle Time".to_string()),
-                slots: vec![],
-            },
-            ScheduleTemplateRowInput {
-                id: None,
-                start_time: "10:30".to_string(),
-                end_time: Some("11:15".to_string()),
-                default_label: Some("IB".to_string()),
-                slots: vec![ScheduleTemplateSlotInput {
-                    weekday: 2,
-                    label_override: Some("P.E.".to_string()),
-                    no_plan_needed: true,
-                }],
-            },
-            ScheduleTemplateRowInput {
-                id: None,
-                start_time: "14:00".to_string(),
-                end_time: None,
-                default_label: Some("Music".to_string()),
-                slots: vec![],
-            },
-        ],
-    }
-}
 
 #[test]
 fn manage_timetable_week_sets_notes_days_off_and_extra_days_without_mutating_template() {
     let temp = TempDir::new().expect("tempdir");
     let mut vault = Vault::create(&temp.path().join("ManageDaysVault")).expect("create vault");
     let template = vault
-        .save_schedule_template(sample_template_input())
+        .save_schedule_template(sample_three_row_template_input())
         .expect("save template");
     let circle_tid = template.rows[0].id.clone();
 
@@ -256,7 +186,7 @@ fn manage_timetable_week_sets_notes_days_off_and_extra_days_without_mutating_tem
     assert_eq!(manage_tool["inputSchema"]["additionalProperties"], false);
 
     // 2. set_note
-    let noted = parse_tool_json(&responses[1]);
+    let noted = parse_tool_ok(&responses[1]);
     assert_eq!(noted["weekStartDate"], "2026-03-09");
     assert_eq!(noted["isMaterialized"], true);
     assert_eq!(noted["templateDiffers"], false);
@@ -265,11 +195,11 @@ fn manage_timetable_week_sets_notes_days_off_and_extra_days_without_mutating_tem
     assert_eq!(noted["days"][0]["date"], "2026-03-09");
 
     // 3. Clear note
-    let cleared = parse_tool_json(&responses[2]);
+    let cleared = parse_tool_ok(&responses[2]);
     assert!(cleared["note"].is_null());
 
     // 4. Day Off set (placements preserved)
-    let wed_off = parse_tool_json(&responses[3]);
+    let wed_off = parse_tool_ok(&responses[3]);
     let wed_day = wed_off["days"]
         .as_array()
         .expect("days")
@@ -293,7 +223,7 @@ fn manage_timetable_week_sets_notes_days_off_and_extra_days_without_mutating_tem
     );
 
     // 5. Day Off cleared
-    let wed_on = parse_tool_json(&responses[4]);
+    let wed_on = parse_tool_ok(&responses[4]);
     let wed_day_after = wed_on["days"]
         .as_array()
         .expect("days")
@@ -307,7 +237,7 @@ fn manage_timetable_week_sets_notes_days_off_and_extra_days_without_mutating_tem
     assert_eq!(responses[5]["result"]["isError"], true);
 
     // 7. Extra Saturday enabled
-    let with_sat = parse_tool_json(&responses[6]);
+    let with_sat = parse_tool_ok(&responses[6]);
     let sat_day = with_sat["days"]
         .as_array()
         .expect("days")
@@ -319,11 +249,11 @@ fn manage_timetable_week_sets_notes_days_off_and_extra_days_without_mutating_tem
     assert_eq!(sat_day["isExtraDay"], true);
 
     // 8. Global Schedule Template untouched
-    let tpl = parse_tool_json(&responses[7]);
+    let tpl = parse_tool_ok(&responses[7]);
     assert_eq!(tpl["activeWeekdays"], json!([1, 2, 3, 4, 5]));
 
     // 9. Extra Saturday disabled
-    let without_sat = parse_tool_json(&responses[8]);
+    let without_sat = parse_tool_ok(&responses[8]);
     assert!(without_sat["days"]
         .as_array()
         .expect("days")
@@ -339,7 +269,7 @@ fn manage_timetable_week_upserts_hides_restores_and_reorders_rows_for_week_only(
     let temp = TempDir::new().expect("tempdir");
     let mut vault = Vault::create(&temp.path().join("ManageRowsVault")).expect("create vault");
     let template = vault
-        .save_schedule_template(sample_template_input())
+        .save_schedule_template(sample_three_row_template_input())
         .expect("save template");
     let circle_tid = template.rows[0].id.clone();
     let ib_tid = template.rows[1].id.clone();
@@ -495,7 +425,7 @@ fn manage_timetable_week_upserts_hides_restores_and_reorders_rows_for_week_only(
     );
 
     // 1. Added week-only row
-    let added = parse_tool_json(&responses[0]);
+    let added = parse_tool_ok(&responses[0]);
     assert_eq!(added["weekStartDate"], "2026-03-16");
     let rows_after_add = added["rows"].as_array().expect("rows");
     assert_eq!(rows_after_add.len(), 4);
@@ -505,7 +435,7 @@ fn manage_timetable_week_upserts_hides_restores_and_reorders_rows_for_week_only(
     assert_eq!(rows_after_add[3]["defaultLabel"], "Afternoon Assembly");
 
     // 2. Updated Circle Time row for this week only
-    let updated = parse_tool_json(&responses[1]);
+    let updated = parse_tool_ok(&responses[1]);
     let circle_row = updated["rows"]
         .as_array()
         .expect("rows")
@@ -517,7 +447,7 @@ fn manage_timetable_week_upserts_hides_restores_and_reorders_rows_for_week_only(
     assert_eq!(circle_row["defaultLabel"], "Extended Circle Time");
 
     // 3. Hidden Music row keeps placement intact
-    let hidden = parse_tool_json(&responses[2]);
+    let hidden = parse_tool_ok(&responses[2]);
     let hidden_music = hidden["rows"]
         .as_array()
         .expect("rows")
@@ -538,7 +468,7 @@ fn manage_timetable_week_upserts_hides_restores_and_reorders_rows_for_week_only(
     );
 
     // 4. Restored Music row keeps placement intact
-    let restored = parse_tool_json(&responses[3]);
+    let restored = parse_tool_ok(&responses[3]);
     let restored_music = restored["rows"]
         .as_array()
         .expect("rows")
@@ -555,7 +485,7 @@ fn manage_timetable_week_upserts_hides_restores_and_reorders_rows_for_week_only(
     assert_eq!(thu_slot_after["items"].as_array().expect("items").len(), 1);
 
     // 5. Reordered rows
-    let reordered = parse_tool_json(&responses[4]);
+    let reordered = parse_tool_ok(&responses[4]);
     let ordered_labels: Vec<&str> = reordered["rows"]
         .as_array()
         .expect("rows")
@@ -573,7 +503,7 @@ fn manage_timetable_week_upserts_hides_restores_and_reorders_rows_for_week_only(
     );
 
     // 6. Global Schedule Template unchanged
-    let tpl = parse_tool_json(&responses[5]);
+    let tpl = parse_tool_ok(&responses[5]);
     let tpl_rows = tpl["rows"].as_array().expect("template rows");
     assert_eq!(tpl_rows.len(), 3);
     assert_eq!(tpl_rows[0]["startTime"], "08:30");
@@ -590,7 +520,7 @@ fn manage_timetable_week_apply_schedule_template_syncs_and_moves_removed_row_ite
     let temp = TempDir::new().expect("tempdir");
     let mut vault = Vault::create(&temp.path().join("ApplyTemplateVault")).expect("create vault");
     let template = vault
-        .save_schedule_template(sample_template_input())
+        .save_schedule_template(sample_three_row_template_input())
         .expect("save initial template");
     let circle_tid = template.rows[0].id.clone();
     let ib_tid = template.rows[1].id.clone();
@@ -711,10 +641,10 @@ fn manage_timetable_week_apply_schedule_template_syncs_and_moves_removed_row_ite
         ],
     );
 
-    let before_sync = parse_tool_json(&responses[0]);
+    let before_sync = parse_tool_ok(&responses[0]);
     assert_eq!(before_sync["templateDiffers"], true);
 
-    let synced = parse_tool_json(&responses[1]);
+    let synced = parse_tool_ok(&responses[1]);
     assert_eq!(synced["weekStartDate"], "2026-03-09");
     assert_eq!(synced["isMaterialized"], true);
     assert_eq!(synced["templateDiffers"], false);
@@ -756,7 +686,7 @@ fn manage_timetable_week_apply_schedule_template_syncs_and_moves_removed_row_ite
     assert_eq!(tray[0]["target"]["lesson"]["title"], "Tambourine Parade");
 
     // Untouched week stays unmaterialized
-    let untouched = parse_tool_json(&responses[2]);
+    let untouched = parse_tool_ok(&responses[2]);
     assert_eq!(untouched["weekStartDate"], "2026-04-06");
     assert_eq!(untouched["isMaterialized"], false);
     assert_eq!(untouched["templateDiffers"], false);
@@ -767,7 +697,7 @@ fn manage_timetable_week_copy_week_supports_previous_week_historical_source_and_
     let temp = TempDir::new().expect("tempdir");
     let mut vault = Vault::create(&temp.path().join("CopyWeekMcpVault")).expect("create vault");
     let template = vault
-        .save_schedule_template(sample_template_input())
+        .save_schedule_template(sample_three_row_template_input())
         .expect("save template");
     let circle_tid = template.rows[0].id.clone();
     let ib_tid = template.rows[1].id.clone();
@@ -1005,7 +935,7 @@ fn manage_timetable_week_copy_week_supports_previous_week_historical_source_and_
     );
 
     // 1. Default previous week copy (2026-03-09 -> 2026-03-16)
-    let from_prev = parse_tool_json(&responses[0]);
+    let from_prev = parse_tool_ok(&responses[0]);
     assert_eq!(from_prev["weekStartDate"], "2026-03-16");
     assert_eq!(from_prev["isMaterialized"], true);
     assert_eq!(from_prev["templateDiffers"], false);
@@ -1030,7 +960,7 @@ fn manage_timetable_week_copy_week_supports_previous_week_historical_source_and_
     assert_eq!(ib_tue["freeformNote"], "Watering cans ready");
 
     // 2. Explicit historical week copy (2025-11-10 -> 2026-03-23)
-    let from_hist = parse_tool_json(&responses[1]);
+    let from_hist = parse_tool_ok(&responses[1]);
     assert_eq!(from_hist["weekStartDate"], "2026-03-23");
     assert_eq!(from_hist["isMaterialized"], true);
     assert!(from_hist["note"].is_null());
@@ -1056,7 +986,7 @@ fn manage_timetable_week_copy_week_supports_previous_week_historical_source_and_
     );
 
     // 3. Non-destructive append preserved existing Spring Seeds and added historical items
-    let appended = parse_tool_json(&responses[2]);
+    let appended = parse_tool_ok(&responses[2]);
     assert_eq!(appended["weekStartDate"], "2026-03-16");
     let appended_ib_tue = appended["rows"][1]["slots"]
         .as_array()
@@ -1099,4 +1029,204 @@ fn manage_timetable_week_copy_week_supports_previous_week_historical_source_and_
 
     // 10. Ping succeeds
     assert_eq!(responses[9]["result"], json!({}));
+}
+
+#[test]
+fn manage_timetable_week_allows_null_unused_schema_fields_and_rejects_cross_action_or_unknown_fields()
+{
+    let temp = TempDir::new().expect("tempdir");
+    let mut vault =
+        Vault::create(&temp.path().join("ManageNullSchemaFieldsVault")).expect("create vault");
+    vault
+        .save_schedule_template(sample_three_row_template_input())
+        .expect("save template");
+
+    let responses = run_stdio_session(
+        vault,
+        &[
+            // 1. Unused schema-advertised fields explicitly set to null -> succeeds
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "manage_timetable_week",
+                    "arguments": {
+                        "week_date": "2026-03-09",
+                        "action": "set_day_off",
+                        "weekday": "wed",
+                        "is_day_off": true,
+                        "reason": "Field Trip",
+                        "note": null,
+                        "row_id": null,
+                        "end_time": null,
+                        "default_label": null,
+                        "source_week_date": null
+                    }
+                }
+            }),
+            // 2. Non-null cross-action field -> rejected with isError: true
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "manage_timetable_week",
+                    "arguments": {
+                        "week_date": "2026-03-09",
+                        "action": "set_day_off",
+                        "weekday": "thu",
+                        "is_day_off": true,
+                        "note": "oops"
+                    }
+                }
+            }),
+            // 3. Unknown field even when null -> rejected with isError: true
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "manage_timetable_week",
+                    "arguments": {
+                        "week_date": "2026-03-09",
+                        "action": "set_day_off",
+                        "weekday": "thu",
+                        "is_day_off": true,
+                        "unknown_field": null
+                    }
+                }
+            }),
+            // 4. Required field owned by the selected action set to null -> rejected with isError: true
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "manage_timetable_week",
+                    "arguments": {
+                        "week_date": "2026-03-09",
+                        "action": "hide_row",
+                        "row_id": null
+                    }
+                }
+            }),
+            // 5. Session stays healthy
+            json!({ "jsonrpc": "2.0", "id": 5, "method": "ping" }),
+        ],
+    );
+
+    let week = parse_tool_ok(&responses[0]);
+    let wed = week["days"]
+        .as_array()
+        .expect("days")
+        .iter()
+        .find(|d| d["weekday"] == 3)
+        .expect("wednesday");
+    assert_eq!(wed["isDayOff"], true);
+    assert_eq!(wed["dayOffReason"], "Field Trip");
+
+    for idx in 1..=3 {
+        assert!(
+            responses[idx].get("error").is_none(),
+            "tool error at index {idx} must be structured isError, not JSON-RPC error: {}",
+            responses[idx]
+        );
+        assert_eq!(
+            responses[idx]["result"]["isError"], true,
+            "expected isError: true at index {idx}, got: {}",
+            responses[idx]
+        );
+    }
+
+    assert_eq!(responses[4]["result"], json!({}));
+}
+
+#[test]
+fn manage_timetable_week_copy_week_preserves_and_merges_non_empty_target_slot_notes() {
+    let temp = TempDir::new().expect("tempdir");
+    let mut vault =
+        Vault::create(&temp.path().join("CopyWeekMergeNotesVault")).expect("create vault");
+    let template = vault
+        .save_schedule_template(sample_three_row_template_input())
+        .expect("save template");
+    let circle_tid = template.rows[0].id.clone();
+    let ib_tid = template.rows[1].id.clone();
+
+    // Source week 2025-11-10: distinct note on Monday Circle Time, matching note on Tuesday IB
+    vault
+        .update_timetable_slot(UpdateTimetableSlotInput {
+            week_start_date: "2025-11-10".to_string(),
+            week_row_id: circle_tid.clone(),
+            weekday: 1,
+            freeform_note: Some("Collect dry leaves".to_string()),
+            ..Default::default()
+        })
+        .expect("source mon note");
+    vault
+        .update_timetable_slot(UpdateTimetableSlotInput {
+            week_start_date: "2025-11-10".to_string(),
+            week_row_id: ib_tid.clone(),
+            weekday: 2,
+            freeform_note: Some("Shared reminder".to_string()),
+            ..Default::default()
+        })
+        .expect("source tue note");
+
+    // Target week 2026-03-16: existing non-empty note on Monday Circle Time and identical note on Tuesday IB
+    vault
+        .update_timetable_slot(UpdateTimetableSlotInput {
+            week_start_date: "2026-03-16".to_string(),
+            week_row_id: circle_tid,
+            weekday: 1,
+            freeform_note: Some("Existing target note".to_string()),
+            ..Default::default()
+        })
+        .expect("target mon note");
+    vault
+        .update_timetable_slot(UpdateTimetableSlotInput {
+            week_start_date: "2026-03-16".to_string(),
+            week_row_id: ib_tid,
+            weekday: 2,
+            freeform_note: Some("Shared reminder".to_string()),
+            ..Default::default()
+        })
+        .expect("target tue note");
+
+    let responses = run_stdio_session(
+        vault,
+        &[json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "manage_timetable_week",
+                "arguments": {
+                    "week_date": "2026-03-16",
+                    "action": "copy_week",
+                    "source_week_date": "2025-11-10"
+                }
+            }
+        })],
+    );
+
+    let copied = parse_tool_ok(&responses[0]);
+    let mon_circle = copied["rows"][0]["slots"]
+        .as_array()
+        .expect("circle slots")
+        .iter()
+        .find(|s| s["weekday"] == 1)
+        .expect("mon circle");
+    assert_eq!(
+        mon_circle["freeformNote"],
+        "Existing target note\nCollect dry leaves"
+    );
+
+    let tue_ib = copied["rows"][1]["slots"]
+        .as_array()
+        .expect("ib slots")
+        .iter()
+        .find(|s| s["weekday"] == 2)
+        .expect("tue ib");
+    assert_eq!(tue_ib["freeformNote"], "Shared reminder");
 }
