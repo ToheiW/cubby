@@ -306,17 +306,35 @@ impl Vault {
         week_start_date: &str,
     ) -> Result<TimetableWeek, VaultError> {
         let target_monday = normalize_week_start_date(week_start_date)?;
+        let source_week_iso = format_iso_date(target_monday - Duration::days(7));
         let target_week_iso = format_iso_date(target_monday);
-        let prev_week_iso = format_iso_date(target_monday - Duration::days(7));
+        self.copy_timetable_week(&source_week_iso, &target_week_iso)
+    }
+
+    pub fn copy_timetable_week(
+        &mut self,
+        source_week_date: &str,
+        target_week_date: &str,
+    ) -> Result<TimetableWeek, VaultError> {
+        let source_monday = normalize_week_start_date(source_week_date)?;
+        let target_monday = normalize_week_start_date(target_week_date)?;
+        let source_week_iso = format_iso_date(source_monday);
+        let target_week_iso = format_iso_date(target_monday);
+
+        if source_week_iso == target_week_iso {
+            return Err(VaultError::Validation(format!(
+                "Source and target Timetable Weeks must be different (both normalize to {target_week_iso})."
+            )));
+        }
+
         let now = Utc::now().to_rfc3339();
 
         let tx = self.conn.transaction()?;
 
-        if !week_has_content(&tx, &prev_week_iso)? {
-            return Err(VaultError::Validation(
-                "Previous week has no scheduled items, Slot notes, or Unscheduled Tray items to copy."
-                    .to_string(),
-            ));
+        if !week_has_content(&tx, &source_week_iso)? {
+            return Err(VaultError::Validation(format!(
+                "Source Timetable Week ({source_week_iso}) has no scheduled items, Slot notes, or Unscheduled Tray items to copy."
+            )));
         }
 
         // Lazily materialize target week if untouched; never copies prior Day Off flags or week notes
@@ -343,14 +361,14 @@ impl Vault {
             mapped.collect::<Result<Vec<_>, _>>()?
         };
 
-        let prev_rows: Vec<(String, Option<String>)> = {
+        let source_rows: Vec<(String, Option<String>)> = {
             let mut stmt = tx.prepare(
                 "SELECT id, source_template_row_id
                  FROM timetable_week_rows
                  WHERE week_start_date = ?1
                  ORDER BY sort_order ASC, created_at ASC, id ASC",
             )?;
-            let mapped = stmt.query_map(params![prev_week_iso], |row| {
+            let mapped = stmt.query_map(params![source_week_iso], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
             })?;
             mapped.collect::<Result<Vec<_>, _>>()?
@@ -369,23 +387,23 @@ impl Vault {
         let mut row_map: HashMap<String, String> = HashMap::new();
         let mut claimed_targets: HashSet<String> = HashSet::new();
 
-        for (prev_id, prev_tid) in &prev_rows {
-            if let Some(tid) = prev_tid.as_deref() {
+        for (source_id, source_tid) in &source_rows {
+            if let Some(tid) = source_tid.as_deref() {
                 if let Some(&target_id) = target_by_template_id.get(tid) {
                     if claimed_targets.insert(target_id.to_string()) {
-                        row_map.insert(prev_id.clone(), target_id.to_string());
+                        row_map.insert(source_id.clone(), target_id.to_string());
                     }
                 }
             }
         }
 
-        for (idx, (prev_id, _)) in prev_rows.iter().enumerate() {
-            if row_map.contains_key(prev_id) {
+        for (idx, (source_id, _)) in source_rows.iter().enumerate() {
+            if row_map.contains_key(source_id) {
                 continue;
             }
             if let Some((candidate_id, _)) = target_rows.get(idx) {
                 if claimed_targets.insert(candidate_id.clone()) {
-                    row_map.insert(prev_id.clone(), candidate_id.clone());
+                    row_map.insert(source_id.clone(), candidate_id.clone());
                 }
             }
         }
@@ -397,13 +415,13 @@ impl Vault {
             asset_group_id: Option<String>,
         }
 
-        struct PrevSlotItem {
+        struct SourceSlotItem {
             week_row_id: String,
             weekday: u8,
             payload: CopiedItemPayload,
         }
 
-        let prev_slot_items: Vec<PrevSlotItem> = {
+        let source_slot_items: Vec<SourceSlotItem> = {
             let mut stmt = tx.prepare(
                 "SELECT i.week_row_id, i.weekday, i.item_kind, i.lesson_id, i.asset_id, i.asset_group_id
                  FROM timetable_slot_items i
@@ -412,8 +430,8 @@ impl Vault {
                  ORDER BY r.sort_order ASC, r.created_at ASC, r.id ASC,
                           i.weekday ASC, i.sort_order ASC, i.created_at ASC, i.id ASC",
             )?;
-            let mapped = stmt.query_map(params![prev_week_iso], |row| {
-                Ok(PrevSlotItem {
+            let mapped = stmt.query_map(params![source_week_iso], |row| {
+                Ok(SourceSlotItem {
                     week_row_id: row.get(0)?,
                     weekday: row.get(1)?,
                     payload: CopiedItemPayload {
@@ -430,7 +448,7 @@ impl Vault {
         let mut overflow_items: Vec<CopiedItemPayload> = Vec::new();
         let mut slot_ids_cache: HashMap<(String, u8), Vec<String>> = HashMap::new();
 
-        for item in prev_slot_items {
+        for item in source_slot_items {
             let matched_target = row_map
                 .get(&item.week_row_id)
                 .filter(|_| target_weekdays.contains(&item.weekday))
@@ -480,7 +498,7 @@ impl Vault {
         }
 
         // Copy Slot freeform notes into matching Slots
-        let prev_notes: Vec<(String, u8, String)> = {
+        let source_notes: Vec<(String, u8, String)> = {
             let mut stmt = tx.prepare(
                 "SELECT s.week_row_id, s.weekday, s.freeform_note
                  FROM timetable_week_slots s
@@ -490,7 +508,7 @@ impl Vault {
                    AND TRIM(s.freeform_note) <> ''
                  ORDER BY r.sort_order ASC, r.created_at ASC, r.id ASC, s.weekday ASC",
             )?;
-            let mapped = stmt.query_map(params![prev_week_iso], |row| {
+            let mapped = stmt.query_map(params![source_week_iso], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, u8>(1)?,
@@ -500,11 +518,11 @@ impl Vault {
             mapped.collect::<Result<Vec<_>, _>>()?
         };
 
-        for (prev_row_id, weekday, raw_note) in prev_notes {
-            let Some(prev_note) = normalize_optional_text(Some(raw_note)) else {
+        for (source_row_id, weekday, raw_note) in source_notes {
+            let Some(source_note) = normalize_optional_text(Some(raw_note)) else {
                 continue;
             };
-            let Some(target_row_id) = row_map.get(&prev_row_id) else {
+            let Some(target_row_id) = row_map.get(&source_row_id) else {
                 continue;
             };
             if !target_weekdays.contains(&weekday) {
@@ -524,9 +542,9 @@ impl Vault {
                 .and_then(|n| normalize_optional_text(Some(n)));
 
             let merged_note = match existing_note {
-                None => prev_note,
-                Some(existing) if existing == prev_note => existing,
-                Some(existing) => format!("{existing}\n{prev_note}"),
+                None => source_note,
+                Some(existing) if existing == source_note => existing,
+                Some(existing) => format!("{existing}\n{source_note}"),
             };
 
             tx.execute(
@@ -540,14 +558,14 @@ impl Vault {
         }
 
         // Copy prior Unscheduled Tray items alongside any overflow items
-        let prev_unscheduled: Vec<CopiedItemPayload> = {
+        let source_unscheduled: Vec<CopiedItemPayload> = {
             let mut stmt = tx.prepare(
                 "SELECT item_kind, lesson_id, asset_id, asset_group_id
                  FROM timetable_unscheduled_items
                  WHERE week_start_date = ?1
                  ORDER BY sort_order ASC, created_at ASC, id ASC",
             )?;
-            let mapped = stmt.query_map(params![prev_week_iso], |row| {
+            let mapped = stmt.query_map(params![source_week_iso], |row| {
                 Ok(CopiedItemPayload {
                     item_kind: row.get(0)?,
                     lesson_id: row.get(1)?,
@@ -560,7 +578,7 @@ impl Vault {
 
         let to_tray: Vec<CopiedItemPayload> = overflow_items
             .into_iter()
-            .chain(prev_unscheduled)
+            .chain(source_unscheduled)
             .collect();
 
         if !to_tray.is_empty() {
@@ -1510,5 +1528,122 @@ mod tests {
         let fri = merged.days.iter().find(|d| d.weekday == 5).unwrap();
         assert!(fri.is_day_off);
         assert_eq!(fri.day_off_reason.as_deref(), Some("Target Friday Off"));
+    }
+
+    #[test]
+    fn copy_timetable_week_copies_historical_week_and_rejects_same_or_empty_source() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("CopyHistoricalVault")).expect("vault");
+        let template = seed_three_row_template(&mut vault);
+        let row0_tid = template.rows[0].id.clone();
+
+        // Rejects identical normalized source and target weeks (Tuesday & Friday of same week)
+        let same_week_err = vault
+            .copy_timetable_week("2026-03-10", "2026-03-13")
+            .expect_err("identical normalized weeks must be rejected");
+        assert!(matches!(same_week_err, crate::vault::VaultError::Validation(_)));
+        assert!(
+            !vault
+                .get_timetable_week("2026-03-09")
+                .expect("untouched")
+                .is_materialized
+        );
+
+        // Rejects empty historical source week and leaves target unmaterialized
+        let empty_err = vault
+            .copy_timetable_week("2025-11-10", "2026-03-16")
+            .expect_err("empty source week must be rejected");
+        assert!(matches!(empty_err, crate::vault::VaultError::Validation(_)));
+        assert!(
+            !vault
+                .get_timetable_week("2026-03-16")
+                .expect("target stays untouched")
+                .is_materialized
+        );
+
+        // Seed a historical week (2025-11-10) with scheduled Lesson, Slot note, Unscheduled Tray item,
+        // Day Off, and week note
+        let rain_lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "November Rain Lesson".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("rain lesson");
+        let backup_asset = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Weather Song Sheet".to_string(),
+                notes_markdown: "Sing together.".to_string(),
+                theme_ids: None,
+                tag_names: vec![],
+                lesson_id: None,
+                group_id: None,
+            })
+            .expect("backup asset");
+
+        vault
+            .set_timetable_week_note(SetTimetableWeekNoteInput {
+                week_start_date: "2025-11-10".to_string(),
+                note: Some("November Weather Theme".to_string()),
+            })
+            .expect("source week note");
+        vault
+            .set_timetable_day_off(SetTimetableDayOffInput {
+                week_start_date: "2025-11-10".to_string(),
+                weekday: 3,
+                is_day_off: true,
+                reason: Some("Historical Holiday".to_string()),
+            })
+            .expect("source day off");
+        vault
+            .add_timetable_slot_item(AddTimetableSlotItemInput {
+                week_start_date: "2025-11-10".to_string(),
+                week_row_id: row0_tid.clone(),
+                weekday: 1,
+                item_kind: TimetableItemKind::Lesson,
+                item_id: rain_lesson.summary.id.clone(),
+                target_index: None,
+            })
+            .expect("source slot item");
+        vault
+            .update_timetable_slot(UpdateTimetableSlotInput {
+                week_start_date: "2025-11-10".to_string(),
+                week_row_id: row0_tid,
+                weekday: 1,
+                freeform_note: Some("Bring umbrellas".to_string()),
+                ..Default::default()
+            })
+            .expect("source slot note");
+        vault
+            .add_timetable_unscheduled_item(AddTimetableUnscheduledItemInput {
+                week_start_date: "2025-11-10".to_string(),
+                item_kind: TimetableItemKind::Asset,
+                item_id: backup_asset.id,
+                target_index: None,
+            })
+            .expect("source tray item");
+
+        // Copy using mid-week dates for both source (Wed 2025-11-12) and target (Thu 2026-03-19)
+        let copied = vault
+            .copy_timetable_week("2025-11-12", "2026-03-19")
+            .expect("copy historical week");
+        assert_eq!(copied.week_start_date, "2026-03-16");
+        assert!(copied.is_materialized);
+        assert_eq!(copied.note, None);
+        assert!(copied.days.iter().all(|d| !d.is_day_off));
+
+        let mon_slot = copied.rows[0]
+            .slots
+            .iter()
+            .find(|s| s.weekday == 1)
+            .unwrap();
+        assert_eq!(mon_slot.items.len(), 1);
+        assert_eq!(target_title(&mon_slot.items[0].target), "November Rain Lesson");
+        assert_eq!(mon_slot.freeform_note.as_deref(), Some("Bring umbrellas"));
+
+        assert_eq!(copied.unscheduled_items.len(), 1);
+        assert_eq!(
+            target_title(&copied.unscheduled_items[0].target),
+            "Weather Song Sheet"
+        );
     }
 }
