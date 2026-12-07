@@ -59,7 +59,7 @@ pub(super) fn hydrate_raw_items(
         .map(|l| (l.id.clone(), l))
         .collect();
     let lesson_id_refs: Vec<&str> = lessons_by_id.keys().map(String::as_str).collect();
-    let prop_counts_by_lesson = vault.list_lessons_prop_counts_batch(&lesson_id_refs)?;
+    let props_by_lesson = vault.list_lessons_props_batch(&lesson_id_refs)?;
     let assets_by_id = vault.get_assets_by_ids(&asset_ids)?;
     let groups_by_id = vault.get_asset_groups_by_ids(&group_ids)?;
 
@@ -73,8 +73,16 @@ pub(super) fn hydrate_raw_items(
                 let Some(lesson) = lessons_by_id.get(lesson_id).cloned() else {
                     continue;
                 };
-                let prop_count = prop_counts_by_lesson.get(lesson_id).copied().unwrap_or(0);
-                TimetableItemTarget::Lesson { lesson, prop_count }
+                let prop_labels: Vec<String> = props_by_lesson
+                    .get(lesson_id)
+                    .map(|props| props.iter().map(|prop| prop.label.clone()).collect())
+                    .unwrap_or_default();
+                let prop_count = prop_labels.len();
+                TimetableItemTarget::Lesson {
+                    lesson,
+                    prop_count,
+                    prop_labels,
+                }
             }
             TimetableItemKind::Asset => {
                 let Some(asset_id) = row.asset_id.as_deref() else {

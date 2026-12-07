@@ -152,6 +152,7 @@ pub enum TimetableItemTarget {
     Lesson {
         lesson: LessonSummary,
         prop_count: usize,
+        prop_labels: Vec<String>,
     },
     #[serde(rename_all = "camelCase")]
     Asset {
@@ -1123,11 +1124,13 @@ mod tests {
             TimetableItemTarget::Lesson {
                 lesson: l,
                 prop_count,
+                prop_labels,
             } => {
                 assert_eq!(l.id, lesson.summary.id);
                 assert_eq!(l.title, "Rainstorm Song");
                 assert_eq!(l.theme_ids, vec![theme.id.clone()]);
                 assert_eq!(*prop_count, 2);
+                assert_eq!(prop_labels.len(), 2);
             }
             other => panic!("expected Lesson first, got {other:?}"),
         }
@@ -1526,7 +1529,7 @@ mod tests {
         assert_eq!(all.items.len(), 3);
         assert!(all.items.iter().any(|item| matches!(
             item,
-            TimetableItemTarget::Lesson { lesson: l, prop_count: 1 } if l.id == lesson.summary.id
+            TimetableItemTarget::Lesson { lesson: l, prop_count: 1, .. } if l.id == lesson.summary.id
         )));
         assert!(all.items.iter().any(|item| matches!(
             item,
@@ -1657,7 +1660,7 @@ mod tests {
         assert_eq!(week_one.unscheduled_items.len(), 1);
         assert!(matches!(
             &week_one.unscheduled_items[0].target,
-            TimetableItemTarget::Lesson { lesson: l, prop_count: 1 } if l.id == lesson.summary.id
+            TimetableItemTarget::Lesson { lesson: l, prop_count: 1, .. } if l.id == lesson.summary.id
         ));
 
         // Append Asset, then insert AssetGroup at index 1

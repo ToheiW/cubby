@@ -33,7 +33,7 @@
         <button
           type="button"
           onclick={() => void vaultStore.openInboxFromWarmToast()}
-          class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-600"
+          class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-800"
         >
           <span>View Inbox</span>
         </button>

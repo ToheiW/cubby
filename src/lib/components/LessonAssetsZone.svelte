@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import {
     AlertTriangle,
     ChevronDown,
@@ -9,9 +10,11 @@
     Image,
     Layers,
     Link2,
+    RotateCcw,
     StickyNote,
     Unlink,
     Upload,
+    X,
   } from 'lucide-svelte';
   import {
     useAssetImport,
@@ -19,7 +22,7 @@
     useVaultStore,
   } from '$lib/context/appContext';
   import { useShellModals } from '$lib/context/shellModals';
-  import type { Asset, LessonDetail } from '$lib/types';
+  import type { Asset, AssetGroup, LessonDetail } from '$lib/types';
   import { isVisualAssetKind, notesExcerpt } from '$lib/utils/assetDisplay';
   import { formatBytes } from '$lib/utils/format';
   import AddFilesSplitButton from './AddFilesSplitButton.svelte';
@@ -39,13 +42,48 @@
   const shellModals = useShellModals();
 
   const coverAssetId = $derived(lesson.coverAsset?.id ?? null);
+  const hasAttachedAssets = $derived(lesson.assets.length + lesson.assetGroups.length > 0);
 
   let unlinkingAssetId = $state<string | null>(null);
   let unlinkingGroupId = $state<string | null>(null);
+  let undoUnlinked = $state<{
+    lessonId: string;
+    kind: 'asset' | 'group';
+    id: string;
+    name: string;
+  } | null>(null);
+  let isUndoingUnlink = $state(false);
+  let undoTimer: ReturnType<typeof setTimeout> | null = null;
   let settingCoverAssetId = $state<string | null>(null);
   let expandedGroupIds = $state<Record<string, boolean>>({});
   let linkModalOpen = $state(false);
   let lastLessonId = $state<string | null>(null);
+
+  function clearUndoUnlink() {
+    if (undoTimer !== null) {
+      clearTimeout(undoTimer);
+      undoTimer = null;
+    }
+    undoUnlinked = null;
+  }
+
+  function showUndoUnlink(entry: {
+    lessonId: string;
+    kind: 'asset' | 'group';
+    id: string;
+    name: string;
+  }) {
+    clearUndoUnlink();
+    undoUnlinked = entry;
+    undoTimer = setTimeout(() => {
+      undoUnlinked = null;
+      undoTimer = null;
+    }, 6000);
+  }
+
+  onDestroy(() => {
+    clearUndoUnlink();
+  });
 
   // Close link modal and reset expanded group state when navigating to a different Lesson
   $effect(() => {
@@ -53,6 +91,7 @@
       lastLessonId = lesson.id;
       linkModalOpen = false;
       expandedGroupIds = {};
+      clearUndoUnlink();
     }
   });
 
@@ -76,21 +115,62 @@
     }
   }
 
-  async function handleUnlink(assetId: string) {
-    unlinkingAssetId = assetId;
+  async function handleUnlink(asset: Asset) {
+    const originLessonId = lesson.id;
+    unlinkingAssetId = asset.id;
     try {
-      await vaultStore.unlinkAssetFromLesson(lesson.id, assetId);
+      const ok = await vaultStore.unlinkAssetFromLesson(originLessonId, asset.id);
+      if (ok && lesson.id === originLessonId) {
+        showUndoUnlink({
+          lessonId: originLessonId,
+          kind: 'asset',
+          id: asset.id,
+          name: asset.title || asset.filename || 'Asset',
+        });
+      }
     } finally {
       unlinkingAssetId = null;
     }
   }
 
-  async function handleUnlinkGroup(groupId: string) {
-    unlinkingGroupId = groupId;
+  async function handleUnlinkGroup(group: AssetGroup) {
+    const originLessonId = lesson.id;
+    unlinkingGroupId = group.id;
     try {
-      await vaultStore.unlinkAssetGroupFromLesson(lesson.id, groupId);
+      const ok = await vaultStore.unlinkAssetGroupFromLesson(originLessonId, group.id);
+      if (ok && lesson.id === originLessonId) {
+        showUndoUnlink({
+          lessonId: originLessonId,
+          kind: 'group',
+          id: group.id,
+          name: group.title,
+        });
+      }
     } finally {
       unlinkingGroupId = null;
+    }
+  }
+
+  async function handleUndoUnlink() {
+    if (!undoUnlinked || isUndoingUnlink) {
+      return;
+    }
+    const pending = undoUnlinked;
+    if (lesson.id !== pending.lessonId) {
+      clearUndoUnlink();
+      return;
+    }
+    isUndoingUnlink = true;
+    try {
+      const updated =
+        pending.kind === 'asset'
+          ? await vaultStore.linkAssetsToLesson(pending.lessonId, [pending.id])
+          : await vaultStore.linkLibraryItemsToLesson(pending.lessonId, [], [pending.id]);
+      if (updated) {
+        clearUndoUnlink();
+      }
+    } finally {
+      isUndoingUnlink = false;
     }
   }
 
@@ -105,60 +185,102 @@
 </script>
 
 <div class="space-y-4">
-  <!-- Drop zone + native file picker -->
-  <div
-    data-testid="asset-drop-zone"
-    class="flex flex-col items-center justify-between gap-3 rounded-xl border-2 border-dashed border-slate-200 bg-slate-50/60 px-5 py-5 transition hover:border-slate-300 sm:flex-row"
-  >
-    <div class="flex items-center gap-3 text-left">
-      <div
-        class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-slate-500 ring-1 ring-slate-200"
-      >
-        <Upload class="h-4 w-4" />
+  <!-- Drop zone + native file picker (compact single-row action bar when populated) -->
+  {#if hasAttachedAssets}
+    <div
+      data-testid="asset-drop-zone"
+      class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-3.5 py-2.5 transition hover:border-slate-300"
+    >
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          disabled={assetImport.isImporting}
+          onclick={() => (linkModalOpen = true)}
+          class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-60"
+        >
+          <Link2 class="h-3.5 w-3.5" />
+          <span>Link Existing Asset…</span>
+        </button>
+
+        <button
+          type="button"
+          onclick={handleOpenNewTextAsset}
+          class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1.5 text-xs font-semibold text-amber-900 shadow-2xs transition hover:border-amber-300 hover:bg-amber-50"
+        >
+          <StickyNote class="h-3.5 w-3.5 text-amber-600" />
+          <span>New Text Asset</span>
+        </button>
+
+        <AddFilesSplitButton
+          disabled={assetImport.isImporting}
+          variant="secondary"
+          onPickFiles={(moveOriginals) =>
+            assetImport.pickAndImport({ lessonId: lesson.id, moveOriginals })}
+        />
       </div>
-      <div>
-        <p class="text-sm font-medium text-slate-800">
-          {#if assetImport.isImporting}
-            Importing files into Vault…
-          {:else}
-            Drop worksheets, images, PDFs, or audio clips here
-          {/if}
-        </p>
-        <p class="text-xs text-slate-500">
-          Copies into your Vault by default. Hold ⌘ while dropping or clicking to move originals to
-          macOS Trash.
-        </p>
+
+      <span class="inline-flex items-center gap-1.5 text-xs text-slate-500">
+        <Upload class="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+        <span>
+          {assetImport.isImporting ? 'Importing files into Vault…' : 'or drop files here'}
+        </span>
+      </span>
+    </div>
+  {:else}
+    <div
+      data-testid="asset-drop-zone"
+      class="flex flex-col items-center justify-between gap-3 rounded-xl border-2 border-dashed border-slate-200 bg-slate-50/60 px-5 py-5 transition hover:border-slate-300 sm:flex-row"
+    >
+      <div class="flex items-center gap-3 text-left">
+        <div
+          class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-slate-500 ring-1 ring-slate-200"
+        >
+          <Upload class="h-4 w-4" />
+        </div>
+        <div>
+          <p class="text-sm font-medium text-slate-800">
+            {#if assetImport.isImporting}
+              Importing files into Vault…
+            {:else}
+              Drop worksheets, images, PDFs, or audio clips here
+            {/if}
+          </p>
+          <p class="text-xs text-slate-500">
+            Copies into your Vault by default. Hold ⌘ while dropping or clicking to move originals to
+            macOS Trash.
+          </p>
+        </div>
+      </div>
+
+      <div class="flex shrink-0 flex-wrap items-center gap-2">
+        <button
+          type="button"
+          disabled={assetImport.isImporting}
+          onclick={() => (linkModalOpen = true)}
+          class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-60"
+        >
+          <Link2 class="h-3.5 w-3.5" />
+          <span>Link Existing Asset…</span>
+        </button>
+
+        <button
+          type="button"
+          onclick={handleOpenNewTextAsset}
+          class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs font-semibold text-amber-900 shadow-2xs transition hover:border-amber-300 hover:bg-amber-50"
+        >
+          <StickyNote class="h-3.5 w-3.5 text-amber-600" />
+          <span>New Text Asset</span>
+        </button>
+
+        <AddFilesSplitButton
+          disabled={assetImport.isImporting}
+          variant="secondary"
+          onPickFiles={(moveOriginals) =>
+            assetImport.pickAndImport({ lessonId: lesson.id, moveOriginals })}
+        />
       </div>
     </div>
-
-    <div class="flex shrink-0 flex-wrap items-center gap-2">
-      <button
-        type="button"
-        disabled={assetImport.isImporting}
-        onclick={() => (linkModalOpen = true)}
-        class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-60"
-      >
-        <Link2 class="h-3.5 w-3.5" />
-        <span>Link Existing Asset…</span>
-      </button>
-
-      <button
-        type="button"
-        onclick={handleOpenNewTextAsset}
-        class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs font-semibold text-amber-900 shadow-2xs transition hover:border-amber-300 hover:bg-amber-50"
-      >
-        <StickyNote class="h-3.5 w-3.5 text-amber-600" />
-        <span>New Text Asset</span>
-      </button>
-
-      <AddFilesSplitButton
-        disabled={assetImport.isImporting}
-        variant="secondary"
-        onPickFiles={(moveOriginals) =>
-          assetImport.pickAndImport({ lessonId: lesson.id, moveOriginals })}
-      />
-    </div>
-  </div>
+  {/if}
 
   {#if !inspector.group}
     <FileDropOverlay
@@ -166,6 +288,38 @@
       onDropFiles={(paths, moveOriginals) =>
         assetImport.importFiles({ lessonId: lesson.id, sourcePaths: paths, moveOriginals })}
     />
+  {/if}
+
+  {#if undoUnlinked}
+    <div
+      data-testid="unlink-undo-banner"
+      role="status"
+      aria-live="polite"
+      class="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-700"
+    >
+      <span class="min-w-0 truncate">
+        Unlinked <span class="font-semibold text-slate-900">'{undoUnlinked.name}'</span> from Lesson
+      </span>
+      <div class="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          disabled={isUndoingUnlink}
+          onclick={() => void handleUndoUnlink()}
+          class="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-0.5 text-xs font-semibold text-slate-800 shadow-2xs transition hover:bg-slate-100 disabled:opacity-50"
+        >
+          <RotateCcw class="h-3 w-3" />
+          <span>Undo</span>
+        </button>
+        <button
+          type="button"
+          aria-label="Dismiss unlink notice"
+          onclick={clearUndoUnlink}
+          class="rounded p-0.5 text-slate-400 transition hover:bg-slate-200/70 hover:text-slate-700"
+        >
+          <X class="h-3.5 w-3.5" />
+        </button>
+      </div>
+    </div>
   {/if}
 
   <!-- Linked Asset Groups (collapsed by default with inline member expansion) -->
@@ -202,7 +356,7 @@
                 type="button"
                 aria-label="Inspect {group.title}"
                 onclick={() => void inspector.openGroup(group)}
-                class="flex min-w-0 flex-1 items-center gap-3 text-left focus:outline-none"
+                class="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-1"
               >
                 <div
                   class="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-indigo-50 text-indigo-600 ring-1 ring-indigo-200/70"
@@ -225,17 +379,17 @@
                       class="inline-flex shrink-0 items-center gap-1 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-indigo-700 ring-1 ring-indigo-200/70"
                     >
                       <Layers class="h-2.5 w-2.5" />
-                      <span>GROUP</span>
+                      <span>ASSET GROUP</span>
                     </span>
                     <span class="truncate text-sm font-semibold text-slate-900" title={group.title}>
                       {group.title}
                     </span>
-                    <span class="text-xs text-slate-500">
-                      · {group.assets.length} {group.assets.length === 1 ? 'item' : 'items'}
+                    <span class="text-xs tabular-nums text-slate-500">
+                      · {group.assets.length} {group.assets.length === 1 ? 'Asset' : 'Assets'}
                     </span>
                     {#if groupHasNotes}
                       <span
-                        title="Has group notes"
+                        title="Has Asset Group notes"
                         aria-label="Has notes"
                         class="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-amber-200/70"
                       >
@@ -269,7 +423,7 @@
                 disabled={unlinkingGroupId === group.id}
                 aria-label="Unlink {group.title} from Lesson"
                 title="Unlink Asset Group from Lesson"
-                onclick={() => void handleUnlinkGroup(group.id)}
+                onclick={() => void handleUnlinkGroup(group)}
                 class="rounded-lg p-1.5 text-slate-400 transition hover:bg-amber-50 hover:text-amber-700 disabled:opacity-40"
               >
                 <Unlink class="h-4 w-4" />
@@ -280,7 +434,7 @@
           {#if isExpanded}
             <div class="border-t border-slate-100 bg-slate-50/60 px-4 py-2.5 pl-12">
               {#if group.assets.length === 0}
-                <p class="py-1 text-xs text-slate-500">No Assets in this group yet.</p>
+                <p class="py-1 text-xs text-slate-500">No Assets in this Asset Group yet.</p>
               {:else}
                 <ul
                   class="divide-y divide-slate-200/60"
@@ -300,7 +454,7 @@
                         type="button"
                         aria-label="Preview {memberName}"
                         onclick={() => void inspector.open(member)}
-                        class="flex min-w-0 flex-1 items-center gap-2.5 text-left focus:outline-none"
+                        class="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-1"
                       >
                         <div class="h-9 w-9 shrink-0 overflow-hidden rounded-lg">
                           <AssetThumbnail
@@ -345,9 +499,9 @@
                               </span>
                             {/if}
                           </div>
-                          <div class="mt-0.5 text-[11px] text-slate-500">
+                          <div class="mt-0.5 text-[11px] tabular-nums text-slate-500">
                             {#if member.kind === 'text'}
-                              <span>Activity note</span>
+                              <span>Text Asset</span>
                             {:else}
                               <span>{formatBytes(member.sizeBytes)}</span>
                             {/if}
@@ -426,7 +580,7 @@
             type="button"
             aria-label="Preview {displayName}"
             onclick={() => void inspector.open(asset)}
-            class="flex min-w-0 flex-1 items-start gap-3 text-left focus:outline-none"
+            class="flex min-w-0 flex-1 items-start gap-3 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-1"
           >
             <div class="h-12 w-12 shrink-0 overflow-hidden rounded-lg">
               <AssetThumbnail
@@ -448,9 +602,9 @@
               {/if}
               <div class="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
                 {#if asset.kind === 'text'}
-                  <span class="font-medium text-amber-800">Activity note</span>
+                  <span class="font-medium text-amber-800">Text Asset</span>
                 {:else}
-                  <span>{formatBytes(asset.sizeBytes)}</span>
+                  <span class="tabular-nums">{formatBytes(asset.sizeBytes)}</span>
                 {/if}
                 {#if asset.kind !== 'text' && hasNotes}
                   <span
@@ -521,7 +675,7 @@
               disabled={unlinkingAssetId === asset.id}
               aria-label="Unlink {displayName} from Lesson"
               title="Unlink from Lesson"
-              onclick={() => void handleUnlink(asset.id)}
+              onclick={() => void handleUnlink(asset)}
               class="rounded-lg p-1.5 text-slate-400 transition hover:bg-amber-50 hover:text-amber-700 disabled:opacity-40"
             >
               <Unlink class="h-4 w-4" />

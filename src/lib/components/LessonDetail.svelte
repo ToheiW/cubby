@@ -12,6 +12,7 @@
   import { useBundleQueue, useVaultStore } from '$lib/context/appContext';
   import type { LessonDetail } from '$lib/types';
   import { getSectionHeading } from '$lib/utils/vaultScope';
+  import { createSaveFeedback } from '$lib/utils/saveFeedback.svelte';
   import AutosaveTitle from './AutosaveTitle.svelte';
   import DeleteLessonDialog from './DeleteLessonDialog.svelte';
   import LessonAssetsZone from './LessonAssetsZone.svelte';
@@ -35,6 +36,11 @@
 
   const backLabel = $derived(getSectionHeading(vaultStore.navSelection, vaultStore.activeTheme));
   const isInBundle = $derived(bundle.lessonIds.includes(lesson.id));
+  const saveFeedback = createSaveFeedback({
+    getEntityId: () => lesson.id,
+    getIsSaving: () => vaultStore.isSavingLesson,
+    getError: () => vaultStore.lessonSaveError,
+  });
 
   async function handleSaveTitle(lessonId: string, nextTitle: string): Promise<string | null> {
     const updated = await vaultStore.updateLesson({ id: lessonId, title: nextTitle });
@@ -67,16 +73,21 @@
     <button
       type="button"
       onclick={handleBack}
-      class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-200/70 hover:text-slate-900"
+      class="inline-flex min-w-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-200/70 hover:text-slate-900"
     >
-      <ArrowLeft class="h-3.5 w-3.5" />
-      <span>Back to {backLabel}</span>
+      <ArrowLeft class="h-3.5 w-3.5 shrink-0" />
+      <span class="min-w-0 truncate">Back to {backLabel}</span>
     </button>
 
     <div class="flex items-center gap-2.5">
-      {#if vaultStore.isSavingLesson}
-        <span role="status" class="text-xs text-slate-400">Saving…</span>
-      {/if}
+      <span role="status" aria-live="polite" class="inline-flex items-center gap-1 text-xs">
+        {#if vaultStore.isSavingLesson}
+          <span class="text-slate-600">Saving…</span>
+        {:else if saveFeedback.showSaved}
+          <Check class="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+          <span class="font-medium text-emerald-700">Saved</span>
+        {/if}
+      </span>
       <button
         type="button"
         aria-label={isInBundle
@@ -85,7 +96,7 @@
         aria-pressed={isInBundle}
         onclick={() => void bundle.toggleLesson(lesson)}
         class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition {isInBundle
-          ? 'bg-emerald-500 text-white shadow-xs hover:bg-emerald-600'
+          ? 'bg-emerald-700 text-white shadow-xs hover:bg-emerald-800'
           : 'border border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700'}"
       >
         {#if isInBundle}
@@ -116,13 +127,22 @@
         <AlertCircle class="h-4 w-4 shrink-0 text-amber-600" />
         <span>Save failed: {vaultStore.lessonSaveError}</span>
       </div>
-      <button
-        type="button"
-        onclick={() => vaultStore.clearLessonSaveError()}
-        class="font-medium text-amber-700 hover:text-amber-900"
-      >
-        Dismiss
-      </button>
+      <div class="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          onclick={() => void vaultStore.retryLastLessonSave()}
+          class="rounded-md border border-amber-300 bg-white px-2 py-0.5 font-semibold text-amber-800 transition hover:bg-amber-100"
+        >
+          Retry
+        </button>
+        <button
+          type="button"
+          onclick={() => vaultStore.clearLessonSaveError()}
+          class="font-medium text-amber-700 hover:text-amber-900"
+        >
+          Dismiss
+        </button>
+      </div>
     </div>
   {/if}
 
@@ -137,7 +157,7 @@
         ariaLabel="Lesson title"
         placeholder="Untitled Lesson"
         onSave={handleSaveTitle}
-        class="w-full border-0 bg-transparent p-0 text-2xl font-bold tracking-tight text-slate-900 placeholder:text-slate-300 focus:outline-none focus:ring-0"
+        class="w-full rounded-md border-0 bg-transparent p-0 text-2xl font-bold tracking-tight text-slate-900 placeholder:text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/40"
       />
     </div>
 
@@ -212,7 +232,7 @@
               Assets
             </h2>
             {#if lesson.assets.length + lesson.assetGroups.length > 0}
-              <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
+              <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium tabular-nums text-slate-500">
                 {lesson.assets.length + lesson.assetGroups.length}
               </span>
             {/if}

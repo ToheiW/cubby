@@ -69,10 +69,48 @@ export function shiftWeekStartDate(weekStartIso: string, deltaWeeks: number): st
   return formatUtcDateParts(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate());
 }
 
-export function formatWeekDateRange(weekStartIso: string): string {
+/**
+ * Normalizes any YYYY-MM-DD ISO date to its canonical Monday ISO date (YYYY-MM-DD).
+ * Returns null if the input is not a valid calendar date.
+ */
+export function normalizeToWeekStartDate(isoDate: string): string | null {
+  const trimmed = isoDate.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return null;
+  }
+  const [y, m, d] = trimmed.split('-').map((part) => Number.parseInt(part, 10));
+  const utc = new Date(Date.UTC(y, m - 1, d));
+  if (
+    Number.isNaN(utc.getTime()) ||
+    utc.getUTCFullYear() !== y ||
+    utc.getUTCMonth() !== m - 1 ||
+    utc.getUTCDate() !== d
+  ) {
+    return null;
+  }
+  const daysFromMonday = (utc.getUTCDay() + 6) % 7;
+  utc.setUTCDate(utc.getUTCDate() - daysFromMonday);
+  return formatUtcDateParts(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate());
+}
+
+/**
+ * Returns true if the given YYYY-MM-DD ISO date falls on Saturday or Sunday.
+ */
+export function isWeekendIsoDate(isoDate: string): boolean {
+  const trimmed = isoDate.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return false;
+  }
+  const day = parseIsoDateUtc(trimmed).getUTCDay();
+  return day === 0 || day === 6;
+}
+
+export function formatWeekDateRange(weekStartIso: string, weekEndIso?: string): string {
   const start = parseIsoDateUtc(weekStartIso);
-  const end = new Date(start.getTime());
-  end.setUTCDate(end.getUTCDate() + 6);
+  const end = weekEndIso ? parseIsoDateUtc(weekEndIso) : new Date(start.getTime());
+  if (!weekEndIso) {
+    end.setUTCDate(end.getUTCDate() + 6);
+  }
 
   const startMonth = SHORT_MONTHS[start.getUTCMonth()];
   const endMonth = SHORT_MONTHS[end.getUTCMonth()];
@@ -81,6 +119,9 @@ export function formatWeekDateRange(weekStartIso: string): string {
   const startYear = start.getUTCFullYear();
   const endYear = end.getUTCFullYear();
 
+  if (startYear === endYear && start.getUTCMonth() === end.getUTCMonth() && startDay === endDay) {
+    return `${startMonth} ${startDay}, ${startYear}`;
+  }
   if (startYear !== endYear) {
     return `${startMonth} ${startDay}, ${startYear} – ${endMonth} ${endDay}, ${endYear}`;
   }
@@ -106,6 +147,60 @@ export function isValidHhmm(value: string): boolean {
   }
   const [hh, mm] = trimmed.split(':').map((n) => Number.parseInt(n, 10));
   return hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59;
+}
+
+const MAX_DAY_MINUTES = 23 * 60 + 59;
+
+export function parseHhmmToMinutes(value: string): number | null {
+  if (!isValidHhmm(value)) {
+    return null;
+  }
+  const [hh, mm] = value.trim().split(':').map((n) => Number.parseInt(n, 10));
+  return hh * 60 + mm;
+}
+
+export function formatMinutesToHhmm(totalMinutes: number): string {
+  const clamped = Math.max(0, Math.min(MAX_DAY_MINUTES, Math.floor(totalMinutes)));
+  return `${pad2(Math.floor(clamped / 60))}:${pad2(clamped % 60)}`;
+}
+
+export function isEndTimeAfterStartTime(startTime: string, endTime: string): boolean {
+  const startMinutes = parseHhmmToMinutes(startTime);
+  const endMinutes = parseHhmmToMinutes(endTime);
+  return startMinutes !== null && endMinutes !== null && endMinutes > startMinutes;
+}
+
+export function getNextRowTimeRange(
+  previousRow?: { startTime: string; endTime?: string | null } | null,
+  durationMinutes = 45
+): { startTime: string; endTime: string } {
+  if (!previousRow) {
+    return { startTime: '08:30', endTime: '09:15' };
+  }
+
+  const prevEndMinutes =
+    previousRow.endTime && previousRow.endTime.trim().length > 0
+      ? parseHhmmToMinutes(previousRow.endTime)
+      : null;
+  const prevStartMinutes = parseHhmmToMinutes(previousRow.startTime);
+
+  let nextStartMinutes: number | null = null;
+  if (prevEndMinutes !== null) {
+    nextStartMinutes = Math.min(prevEndMinutes, MAX_DAY_MINUTES);
+  } else if (prevStartMinutes !== null) {
+    nextStartMinutes = Math.min(prevStartMinutes + durationMinutes, MAX_DAY_MINUTES);
+  }
+
+  if (nextStartMinutes === null) {
+    return { startTime: '08:30', endTime: '09:15' };
+  }
+
+  const startTime = formatMinutesToHhmm(nextStartMinutes);
+  if (nextStartMinutes >= MAX_DAY_MINUTES) {
+    return { startTime, endTime: '' };
+  }
+  const endTime = formatMinutesToHhmm(Math.min(nextStartMinutes + durationMinutes, MAX_DAY_MINUTES));
+  return { startTime, endTime };
 }
 
 export function isoDateForWeekday(mondayIso: string, weekday: number): string {

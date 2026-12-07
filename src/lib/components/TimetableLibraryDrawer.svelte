@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     BookOpen,
+    Eye,
     File,
     FileAudio,
     FileText,
@@ -10,7 +11,6 @@
     Library,
     Plus,
     Search,
-    StickyNote,
     X,
   } from 'lucide-svelte';
   import type {
@@ -22,8 +22,12 @@
   } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import { formatAssetBadgeLabel, getOfficeFormatMeta } from '$lib/utils/assetDisplay';
+  import { focusTrap } from '$lib/utils/focusTrap';
+  import { popoverDismiss } from '$lib/utils/popoverDismiss';
+  import { portalPopover } from '$lib/utils/popoverPosition';
   import type { TimetableDndController } from '$lib/utils/timetableDnd.svelte';
   import OfficeFormatIcon from './OfficeFormatIcon.svelte';
+  import type { TimetableSlotOption } from './TimetableItemChip.svelte';
 
   interface Props {
     themes: Theme[];
@@ -31,8 +35,17 @@
     themesById: ReadonlyMap<string, Theme>;
     dnd: TimetableDndController;
     refreshKey?: unknown;
+    availableSlots?: TimetableSlotOption[];
+    scheduledDaysByItemKey?: ReadonlyMap<string, string[]>;
     queryLibraryItems: (input: TimetableLibraryInput) => Promise<TimetableItemTarget[]>;
+    onInspectItem?: (target: TimetableItemTarget) => void;
     onAddToUnscheduledTray: (itemKind: TimetableItemKind, itemId: string) => Promise<void>;
+    onAddToSlot?: (
+      weekRowId: string,
+      weekday: number,
+      itemKind: TimetableItemKind,
+      itemId: string
+    ) => Promise<void>;
     onClose: () => void;
   }
 
@@ -42,8 +55,12 @@
     themesById,
     dnd,
     refreshKey,
+    availableSlots = [],
+    scheduledDaysByItemKey = new Map<string, string[]>(),
     queryLibraryItems,
+    onInspectItem,
     onAddToUnscheduledTray,
+    onAddToSlot,
     onClose,
   }: Props = $props();
 
@@ -58,11 +75,32 @@
   let selectedThemeId = $state('');
   let selectedTagId = $state('');
   let searchQuery = $state('');
+  let searchInputEl: HTMLInputElement | null = $state(null);
   let items = $state<TimetableItemTarget[]>([]);
   let isLoading = $state(true);
   let loadError = $state<string | null>(null);
   let addingKey = $state<string | null>(null);
+  let openScheduleKey = $state<string | null>(null);
   let querySeq = 0;
+
+  const slotsByDay = $derived.by(() => {
+    const groups: Array<{
+      weekday: number;
+      dayLongLabel: string;
+      slots: TimetableSlotOption[];
+    }> = [];
+    const byWeekday = new Map<number, TimetableSlotOption[]>();
+    for (const slot of availableSlots) {
+      let list = byWeekday.get(slot.weekday);
+      if (!list) {
+        list = [];
+        byWeekday.set(slot.weekday, list);
+        groups.push({ weekday: slot.weekday, dayLongLabel: slot.dayLongLabel, slots: list });
+      }
+      list.push(slot);
+    }
+    return groups;
+  });
 
   const hasFilters = $derived(
     selectedKind !== null ||
@@ -86,6 +124,7 @@
       selectedTagId = validTagId;
     }
 
+    openScheduleKey = null;
     const seq = ++querySeq;
     const input: TimetableLibraryInput = {
       itemKind: selectedKind,
@@ -104,7 +143,7 @@
       })
       .catch((err) => {
         if (seq === querySeq) {
-          loadError = err instanceof Error ? err.message : 'Unable to load Library items.';
+          loadError = err instanceof Error ? err.message : 'Unable to load Vault items.';
           items = [];
           isLoading = false;
         }
@@ -160,13 +199,13 @@
     switch (target.itemKind) {
       case 'lesson':
         return target.propCount > 0
-          ? `Lesson · ${target.propCount} ${target.propCount === 1 ? 'prop' : 'props'}`
+          ? `Lesson · ${target.propCount} ${target.propCount === 1 ? 'Prop' : 'Props'}`
           : 'Lesson';
       case 'asset':
         return formatAssetBadgeLabel(target.asset);
       case 'assetGroup': {
         const count = target.group.assets.length;
-        return `Asset Group · ${count} ${count === 1 ? 'file' : 'files'}`;
+        return `Asset Group · ${count} ${count === 1 ? 'Asset' : 'Assets'}`;
       }
     }
   }
@@ -186,29 +225,72 @@
       }
     }
   }
+
+  async function handleScheduleToSlot(
+    item: TimetableItemTarget,
+    weekRowId: string,
+    weekday: number
+  ) {
+    if (!onAddToSlot) {
+      return;
+    }
+    const id = targetId(item);
+    const key = `${item.itemKind}:${id}`;
+    openScheduleKey = null;
+    if (addingKey === key) {
+      return;
+    }
+    addingKey = key;
+    try {
+      await onAddToSlot(weekRowId, weekday, item.itemKind, id);
+    } finally {
+      if (addingKey === key) {
+        addingKey = null;
+      }
+    }
+  }
+
+  function handleSearchKeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape' && searchQuery.length > 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      searchQuery = '';
+    }
+  }
+
+  function handleDrawerKeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape' && openScheduleKey === null) {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    }
+  }
 </script>
 
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <aside
-  aria-label="Timetable Library"
+  id="timetable-vault-drawer"
+  aria-label="Timetable Vault"
   data-testid="timetable-library-drawer"
-  class="flex w-80 shrink-0 flex-col border-l border-slate-200 bg-white"
+  onkeydown={handleDrawerKeydown}
+  class="absolute inset-y-0 right-0 z-30 flex w-80 max-w-[min(20rem,calc(100%-1rem))] shrink-0 flex-col border-l border-slate-200 bg-white shadow-xl xl:static xl:z-auto xl:max-w-none xl:shadow-none"
 >
   <!-- Drawer header -->
   <div class="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
     <div class="flex items-center gap-2">
       <Library class="h-4 w-4 text-slate-500" aria-hidden="true" />
-      <h2 class="text-xs font-semibold text-slate-900">Library</h2>
+      <h2 class="text-xs font-semibold text-slate-900">Vault</h2>
       <span
-        class="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold tabular-nums text-slate-600"
+        class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-slate-600"
       >
         {items.length}
       </span>
     </div>
     <button
       type="button"
-      aria-label="Close Library drawer"
+      aria-label="Close Vault drawer"
       onclick={onClose}
-      class="rounded-md p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
+      class="rounded-md p-1 text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
     >
       <X class="h-4 w-4" />
     </button>
@@ -218,26 +300,44 @@
   <div class="space-y-2.5 border-b border-slate-200 bg-slate-50/60 px-4 py-3">
     <div class="relative">
       <Search
-        class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+        class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500"
         aria-hidden="true"
       />
       <input
-        type="text"
-        aria-label="Search Library"
+        bind:this={searchInputEl}
+        type="search"
+        aria-label="Search Vault"
         placeholder="Search Lessons, Assets, Asset Groups…"
         bind:value={searchQuery}
-        class="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none"
+        onkeydown={handleSearchKeydown}
+        class="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 text-xs text-slate-800 placeholder:text-slate-500 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/40 [&::-webkit-search-cancel-button]:appearance-none {searchQuery.trim().length > 0
+          ? 'pr-8'
+          : 'pr-2.5'}"
       />
+      {#if searchQuery.trim().length > 0}
+        <button
+          type="button"
+          aria-label="Clear Vault search"
+          title="Clear search"
+          onclick={() => {
+            searchQuery = '';
+            searchInputEl?.focus();
+          }}
+          class="absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
+        >
+          <X class="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      {/if}
     </div>
 
     <!-- Item type pills -->
-    <div class="flex flex-wrap items-center gap-1" role="group" aria-label="Filter Library item type">
+    <div class="flex flex-wrap items-center gap-1" role="group" aria-label="Filter Vault item type">
       {#each KIND_TABS as tab (tab.label)}
         <button
           type="button"
           aria-pressed={selectedKind === tab.value}
           onclick={() => (selectedKind = tab.value)}
-          class="rounded-md px-2 py-1 text-[11px] font-medium transition {selectedKind === tab.value
+          class="rounded-md px-2 py-1 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {selectedKind === tab.value
             ? 'bg-slate-900 text-white'
             : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100 hover:text-slate-900'}"
         >
@@ -251,7 +351,7 @@
       <select
         aria-label="Filter by Theme"
         bind:value={selectedThemeId}
-        class="w-full truncate rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 focus:border-slate-400 focus:outline-none"
+        class="w-full truncate rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/40"
       >
         <option value="">All Themes</option>
         {#each themes as theme (theme.id)}
@@ -262,7 +362,7 @@
       <select
         aria-label="Filter by Tag"
         bind:value={selectedTagId}
-        class="w-full truncate rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 focus:border-slate-400 focus:outline-none"
+        class="w-full truncate rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/40"
       >
         <option value="">All Tags</option>
         {#each tags as tag (tag.id)}
@@ -276,7 +376,7 @@
         <button
           type="button"
           onclick={clearFilters}
-          class="text-[11px] font-medium text-slate-500 transition hover:text-slate-800"
+          class="rounded text-[11px] font-medium text-slate-500 transition hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
         >
           Clear filters
         </button>
@@ -289,13 +389,13 @@
     {#if loadError}
       <div class="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">{loadError}</div>
     {:else if isLoading && items.length === 0}
-      <div class="py-8 text-center text-xs text-slate-400">Loading Library…</div>
+      <div class="py-8 text-center text-xs text-slate-500">Loading Vault…</div>
     {:else if items.length === 0}
-      <div class="py-8 text-center text-xs text-slate-400">
+      <div class="py-8 text-center text-xs text-slate-500">
         No matching Lessons, Assets, or Asset Groups.
       </div>
     {:else}
-      <p class="mb-2 px-1 text-[11px] text-slate-400">
+      <p class="mb-2 px-1 text-xs text-slate-600">
         Drag any item onto a Slot or the Unscheduled Tray.
       </p>
       <div role="list" class="space-y-1.5">
@@ -305,6 +405,7 @@
           {@const theme = targetPrimaryTheme(item)}
           {@const officeMeta = item.itemKind === 'asset' ? getOfficeFormatMeta(item.asset) : null}
           {@const itemKey = `${item.itemKind}:${id}`}
+          {@const scheduledDays = scheduledDaysByItemKey.get(itemKey) ?? []}
           <div
             role="listitem"
             data-testid="timetable-library-item"
@@ -319,7 +420,7 @@
           >
             <span
               aria-hidden="true"
-              class="flex shrink-0 items-center text-slate-300 transition group-hover:text-slate-400"
+              class="flex shrink-0 items-center text-slate-500 transition group-hover:text-slate-700"
             >
               <GripVertical class="h-3.5 w-3.5" />
             </span>
@@ -328,7 +429,7 @@
               aria-hidden="true"
               class="w-1 shrink-0 rounded-full {theme
                 ? getThemeColorOption(theme.color).swatchClass
-                : 'bg-slate-200'}"
+                : 'bg-slate-300'}"
               title={theme?.name}
             ></span>
 
@@ -336,53 +437,143 @@
               {#if item.itemKind === 'lesson'}
                 <BookOpen class="h-3.5 w-3.5 text-indigo-600" />
               {:else if item.itemKind === 'assetGroup'}
-                <Layers class="h-3.5 w-3.5 text-amber-600" />
+                <Layers class="h-3.5 w-3.5 text-violet-600" />
               {:else if item.asset.kind === 'audio'}
-                <FileAudio class="h-3.5 w-3.5 text-violet-600" />
+                <FileAudio class="h-3.5 w-3.5 text-sky-600" />
               {:else if item.asset.kind === 'pdf'}
-                <FileText class="h-3.5 w-3.5 text-rose-600" />
+                <FileText class="h-3.5 w-3.5 text-sky-600" />
               {:else if item.asset.kind === 'image'}
-                <Image class="h-3.5 w-3.5 text-emerald-600" />
+                <Image class="h-3.5 w-3.5 text-sky-600" />
               {:else if item.asset.kind === 'office' && officeMeta}
-                <OfficeFormatIcon format={officeMeta.format} class="h-3.5 w-3.5 text-blue-600" />
+                <OfficeFormatIcon format={officeMeta.format} class="h-3.5 w-3.5 text-sky-600" />
               {:else if item.asset.kind === 'text'}
-                <StickyNote class="h-3.5 w-3.5 text-amber-600" />
+                <FileText class="h-3.5 w-3.5 text-teal-600" />
               {:else}
-                <File class="h-3.5 w-3.5 text-slate-500" />
+                <File class="h-3.5 w-3.5 text-sky-600" />
               {/if}
             </span>
 
             <div class="min-w-0 flex-1">
-              <div class="truncate text-xs font-medium leading-tight text-slate-800">
+              <div
+                class="truncate text-xs font-medium leading-tight text-slate-800"
+                {title}
+              >
                 {title}
               </div>
               <div class="mt-0.5 flex flex-wrap items-center gap-1.5">
-                <span class="text-[10px] font-medium text-slate-400">
+                <span class="text-[11px] font-medium text-slate-500">
                   {targetBadgeLabel(item)}
                 </span>
                 {#if theme}
                   <span
-                    class="rounded px-1 py-0.5 text-[10px] font-medium leading-none {getThemeColorOption(
+                    class="truncate rounded px-1 py-0.5 text-[11px] font-medium leading-none {getThemeColorOption(
                       theme.color
                     ).badgeBgClass} {getThemeColorOption(theme.color).badgeTextClass}"
+                    title={theme.name}
                   >
                     {theme.name}
+                  </span>
+                {/if}
+                {#if scheduledDays.length > 0}
+                  <span
+                    data-testid="drawer-scheduled-badge"
+                    class="inline-flex items-center rounded border border-emerald-200/80 bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium leading-none text-emerald-800"
+                    title="In week: {scheduledDays.join(', ')}"
+                  >
+                    In week · {scheduledDays.join(', ')}
                   </span>
                 {/if}
               </div>
             </div>
 
-            <button
-              type="button"
-              aria-label="Add {title} to Unscheduled Tray"
-              title="Add to Unscheduled Tray"
-              disabled={addingKey === itemKey}
-              onclick={() => void handleQuickAddToTray(item)}
-              class="flex h-6 shrink-0 items-center gap-0.5 self-center rounded-md border border-slate-200 bg-slate-50 px-1.5 text-[10px] font-semibold text-slate-600 transition hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800 disabled:opacity-50"
-            >
-              <Plus class="h-3 w-3" />
-              <span>Tray</span>
-            </button>
+            <div class="flex shrink-0 items-center gap-1 self-center">
+              {#if onInspectItem}
+                <button
+                  type="button"
+                  aria-label="Preview {title}"
+                  title="Inspect {title}"
+                  onclick={() => onInspectItem(item)}
+                  class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
+                >
+                  <Eye class="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              {/if}
+              {#if onAddToSlot && slotsByDay.length > 0}
+                <button
+                  type="button"
+                  aria-label="Schedule {title} into a Slot"
+                  aria-haspopup="menu"
+                  aria-expanded={openScheduleKey === itemKey}
+                  data-popover-trigger="drawer-schedule:{item.itemKind}:{id}"
+                  title="Schedule into a Slot"
+                  disabled={addingKey === itemKey}
+                  onclick={() => {
+                    openScheduleKey = openScheduleKey === itemKey ? null : itemKey;
+                  }}
+                  class="flex h-6 shrink-0 items-center rounded-md border border-slate-200 bg-white px-1.5 text-[11px] font-semibold text-slate-600 transition hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 disabled:opacity-50"
+                >
+                  Schedule…
+                </button>
+              {/if}
+
+              <button
+                type="button"
+                aria-label="Add {title} to Unscheduled Tray"
+                title="Add to Unscheduled Tray"
+                disabled={addingKey === itemKey}
+                onclick={() => void handleQuickAddToTray(item)}
+                class="flex h-6 shrink-0 items-center gap-0.5 rounded-md border border-slate-200 bg-slate-50 px-1.5 text-[11px] font-semibold text-slate-600 transition hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 disabled:opacity-50"
+              >
+                <Plus class="h-3 w-3" />
+                <span>Tray</span>
+              </button>
+            </div>
+
+            {#if openScheduleKey === itemKey && onAddToSlot && slotsByDay.length > 0}
+              <div
+                use:portalPopover={{
+                  triggerKey: `drawer-schedule:${item.itemKind}:${id}`,
+                  preferAlignRight: true,
+                }}
+                use:popoverDismiss={{
+                  onClose: () => {
+                    if (openScheduleKey === itemKey) {
+                      openScheduleKey = null;
+                    }
+                  },
+                  triggerKey: `drawer-schedule:${item.itemKind}:${id}`,
+                  stopEscapePropagation: true,
+                }}
+                use:focusTrap={{ trap: false }}
+                role="menu"
+                aria-label="Schedule {title} into a Slot"
+                data-testid="drawer-schedule-menu"
+                class="fixed z-50 max-h-64 w-60 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl ring-1 ring-slate-900/5"
+              >
+                {#each slotsByDay as group (group.weekday)}
+                  <div
+                    class="px-2 pb-0.5 pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-600 first:pt-0.5"
+                  >
+                    {group.dayLongLabel}
+                  </div>
+                  {#each group.slots as slotOpt (`${slotOpt.weekRowId}:${slotOpt.weekday}`)}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-label="Schedule into {slotOpt.dayLongLabel} {slotOpt.timeLabel} {slotOpt.slotLabel}"
+                      onclick={() =>
+                        void handleScheduleToSlot(item, slotOpt.weekRowId, slotOpt.weekday)}
+                      class="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-slate-700 transition hover:bg-emerald-50 hover:text-emerald-900 focus-visible:bg-emerald-50 focus-visible:text-emerald-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
+                    >
+                      <span class="truncate font-medium">{slotOpt.slotLabel}</span>
+                      <span class="shrink-0 tabular-nums text-[11px] text-slate-500">
+                        {slotOpt.timeLabel}
+                      </span>
+                    </button>
+                  {/each}
+                {/each}
+              </div>
+            {/if}
           </div>
         {/each}
       </div>

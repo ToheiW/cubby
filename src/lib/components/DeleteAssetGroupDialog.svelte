@@ -1,6 +1,7 @@
 <script lang="ts">
   import { AlertTriangle, BookOpen, Trash2, Ungroup } from 'lucide-svelte';
   import type { AssetGroup, LessonSummary } from '$lib/types';
+  import { focusTrap } from '$lib/utils/focusTrap';
 
   interface Props {
     group: AssetGroup;
@@ -25,8 +26,8 @@
   const memberCount = $derived(group.assets.length);
   const deleteAllLabel = $derived(
     memberCount === 0
-      ? 'Delete empty group'
-      : `Delete group & all ${memberCount} ${memberCount === 1 ? 'Asset' : 'Assets'}`
+      ? 'Delete empty Asset Group'
+      : `Delete Asset Group & all ${memberCount} ${memberCount === 1 ? 'Asset' : 'Assets'}`
   );
 
   async function handleUngroup() {
@@ -68,6 +69,7 @@
   }}
 >
   <div
+    use:focusTrap={{ trap: true }}
     role="dialog"
     aria-modal="true"
     aria-label="Delete Asset Group"
@@ -88,14 +90,14 @@
           {#if memberCount > 0}
             ({memberCount} {memberCount === 1 ? 'Asset' : 'Assets'})
           {:else}
-            (empty group)
+            (empty Asset Group)
           {/if}
           from your Vault.
         </p>
         {#if memberCount > 0}
           <p class="mt-1.5 text-xs text-slate-500">
-            <strong>Ungroup &amp; keep files</strong> releases every member back to standalone with
-            this group&rsquo;s Themes and Tags and preserves Lesson links.
+            <strong>Ungroup &amp; keep Assets</strong> releases every member back to standalone with
+            this Asset Group&rsquo;s Themes and Tags and preserves Lesson links.
             <strong>{deleteAllLabel}</strong> moves all member files to macOS Trash and removes their
             records permanently.
           </p>
@@ -108,7 +110,7 @@
     </div>
 
     {#if isLoadingLessons}
-      <p class="mt-4 text-xs text-slate-400">Checking linked Lessons…</p>
+      <p class="mt-4 text-xs text-slate-600">Checking linked Lessons…</p>
     {:else if affectedLessons.length > 0}
       <div class="mt-4 rounded-xl border border-amber-200 bg-amber-50/70 p-3.5">
         <p class="text-xs font-semibold text-amber-900">
@@ -128,7 +130,7 @@
             Ungrouping converts these links to individual Assets; deleting all Assets removes them
             from {affectedLessons.length === 1 ? 'this Lesson' : 'all of these Lessons'}.
           {:else}
-            Deleting this group will unlink it from {affectedLessons.length === 1
+            Deleting this Asset Group will unlink it from {affectedLessons.length === 1
               ? 'this Lesson'
               : 'all of these Lessons'}.
           {/if}
@@ -159,7 +161,7 @@
           class="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-800 transition hover:bg-indigo-100 disabled:opacity-50"
         >
           <Ungroup class="h-3.5 w-3.5" />
-          <span>{activeAction === 'ungroup' ? 'Ungrouping…' : 'Ungroup & keep files'}</span>
+          <span>{activeAction === 'ungroup' ? 'Ungrouping…' : 'Ungroup & keep Assets'}</span>
         </button>
       {/if}
       <button

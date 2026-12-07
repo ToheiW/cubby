@@ -111,7 +111,7 @@
           <TimetableWorkspace />
         </main>
       {:else}
-        <main class="min-w-0 flex-1 overflow-y-auto p-6">
+        <main class="@container min-w-0 flex-1 overflow-y-auto p-6">
           {#if vaultStore.activeLesson}
             <LessonDetail lesson={vaultStore.activeLesson} />
           {:else if vaultStore.activeTab === 'assets'}

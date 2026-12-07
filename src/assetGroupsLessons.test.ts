@@ -87,11 +87,13 @@ describe('Asset Groups — Lessons Integration, Covers & Lesson Search (Ticket 0
     expect(screen.getByText('Printable')).toBeInTheDocument();
     expect(screen.getByText('Songs')).toBeInTheDocument();
 
-    // Go back to Assets tab and use Add to Existing Lesson… with ONLY the Asset Group selected
-    await user.click(screen.getByRole('tab', { name: /^assets$/i }));
+    // Go back to library -> Assets tab and use Add to… -> Add to Existing Lesson… with ONLY the Asset Group selected
+    await user.click(screen.getByRole('button', { name: /back to/i }));
+    await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
     await user.click(await screen.findByRole('checkbox', { name: /select snowman craft pack/i }));
     const bar2 = await screen.findByTestId('asset-selection-bar');
-    await user.click(within(bar2).getByRole('button', { name: /add to existing lesson/i }));
+    await user.click(within(bar2).getByRole('button', { name: /add to…/i }));
+    await user.click(await screen.findByRole('menuitem', { name: /add to existing lesson/i }));
 
     const addDialog = await screen.findByRole('dialog', { name: /add to existing lesson/i });
     await user.click(within(addDialog).getByRole('button', { name: /existing circle time/i }));
@@ -231,7 +233,7 @@ describe('Asset Groups — Lessons Integration, Covers & Lesson Search (Ticket 0
 
     const groupCard = screen.getByTestId(`lesson-asset-group-${group.id}`);
     expect(within(groupCard).getByText('Snowman Craft')).toBeInTheDocument();
-    expect(within(groupCard).getByText(/2 items/i)).toBeInTheDocument();
+    expect(within(groupCard).getByText(/2 assets/i)).toBeInTheDocument();
     const expandBtn = within(groupCard).getByRole('button', { name: /expand snowman craft/i });
     expect(expandBtn).toHaveAttribute('aria-expanded', 'false');
     expect(within(groupCard).queryByTestId(`lesson-asset-group-members-${group.id}`)).not.toBeInTheDocument();
@@ -273,7 +275,7 @@ describe('Asset Groups — Lessons Integration, Covers & Lesson Search (Ticket 0
     const assetDrawer = await screen.findByTestId('asset-inspector-drawer');
     expect(within(assetDrawer).getByLabelText(/asset title/i)).toHaveValue('Snowman Photo');
     expect(within(assetDrawer).getByText(/current cover/i)).toBeInTheDocument();
-    await user.click(within(assetDrawer).getByRole('button', { name: /close preview/i }));
+    await user.click(within(assetDrawer).getByRole('button', { name: /close asset inspector/i }));
 
     // Live sync: editing the Asset Group via inspector immediately updates the Lesson view
     await user.click(within(groupCard).getByRole('button', { name: /inspect snowman craft/i }));

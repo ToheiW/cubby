@@ -80,6 +80,7 @@ export class VaultStore {
   warmInboxToast = $state<WarmInboxToast | null>(null);
   activeLesson = $state<LessonDetail | null>(null);
   lessonSaveError = $state<string | null>(null);
+  private lastFailedLessonSave: (() => Promise<unknown>) | null = null;
   isSavingLesson = $state(false);
   readonly bundle: BundleQueue;
   readonly import: AssetImport;
@@ -201,7 +202,7 @@ export class VaultStore {
     });
   }
 
-  private async syncSnapshot(): Promise<void> {
+  private async syncSnapshot(options?: { external?: boolean }): Promise<void> {
     if (!this.activeVault) {
       return;
     }
@@ -311,7 +312,7 @@ export class VaultStore {
         snapshot.bundleEstimate
       );
 
-      this.timetable.applySnapshot(snapshot.timetable);
+      this.timetable.applySnapshot(snapshot.timetable, options);
     } catch (err) {
       if (generation !== this.vaultGeneration || seq !== this.syncSeq) {
         return;
@@ -320,9 +321,9 @@ export class VaultStore {
     }
   }
 
-  private async safeSyncSnapshot(): Promise<void> {
+  private async safeSyncSnapshot(options?: { external?: boolean }): Promise<void> {
     try {
-      await this.syncSnapshot();
+      await this.syncSnapshot(options);
     } catch (err) {
       this.errorMessage = formatError(err);
     }
@@ -332,7 +333,7 @@ export class VaultStore {
     if (this.status !== 'ready' || !this.activeVault) {
       return;
     }
-    await this.safeSyncSnapshot();
+    await this.safeSyncSnapshot({ external: true });
   }
 
   subscribeToInboxChanges(): () => void {
@@ -425,6 +426,7 @@ export class VaultStore {
     this.activeLesson = null;
     this.activeLessonId = null;
     this.lessonSaveError = null;
+    this.lastFailedLessonSave = null;
   }
 
   private async runLessonSave<T>(
@@ -432,7 +434,10 @@ export class VaultStore {
     fallback: T,
     onError?: () => void
   ): Promise<T> {
+    const originLessonId = this.activeLessonId;
+    const originGeneration = this.vaultGeneration;
     this.lessonSaveError = null;
+    this.lastFailedLessonSave = null;
     this.isSavingLesson = true;
     try {
       const result = await action();
@@ -440,7 +445,10 @@ export class VaultStore {
       return result;
     } catch (err) {
       onError?.();
-      this.lessonSaveError = formatError(err);
+      if (this.activeLessonId === originLessonId && this.vaultGeneration === originGeneration) {
+        this.lastFailedLessonSave = () => this.runLessonSave(action, fallback, onError);
+        this.lessonSaveError = formatError(err);
+      }
       return fallback;
     } finally {
       this.isSavingLesson = false;
@@ -482,6 +490,7 @@ export class VaultStore {
     this.warmInboxToast = null;
     this.activeLesson = null;
     this.lessonSaveError = null;
+    this.lastFailedLessonSave = null;
     this.isSavingLesson = false;
     this.import.reset();
     this.inspector.reset();
@@ -831,6 +840,7 @@ export class VaultStore {
     }
     this.errorMessage = null;
     this.lessonSaveError = null;
+    this.lastFailedLessonSave = null;
     this.isRunningBulkAction = true;
     const generation = this.vaultGeneration;
     try {
@@ -1010,6 +1020,7 @@ export class VaultStore {
   async createNewLesson(): Promise<LessonDetail | null> {
     this.errorMessage = null;
     this.lessonSaveError = null;
+    this.lastFailedLessonSave = null;
     const generation = this.vaultGeneration;
     try {
       const initialThemeIds =
@@ -1037,6 +1048,7 @@ export class VaultStore {
   async openLesson(id: string): Promise<LessonDetail | null> {
     this.errorMessage = null;
     this.lessonSaveError = null;
+    this.lastFailedLessonSave = null;
     if (!this.activeVault) {
       return null;
     }
@@ -1177,6 +1189,7 @@ export class VaultStore {
   async deleteLesson(id: string): Promise<boolean> {
     this.errorMessage = null;
     this.lessonSaveError = null;
+    this.lastFailedLessonSave = null;
     try {
       await this.vault.mutate({ op: 'deleteLesson', id });
       await this.syncSnapshot();
@@ -1742,6 +1755,20 @@ export class VaultStore {
 
   clearLessonSaveError(): void {
     this.lessonSaveError = null;
+    this.lastFailedLessonSave = null;
+  }
+
+  async retryLastLessonSave(): Promise<void> {
+    const retry = this.lastFailedLessonSave;
+    this.lastFailedLessonSave = null;
+    if (retry) {
+      await retry();
+      return;
+    }
+    this.lessonSaveError = null;
+    if (this.activeLesson) {
+      await this.openLesson(this.activeLesson.id);
+    }
   }
 }
 

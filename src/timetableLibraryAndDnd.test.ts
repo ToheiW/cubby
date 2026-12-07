@@ -120,14 +120,15 @@ describe('Timetable — Collapsible Library drawer, Unscheduled Tray & drag-and-
     await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
     await screen.findByTestId('timetable-grid');
 
-    // Unscheduled Tray is visible and clearly indicates Unscheduled_Assets/ export behavior
+    // Unscheduled Tray is visible and explains Bundle export inclusion in plain language
     const tray = screen.getByTestId('timetable-unscheduled-tray');
     expect(tray).toHaveTextContent(/unscheduled tray/i);
-    expect(tray).toHaveTextContent(/Unscheduled_Assets\//);
+    expect(tray).toHaveTextContent(/included automatically when you export this week's bundle/i);
+    expect(tray).not.toHaveTextContent(/Unscheduled_Assets\//);
 
-    // Toggle Library drawer open from Timetable header
+    // Toggle Vault drawer open from Timetable header
     expect(screen.queryByTestId('timetable-library-drawer')).not.toBeInTheDocument();
-    const libraryToggle = screen.getByRole('button', { name: /^library$/i });
+    const libraryToggle = screen.getByRole('button', { name: /^vault$/i });
     await user.click(libraryToggle);
 
     const drawer = await screen.findByTestId('timetable-library-drawer');
@@ -144,7 +145,7 @@ describe('Timetable — Collapsible Library drawer, Unscheduled Tray & drag-and-
     expect(rainLibItem).toBeDefined();
     expect(rainLibItem).toHaveAttribute('data-item-kind', 'lesson');
     expect(rainLibItem).toHaveAttribute('data-theme-color', 'sky');
-    expect(rainLibItem).toHaveTextContent('2 props');
+    expect(rainLibItem).toHaveTextContent('2 Props');
 
     // Filter by item type: Asset Groups
     await user.click(within(drawer).getByRole('button', { name: /^asset groups$/i }));
@@ -167,7 +168,7 @@ describe('Timetable — Collapsible Library drawer, Unscheduled Tray & drag-and-
       expect(within(drawer).getAllByTestId('timetable-library-item')).toHaveLength(2);
     });
 
-    await user.type(within(drawer).getByLabelText(/search library/i), 'Chant');
+    await user.type(within(drawer).getByLabelText(/search vault/i), 'Chant');
     await waitFor(() => {
       const items = within(drawer).getAllByTestId('timetable-library-item');
       expect(items).toHaveLength(1);
@@ -204,7 +205,7 @@ describe('Timetable — Collapsible Library drawer, Unscheduled Tray & drag-and-
     await user.click(within(tray).getByRole('button', { name: /^weather chant/i }));
     const assetDrawer = await screen.findByRole('dialog', { name: /weather chant/i });
     expect(within(assetDrawer).getByDisplayValue('Weather Chant')).toBeInTheDocument();
-    await user.click(within(assetDrawer).getByRole('button', { name: /close preview/i }));
+    await user.click(within(assetDrawer).getByRole('button', { name: /close asset inspector/i }));
 
     // Click-to-inspect Asset Group in Unscheduled Tray -> AssetGroupInspectorDrawer opens
     await user.click(within(tray).getByRole('button', { name: /^rain craft kit/i }));
@@ -240,8 +241,8 @@ describe('Timetable — Collapsible Library drawer, Unscheduled Tray & drag-and-
       ).toHaveLength(0);
     });
 
-    // Collapse Library drawer and verify global sidebar search filter was NOT modified by drawer filters
-    await user.click(screen.getByRole('button', { name: /^library$/i }));
+    // Collapse Vault drawer and verify global sidebar search filter was NOT modified by drawer filters
+    await user.click(screen.getByRole('button', { name: /^vault$/i }));
     expect(screen.queryByTestId('timetable-library-drawer')).not.toBeInTheDocument();
 
     await user.click(within(nav).getByRole('button', { name: /^all\b/i }));
@@ -278,8 +279,8 @@ describe('Timetable — Collapsible Library drawer, Unscheduled Tray & drag-and-
       )[dayIdx];
     const getTray = () => screen.getByTestId('timetable-unscheduled-tray');
 
-    // Open Library drawer
-    await user.click(screen.getByRole('button', { name: /^library$/i }));
+    // Open Vault drawer
+    await user.click(screen.getByRole('button', { name: /^vault$/i }));
     const drawer = await screen.findByTestId('timetable-library-drawer');
     await waitFor(() => {
       expect(within(drawer).getAllByTestId('timetable-library-item')).toHaveLength(3);
@@ -383,7 +384,7 @@ describe('Timetable — Collapsible Library drawer, Unscheduled Tray & drag-and-
     // 8. Navigate to Next Week (untouched!) and drop Gamma Song from Library onto Unscheduled Tray -> lazily materializes next week!
     await user.click(screen.getByRole('button', { name: /next week/i }));
     await waitFor(() => {
-      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 22, 2026');
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 20, 2026');
     });
     const nextSnapBefore = await ctx.bridge.query({
       op: 'getVaultSnapshot',
@@ -406,7 +407,7 @@ describe('Timetable — Collapsible Library drawer, Unscheduled Tray & drag-and-
     // 9. Navigate back to Mar 9 – 15 and confirm exact persisted ordering survived roundtrip
     await user.click(screen.getByRole('button', { name: /^previous week$/i }));
     await waitFor(() => {
-      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 15, 2026');
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 13, 2026');
       const wedChips = within(getSlot(1, 2)).getAllByTestId('timetable-item-chip');
       expect(wedChips).toHaveLength(2);
       expect(wedChips[0]).toHaveTextContent('Alpha Circle');
@@ -550,8 +551,8 @@ describe('Timetable — Collapsible Library drawer, Unscheduled Tray & drag-and-
     await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
     const grid = await screen.findByTestId('timetable-grid');
 
-    // Open Library drawer and verify both items render
-    await user.click(screen.getByRole('button', { name: /^library$/i }));
+    // Open Vault drawer and verify both items render
+    await user.click(screen.getByRole('button', { name: /^vault$/i }));
     const drawer = await screen.findByTestId('timetable-library-drawer');
     await waitFor(() => {
       expect(within(drawer).getByText('Rain Chant')).toBeInTheDocument();
@@ -624,31 +625,109 @@ describe('Timetable — Collapsible Library drawer, Unscheduled Tray & drag-and-
     await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
     const setup = await screen.findByTestId('timetable-empty-setup');
 
-    // During first-run setup, Library toggle button and drawer are hidden
-    expect(screen.queryByRole('button', { name: /^library$/i })).not.toBeInTheDocument();
+    // During first-run setup, Vault toggle button and drawer are hidden
+    expect(screen.queryByRole('button', { name: /^vault$/i })).not.toBeInTheDocument();
     expect(screen.queryByTestId('timetable-library-drawer')).not.toBeInTheDocument();
 
-    // Create a schedule -> Library toggle appears and drawer can open
+    // Create a schedule -> Vault toggle appears and drawer can open
     await user.click(
       within(setup).getByRole('button', { name: /use kindergarten starter schedule/i })
     );
     await screen.findByTestId('timetable-grid');
-    const libraryBtn = await screen.findByRole('button', { name: /^library$/i });
+    const libraryBtn = await screen.findByRole('button', { name: /^vault$/i });
     await user.click(libraryBtn);
     expect(await screen.findByTestId('timetable-library-drawer')).toBeInTheDocument();
 
-    // Remove all template rows -> returns to first-run setup, auto-closes drawer, hides Library toggle
-    await user.click(screen.getByRole('button', { name: /edit schedule/i }));
+    // Remove all template rows -> returns to first-run setup, auto-closes drawer, hides Vault toggle
+    await user.click(screen.getByRole('button', { name: /edit schedule template/i }));
     const dialog = await screen.findByRole('dialog', { name: /edit schedule template/i });
     while (within(dialog).queryAllByRole('button', { name: /remove row/i }).length > 0) {
       await user.click(within(dialog).getAllByRole('button', { name: /remove row/i })[0]);
     }
-    await user.click(within(dialog).getByRole('button', { name: /save schedule/i }));
+    await user.click(within(dialog).getByRole('button', { name: /save schedule template/i }));
 
     await waitFor(() => {
       expect(screen.getByTestId('timetable-empty-setup')).toBeInTheDocument();
       expect(screen.queryByTestId('timetable-library-drawer')).not.toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: /^library$/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^vault$/i })).not.toBeInTheDocument();
     });
+  });
+
+  it('shows Preview button, In week scheduled badges, and search clear × with two-step Escape in the Vault drawer (F16)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-03-11T10:00:00'));
+
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'DrawerPreviewAndBadgesVault',
+      seed: {
+        themes: [{ key: 'weather', name: 'Weather', icon: 'sun', color: 'sky' }],
+        lessons: [
+          { key: 'rain', title: 'Rainstorm Circle', themeKeys: ['weather'] },
+          { key: 'sun', title: 'Sunshine Dance', themeKeys: ['weather'] },
+        ],
+      },
+    });
+    await seedTwoRowTemplate(ctx);
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await screen.findByTestId('timetable-grid');
+
+    await user.click(screen.getByRole('button', { name: /^vault$/i }));
+    const drawer = await screen.findByTestId('timetable-library-drawer');
+
+    // Schedule Rainstorm Circle into Monday Circle Time AND add it to Unscheduled Tray
+    const rainScheduleBtn = await within(drawer).findByRole('button', {
+      name: /schedule rainstorm circle into a slot/i,
+    });
+    await user.click(rainScheduleBtn);
+    const scheduleMenu = await screen.findByTestId('drawer-schedule-menu');
+    await user.click(
+      within(scheduleMenu).getByRole('menuitem', {
+        name: /schedule into monday 08:30–09:00 circle time/i,
+      })
+    );
+
+    await waitFor(() => {
+      expect(within(drawer).getByTestId('drawer-scheduled-badge')).toHaveTextContent(
+        'In week · Mon'
+      );
+    });
+
+    await user.click(
+      within(drawer).getByRole('button', { name: /add rainstorm circle to unscheduled tray/i })
+    );
+    await waitFor(() => {
+      expect(within(drawer).getByTestId('drawer-scheduled-badge')).toHaveTextContent(
+        'In week · Mon, Tray'
+      );
+    });
+
+    // Search clear × button appears when non-empty and clears search
+    const searchInput = within(drawer).getByLabelText(/search vault/i);
+    await user.type(searchInput, 'Sunshine');
+    await waitFor(() => {
+      expect(within(drawer).getAllByTestId('timetable-library-item')).toHaveLength(1);
+    });
+    const clearBtn = within(drawer).getByRole('button', { name: /clear vault search/i });
+    await user.click(clearBtn);
+    await waitFor(() => {
+      expect(searchInput).toHaveValue('');
+      expect(within(drawer).getAllByTestId('timetable-library-item')).toHaveLength(2);
+    });
+
+    // Escape inside non-empty search clears search first without closing drawer; second Escape closes drawer
+    await user.type(searchInput, 'Rainstorm');
+    await user.keyboard('{Escape}');
+    expect(searchInput).toHaveValue('');
+    expect(screen.getByTestId('timetable-library-drawer')).toBeInTheDocument();
+
+    // Preview button inspects the Lesson in place with Back to Timetable
+    await user.click(within(drawer).getByRole('button', { name: /preview rainstorm circle/i }));
+    expect(
+      await screen.findByRole('button', { name: /back to timetable/i })
+    ).toBeInTheDocument();
+    expect(screen.getByDisplayValue('Rainstorm Circle')).toBeInTheDocument();
   });
 });

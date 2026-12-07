@@ -44,10 +44,18 @@ impl Vault {
                 search_query: input.search_query.clone(),
             })?;
             let lesson_id_refs: Vec<&str> = lessons.iter().map(|l| l.id.as_str()).collect();
-            let prop_counts = self.list_lessons_prop_counts_batch(&lesson_id_refs)?;
+            let props_by_lesson = self.list_lessons_props_batch(&lesson_id_refs)?;
             for lesson in lessons {
-                let prop_count = prop_counts.get(&lesson.id).copied().unwrap_or(0);
-                items.push(TimetableItemTarget::Lesson { lesson, prop_count });
+                let prop_labels: Vec<String> = props_by_lesson
+                    .get(&lesson.id)
+                    .map(|props| props.iter().map(|prop| prop.label.clone()).collect())
+                    .unwrap_or_default();
+                let prop_count = prop_labels.len();
+                items.push(TimetableItemTarget::Lesson {
+                    lesson,
+                    prop_count,
+                    prop_labels,
+                });
             }
         }
 

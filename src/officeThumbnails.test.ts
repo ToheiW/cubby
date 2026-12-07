@@ -297,7 +297,7 @@ describe('Office Quick Look Thumbnails — All Views, Inspector Preview, Missing
         .getOfficeThumbnailCalls()
         .some((c) => c.assetId === ctx.assets.pptx.id && c.bucket === 'inspector')
     ).toBe(true);
-    await user.click(within(drawer).getByRole('button', { name: /close preview/i }));
+    await user.click(within(drawer).getByRole('button', { name: /close asset inspector/i }));
 
     // Inspect lockedDocx (inspector returns null) -> clean format-badged fallback card with actions enabled
     const lockedCard = within(grid).getByTestId(`asset-card-${ctx.assets.lockedDocx.id}`);
@@ -314,7 +314,7 @@ describe('Office Quick Look Thumbnails — All Views, Inspector Preview, Missing
     expect(revealBtn).toBeEnabled();
     await user.click(openBtn);
     expect(ctx.shell.getOpenedAssetIds()).toEqual([ctx.assets.lockedDocx.id]);
-    await user.click(within(lockedDrawer).getByRole('button', { name: /close preview/i }));
+    await user.click(within(lockedDrawer).getByRole('button', { name: /close asset inspector/i }));
 
     // Inspect errorXlsx (inspector rejects) -> clean Excel fallback card with actions still enabled
     const errorCard = within(grid).getByTestId(`asset-card-${ctx.assets.errorXlsx.id}`);

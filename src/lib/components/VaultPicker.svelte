@@ -79,7 +79,7 @@
         type="button"
         disabled={vaultStore.isBusy}
         onclick={() => void vaultStore.createNewVault()}
-        class="flex w-full items-center justify-between rounded-xl bg-emerald-500 px-5 py-4 text-left text-white transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
+        class="flex w-full items-center justify-between rounded-xl bg-emerald-700 px-5 py-4 text-left text-white transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-60"
       >
         <div class="flex items-center gap-3.5">
           <FolderPlus class="h-5 w-5 shrink-0" />

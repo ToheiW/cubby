@@ -173,7 +173,7 @@
     onfocusout={handleBlur}
   >
     {#if label && labelLayout === 'inline'}
-      <span class="text-xs font-medium text-slate-400">{label}</span>
+      <span class="text-xs font-medium text-slate-600">{label}</span>
     {/if}
 
     {#each selectedTags as tag (tag.id)}
@@ -206,7 +206,7 @@
         oninput={handleInput}
         onkeydown={handleKeydown}
         {placeholder}
-        class="w-36 rounded-md border border-dashed border-slate-300 bg-transparent px-2.5 py-0.5 text-xs text-slate-700 placeholder:text-slate-400 transition focus:w-44 focus:border-amber-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-400/20"
+        class="w-36 rounded-md border border-dashed border-slate-300 bg-transparent px-2.5 py-0.5 text-xs text-slate-700 placeholder:text-slate-500 transition focus:w-44 focus:border-amber-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-400/20"
       />
 
       {#if showDropdown}

@@ -17,6 +17,7 @@
   import type { Theme } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import { createDragReorder } from '$lib/utils/dragReorder.svelte';
+  import { popoverDismiss } from '$lib/utils/popoverDismiss';
   import DeleteThemeDialog from './DeleteThemeDialog.svelte';
   import ThemeIcon from './ThemeIcon.svelte';
 
@@ -24,6 +25,7 @@
   const shellModals = useShellModals();
 
   let switcherOpen = $state(false);
+  let switcherTriggerEl: HTMLButtonElement | null = $state(null);
   let deletingTheme = $state<Theme | null>(null);
 
   const themeDrag = createDragReorder({
@@ -57,7 +59,9 @@
   <!-- Vault switcher header -->
   <div class="relative border-b border-white/10 p-3">
     <button
+      bind:this={switcherTriggerEl}
       type="button"
+      data-popover-trigger="vault-switcher"
       aria-label="Switch Vault"
       aria-haspopup="menu"
       aria-expanded={switcherOpen}
@@ -83,6 +87,16 @@
 
     {#if switcherOpen}
       <div
+        use:popoverDismiss={{
+          triggerKey: 'vault-switcher',
+          stopEscapePropagation: true,
+          onClose: (reason) => {
+            switcherOpen = false;
+            if (reason === 'escape') {
+              switcherTriggerEl?.focus();
+            }
+          },
+        }}
         role="menu"
         class="absolute left-3 right-3 top-full z-20 mt-1.5 rounded-xl border border-white/10 bg-[#252b34] p-1.5 shadow-xl"
       >
@@ -140,7 +154,7 @@
         {#if (vaultStore.activeVault?.inboxCount ?? 0) > 0}
           <span
             data-testid="inbox-count-badge"
-            class="inline-flex min-w-[20px] items-center justify-center rounded-full bg-emerald-500 px-1.5 py-0.5 text-[11px] font-bold leading-none text-white"
+            class="inline-flex min-w-[20px] items-center justify-center rounded-full bg-emerald-700 px-1.5 py-0.5 text-[11px] font-bold leading-none tabular-nums text-white"
           >
             {vaultStore.activeVault?.inboxCount}
           </span>
@@ -183,7 +197,7 @@
           : 'text-slate-300 hover:bg-white/5 hover:text-white'}"
       >
         <CircleDashed class="h-4 w-4 text-slate-400" />
-        <span>Unassigned</span>
+        <span>No Theme</span>
       </button>
     </div>
 
@@ -205,7 +219,7 @@
       </div>
 
       {#if vaultStore.themes.length === 0}
-        <p class="mt-2 px-2.5 text-xs text-slate-500">No Themes yet</p>
+        <p class="mt-2 px-2.5 text-xs text-slate-300">No Themes yet</p>
       {:else}
         <ul class="mt-1.5 space-y-0.5">
           {#each vaultStore.themes as theme (theme.id)}
@@ -228,6 +242,7 @@
               <button
                 type="button"
                 aria-current={isActive ? 'page' : undefined}
+                onkeydown={(e) => themeDrag.handleKeydown(e, theme.id)}
                 onclick={() => void vaultStore.selectNav({ kind: 'theme', themeId: theme.id })}
                 class="flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-2 text-left text-sm font-medium"
               >

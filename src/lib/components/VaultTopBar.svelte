@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    CalendarDays,
     FolderOpen,
     Hash,
     Inbox,
@@ -13,6 +14,7 @@
   import {
     useAssetImport,
     useBundleQueue,
+    useTimetableStore,
     useVaultStore,
   } from '$lib/context/appContext';
   import { useShellModals } from '$lib/context/shellModals';
@@ -33,15 +35,16 @@
   const vaultStore = useVaultStore();
   const bundle = useBundleQueue();
   const assetImport = useAssetImport();
+  const timetable = useTimetableStore();
   const shellModals = useShellModals();
+
+  let lessonsTabEl: HTMLButtonElement | null = $state(null);
+  let assetsTabEl: HTMLButtonElement | null = $state(null);
 
   const isInboxView = $derived(!vaultStore.activeLesson && vaultStore.navSelection.kind === 'inbox');
   const isTimetableContext = $derived(vaultStore.navSelection.kind === 'timetable');
   const isTimetableView = $derived(!vaultStore.activeLesson && isTimetableContext);
-  const isNonLibraryLessonDetail = $derived(
-    Boolean(vaultStore.activeLesson) &&
-      (vaultStore.navSelection.kind === 'timetable' || vaultStore.navSelection.kind === 'inbox')
-  );
+  const isTimetableLessonDetail = $derived(Boolean(vaultStore.activeLesson) && isTimetableContext);
   const INBOX_FILTER_OPTIONS: ReadonlyArray<{ value: InboxFilterKind; label: string }> = [
     { value: 'all', label: 'All' },
     { value: 'pdf', label: 'PDF' },
@@ -92,6 +95,31 @@
     }
   }
 
+  function handleTabKeydown(event: KeyboardEvent) {
+    if (
+      event.key === 'ArrowRight' ||
+      event.key === 'ArrowLeft' ||
+      event.key === 'Home' ||
+      event.key === 'End'
+    ) {
+      event.preventDefault();
+      let nextTab: 'lessons' | 'assets';
+      if (event.key === 'Home') {
+        nextTab = 'lessons';
+      } else if (event.key === 'End') {
+        nextTab = 'assets';
+      } else {
+        nextTab = vaultStore.activeTab === 'lessons' ? 'assets' : 'lessons';
+      }
+      void vaultStore.setActiveTab(nextTab);
+      if (nextTab === 'lessons') {
+        lessonsTabEl?.focus();
+      } else {
+        assetsTabEl?.focus();
+      }
+    }
+  }
+
   function handleToggleLessonTag(tagId: string) {
     if (vaultStore.activeTagId === tagId) {
       void vaultStore.clearTagFilter();
@@ -133,7 +161,7 @@
       <h1 class="truncate text-base font-semibold tracking-tight text-slate-900">
         {sectionHeading}
       </h1>
-      <span class="hidden text-xs text-slate-400 sm:inline">
+      <span class="hidden text-xs tabular-nums text-slate-600 sm:inline">
         {#if vaultStore.hasActiveInboxFilters}
           ({vaultStore.filteredInboxItems.length} of {vaultStore.inboxItems.length})
         {:else}
@@ -182,7 +210,7 @@
           value={vaultStore.inboxSearchQuery}
           oninput={handleInboxSearchInput}
           onkeydown={handleInboxSearchKeydown}
-          class="w-full rounded-lg border border-slate-200 bg-white py-1 pl-8 pr-7 text-xs text-slate-900 placeholder:text-slate-400 transition focus:border-slate-400 focus:outline-none"
+          class="w-full rounded-lg border border-slate-200 bg-white py-1 pl-8 pr-7 text-xs text-slate-900 placeholder:text-slate-500 transition focus:border-slate-500 focus:outline-none focus:ring-2 focus:ring-slate-900/10"
         />
         {#if vaultStore.inboxSearchQuery.length > 0}
           <button
@@ -224,20 +252,58 @@
   <header
     class="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-6"
   >
-    <div class="flex min-w-0 items-center gap-2.5">
-      {#if vaultStore.activeTheme}
-        {@const activeColor = getThemeColorOption(vaultStore.activeTheme.color)}
+    <div class="flex min-w-0 items-center gap-2">
+      {#if isTimetableLessonDetail && vaultStore.activeLesson}
         <span
-          class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg {activeColor.badgeBgClass} {activeColor.badgeTextClass}"
+          class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600"
         >
-          <ThemeIcon icon={vaultStore.activeTheme.icon} class="h-4 w-4" />
+          <CalendarDays class="h-4 w-4" aria-hidden="true" />
         </span>
-      {/if}
-      <h1 class="truncate text-base font-semibold tracking-tight text-slate-900">
-        {sectionHeading}
-      </h1>
+        <button
+          type="button"
+          data-testid="timetable-lesson-detail-context"
+          onclick={() => vaultStore.closeLesson()}
+          class="max-w-[220px] shrink-0 truncate rounded-md px-1.5 py-1 text-sm font-semibold tracking-tight text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+        >
+          Timetable · {timetable.weekDateRangeLabel}
+        </button>
+        <span aria-hidden="true" class="shrink-0 text-sm text-slate-300">/</span>
+        <h1 class="min-w-0 truncate text-sm font-semibold tracking-tight text-slate-900">
+          {vaultStore.activeLesson.title || 'Untitled Lesson'}
+        </h1>
+      {:else if vaultStore.activeLesson}
+        {#if vaultStore.activeTheme}
+          {@const activeColor = getThemeColorOption(vaultStore.activeTheme.color)}
+          <span
+            class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg {activeColor.badgeBgClass} {activeColor.badgeTextClass}"
+          >
+            <ThemeIcon icon={vaultStore.activeTheme.icon} class="h-4 w-4" />
+          </span>
+        {/if}
+        <button
+          type="button"
+          onclick={() => vaultStore.closeLesson()}
+          class="max-w-[180px] shrink-0 truncate rounded-md px-1.5 py-1 text-sm font-semibold tracking-tight text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+        >
+          {sectionHeading}
+        </button>
+        <span aria-hidden="true" class="shrink-0 text-sm text-slate-300">/</span>
+        <h1 class="min-w-0 truncate text-sm font-semibold tracking-tight text-slate-900">
+          {vaultStore.activeLesson.title || 'Untitled Lesson'}
+        </h1>
+      {:else}
+        {#if vaultStore.activeTheme}
+          {@const activeColor = getThemeColorOption(vaultStore.activeTheme.color)}
+          <span
+            class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg {activeColor.badgeBgClass} {activeColor.badgeTextClass}"
+          >
+            <ThemeIcon icon={vaultStore.activeTheme.icon} class="h-4 w-4" />
+          </span>
+        {/if}
+        <h1 class="truncate text-base font-semibold tracking-tight text-slate-900">
+          {sectionHeading}
+        </h1>
 
-      {#if !isNonLibraryLessonDetail}
         <!-- Lessons | Assets segmented tab switcher -->
         <div
           role="tablist"
@@ -245,32 +311,38 @@
           class="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-slate-100/80 p-0.5"
         >
           <button
+            bind:this={lessonsTabEl}
             type="button"
             role="tab"
             aria-selected={vaultStore.activeTab === 'lessons'}
+            tabindex={vaultStore.activeTab === 'lessons' ? 0 : -1}
             onclick={() => void vaultStore.setActiveTab('lessons')}
-            class="rounded-md px-2.5 py-1 text-xs font-semibold transition {vaultStore.activeTab ===
+            onkeydown={handleTabKeydown}
+            class="rounded-md px-2.5 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 {vaultStore.activeTab ===
             'lessons'
               ? 'bg-white text-slate-900 shadow-2xs'
-              : 'text-slate-500 hover:text-slate-800'}"
+              : 'text-slate-600 hover:text-slate-900'}"
           >
             Lessons
           </button>
           <button
+            bind:this={assetsTabEl}
             type="button"
             role="tab"
             aria-selected={vaultStore.activeTab === 'assets'}
+            tabindex={vaultStore.activeTab === 'assets' ? 0 : -1}
             onclick={() => void vaultStore.setActiveTab('assets')}
-            class="rounded-md px-2.5 py-1 text-xs font-semibold transition {vaultStore.activeTab ===
+            onkeydown={handleTabKeydown}
+            class="rounded-md px-2.5 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 {vaultStore.activeTab ===
             'assets'
               ? 'bg-white text-slate-900 shadow-2xs'
-              : 'text-slate-500 hover:text-slate-800'}"
+              : 'text-slate-600 hover:text-slate-900'}"
           >
             Assets
           </button>
         </div>
 
-        <span class="hidden text-xs text-slate-400 sm:inline">
+        <span class="hidden text-xs tabular-nums text-slate-600 sm:inline">
           {#if vaultStore.activeTab === 'assets'}
             ({vaultStore.assetLibraryItems.length} {vaultStore.assetLibraryItems.length === 1 ? 'Asset' : 'Assets'})
           {:else}
@@ -281,36 +353,38 @@
     </div>
 
     <div class="flex shrink-0 items-center gap-2">
-      {#if !vaultStore.activeLesson && vaultStore.activeTab === 'assets'}
-        <AddFilesSplitButton
-          variant="primary"
-          disabled={assetImport.isImporting}
-          onPickFiles={(moveOriginals) =>
-            assetImport.pickAndImport({ lessonId: null, moveOriginals })}
-          extraItems={[
-            {
-              label: 'New Text Asset',
-              description: 'Create an activity note or text-only Asset.',
-              icon: 'text',
-              onSelect: openNewTextAssetFromAssetsTab,
-            },
-            {
-              label: 'New Group',
-              description: 'Create an empty Asset Group.',
-              icon: 'group',
-              onSelect: () => void vaultStore.createNewAssetGroup(),
-            },
-          ]}
-        />
-      {:else}
-        <button
-          type="button"
-          onclick={() => void vaultStore.createNewLesson()}
-          class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
-        >
-          <Plus class="h-3.5 w-3.5" />
-          <span>New Lesson</span>
-        </button>
+      {#if !vaultStore.activeLesson}
+        {#if vaultStore.activeTab === 'assets'}
+          <AddFilesSplitButton
+            variant="primary"
+            disabled={assetImport.isImporting}
+            onPickFiles={(moveOriginals) =>
+              assetImport.pickAndImport({ lessonId: null, moveOriginals })}
+            extraItems={[
+              {
+                label: 'New Text Asset',
+                description: 'Create a text-only Asset or activity idea.',
+                icon: 'text',
+                onSelect: openNewTextAssetFromAssetsTab,
+              },
+              {
+                label: 'New Asset Group',
+                description: 'Create an empty Asset Group.',
+                icon: 'group',
+                onSelect: () => void vaultStore.createNewAssetGroup(),
+              },
+            ]}
+          />
+        {:else}
+          <button
+            type="button"
+            onclick={() => void vaultStore.createNewLesson()}
+            class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
+          >
+            <Plus class="h-3.5 w-3.5" />
+            <span>New Lesson</span>
+          </button>
+        {/if}
       {/if}
 
       {#if !isTimetableContext}
@@ -331,7 +405,7 @@
           {#if bundle.items.length > 0}
             <span
               data-testid="bundle-count-badge"
-              class="inline-flex min-w-[18px] items-center justify-center rounded-full bg-emerald-500 px-1.5 py-0.2 text-[10px] font-bold text-white"
+              class="inline-flex min-w-[18px] items-center justify-center rounded-full bg-emerald-700 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-white"
             >
               {bundle.items.length}
             </span>
@@ -363,7 +437,7 @@
             value={vaultStore.searchQuery}
             oninput={handleSearchInput}
             onkeydown={handleSearchKeydown}
-            class="w-full rounded-lg border border-slate-200 bg-white py-1 pl-8 pr-7 text-xs text-slate-900 placeholder:text-slate-400 transition focus:border-slate-400 focus:outline-none"
+            class="w-full rounded-lg border border-slate-200 bg-white py-1 pl-8 pr-7 text-xs text-slate-900 placeholder:text-slate-500 transition focus:border-slate-500 focus:outline-none focus:ring-2 focus:ring-slate-900/10"
           />
           {#if vaultStore.searchQuery.length > 0}
             <button
@@ -418,17 +492,6 @@
                 <X class="h-3 w-3" />
               </button>
             </span>
-
-            <button
-              type="button"
-              aria-label="Clear filters"
-              title="Clear filters"
-              onclick={() => void vaultStore.clearTagFilter()}
-              class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-500 transition hover:bg-slate-200/60 hover:text-slate-800"
-            >
-              <X class="h-3 w-3" />
-              <span>Clear</span>
-            </button>
           {/if}
         {/if}
       </div>
@@ -446,7 +509,7 @@
           onclick={() => vaultStore.setViewMode('grid')}
           class="rounded-md p-1 transition {vaultStore.viewMode === 'grid'
             ? 'bg-slate-100 text-slate-900 shadow-2xs'
-            : 'text-slate-400 hover:text-slate-700'}"
+            : 'text-slate-500 hover:text-slate-700'}"
         >
           <LayoutGrid class="h-4 w-4" />
         </button>
@@ -457,7 +520,7 @@
           onclick={() => vaultStore.setViewMode('list')}
           class="rounded-md p-1 transition {vaultStore.viewMode === 'list'
             ? 'bg-slate-100 text-slate-900 shadow-2xs'
-            : 'text-slate-400 hover:text-slate-700'}"
+            : 'text-slate-500 hover:text-slate-700'}"
         >
           <List class="h-4 w-4" />
         </button>

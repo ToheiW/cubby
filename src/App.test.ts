@@ -21,7 +21,7 @@ describe('App walking skeleton & Vault picker flows', () => {
     const switcher = await screen.findByRole('button', { name: /switch vault/i });
     expect(switcher).toHaveTextContent('MyTeachingVault');
     expect(screen.getByRole('button', { name: /^All$/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /unassigned/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /no theme/i })).toBeInTheDocument();
     expect(screen.getByText(/your vault is empty/i)).toBeInTheDocument();
   });
 
@@ -34,8 +34,8 @@ describe('App walking skeleton & Vault picker flows', () => {
     );
     expect(screen.queryByRole('button', { name: /create new vault/i })).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /unassigned/i }));
-    expect(screen.getByRole('heading', { name: /unassigned/i })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /no theme/i }));
+    expect(screen.getByRole('heading', { name: /no theme/i })).toBeInTheDocument();
   });
 
   it('falls back to the Vault picker with a clear message when the saved Vault folder is missing', async () => {
@@ -332,9 +332,9 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
     await user.click(screen.getByRole('button', { name: /grid view/i }));
     expect(await screen.findByTestId('lesson-grid')).toBeInTheDocument();
 
-    // Filter Unassigned -> only Loose Draft Idea
+    // Filter No Theme -> only Loose Draft Idea
     const nav = screen.getByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /unassigned/i }));
+    await user.click(within(nav).getByRole('button', { name: /no theme/i }));
     await waitFor(() => {
       const unassignedGrid = screen.getByTestId('lesson-grid');
       expect(within(unassignedGrid).getByText('Loose Draft Idea')).toBeInTheDocument();
@@ -432,11 +432,11 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
       expect(persisted?.title).toBe('Flushed On Sidebar Nav');
     });
 
-    // Re-open the Lesson, edit title without blur, then immediately switch via "+ New Lesson"
+    // Re-open the Lesson, edit title without blur, then immediately return via Back button within the debounce window
     await user.click(await screen.findByText('Flushed On Sidebar Nav'));
     const reopenedTitleInput = await screen.findByLabelText(/lesson title/i);
     fireEvent.input(reopenedTitleInput, { target: { value: 'Flushed On Lesson Switch' } });
-    fireEvent.click(screen.getByRole('button', { name: /\+ new lesson|new lesson/i }));
+    fireEvent.click(screen.getByRole('button', { name: /back to all/i }));
 
     await waitFor(async () => {
       const { activeLesson: persisted } = await ctx.vault.query({
@@ -466,9 +466,9 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
     // Still visible under All Lessons
     expect(await screen.findByText('Leaf Rubbing Art')).toBeInTheDocument();
 
-    // Now visible under Unassigned as well
+    // Now visible under No Theme as well
     const nav = screen.getByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /unassigned/i }));
+    await user.click(within(nav).getByRole('button', { name: /no theme/i }));
     expect(await screen.findByText('Leaf Rubbing Art')).toBeInTheDocument();
   });
 
@@ -639,8 +639,8 @@ describe('Freeform Tags, inline autocomplete & pill filtering', () => {
       expect(within(sensesGrid).queryByText('Tambourine Circle')).not.toBeInTheDocument();
     });
 
-    // Compose with Unassigned -> only Unassigned Paper Hats
-    await user.click(within(nav).getByRole('button', { name: /unassigned/i }));
+    // Compose with No Theme -> only Unassigned Paper Hats
+    await user.click(within(nav).getByRole('button', { name: /no theme/i }));
     await waitFor(() => {
       const unassignedGrid = screen.getByTestId('lesson-grid');
       expect(within(unassignedGrid).getByText('Unassigned Paper Hats')).toBeInTheDocument();
@@ -813,8 +813,9 @@ describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
     const aimsSlot1 = container.querySelector('[data-slot="lesson-aims"]') as HTMLElement;
     expect(aimsSlot1).toHaveTextContent('Shake tambourine');
 
-    // Create a brand new Lesson while viewing Lesson 1 (direct Lesson-to-Lesson switch)
-    await user.click(screen.getByRole('button', { name: /new lesson/i }));
+    // Return to library and create a brand new Lesson (Lesson-to-Lesson switch)
+    await user.click(screen.getByRole('button', { name: /back to all/i }));
+    await user.click(await screen.findByRole('button', { name: /new lesson/i }));
     await waitFor(() => {
       expect(screen.getByLabelText(/lesson title/i)).toHaveValue('Untitled Lesson');
     });
@@ -1406,7 +1407,7 @@ describe('Thumbnails, Cover selection & Quick Preview modal', () => {
     expect(ctx.shell.getOpenedAssetIds()).toEqual([ctx.assets.img.id]);
     expect(ctx.shell.getRevealedAssetIds()).toEqual([ctx.assets.img.id]);
 
-    await user.click(within(imgModal).getByRole('button', { name: /close preview/i }));
+    await user.click(within(imgModal).getByRole('button', { name: /close asset inspector/i }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
     // 2. PDF Quick Preview with page navigation (Page 1 of 3 -> Next -> Page 2 of 3 -> Previous -> Page 1 of 3)
@@ -1436,7 +1437,7 @@ describe('Thumbnails, Cover selection & Quick Preview modal', () => {
     expect(await within(pdfModal).findByText(/page 1 of 3/i)).toBeInTheDocument();
     expect(within(pdfModal).getByRole('button', { name: /set as cover/i })).toBeInTheDocument();
 
-    await user.click(within(pdfModal).getByRole('button', { name: /close preview/i }));
+    await user.click(within(pdfModal).getByRole('button', { name: /close asset inspector/i }));
 
     // 3. Audio Quick Preview with inline HTML5 audio player (no Set as Cover)
     await user.click(
@@ -1459,7 +1460,7 @@ describe('Thumbnails, Cover selection & Quick Preview modal', () => {
       within(audioModal).getByRole('button', { name: /reveal in finder/i })
     ).toBeInTheDocument();
 
-    await user.click(within(audioModal).getByRole('button', { name: /close preview/i }));
+    await user.click(within(audioModal).getByRole('button', { name: /close asset inspector/i }));
 
     // 4. Generic file Quick Preview summary card (no Set as Cover)
     await user.click(
@@ -1749,8 +1750,9 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
     });
     expect(within(drawer).getByRole('img', { name: /poster\.png/i })).toBeInTheDocument();
 
-    // Switch to Assets tab (closing Lesson detail) and delete poster.png via Asset Inspector
-    await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
+    // Return to library, switch to Assets tab, and delete poster.png via Asset Inspector
+    await user.click(screen.getByRole('button', { name: /back to/i }));
+    await user.click(await screen.findByRole('tab', { name: /^Assets$/i }));
     const posterCard = await screen.findByTestId(`asset-card-${ctx.assets.poster.id}`);
     await user.click(within(posterCard).getByRole('button', { name: /inspect poster\.png/i }));
     const inspector = await screen.findByRole('dialog', { name: /poster\.png/i });
@@ -1898,8 +1900,8 @@ describe('Reusable Assets, Lessons | Assets Theme switcher & Unlink workflow', (
     expect(screen.getByTestId('asset-list')).toBeInTheDocument();
     expect(screen.getByText('Star Craft Template')).toBeInTheDocument();
 
-    // Switch to Unassigned -> only Freeze Dance Game appears
-    await user.click(within(nav).getByRole('button', { name: /unassigned/i }));
+    // Switch to No Theme -> only Freeze Dance Game appears
+    await user.click(within(nav).getByRole('button', { name: /no theme/i }));
     await waitFor(() => {
       expect(screen.queryByText('Star Craft Template')).not.toBeInTheDocument();
     });
@@ -1922,8 +1924,9 @@ describe('Reusable Assets, Lessons | Assets Theme switcher & Unlink workflow', (
     });
     expect(await ctx.trashedPaths()).toEqual([]);
 
-    // Switch to Assets tab -> Star Craft Template is still in Christmas with Unused badge
-    await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
+    // Return to library and switch to Assets tab -> Star Craft Template is still in Christmas with Unused badge
+    await user.click(screen.getByRole('button', { name: /back to/i }));
+    await user.click(await screen.findByRole('tab', { name: /^Assets$/i }));
     expect(await screen.findByText('Star Craft Template')).toBeInTheDocument();
 
     // Open Delete Theme dialog -> copy mentions both Lessons and Assets remain safe
@@ -1963,11 +1966,12 @@ describe('Standalone file Asset import and ⌘ Copy vs. Move UX', () => {
     await user.click(within(nav).getByRole('button', { name: /^Christmas$/i }));
     await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
 
-    // Split button defaults to Copy ("Add Files"); New Text Asset and New Group are consolidated into its menu
-    const primaryBtn = await screen.findByRole('button', { name: /^Add Files$/i });
+    // Split button defaults to Copy ("Add Files"); New Text Asset and New Asset Group are consolidated into its menu in the top bar
+    const topBar = screen.getByRole('banner');
+    const primaryBtn = await within(topBar).findByRole('button', { name: /^Add Files$/i });
     expect(primaryBtn).toHaveAttribute('data-mode', 'copy');
-    expect(screen.queryByRole('button', { name: /^New Text Asset$/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^New Group$/i })).not.toBeInTheDocument();
+    expect(within(topBar).queryByRole('button', { name: /^New Text Asset$/i })).not.toBeInTheDocument();
+    expect(within(topBar).queryByRole('button', { name: /^New Asset Group$/i })).not.toBeInTheDocument();
 
     // 1. Default click copies into Christmas Assets and shows opt-in "Move originals to Trash?" toast
     ctx.shell.queueFileResponse([treeSheet]);
@@ -1988,7 +1992,7 @@ describe('Standalone file Asset import and ⌘ Copy vs. Move UX', () => {
       screen.getByRole('menuitem', { name: /copy files into vault/i })
     ).toBeInTheDocument();
     expect(screen.getByRole('menuitem', { name: /new text asset/i })).toBeInTheDocument();
-    expect(screen.getByRole('menuitem', { name: /new group/i })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: /new asset group/i })).toBeInTheDocument();
 
     ctx.shell.queueFileResponse([ornament]);
     await user.click(moveMenuItem);
@@ -2113,10 +2117,11 @@ describe('Standalone file Asset import and ⌘ Copy vs. Move UX', () => {
       screen.getByRole('button', { name: /move originals to trash/i })
     ).toBeInTheDocument();
 
-    // Open a Lesson and switch back to Assets (closing the Lesson) -> toast stays visible
+    // Open a Lesson and return to library -> switch back to Assets -> toast stays visible
     await user.click(await screen.findByText('Holiday Crafts'));
     await screen.findByTestId('asset-drop-zone');
-    await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
+    await user.click(screen.getByRole('button', { name: /back to/i }));
+    await user.click(await screen.findByRole('tab', { name: /^Assets$/i }));
     expect(
       screen.getByRole('button', { name: /move originals to trash/i })
     ).toBeInTheDocument();
@@ -2975,9 +2980,9 @@ describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson
     const selectionBar = await screen.findByTestId('asset-selection-bar');
     expect(within(selectionBar).getByText(/2 Assets selected/i)).toBeInTheDocument();
 
-    // Atomic bulk Add Tags / Themes: single bulkUpdateAssetMetadata mutation applies both #Holiday and Weather
+    // Atomic bulk Tags & Themes: single bulkUpdateAssetMetadata mutation applies both #Holiday and Weather
     const mutateSpy = vi.spyOn(ctx.vault, 'mutate');
-    await user.click(within(selectionBar).getByRole('button', { name: /add tags \/ themes/i }));
+    await user.click(within(selectionBar).getByRole('button', { name: /tags & themes/i }));
     const bulkModal = await screen.findByRole('dialog', { name: /add tags & themes/i });
     const tagInput = within(bulkModal).getByLabelText(/add tags/i);
     await user.type(tagInput, 'Holiday{Enter}');
@@ -2998,17 +3003,22 @@ describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson
       },
     });
 
-    // Both cards now display #Holiday and Weather, and selection is preserved
+    // Card displays Weather + existing chips capped at 3 with +1 overflow for #Holiday, and selection is preserved
     const freezeCard = screen.getByTestId(`asset-card-${freezeId}`);
-    expect(within(freezeCard).getByText('Holiday')).toBeInTheDocument();
     expect(within(freezeCard).getByText('Weather')).toBeInTheDocument();
+    expect(within(freezeCard).getByText('+1')).toBeInTheDocument();
     expect(
       within(screen.getByTestId('asset-selection-bar')).getByText(/2 Assets selected/i)
     ).toBeInTheDocument();
 
-    // Add to Existing Lesson… searchable picker
+    // Add to Existing Lesson… searchable picker via consolidated Add to… menu
     await user.click(
       within(screen.getByTestId('asset-selection-bar')).getByRole('button', {
+        name: /add to…/i,
+      })
+    );
+    await user.click(
+      await screen.findByRole('menuitem', {
         name: /add to existing lesson/i,
       })
     );
@@ -3033,10 +3043,10 @@ describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson
       ).toBeInTheDocument();
     });
 
-    // Select an Asset again and click Clear
+    // Select an Asset again and click Clear selection
     await user.click(screen.getByRole('checkbox', { name: /select christmas freeze dance/i }));
     const barAgain = await screen.findByTestId('asset-selection-bar');
-    await user.click(within(barAgain).getByRole('button', { name: /^Clear$/i }));
+    await user.click(within(barAgain).getByRole('button', { name: /clear selection/i }));
     expect(screen.queryByTestId('asset-selection-bar')).not.toBeInTheDocument();
   });
 

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { AlertTriangle, BookOpen, Trash2 } from 'lucide-svelte';
   import type { Asset, LessonSummary } from '$lib/types';
+  import { focusTrap } from '$lib/utils/focusTrap';
 
   interface Props {
     asset: Asset;
@@ -50,6 +51,7 @@
   }}
 >
   <div
+    use:focusTrap={{ trap: true }}
     role="dialog"
     aria-modal="true"
     aria-label="Delete Asset"
@@ -79,7 +81,7 @@
     </div>
 
     {#if isLoadingLessons}
-      <p class="mt-4 text-xs text-slate-400">Checking linked Lessons…</p>
+      <p class="mt-4 text-xs text-slate-600">Checking linked Lessons…</p>
     {:else if affectedLessons.length > 0}
       <div class="mt-4 rounded-xl border border-amber-200 bg-amber-50/70 p-3.5">
         <p class="text-xs font-semibold text-amber-900">

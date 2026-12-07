@@ -15,7 +15,7 @@ export function getSectionHeading(
     return 'Timetable';
   }
   if (navSelection.kind === 'unassigned') {
-    return 'Unassigned';
+    return 'No Theme';
   }
   return activeTheme?.name ?? 'Theme';
 }

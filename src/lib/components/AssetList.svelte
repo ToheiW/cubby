@@ -4,7 +4,6 @@
     ChevronDown,
     ChevronRight,
     FileText,
-    Hash,
     Layers,
     Trash2,
   } from 'lucide-svelte';
@@ -18,15 +17,18 @@
   } from '$lib/utils/assetDisplay';
   import { createAssetDragGrouping } from '$lib/utils/dragGroup.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
+  import TagPill from './TagPill.svelte';
   import ThemeIcon from './ThemeIcon.svelte';
 
   interface Props {
     items: AssetLibraryItem[];
     themes: Theme[];
+    activeTagIds?: string[];
     selectedAssetIds?: string[];
     selectedGroupIds?: string[];
     onToggleAssetSelection?: (assetId: string) => void;
     onToggleGroupSelection?: (groupId: string) => void;
+    onSelectTag?: (tagId: string) => void;
     resolveAssetUrl: (relativePath: string) => string;
     onInspectAsset: (asset: Asset) => void;
     onInspectGroup: (group: AssetGroup) => void;
@@ -39,10 +41,12 @@
   let {
     items,
     themes,
+    activeTagIds = [],
     selectedAssetIds = [],
     selectedGroupIds = [],
     onToggleAssetSelection,
     onToggleGroupSelection,
+    onSelectTag,
     resolveAssetUrl,
     onInspectAsset,
     onInspectGroup,
@@ -60,6 +64,7 @@
   let expandedGroupIds = $state<Record<string, boolean>>({});
 
   const themeById = $derived(new Map(themes.map((t) => [t.id, t])));
+  const activeTagIdSet = $derived(new Set(activeTagIds));
   const selectedAssetSet = $derived(new Set(selectedAssetIds));
   const selectedGroupSet = $derived(new Set(selectedGroupIds));
 
@@ -73,7 +78,7 @@
 
 <div
   data-testid="asset-list"
-  class="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-2xs"
+  class="overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-2xs"
 >
   <ul class="divide-y divide-slate-100">
     {#each items as item (item.itemKind === 'asset' ? `asset:${item.asset.id}` : `group:${item.group.id}`)}
@@ -112,80 +117,83 @@
             />
           </label>
 
-          <button
-            type="button"
-            aria-label="Inspect {asset.title}"
-            onclick={() => onInspectAsset(asset)}
-            class="flex min-w-0 flex-1 items-center gap-3 text-left focus:outline-none"
-          >
-            <div class="h-10 w-10 shrink-0 overflow-hidden rounded-lg">
-              <AssetThumbnail {asset} {resolveAssetUrl} variant="tile" maxWidth={120} />
-            </div>
-
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-2">
-                <span class="truncate text-sm font-semibold text-slate-900" title={asset.title}>
-                  {asset.title}
-                </span>
-                <span
-                  class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase {officeMeta
-                    ? officeMeta.pillClasses
-                    : 'bg-slate-100 text-slate-600'}"
-                >
-                  {formatAssetBadgeLabel(asset)}
-                </span>
-                {#if asset.kind !== 'text' && hasNotes}
-                  <span
-                    title="Has notes"
-                    aria-label="Has notes"
-                    class="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-amber-200/70"
-                  >
-                    <FileText class="h-2.5 w-2.5" />
-                    <span>Notes</span>
-                  </span>
-                {/if}
-                {#if asset.isMissing}
-                  <span
-                    class="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800"
-                  >
-                    <AlertTriangle class="h-3 w-3" />
-                    <span>Missing file</span>
-                  </span>
-                {/if}
+          <div class="min-w-0 flex-1">
+            <button
+              type="button"
+              aria-label="Inspect {asset.title}"
+              onclick={() => onInspectAsset(asset)}
+              class="flex w-full min-w-0 items-center gap-3 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-1"
+            >
+              <div class="h-10 w-10 shrink-0 overflow-hidden rounded-lg">
+                <AssetThumbnail {asset} {resolveAssetUrl} variant="tile" maxWidth={120} />
               </div>
 
-              {#if asset.kind === 'text' && hasNotes}
-                <p class="mt-0.5 truncate text-xs text-slate-500">
-                  {notesExcerpt(asset.notesMarkdown, 100)}
-                </p>
-              {/if}
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-2">
+                  <span class="truncate text-sm font-semibold text-slate-900" title={asset.title}>
+                    {asset.title}
+                  </span>
+                  <span
+                    class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase {officeMeta
+                      ? officeMeta.pillClasses
+                      : 'bg-slate-100 text-slate-600'}"
+                  >
+                    {formatAssetBadgeLabel(asset)}
+                  </span>
+                  {#if asset.kind !== 'text' && hasNotes}
+                    <span
+                      title="Has notes"
+                      aria-label="Has notes"
+                      class="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-amber-200/70"
+                    >
+                      <FileText class="h-2.5 w-2.5" />
+                      <span>Notes</span>
+                    </span>
+                  {/if}
+                  {#if asset.isMissing}
+                    <span
+                      class="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800"
+                    >
+                      <AlertTriangle class="h-3 w-3" />
+                      <span>Missing file</span>
+                    </span>
+                  {/if}
+                </div>
 
-              <div class="mt-1 flex flex-wrap items-center gap-1.5">
+                {#if asset.kind === 'text' && hasNotes}
+                  <p class="mt-0.5 truncate text-xs text-slate-500">
+                    {notesExcerpt(asset.notesMarkdown, 100)}
+                  </p>
+                {/if}
+              </div>
+            </button>
+
+            {#if assetThemes.length > 0 || asset.tags.length > 0}
+              <div data-no-drag="true" class="mt-1.5 flex flex-wrap items-center gap-1.5 pl-[52px]">
                 {#each assetThemes as theme (theme.id)}
                   {@const colorOption = getThemeColorOption(theme.color)}
                   <span
                     class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium {colorOption.badgeBgClass} {colorOption.badgeTextClass}"
                   >
                     <ThemeIcon icon={theme.icon} class="h-3 w-3 shrink-0" />
-                    <span>{theme.name}</span>
+                    <span class="max-w-[130px] truncate">{theme.name}</span>
                   </span>
                 {/each}
 
                 {#each asset.tags as tag (tag.id)}
-                  <span
-                    class="inline-flex items-center gap-0.5 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] font-medium text-slate-600"
-                  >
-                    <Hash class="h-2.5 w-2.5 text-slate-400" />
-                    <span>{tag.name}</span>
-                  </span>
+                  <TagPill
+                    name={tag.name}
+                    active={activeTagIdSet.has(tag.id)}
+                    onclick={onSelectTag ? () => onSelectTag(tag.id) : undefined}
+                  />
                 {/each}
               </div>
-            </div>
-          </button>
+            {/if}
+          </div>
 
           <div class="flex shrink-0 items-center gap-2">
             <span
-              class="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium {lessonCount > 0
+              class="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium tabular-nums {lessonCount > 0
                 ? 'bg-emerald-50 text-emerald-700'
                 : 'bg-slate-100 text-slate-500'}"
             >
@@ -222,7 +230,7 @@
           class="list-row-virtual bg-white transition {isDropTarget ? 'bg-indigo-50/80 ring-2 ring-inset ring-indigo-400' : ''}"
         >
           <div
-            class="list-row-virtual group flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition {isDropTarget
+            class="group flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition {isDropTarget
               ? 'bg-indigo-50/60'
               : isSelected
                 ? 'bg-emerald-50/50 hover:bg-emerald-50/70'
@@ -255,91 +263,94 @@
               </button>
             </div>
 
-            <button
-              type="button"
-              aria-label="Inspect {group.title}"
-              onclick={() => onInspectGroup(group)}
-              class="flex min-w-0 flex-1 items-center gap-3 text-left focus:outline-none"
-            >
-              <div
-                class="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-indigo-50 text-indigo-600 ring-1 ring-indigo-200/70"
+            <div class="min-w-0 flex-1">
+              <button
+                type="button"
+                aria-label="Inspect {group.title}"
+                onclick={() => onInspectGroup(group)}
+                class="flex w-full min-w-0 items-center gap-3 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-1"
               >
-                {#if group.coverAsset}
-                  <AssetThumbnail
-                    asset={group.coverAsset}
-                    {resolveAssetUrl}
-                    variant="tile"
-                    maxWidth={120}
-                  />
-                {:else}
-                  <Layers class="h-5 w-5" />
-                {/if}
-              </div>
-
-              <div class="min-w-0 flex-1">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span class="truncate text-sm font-semibold text-slate-900" title={group.title}>
-                    {group.title}
-                  </span>
-                  <span
-                    class="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 ring-1 ring-indigo-200/70"
-                  >
-                    <span>
-                      {group.assets.length} {group.assets.length === 1 ? 'item' : 'items'}
-                    </span>
-                  </span>
-                  {#if hasNotes}
-                    <span
-                      title="Has notes"
-                      aria-label="Has notes"
-                      class="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-amber-200/70"
-                    >
-                      <FileText class="h-2.5 w-2.5" />
-                      <span>Notes</span>
-                    </span>
-                  {/if}
-                  {#if group.hasMissingFiles}
-                    <span
-                      class="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800"
-                    >
-                      <AlertTriangle class="h-3 w-3" />
-                      <span>Missing file</span>
-                    </span>
+                <div
+                  class="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-indigo-50 text-indigo-600 ring-1 ring-indigo-200/70"
+                >
+                  {#if group.coverAsset}
+                    <AssetThumbnail
+                      asset={group.coverAsset}
+                      {resolveAssetUrl}
+                      variant="tile"
+                      maxWidth={120}
+                    />
+                  {:else}
+                    <Layers class="h-5 w-5" />
                   {/if}
                 </div>
 
-                {#if group.searchMatchHint}
-                  <p class="mt-0.5 truncate text-[11px] font-medium text-indigo-600">
-                    Matches: {group.searchMatchHint}
-                  </p>
-                {/if}
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="truncate text-sm font-semibold text-slate-900" title={group.title}>
+                      {group.title}
+                    </span>
+                    <span
+                      class="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-indigo-700 ring-1 ring-indigo-200/70"
+                    >
+                      <span>
+                        {group.assets.length} {group.assets.length === 1 ? 'Asset' : 'Assets'}
+                      </span>
+                    </span>
+                    {#if hasNotes}
+                      <span
+                        title="Has notes"
+                        aria-label="Has notes"
+                        class="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-amber-200/70"
+                      >
+                        <FileText class="h-2.5 w-2.5" />
+                        <span>Notes</span>
+                      </span>
+                    {/if}
+                    {#if group.hasMissingFiles}
+                      <span
+                        class="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800"
+                      >
+                        <AlertTriangle class="h-3 w-3" />
+                        <span>Missing file</span>
+                      </span>
+                    {/if}
+                  </div>
 
-                <div class="mt-1 flex flex-wrap items-center gap-1.5">
+                  {#if group.searchMatchHint}
+                    <p class="mt-0.5 truncate text-[11px] font-medium text-indigo-600">
+                      Matches: {group.searchMatchHint}
+                    </p>
+                  {/if}
+                </div>
+              </button>
+
+              {#if groupThemes.length > 0 || group.tags.length > 0}
+                <div data-no-drag="true" class="mt-1.5 flex flex-wrap items-center gap-1.5 pl-[52px]">
                   {#each groupThemes as theme (theme.id)}
                     {@const colorOption = getThemeColorOption(theme.color)}
                     <span
                       class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium {colorOption.badgeBgClass} {colorOption.badgeTextClass}"
                     >
                       <ThemeIcon icon={theme.icon} class="h-3 w-3 shrink-0" />
-                      <span>{theme.name}</span>
+                      <span class="max-w-[130px] truncate">{theme.name}</span>
                     </span>
                   {/each}
 
                   {#each group.tags as tag (tag.id)}
-                    <span
-                      class="inline-flex items-center gap-0.5 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] font-medium text-slate-600"
-                    >
-                      <Hash class="h-2.5 w-2.5 text-slate-400" />
-                      <span>{tag.name}</span>
-                    </span>
+                    <TagPill
+                      name={tag.name}
+                      active={activeTagIdSet.has(tag.id)}
+                      onclick={onSelectTag ? () => onSelectTag(tag.id) : undefined}
+                    />
                   {/each}
                 </div>
-              </div>
-            </button>
+              {/if}
+            </div>
 
             <div class="flex shrink-0 items-center gap-2">
               <span
-                class="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium {lessonCount > 0
+                class="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium tabular-nums {lessonCount > 0
                   ? 'bg-emerald-50 text-emerald-700'
                   : 'bg-slate-100 text-slate-500'}"
               >
@@ -366,7 +377,7 @@
               class="divide-y divide-slate-100 border-t border-slate-100 bg-slate-50/60 pl-14 pr-4"
             >
               {#if group.assets.length === 0}
-                <li class="py-2.5 text-xs text-slate-400">No Assets in this group yet.</li>
+                <li class="py-2.5 text-xs text-slate-600">No Assets in this Asset Group yet.</li>
               {:else}
                 {#each group.assets as member (member.id)}
                   {@const memberOfficeMeta = getOfficeFormatMeta(member)}
@@ -375,7 +386,7 @@
                       type="button"
                       aria-label="Inspect {member.title}"
                       onclick={() => onInspectAsset(member)}
-                      class="flex w-full items-center gap-3 py-2 text-left transition hover:text-indigo-700 focus:outline-none"
+                      class="flex w-full items-center gap-3 rounded-lg py-2 text-left transition hover:text-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-1"
                     >
                       <div class="h-8 w-8 shrink-0 overflow-hidden rounded-md">
                         <AssetThumbnail
@@ -432,7 +443,7 @@
       </p>
       <p class="text-[10px] font-medium text-indigo-600">
         {#if dragGrouping.dropTarget?.kind === 'asset'}
-          Drop to stack into new Asset Group
+          Drop to combine into a new Asset Group
         {:else if dragGrouping.dropTarget?.kind === 'group'}
           Drop to add to Asset Group
         {:else}

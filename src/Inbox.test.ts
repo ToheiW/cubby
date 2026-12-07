@@ -30,7 +30,7 @@ describe('Vault Inbox — sidebar badge, Split-Triage shell, previews & external
     const navButtons = within(nav).getAllByRole('button');
     const inboxIdx = navButtons.findIndex((b) => /inbox/i.test(b.textContent ?? ''));
     const allIdx = navButtons.findIndex((b) => /^all$/i.test((b.textContent ?? '').trim()));
-    const unassignedIdx = navButtons.findIndex((b) => /unassigned/i.test(b.textContent ?? ''));
+    const unassignedIdx = navButtons.findIndex((b) => /no theme/i.test(b.textContent ?? ''));
 
     expect(inboxIdx).toBeGreaterThanOrEqual(0);
     expect(inboxIdx).toBeLessThan(allIdx);
@@ -57,7 +57,7 @@ describe('Vault Inbox — sidebar badge, Split-Triage shell, previews & external
     expect(screen.queryByText(/leaf-guide/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/acorn/i)).not.toBeInTheDocument();
 
-    await user.click(within(nav).getByRole('button', { name: /unassigned/i }));
+    await user.click(within(nav).getByRole('button', { name: /no theme/i }));
     expect(screen.queryByText(/leaf-guide/i)).not.toBeInTheDocument();
 
     await user.click(within(nav).getByRole('button', { name: /^autumn$/i }));

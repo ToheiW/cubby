@@ -63,7 +63,7 @@
 
     <p class="mt-4 text-sm text-slate-600">
       This removes the Theme grouping from your sidebar. Any Lessons and Assets in this Theme will
-      not be deleted and will remain accessible under All and Unassigned.
+      not be deleted and will remain accessible under All and No Theme.
     </p>
 
     <div class="mt-5 flex items-center justify-end gap-2">

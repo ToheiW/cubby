@@ -1,22 +1,27 @@
 <script lang="ts">
+  import { onDestroy, tick, untrack } from 'svelte';
   import {
     ArrowDown,
     ArrowUp,
+    CalendarCog,
     CalendarDays,
     CalendarOff,
     CalendarPlus,
+    ChevronDown,
     ChevronLeft,
     ChevronRight,
     Copy,
     Eye,
     EyeOff,
     Library,
+    MoreHorizontal,
     Pencil,
     Plus,
     RefreshCw,
-    SlidersHorizontal,
+    RotateCcw,
     Sparkles,
     StickyNote,
+    X,
   } from 'lucide-svelte';
   import {
     useAssetInspector,
@@ -25,20 +30,30 @@
   } from '$lib/context/appContext';
   import type {
     SaveScheduleTemplateInput,
+    TimetableItemKind,
     TimetableItemTarget,
+    TimetablePlacementDestination,
     TimetableSlot,
+    TimetableWeekRow,
   } from '$lib/types';
+  import { focusTrap } from '$lib/utils/focusTrap';
+  import { popoverDismiss } from '$lib/utils/popoverDismiss';
+  import { portalPopover } from '$lib/utils/popoverPosition';
   import { createTimetableDnd } from '$lib/utils/timetableDnd.svelte';
   import {
     formatDayHeaderDate,
     formatTimeRange,
+    getCurrentWeekStartDate,
     getTodayIsoDate,
     getWeekdayMeta,
+    isWeekendIsoDate,
+    shiftWeekStartDate,
   } from '$lib/utils/timetableDate';
   import ScheduleTemplateModal from './ScheduleTemplateModal.svelte';
   import TimetableDayOffPopover from './TimetableDayOffPopover.svelte';
   import TimetableExportBar from './TimetableExportBar.svelte';
   import TimetableExtraDayPopover from './TimetableExtraDayPopover.svelte';
+  import type { TimetableSlotOption } from './TimetableItemChip.svelte';
   import TimetableLibraryDrawer from './TimetableLibraryDrawer.svelte';
   import TimetableSlotCard from './TimetableSlotCard.svelte';
   import TimetableUnscheduledTray from './TimetableUnscheduledTray.svelte';
@@ -48,33 +63,131 @@
   const inspector = useAssetInspector();
   const timetable = useTimetableStore();
 
+  interface UndoToastState {
+    id: number;
+    message: string;
+    undo: () => Promise<void>;
+  }
+
   let noteDraft = $state('');
-  let lastSyncedWeekKey = $state<string | null>(null);
+  let lastSyncedWeekStart = $state<string | null>(null);
+  let isWeekNoteFocused = $state(false);
+  let weekNoteDirty = $state(false);
   let openPickerKey = $state<string | null>(null);
   let openSlotOverrideKey = $state<string | null>(null);
   let openDayOffWeekday = $state<number | null>(null);
   let extraDayMenuOpen = $state(false);
+  let openRowMenuId = $state<string | null>(null);
   let editingRowId = $state<string | null>(null);
   let addRowPopoverOpen = $state(false);
+  let copyConfirmOpen = $state(false);
+  let weekJumpOpen = $state(false);
+  let liveAnnouncement = $state('');
+  let announceSeq = 0;
+  let dismissedTemplateBannerKeys = $state<Record<string, true>>({});
+
+  function announce(message: string) {
+    const seq = ++announceSeq;
+    liveAnnouncement = '';
+    void tick().then(() => {
+      if (seq === announceSeq) {
+        liveAnnouncement = message;
+      }
+    });
+  }
+
+  let undoToast = $state<UndoToastState | null>(null);
+  let undoInProgress = $state(false);
+  let undoTimer: ReturnType<typeof setTimeout> | null = null;
+  let nextUndoId = 1;
+
+  let lastSeenExternalSync = $state(untrack(() => timetable.externalSyncCounter));
+  let externalSyncToastVisible = $state(false);
+  let externalSyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const isEditingWeekNote = $derived(isWeekNoteFocused || weekNoteDirty);
+
+  function clearUndoToast() {
+    if (undoTimer) {
+      clearTimeout(undoTimer);
+      undoTimer = null;
+    }
+    undoToast = null;
+  }
+
+  function showUndoToast(message: string, undo: () => Promise<void>) {
+    clearUndoToast();
+    undoToast = { id: nextUndoId++, message, undo };
+    undoTimer = setTimeout(() => {
+      undoToast = null;
+      undoTimer = null;
+    }, 6000);
+  }
+
+  async function handleUndoClick() {
+    if (!undoToast || undoInProgress) {
+      return;
+    }
+    const action = undoToast.undo;
+    clearUndoToast();
+    undoInProgress = true;
+    try {
+      await action();
+    } finally {
+      undoInProgress = false;
+    }
+  }
+
+  function clearExternalSyncToast() {
+    if (externalSyncTimer) {
+      clearTimeout(externalSyncTimer);
+      externalSyncTimer = null;
+    }
+    externalSyncToastVisible = false;
+  }
+
+  onDestroy(() => {
+    if (undoTimer) {
+      clearTimeout(undoTimer);
+      undoTimer = null;
+    }
+    if (externalSyncTimer) {
+      clearTimeout(externalSyncTimer);
+      externalSyncTimer = null;
+    }
+  });
 
   const dnd = createTimetableDnd({
     onDropLibrary: async (itemKind, itemId, destination, targetIndex) => {
       openPickerKey = null;
       if (destination.kind === 'unscheduled') {
-        await timetable.addUnscheduledItem(itemKind, itemId, targetIndex);
+        const added = await timetable.addUnscheduledItem(itemKind, itemId, targetIndex);
+        if (added) {
+          announce('Added item to Unscheduled Tray');
+        }
       } else {
-        await timetable.addSlotItem(
+        const added = await timetable.addSlotItem(
           destination.weekRowId,
           destination.weekday,
           itemKind,
           itemId,
           targetIndex
         );
+        if (added) {
+          announce('Added item to Slot');
+        }
       }
     },
     onMovePlaced: async (placementId, destination, targetIndex) => {
       openPickerKey = null;
-      await timetable.movePlacement(placementId, destination, targetIndex);
+      const moved = await timetable.movePlacement(placementId, destination, targetIndex);
+      if (moved) {
+        announce(
+          destination.kind === 'unscheduled'
+            ? 'Moved item to Unscheduled Tray'
+            : 'Moved item in Timetable'
+        );
+      }
     },
   });
 
@@ -82,6 +195,30 @@
   const themesById = $derived(new Map(vaultStore.themes.map((t) => [t.id, t])));
   const visibleRows = $derived((week?.rows ?? []).filter((row) => !row.isHidden));
   const hiddenRows = $derived((week?.rows ?? []).filter((row) => row.isHidden));
+  const availableSlots = $derived.by((): TimetableSlotOption[] => {
+    if (!week) {
+      return [];
+    }
+    const list: TimetableSlotOption[] = [];
+    for (const day of week.days) {
+      if (day.isDayOff) {
+        continue;
+      }
+      const meta = getWeekdayMeta(day.weekday);
+      for (const row of visibleRows) {
+        const slot = row.slots.find((s) => s.weekday === day.weekday) ?? null;
+        list.push({
+          weekRowId: row.id,
+          weekday: day.weekday,
+          dayLabel: meta.shortLabel,
+          dayLongLabel: meta.longLabel,
+          timeLabel: formatTimeRange(row.startTime, row.endTime),
+          slotLabel: slot?.effectiveLabel ?? row.defaultLabel ?? 'Open Slot',
+        });
+      }
+    }
+    return list;
+  });
   const showFirstRunSetup = $derived(
     week !== null && !timetable.hasTemplateRows && visibleRows.length === 0 && hiddenRows.length === 0
   );
@@ -91,6 +228,167 @@
       (week.days.length < 7 || week.days.some((day) => day.isExtraDay))
   );
   const todayIso = $derived(getTodayIsoDate());
+  const currentWeekStartIso = $derived(getCurrentWeekStartDate());
+  const showWeekendNextWeekCue = $derived(
+    week !== null &&
+      timetable.isCurrentWeek &&
+      isWeekendIsoDate(todayIso) &&
+      !week.days.some((d) => d.date === todayIso)
+  );
+  const weekJumpPresets = $derived([
+    { label: 'This Week', weekStart: currentWeekStartIso },
+    { label: 'Next Week', weekStart: shiftWeekStartDate(currentWeekStartIso, 1) },
+    { label: '+2 Weeks', weekStart: shiftWeekStartDate(currentWeekStartIso, 2) },
+    { label: '+4 Weeks', weekStart: shiftWeekStartDate(currentWeekStartIso, 4) },
+  ]);
+
+  const scheduledDaysByItemKey = $derived.by((): Map<string, string[]> => {
+    const map = new Map<string, string[]>();
+    if (!week) {
+      return map;
+    }
+    const addLabel = (key: string, label: string) => {
+      let list = map.get(key);
+      if (!list) {
+        list = [];
+        map.set(key, list);
+      }
+      if (!list.includes(label)) {
+        list.push(label);
+      }
+    };
+
+    for (const day of week.days) {
+      const shortLabel = getWeekdayMeta(day.weekday).shortLabel;
+      for (const row of visibleRows) {
+        const slot = row.slots.find((s) => s.weekday === day.weekday);
+        if (!slot) {
+          continue;
+        }
+        for (const placed of slot.items) {
+          addLabel(`${placed.target.itemKind}:${getTargetId(placed.target)}`, shortLabel);
+        }
+      }
+    }
+
+    for (const placed of week.unscheduledItems) {
+      addLabel(`${placed.target.itemKind}:${getTargetId(placed.target)}`, 'Tray');
+    }
+
+    return map;
+  });
+
+  const activeWeekHasContent = $derived.by(() => {
+    if (!week) {
+      return false;
+    }
+    if (week.unscheduledItems.length > 0) {
+      return true;
+    }
+    for (const row of week.rows) {
+      for (const slot of row.slots) {
+        if (slot.items.length > 0 || (slot.freeformNote ?? '').trim().length > 0) {
+          return true;
+        }
+      }
+    }
+    return false;
+  });
+
+  const templateDiffSummary = $derived.by(() => {
+    const template = timetable.template;
+    if (!week || !template || !timetable.templateDiffers) {
+      return null;
+    }
+    const templateRowsById = new Map(template.rows.map((r) => [r.id, r]));
+    const weekTemplateRowIds = new Set(
+      week.rows
+        .map((r) => r.sourceTemplateRowId)
+        .filter((id): id is string => id !== null)
+    );
+    const addedRows = template.rows.filter((r) => !weekTemplateRowIds.has(r.id)).length;
+    const removedRowIds = new Set<string>();
+    let updatedRows = 0;
+
+    for (const row of week.rows) {
+      if (row.sourceTemplateRowId === null) {
+        continue;
+      }
+      const tplRow = templateRowsById.get(row.sourceTemplateRowId);
+      if (!tplRow) {
+        removedRowIds.add(row.id);
+      } else {
+        const rowMetaChanged =
+          row.startTime !== tplRow.startTime ||
+          (row.endTime ?? null) !== (tplRow.endTime ?? null) ||
+          (row.defaultLabel ?? null) !== (tplRow.defaultLabel ?? null);
+        if (rowMetaChanged) {
+          updatedRows += 1;
+        }
+      }
+    }
+
+    const templateWeekdaySet = new Set(template.activeWeekdays);
+    const weekWeekdaySet = new Set(week.days.map((d) => d.weekday));
+    const removedWeekdays = new Set(
+      week.days
+        .filter((d) => !d.isExtraDay && !templateWeekdaySet.has(d.weekday))
+        .map((d) => d.weekday)
+    );
+    const addedWeekdays = template.activeWeekdays.filter((wd) => !weekWeekdaySet.has(wd)).length;
+
+    let movedItemsCount = 0;
+    for (const row of week.rows) {
+      const rowRemoved = removedRowIds.has(row.id);
+      for (const slot of row.slots) {
+        if (rowRemoved || removedWeekdays.has(slot.weekday)) {
+          movedItemsCount += slot.items.length;
+        }
+      }
+    }
+
+    const parts: string[] = [];
+    if (addedRows > 0) {
+      parts.push(`${addedRows} ${addedRows === 1 ? 'row' : 'rows'} added`);
+    }
+    if (removedRowIds.size > 0) {
+      parts.push(`${removedRowIds.size} ${removedRowIds.size === 1 ? 'row' : 'rows'} removed`);
+    }
+    if (updatedRows > 0) {
+      parts.push(`${updatedRows} ${updatedRows === 1 ? 'row' : 'rows'} updated`);
+    }
+    if (addedWeekdays > 0) {
+      parts.push(`${addedWeekdays} ${addedWeekdays === 1 ? 'day' : 'days'} added`);
+    }
+    if (removedWeekdays.size > 0) {
+      parts.push(`${removedWeekdays.size} ${removedWeekdays.size === 1 ? 'day' : 'days'} removed`);
+    }
+    if (parts.length === 0) {
+      parts.push('Slot defaults or row order updated');
+    }
+    if (movedItemsCount > 0) {
+      parts.push(
+        `${movedItemsCount} placed ${movedItemsCount === 1 ? 'item' : 'items'} will move safely to the Unscheduled Tray`
+      );
+    } else {
+      parts.push('no placed items displaced');
+    }
+
+    return parts.join(' · ');
+  });
+
+  const templateBannerKey = $derived(
+    week && timetable.templateDiffers
+      ? `${week.weekStartDate}:${timetable.template?.updatedAt ?? ''}:${templateDiffSummary ?? ''}`
+      : null
+  );
+
+  const showTemplateDiffersBanner = $derived(
+    week !== null &&
+      timetable.templateDiffers &&
+      templateBannerKey !== null &&
+      !dismissedTemplateBannerKeys[templateBannerKey]
+  );
 
   $effect(() => {
     if (showFirstRunSetup && timetable.libraryDrawerOpen) {
@@ -98,19 +396,39 @@
     }
   });
 
+  // Reset popovers, undo toast, and week note draft only when switching to a different week
   $effect(() => {
     const weekStart = week?.weekStartDate ?? null;
+    if (weekStart !== lastSyncedWeekStart) {
+      lastSyncedWeekStart = weekStart;
+      noteDraft = untrack(() => week?.note ?? '');
+      weekNoteDirty = false;
+      closeAllPopovers();
+      clearUndoToast();
+    }
+  });
+
+  // Sync week note from server updates only when the user is not actively editing it
+  $effect(() => {
     const serverNote = week?.note ?? '';
-    const syncKey = `${weekStart ?? ''}::${serverNote}`;
-    if (syncKey !== lastSyncedWeekKey) {
+    if (!isEditingWeekNote) {
       noteDraft = serverNote;
-      lastSyncedWeekKey = syncKey;
-      openPickerKey = null;
-      openSlotOverrideKey = null;
-      openDayOffWeekday = null;
-      extraDayMenuOpen = false;
-      editingRowId = null;
-      addRowPopoverOpen = false;
+    }
+  });
+
+  // Show a brief non-blocking status toast when an external MCP write updates this week
+  $effect(() => {
+    const counter = timetable.externalSyncCounter;
+    if (counter > lastSeenExternalSync) {
+      lastSeenExternalSync = counter;
+      externalSyncToastVisible = true;
+      if (externalSyncTimer) {
+        clearTimeout(externalSyncTimer);
+      }
+      externalSyncTimer = setTimeout(() => {
+        externalSyncToastVisible = false;
+        externalSyncTimer = null;
+      }, 4000);
     }
   });
 
@@ -122,9 +440,13 @@
     const nextTrimmed = noteDraft.trim();
     const currentTrimmed = (currentWeek.note ?? '').trim();
     if (nextTrimmed === currentTrimmed) {
+      weekNoteDirty = false;
       return;
     }
-    await timetable.setWeekNote(nextTrimmed.length > 0 ? nextTrimmed : null);
+    const saved = await timetable.setWeekNote(nextTrimmed.length > 0 ? nextTrimmed : null);
+    if (saved) {
+      weekNoteDirty = false;
+    }
   }
 
   function handleNoteKeydown(event: KeyboardEvent) {
@@ -134,12 +456,34 @@
     } else if (event.key === 'Escape') {
       event.preventDefault();
       noteDraft = timetable.week?.note ?? '';
+      weekNoteDirty = false;
       (event.currentTarget as HTMLInputElement).blur();
     }
   }
 
   function findSlotForDay(slots: TimetableSlot[], weekday: number): TimetableSlot | null {
     return slots.find((slot) => slot.weekday === weekday) ?? null;
+  }
+
+  function isCompactQuietRow(row: TimetableWeekRow): boolean {
+    if (!week || week.days.length === 0) {
+      return false;
+    }
+    const rowPrefix = `slot:${row.sourceTemplateRowId ?? row.id}:`;
+    if (openPickerKey?.startsWith(rowPrefix) || openSlotOverrideKey?.startsWith(rowPrefix)) {
+      return false;
+    }
+    return week.days.every((day) => {
+      const slot = findSlotForDay(row.slots, day.weekday);
+      if (!slot) {
+        return false;
+      }
+      return (
+        slot.effectiveNoPlanNeeded &&
+        slot.items.length === 0 &&
+        (slot.freeformNote ?? '').trim().length === 0
+      );
+    });
   }
 
   function handleInspectItem(target: TimetableItemTarget) {
@@ -162,8 +506,268 @@
     openSlotOverrideKey = null;
     openDayOffWeekday = null;
     extraDayMenuOpen = false;
+    openRowMenuId = null;
     editingRowId = null;
     addRowPopoverOpen = false;
+    copyConfirmOpen = false;
+    weekJumpOpen = false;
+  }
+
+  function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) {
+      return false;
+    }
+    if (target.isContentEditable) {
+      return true;
+    }
+    const tag = target.tagName;
+    if (tag === 'TEXTAREA' || tag === 'SELECT') {
+      return true;
+    }
+    if (tag === 'INPUT') {
+      const inputType = (target as HTMLInputElement).type;
+      return !['button', 'submit', 'reset', 'checkbox', 'radio'].includes(inputType);
+    }
+    return false;
+  }
+
+  function hasOpenDialogPopover(): boolean {
+    return (
+      weekJumpOpen ||
+      openPickerKey !== null ||
+      openSlotOverrideKey !== null ||
+      openDayOffWeekday !== null ||
+      extraDayMenuOpen ||
+      openRowMenuId !== null ||
+      editingRowId !== null ||
+      addRowPopoverOpen ||
+      copyConfirmOpen ||
+      (typeof document !== 'undefined' && document.querySelector('[role="dialog"]') !== null)
+    );
+  }
+
+  function handleWorkspaceKeydown(event: KeyboardEvent) {
+    if (timetable.scheduleModalOpen) {
+      return;
+    }
+    if (hasOpenDialogPopover()) {
+      return;
+    }
+    if (
+      isEditableKeyboardTarget(event.target) ||
+      isEditableKeyboardTarget(typeof document !== 'undefined' ? document.activeElement : null)
+    ) {
+      return;
+    }
+
+    const keyLower = event.key.toLowerCase();
+
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
+      if (keyLower === 'l') {
+        if (week && !showFirstRunSetup) {
+          event.preventDefault();
+          timetable.toggleLibraryDrawer();
+        }
+        return;
+      }
+      if (keyLower === 'e') {
+        if (timetable.hasExportableItems && !timetable.isExporting) {
+          event.preventDefault();
+          void timetable.exportWeekBundle();
+        }
+        return;
+      }
+    }
+
+    if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        void timetable.goToPreviousWeek();
+        return;
+      }
+      if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        void timetable.goToNextWeek();
+        return;
+      }
+    }
+
+    if (event.metaKey || event.ctrlKey || event.altKey) {
+      return;
+    }
+
+    if (event.key === '[' && !event.shiftKey) {
+      event.preventDefault();
+      void timetable.goToPreviousWeek();
+    } else if (event.key === ']' && !event.shiftKey) {
+      event.preventDefault();
+      void timetable.goToNextWeek();
+    } else if (event.key === 't' || event.key === 'T') {
+      event.preventDefault();
+      void timetable.goToToday();
+    }
+  }
+
+  function getTargetTitle(target: TimetableItemTarget): string {
+    switch (target.itemKind) {
+      case 'lesson':
+        return target.lesson.title;
+      case 'asset':
+        return target.asset.title || target.asset.filename || 'Asset';
+      case 'assetGroup':
+        return target.group.title;
+    }
+  }
+
+  function getTargetId(target: TimetableItemTarget): string {
+    switch (target.itemKind) {
+      case 'lesson':
+        return target.lesson.id;
+      case 'asset':
+        return target.asset.id;
+      case 'assetGroup':
+        return target.group.id;
+    }
+  }
+
+  async function handleRemoveSlotItem(
+    rowId: string,
+    weekday: number,
+    slot: TimetableSlot | null,
+    placementId: string
+  ): Promise<void> {
+    const originWeekStart = week?.weekStartDate ?? null;
+    const items = slot?.items ?? [];
+    const idx = items.findIndex((item) => item.id === placementId);
+    const placement = idx >= 0 ? items[idx] : null;
+    const removed = await timetable.removePlacement(placementId);
+    if (
+      removed &&
+      placement &&
+      originWeekStart !== null &&
+      timetable.week?.weekStartDate === originWeekStart
+    ) {
+      const title = getTargetTitle(placement.target);
+      const itemKind = placement.target.itemKind;
+      const itemId = getTargetId(placement.target);
+      announce(`Removed '${title}'`);
+      showUndoToast(`Removed '${title}'`, async () => {
+        if (timetable.week?.weekStartDate !== originWeekStart) return;
+        await timetable.addSlotItem(rowId, weekday, itemKind, itemId, idx);
+      });
+    }
+  }
+
+  async function handleRemoveUnscheduledItem(placementId: string): Promise<void> {
+    const originWeekStart = week?.weekStartDate ?? null;
+    const items = week?.unscheduledItems ?? [];
+    const idx = items.findIndex((item) => item.id === placementId);
+    const placement = idx >= 0 ? items[idx] : null;
+    const removed = await timetable.removePlacement(placementId);
+    if (
+      removed &&
+      placement &&
+      originWeekStart !== null &&
+      timetable.week?.weekStartDate === originWeekStart
+    ) {
+      const title = getTargetTitle(placement.target);
+      const itemKind = placement.target.itemKind;
+      const itemId = getTargetId(placement.target);
+      announce(`Removed '${title}'`);
+      showUndoToast(`Removed '${title}'`, async () => {
+        if (timetable.week?.weekStartDate !== originWeekStart) return;
+        await timetable.addUnscheduledItem(itemKind, itemId, idx);
+      });
+    }
+  }
+
+  async function handleAddSlotItem(
+    rowId: string,
+    weekday: number,
+    itemKind: TimetableItemKind,
+    itemId: string
+  ): Promise<boolean> {
+    const added = await timetable.addSlotItem(rowId, weekday, itemKind, itemId);
+    if (added) {
+      const meta = getWeekdayMeta(weekday);
+      announce(`Added item to ${meta.longLabel} Slot`);
+    }
+    return added;
+  }
+
+  async function handleAddUnscheduledItem(
+    itemKind: TimetableItemKind,
+    itemId: string
+  ): Promise<boolean> {
+    const added = await timetable.addUnscheduledItem(itemKind, itemId);
+    if (added) {
+      announce('Added item to Unscheduled Tray');
+    }
+    return added;
+  }
+
+  async function handleMovePlacement(
+    placementId: string,
+    destination: TimetablePlacementDestination,
+    targetIndex?: number
+  ): Promise<void> {
+    const moved = await timetable.movePlacement(placementId, destination, targetIndex);
+    if (moved) {
+      if (destination.kind === 'unscheduled') {
+        announce('Moved item to Unscheduled Tray');
+      } else {
+        const meta = getWeekdayMeta(destination.weekday);
+        announce(`Moved item to ${meta.longLabel} Slot`);
+      }
+    }
+  }
+
+  async function handleCopyFromPreviousWeek(): Promise<void> {
+    const copied = await timetable.copyFromPreviousWeek();
+    if (copied) {
+      announce('Copied items from previous week');
+    }
+  }
+
+  async function handleSetDayOff(
+    weekday: number,
+    isDayOff: boolean,
+    reason: string | null
+  ): Promise<boolean> {
+    const saved = await timetable.setDayOff(weekday, isDayOff, reason);
+    if (saved) {
+      const meta = getWeekdayMeta(weekday);
+      announce(isDayOff ? `Marked ${meta.longLabel} as Day Off` : `Cleared Day Off for ${meta.longLabel}`);
+    }
+    return saved;
+  }
+
+  async function handleRestoreRow(rowId: string, rowLabel: string): Promise<void> {
+    const restored = await timetable.restoreWeekRow(rowId);
+    if (restored) {
+      announce(`Restored row ${rowLabel}`);
+    }
+  }
+
+  async function handleHideRow(row: TimetableWeekRow, rowDisplayName: string): Promise<void> {
+    const originWeekStart = week?.weekStartDate ?? null;
+    const preservedCount = row.slots.reduce((sum, s) => sum + s.items.length, 0);
+    const hidden = await timetable.hideWeekRow(row.id);
+    if (
+      hidden &&
+      originWeekStart !== null &&
+      timetable.week?.weekStartDate === originWeekStart
+    ) {
+      const suffix =
+        preservedCount > 0
+          ? ` (${preservedCount} ${preservedCount === 1 ? 'item' : 'items'} preserved)`
+          : '';
+      announce(`Hid ${rowDisplayName}`);
+      showUndoToast(`Hid ${rowDisplayName}${suffix}`, async () => {
+        if (timetable.week?.weekStartDate !== originWeekStart) return;
+        await timetable.restoreWeekRow(row.id);
+      });
+    }
   }
 
   async function moveVisibleRow(rowIdx: number, delta: -1 | 1) {
@@ -171,10 +775,15 @@
     if (targetIdx < 0 || targetIdx >= visibleRows.length) {
       return;
     }
+    const movedRow = visibleRows[rowIdx];
     const reordered = visibleRows.map((row) => row.id);
     const [moved] = reordered.splice(rowIdx, 1);
     reordered.splice(targetIdx, 0, moved);
-    await timetable.reorderWeekRows(reordered);
+    const saved = await timetable.reorderWeekRows(reordered);
+    if (saved && movedRow) {
+      const label = movedRow.defaultLabel || formatTimeRange(movedRow.startTime, movedRow.endTime);
+      announce(`Moved row ${label} ${delta < 0 ? 'up' : 'down'}`);
+    }
   }
 
   async function handleSaveSchedule(input: SaveScheduleTemplateInput): Promise<boolean> {
@@ -186,37 +795,49 @@
   }
 </script>
 
+<svelte:window onkeydown={handleWorkspaceKeydown} />
+
 <div class="flex min-h-0 min-w-0 flex-1 flex-col bg-[#f5f6f8]">
+  <div
+    class="sr-only"
+    role="status"
+    aria-live="polite"
+    aria-atomic="true"
+    data-testid="timetable-live-announcer"
+  >
+    {liveAnnouncement}
+  </div>
   <!-- Timetable header -->
   <header
-    class="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-6"
+    class="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-slate-200 bg-white px-4 py-2 lg:px-6"
   >
-    <div class="flex min-w-0 items-center gap-3">
+    <div class="flex min-w-0 items-center gap-2 lg:gap-3">
       <span
         class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600"
       >
         <CalendarDays class="h-4 w-4" />
       </span>
-      <h1 class="text-base font-semibold tracking-tight text-slate-900">Timetable</h1>
+      <h1 class="text-sm font-semibold tracking-tight text-slate-900 xl:text-base">Timetable</h1>
 
       <div
         role="group"
         aria-label="Week navigation"
-        class="ml-1 inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5"
+        class="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5"
       >
         <button
           type="button"
           aria-label="Previous Week"
-          title="Previous Week"
+          title="Previous Week ([)"
           onclick={() => void timetable.goToPreviousWeek()}
-          class="rounded-md p-1.5 text-slate-600 transition hover:bg-white hover:text-slate-900 hover:shadow-2xs"
+          class="rounded-md p-1.5 text-slate-600 transition hover:bg-white hover:text-slate-900 hover:shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
         >
           <ChevronLeft class="h-4 w-4" />
         </button>
         <button
           type="button"
+          title="Today (T)"
           onclick={() => void timetable.goToToday()}
-          class="rounded-md px-2.5 py-1 text-xs font-semibold transition {timetable.isCurrentWeek
+          class="rounded-md px-2 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 xl:px-2.5 {timetable.isCurrentWeek
             ? 'bg-white text-emerald-700 shadow-2xs'
             : 'text-slate-700 hover:bg-white hover:text-slate-900'}"
         >
@@ -225,65 +846,235 @@
         <button
           type="button"
           aria-label="Next Week"
-          title="Next Week"
+          title="Next Week (])"
           onclick={() => void timetable.goToNextWeek()}
-          class="rounded-md p-1.5 text-slate-600 transition hover:bg-white hover:text-slate-900 hover:shadow-2xs"
+          class="rounded-md p-1.5 text-slate-600 transition hover:bg-white hover:text-slate-900 hover:shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
         >
           <ChevronRight class="h-4 w-4" />
         </button>
       </div>
 
-      <span
-        data-testid="timetable-week-range"
-        class="truncate text-sm font-medium text-slate-700"
-      >
-        {timetable.weekDateRangeLabel}
-      </span>
+      <div class="relative min-w-0">
+        <button
+          type="button"
+          data-testid="timetable-week-range"
+          aria-haspopup="dialog"
+          aria-expanded={weekJumpOpen}
+          data-popover-trigger="week-jump"
+          title="Jump to any week"
+          onclick={() => {
+            const wasOpen = weekJumpOpen;
+            closeAllPopovers();
+            weekJumpOpen = !wasOpen;
+          }}
+          class="inline-flex max-w-full items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 xl:text-sm {weekJumpOpen
+            ? 'bg-slate-100 text-slate-900'
+            : ''}"
+        >
+          <span class="truncate">{timetable.weekDateRangeLabel}</span>
+          <ChevronDown
+            class="h-3.5 w-3.5 shrink-0 text-slate-500 transition-transform {weekJumpOpen
+              ? 'rotate-180'
+              : ''}"
+            aria-hidden="true"
+          />
+        </button>
+
+        {#if weekJumpOpen}
+          <div
+            use:portalPopover={{ triggerKey: 'week-jump' }}
+            use:popoverDismiss={{
+              onClose: () => {
+                weekJumpOpen = false;
+              },
+              triggerKey: 'week-jump',
+            }}
+            use:focusTrap={{ trap: false }}
+            role="dialog"
+            aria-label="Jump to week"
+            data-testid="week-jump-popover"
+            class="fixed z-50 w-64 rounded-xl border border-slate-200 bg-white p-3 shadow-xl ring-1 ring-slate-900/5"
+          >
+            <div class="flex items-center justify-between gap-2 pb-2">
+              <span class="text-xs font-semibold text-slate-900">Jump to week</span>
+              <button
+                type="button"
+                aria-label="Close week picker"
+                onclick={() => (weekJumpOpen = false)}
+                class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
+              >
+                <X class="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <label class="block">
+              <span class="mb-1 block text-[11px] font-medium text-slate-600">Pick any date</span>
+              <input
+                type="date"
+                data-autofocus
+                aria-label="Jump to date"
+                value={timetable.displayedWeekStart}
+                onchange={(event) => {
+                  const picked = (event.currentTarget as HTMLInputElement).value;
+                  if (picked) {
+                    weekJumpOpen = false;
+                    void timetable.goToWeek(picked);
+                  }
+                }}
+                class="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/40"
+              />
+            </label>
+
+            <div class="mt-2.5 grid grid-cols-2 gap-1.5 border-t border-slate-100 pt-2.5">
+              {#each weekJumpPresets as preset (preset.label)}
+                {@const isActivePreset = timetable.displayedWeekStart === preset.weekStart}
+                <button
+                  type="button"
+                  onclick={() => {
+                    weekJumpOpen = false;
+                    void timetable.goToWeek(preset.weekStart);
+                  }}
+                  class="rounded-lg border px-2 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {isActivePreset
+                    ? 'border-emerald-200 bg-emerald-50 font-semibold text-emerald-800'
+                    : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'}"
+                >
+                  {preset.label}
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+      </div>
+
+      {#if showWeekendNextWeekCue}
+        <button
+          type="button"
+          data-testid="weekend-next-week-cue"
+          onclick={() => void timetable.goToNextWeek()}
+          class="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800 transition hover:border-emerald-300 hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
+        >
+          Weekend · Next Week →
+        </button>
+      {/if}
     </div>
 
-    <div class="flex shrink-0 items-center gap-2">
-      {#if week && !showFirstRunSetup}
-        <TimetableExportBar section="controls" />
-      {/if}
+    <div class="flex shrink-0 items-center gap-1.5 xl:gap-2">
+      <div class="relative">
+        <button
+          type="button"
+          aria-label={timetable.isCopyingPreviousWeek
+            ? 'Copying from previous week'
+            : 'Copy from previous week'}
+          aria-haspopup={activeWeekHasContent ? 'dialog' : undefined}
+          aria-expanded={activeWeekHasContent ? copyConfirmOpen : undefined}
+          data-popover-trigger="copy-prev-week"
+          disabled={!timetable.previousWeekHasContent || timetable.isCopyingPreviousWeek}
+          title={timetable.previousWeekHasContent
+            ? 'Copy scheduled items, Slot notes, and Unscheduled Tray items from the previous week'
+            : 'Previous week has no scheduled items, Slot notes, or Unscheduled Tray items to copy'}
+          onclick={() => {
+            if (!activeWeekHasContent) {
+              closeAllPopovers();
+              void handleCopyFromPreviousWeek();
+              return;
+            }
+            const wasOpen = copyConfirmOpen;
+            closeAllPopovers();
+            copyConfirmOpen = !wasOpen;
+          }}
+          class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 disabled:cursor-not-allowed disabled:opacity-50 xl:px-3"
+        >
+          <Copy class="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+          {#if timetable.isCopyingPreviousWeek}
+            <span>Copying…</span>
+          {:else}
+            <span class="xl:hidden">Copy prev</span>
+            <span class="hidden xl:inline">Copy from previous week</span>
+          {/if}
+        </button>
 
-      <button
-        type="button"
-        disabled={!timetable.previousWeekHasContent || timetable.isCopyingPreviousWeek}
-        title={timetable.previousWeekHasContent
-          ? 'Copy scheduled items, Slot notes, and Unscheduled Tray items from the previous week'
-          : 'Previous week has no scheduled items, Slot notes, or Unscheduled Tray items to copy'}
-        onclick={() => {
-          closeAllPopovers();
-          void timetable.copyFromPreviousWeek();
-        }}
-        class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-      >
-        <Copy class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-        <span>{timetable.isCopyingPreviousWeek ? 'Copying…' : 'Copy from previous week'}</span>
-      </button>
+        {#if copyConfirmOpen}
+          <div
+            use:portalPopover={{ triggerKey: 'copy-prev-week', preferAlignRight: true }}
+            use:popoverDismiss={{
+              onClose: () => {
+                copyConfirmOpen = false;
+              },
+              triggerKey: 'copy-prev-week',
+            }}
+            use:focusTrap={{ trap: false }}
+            role="dialog"
+            aria-label="Confirm copy from previous week"
+            data-testid="copy-week-confirm-popover"
+            class="fixed z-50 w-72 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xl ring-1 ring-slate-900/5"
+          >
+            <div class="flex items-start justify-between gap-2">
+              <div class="flex items-center gap-1.5">
+                <Copy class="h-3.5 w-3.5 shrink-0 text-slate-600" aria-hidden="true" />
+                <span class="text-xs font-semibold text-slate-900">Copy from previous week?</span>
+              </div>
+              <button
+                type="button"
+                aria-label="Close confirmation"
+                onclick={() => (copyConfirmOpen = false)}
+                class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X class="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <p class="mt-2 text-xs leading-relaxed text-slate-600">
+              This week already has scheduled items or notes. Items and Slot notes from the previous
+              week will be added alongside existing ones without overwriting them.
+            </p>
+            <div class="mt-3 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onclick={() => (copyConfirmOpen = false)}
+                class="rounded-lg px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-100"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={timetable.isCopyingPreviousWeek}
+                onclick={() => {
+                  copyConfirmOpen = false;
+                  void handleCopyFromPreviousWeek();
+                }}
+                class="rounded-lg bg-slate-900 px-3 py-1 text-xs font-semibold text-white transition hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 disabled:opacity-50"
+              >
+                Copy Previous Week
+              </button>
+            </div>
+          </div>
+        {/if}
+      </div>
 
       {#if week && !showFirstRunSetup}
         <button
           type="button"
-          aria-pressed={timetable.libraryDrawerOpen}
           aria-expanded={timetable.libraryDrawerOpen}
+          aria-controls="timetable-vault-drawer"
+          title="Toggle Vault drawer (⌘L)"
           onclick={() => timetable.toggleLibraryDrawer()}
-          class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-2xs transition {timetable.libraryDrawerOpen
+          class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-2xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 xl:px-3 {timetable.libraryDrawerOpen
             ? 'border-slate-900 bg-slate-900 text-white hover:bg-slate-800'
             : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'}"
         >
-          <Library class="h-3.5 w-3.5 {timetable.libraryDrawerOpen ? 'text-emerald-400' : 'text-slate-500'}" />
-          <span>Library</span>
+          <Library class="h-3.5 w-3.5 shrink-0 {timetable.libraryDrawerOpen ? 'text-emerald-400' : 'text-slate-500'}" />
+          <span>Vault</span>
         </button>
       {/if}
 
       <button
         type="button"
+        aria-label="Edit Schedule Template"
         onclick={() => timetable.openScheduleModal()}
-        class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
+        class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 xl:px-3"
       >
-        <SlidersHorizontal class="h-3.5 w-3.5 text-slate-500" />
-        <span>Edit Schedule</span>
+        <CalendarCog class="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+        <span class="xl:hidden">Schedule Template</span>
+        <span class="hidden xl:inline">Edit Schedule Template</span>
       </button>
     </div>
   </header>
@@ -291,22 +1082,27 @@
   <!-- Inline week title / note bar + week-level controls -->
   {#if week}
     <div
-      class="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200/80 bg-white/80 px-6 py-2"
+      class="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200/80 bg-white/80 px-4 py-2 lg:px-6"
     >
       <div class="flex min-w-0 flex-1 items-center gap-2.5">
-        <StickyNote class="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+        <StickyNote class="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
         <input
           type="text"
           aria-label="Week title or note"
           placeholder="Add week title or note (e.g. Christmas Week, Parent Visit Thursday)…"
           bind:value={noteDraft}
-          onblur={() => void commitWeekNote()}
+          onfocus={() => (isWeekNoteFocused = true)}
+          oninput={() => (weekNoteDirty = true)}
+          onblur={() => {
+            isWeekNoteFocused = false;
+            void commitWeekNote();
+          }}
           onkeydown={handleNoteKeydown}
           disabled={timetable.isSavingWeekNote}
-          class="w-full max-w-xl rounded-md border border-transparent bg-transparent px-2 py-1 text-xs font-medium text-slate-800 placeholder:text-slate-400 transition hover:border-slate-200 hover:bg-slate-50/80 focus:border-slate-300 focus:bg-white focus:outline-none"
+          class="w-full max-w-xl rounded-md border border-transparent bg-transparent px-2 py-1 text-xs font-medium text-slate-800 placeholder:text-slate-500 transition hover:border-slate-200 hover:bg-slate-50/80 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/40"
         />
         {#if timetable.isSavingWeekNote}
-          <span class="text-[11px] text-slate-400">Saving…</span>
+          <span class="text-[11px] text-slate-500">Saving…</span>
         {/if}
       </div>
 
@@ -314,6 +1110,7 @@
         <div class="relative shrink-0">
           <button
             type="button"
+            aria-haspopup="dialog"
             aria-expanded={extraDayMenuOpen}
             data-popover-trigger="extra-day"
             onclick={() => {
@@ -321,53 +1118,73 @@
               closeAllPopovers();
               extraDayMenuOpen = !wasOpen;
             }}
-            class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-indigo-300 hover:bg-indigo-50/50 hover:text-indigo-700"
+            class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-sky-300 hover:bg-sky-50/70 hover:text-sky-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
           >
-            <CalendarPlus class="h-3.5 w-3.5 text-indigo-500" aria-hidden="true" />
-            <span>+ Extra Day</span>
+            <CalendarPlus class="h-3.5 w-3.5 text-sky-700" aria-hidden="true" />
+            <span>Extra Day</span>
           </button>
 
           {#if extraDayMenuOpen}
             <TimetableExtraDayPopover
               weekStartDate={week.weekStartDate}
               days={week.days}
-              onToggleExtraDay={async (weekday, enabled) => {
-                await timetable.toggleExtraDay(weekday, enabled);
-              }}
+              onToggleExtraDay={(weekday, enabled) => timetable.toggleExtraDay(weekday, enabled)}
               onClose={() => (extraDayMenuOpen = false)}
             />
           {/if}
         </div>
       {/if}
     </div>
-    <TimetableExportBar section="banners" />
   {/if}
 
-  {#if week && timetable.templateDiffers}
+  {#if showTemplateDiffersBanner}
     <div
       role="status"
       data-testid="template-differs-banner"
-      class="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-amber-200 bg-amber-50/90 px-6 py-2 text-xs text-amber-950"
+      class="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-amber-200 bg-amber-50/90 px-4 py-2 text-xs text-amber-950 lg:px-6"
     >
-      <div class="flex min-w-0 items-center gap-2">
-        <span class="font-semibold text-amber-900">Schedule changed</span>
-        <span class="text-amber-800">
-          This week uses an earlier Schedule Template snapshot. Applying updates matching rows and
-          moves any removed-row items safely to the Unscheduled Tray.
-        </span>
+      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+        <span class="font-semibold text-amber-900">Schedule Template changed</span>
+        {#if templateDiffSummary}
+          <span data-testid="template-diff-preview" class="text-amber-800">
+            {templateDiffSummary}.
+          </span>
+        {:else}
+          <span class="text-amber-800">
+            This week uses an earlier Schedule Template snapshot. Applying updates matching rows and
+            moves any removed-row items safely to the Unscheduled Tray.
+          </span>
+        {/if}
       </div>
-      <button
-        type="button"
-        disabled={timetable.isApplyingTemplate}
-        onclick={() => {
-          closeAllPopovers();
-          void timetable.applyCurrentSchedule();
-        }}
-        class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1 text-xs font-semibold text-amber-900 shadow-2xs transition hover:border-amber-400 hover:bg-amber-100/70 disabled:opacity-60"
-      >
-        <RefreshCw class="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
-        <span>{timetable.isApplyingTemplate ? 'Applying…' : 'Apply current schedule'}</span>
-      </button>
+      <div class="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          aria-label="Dismiss Schedule Template notice for this week"
+          onclick={() => {
+            if (templateBannerKey) {
+              dismissedTemplateBannerKeys = {
+                ...dismissedTemplateBannerKeys,
+                [templateBannerKey]: true,
+              };
+            }
+          }}
+          class="inline-flex shrink-0 items-center rounded-lg px-2.5 py-1 text-xs font-medium text-amber-900 transition hover:bg-amber-100/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
+        >
+          Keep as is
+        </button>
+        <button
+          type="button"
+          disabled={timetable.isApplyingTemplate}
+          onclick={() => {
+            closeAllPopovers();
+            void timetable.applyCurrentSchedule();
+          }}
+          class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1 text-xs font-semibold text-amber-900 shadow-2xs transition hover:border-amber-400 hover:bg-amber-100/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 disabled:opacity-60"
+        >
+          <RefreshCw class="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
+          <span>{timetable.isApplyingTemplate ? 'Applying…' : 'Apply Schedule Template'}</span>
+        </button>
+      </div>
     </div>
   {/if}
 
@@ -387,12 +1204,62 @@
     </div>
   {/if}
 
-  <!-- Workspace body + collapsible Library drawer -->
-  <div class="flex min-h-0 flex-1 overflow-hidden">
-    <div class="min-h-0 min-w-0 flex-1 overflow-auto p-6">
+  {#if timetable.isLoadingWeek}
+    <div
+      data-testid="timetable-week-loading"
+      role="progressbar"
+      aria-label="Loading week"
+      class="h-0.5 w-full shrink-0 overflow-hidden bg-emerald-100"
+    >
+      <div
+        class="h-full w-1/3 animate-pulse bg-emerald-500 motion-reduce:animate-none"
+      ></div>
+    </div>
+  {/if}
+
+  <!-- Workspace body + collapsible Vault drawer -->
+  <div class="relative flex min-h-0 flex-1 overflow-hidden">
+    <div class="min-h-0 min-w-0 flex-1 overflow-auto p-4 lg:p-6">
       {#if !week}
-        <div class="flex h-full items-center justify-center text-sm text-slate-400">
-          Loading Timetable…
+        <div
+          role="status"
+          aria-label="Loading Timetable"
+          data-testid="timetable-skeleton"
+          class="min-w-[680px] rounded-2xl border border-slate-200 bg-white shadow-2xs animate-pulse motion-reduce:animate-none"
+        >
+          <div
+            class="grid rounded-t-2xl border-b border-slate-200 bg-slate-50/90"
+            style:grid-template-columns="116px repeat(5, minmax(130px, 1fr))"
+          >
+            <div class="border-r border-slate-200 px-3.5 py-3">
+              <div class="h-3 w-10 rounded bg-slate-200/80"></div>
+            </div>
+            {#each [0, 1, 2, 3, 4] as col (col)}
+              <div class="space-y-1.5 border-r border-slate-200 px-3 py-2.5 last:border-r-0">
+                <div class="h-3.5 w-16 rounded bg-slate-200/80"></div>
+                <div class="h-2.5 w-12 rounded bg-slate-200/60"></div>
+              </div>
+            {/each}
+          </div>
+          <div class="divide-y divide-slate-200">
+            {#each [0, 1, 2, 3] as rowIdx (rowIdx)}
+              <div
+                class="grid"
+                style:grid-template-columns="116px repeat(5, minmax(130px, 1fr))"
+              >
+                <div class="space-y-1.5 border-r border-slate-200 bg-slate-50/40 px-3 py-3">
+                  <div class="h-3 w-16 rounded bg-slate-200/80"></div>
+                  <div class="h-2.5 w-12 rounded bg-slate-200/60"></div>
+                </div>
+                {#each [0, 1, 2, 3, 4] as col (col)}
+                  <div class="min-h-[92px] space-y-2 border-r border-slate-200 px-2.5 py-2.5 last:border-r-0">
+                    <div class="h-3 w-20 rounded bg-slate-200/70"></div>
+                    <div class="h-7 w-full rounded-lg bg-slate-100"></div>
+                  </div>
+                {/each}
+              </div>
+            {/each}
+          </div>
         </div>
       {:else if showFirstRunSetup}
         <!-- Calm first-run setup state -->
@@ -413,6 +1280,14 @@
             start from an editable kindergarten schedule in one click.
           </p>
 
+          <p
+            data-testid="starter-schedule-preview"
+            class="mt-3 rounded-lg bg-slate-50 px-3.5 py-2 text-xs leading-relaxed text-slate-600"
+          >
+            Mon–Fri · 6 rows: Circle Time, Morning Lesson, IB / P.E. / Music / Art, Lunch, Nap, Story
+            &amp; Play
+          </p>
+
           <div class="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
@@ -429,8 +1304,8 @@
               onclick={() => timetable.openScheduleModal()}
               class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
             >
-              <SlidersHorizontal class="h-3.5 w-3.5 text-slate-500" />
-              <span>Edit Schedule</span>
+              <CalendarCog class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+              <span>Edit Schedule Template</span>
             </button>
           </div>
         </div>
@@ -438,14 +1313,16 @@
         <!-- Weekly grid -->
         <div
           data-testid="timetable-grid"
-          class="min-w-[680px] rounded-2xl border border-slate-200 bg-white shadow-2xs"
+          class="min-w-[680px] rounded-2xl border border-slate-200 bg-white shadow-2xs transition-opacity duration-150 {timetable.isLoadingWeek
+            ? 'opacity-65'
+            : 'opacity-100'}"
         >
           <div
             class="grid rounded-t-2xl border-b border-slate-200 bg-slate-50/90"
             style:grid-template-columns="116px repeat({week.days.length}, minmax(130px, 1fr))"
           >
             <div
-              class="flex items-center rounded-tl-2xl border-r border-slate-200 px-3.5 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400"
+              class="flex items-center rounded-tl-2xl border-r border-slate-200 px-3.5 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500"
             >
               Time
             </div>
@@ -478,7 +1355,7 @@
                       </span>
                       {#if day.isExtraDay}
                         <span
-                          class="rounded bg-indigo-100 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-indigo-700"
+                          class="rounded bg-sky-100 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-sky-800"
                         >
                           Extra
                         </span>
@@ -486,10 +1363,10 @@
                     </div>
                     <div
                       class="text-[11px] {day.isDayOff
-                        ? 'text-slate-400'
+                        ? 'text-slate-600'
                         : isToday
-                          ? 'font-medium text-emerald-600'
-                          : 'text-slate-500'}"
+                          ? 'font-medium text-emerald-700'
+                          : 'text-slate-600'}"
                     >
                       {formatDayHeaderDate(day.date)}
                     </div>
@@ -498,7 +1375,7 @@
                   <div class="flex shrink-0 items-center gap-1">
                     {#if isToday}
                       <span
-                        class="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white"
+                        class="rounded-full bg-emerald-700 px-2 py-0.5 text-[11px] font-semibold text-white"
                       >
                         Today
                       </span>
@@ -506,6 +1383,7 @@
                     <button
                       type="button"
                       aria-label="Day Off settings for {meta.longLabel}"
+                      aria-haspopup="dialog"
                       aria-expanded={openDayOffWeekday === day.weekday}
                       data-popover-trigger="day-off:{day.weekday}"
                       title={day.isDayOff ? 'Edit Day Off' : 'Mark Day Off'}
@@ -514,9 +1392,9 @@
                         closeAllPopovers();
                         openDayOffWeekday = wasOpen ? null : day.weekday;
                       }}
-                      class="flex h-6 w-6 items-center justify-center rounded-md transition {day.isDayOff
+                      class="flex h-6 w-6 items-center justify-center rounded-md transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {day.isDayOff
                         ? 'bg-amber-100 text-amber-800 hover:bg-amber-200/80'
-                        : 'text-slate-400 hover:bg-slate-200/60 hover:text-slate-700'}"
+                        : 'text-slate-500 hover:bg-slate-200/60 hover:text-slate-700'}"
                     >
                       <CalendarOff class="h-3.5 w-3.5" />
                     </button>
@@ -526,6 +1404,8 @@
                 {#if day.isDayOff}
                   <button
                     type="button"
+                    aria-haspopup="dialog"
+                    aria-expanded={openDayOffWeekday === day.weekday}
                     data-testid="day-off-banner"
                     data-popover-trigger="day-off:{day.weekday}"
                     onclick={() => {
@@ -533,9 +1413,12 @@
                       closeAllPopovers();
                       openDayOffWeekday = wasOpen ? null : day.weekday;
                     }}
-                    class="flex w-full items-center gap-1 rounded-md border border-amber-200/90 bg-amber-100/80 px-2 py-0.5 text-left text-[10px] font-semibold text-amber-900 transition hover:bg-amber-100"
+                    class="flex w-full items-center gap-1 rounded-md border border-amber-200/90 bg-amber-100/80 px-2 py-0.5 text-left text-[11px] font-semibold text-amber-900 transition hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
                   >
-                    <span class="truncate">
+                    <span
+                      class="truncate"
+                      title={day.dayOffReason ? `Day Off · ${day.dayOffReason}` : 'Day Off'}
+                    >
                       {day.dayOffReason ? `Day Off · ${day.dayOffReason}` : 'Day Off'}
                     </span>
                   </button>
@@ -544,14 +1427,10 @@
                 {#if openDayOffWeekday === day.weekday}
                   <TimetableDayOffPopover
                     {day}
-                    alignRight={week.days.length > 2 && dayIdx >= week.days.length - 1}
-                    onSave={async (isDayOff, reason) => {
-                      await timetable.setDayOff(day.weekday, isDayOff, reason);
-                    }}
+                    alignRight={week.days.length > 1 && dayIdx >= week.days.length - 1}
+                    onSave={(isDayOff, reason) => handleSetDayOff(day.weekday, isDayOff, reason)}
                     onRemoveExtraDay={day.isExtraDay
-                      ? async () => {
-                          await timetable.toggleExtraDay(day.weekday, false);
-                        }
+                      ? () => timetable.toggleExtraDay(day.weekday, false)
                       : undefined}
                     onClose={() => {
                       if (openDayOffWeekday === day.weekday) {
@@ -566,92 +1445,161 @@
 
           <div class="divide-y divide-slate-200">
             {#if visibleRows.length === 0 && hiddenRows.length > 0}
-              <div class="px-6 py-10 text-center text-xs text-slate-400">
+              <div class="px-6 py-10 text-center text-xs text-slate-500">
                 All daily rows are hidden for this week. Restore a hidden row below or add a new row.
               </div>
             {/if}
-            {#each visibleRows as row, rowIdx (row.id)}
+            {#each visibleRows as row, rowIdx (row.sourceTemplateRowId ?? row.id)}
+              {@const rowStableKey = row.sourceTemplateRowId ?? row.id}
+              {@const compactRow = isCompactQuietRow(row)}
               {@const rowDisplayName = row.defaultLabel
                 ? `${formatTimeRange(row.startTime, row.endTime)} ${row.defaultLabel}`
                 : formatTimeRange(row.startTime, row.endTime)}
               <div
                 data-testid="timetable-row"
                 data-row-id={row.id}
+                data-compact-row={compactRow ? 'true' : 'false'}
                 class="grid"
                 style:grid-template-columns="116px repeat({week.days.length}, minmax(130px, 1fr))"
               >
                 <!-- Time rail -->
                 <div
                   data-testid="timetable-row-rail"
-                  class="relative flex flex-col justify-between gap-2 border-r border-slate-200 bg-slate-50/40 px-3 py-2.5"
+                  class="group/row relative flex border-r border-slate-200 transition-colors {compactRow
+                    ? 'flex-row items-center justify-between gap-1 bg-slate-50/80 px-3 py-1.5'
+                    : 'flex-col justify-between gap-2 bg-slate-50/40 px-3 py-2.5'}"
                 >
                   <div class="min-w-0">
-                    <div class="text-xs font-semibold tabular-nums text-slate-800">
+                    <div
+                      class="tabular-nums font-semibold {compactRow
+                        ? 'text-[11px] leading-tight text-slate-600'
+                        : 'text-xs text-slate-800'}"
+                    >
                       {formatTimeRange(row.startTime, row.endTime)}
                     </div>
                     {#if row.defaultLabel}
-                      <div class="mt-0.5 truncate text-[11px] text-slate-500" title={row.defaultLabel}>
+                      <div
+                        class="truncate {compactRow
+                          ? 'text-[11px] leading-tight text-slate-600'
+                          : 'mt-0.5 text-[11px] text-slate-600'}"
+                        title={row.defaultLabel}
+                      >
                         {row.defaultLabel}
                       </div>
                     {/if}
                     {#if row.sourceTemplateRowId === null}
                       <span
-                        class="mt-1 inline-block rounded bg-indigo-50 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-indigo-600"
+                        class="mt-1 inline-block rounded bg-slate-200/80 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-slate-700"
                       >
                         Week only
                       </span>
                     {/if}
                   </div>
 
-                  <div class="flex items-center gap-0.5">
+                  <div class="flex shrink-0 items-center">
                     <button
                       type="button"
-                      aria-label="Edit row {rowDisplayName}"
-                      data-popover-trigger="week-row:{row.id}"
-                      title="Edit row for this week"
+                      aria-label="Row actions for {rowDisplayName}"
+                      aria-haspopup="menu"
+                      aria-expanded={openRowMenuId === row.id}
+                      data-popover-trigger="row-menu:{row.id}"
+                      title="Row actions"
                       onclick={() => {
-                        const wasOpen = editingRowId === row.id;
+                        const wasOpen = openRowMenuId === row.id;
+                        const wasEditing = editingRowId === row.id;
                         closeAllPopovers();
-                        editingRowId = wasOpen ? null : row.id;
+                        if (!wasOpen && !wasEditing) {
+                          openRowMenuId = row.id;
+                        }
                       }}
-                      class="flex h-5 w-5 items-center justify-center rounded text-slate-400 transition hover:bg-slate-200/70 hover:text-slate-700"
+                      class="flex h-6 w-6 items-center justify-center rounded-md transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {openRowMenuId ===
+                        row.id || editingRowId === row.id
+                        ? 'bg-slate-200/80 text-slate-800 opacity-100'
+                        : 'text-slate-500 opacity-70 hover:bg-slate-200/70 hover:text-slate-800 group-hover/row:opacity-100 group-focus-within/row:opacity-100 focus-visible:opacity-100'}"
                     >
-                      <Pencil class="h-3 w-3" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Move row {rowDisplayName} up"
-                      title="Move row up"
-                      disabled={rowIdx === 0}
-                      onclick={() => void moveVisibleRow(rowIdx, -1)}
-                      class="flex h-5 w-5 items-center justify-center rounded text-slate-400 transition hover:bg-slate-200/70 hover:text-slate-700 disabled:opacity-30"
-                    >
-                      <ArrowUp class="h-3 w-3" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Move row {rowDisplayName} down"
-                      title="Move row down"
-                      disabled={rowIdx === visibleRows.length - 1}
-                      onclick={() => void moveVisibleRow(rowIdx, 1)}
-                      class="flex h-5 w-5 items-center justify-center rounded text-slate-400 transition hover:bg-slate-200/70 hover:text-slate-700 disabled:opacity-30"
-                    >
-                      <ArrowDown class="h-3 w-3" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Hide row {rowDisplayName}"
-                      title="Hide row for this week (preserves items and notes)"
-                      onclick={() => void timetable.hideWeekRow(row.id)}
-                      class="flex h-5 w-5 items-center justify-center rounded text-slate-400 transition hover:bg-amber-100 hover:text-amber-800"
-                    >
-                      <EyeOff class="h-3 w-3" />
+                      <MoreHorizontal class="h-4 w-4" aria-hidden="true" />
                     </button>
                   </div>
+
+                  {#if openRowMenuId === row.id}
+                    <div
+                      use:portalPopover={{ triggerKey: `row-menu:${row.id}` }}
+                      use:popoverDismiss={{
+                        onClose: () => {
+                          if (openRowMenuId === row.id) {
+                            openRowMenuId = null;
+                          }
+                        },
+                        triggerKey: `row-menu:${row.id}`,
+                      }}
+                      use:focusTrap={{ trap: false }}
+                      role="menu"
+                      aria-label="Row actions for {rowDisplayName}"
+                      data-testid="row-actions-menu"
+                      class="fixed z-50 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl ring-1 ring-slate-900/5"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        aria-label="Edit row {rowDisplayName}"
+                        onclick={() => {
+                          openRowMenuId = null;
+                          editingRowId = row.id;
+                        }}
+                        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 focus-visible:bg-slate-100 focus-visible:outline-none"
+                      >
+                        <Pencil class="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+                        <span>Edit row</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        aria-label="Move row {rowDisplayName} up"
+                        disabled={rowIdx === 0}
+                        onclick={() => {
+                          openRowMenuId = null;
+                          void moveVisibleRow(rowIdx, -1);
+                        }}
+                        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 focus-visible:bg-slate-100 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <ArrowUp class="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+                        <span>Move up</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        aria-label="Move row {rowDisplayName} down"
+                        disabled={rowIdx === visibleRows.length - 1}
+                        onclick={() => {
+                          openRowMenuId = null;
+                          void moveVisibleRow(rowIdx, 1);
+                        }}
+                        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 focus-visible:bg-slate-100 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <ArrowDown class="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+                        <span>Move down</span>
+                      </button>
+                      <div role="separator" class="my-1 border-t border-slate-100"></div>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        aria-label="Hide row {rowDisplayName}"
+                        onclick={() => {
+                          openRowMenuId = null;
+                          void handleHideRow(row, rowDisplayName);
+                        }}
+                        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 focus-visible:bg-slate-100 focus-visible:outline-none"
+                      >
+                        <EyeOff class="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+                        <span>Hide row for this week</span>
+                      </button>
+                    </div>
+                  {/if}
 
                   {#if editingRowId === row.id}
                     <TimetableWeekRowPopover
                       {row}
+                      triggerKey="row-menu:{row.id}"
                       onSave={async (input) => timetable.upsertWeekRow(input)}
                       onClose={() => {
                         if (editingRowId === row.id) {
@@ -665,16 +1613,19 @@
                 <!-- Day Slots -->
                 {#each week.days as day, dayIdx (day.weekday)}
                   {@const slot = findSlotForDay(row.slots, day.weekday)}
-                  {@const slotKey = `slot:${row.id}:${day.weekday}`}
+                  {@const slotKey = `slot:${rowStableKey}:${day.weekday}`}
                   <TimetableSlotCard
                     {row}
                     {day}
                     {slot}
+                    themes={vaultStore.themes}
                     {themesById}
                     {dnd}
+                    {availableSlots}
                     isPickerOpen={openPickerKey === slotKey}
                     isOverrideOpen={openSlotOverrideKey === slotKey}
-                    alignPickerRight={week.days.length > 2 && dayIdx >= week.days.length - 1}
+                    isCompactRow={compactRow}
+                    alignPickerRight={week.days.length > 1 && dayIdx >= week.days.length - 1}
                     onOpenPicker={() => {
                       closeAllPopovers();
                       openPickerKey = slotKey;
@@ -693,16 +1644,13 @@
                         openSlotOverrideKey = null;
                       }
                     }}
-                    onAddItem={async (itemKind, itemId) => {
-                      await timetable.addSlotItem(row.id, day.weekday, itemKind, itemId);
-                    }}
-                    onRemoveItem={async (placementId) => {
-                      await timetable.removePlacement(placementId);
-                    }}
+                    onAddItem={(itemKind, itemId) =>
+                      handleAddSlotItem(row.id, day.weekday, itemKind, itemId)}
+                    onRemoveItem={(placementId) =>
+                      handleRemoveSlotItem(row.id, day.weekday, slot, placementId)}
+                    onMoveItem={handleMovePlacement}
                     onInspectItem={handleInspectItem}
-                    onSaveNote={async (note) => {
-                      await timetable.setSlotFreeformNote(row.id, day.weekday, note);
-                    }}
+                    onSaveNote={(note) => timetable.setSlotFreeformNote(row.id, day.weekday, note)}
                     onSaveOverrides={async (overrides) => {
                       return timetable.updateSlotOverrides(row.id, day.weekday, overrides);
                     }}
@@ -713,13 +1661,14 @@
             {/each}
           </div>
 
-          <!-- Week-only row footer: + Add Row & compact Hidden Rows restore controls -->
+          <!-- Week-only row footer: Add Row & compact Hidden Rows restore controls -->
           <div
             class="flex flex-wrap items-center justify-between gap-2 rounded-b-2xl border-t border-slate-200 bg-slate-50/70 px-3.5 py-2"
           >
             <div class="relative">
               <button
                 type="button"
+                aria-haspopup="dialog"
                 aria-expanded={addRowPopoverOpen}
                 data-popover-trigger="week-row:new"
                 onclick={() => {
@@ -727,10 +1676,10 @@
                   closeAllPopovers();
                   addRowPopoverOpen = !wasOpen;
                 }}
-                class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
+                class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
               >
                 <Plus class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                <span>+ Add Row</span>
+                <span>Add Row</span>
               </button>
 
               {#if addRowPopoverOpen}
@@ -747,8 +1696,8 @@
                 data-testid="hidden-rows-bar"
                 class="flex flex-wrap items-center gap-1.5 text-xs"
               >
-                <span class="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500">
-                  <EyeOff class="h-3 w-3 text-slate-400" aria-hidden="true" />
+                <span class="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600">
+                  <EyeOff class="h-3 w-3 text-slate-500" aria-hidden="true" />
                   <span>Hidden ({hiddenRows.length}):</span>
                 </span>
                 {#each hiddenRows as hiddenRow (hiddenRow.id)}
@@ -762,8 +1711,8 @@
                     <button
                       type="button"
                       aria-label="Restore row {hiddenLabel}"
-                      onclick={() => void timetable.restoreWeekRow(hiddenRow.id)}
-                      class="inline-flex items-center gap-0.5 font-semibold text-emerald-700 transition hover:text-emerald-900"
+                      onclick={() => void handleRestoreRow(hiddenRow.id, hiddenLabel)}
+                      class="inline-flex items-center gap-0.5 rounded font-semibold text-emerald-700 transition hover:text-emerald-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
                     >
                       <Eye class="h-3 w-3" aria-hidden="true" />
                       <span>Restore</span>
@@ -778,8 +1727,10 @@
         <!-- Per-week Unscheduled Tray -->
         <TimetableUnscheduledTray
           items={week.unscheduledItems}
+          themes={vaultStore.themes}
           {themesById}
           {dnd}
+          {availableSlots}
           isPickerOpen={openPickerKey === 'unscheduled'}
           onOpenPicker={() => {
             closeAllPopovers();
@@ -790,12 +1741,9 @@
               openPickerKey = null;
             }
           }}
-          onAddItem={async (itemKind, itemId) => {
-            await timetable.addUnscheduledItem(itemKind, itemId);
-          }}
-          onRemoveItem={async (placementId) => {
-            await timetable.removePlacement(placementId);
-          }}
+          onAddItem={(itemKind, itemId) => handleAddUnscheduledItem(itemKind, itemId)}
+          onRemoveItem={(placementId) => handleRemoveUnscheduledItem(placementId)}
+          onMoveItem={handleMovePlacement}
           onInspectItem={handleInspectItem}
           queryLibraryItems={(input) => timetable.queryLibraryItems(input)}
         />
@@ -808,15 +1756,85 @@
         tags={vaultStore.tags}
         {themesById}
         {dnd}
+        {availableSlots}
+        {scheduledDaysByItemKey}
         refreshKey={timetable.snapshotRevision}
         queryLibraryItems={(input) => timetable.queryLibraryItems(input)}
+        onInspectItem={handleInspectItem}
         onAddToUnscheduledTray={async (itemKind, itemId) => {
-          await timetable.addUnscheduledItem(itemKind, itemId);
+          await handleAddUnscheduledItem(itemKind, itemId);
+        }}
+        onAddToSlot={async (weekRowId, weekday, itemKind, itemId) => {
+          await handleAddSlotItem(weekRowId, weekday, itemKind, itemId);
         }}
         onClose={() => timetable.closeLibraryDrawer()}
       />
     {/if}
+    {#if undoToast || externalSyncToastVisible}
+      <div
+        class="pointer-events-none absolute bottom-4 left-1/2 z-40 flex -translate-x-1/2 flex-col items-center gap-2"
+      >
+        {#if externalSyncToastVisible}
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="timetable-external-sync-toast"
+            class="pointer-events-auto flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-950/95 px-3.5 py-2 text-xs font-medium text-emerald-50 shadow-lg"
+          >
+            <RefreshCw class="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+            <span>Timetable updated externally</span>
+            <button
+              type="button"
+              aria-label="Dismiss external update notice"
+              onclick={clearExternalSyncToast}
+              class="rounded-md p-0.5 text-emerald-300 transition hover:bg-white/10 hover:text-white"
+            >
+              <X class="h-3.5 w-3.5" />
+            </button>
+          </div>
+        {/if}
+
+        {#if undoToast}
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="timetable-undo-toast"
+            class="pointer-events-auto flex max-w-md items-center gap-3 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-white shadow-lg"
+          >
+            <span class="truncate">{undoToast.message}</span>
+            <button
+              type="button"
+              disabled={undoInProgress}
+              onclick={() => void handleUndoClick()}
+              class="inline-flex shrink-0 items-center gap-1 rounded-md bg-white/15 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-white/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 disabled:opacity-50"
+            >
+              <RotateCcw class="h-3 w-3" aria-hidden="true" />
+              <span>Undo</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Dismiss undo notice"
+              onclick={clearUndoToast}
+              class="shrink-0 rounded-md p-0.5 text-slate-300 transition hover:bg-white/10 hover:text-white"
+            >
+              <X class="h-3.5 w-3.5" />
+            </button>
+          </div>
+        {/if}
+      </div>
+    {/if}
   </div>
+
+  {#if week && !showFirstRunSetup}
+    <TimetableExportBar section="banners" />
+    <footer
+      data-testid="timetable-prep-export-bar"
+      aria-label="Weekly prep and Bundle export"
+      class="flex shrink-0 items-center border-t border-slate-200 bg-white px-4 py-2.5 lg:px-6"
+    >
+      <TimetableExportBar section="controls" />
+    </footer>
+  {/if}
 </div>
 
 {#if timetable.scheduleModalOpen && timetable.template}

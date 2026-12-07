@@ -1,6 +1,6 @@
 import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
 import type { VaultClient } from '$lib/adapter/vaultClient';
-import { formatError } from '$lib/store/storeUtils';
+import { formatError, structuralEqual } from '$lib/store/storeUtils';
 import type {
   BundleExportResult,
   BundleSizeEstimate,
@@ -20,6 +20,7 @@ import {
   createKindergartenStarterSchedule,
   formatWeekDateRange,
   getCurrentWeekStartDate,
+  normalizeToWeekStartDate,
   shiftWeekStartDate,
 } from '$lib/utils/timetableDate';
 
@@ -134,10 +135,13 @@ function applyOptimisticPlacementMove(
 export class TimetableStore {
   private selectedWeekStart = $state<string | null>(null);
   private exportSeq = 0;
+  private weekLoadSeq = 0;
   snapshot = $state<TimetableSnapshot | null>(null);
   snapshotRevision = $state(0);
+  externalSyncCounter = $state(0);
   scheduleModalOpen = $state(false);
   libraryDrawerOpen = $state(false);
+  isLoadingWeek = $state(false);
   isSavingTemplate = $state(false);
   isSavingWeekNote = $state(false);
   isApplyingTemplate = $state(false);
@@ -162,7 +166,13 @@ export class TimetableStore {
 
   hasTemplateRows = $derived((this.snapshot?.template.rows.length ?? 0) > 0);
 
-  weekDateRangeLabel = $derived(formatWeekDateRange(this.displayedWeekStart));
+  weekDateRangeLabel = $derived.by(() => {
+    const days = this.week?.days;
+    if (days && days.length > 0) {
+      return formatWeekDateRange(days[0].date, days[days.length - 1].date);
+    }
+    return formatWeekDateRange(this.displayedWeekStart);
+  });
 
   isCurrentWeek = $derived(this.displayedWeekStart === getCurrentWeekStartDate());
 
@@ -198,6 +208,117 @@ export class TimetableStore {
     return false;
   });
 
+  slotReadiness = $derived.by((): { planned: number; total: number } => {
+    const currentWeek = this.week;
+    if (!currentWeek) {
+      return { planned: 0, total: 0 };
+    }
+    const activeWeekdays = new Set(
+      currentWeek.days.filter((day) => !day.isDayOff).map((day) => day.weekday)
+    );
+    let total = 0;
+    let planned = 0;
+    for (const row of currentWeek.rows) {
+      if (row.isHidden) {
+        continue;
+      }
+      for (const slot of row.slots) {
+        if (!activeWeekdays.has(slot.weekday) || slot.effectiveNoPlanNeeded) {
+          continue;
+        }
+        total += 1;
+        if (slot.items.length > 0 || (slot.freeformNote ?? '').trim().length > 0) {
+          planned += 1;
+        }
+      }
+    }
+    return { planned, total };
+  });
+
+  weeklyPropsSummary = $derived.by(
+    (): {
+      groups: Array<{
+        lessonId: string;
+        lessonTitle: string;
+        props: string[];
+        inUnscheduledTray: boolean;
+      }>;
+      totalPropCount: number;
+    } => {
+      const currentWeek = this.week;
+      if (!currentWeek) {
+        return { groups: [], totalPropCount: 0 };
+      }
+      const activeWeekdays = new Set(
+        currentWeek.days.filter((day) => !day.isDayOff).map((day) => day.weekday)
+      );
+      const groupsByLessonId = new Map<
+        string,
+        { lessonId: string; lessonTitle: string; props: string[]; inUnscheduledTray: boolean }
+      >();
+
+      const collectLesson = (target: TimetableItemTarget, inUnscheduledTray: boolean) => {
+        if (target.itemKind !== 'lesson') {
+          return;
+        }
+        const labels = target.propLabels
+          .map((label) => label.trim())
+          .filter((label) => label.length > 0);
+        if (labels.length === 0) {
+          return;
+        }
+        const existing = groupsByLessonId.get(target.lesson.id);
+        if (existing) {
+          if (!inUnscheduledTray) {
+            existing.inUnscheduledTray = false;
+          }
+          return;
+        }
+        groupsByLessonId.set(target.lesson.id, {
+          lessonId: target.lesson.id,
+          lessonTitle: target.lesson.title,
+          props: labels,
+          inUnscheduledTray,
+        });
+      };
+
+      for (const row of currentWeek.rows) {
+        if (row.isHidden) {
+          continue;
+        }
+        for (const day of currentWeek.days) {
+          if (!activeWeekdays.has(day.weekday)) {
+            continue;
+          }
+          const slot = row.slots.find((s) => s.weekday === day.weekday);
+          if (!slot) {
+            continue;
+          }
+          for (const placed of slot.items) {
+            collectLesson(placed.target, false);
+          }
+        }
+      }
+
+      for (const placed of currentWeek.unscheduledItems) {
+        collectLesson(placed.target, true);
+      }
+
+      const groups = Array.from(groupsByLessonId.values());
+      const uniqueProps = new Set<string>();
+      for (const group of groups) {
+        for (const prop of group.props) {
+          uniqueProps.add(prop.toLocaleLowerCase());
+        }
+      }
+
+      return {
+        groups,
+        totalPropCount: uniqueProps.size,
+      };
+    }
+  );
+
   constructor(private readonly deps: TimetableStoreDeps) {}
 
   getSnapshotInputWeekStart(): string {
@@ -207,7 +328,18 @@ export class TimetableStore {
     return this.selectedWeekStart;
   }
 
-  applySnapshot(snapshot: TimetableSnapshot | null): void {
+  applySnapshot(snapshot: TimetableSnapshot | null, options?: { external?: boolean }): void {
+    const previous = this.snapshot;
+    if (
+      options?.external &&
+      previous !== null &&
+      snapshot !== null &&
+      previous.week.weekStartDate === snapshot.week.weekStartDate &&
+      (!structuralEqual(previous.week, snapshot.week) ||
+        previous.templateDiffers !== snapshot.templateDiffers)
+    ) {
+      this.externalSyncCounter += 1;
+    }
     this.snapshot = snapshot;
     this.snapshotRevision += 1;
     if (snapshot) {
@@ -234,10 +366,13 @@ export class TimetableStore {
   reset(): void {
     this.selectedWeekStart = null;
     this.exportSeq += 1;
+    this.weekLoadSeq += 1;
     this.snapshot = null;
     this.snapshotRevision = 0;
+    this.externalSyncCounter = 0;
     this.scheduleModalOpen = false;
     this.libraryDrawerOpen = false;
+    this.isLoadingWeek = false;
     this.isSavingTemplate = false;
     this.isSavingWeekNote = false;
     this.isApplyingTemplate = false;
@@ -278,13 +413,26 @@ export class TimetableStore {
     this.libraryDrawerOpen = false;
   }
 
-  async goToWeek(weekStartIso: string): Promise<void> {
+  async goToWeek(isoDate: string): Promise<void> {
+    const normalized = normalizeToWeekStartDate(isoDate);
+    if (!normalized) {
+      return;
+    }
     this.exportSeq += 1;
     this.error = null;
     this.exportError = null;
     this.clearLastExport();
-    this.selectedWeekStart = weekStartIso;
-    await this.deps.syncSnapshot();
+    this.selectedWeekStart = normalized;
+    const generation = this.deps.getVaultGeneration();
+    const loadSeq = ++this.weekLoadSeq;
+    this.isLoadingWeek = true;
+    try {
+      await this.deps.syncSnapshot();
+    } finally {
+      if (generation === this.deps.getVaultGeneration() && loadSeq === this.weekLoadSeq) {
+        this.isLoadingWeek = false;
+      }
+    }
   }
 
   async goToPreviousWeek(): Promise<void> {

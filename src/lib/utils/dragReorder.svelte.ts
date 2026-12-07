@@ -1,3 +1,5 @@
+import { tick } from 'svelte';
+
 export interface DragReorderOptions {
   getIds: () => string[];
   onReorder: (nextIds: string[]) => void | Promise<unknown>;
@@ -17,6 +19,7 @@ export interface DragReorderController {
   isDropTarget: (id: string) => boolean;
   reset: () => void;
   handlers: (id: string) => DragReorderHandlers;
+  handleKeydown: (event: KeyboardEvent, id: string) => void;
 }
 
 export function createDragReorder(options: DragReorderOptions): DragReorderController {
@@ -68,6 +71,38 @@ export function createDragReorder(options: DragReorderOptions): DragReorderContr
     void options.onReorder(nextIds);
   }
 
+  function handleKeydown(event: KeyboardEvent, id: string) {
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+      return;
+    }
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') {
+      return;
+    }
+
+    const ids = options.getIds();
+    const fromIndex = ids.indexOf(id);
+    if (fromIndex === -1) {
+      return;
+    }
+
+    const delta = event.key === 'ArrowUp' ? -1 : 1;
+    const toIndex = fromIndex + delta;
+    event.preventDefault();
+    if (toIndex < 0 || toIndex >= ids.length) {
+      return;
+    }
+
+    const focusTarget = event.currentTarget as HTMLElement | null;
+    const nextIds = [...ids];
+    const [moved] = nextIds.splice(fromIndex, 1);
+    nextIds.splice(toIndex, 0, moved);
+    void Promise.resolve(options.onReorder(nextIds)).finally(() => {
+      void tick().then(() => {
+        focusTarget?.focus();
+      });
+    });
+  }
+
   return {
     get draggedId() {
       return draggedId;
@@ -90,5 +125,6 @@ export function createDragReorder(options: DragReorderOptions): DragReorderContr
         ondragend: reset,
       };
     },
+    handleKeydown,
   };
 }

@@ -195,7 +195,7 @@ describe('Office Assets — Classification, Filtering, Format Badges & Cover Eli
     await user.click(within(pptxRow).getByRole('button', { name: /inspect story deck/i }));
     const drawer = await screen.findByTestId('asset-inspector-drawer');
     expect(within(drawer).getByText('PPTX')).toBeInTheDocument();
-    await user.click(within(drawer).getByRole('button', { name: /close preview/i }));
+    await user.click(within(drawer).getByRole('button', { name: /close asset inspector/i }));
 
     // Open Lesson detail -> Link Existing Asset modal shows Office pill right after PDF and filters to Office items
     await user.click(screen.getByRole('tab', { name: /^lessons$/i }));
@@ -312,10 +312,11 @@ describe('Office Assets — Classification, Filtering, Format Badges & Cover Eli
     const inspector = await screen.findByTestId('asset-inspector-drawer');
     await user.click(within(inspector).getByRole('button', { name: /^set as cover$/i }));
     expect(await within(inspector).findByText(/^current cover$/i)).toBeInTheDocument();
-    await user.click(within(inspector).getByRole('button', { name: /close preview/i }));
+    await user.click(within(inspector).getByRole('button', { name: /close asset inspector/i }));
 
-    // Switch to Assets tab: group Rain Chart (.xlsx) + Vocab Sheet (.doc)
-    await user.click(screen.getByRole('tab', { name: /^assets$/i }));
+    // Return to library and switch to Assets tab: group Rain Chart (.xlsx) + Vocab Sheet (.doc)
+    await user.click(screen.getByRole('button', { name: /back to/i }));
+    await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
     await screen.findByTestId(`asset-card-${ctx.assets.xlsx.id}`);
     await user.click(screen.getByRole('checkbox', { name: /select rain chart/i }));
     await user.click(screen.getByRole('checkbox', { name: /select vocab sheet/i }));

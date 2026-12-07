@@ -104,7 +104,7 @@
     class="flex flex-wrap items-center {labelLayout === 'stacked' ? 'mt-1.5 gap-1.5' : 'gap-2'}"
   >
     {#if label && labelLayout === 'inline'}
-      <span class="text-xs font-medium text-slate-400">{label}</span>
+      <span class="text-xs font-medium text-slate-600">{label}</span>
     {/if}
 
     {#each assignedThemes as theme (theme.id)}
@@ -145,7 +145,7 @@
           class="absolute left-0 top-full z-20 mt-1.5 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
         >
           {#if themes.length === 0}
-            <p class="px-2.5 py-2 text-xs text-slate-400">{emptyMessage}</p>
+            <p class="px-2.5 py-2 text-xs text-slate-600">{emptyMessage}</p>
           {:else}
             {#each themes as theme (theme.id)}
               {@const isSelected = selectedThemeIds.includes(theme.id)}

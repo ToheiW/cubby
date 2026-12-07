@@ -126,7 +126,7 @@
       <div
         class="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl {isCommandMove
           ? 'bg-amber-500 text-white'
-          : 'bg-emerald-500 text-white'}"
+          : 'bg-emerald-700 text-white'}"
       >
         {#if isCommandMove}
           <Trash2 class="h-7 w-7" />

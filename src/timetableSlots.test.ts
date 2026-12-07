@@ -143,10 +143,10 @@ describe('Timetable — Slot scheduling, freeform notes, in-place inspection & c
       expect(within(getMondayCircleSlot()).getAllByTestId('timetable-item-chip')).toHaveLength(3);
     });
 
-    // Verify exact order, Theme color accents, item/asset kind icons, and Prop / member file counts
+    // Verify exact order, Theme color accents, item/asset kind icons, and Prop / member Asset counts
     const chips = within(getMondayCircleSlot()).getAllByTestId('timetable-item-chip');
     expect(chips[0]).toHaveTextContent('Rainstorm Song');
-    expect(chips[0]).toHaveTextContent('2 props');
+    expect(chips[0]).toHaveTextContent('2 Props');
     expect(chips[0]).toHaveAttribute('data-item-kind', 'lesson');
     expect(chips[0]).toHaveAttribute('data-theme-color', 'sky');
 
@@ -156,7 +156,7 @@ describe('Timetable — Slot scheduling, freeform notes, in-place inspection & c
     expect(chips[1]).toHaveAttribute('data-theme-color', 'violet');
 
     expect(chips[2]).toHaveTextContent('Rain Craft Kit');
-    expect(chips[2]).toHaveTextContent('2 files');
+    expect(chips[2]).toHaveTextContent('2 Assets');
     expect(chips[2]).toHaveAttribute('data-item-kind', 'assetGroup');
     expect(chips[2]).toHaveAttribute('data-theme-color', 'violet');
 
@@ -205,7 +205,7 @@ describe('Timetable — Slot scheduling, freeform notes, in-place inspection & c
     // 5. Reuse the same Lesson in Next Week (Mar 16 – 22) and navigate back
     await user.click(screen.getByRole('button', { name: /next week/i }));
     await waitFor(() => {
-      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 22, 2026');
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 20, 2026');
     });
     await user.click(within(getMondayCircleSlot()).getByRole('button', { name: /add item/i }));
     popover = await screen.findByTestId('slot-picker-popover');
@@ -216,7 +216,7 @@ describe('Timetable — Slot scheduling, freeform notes, in-place inspection & c
 
     await user.click(screen.getByRole('button', { name: /^previous week$/i }));
     await waitFor(() => {
-      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 15, 2026');
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 13, 2026');
       expect(within(getMondayCircleSlot()).getAllByTestId('timetable-item-chip')).toHaveLength(3);
     });
 
@@ -320,7 +320,7 @@ describe('Timetable — Slot scheduling, freeform notes, in-place inspection & c
     // Navigate to Next Week (Mar 16 – 22, 2026)
     await user.click(screen.getByRole('button', { name: /next week/i }));
     await waitFor(() => {
-      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 22, 2026');
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 20, 2026');
     });
 
     const mondaySlot = within(
@@ -341,11 +341,11 @@ describe('Timetable — Slot scheduling, freeform notes, in-place inspection & c
       });
     });
 
-    await user.click(within(assetDrawer).getByRole('button', { name: /close preview/i }));
+    await user.click(within(assetDrawer).getByRole('button', { name: /close asset inspector/i }));
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: /weather book pdf/i })).not.toBeInTheDocument();
     });
-    expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 22, 2026');
+    expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 20, 2026');
 
     // 2. Click placed Asset Group -> AssetGroupInspectorDrawer opens over Timetable
     await user.click(within(mondaySlot).getByRole('button', { name: /^song cards/i }));
@@ -360,7 +360,7 @@ describe('Timetable — Slot scheduling, freeform notes, in-place inspection & c
         screen.queryByRole('dialog', { name: /song cards/i })
       ).not.toBeInTheDocument();
     });
-    expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 22, 2026');
+    expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 20, 2026');
 
     // 3. Click placed Lesson -> LessonDetail opens with Back to Timetable returning to Mar 16 – 22
     await user.click(within(mondaySlot).getByRole('button', { name: /^weather story/i }));
@@ -370,7 +370,7 @@ describe('Timetable — Slot scheduling, freeform notes, in-place inspection & c
     await user.click(backBtn);
     await waitFor(() => {
       expect(screen.getByTestId('timetable-grid')).toBeInTheDocument();
-      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 22, 2026');
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 20, 2026');
     });
   });
 
@@ -488,7 +488,7 @@ describe('Timetable — Slot scheduling, freeform notes, in-place inspection & c
 
     await user.click(screen.getByRole('button', { name: /next week/i }));
     await waitFor(() => {
-      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 22, 2026');
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 20, 2026');
     });
 
     // Open placed Lesson from Timetable
@@ -501,7 +501,11 @@ describe('Timetable — Slot scheduling, freeform notes, in-place inspection & c
     const backBtn = await screen.findByRole('button', { name: /back to timetable/i });
     expect(screen.getByDisplayValue('Weather Story')).toBeInTheDocument();
 
-    // Library tabs, (0 Lessons) count, scoped search, and manual Bundle toggle/drawer must be hidden
+    // Library tabs, (0 Lessons) count, scoped search, New Lesson CTA, and manual Bundle toggle/drawer must be hidden
+    expect(screen.getByTestId('timetable-lesson-detail-context')).toHaveTextContent(
+      'Timetable · Mar 16 – 20, 2026'
+    );
+    expect(screen.queryByRole('button', { name: /new lesson/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('tablist', { name: /vault view/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/\(0 lessons\)/i)).not.toBeInTheDocument();
     expect(screen.queryByRole('searchbox', { name: /search lessons|search assets/i })).not.toBeInTheDocument();
@@ -512,7 +516,7 @@ describe('Timetable — Slot scheduling, freeform notes, in-place inspection & c
     await user.click(backBtn);
     await waitFor(() => {
       expect(screen.getByTestId('timetable-grid')).toBeInTheDocument();
-      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 22, 2026');
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 20, 2026');
     });
 
     // Switching back to All restores library controls and manual Bundle drawer
@@ -522,5 +526,158 @@ describe('Timetable — Slot scheduling, freeform notes, in-place inspection & c
     });
     expect(screen.getByRole('button', { name: /toggle bundle drawer/i })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: /^weekly bundle$/i })).toBeInTheDocument();
+  });
+
+  it('compresses empty all-no-plan-needed routine rows (Lunch, Nap) into compact dividers and expands them once a note or item is added', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-03-11T10:00:00'));
+
+    const user = userEvent.setup();
+    await renderApp(App, {
+      vaultName: 'CompactRoutineRowsVault',
+      seed: {
+        lessons: [{ key: 'lullaby', title: 'Quiet Lullaby' }],
+      },
+    });
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+
+    const setup = await screen.findByTestId('timetable-empty-setup');
+    await user.click(
+      within(setup).getByRole('button', { name: /use kindergarten starter schedule/i })
+    );
+
+    const grid = await screen.findByTestId('timetable-grid');
+    const findRowByRailText = (text: string) => {
+      const row = within(grid)
+        .getAllByTestId('timetable-row')
+        .find((el) =>
+          (within(el).getByTestId('timetable-row-rail').textContent ?? '').includes(text)
+        );
+      if (!row) {
+        throw new Error(`Expected Timetable row with rail text "${text}"`);
+      }
+      return row;
+    };
+
+    // Teaching rows and mixed rows stay full-height; empty all-no-plan-needed rows compress
+    expect(findRowByRailText('Circle Time')).toHaveAttribute('data-compact-row', 'false');
+    expect(findRowByRailText('10:30–11:15')).toHaveAttribute('data-compact-row', 'false');
+    expect(findRowByRailText('Lunch')).toHaveAttribute('data-compact-row', 'true');
+    expect(findRowByRailText('Nap')).toHaveAttribute('data-compact-row', 'true');
+
+    // Adding a freeform note to Monday Lunch expands the Lunch row
+    const mondayLunchSlot = within(findRowByRailText('Lunch')).getAllByTestId('timetable-slot')[0];
+    await user.click(within(mondayLunchSlot).getByRole('button', { name: /add note/i }));
+    await user.type(
+      within(mondayLunchSlot).getByLabelText(/slot note/i),
+      'Picnic outside{Enter}'
+    );
+
+    await waitFor(() => {
+      expect(findRowByRailText('Lunch')).toHaveAttribute('data-compact-row', 'false');
+    });
+    expect(findRowByRailText('Nap')).toHaveAttribute('data-compact-row', 'true');
+
+    // Adding an item to Tuesday Nap expands the Nap row
+    const tuesdayNapSlot = within(findRowByRailText('Nap')).getAllByTestId('timetable-slot')[1];
+    await user.click(within(tuesdayNapSlot).getByRole('button', { name: /add item/i }));
+    const popover = await screen.findByTestId('slot-picker-popover');
+    expect(findRowByRailText('Nap')).toHaveAttribute('data-compact-row', 'false');
+    await user.click(await within(popover).findByRole('button', { name: /quiet lullaby/i }));
+
+    await waitFor(() => {
+      const napSlot = within(findRowByRailText('Nap')).getAllByTestId('timetable-slot')[1];
+      expect(within(napSlot).getAllByTestId('timetable-item-chip')).toHaveLength(1);
+    });
+    expect(findRowByRailText('Nap')).toHaveAttribute('data-compact-row', 'false');
+
+    // Removing the item collapses Nap back into a compact row
+    await user.click(
+      within(within(findRowByRailText('Nap')).getAllByTestId('timetable-slot')[1]).getByRole(
+        'button',
+        { name: /remove quiet lullaby/i }
+      )
+    );
+    await waitFor(() => {
+      expect(findRowByRailText('Nap')).toHaveAttribute('data-compact-row', 'true');
+    });
+  });
+
+  it('supports Theme filter, search clear ×, and Keep open multi-add mode in Slot Picker (F16)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-03-11T10:00:00'));
+
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'SlotPickerThemeMultiAddVault',
+      seed: {
+        themes: [
+          { key: 'weather', name: 'Weather', icon: 'sun', color: 'sky' },
+          { key: 'music', name: 'Music', icon: 'music', color: 'violet' },
+        ],
+        lessons: [
+          { key: 'rain', title: 'Rainstorm Song', themeKeys: ['weather'] },
+          { key: 'cloud', title: 'Cloud Parade', themeKeys: ['weather'] },
+          { key: 'drum', title: 'Drum Beat Game', themeKeys: ['music'] },
+        ],
+      },
+    });
+    await seedTwoRowTemplate(ctx);
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    const grid = await screen.findByTestId('timetable-grid');
+
+    const getMondaySlot = () =>
+      within(within(grid).getAllByTestId('timetable-row')[0]).getAllByTestId('timetable-slot')[0];
+
+    await user.click(within(getMondaySlot()).getByRole('button', { name: /add item/i }));
+    const picker = await screen.findByTestId('slot-picker-popover');
+
+    // Filter by Theme using the Theme select
+    const themeSelect = within(picker).getByLabelText(/filter by theme/i);
+    await user.selectOptions(themeSelect, ctx.themes.weather.id);
+    await waitFor(() => {
+      expect(within(picker).getByRole('button', { name: /rainstorm song/i })).toBeInTheDocument();
+      expect(within(picker).getByRole('button', { name: /cloud parade/i })).toBeInTheDocument();
+      expect(
+        within(picker).queryByRole('button', { name: /drum beat game/i })
+      ).not.toBeInTheDocument();
+    });
+
+    // Search clear × button clears search query
+    const searchInput = within(picker).getByLabelText(/search lessons, assets, and asset groups/i);
+    await user.type(searchInput, 'Cloud');
+    await waitFor(() => {
+      expect(
+        within(picker).queryByRole('button', { name: /rainstorm song/i })
+      ).not.toBeInTheDocument();
+      expect(within(picker).getByRole('button', { name: /cloud parade/i })).toBeInTheDocument();
+    });
+    await user.click(within(picker).getByRole('button', { name: /clear search/i }));
+    await waitFor(() => {
+      expect(searchInput).toHaveValue('');
+      expect(within(picker).getByRole('button', { name: /rainstorm song/i })).toBeInTheDocument();
+    });
+
+    // Enable Keep open multi-add mode and add two items in one pass
+    const keepOpenCheckbox = within(picker).getByLabelText(/keep picker open after adding/i);
+    await user.click(keepOpenCheckbox);
+
+    await user.click(within(picker).getByRole('button', { name: /rainstorm song/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('slot-picker-popover')).toBeInTheDocument();
+      expect(within(picker).getAllByTestId('slot-picker-added-pill')).toHaveLength(1);
+      expect(within(getMondaySlot()).getAllByTestId('timetable-item-chip')).toHaveLength(1);
+    });
+
+    await user.click(within(picker).getByRole('button', { name: /cloud parade/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('slot-picker-popover')).toBeInTheDocument();
+      expect(within(picker).getAllByTestId('slot-picker-added-pill')).toHaveLength(2);
+      expect(within(getMondaySlot()).getAllByTestId('timetable-item-chip')).toHaveLength(2);
+    });
   });
 });

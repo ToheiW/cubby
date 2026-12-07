@@ -261,7 +261,7 @@ describe('Asset Groups — In-App Drag-and-Drop Grouping', () => {
 
     await waitFor(() => {
       expect(within(list).queryByTestId(`asset-row-${ctx.assets.hat.id}`)).not.toBeInTheDocument();
-      expect(within(groupRow).getByText('2 items')).toBeInTheDocument();
+      expect(within(groupRow).getByText('2 Assets')).toBeInTheDocument();
     });
     expect(groupRow).not.toHaveAttribute('data-drop-target');
 

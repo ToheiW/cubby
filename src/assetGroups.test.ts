@@ -141,7 +141,7 @@ describe('Asset Groups — Tracer Bullet (Create, Display & Inspect)', () => {
     expect(within(groupCard).getByText('Winter')).toBeInTheDocument();
     expect(within(groupCard).getByText('Art')).toBeInTheDocument();
     expect(within(groupCard).getByText('Craft')).toBeInTheDocument();
-    expect(within(groupCard).getByText('Printable')).toBeInTheDocument();
+    expect(within(groupCard).getByText('+1')).toBeInTheDocument();
     expect(within(groupCard).getByLabelText(/has notes/i)).toBeInTheDocument();
     expect(within(groupCard).getByText('Unused')).toBeInTheDocument();
     expect(within(groupCard).getByRole('checkbox', { name: /select snowman craft/i })).toBeInTheDocument();
@@ -185,19 +185,19 @@ describe('Asset Groups — Tracer Bullet (Create, Display & Inspect)', () => {
     );
     await user.keyboard('{Escape}');
 
-    // Click New Group inside the consolidated Add Files split menu
+    // Click New Asset Group inside the consolidated Add Files split menu
     await user.click(screen.getByRole('button', { name: /more file import options/i }));
-    await user.click(await screen.findByRole('menuitem', { name: /new group/i }));
+    await user.click(await screen.findByRole('menuitem', { name: /new asset group/i }));
 
     const drawer = await screen.findByTestId('asset-group-inspector-drawer');
     const titleInput = within(drawer).getByLabelText(/asset group title/i);
     await waitFor(() => {
       expect(titleInput).toHaveFocus();
     });
-    expect(within(drawer).getByText(/group · 0 items/i)).toBeInTheDocument();
+    expect(within(drawer).getByText(/asset group · 0 assets/i)).toBeInTheDocument();
     expect(within(drawer).getByText('Winter')).toBeInTheDocument();
     expect(within(drawer).getByText('Craft')).toBeInTheDocument();
-    expect(within(drawer).getByText(/no assets in this group yet/i)).toBeInTheDocument();
+    expect(within(drawer).getByText(/no assets in this asset group yet/i)).toBeInTheDocument();
 
     // Attach a new group-only Tag -> appears in scoped Asset Tags via snapshot reconciliation
     const tagInput = within(drawer).getByRole('combobox', { name: /add tag/i });
@@ -248,7 +248,7 @@ describe('Asset Groups — Tracer Bullet (Create, Display & Inspect)', () => {
     const list = await screen.findByTestId('asset-list');
     const groupRow = within(list).getByTestId(`asset-group-row-${group.id}`);
     expect(within(groupRow).getByText('Snowman Craft')).toBeInTheDocument();
-    expect(within(groupRow).getByText('2 items')).toBeInTheDocument();
+    expect(within(groupRow).getByText('2 Assets')).toBeInTheDocument();
 
     // Collapsed by default -> members list not in DOM
     const expandBtn = within(groupRow).getByRole('button', { name: /expand snowman craft/i });
@@ -271,7 +271,7 @@ describe('Asset Groups — Tracer Bullet (Create, Display & Inspect)', () => {
     await user.click(memberButtons[0]);
     const assetDrawer = await screen.findByTestId('asset-inspector-drawer');
     expect(within(assetDrawer).getByLabelText(/asset title/i)).toHaveValue('Hat Template');
-    await user.click(within(assetDrawer).getByRole('button', { name: /close preview/i }));
+    await user.click(within(assetDrawer).getByRole('button', { name: /close asset inspector/i }));
 
     // Clicking the group row opens the Asset Group Inspector
     await user.click(within(groupRow).getByRole('button', { name: /inspect snowman craft/i }));
@@ -384,7 +384,7 @@ describe('Asset Groups — Reorder, Cover, Remove, Ungroup & Delete', () => {
 
     // Removing Example Photo releases it with Winter + Craft and falls back cover to Template PDF
     await user.click(
-      within(membersList).getByRole('button', { name: /remove example photo from group/i })
+      within(membersList).getByRole('button', { name: /remove example photo from asset group/i })
     );
     await waitFor(() => {
       expect(getMemberOrder()).toEqual(['Inspect Prep Notes', 'Inspect Template PDF']);
@@ -403,15 +403,15 @@ describe('Asset Groups — Reorder, Cover, Remove, Ungroup & Delete', () => {
 
     // Remove remaining 2 members down to 0 -> group stays alive with title, Themes, Tags
     await user.click(
-      within(membersList).getByRole('button', { name: /remove prep notes from group/i })
+      within(membersList).getByRole('button', { name: /remove prep notes from asset group/i })
     );
     await waitFor(() => {
       expect(getMemberOrder()).toEqual(['Inspect Template PDF']);
     });
     await user.click(
-      within(membersList).getByRole('button', { name: /remove template pdf from group/i })
+      within(membersList).getByRole('button', { name: /remove template pdf from asset group/i })
     );
-    await within(drawer).findByText(/no assets in this group yet/i);
+    await within(drawer).findByText(/no assets in this asset group yet/i);
     expect(within(drawer).getByLabelText(/asset group title/i)).toHaveValue('Snowman Craft');
     expect(within(drawer).getByText('Winter')).toBeInTheDocument();
     expect(within(drawer).getByText('Craft')).toBeInTheDocument();
@@ -465,7 +465,7 @@ describe('Asset Groups — Reorder, Cover, Remove, Ungroup & Delete', () => {
     await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
     const grid = await screen.findByTestId('asset-grid');
 
-    // 1) Explicit Ungroup from Inspector footer
+    // 1) Explicit Ungroup from Inspector footer (with inline confirmation)
     await user.click(
       within(within(grid).getByTestId(`asset-group-card-${ungroupGroup.id}`)).getByRole('button', {
         name: /inspect dissolve me/i,
@@ -473,6 +473,9 @@ describe('Asset Groups — Reorder, Cover, Remove, Ungroup & Delete', () => {
     );
     const drawer = await screen.findByTestId('asset-group-inspector-drawer');
     await user.click(within(drawer).getByRole('button', { name: /^ungroup$/i }));
+    const confirmBar = await within(drawer).findByTestId('ungroup-confirm-bar');
+    expect(confirmBar).toHaveTextContent(/all 2 assets stay in your vault/i);
+    await user.click(within(confirmBar).getByRole('button', { name: /confirm ungroup/i }));
 
     await waitFor(() => {
       expect(screen.queryByTestId('asset-group-inspector-drawer')).not.toBeInTheDocument();
@@ -482,11 +485,11 @@ describe('Asset Groups — Reorder, Cover, Remove, Ungroup & Delete', () => {
     });
     expect(await ctx.bridge.trashedPaths()).toEqual([]);
 
-    // 2) Delete from card hover button -> choose "Ungroup & keep files"
+    // 2) Delete from card hover button -> choose "Ungroup & keep Assets"
     const keepCard = within(grid).getByTestId(`asset-group-card-${keepGroup.id}`);
     await user.click(within(keepCard).getByRole('button', { name: /delete keep files group/i }));
     const keepDialog = await screen.findByTestId('delete-asset-group-dialog');
-    await user.click(within(keepDialog).getByRole('button', { name: /ungroup & keep files/i }));
+    await user.click(within(keepDialog).getByRole('button', { name: /ungroup & keep assets/i }));
 
     await waitFor(() => {
       expect(screen.queryByTestId('delete-asset-group-dialog')).not.toBeInTheDocument();
@@ -495,7 +498,7 @@ describe('Asset Groups — Reorder, Cover, Remove, Ungroup & Delete', () => {
     });
     expect(await ctx.bridge.trashedPaths()).toEqual([]);
 
-    // 3) Delete from Inspector footer -> choose "Delete group & all 2 Assets"
+    // 3) Delete from Inspector footer -> choose "Delete Asset Group & all 2 Assets"
     const trashCard = within(grid).getByTestId(`asset-group-card-${trashGroup.id}`);
     await user.click(within(trashCard).getByRole('button', { name: /inspect trash all group/i }));
     const trashDrawer = await screen.findByTestId('asset-group-inspector-drawer');
@@ -503,7 +506,7 @@ describe('Asset Groups — Reorder, Cover, Remove, Ungroup & Delete', () => {
 
     const trashDialog = await screen.findByTestId('delete-asset-group-dialog');
     await user.click(
-      within(trashDialog).getByRole('button', { name: /delete group & all 2 assets/i })
+      within(trashDialog).getByRole('button', { name: /delete asset group & all 2 assets/i })
     );
 
     await waitFor(() => {
@@ -854,9 +857,9 @@ describe('Asset Groups — Search, Filters & Mixed Bulk Metadata', () => {
       expect(screen.getByRole('checkbox', { name: /select snowman craft/i })).toBeChecked();
     });
 
-    // Apply Add Tags / Themes atomically to both standalone Assets and the Asset Group
+    // Apply Tags & Themes atomically to both standalone Assets and the Asset Group
     const mutateSpy = vi.spyOn(ctx.vault, 'mutate');
-    await user.click(within(selectionBar).getByRole('button', { name: /add tags \/ themes/i }));
+    await user.click(within(selectionBar).getByRole('button', { name: /tags & themes/i }));
     const bulkModal = await screen.findByRole('dialog', { name: /add tags & themes/i });
     await user.type(within(bulkModal).getByLabelText(/add tags/i), 'Featured{Enter}');
     await user.click(within(bulkModal).getByRole('button', { name: /^Holiday$/i }));
@@ -944,19 +947,24 @@ describe('Asset Groups — Add, Import, Finder-Drop & Create Text Assets (Ticket
     await screen.findByText('Hat Cutout');
     await screen.findByText('Scarf Photo');
 
-    // Selecting 1 standalone Asset enables Add to Group… (while Group requires 2+)
+    // Selecting 1 standalone Asset enables Add to Asset Group… inside Add to… menu (while Group requires 2+)
     await user.click(screen.getByRole('checkbox', { name: /select hat cutout/i }));
     const selectionBar = await screen.findByTestId('asset-selection-bar');
     expect(within(selectionBar).queryByRole('button', { name: /^group$/i })).not.toBeInTheDocument();
-    expect(within(selectionBar).getByRole('button', { name: /add to group/i })).toBeInTheDocument();
+    await user.click(within(selectionBar).getByRole('button', { name: /add to…/i }));
+    expect(screen.getByRole('menuitem', { name: /add to asset group/i })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
 
-    // Selecting an Asset Group hides Add to Group…
+    // Selecting an Asset Group hides Add to Asset Group… inside Add to… menu
     await user.click(screen.getByRole('checkbox', { name: /select reindeer craft/i }));
-    expect(within(selectionBar).queryByRole('button', { name: /add to group/i })).not.toBeInTheDocument();
-    // Unselect the group so only Hat Cutout is selected
-    await user.click(screen.getByRole('checkbox', { name: /select reindeer craft/i }));
+    await user.click(within(selectionBar).getByRole('button', { name: /add to…/i }));
+    expect(screen.queryByRole('menuitem', { name: /add to asset group/i })).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
 
-    await user.click(within(selectionBar).getByRole('button', { name: /add to group/i }));
+    // Unselect the group so only Hat Cutout is selected, then open Add to Asset Group…
+    await user.click(screen.getByRole('checkbox', { name: /select reindeer craft/i }));
+    await user.click(within(selectionBar).getByRole('button', { name: /add to…/i }));
+    await user.click(screen.getByRole('menuitem', { name: /add to asset group/i }));
 
     // Searchable picker of existing Asset Groups opens
     const pickerDialog = await screen.findByRole('dialog', { name: /add to group/i });

@@ -41,6 +41,7 @@
     <LessonList
       lessons={vaultStore.lessons}
       themes={vaultStore.themes}
+      resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
       bundleLessonIds={bundle.lessonIds}
       activeTagId={vaultStore.activeTag?.id ?? null}
       onOpenLesson={(id) => void vaultStore.openLesson(id)}

@@ -13,6 +13,11 @@ export interface PopoverDismissOptions {
    * when dismissing this popover.
    */
   stopEscapePropagation?: boolean;
+  /**
+   * Optional predicate evaluated on `Escape` before closing. When it returns `true`,
+   * the popover stays open.
+   */
+  shouldIgnoreEscape?: (event: KeyboardEvent) => boolean;
 }
 
 /**
@@ -41,6 +46,9 @@ export function popoverDismiss(node: HTMLElement, initialOptions: PopoverDismiss
 
   function handleKeydown(event: KeyboardEvent) {
     if (event.key === 'Escape') {
+      if (options.shouldIgnoreEscape?.(event)) {
+        return;
+      }
       event.preventDefault();
       if (options.stopEscapePropagation) {
         event.stopPropagation();

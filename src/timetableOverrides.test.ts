@@ -190,8 +190,8 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
 
     expect(screen.getAllByTestId('timetable-day-header')).toHaveLength(5);
 
-    // Open + Extra Day menu and activate Saturday
-    await user.click(screen.getByRole('button', { name: /\+ extra day/i }));
+    // Open Extra Day menu and activate Saturday
+    await user.click(screen.getByRole('button', { name: /^extra day$/i }));
     const extraPopover = await screen.findByTestId('extra-day-popover');
     await user.click(within(extraPopover).getByRole('button', { name: /add saturday/i }));
 
@@ -201,6 +201,7 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
       const satHeader = headers.find((el) => el.getAttribute('data-weekday') === '6');
       expect(satHeader).toHaveAttribute('data-extra-day', 'true');
       expect(satHeader).toHaveTextContent(/saturday/i);
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 14, 2026');
     });
 
     // Place a Lesson in Saturday Row 0 and an Asset in Saturday Row 1 via inline + picker
@@ -208,7 +209,7 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
     const satSlot0 = within(rows[0])
       .getAllByTestId('timetable-slot')
       .find((el) => el.getAttribute('data-weekday') === '6')!;
-    await user.click(within(satSlot0).getByRole('button', { name: /^add item$/i }));
+    await user.click(within(satSlot0).getByRole('button', { name: /^add item to /i }));
     let picker = await screen.findByTestId('slot-picker-popover');
     await user.click(
       await within(picker).findByRole('button', { name: /saturday make-up circle/i })
@@ -220,7 +221,7 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
     const satSlot1 = within(rows[1])
       .getAllByTestId('timetable-slot')
       .find((el) => el.getAttribute('data-weekday') === '6')!;
-    await user.click(within(satSlot1).getByRole('button', { name: /^add item$/i }));
+    await user.click(within(satSlot1).getByRole('button', { name: /^add item to /i }));
     picker = await screen.findByTestId('slot-picker-popover');
     await user.click(await within(picker).findByRole('button', { name: /weekend chant/i }));
     await waitFor(() => {
@@ -240,7 +241,7 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
       expect(screen.getAllByTestId('timetable-day-header')).toHaveLength(6);
     });
 
-    await user.click(screen.getByRole('button', { name: /\+ extra day/i }));
+    await user.click(screen.getByRole('button', { name: /^extra day$/i }));
     const extraPopoverAgain = await screen.findByTestId('extra-day-popover');
     await user.click(within(extraPopoverAgain).getByRole('button', { name: /remove saturday/i }));
 
@@ -278,7 +279,7 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
     expect(getWedSlot1()).toHaveAttribute('data-no-plan-needed', 'false');
 
     // Add a freeform note first to ensure Reset to default preserves it
-    await user.click(within(getWedSlot1()).getByRole('button', { name: /^add note$/i }));
+    await user.click(within(getWedSlot1()).getByRole('button', { name: /^add note to /i }));
     const noteInput = within(getWedSlot1()).getByLabelText(/slot note/i);
     await user.type(noteInput, 'Assembly shift{Enter}');
     await waitFor(() => {
@@ -288,7 +289,7 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
     });
 
     // Open Slot override popover and customize label, time, and no-plan-needed
-    await user.click(within(getWedSlot1()).getByRole('button', { name: /override slot/i }));
+    await user.click(within(getWedSlot1()).getByRole('button', { name: /^override .* slot$/i }));
     const overridePopover = await screen.findByTestId('slot-override-popover');
     await user.type(within(overridePopover).getByLabelText(/slot label/i), 'Indoor Craft');
     await user.type(within(overridePopover).getByLabelText(/displayed time/i), '11:00');
@@ -303,7 +304,7 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
     });
 
     // Soft constraint: placing a Lesson into the "no plan needed" Slot succeeds without blocking
-    await user.click(within(getWedSlot1()).getByRole('button', { name: /^add item$/i }));
+    await user.click(within(getWedSlot1()).getByRole('button', { name: /^add item to /i }));
     const picker = await screen.findByTestId('slot-picker-popover');
     await user.click(await within(picker).findByRole('button', { name: /rainy craft/i }));
     await waitFor(() => {
@@ -330,7 +331,7 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
     const currentWedSlot1 = within(screen.getAllByTestId('timetable-row')[1])
       .getAllByTestId('timetable-slot')
       .find((el) => el.getAttribute('data-weekday') === '3')!;
-    await user.click(within(currentWedSlot1).getByRole('button', { name: /override slot/i }));
+    await user.click(within(currentWedSlot1).getByRole('button', { name: /^override .* slot$/i }));
     const resetPopover = await screen.findByTestId('slot-override-popover');
     await user.click(within(resetPopover).getByRole('button', { name: /reset to default/i }));
 
@@ -386,7 +387,7 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
     expect(screen.getAllByTestId('timetable-row')).toHaveLength(2);
 
     // 1. Add week-only row 15:00–16:00 · Parent Showcase
-    await user.click(screen.getByRole('button', { name: /\+ add row/i }));
+    await user.click(screen.getByRole('button', { name: /^add row$/i }));
     const addRowPopover = await screen.findByTestId('week-row-popover');
     const startInput = within(addRowPopover).getByLabelText(/start time/i);
     await user.clear(startInput);
@@ -404,7 +405,9 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
 
     // 2. Edit Row 0 (Circle Time -> 08:45–09:15 · Morning Gathering)
     const row0 = screen.getAllByTestId('timetable-row')[0];
-    await user.click(within(row0).getByRole('button', { name: /edit row/i }));
+    await user.click(within(row0).getByRole('button', { name: /row actions for/i }));
+    const rowMenu0 = await screen.findByTestId('row-actions-menu');
+    await user.click(within(rowMenu0).getByRole('menuitem', { name: /edit row/i }));
     const editRowPopover = await screen.findByTestId('week-row-popover');
     const editStart = within(editRowPopover).getByLabelText(/start time/i);
     const editEnd = within(editRowPopover).getByLabelText(/end time/i);
@@ -427,7 +430,9 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
 
     // 3. Reorder: move Parent Showcase (index 2) up to index 1
     const showcaseRow = screen.getAllByTestId('timetable-row')[2];
-    await user.click(within(showcaseRow).getByRole('button', { name: /move row.*up/i }));
+    await user.click(within(showcaseRow).getByRole('button', { name: /row actions for/i }));
+    const showcaseMenu = await screen.findByTestId('row-actions-menu');
+    await user.click(within(showcaseMenu).getByRole('menuitem', { name: /move row.*up/i }));
 
     await waitFor(() => {
       const rows = screen.getAllByTestId('timetable-row');
@@ -438,7 +443,9 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
 
     // 4. Non-destructively hide Morning Gathering -> disappears from grid, appears in hidden rows bar
     const firstRow = screen.getAllByTestId('timetable-row')[0];
-    await user.click(within(firstRow).getByRole('button', { name: /hide row/i }));
+    await user.click(within(firstRow).getByRole('button', { name: /row actions for/i }));
+    const firstRowMenu = await screen.findByTestId('row-actions-menu');
+    await user.click(within(firstRowMenu).getByRole('menuitem', { name: /hide row/i }));
 
     await waitFor(() => {
       const visibleRows = screen.getAllByTestId('timetable-row');
@@ -510,7 +517,7 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
     // 2. Slot Override popover preserves draft
     const firstRow = screen.getAllByTestId('timetable-row')[0];
     const monSlot = within(firstRow).getAllByTestId('timetable-slot')[0];
-    await user.click(within(monSlot).getByRole('button', { name: /override slot/i }));
+    await user.click(within(monSlot).getByRole('button', { name: /^override .* slot$/i }));
     const slotPopover = await screen.findByTestId('slot-override-popover');
     await user.type(within(slotPopover).getByLabelText(/slot label/i), 'Unsaved Assembly');
     await user.type(within(slotPopover).getByLabelText(/displayed time/i), '08:45');
@@ -520,7 +527,9 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
     await user.keyboard('{Escape}');
 
     // 3. Week Row popover preserves draft
-    await user.click(within(firstRow).getByRole('button', { name: /edit row/i }));
+    await user.click(within(firstRow).getByRole('button', { name: /row actions for/i }));
+    const rowMenu = await screen.findByTestId('row-actions-menu');
+    await user.click(within(rowMenu).getByRole('menuitem', { name: /edit row/i }));
     const rowPopover = await screen.findByTestId('week-row-popover');
     const rowLabelInput = within(rowPopover).getByLabelText(/default label/i);
     await user.clear(rowLabelInput);
@@ -542,7 +551,7 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
     await screen.findByTestId('timetable-grid');
 
     // 1. Extra Day popover toggles closed on second trigger click
-    const extraDayBtn = screen.getByRole('button', { name: /\+ extra day/i });
+    const extraDayBtn = screen.getByRole('button', { name: /^extra day$/i });
     await user.click(extraDayBtn);
     expect(await screen.findByTestId('extra-day-popover')).toBeInTheDocument();
     await user.click(extraDayBtn);
@@ -558,15 +567,22 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
     await user.click(dayOffBtn);
     expect(screen.queryByTestId('day-off-popover')).not.toBeInTheDocument();
 
-    // 3. Week Row popover (edit & add) toggles closed on second trigger click
+    // 3. Row actions menu & Week Row popover (edit & add) toggle closed on second trigger click
     const firstRow = screen.getAllByTestId('timetable-row')[0];
-    const editRowBtn = within(firstRow).getByRole('button', { name: /edit row/i });
-    await user.click(editRowBtn);
+    const rowActionsBtn = within(firstRow).getByRole('button', { name: /row actions for/i });
+    await user.click(rowActionsBtn);
+    expect(await screen.findByTestId('row-actions-menu')).toBeInTheDocument();
+    await user.click(rowActionsBtn);
+    expect(screen.queryByTestId('row-actions-menu')).not.toBeInTheDocument();
+
+    await user.click(rowActionsBtn);
+    const editMenu = await screen.findByTestId('row-actions-menu');
+    await user.click(within(editMenu).getByRole('menuitem', { name: /edit row/i }));
     expect(await screen.findByTestId('week-row-popover')).toBeInTheDocument();
-    await user.click(editRowBtn);
+    await user.click(rowActionsBtn);
     expect(screen.queryByTestId('week-row-popover')).not.toBeInTheDocument();
 
-    const addRowBtn = screen.getByRole('button', { name: /\+ add row/i });
+    const addRowBtn = screen.getByRole('button', { name: /^add row$/i });
     await user.click(addRowBtn);
     expect(await screen.findByTestId('week-row-popover')).toBeInTheDocument();
     await user.click(addRowBtn);
@@ -574,7 +590,7 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
 
     // 4. Slot Override popover toggles closed on second trigger click
     const monSlot = within(firstRow).getAllByTestId('timetable-slot')[0];
-    const overrideBtn = within(monSlot).getByRole('button', { name: /override slot/i });
+    const overrideBtn = within(monSlot).getByRole('button', { name: /^override .* slot$/i });
     await user.click(overrideBtn);
     expect(await screen.findByTestId('slot-override-popover')).toBeInTheDocument();
     await user.click(overrideBtn);
@@ -601,5 +617,75 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
     await user.keyboard('{Enter}');
     expect(await screen.findByTestId('slot-picker-popover')).toBeInTheDocument();
     expect(screen.queryByTestId('extra-day-popover')).not.toBeInTheDocument();
+  });
+
+  it('rejects endTime <= startTime in TimetableWeekRowPopover and TimetableSlotOverridePopover and clarifies displayed time label (F19)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-03-11T10:00:00'));
+
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { vaultName: 'TimeRangeValidationVault' });
+    await seedTwoRowTemplate(ctx);
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await screen.findByTestId('timetable-grid');
+
+    // 1. TimetableWeekRowPopover rejects endTime <= startTime
+    await user.click(screen.getByRole('button', { name: /^add row$/i }));
+    const rowPopover = await screen.findByTestId('week-row-popover');
+    const rowStart = within(rowPopover).getByLabelText(/start time/i);
+    const rowEnd = within(rowPopover).getByLabelText(/end time/i);
+    await user.clear(rowStart);
+    await user.type(rowStart, '15:00');
+    await user.type(rowEnd, '15:00');
+    await user.click(within(rowPopover).getByRole('button', { name: /^add row$/i }));
+    expect(within(rowPopover).getByRole('alert')).toHaveTextContent(
+      /end time must be after start time/i
+    );
+
+    await user.clear(rowEnd);
+    await user.type(rowEnd, '14:30');
+    await user.click(within(rowPopover).getByRole('button', { name: /^add row$/i }));
+    expect(within(rowPopover).getByRole('alert')).toHaveTextContent(
+      /end time must be after start time/i
+    );
+    await user.keyboard('{Escape}');
+
+    // 2. TimetableSlotOverridePopover shows clarified label and rejects reversed/equal ranges
+    const firstRow = screen.getAllByTestId('timetable-row')[0];
+    const monSlot = within(firstRow).getAllByTestId('timetable-slot')[0];
+    await user.click(within(monSlot).getByRole('button', { name: /^override .* slot$/i }));
+    const slotPopover = await screen.findByTestId('slot-override-popover');
+    const displayedTimeInput = within(slotPopover).getByLabelText(
+      /displayed time \(hh:mm or hh:mm–hh:mm\)/i
+    );
+
+    await user.type(displayedTimeInput, '11:00–10:30');
+    await user.click(within(slotPopover).getByRole('button', { name: /^save$/i }));
+    expect(within(slotPopover).getByRole('alert')).toHaveTextContent(
+      /end time must be after start time/i
+    );
+
+    await user.clear(displayedTimeInput);
+    await user.type(displayedTimeInput, '11:00-11:00');
+    await user.click(within(slotPopover).getByRole('button', { name: /^save$/i }));
+    expect(within(slotPopover).getByRole('alert')).toHaveTextContent(
+      /end time must be after start time/i
+    );
+
+    // Valid range saves cleanly
+    await user.clear(displayedTimeInput);
+    await user.type(displayedTimeInput, '11:00–11:45');
+    await user.click(within(slotPopover).getByRole('button', { name: /^save$/i }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('slot-override-popover')).not.toBeInTheDocument();
+      const updatedMonSlot = within(screen.getAllByTestId('timetable-row')[0]).getAllByTestId(
+        'timetable-slot'
+      )[0];
+      expect(within(updatedMonSlot).getByTestId('slot-time-override')).toHaveTextContent(
+        '11:00–11:45'
+      );
+    });
   });
 });

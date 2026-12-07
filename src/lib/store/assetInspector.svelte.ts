@@ -24,11 +24,13 @@ export class AssetInspector {
   shouldFocusTitle = $state(false);
   saveError = $state<string | null>(null);
   isSaving = $state(false);
+  private lastFailedAction: (() => Promise<unknown>) | null = null;
 
   constructor(private readonly deps: AssetInspectorDeps) {}
 
   async open(asset: Asset): Promise<void> {
     this.saveError = null;
+    this.lastFailedAction = null;
     this.group = null;
     this.groupLessons = [];
     this.isLoadingGroupLessons = false;
@@ -49,6 +51,7 @@ export class AssetInspector {
 
   async openGroup(group: AssetGroup, options: { focusTitle?: boolean } = {}): Promise<void> {
     this.saveError = null;
+    this.lastFailedAction = null;
     this.asset = null;
     this.lessons = [];
     this.isLoadingLessons = false;
@@ -69,6 +72,7 @@ export class AssetInspector {
 
   async inspectGroupMember(member: Asset): Promise<void> {
     this.saveError = null;
+    this.lastFailedAction = null;
     this.shouldFocusTitle = false;
     this.asset = member;
     this.lessons = [];
@@ -86,15 +90,19 @@ export class AssetInspector {
 
   async backToParentGroup(): Promise<void> {
     this.saveError = null;
+    this.lastFailedAction = null;
     this.asset = null;
     this.lessons = [];
     this.isLoadingLessons = false;
     this.shouldFocusTitle = false;
-    if (this.group) {
+    const originGroupId = this.group?.id ?? null;
+    if (originGroupId) {
       try {
         await this.deps.syncSnapshot();
       } catch (err) {
-        this.saveError = formatError(err);
+        if ((this.group?.id ?? null) === originGroupId && this.asset === null) {
+          this.saveError = formatError(err);
+        }
       }
     }
   }
@@ -117,14 +125,20 @@ export class AssetInspector {
   }
 
   private async runAssetMutation(mutate: () => Promise<Asset>): Promise<Asset | null> {
+    const originAssetId = this.asset?.id ?? null;
+    const originGroupId = this.group?.id ?? null;
     this.saveError = null;
+    this.lastFailedAction = null;
     this.isSaving = true;
     try {
       const updated = await mutate();
       await this.deps.syncSnapshot();
       return updated;
     } catch (err) {
-      this.saveError = formatError(err);
+      if ((this.asset?.id ?? null) === originAssetId && (this.group?.id ?? null) === originGroupId) {
+        this.lastFailedAction = () => this.runAssetMutation(mutate);
+        this.saveError = formatError(err);
+      }
       return null;
     } finally {
       this.isSaving = false;
@@ -132,14 +146,20 @@ export class AssetInspector {
   }
 
   private async runGroupMutation(mutate: () => Promise<AssetGroup>): Promise<AssetGroup | null> {
+    const originGroupId = this.group?.id ?? null;
+    const originAssetId = this.asset?.id ?? null;
     this.saveError = null;
+    this.lastFailedAction = null;
     this.isSaving = true;
     try {
       const updated = await mutate();
       await this.deps.syncSnapshot();
       return updated;
     } catch (err) {
-      this.saveError = formatError(err);
+      if ((this.group?.id ?? null) === originGroupId && (this.asset?.id ?? null) === originAssetId) {
+        this.lastFailedAction = () => this.runGroupMutation(mutate);
+        this.saveError = formatError(err);
+      }
       return null;
     } finally {
       this.isSaving = false;
@@ -219,7 +239,10 @@ export class AssetInspector {
   }
 
   async reorderGroupMembers(groupId: string, orderedIds: string[]): Promise<boolean> {
+    const originGroupId = this.group?.id ?? null;
+    const originAssetId = this.asset?.id ?? null;
     this.saveError = null;
+    this.lastFailedAction = null;
     this.isSaving = true;
     const previousAssets =
       this.group?.id === groupId ? [...this.group.assets] : null;
@@ -246,7 +269,10 @@ export class AssetInspector {
           assets: previousAssets,
         };
       }
-      this.saveError = formatError(err);
+      if ((this.group?.id ?? null) === originGroupId && (this.asset?.id ?? null) === originAssetId) {
+        this.lastFailedAction = () => this.reorderGroupMembers(groupId, orderedIds);
+        this.saveError = formatError(err);
+      }
       return false;
     } finally {
       this.isSaving = false;
@@ -275,6 +301,26 @@ export class AssetInspector {
 
   clearSaveError(): void {
     this.saveError = null;
+    this.lastFailedAction = null;
+  }
+
+  async retryLastAction(): Promise<void> {
+    const retry = this.lastFailedAction;
+    this.lastFailedAction = null;
+    if (retry) {
+      await retry();
+      return;
+    }
+    const originAssetId = this.asset?.id ?? null;
+    const originGroupId = this.group?.id ?? null;
+    this.saveError = null;
+    try {
+      await this.deps.syncSnapshot();
+    } catch (err) {
+      if ((this.asset?.id ?? null) === originAssetId && (this.group?.id ?? null) === originGroupId) {
+        this.saveError = formatError(err);
+      }
+    }
   }
 
   applySnapshot(
@@ -323,6 +369,7 @@ export class AssetInspector {
     this.isLoadingGroupLessons = false;
     this.shouldFocusTitle = false;
     this.saveError = null;
+    this.lastFailedAction = null;
     this.isSaving = false;
   }
 }

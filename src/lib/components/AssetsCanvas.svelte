@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { Layers, Search, X } from 'lucide-svelte';
+  import { Layers, Plus, Search, StickyNote, Upload, X } from 'lucide-svelte';
   import {
     useAssetImport,
     useAssetInspector,
     useVaultStore,
   } from '$lib/context/appContext';
+  import { useShellModals } from '$lib/context/shellModals';
   import type { Asset, AssetGroup, LessonSummary } from '$lib/types';
   import {
     getActiveScopeLabel,
@@ -24,6 +25,7 @@
   const vaultStore = useVaultStore();
   const assetImport = useAssetImport();
   const inspector = useAssetInspector();
+  const shellModals = useShellModals();
 
   let addToLessonModalOpen = $state(false);
   let pickerLessons = $state<LessonSummary[]>([]);
@@ -49,6 +51,21 @@
   const totalSelectedCount = $derived(
     vaultStore.selectedAssetIds.length + vaultStore.selectedAssetGroupIds.length
   );
+
+  function openNewTextAsset() {
+    const initialThemeIds =
+      vaultStore.navSelection.kind === 'theme' ? [vaultStore.navSelection.themeId] : [];
+    const tagNameById = new Map(vaultStore.tags.map((t) => [t.id, t.name]));
+    const initialTagNames = vaultStore.assetFilterTagIds
+      .map((id) => tagNameById.get(id))
+      .filter((name): name is string => Boolean(name));
+    shellModals.openNewTextAsset({
+      themeIds: initialThemeIds,
+      tagNames: initialTagNames,
+      lessonId: null,
+      lessonTitle: null,
+    });
+  }
 
   async function openAddToGroupModal() {
     pickerGroups = await vaultStore.listAllAssetGroups();
@@ -139,10 +156,12 @@
     <AssetGrid
       items={vaultStore.assetLibraryItems}
       themes={vaultStore.themes}
+      activeTagIds={vaultStore.assetFilterTagIds}
       selectedAssetIds={vaultStore.selectedAssetIds}
       selectedGroupIds={vaultStore.selectedAssetGroupIds}
       onToggleAssetSelection={(assetId) => vaultStore.toggleAssetSelection(assetId)}
       onToggleGroupSelection={(groupId) => vaultStore.toggleAssetGroupSelection(groupId)}
+      onSelectTag={(tagId) => void vaultStore.toggleAssetFilterTag(tagId)}
       resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
       onInspectAsset={(asset) => void inspector.open(asset)}
       onInspectGroup={(group) => void inspector.openGroup(group)}
@@ -156,10 +175,12 @@
     <AssetList
       items={vaultStore.assetLibraryItems}
       themes={vaultStore.themes}
+      activeTagIds={vaultStore.assetFilterTagIds}
       selectedAssetIds={vaultStore.selectedAssetIds}
       selectedGroupIds={vaultStore.selectedAssetGroupIds}
       onToggleAssetSelection={(assetId) => vaultStore.toggleAssetSelection(assetId)}
       onToggleGroupSelection={(groupId) => vaultStore.toggleAssetGroupSelection(groupId)}
+      onSelectTag={(tagId) => void vaultStore.toggleAssetFilterTag(tagId)}
       resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
       onInspectAsset={(asset) => void inspector.open(asset)}
       onInspectGroup={(group) => void inspector.openGroup(group)}
@@ -203,7 +224,7 @@
           No Assets match the active filters in {sectionHeading}.
         </p>
       {:else if vaultStore.navSelection.kind === 'unassigned'}
-        <h2 class="text-lg font-semibold text-slate-900">No unassigned Assets</h2>
+        <h2 class="text-lg font-semibold text-slate-900">No Assets without a Theme</h2>
         <p class="mt-1.5 text-sm text-slate-500">
           Every Asset in your Vault is currently organized under a Theme.
         </p>
@@ -247,6 +268,30 @@
             </button>
           {/if}
         </div>
+      {:else}
+        <div class="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+          <button
+            type="button"
+            disabled={assetImport.isImporting}
+            onclick={() => void assetImport.pickAndImport({ lessonId: null, moveOriginals: false })}
+            class="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-slate-800 disabled:opacity-60"
+          >
+            <Plus class="h-3.5 w-3.5" />
+            <span>Add Files…</span>
+          </button>
+          <button
+            type="button"
+            onclick={openNewTextAsset}
+            class="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-2 text-xs font-semibold text-amber-900 shadow-xs transition hover:border-amber-300 hover:bg-amber-50"
+          >
+            <StickyNote class="h-3.5 w-3.5 text-amber-600" />
+            <span>New Text Asset</span>
+          </button>
+        </div>
+        <p class="mt-3 inline-flex items-center gap-1.5 text-xs text-slate-500">
+          <Upload class="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+          <span>Or drag and drop files anywhere onto this canvas to import them.</span>
+        </p>
       {/if}
     </div>
   </div>

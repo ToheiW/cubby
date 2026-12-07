@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { StickyNote, X } from 'lucide-svelte';
   import type { Asset, CreateTextAssetInput, Tag, Theme } from '$lib/types';
+  import { focusTrap } from '$lib/utils/focusTrap';
   import TagPicker from './TagPicker.svelte';
   import ThemePicker from './ThemePicker.svelte';
 
@@ -111,6 +112,7 @@
   }}
 >
   <div
+    use:focusTrap={{ trap: true }}
     role="dialog"
     aria-modal="true"
     aria-label="New Text Asset"
@@ -161,6 +163,7 @@
           </label>
           <input
             bind:this={titleInputEl}
+            data-autofocus
             id="new-text-asset-title"
             type="text"
             aria-label="Asset title"

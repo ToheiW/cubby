@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Trash2, X } from 'lucide-svelte';
+  import { focusTrap } from '$lib/utils/focusTrap';
 
   interface Props {
     lessonTitle: string;
@@ -33,6 +34,7 @@
   class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]"
 >
   <div
+    use:focusTrap={{ trap: true }}
     role="dialog"
     aria-modal="true"
     aria-labelledby="delete-lesson-title"

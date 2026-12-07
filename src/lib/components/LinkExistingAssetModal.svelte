@@ -10,6 +10,7 @@
     Theme,
   } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
+  import { focusTrap } from '$lib/utils/focusTrap';
   import { formatBytes } from '$lib/utils/format';
   import AssetFilterBar from './AssetFilterBar.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
@@ -235,6 +236,7 @@
   class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]"
 >
   <div
+    use:focusTrap={{ trap: true }}
     role="dialog"
     aria-modal="true"
     aria-labelledby="link-existing-asset-modal-title"
@@ -273,7 +275,7 @@
           class="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-slate-400 focus:outline-none"
         >
           <option value="all">All Themes</option>
-          <option value="unassigned">Unassigned</option>
+          <option value="unassigned">No Theme</option>
           {#each themes as theme (theme.id)}
             <option value={`theme:${theme.id}`}>{theme.name}</option>
           {/each}
@@ -397,7 +399,7 @@
 
                     <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
                       {#if asset.kind === 'text'}
-                        <span>Activity note</span>
+                        <span>Text Asset</span>
                       {:else}
                         <span>{formatBytes(asset.sizeBytes)}</span>
                       {/if}

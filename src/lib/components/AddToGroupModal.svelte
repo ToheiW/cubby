@@ -152,7 +152,7 @@
                       {/each}
                     </div>
                   {:else}
-                    <div class="mt-1 text-[11px] text-slate-400">Unassigned</div>
+                    <div class="mt-1 text-[11px] text-slate-400">No Theme</div>
                   {/if}
                 </div>
                 <span class="shrink-0 text-xs font-semibold text-indigo-700">Add</span>

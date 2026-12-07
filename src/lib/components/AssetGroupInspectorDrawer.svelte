@@ -24,6 +24,8 @@
     isVisualAssetKind,
   } from '$lib/utils/assetDisplay';
   import { createDragReorder } from '$lib/utils/dragReorder.svelte';
+  import { focusTrap } from '$lib/utils/focusTrap';
+  import { createSaveFeedback } from '$lib/utils/saveFeedback.svelte';
   import AddFilesSplitButton from './AddFilesSplitButton.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import AutosaveTitle from './AutosaveTitle.svelte';
@@ -50,7 +52,14 @@
   let addExistingModalOpen = $state(false);
   let lastGroupId = $state<string | null>(null);
   let deleteDialogOpen = $state(false);
+  let confirmingUngroup = $state(false);
   let isUngrouping = $state(false);
+
+  const saveFeedback = createSaveFeedback({
+    getEntityId: () => group.id,
+    getIsSaving: () => inspector.isSaving,
+    getError: () => inspector.saveError,
+  });
 
   const memberDrag = createDragReorder({
     getIds: () => group.assets.map((m) => m.id),
@@ -63,6 +72,7 @@
       lastGroupId = group.id;
       addExistingModalOpen = false;
       deleteDialogOpen = false;
+      confirmingUngroup = false;
       isUngrouping = false;
       memberDrag.reset();
     }
@@ -102,6 +112,7 @@
   }
 
   function handleClose() {
+    confirmingUngroup = false;
     titleInputRef?.flush();
     notesEditorRef?.flush();
     inspector.close();
@@ -118,6 +129,7 @@
       await vaultStore.ungroupAssetGroup(group.id);
     } finally {
       isUngrouping = false;
+      confirmingUngroup = false;
     }
   }
 
@@ -136,6 +148,10 @@
     }
     if (event.key === 'Escape') {
       event.preventDefault();
+      if (confirmingUngroup) {
+        confirmingUngroup = false;
+        return;
+      }
       handleClose();
     }
   }
@@ -159,6 +175,7 @@
   }}
 >
   <div
+    use:focusTrap={{ trap: !addExistingModalOpen && !deleteDialogOpen }}
     role="dialog"
     aria-modal="true"
     aria-label={group.title}
@@ -170,16 +187,21 @@
       <div class="min-w-0 flex-1">
         <div class="mb-1.5 flex items-center gap-2">
           <span
-            class="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-indigo-800 ring-1 ring-indigo-200/80"
+            class="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide tabular-nums text-indigo-800 ring-1 ring-indigo-200/80"
           >
             <Layers class="h-3 w-3" />
             <span>
-              GROUP · {group.assets.length} {group.assets.length === 1 ? 'item' : 'items'}
+              ASSET GROUP · {group.assets.length} {group.assets.length === 1 ? 'Asset' : 'Assets'}
             </span>
           </span>
-          {#if inspector.isSaving}
-            <span role="status" class="text-[11px] text-slate-400">Saving…</span>
-          {/if}
+          <span role="status" aria-live="polite" class="inline-flex items-center gap-1 text-[11px]">
+            {#if inspector.isSaving}
+              <span class="text-slate-600">Saving…</span>
+            {:else if saveFeedback.showSaved}
+              <Check class="h-3 w-3 text-emerald-600" aria-hidden="true" />
+              <span class="font-medium text-emerald-700">Saved</span>
+            {/if}
+          </span>
         </div>
 
         <AutosaveTitle
@@ -187,9 +209,9 @@
           documentId={group.id}
           title={group.title}
           ariaLabel="Asset Group title"
-          placeholder="Untitled Group"
+          placeholder="Untitled Asset Group"
           onSave={handleSaveTitle}
-          class="w-full border-0 bg-transparent p-0 text-lg font-bold tracking-tight text-slate-900 placeholder:text-slate-300 focus:outline-none focus:ring-0"
+          class="w-full rounded-md border-0 bg-transparent p-0 text-lg font-bold tracking-tight text-slate-900 placeholder:text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/40"
         />
       </div>
 
@@ -215,17 +237,26 @@
             <AlertCircle class="h-4 w-4 shrink-0 text-amber-600" />
             <span>Save failed: {inspector.saveError}</span>
           </div>
-          <button
-            type="button"
-            onclick={() => inspector.clearSaveError()}
-            class="font-medium text-amber-700 hover:text-amber-900"
-          >
-            Dismiss
-          </button>
+          <div class="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onclick={() => void inspector.retryLastAction()}
+              class="rounded-md border border-amber-300 bg-white px-2 py-0.5 font-semibold text-amber-800 transition hover:bg-amber-100"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onclick={() => inspector.clearSaveError()}
+              class="font-medium text-amber-700 hover:text-amber-900"
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       {/if}
 
-      <!-- Group Notes & Instructions -->
+      <!-- Asset Group Notes & Instructions -->
       <section aria-labelledby="group-inspector-notes-heading">
         <div class="mb-2 flex items-center gap-2">
           <FileText class="h-4 w-4 text-slate-400" />
@@ -233,7 +264,7 @@
             id="group-inspector-notes-heading"
             class="text-xs font-semibold uppercase tracking-wider text-slate-500"
           >
-            Group Notes &amp; Instructions
+            Asset Group Notes &amp; Instructions
           </h3>
         </div>
         <NotesEditor
@@ -242,7 +273,7 @@
           markdown={group.notesMarkdown}
           ariaLabel="Asset Group notes"
           testId="asset-group-notes-editor"
-          placeholder="Add overall prep instructions, craft steps, or teaching notes for this group…"
+          placeholder="Add overall prep instructions, craft steps, or teaching notes for this Asset Group…"
           onSave={handleSaveNotes}
         />
       </section>
@@ -281,7 +312,7 @@
             >
               Members
             </h3>
-            <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
+            <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium tabular-nums text-slate-500">
               {group.assets.length}
             </span>
           </div>
@@ -316,9 +347,11 @@
           </div>
         </div>
 
+        <p class="mb-2.5 text-xs text-slate-500">Each Asset belongs to one Asset Group.</p>
+
         {#if group.assets.length === 0}
           <p class="rounded-xl border border-slate-100 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-500">
-            No Assets in this group yet.
+            No Assets in this Asset Group yet.
           </p>
         {:else}
           <ul class="space-y-1.5" data-testid="group-inspector-members">
@@ -352,12 +385,13 @@
                 <button
                   type="button"
                   aria-label="Inspect {member.title}"
+                  onkeydown={(e) => memberDrag.handleKeydown(e, member.id)}
                   onclick={() => {
                     titleInputRef?.flush();
                     notesEditorRef?.flush();
                     void inspector.inspectGroupMember(member);
                   }}
-                  class="flex min-w-0 flex-1 items-center gap-2.5 text-left focus:outline-none"
+                  class="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-1"
                 >
                   <div class="h-9 w-9 shrink-0 overflow-hidden rounded-lg">
                     <AssetThumbnail
@@ -382,6 +416,7 @@
                       {#if memberHasNotes}
                         <span
                           title="Has notes"
+                          aria-label="Has notes"
                           class="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-amber-200/70"
                         >
                           <FileText class="h-2.5 w-2.5" />
@@ -406,7 +441,7 @@
                       <button
                         type="button"
                         aria-label="Clear cover for {member.title}"
-                        title="Current group cover — click to clear"
+                        title="Current Asset Group cover — click to clear"
                         onclick={() => void inspector.setGroupCover(group.id, null)}
                         class="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200/80 transition hover:bg-emerald-100"
                       >
@@ -417,7 +452,7 @@
                       <button
                         type="button"
                         aria-label="Set {member.title} as cover"
-                        title="Set as group cover"
+                        title="Set as Asset Group cover"
                         onclick={() => void inspector.setGroupCover(group.id, member.id)}
                         class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] font-medium text-slate-600 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
                       >
@@ -429,8 +464,8 @@
 
                   <button
                     type="button"
-                    aria-label="Remove {member.title} from group"
-                    title="Remove from group"
+                    aria-label="Remove {member.title} from Asset Group"
+                    title="Remove from Asset Group"
                     onclick={() => void inspector.removeMemberFromGroup(group.id, member.id)}
                     class="rounded-md p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
                   >
@@ -454,14 +489,14 @@
             Used in Lessons
           </h3>
           {#if inspector.groupLessons.length > 0}
-            <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
+            <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium tabular-nums text-slate-500">
               {inspector.groupLessons.length}
             </span>
           {/if}
         </div>
 
         {#if inspector.isLoadingGroupLessons}
-          <p class="text-xs text-slate-400">Loading linked Lessons…</p>
+          <p class="text-xs text-slate-600">Loading linked Lessons…</p>
         {:else if inspector.groupLessons.length === 0}
           <p class="rounded-xl border border-slate-100 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-500">
             Not used in any Lessons yet.
@@ -479,7 +514,7 @@
                     <BookOpen class="h-3.5 w-3.5 shrink-0 text-slate-400" />
                     <span class="truncate">{lesson.title}</span>
                   </span>
-                  <span class="shrink-0 text-[11px] text-slate-400">Open →</span>
+                  <span class="shrink-0 text-[11px] text-slate-600">Open →</span>
                 </button>
               </li>
             {/each}
@@ -488,13 +523,49 @@
       </section>
     </div>
 
+    <!-- Inline Ungroup confirmation -->
+    {#if confirmingUngroup}
+      <div
+        data-testid="ungroup-confirm-bar"
+        role="region"
+        aria-label="Confirm Ungroup"
+        class="border-t border-amber-200 bg-amber-50/90 px-5 py-3"
+      >
+        <p class="text-xs leading-relaxed text-amber-950">
+          Ungroup this Asset Group? Title, notes, and member order will be removed; all
+          {group.assets.length}
+          {group.assets.length === 1 ? 'Asset stays' : 'Assets stay'} in your Vault.
+        </p>
+        <div class="mt-2.5 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            disabled={isUngrouping}
+            onclick={() => (confirmingUngroup = false)}
+            class="rounded-lg border border-amber-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={isUngrouping}
+            onclick={() => void handleUngroup()}
+            class="inline-flex items-center gap-1.5 rounded-lg bg-amber-700 px-2.5 py-1 text-xs font-semibold text-white shadow-2xs transition hover:bg-amber-800 disabled:opacity-50"
+          >
+            <Ungroup class="h-3.5 w-3.5" />
+            <span>{isUngrouping ? 'Ungrouping…' : 'Confirm Ungroup'}</span>
+          </button>
+        </div>
+      </div>
+    {/if}
+
     <!-- Drawer footer -->
     <footer class="flex items-center justify-between gap-2 border-t border-slate-200 bg-slate-50/70 px-5 py-3">
       <div class="flex items-center gap-1.5">
         <button
           type="button"
           disabled={isUngrouping}
-          onclick={() => void handleUngroup()}
+          aria-expanded={confirmingUngroup}
+          onclick={() => (confirmingUngroup = !confirmingUngroup)}
           class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
         >
           <Ungroup class="h-3.5 w-3.5" />
@@ -531,7 +602,7 @@
     title="Add Existing Assets"
     confirmVerb="Add"
     submittingLabel="Adding…"
-    selectionHint="Select one or more standalone Assets to add to this group"
+    selectionHint="Select one or more standalone Assets to add to this Asset Group"
     resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
     onQueryPicker={(input) => vaultStore.queryAssetPicker(input)}
     onConfirm={async (assetIds) => {

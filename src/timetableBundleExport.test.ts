@@ -159,13 +159,31 @@ describe('Timetable — Weekly Bundle export & live WeChat size estimate', () =>
       const redIndicator = screen.getByTestId('timetable-bundle-size-indicator');
       expect(redIndicator).toHaveAttribute('data-tier', 'red');
       expect(redIndicator).toHaveTextContent(/over 200 mb wechat limit/i);
-      expect(screen.getByTestId('timetable-bundle-missing-warnings')).toHaveTextContent(
-        'lost_song.mp3'
-      );
+      const missingAlert = screen.getByTestId('timetable-bundle-missing-warnings');
+      expect(missingAlert).toHaveTextContent(/1 missing asset skipped on export/i);
+      expect(missingAlert).toHaveTextContent('lost_song.mp3');
     });
+
+    // Clicking a standalone missing-Asset warning opens its Asset Inspector drawer
+    const missingAlert = screen.getByTestId('timetable-bundle-missing-warnings');
+    await user.click(within(missingAlert).getByRole('button', { name: /lost_song\.mp3/i }));
+    const inspectorDialog = await screen.findByRole('dialog', { name: /lost_song/i });
+    expect(inspectorDialog).toBeInTheDocument();
+    await user.click(within(inspectorDialog).getByRole('button', { name: /close asset inspector/i }));
 
     const exportBtn = screen.getByRole('button', { name: /export week as bundle/i });
     expect(exportBtn).toBeEnabled();
+
+    // Navigate to empty next week -> Export button is disabled with explanatory tooltip
+    await user.click(screen.getByRole('button', { name: /next week/i }));
+    await waitFor(() => {
+      const disabledBtn = screen.getByRole('button', { name: /export week as bundle/i });
+      expect(disabledBtn).toBeDisabled();
+      expect(disabledBtn).toHaveAttribute(
+        'title',
+        'Schedule a Lesson, Asset, or Asset Group (or add one to the Unscheduled Tray) to export'
+      );
+    });
   });
 
   it('exports a deduplicated Monday-named weekly Bundle ZIP, verifies real archive contents, auto-suffixes collisions, and reveals in Finder', async () => {
@@ -527,7 +545,13 @@ describe('Timetable — Weekly Bundle export & live WeChat size estimate', () =>
     expect(screen.getByRole('button', { name: /export week as bundle/i })).toBeEnabled();
 
     // Hide row 0 -> 1 item skipped, export disabled
-    await user.click(screen.getByRole('button', { name: /hide row 08:30–09:00 circle time/i }));
+    await user.click(
+      screen.getByRole('button', { name: /row actions for 08:30–09:00 circle time/i })
+    );
+    const rowMenu = await screen.findByTestId('row-actions-menu');
+    await user.click(
+      within(rowMenu).getByRole('menuitem', { name: /hide row 08:30–09:00 circle time/i })
+    );
     await waitFor(() => {
       expect(screen.getByTestId('timetable-excluded-items-notice')).toHaveTextContent(
         /1 item on day off \/ hidden rows skipped/i
@@ -641,7 +665,7 @@ describe('Timetable — Weekly Bundle export & live WeChat size estimate', () =>
 
     await user.click(screen.getByRole('button', { name: /next week/i }));
     await waitFor(() => {
-      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 22, 2026');
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 20, 2026');
     });
 
     // Release the in-flight export -> success banner must NOT appear on Mar 16 – 22
@@ -655,7 +679,7 @@ describe('Timetable — Weekly Bundle export & live WeChat size estimate', () =>
     // 2. Navigate back to Mar 9 – 15, start a failing export, navigate away -> error must NOT leak onto Mar 16 – 22
     await user.click(screen.getByRole('button', { name: /^previous week$/i }));
     await waitFor(() => {
-      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 15, 2026');
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 13, 2026');
     });
 
     failExport = true;
@@ -667,11 +691,273 @@ describe('Timetable — Weekly Bundle export & live WeChat size estimate', () =>
 
     await user.click(screen.getByRole('button', { name: /next week/i }));
     await waitFor(() => {
-      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 22, 2026');
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 20, 2026');
     });
 
     exportGate.resolve();
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByTestId('timetable-bundle-export-error')).not.toBeInTheDocument();
+  });
+
+  it('shows weekly teaching Slot readiness, portaled Props checklist preview excluding Days Off and hidden rows, and rich export summary', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-03-11T10:00:00'));
+
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'TimetableReadinessAndPropsVault',
+      seed: {
+        lessons: [
+          {
+            key: 'circle',
+            title: 'Morning Circle',
+            props: ['Tambourine', 'Scarves'],
+          },
+          {
+            key: 'trayLesson',
+            title: 'Rainy Day Backup',
+            props: ['Paper cups'],
+          },
+          {
+            key: 'dayOffLesson',
+            title: 'Holiday Craft',
+            props: ['Glitter glue'],
+          },
+          {
+            key: 'hiddenRowLesson',
+            title: 'Hidden Row Story',
+            props: ['Story wand'],
+          },
+        ],
+        fileAssets: [
+          {
+            key: 'circlePdf',
+            filename: 'circle_plan.pdf',
+            content: '%PDF-1.4 circle plan',
+            lessonKey: 'circle',
+          },
+        ],
+      },
+    });
+
+    // 5 weekdays x 3 rows: Circle Time (active), Snack (noPlanNeeded on all days), IB (active)
+    const template = await ctx.bridge.mutate({
+      op: 'saveScheduleTemplate',
+      input: {
+        activeWeekdays: [1, 2, 3, 4, 5],
+        rows: [
+          {
+            startTime: '08:30',
+            endTime: '09:00',
+            defaultLabel: 'Circle Time',
+            slots: [],
+          },
+          {
+            startTime: '09:45',
+            endTime: '10:00',
+            defaultLabel: 'Snack',
+            slots: [1, 2, 3, 4, 5].map((weekday) => ({
+              weekday,
+              labelOverride: null,
+              noPlanNeeded: true,
+            })),
+          },
+          {
+            startTime: '10:30',
+            endTime: '11:15',
+            defaultLabel: 'IB',
+            slots: [],
+          },
+        ],
+      },
+    });
+
+    const circleRowId = template.rows[0].id;
+    const ibRowId = template.rows[2].id;
+
+    // Mon Circle Time: Morning Circle (2 Props)
+    await ctx.bridge.mutate({
+      op: 'addTimetableSlotItem',
+      input: {
+        weekStartDate: '2026-03-09',
+        weekRowId: circleRowId,
+        weekday: 1,
+        itemKind: 'lesson',
+        itemId: ctx.lessons.circle.id,
+      },
+    });
+    // Wed Circle Time: freeform note only -> counts as planned teaching Slot
+    await ctx.bridge.mutate({
+      op: 'updateTimetableSlot',
+      input: {
+        weekStartDate: '2026-03-09',
+        weekRowId: circleRowId,
+        weekday: 3,
+        freeformNote: 'Guest reader visits',
+      },
+    });
+    // Tue Circle Time (will become Day Off): Holiday Craft (Glitter glue)
+    await ctx.bridge.mutate({
+      op: 'addTimetableSlotItem',
+      input: {
+        weekStartDate: '2026-03-09',
+        weekRowId: circleRowId,
+        weekday: 2,
+        itemKind: 'lesson',
+        itemId: ctx.lessons.dayOffLesson.id,
+      },
+    });
+    await ctx.bridge.mutate({
+      op: 'setTimetableDayOff',
+      input: {
+        weekStartDate: '2026-03-09',
+        weekday: 2,
+        isDayOff: true,
+        reason: 'Field Trip',
+      },
+    });
+    // Mon IB (row will be hidden): Hidden Row Story (Story wand)
+    await ctx.bridge.mutate({
+      op: 'addTimetableSlotItem',
+      input: {
+        weekStartDate: '2026-03-09',
+        weekRowId: ibRowId,
+        weekday: 1,
+        itemKind: 'lesson',
+        itemId: ctx.lessons.hiddenRowLesson.id,
+      },
+    });
+    await ctx.bridge.mutate({
+      op: 'hideTimetableWeekRow',
+      input: {
+        weekStartDate: '2026-03-09',
+        rowId: ibRowId,
+      },
+    });
+    // Unscheduled Tray: Rainy Day Backup (Paper cups)
+    await ctx.bridge.mutate({
+      op: 'addTimetableUnscheduledItem',
+      input: {
+        weekStartDate: '2026-03-09',
+        itemKind: 'lesson',
+        itemId: ctx.lessons.trayLesson.id,
+      },
+    });
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await screen.findByTestId('timetable-grid');
+
+    // Active teaching Slots: Circle Time row only (IB hidden, Snack noPlanNeeded), 4 non-Day-Off weekdays (Mon, Wed, Thu, Fri).
+    // Planned: Mon (Lesson) + Wed (freeform note) => 2/4 Slots planned.
+    const readiness = await screen.findByTestId('timetable-slot-readiness');
+    expect(readiness).toHaveTextContent('2/4 Slots planned');
+
+    // Props pill shows 3 Props (Tambourine, Scarves, Paper cups) — excluding Glitter glue (Day Off) and Story wand (hidden row)
+    const propsTrigger = screen.getByTestId('timetable-props-preview-trigger');
+    expect(propsTrigger).toHaveTextContent('3 Props');
+    expect(propsTrigger).toHaveAttribute('aria-expanded', 'false');
+
+    await user.click(propsTrigger);
+    expect(propsTrigger).toHaveAttribute('aria-expanded', 'true');
+
+    const propsPopover = await screen.findByTestId('timetable-props-popover');
+    expect(propsPopover).toHaveAttribute('role', 'dialog');
+    expect(propsPopover).toHaveTextContent('Morning Circle');
+    expect(propsPopover).toHaveTextContent('Tambourine');
+    expect(propsPopover).toHaveTextContent('Scarves');
+    expect(propsPopover).toHaveTextContent('Rainy Day Backup');
+    expect(propsPopover).toHaveTextContent('Unscheduled Tray');
+    expect(propsPopover).toHaveTextContent('Paper cups');
+    expect(propsPopover).not.toHaveTextContent('Holiday Craft');
+    expect(propsPopover).not.toHaveTextContent('Glitter glue');
+    expect(propsPopover).not.toHaveTextContent('Hidden Row Story');
+    expect(propsPopover).not.toHaveTextContent('Story wand');
+    expect(propsPopover).toHaveTextContent(/printable prop checklist/i);
+
+    // Close Props preview popover and export Bundle -> verify rich export summary alongside Reveal in Finder
+    await user.click(within(propsPopover).getByRole('button', { name: /close weekly props preview/i }));
+    expect(screen.queryByTestId('timetable-props-popover')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /export week as bundle/i }));
+
+    await waitFor(() => {
+      const successBanner = screen.getByTestId('timetable-bundle-export-success');
+      expect(successBanner).toHaveTextContent('Exported Week_Prep_2026-03-09.zip');
+      const summary = within(successBanner).getByTestId('timetable-bundle-export-summary');
+      expect(summary).toHaveTextContent(/2 Lessons/i);
+      expect(summary).toHaveTextContent(/1 Asset/i);
+      expect(summary).toHaveTextContent(/3 Props/i);
+      expect(summary).toHaveTextContent(/Prop checklist & weekly overview included/i);
+      expect(successBanner).toHaveTextContent(/Saved to Downloads & revealed in Finder/i);
+      expect(within(successBanner).getByRole('button', { name: /reveal in finder/i })).toBeInTheDocument();
+    });
+  });
+
+  it('navigates to affected Lesson when clicking a missing-Asset warning and explains disabled Export when all placed items are on Days Off', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-03-11T10:00:00'));
+
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'TimetableMissingWarningNavVault',
+      seed: {
+        lessons: [{ key: 'music', title: 'Music Circle' }],
+        fileAssets: [
+          {
+            key: 'missingTrack',
+            filename: 'missing_track.mp3',
+            content: 'ID3 missing',
+            lessonKey: 'music',
+            missingOnDisk: true,
+          },
+        ],
+      },
+    });
+    const template = await seedStandardTemplate(ctx);
+    const row0 = template.rows[0].id;
+
+    await ctx.bridge.mutate({
+      op: 'addTimetableSlotItem',
+      input: {
+        weekStartDate: '2026-03-09',
+        weekRowId: row0,
+        weekday: 1,
+        itemKind: 'lesson',
+        itemId: ctx.lessons.music.id,
+      },
+    });
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await screen.findByTestId('timetable-grid');
+
+    // Missing Asset warning links directly to the owning Lesson
+    const missingAlert = await screen.findByTestId('timetable-bundle-missing-warnings');
+    expect(missingAlert).toHaveTextContent(/1 missing asset skipped on export/i);
+    await user.click(within(missingAlert).getByRole('button', { name: /missing_track\.mp3/i }));
+
+    const backBtn = await screen.findByRole('button', { name: /back to timetable/i });
+    expect(screen.getByDisplayValue('Music Circle')).toBeInTheDocument();
+    await user.click(backBtn);
+    await screen.findByTestId('timetable-grid');
+
+    // Mark Monday as Day Off -> only placed item is now inactive, so Export is disabled with specific tooltip
+    const monHeader = screen
+      .getAllByTestId('timetable-day-header')
+      .find((el) => el.getAttribute('data-weekday') === '1')!;
+    await user.click(within(monHeader).getByRole('button', { name: /day off.*monday/i }));
+    const popover = await screen.findByTestId('day-off-popover');
+    await user.click(within(popover).getByRole('checkbox', { name: /mark as day off/i }));
+    await user.click(within(popover).getByRole('button', { name: /^save$/i }));
+
+    await waitFor(() => {
+      const exportBtn = screen.getByRole('button', { name: /export week as bundle/i });
+      expect(exportBtn).toBeDisabled();
+      expect(exportBtn).toHaveAttribute(
+        'title',
+        'All placed items are currently on Days Off or hidden rows — restore a row or clear a Day Off to export'
+      );
+    });
   });
 });

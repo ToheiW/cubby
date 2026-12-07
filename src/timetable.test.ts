@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { screen, waitFor, within } from '@testing-library/svelte';
+import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderApp } from './test/testVaultHarness';
@@ -33,7 +33,7 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
     const inboxIdx = navButtons.findIndex((b) => /inbox/i.test(b.textContent ?? ''));
     const timetableIdx = navButtons.findIndex((b) => /timetable/i.test(b.textContent ?? ''));
     const allIdx = navButtons.findIndex((b) => /^all$/i.test((b.textContent ?? '').trim()));
-    const unassignedIdx = navButtons.findIndex((b) => /unassigned/i.test(b.textContent ?? ''));
+    const unassignedIdx = navButtons.findIndex((b) => /no theme/i.test(b.textContent ?? ''));
 
     expect(inboxIdx).toBeGreaterThanOrEqual(0);
     expect(timetableIdx).toBeGreaterThanOrEqual(0);
@@ -51,16 +51,19 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
     expect(screen.queryByRole('button', { name: /toggle bundle drawer/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: /^weekly bundle$/i })).not.toBeInTheDocument();
 
-    // Opens directly to the current Monday–Sunday week (Mar 9 – 15, 2026)
-    expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 15, 2026');
+    // Opens directly to the current Monday–Friday visible week (Mar 9 – 13, 2026)
+    expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 13, 2026');
 
     // Calm first-run setup state appears when Schedule Template has no rows yet
     const setup = await screen.findByTestId('timetable-empty-setup');
     expect(within(setup).getByText(/set up your weekly timetable/i)).toBeInTheDocument();
+    expect(within(setup).getByTestId('starter-schedule-preview')).toHaveTextContent(
+      /Mon–Fri · 6 rows: Circle Time, Morning Lesson, IB \/ P\.E\. \/ Music \/ Art, Lunch, Nap, Story & Play/i
+    );
     expect(
       within(setup).getByRole('button', { name: /use kindergarten starter schedule/i })
     ).toBeInTheDocument();
-    expect(within(setup).getByRole('button', { name: /edit schedule/i })).toBeInTheDocument();
+    expect(within(setup).getByRole('button', { name: /edit schedule template/i })).toBeInTheDocument();
 
     // One-click starter preset populates an editable kindergarten schedule immediately
     await user.click(
@@ -98,18 +101,18 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
     // Week navigation: Previous Week (<), Next Week (>), and Today
     await user.click(screen.getByRole('button', { name: /^previous week$/i }));
     await waitFor(() => {
-      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 2 – 8, 2026');
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 2 – 6, 2026');
     });
 
     await user.click(screen.getByRole('button', { name: /next week/i }));
     await user.click(screen.getByRole('button', { name: /next week/i }));
     await waitFor(() => {
-      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 22, 2026');
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 20, 2026');
     });
 
     await user.click(screen.getByRole('button', { name: /^today$/i }));
     await waitFor(() => {
-      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 15, 2026');
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 13, 2026');
     });
 
     // Returning to All restores library tabs and manual Bundle drawer
@@ -143,14 +146,19 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
     const row1Start = within(dialog).getByLabelText(/row 1 start time/i);
     await user.clear(row1Start);
     await user.type(row1Start, '08:30');
-    await user.type(within(dialog).getByLabelText(/row 1 end time/i), '09:00');
+    const row1End = within(dialog).getByLabelText(/row 1 end time/i);
+    await user.clear(row1End);
+    await user.type(row1End, '09:00');
     await user.type(within(dialog).getByLabelText(/row 1 default label/i), 'Circle Time');
 
     // Row 2: 10:30 (no end time), default IB, Tue = P.E. (no plan needed), Wed = Music
     const row2Start = within(dialog).getByLabelText(/row 2 start time/i);
     await user.clear(row2Start);
     await user.type(row2Start, '10:30');
+    await user.clear(within(dialog).getByLabelText(/row 2 end time/i));
     await user.type(within(dialog).getByLabelText(/row 2 default label/i), 'IB');
+    const varyToggles = within(dialog).getAllByTestId('vary-by-weekday-toggle');
+    await user.click(varyToggles[1]);
     await user.type(within(dialog).getByLabelText(/row 2 tuesday label/i), 'P.E.');
     await user.click(within(dialog).getByLabelText(/row 2 tuesday no plan needed/i));
     await user.type(within(dialog).getByLabelText(/row 2 wednesday label/i), 'Music');
@@ -179,10 +187,10 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
       expect(screen.getByLabelText(/week title or note/i)).toHaveValue('Spring Showcase Week');
     });
 
-    // Navigate to untouched next week (Mar 16 – 22)
+    // Navigate to untouched next week (Mar 16 – 20)
     await user.click(screen.getByRole('button', { name: /next week/i }));
     await waitFor(() => {
-      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 22, 2026');
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 20, 2026');
     });
     expect(screen.getByLabelText(/week title or note/i)).toHaveValue('');
 
@@ -203,8 +211,9 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
 
-    // Untouched next week (Mar 16 – 22) adopts the edited Schedule Template immediately (6 days, 09:45 first)
+    // Untouched next week (Mar 16 – 21) adopts the edited Schedule Template immediately (6 days, 09:45 first)
     await waitFor(() => {
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 21, 2026');
       const updatedGrid = screen.getByTestId('timetable-grid');
       expect(within(updatedGrid).getAllByTestId('timetable-day-header')).toHaveLength(6);
       const updatedRows = within(updatedGrid).getAllByTestId('timetable-row');
@@ -213,10 +222,10 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
       expect(updatedRows[1]).toHaveTextContent('08:30–09:00');
     });
 
-    // Materialized previous week (Mar 9 – 15) retains its original snapshot (5 days, 08:30 first, note intact)
+    // Materialized previous week (Mar 9 – 13) retains its original snapshot (5 days, 08:30 first, note intact)
     await user.click(screen.getByRole('button', { name: /^previous week$/i }));
     await waitFor(() => {
-      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 15, 2026');
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 13, 2026');
     });
 
     const pastGrid = screen.getByTestId('timetable-grid');
@@ -261,7 +270,7 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
 
     await user.click(screen.getByRole('button', { name: /next week/i }));
     await waitFor(() => {
-      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 22, 2026');
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 20, 2026');
     });
     await user.type(screen.getByLabelText(/week title or note/i), 'Vault A Field Trip{Enter}');
     await waitFor(() => {
@@ -284,7 +293,7 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
     await waitFor(() => {
       expect(screen.getByTestId('timetable-empty-setup')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 15, 2026');
+    expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 13, 2026');
     expect(screen.queryByText('Vault A Morning')).not.toBeInTheDocument();
     expect(screen.getByLabelText(/week title or note/i)).toHaveValue('');
 
@@ -303,12 +312,12 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
     await waitFor(() => {
       expect(screen.getByTestId('timetable-grid')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 15, 2026');
+    expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 13, 2026');
     expect(screen.getAllByText('Vault A Morning').length).toBeGreaterThan(0);
 
     await user.click(screen.getByRole('button', { name: /next week/i }));
     await waitFor(() => {
-      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 22, 2026');
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 20, 2026');
       expect(screen.getByLabelText(/week title or note/i)).toHaveValue('Vault A Field Trip');
     });
   });
@@ -402,5 +411,195 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
       expect(screen.queryByRole('dialog', { name: /edit schedule template/i })).not.toBeInTheDocument();
     });
     expect(await screen.findByTestId('timetable-grid')).toBeInTheDocument();
+  });
+
+  it('collapses uniform rows behind Vary by weekday, auto-expands varying rows, auto-advances new row times, and rejects endTime <= startTime (F19)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-03-11T10:00:00'));
+
+    const user = userEvent.setup();
+    await renderApp(App, { vaultName: 'TemplateDistillVault' });
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    const setup = await screen.findByTestId('timetable-empty-setup');
+
+    // Load Kindergarten Starter Schedule and open Edit Schedule Template
+    await user.click(
+      within(setup).getByRole('button', { name: /use kindergarten starter schedule/i })
+    );
+    await screen.findByTestId('timetable-grid');
+
+    await user.click(screen.getByRole('button', { name: /edit schedule template/i }));
+    const dialog = await screen.findByRole('dialog', { name: /edit schedule template/i });
+
+    const rowEditors = within(dialog).getAllByTestId('template-row-editor');
+    expect(rowEditors).toHaveLength(6);
+
+    // Uniform rows (Circle Time, Morning Lesson, Lunch, Nap, Story & Play) start collapsed;
+    // Varying row (index 2: IB / P.E. / Music / Art) auto-expands
+    const toggles = within(dialog).getAllByTestId('vary-by-weekday-toggle');
+    expect(toggles[0]).toHaveAttribute('aria-expanded', 'false');
+    expect(toggles[1]).toHaveAttribute('aria-expanded', 'false');
+    expect(toggles[2]).toHaveAttribute('aria-expanded', 'true');
+    expect(toggles[3]).toHaveAttribute('aria-expanded', 'false');
+    expect(toggles[4]).toHaveAttribute('aria-expanded', 'false');
+    expect(toggles[5]).toHaveAttribute('aria-expanded', 'false');
+
+    // Collapsed uniform Lunch row (index 3) shows checked row-level "No plan needed" checkbox;
+    // toggling row-level checkbox on Circle Time (index 0) applies to all active weekdays
+    expect(within(rowEditors[3]).getByLabelText(/row 4 no plan needed/i)).toBeChecked();
+    const row1NoPlan = within(rowEditors[0]).getByLabelText(/row 1 no plan needed/i);
+    expect(row1NoPlan).not.toBeChecked();
+    await user.click(row1NoPlan);
+    expect(row1NoPlan).toBeChecked();
+
+    // Expanding Row 1 confirms all 5 active weekdays now have noPlanNeeded checked
+    await user.click(toggles[0]);
+    expect(toggles[0]).toHaveAttribute('aria-expanded', 'true');
+    expect(within(rowEditors[0]).getByLabelText(/row 1 monday no plan needed/i)).toBeChecked();
+    expect(within(rowEditors[0]).getByLabelText(/row 1 friday no plan needed/i)).toBeChecked();
+
+    // Add Time Row auto-advances from last row's endTime (15:15 -> 15:15–16:00)
+    await user.click(within(dialog).getByRole('button', { name: /add time row/i }));
+    expect(within(dialog).getByLabelText(/row 7 start time/i)).toHaveValue('15:15');
+    expect(within(dialog).getByLabelText(/row 7 end time/i)).toHaveValue('16:00');
+
+    // Clearing Row 7 endTime and adding Row 8 advances from Row 7 startTime + 45m (15:15 + 45m -> 16:00–16:45)
+    await user.clear(within(dialog).getByLabelText(/row 7 end time/i));
+    await user.click(within(dialog).getByRole('button', { name: /add time row/i }));
+    expect(within(dialog).getByLabelText(/row 8 start time/i)).toHaveValue('16:00');
+    expect(within(dialog).getByLabelText(/row 8 end time/i)).toHaveValue('16:45');
+
+    // Setting endTime <= startTime on Row 8 is rejected with a clear inline alert
+    const row8End = within(dialog).getByLabelText(/row 8 end time/i);
+    await user.clear(row8End);
+    await user.type(row8End, '16:00');
+    await user.click(within(dialog).getByRole('button', { name: /save schedule template/i }));
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(/end time must be after start time/i);
+
+    await user.clear(row8End);
+    await user.type(row8End, '15:30');
+    await user.click(within(dialog).getByRole('button', { name: /save schedule template/i }));
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(/end time must be after start time/i);
+
+    // Fixing Row 8 endTime allows saving cleanly and persists Row 1's uniform noPlanNeeded across weekdays
+    await user.clear(row8End);
+    await user.type(row8End, '16:45');
+    await user.click(within(dialog).getByRole('button', { name: /save schedule template/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /edit schedule template/i })).not.toBeInTheDocument();
+    });
+
+    const grid = await screen.findByTestId('timetable-grid');
+    const row1Slots = within(within(grid).getAllByTestId('timetable-row')[0]).getAllByTestId(
+      'timetable-slot'
+    );
+    expect(row1Slots).toHaveLength(5);
+    for (const slot of row1Slots) {
+      expect(slot).toHaveAttribute('data-no-plan-needed', 'true');
+    }
+  });
+
+  it('supports week-jump popover (Next Week, +2 Weeks, date input), keyboard shortcuts ([, ], T, ⌘L), and weekend Next Week cue (F15)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // Saturday, March 14, 2026 -> current week is Mar 9 – 13, 2026 (Mon–Fri)
+    vi.setSystemTime(new Date('2026-03-14T10:00:00'));
+
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, {
+      vaultName: 'WeekJumpShortcutsVault',
+      seed: {
+        lessons: [{ key: 'circle', title: 'Morning Circle Song' }],
+      },
+    });
+    await ctx.bridge.mutate({
+      op: 'saveScheduleTemplate',
+      input: {
+        activeWeekdays: [1, 2, 3, 4, 5],
+        rows: [
+          {
+            startTime: '08:30',
+            endTime: '09:00',
+            defaultLabel: 'Circle Time',
+            slots: [],
+          },
+        ],
+      },
+    });
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await screen.findByTestId('timetable-grid');
+
+    expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 13, 2026');
+
+    // Weekend cue appears on Saturday for current Mon–Fri week and jumps to next week
+    const weekendCue = screen.getByTestId('weekend-next-week-cue');
+    expect(weekendCue).toHaveTextContent(/weekend · next week/i);
+    await user.click(weekendCue);
+    await waitFor(() => {
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 20, 2026');
+    });
+    expect(screen.queryByTestId('weekend-next-week-cue')).not.toBeInTheDocument();
+
+    // Open week-jump popover via clickable week-range button -> jump via +2 Weeks
+    await user.click(screen.getByTestId('timetable-week-range'));
+    let jumpPopover = await screen.findByTestId('week-jump-popover');
+    await user.click(within(jumpPopover).getByRole('button', { name: /\+2 weeks/i }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('week-jump-popover')).not.toBeInTheDocument();
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 23 – 27, 2026');
+    });
+
+    // Re-open week-jump popover -> jump via Next Week
+    await user.click(screen.getByTestId('timetable-week-range'));
+    jumpPopover = await screen.findByTestId('week-jump-popover');
+    await user.click(within(jumpPopover).getByRole('button', { name: /^next week$/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 16 – 20, 2026');
+    });
+
+    // Re-open week-jump popover -> pick Thursday 2026-04-09 via date input (normalizes to Mon Apr 6)
+    await user.click(screen.getByTestId('timetable-week-range'));
+    jumpPopover = await screen.findByTestId('week-jump-popover');
+    const dateInput = within(jumpPopover).getByLabelText(/jump to date/i);
+    fireEvent.change(dateInput, { target: { value: '2026-04-09' } });
+    await waitFor(() => {
+      expect(screen.queryByTestId('week-jump-popover')).not.toBeInTheDocument();
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Apr 6 – 10, 2026');
+    });
+
+    // Keyboard shortcuts: T returns to current week, [ goes previous, ] goes next
+    fireEvent.keyDown(window, { key: 't' });
+    await waitFor(() => {
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 13, 2026');
+    });
+
+    fireEvent.keyDown(window, { key: '[' });
+    await waitFor(() => {
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 2 – 6, 2026');
+    });
+
+    fireEvent.keyDown(window, { key: ']' });
+    await waitFor(() => {
+      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 13, 2026');
+    });
+
+    // Plain single-key shortcuts are ignored while typing in the week note input
+    const weekNoteInput = screen.getByLabelText(/week title or note/i);
+    weekNoteInput.focus();
+    fireEvent.keyDown(weekNoteInput, { key: ']' });
+    expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 13, 2026');
+    weekNoteInput.blur();
+
+    // ⌘L toggles the Vault drawer open and closed
+    expect(screen.queryByTestId('timetable-library-drawer')).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'l', metaKey: true });
+    expect(await screen.findByTestId('timetable-library-drawer')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'l', metaKey: true });
+    await waitFor(() => {
+      expect(screen.queryByTestId('timetable-library-drawer')).not.toBeInTheDocument();
+    });
   });
 });

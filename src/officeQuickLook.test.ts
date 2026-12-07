@@ -56,7 +56,7 @@ describe('Asset Inspector Native Quick Look Panel', () => {
       { assetId: ctx.assets.officeDeck.id, mode: 'open' },
       { assetId: ctx.assets.officeDeck.id, mode: 'open' },
     ]);
-    await user.click(within(drawer).getByRole('button', { name: /close preview/i }));
+    await user.click(within(drawer).getByRole('button', { name: /close asset inspector/i }));
 
     // 2. Unreadable non-missing Office Asset (thumbnail null): Quick Look remains enabled in actions row
     ctx.shell.clearRecordedActions();
@@ -71,7 +71,7 @@ describe('Asset Inspector Native Quick Look Panel', () => {
     expect(lockedQlBtn).toBeEnabled();
     await user.click(lockedQlBtn);
     expect(ctx.shell.getQuickLookOpenedAssetIds()).toEqual([ctx.assets.lockedDoc.id]);
-    await user.click(within(drawer).getByRole('button', { name: /close preview/i }));
+    await user.click(within(drawer).getByRole('button', { name: /close asset inspector/i }));
 
     // 3. Missing Office Asset: Quick Look button is rendered but disabled
     ctx.shell.clearRecordedActions();
@@ -82,7 +82,7 @@ describe('Asset Inspector Native Quick Look Panel', () => {
     const missingQlBtn = within(drawer).getByRole('button', { name: /^quick look$/i });
     expect(missingQlBtn).toBeDisabled();
     expect(ctx.shell.getQuickLookOpenedAssetIds()).toEqual([]);
-    await user.click(within(drawer).getByRole('button', { name: /close preview/i }));
+    await user.click(within(drawer).getByRole('button', { name: /close asset inspector/i }));
 
     // 4. PDF Asset: inline Page X of Y + Left/Right arrows stay intact alongside Quick Look button
     ctx.shell.clearRecordedActions();
@@ -98,7 +98,7 @@ describe('Asset Inspector Native Quick Look Panel', () => {
 
     await user.click(within(drawer).getByRole('button', { name: /^quick look$/i }));
     expect(ctx.shell.getQuickLookOpenedAssetIds()).toEqual([ctx.assets.pdf.id]);
-    await user.click(within(drawer).getByRole('button', { name: /close preview/i }));
+    await user.click(within(drawer).getByRole('button', { name: /close asset inspector/i }));
 
     // 5. Image Asset: inline <img> intact + Quick Look button works
     ctx.shell.clearRecordedActions();
@@ -109,7 +109,7 @@ describe('Asset Inspector Native Quick Look Panel', () => {
     expect(within(drawer).getByRole('img', { name: /sun illustration/i })).toBeInTheDocument();
     await user.click(within(drawer).getByRole('button', { name: /^quick look$/i }));
     expect(ctx.shell.getQuickLookOpenedAssetIds()).toEqual([ctx.assets.image.id]);
-    await user.click(within(drawer).getByRole('button', { name: /close preview/i }));
+    await user.click(within(drawer).getByRole('button', { name: /close asset inspector/i }));
 
     // 6. Audio Asset: inline <audio> player intact + Quick Look button works
     ctx.shell.clearRecordedActions();
@@ -120,7 +120,7 @@ describe('Asset Inspector Native Quick Look Panel', () => {
     expect(drawer.querySelector('audio[controls]')).not.toBeNull();
     await user.click(within(drawer).getByRole('button', { name: /^quick look$/i }));
     expect(ctx.shell.getQuickLookOpenedAssetIds()).toEqual([ctx.assets.audio.id]);
-    await user.click(within(drawer).getByRole('button', { name: /close preview/i }));
+    await user.click(within(drawer).getByRole('button', { name: /close asset inspector/i }));
 
     // 7. Other file-backed Asset (.csv): Quick Look button works
     ctx.shell.clearRecordedActions();
@@ -130,7 +130,7 @@ describe('Asset Inspector Native Quick Look Panel', () => {
 
     await user.click(within(drawer).getByRole('button', { name: /^quick look$/i }));
     expect(ctx.shell.getQuickLookOpenedAssetIds()).toEqual([ctx.assets.otherCsv.id]);
-    await user.click(within(drawer).getByRole('button', { name: /close preview/i }));
+    await user.click(within(drawer).getByRole('button', { name: /close asset inspector/i }));
 
     // 8. Text-only Asset: Quick Look button is hidden
     const textCard = within(grid).getByTestId(`asset-card-${ctx.assets.note.id}`);
@@ -253,7 +253,7 @@ describe('Asset Inspector Native Quick Look Panel', () => {
     expect(ctx.shell.getQuickLookOpenedAssetIds()).toEqual([]);
 
     // Close drawer
-    await user.click(within(drawer).getByRole('button', { name: /close preview/i }));
+    await user.click(within(drawer).getByRole('button', { name: /close asset inspector/i }));
 
     // 9. Missing file Asset: Space does NOT trigger Quick Look
     ctx.shell.clearRecordedActions();
@@ -263,7 +263,7 @@ describe('Asset Inspector Native Quick Look Panel', () => {
     (document.activeElement as HTMLElement | null)?.blur?.();
     await fireEvent.keyDown(window, { key: ' ' });
     expect(ctx.shell.getQuickLookOpenedAssetIds()).toEqual([]);
-    await user.click(within(drawer).getByRole('button', { name: /close preview/i }));
+    await user.click(within(drawer).getByRole('button', { name: /close asset inspector/i }));
 
     // 10. Text-only Asset: Space does NOT trigger Quick Look
     ctx.shell.clearRecordedActions();
@@ -305,7 +305,7 @@ describe('Asset Inspector Native Quick Look Panel', () => {
     expect(drawer).toHaveAttribute('aria-label', 'Slide Deck');
     expect(ctx.shell.getQuickLookOpenedAssetIds()).toEqual([]);
 
-    await user.click(within(drawer).getByRole('button', { name: /close preview/i }));
+    await user.click(within(drawer).getByRole('button', { name: /close asset inspector/i }));
     await waitFor(() => {
       expect(screen.queryByTestId('asset-inspector-drawer')).not.toBeInTheDocument();
     });
@@ -368,7 +368,7 @@ describe('Asset Inspector Native Quick Look Panel', () => {
     expect(ctx.shell.getQuickLookOpenedAssetIds()).toEqual([ctx.assets.docx.id]);
     expect(ctx.shell.getQuickLookCloseCount()).toBe(0);
 
-    await user.click(within(drawer).getByRole('button', { name: /close preview/i }));
+    await user.click(within(drawer).getByRole('button', { name: /close asset inspector/i }));
     await waitFor(() => {
       expect(screen.queryByTestId('asset-inspector-drawer')).not.toBeInTheDocument();
     });
@@ -469,7 +469,7 @@ describe('Asset Inspector Native Quick Look Panel', () => {
     // Close drawer, then test syncing between two non-missing file-backed Assets
     await user.click(
       within(screen.getByTestId('asset-inspector-drawer')).getByRole('button', {
-        name: /close preview/i,
+        name: /close asset inspector/i,
       })
     );
     await waitFor(() => {
