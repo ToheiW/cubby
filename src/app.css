@@ -1,5 +1,11 @@
 @import "tailwindcss";
 
+:root {
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
 @layer base {
   html,
   body,
@@ -34,7 +40,134 @@
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* Motion entrance & press utilities (compositor-only: transform + opacity) */
+.lv-toast-enter {
+  transition:
+    transform 280ms var(--ease-out),
+    opacity 220ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+}
+
+.lv-backdrop-enter {
+  transition: opacity 180ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+.lv-drawer-right-enter {
+  transition:
+    transform 320ms var(--ease-drawer),
+    opacity 200ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: translateX(100%);
+  }
+}
+
+.lv-selection-bar-enter {
+  transition:
+    transform 200ms var(--ease-out),
+    opacity 180ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: translateY(12px) scale(0.97);
+  }
+}
+
+.lv-modal-enter {
+  transform-origin: center;
+  transition:
+    transform 200ms var(--ease-out),
+    opacity 180ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+.lv-popover-enter {
+  transition:
+    transform 160ms var(--ease-out),
+    opacity 140ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: scale(0.96) translateY(-4px);
+  }
+}
+
+.lv-popover-up-enter {
+  transition:
+    transform 160ms var(--ease-out),
+    opacity 140ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: scale(0.96) translateY(4px);
+  }
+}
+
+.lv-drop-card-enter {
+  transform-origin: center;
+  transition:
+    transform 180ms var(--ease-out),
+    opacity 150ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+.lv-press {
+  transition:
+    transform 140ms var(--ease-out),
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
+}
+
+.lv-press:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lv-toast-enter,
+  .lv-drawer-right-enter,
+  .lv-selection-bar-enter,
+  .lv-modal-enter,
+  .lv-popover-enter,
+  .lv-popover-up-enter,
+  .lv-drop-card-enter {
+    transition: opacity 180ms ease;
+
+    @starting-style {
+      opacity: 0;
+      transform: none;
+    }
+  }
+
+  .lv-press {
+    transition:
+      background-color 150ms ease,
+      border-color 150ms ease,
+      color 150ms ease;
+  }
+
+  .lv-press:active:not(:disabled) {
+    transform: none;
   }
 }

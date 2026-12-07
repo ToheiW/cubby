@@ -58,7 +58,7 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <div
-  class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+  class="lv-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
   role="presentation"
   onclick={(e) => {
     if (e.target === e.currentTarget) {
@@ -70,7 +70,7 @@
     role="dialog"
     aria-modal="true"
     aria-label="Add to Existing Lesson"
-    class="flex max-h-[80vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+    class="lv-modal-enter flex max-h-[80vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
   >
     <div class="flex items-center justify-between border-b border-slate-200 px-5 py-4">
       <div>

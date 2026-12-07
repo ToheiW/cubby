@@ -233,14 +233,14 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <div
-  class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]"
+  class="lv-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]"
 >
   <div
     use:focusTrap={{ trap: true }}
     role="dialog"
     aria-modal="true"
     aria-labelledby="link-existing-asset-modal-title"
-    class="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+    class="lv-modal-enter flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
   >
     <!-- Header -->
     <div class="flex items-center justify-between border-b border-slate-100 px-5 py-4">

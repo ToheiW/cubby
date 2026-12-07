@@ -321,7 +321,7 @@
 
 <!-- Slide-over backdrop & right-side Asset Inspector drawer (grid stays mounted underneath) -->
 <div
-  class="fixed inset-0 z-40 flex justify-end bg-slate-950/35"
+  class="lv-backdrop-enter fixed inset-0 z-40 flex justify-end bg-slate-950/35"
   role="presentation"
   onclick={(e) => {
     if (e.target === e.currentTarget) {
@@ -336,7 +336,7 @@
     aria-modal="true"
     aria-label={displayName}
     data-testid="asset-inspector-drawer"
-    class="flex h-full w-full max-w-xl flex-col border-l border-slate-200 bg-white shadow-2xl"
+    class="lv-drawer-right-enter flex h-full w-full max-w-xl flex-col border-l border-slate-200 bg-white shadow-2xl"
   >
     <!-- Drawer header -->
     <header class="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
@@ -556,7 +556,7 @@
                     src={officePreview.url}
                     alt={displayName}
                     onerror={() => officePreview.markImageError()}
-                    class="max-h-72 max-w-full rounded-xl bg-white object-contain shadow-xs ring-1 ring-slate-200/80 transition group-hover:shadow-md group-hover:ring-slate-300"
+                    class="max-h-72 max-w-full rounded-xl bg-white object-contain shadow-xs ring-1 ring-slate-200/80 transition-colors group-hover:ring-slate-300"
                   />
                   <span
                     aria-hidden="true"

@@ -98,7 +98,7 @@
           },
         }}
         role="menu"
-        class="absolute left-3 right-3 top-full z-20 mt-1.5 rounded-xl border border-white/10 bg-[#252b34] p-1.5 shadow-xl"
+        class="lv-popover-enter origin-top absolute left-3 right-3 top-full z-20 mt-1.5 rounded-xl border border-white/10 bg-[#252b34] p-1.5 shadow-xl"
       >
         <div class="border-b border-white/10 px-2.5 py-1.5">
           <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
@@ -142,7 +142,7 @@
         type="button"
         aria-current={vaultStore.navSelection.kind === 'inbox' ? 'page' : undefined}
         onclick={() => void vaultStore.selectNav({ kind: 'inbox' })}
-        class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-sm font-medium transition {vaultStore
+        class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-sm font-medium {vaultStore
           .navSelection.kind === 'inbox'
           ? 'bg-white/10 text-white'
           : 'text-slate-300 hover:bg-white/5 hover:text-white'}"
@@ -165,7 +165,7 @@
         type="button"
         aria-current={vaultStore.navSelection.kind === 'timetable' ? 'page' : undefined}
         onclick={() => void vaultStore.selectNav({ kind: 'timetable' })}
-        class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition {vaultStore
+        class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium {vaultStore
           .navSelection.kind === 'timetable'
           ? 'bg-white/10 text-white'
           : 'text-slate-300 hover:bg-white/5 hover:text-white'}"
@@ -178,7 +178,7 @@
         type="button"
         aria-current={vaultStore.navSelection.kind === 'all' ? 'page' : undefined}
         onclick={() => void vaultStore.selectNav({ kind: 'all' })}
-        class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition {vaultStore
+        class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium {vaultStore
           .navSelection.kind === 'all'
           ? 'bg-white/10 text-white'
           : 'text-slate-300 hover:bg-white/5 hover:text-white'}"
@@ -191,7 +191,7 @@
         type="button"
         aria-current={vaultStore.navSelection.kind === 'unassigned' ? 'page' : undefined}
         onclick={() => void vaultStore.selectNav({ kind: 'unassigned' })}
-        class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition {vaultStore
+        class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium {vaultStore
           .navSelection.kind === 'unassigned'
           ? 'bg-white/10 text-white'
           : 'text-slate-300 hover:bg-white/5 hover:text-white'}"
@@ -231,7 +231,7 @@
               data-testid="sidebar-theme-item"
               draggable="true"
               {...themeDrag.handlers(theme.id)}
-              class="group relative flex items-center rounded-lg transition {isActive
+              class="group relative flex items-center rounded-lg {isActive
                 ? 'bg-white/10 text-white'
                 : 'text-slate-300 hover:bg-white/5 hover:text-white'} {themeDrag.isDropTarget(
                 theme.id
@@ -251,7 +251,7 @@
               </button>
 
               <div
-                class="flex shrink-0 items-center gap-0.5 pr-1.5 opacity-0 transition group-focus-within:opacity-100 group-hover:opacity-100"
+                class="flex shrink-0 items-center gap-0.5 pr-1.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100"
               >
                 <button
                   type="button"

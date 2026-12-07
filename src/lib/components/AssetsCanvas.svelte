@@ -242,7 +242,7 @@
             <button
               type="button"
               onclick={() => void vaultStore.searchAllAssets()}
-              class="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-slate-800"
+              class="lv-press inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-slate-800"
             >
               <Layers class="h-3.5 w-3.5" />
               Search All Assets
@@ -274,7 +274,7 @@
             type="button"
             disabled={assetImport.isImporting}
             onclick={() => void assetImport.pickAndImport({ lessonId: null, moveOriginals: false })}
-            class="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-slate-800 disabled:opacity-60"
+            class="lv-press inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-slate-800 disabled:opacity-60"
           >
             <Plus class="h-3.5 w-3.5" />
             <span>Add Files…</span>

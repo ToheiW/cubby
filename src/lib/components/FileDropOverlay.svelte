@@ -114,12 +114,12 @@
   <div
     data-testid="file-drop-overlay"
     data-mode={isCommandMove ? 'move' : 'copy'}
-    class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-6 backdrop-blur-xs transition {isCommandMove
+    class="lv-backdrop-enter pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-6 backdrop-blur-xs {isCommandMove
       ? 'bg-amber-950/35'
       : 'bg-slate-900/30'}"
   >
     <div
-      class="flex max-w-lg flex-col items-center rounded-2xl border-2 border-dashed px-8 py-8 text-center shadow-2xl transition {isCommandMove
+      class="lv-drop-card-enter flex max-w-lg flex-col items-center rounded-2xl border-2 border-dashed px-8 py-8 text-center shadow-2xl {isCommandMove
         ? 'border-amber-400 bg-amber-50 text-amber-950'
         : 'border-emerald-400 bg-white text-slate-900'}"
     >

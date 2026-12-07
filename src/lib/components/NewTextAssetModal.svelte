@@ -103,7 +103,7 @@
 <svelte:window onkeydown={handleWindowKeydown} />
 
 <div
-  class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+  class="lv-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
   role="presentation"
   onclick={(e) => {
     if (e.target === e.currentTarget) {
@@ -116,7 +116,7 @@
     role="dialog"
     aria-modal="true"
     aria-label="New Text Asset"
-    class="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+    class="lv-modal-enter flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
   >
     <header class="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
       <div class="flex items-center gap-2.5">

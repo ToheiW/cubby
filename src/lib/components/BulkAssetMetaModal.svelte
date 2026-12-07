@@ -108,7 +108,7 @@
 <svelte:window onkeydown={handleWindowKeydown} />
 
 <div
-  class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+  class="lv-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
   role="presentation"
   onclick={(e) => {
     if (e.target === e.currentTarget) {
@@ -120,7 +120,7 @@
     role="dialog"
     aria-modal="true"
     aria-label="Add Tags & Themes"
-    class="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+    class="lv-modal-enter w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
   >
     <form
       onsubmit={(e) => void handleSubmit(e)}

@@ -63,13 +63,13 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <div
-  class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]"
+  class="lv-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]"
 >
   <div
     role="dialog"
     aria-modal="true"
     aria-labelledby="theme-modal-title"
-    class="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-2xl"
+    class="lv-modal-enter w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-2xl"
   >
     <div class="flex items-center justify-between border-b border-slate-100 px-5 py-4">
       <h2 id="theme-modal-title" class="text-base font-semibold text-slate-900">
@@ -147,10 +147,10 @@
               aria-pressed={color === option.id}
               title={option.label}
               onclick={() => (color = option.id)}
-              class="flex h-7 w-7 items-center justify-center rounded-full transition {color ===
+              class="flex h-7 w-7 items-center justify-center rounded-full transition-transform duration-150 ease-[var(--ease-out)] motion-reduce:transition-none {color ===
               option.id
                 ? 'ring-2 ring-slate-900 ring-offset-2'
-                : 'hover:scale-110'}"
+                : 'hover:scale-110 motion-reduce:hover:scale-100'}"
             >
               <span class="h-5 w-5 rounded-full {option.swatchClass}"></span>
             </button>
@@ -171,7 +171,7 @@
         <button
           type="submit"
           disabled={isSaving}
-          class="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60"
+          class="lv-press rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
         >
           {submitLabel}
         </button>

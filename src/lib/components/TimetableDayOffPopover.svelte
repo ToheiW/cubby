@@ -77,7 +77,7 @@
   role="dialog"
   aria-label="{meta.longLabel} Day Off settings"
   data-testid="day-off-popover"
-  class="fixed z-50 max-h-[calc(100vh-16px)] w-64 overflow-y-auto rounded-xl border border-slate-200 bg-white p-3 shadow-xl ring-1 ring-slate-900/5"
+  class="lv-popover-enter {alignRight ? 'origin-top-right' : 'origin-top-left'} fixed z-50 max-h-[calc(100vh-16px)] w-64 overflow-y-auto rounded-xl border border-slate-200 bg-white p-3 shadow-xl ring-1 ring-slate-900/5"
 >
   <div class="flex items-center justify-between gap-2 pb-2">
     <div class="flex items-center gap-1.5 min-w-0">

@@ -272,10 +272,10 @@
       type="button"
       disabled={bundle.items.length === 0 || bundle.isExporting}
       onclick={() => void bundle.exportZip()}
-      class="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+      class="lv-press flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
     >
       {#if bundle.isExporting}
-        <Loader2 class="h-4 w-4 animate-spin" />
+        <Loader2 class="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
         <span>Exporting .ZIP…</span>
       {:else}
         <Download class="h-4 w-4" />

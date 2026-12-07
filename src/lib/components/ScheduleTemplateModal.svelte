@@ -360,14 +360,14 @@
       requestClose();
     }
   }}
-  class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]"
+  class="lv-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]"
 >
   <div
     use:focusTrap={{ trap: true }}
     role="dialog"
     aria-modal="true"
     aria-labelledby="schedule-template-modal-title"
-    class="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+    class="lv-modal-enter flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
   >
     <!-- Header -->
     <div class="flex items-center justify-between border-b border-slate-100 px-6 py-4">
@@ -634,7 +634,7 @@
                       class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold text-slate-600 transition hover:bg-slate-200/60 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
                     >
                       <ChevronDown
-                        class="h-3.5 w-3.5 transition-transform duration-150 {row.varyByWeekdayOpen
+                        class="h-3.5 w-3.5 transition-transform duration-150 ease-[var(--ease-out)] motion-reduce:transition-none {row.varyByWeekdayOpen
                           ? 'rotate-180'
                           : ''}"
                         aria-hidden="true"

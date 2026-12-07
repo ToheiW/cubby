@@ -59,7 +59,7 @@
     {@const assignedThemes = resolveThemes(lesson.themeIds)}
     {@const inBundle = bundleIdSet.has(lesson.id)}
     <li
-      class="group relative flex w-full items-center gap-4 px-4 py-3 text-left transition hover:bg-slate-50/90 focus-within:bg-slate-50/70"
+      class="group relative flex w-full items-center gap-4 px-4 py-3 text-left hover:bg-slate-50/90 focus-within:bg-slate-50/70"
     >
       <!-- Compact cover thumbnail or placeholder -->
       <div

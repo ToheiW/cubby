@@ -318,7 +318,7 @@
             tabindex={vaultStore.activeTab === 'lessons' ? 0 : -1}
             onclick={() => void vaultStore.setActiveTab('lessons')}
             onkeydown={handleTabKeydown}
-            class="rounded-md px-2.5 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 {vaultStore.activeTab ===
+            class="rounded-md px-2.5 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 {vaultStore.activeTab ===
             'lessons'
               ? 'bg-white text-slate-900 shadow-2xs'
               : 'text-slate-600 hover:text-slate-900'}"
@@ -333,7 +333,7 @@
             tabindex={vaultStore.activeTab === 'assets' ? 0 : -1}
             onclick={() => void vaultStore.setActiveTab('assets')}
             onkeydown={handleTabKeydown}
-            class="rounded-md px-2.5 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 {vaultStore.activeTab ===
+            class="rounded-md px-2.5 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 {vaultStore.activeTab ===
             'assets'
               ? 'bg-white text-slate-900 shadow-2xs'
               : 'text-slate-600 hover:text-slate-900'}"
@@ -379,7 +379,7 @@
           <button
             type="button"
             onclick={() => void vaultStore.createNewLesson()}
-            class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
+            class="lv-press inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-slate-800"
           >
             <Plus class="h-3.5 w-3.5" />
             <span>New Lesson</span>

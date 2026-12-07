@@ -184,7 +184,7 @@
                 vaultStore.activeInboxItem?.relativePath === item.relativePath}
               {@const isSelected = vaultStore.isInboxItemSelected(item.relativePath)}
               <li
-                class="flex items-center gap-1 rounded-lg pl-2 transition {isSelected
+                class="flex items-center gap-1 rounded-lg pl-2 {isSelected
                   ? 'bg-emerald-50/80 ring-1 ring-emerald-200'
                   : isActive
                     ? 'bg-emerald-50 ring-1 ring-emerald-200'
@@ -201,7 +201,7 @@
                   type="button"
                   aria-current={isActive ? 'true' : undefined}
                   onclick={() => vaultStore.selectInboxItem(item.relativePath)}
-                  class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-2 text-left text-xs transition {isActive || isSelected
+                  class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-2 text-left text-xs {isActive || isSelected
                     ? 'font-semibold text-emerald-950'
                     : 'text-slate-700 hover:text-slate-900'}"
                 >

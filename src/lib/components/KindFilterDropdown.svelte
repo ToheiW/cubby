@@ -71,7 +71,7 @@
       }}
       role="menu"
       aria-label={menuLabel}
-      class="absolute left-0 top-full z-30 mt-1.5 w-44 rounded-xl border border-slate-200 bg-white p-1 shadow-lg ring-1 ring-slate-900/5"
+      class="lv-popover-enter origin-top-left absolute left-0 top-full z-30 mt-1.5 w-44 rounded-xl border border-slate-200 bg-white p-1 shadow-lg ring-1 ring-slate-900/5"
     >
       {#each options as option (option.label)}
         {@const isSelected = selectedValue === option.value}

@@ -166,7 +166,7 @@
 />
 
 <div
-  class="fixed inset-0 z-40 flex justify-end bg-slate-950/35"
+  class="lv-backdrop-enter fixed inset-0 z-40 flex justify-end bg-slate-950/35"
   role="presentation"
   onclick={(e) => {
     if (e.target === e.currentTarget) {
@@ -180,7 +180,7 @@
     aria-modal="true"
     aria-label={group.title}
     data-testid="asset-group-inspector-drawer"
-    class="flex h-full w-full max-w-xl flex-col border-l border-slate-200 bg-white shadow-2xl"
+    class="lv-drawer-right-enter flex h-full w-full max-w-xl flex-col border-l border-slate-200 bg-white shadow-2xl"
   >
     <!-- Drawer header -->
     <header class="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">

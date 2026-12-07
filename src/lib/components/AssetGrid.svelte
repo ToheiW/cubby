@@ -90,7 +90,7 @@
         data-dragging={isDragging ? 'true' : undefined}
         data-drop-target={isDropTarget ? 'true' : undefined}
         {...dragGrouping.assetHandlers(asset.id, asset.title)}
-        class="grid-card-virtual group relative flex flex-col overflow-hidden rounded-xl border bg-white shadow-2xs transition hover:border-slate-300 hover:shadow-sm {isDropTarget
+        class="grid-card-virtual group relative flex flex-col overflow-hidden rounded-xl border bg-white shadow-2xs transition-colors hover:border-slate-300 {isDropTarget
           ? 'border-indigo-500 bg-indigo-50/30 ring-2 ring-indigo-400/80'
           : isSelected
             ? 'border-emerald-400 ring-2 ring-emerald-200/70'
@@ -102,7 +102,7 @@
         <label
           data-no-drag="true"
           draggable="false"
-          class="absolute left-2.5 top-2.5 z-10 flex h-5 w-5 cursor-pointer items-center justify-center rounded-md bg-white/95 shadow-2xs ring-1 transition {isSelected
+          class="absolute left-2.5 top-2.5 z-10 flex h-5 w-5 cursor-pointer items-center justify-center rounded-md bg-white/95 shadow-2xs ring-1 transition-opacity {isSelected
             ? 'ring-emerald-500 opacity-100'
             : hasSelection
               ? 'ring-slate-300/90 opacity-100'
@@ -276,7 +276,7 @@
           data-testid="asset-group-card-{group.id}"
           data-drop-target={isDropTarget ? 'true' : undefined}
           {...dragGrouping.groupHandlers(group.id)}
-          class="group relative flex h-full flex-col overflow-hidden rounded-xl border bg-white shadow-2xs transition hover:border-indigo-300 hover:shadow-sm {isDropTarget
+          class="group relative flex h-full flex-col overflow-hidden rounded-xl border bg-white shadow-2xs transition-colors hover:border-indigo-300 {isDropTarget
             ? 'border-indigo-500 bg-indigo-50/40 ring-2 ring-indigo-400/80'
             : isSelected
               ? 'border-emerald-400 ring-2 ring-emerald-200/70'
@@ -286,7 +286,7 @@
         >
           <!-- Selection checkbox -->
           <label
-            class="absolute left-2.5 top-2.5 z-10 flex h-5 w-5 cursor-pointer items-center justify-center rounded-md bg-white/95 shadow-2xs ring-1 transition {isSelected
+            class="absolute left-2.5 top-2.5 z-10 flex h-5 w-5 cursor-pointer items-center justify-center rounded-md bg-white/95 shadow-2xs ring-1 transition-opacity {isSelected
               ? 'ring-emerald-500 opacity-100'
               : hasSelection
                 ? 'ring-slate-300/90 opacity-100'
@@ -453,7 +453,7 @@
               aria-label="Delete {group.title}"
               title="Delete Asset Group"
               onclick={() => onRequestDeleteGroup(group)}
-              class="rounded-md p-1 text-slate-400 opacity-0 transition hover:bg-rose-50 hover:text-rose-600 focus:opacity-100 group-hover:opacity-100"
+              class="rounded-md p-1 text-slate-400 opacity-0 transition-[opacity,background-color,color] hover:bg-rose-50 hover:text-rose-600 focus:opacity-100 group-hover:opacity-100"
             >
               <Trash2 class="h-3.5 w-3.5" />
             </button>
@@ -467,8 +467,8 @@
 {#if dragGrouping.draggedAssetId && dragGrouping.dragPosition}
   <div
     data-testid="asset-drag-preview"
-    class="pointer-events-none fixed z-50 flex max-w-xs items-center gap-2 rounded-xl border border-indigo-300 bg-white/95 px-3 py-2 shadow-lg ring-1 ring-indigo-200/70 backdrop-blur-xs"
-    style="left: {dragGrouping.dragPosition.x + 14}px; top: {dragGrouping.dragPosition.y + 14}px;"
+    class="pointer-events-none fixed left-0 top-0 z-50 flex max-w-xs items-center gap-2 rounded-xl border border-indigo-300 bg-white/95 px-3 py-2 shadow-lg ring-1 ring-indigo-200/70 backdrop-blur-xs will-change-transform"
+    style="transform: translate3d({dragGrouping.dragPosition.x + 14}px, {dragGrouping.dragPosition.y + 14}px, 0);"
   >
     <Layers class="h-4 w-4 shrink-0 text-indigo-600" />
     <div class="min-w-0">

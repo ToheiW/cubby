@@ -62,7 +62,7 @@
   ondragover={(event) => dnd.handleZoneDragOver(event, UNSCHEDULED_ZONE_KEY)}
   ondragleave={(event) => dnd.handleZoneDragLeave(event, UNSCHEDULED_ZONE_KEY)}
   ondrop={(event) => dnd.handleDropOnZone(event, trayDestination)}
-  class="mt-5 rounded-2xl border bg-white p-4 shadow-2xs transition {isDropOver
+  class="mt-5 rounded-2xl border bg-white p-4 shadow-2xs transition-colors {isDropOver
     ? 'border-emerald-400 bg-emerald-50/40 ring-2 ring-emerald-300/60'
     : 'border-slate-200'}"
 >

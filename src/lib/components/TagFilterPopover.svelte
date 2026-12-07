@@ -98,7 +98,7 @@
           triggerKey,
           stopEscapePropagation: true,
         }}
-        class="absolute left-0 top-full z-30 mt-1.5 w-60 rounded-xl border border-slate-200 bg-white p-2 shadow-lg ring-1 ring-slate-900/5"
+        class="lv-popover-enter origin-top-left absolute left-0 top-full z-30 mt-1.5 w-60 rounded-xl border border-slate-200 bg-white p-2 shadow-lg ring-1 ring-slate-900/5"
       >
         <div class="relative mb-1.5 flex items-center">
           <Search

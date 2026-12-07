@@ -385,7 +385,7 @@
           onclick={() => void handleOpenQuickLook()}
           class="group flex max-w-full cursor-pointer flex-col items-center rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900/20"
         >
-          <div class="overflow-hidden rounded-xl border border-slate-200 bg-white p-3 shadow-xs transition group-hover:border-slate-300 group-hover:shadow-md">
+          <div class="overflow-hidden rounded-xl border border-slate-200 bg-white p-3 shadow-xs transition-colors group-hover:border-slate-300">
             <img
               src={officePreview.url}
               alt={item.filename}

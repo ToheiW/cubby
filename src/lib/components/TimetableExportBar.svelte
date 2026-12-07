@@ -203,7 +203,7 @@
             role="dialog"
             aria-label="Weekly Props checklist preview"
             data-testid="timetable-props-popover"
-            class="fixed z-50 flex w-80 max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl ring-1 ring-slate-900/5"
+            class="lv-popover-up-enter origin-bottom-left fixed z-50 flex w-80 max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl ring-1 ring-slate-900/5"
           >
             <div class="flex items-center justify-between gap-2 border-b border-slate-100 px-3.5 py-2.5">
               <div class="flex items-center gap-2">
@@ -312,7 +312,7 @@
       disabled={!timetable.hasExportableItems || timetable.isExporting}
       title={exportDisabledReason}
       onclick={() => void timetable.exportWeekBundle()}
-      class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"
+      class="lv-press inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"
     >
       {#if timetable.isExporting}
         <Loader2 class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />

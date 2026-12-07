@@ -15,7 +15,7 @@
         role="status"
         aria-live="polite"
         data-testid="warm-dock-inbox-toast"
-        class="flex max-w-md items-center gap-3 rounded-2xl border border-emerald-500/30 bg-slate-900 px-4 py-3 text-white shadow-xl"
+        class="lv-toast-enter flex max-w-md items-center gap-3 rounded-2xl border border-emerald-500/30 bg-slate-900 px-4 py-3 text-white shadow-xl"
       >
         <Inbox class="h-5 w-5 shrink-0 text-emerald-400" />
         <div class="min-w-0 flex-1">
@@ -33,7 +33,7 @@
         <button
           type="button"
           onclick={() => void vaultStore.openInboxFromWarmToast()}
-          class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-800"
+          class="lv-press inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
         >
           <span>View Inbox</span>
         </button>
@@ -61,7 +61,7 @@
         role="status"
         aria-live="polite"
         data-testid="import-move-toast"
-        class="flex max-w-md items-center gap-3 rounded-2xl border border-amber-500/30 bg-slate-900 px-4 py-3 text-white shadow-xl"
+        class="lv-toast-enter flex max-w-md items-center gap-3 rounded-2xl border border-amber-500/30 bg-slate-900 px-4 py-3 text-white shadow-xl"
       >
         <CheckCircle2 class="h-5 w-5 shrink-0 text-amber-400" />
         <div class="min-w-0 flex-1">

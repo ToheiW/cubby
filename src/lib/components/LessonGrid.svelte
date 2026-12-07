@@ -51,7 +51,7 @@
     {@const assignedThemes = resolveThemes(lesson.themeIds)}
     {@const inBundle = bundleIdSet.has(lesson.id)}
     <article
-      class="grid-card-virtual group relative flex flex-col overflow-hidden rounded-xl border border-slate-200/90 bg-white text-left shadow-2xs transition duration-150 hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-md"
+      class="grid-card-virtual group relative flex flex-col overflow-hidden rounded-xl border border-slate-200/90 bg-white text-left shadow-2xs transition-colors duration-150 hover:border-slate-300"
     >
       <!-- Clickable main cover + title + themes area -->
       <button
@@ -75,7 +75,7 @@
             />
           {:else}
             <div
-              class="flex h-11 w-11 items-center justify-center rounded-xl bg-white/80 text-slate-300 shadow-xs ring-1 ring-slate-200/70 transition group-hover:scale-105 group-hover:text-slate-400"
+              class="flex h-11 w-11 items-center justify-center rounded-xl bg-white/80 text-slate-300 shadow-xs ring-1 ring-slate-200/70 transition-colors group-hover:text-slate-400"
             >
               <BookOpen class="h-5 w-5" />
             </div>

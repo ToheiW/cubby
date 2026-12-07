@@ -60,7 +60,7 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <div
-  class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+  class="lv-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
   role="presentation"
   onclick={(e) => {
     if (e.target === e.currentTarget && !isBusy) {
@@ -74,7 +74,7 @@
     aria-modal="true"
     aria-label="Delete Asset Group"
     data-testid="delete-asset-group-dialog"
-    class="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+    class="lv-modal-enter w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
   >
     <div class="flex items-start gap-3">
       <div

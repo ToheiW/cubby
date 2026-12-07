@@ -42,7 +42,7 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <div
-  class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+  class="lv-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
   role="presentation"
   onclick={(e) => {
     if (e.target === e.currentTarget && !isDeleting) {
@@ -55,7 +55,7 @@
     role="dialog"
     aria-modal="true"
     aria-label="Delete Asset"
-    class="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+    class="lv-modal-enter w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
   >
     <div class="flex items-start gap-3">
       <div
@@ -121,7 +121,7 @@
         type="button"
         disabled={isDeleting}
         onclick={() => void handleConfirm()}
-        class="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-rose-700 disabled:opacity-50"
+        class="lv-press inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-rose-700 disabled:opacity-50"
       >
         <Trash2 class="h-3.5 w-3.5" />
         <span>{isDeleting ? 'Deleting…' : 'Delete Asset'}</span>

@@ -31,13 +31,13 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <div
-  class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]"
+  class="lv-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]"
 >
   <div
     role="dialog"
     aria-modal="true"
     aria-labelledby="delete-theme-title"
-    class="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+    class="lv-modal-enter w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
   >
     <div class="flex items-start justify-between gap-3">
       <div class="flex items-center gap-3">

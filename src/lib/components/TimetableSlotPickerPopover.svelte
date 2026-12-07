@@ -224,7 +224,7 @@
   tabindex="-1"
   aria-label="Add item to {slotLabel}"
   data-testid="slot-picker-popover"
-  class="fixed z-50 max-h-[calc(100vh-16px)] w-72 overflow-y-auto rounded-xl border border-slate-200 bg-white p-2.5 shadow-xl ring-1 ring-slate-900/5"
+  class="{openUpward ? 'lv-popover-up-enter' : 'lv-popover-enter'} {openUpward ? (alignRight ? 'origin-bottom-right' : 'origin-bottom-left') : (alignRight ? 'origin-top-right' : 'origin-top-left')} fixed z-50 max-h-[calc(100vh-16px)] w-72 overflow-y-auto rounded-xl border border-slate-200 bg-white p-2.5 shadow-xl ring-1 ring-slate-900/5"
 >
   <div class="flex items-center justify-between gap-2 pb-2">
     <span class="truncate text-[11px] font-semibold text-slate-600" title="Add to {slotLabel}">

@@ -293,7 +293,7 @@
       closeMenu();
       onRemove(placement.id);
     }}
-    class="flex h-6 w-6 shrink-0 items-center justify-center self-center rounded-md text-slate-500 opacity-0 transition hover:bg-rose-50 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 group-hover/chip:opacity-100 group-focus-within/chip:opacity-100 focus-visible:opacity-100"
+    class="flex h-6 w-6 shrink-0 items-center justify-center self-center rounded-md text-slate-500 opacity-0 transition-[opacity,background-color,color] hover:bg-rose-50 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 group-hover/chip:opacity-100 group-focus-within/chip:opacity-100 focus-visible:opacity-100"
   >
     <X class="h-3.5 w-3.5" aria-hidden="true" />
   </button>
@@ -306,7 +306,7 @@
       role="menu"
       aria-label="Actions for {title}"
       data-testid="chip-actions-menu"
-      class="fixed z-50 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl ring-1 ring-slate-900/5"
+      class="lv-popover-enter origin-top-right fixed z-50 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl ring-1 ring-slate-900/5"
     >
       {#if canMoveUp && onMoveOrder}
         <button

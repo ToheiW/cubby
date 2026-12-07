@@ -416,7 +416,7 @@
             draggable="true"
             ondragstart={(event) => dnd.startLibraryDrag(event, item.itemKind, id)}
             ondragend={() => dnd.endDrag()}
-            class="group flex cursor-grab items-stretch gap-1.5 rounded-xl border border-slate-200/90 bg-white py-2 pl-1.5 pr-2 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50/70 active:cursor-grabbing"
+            class="group flex cursor-grab items-stretch gap-1.5 rounded-xl border border-slate-200/90 bg-white py-2 pl-1.5 pr-2 shadow-2xs transition-colors hover:border-slate-300 hover:bg-slate-50/70 active:cursor-grabbing"
           >
             <span
               aria-hidden="true"
@@ -548,7 +548,7 @@
                 role="menu"
                 aria-label="Schedule {title} into a Slot"
                 data-testid="drawer-schedule-menu"
-                class="fixed z-50 max-h-64 w-60 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl ring-1 ring-slate-900/5"
+                class="lv-popover-enter origin-top-right fixed z-50 max-h-64 w-60 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl ring-1 ring-slate-900/5"
               >
                 {#each slotsByDay as group (group.weekday)}
                   <div

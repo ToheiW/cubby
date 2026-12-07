@@ -96,7 +96,7 @@
           data-dragging={isDragging ? 'true' : undefined}
           data-drop-target={isDropTarget ? 'true' : undefined}
           {...dragGrouping.assetHandlers(asset.id, asset.title)}
-          class="list-row-virtual group flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition {isDropTarget
+          class="list-row-virtual group flex flex-wrap items-center justify-between gap-3 px-4 py-3 {isDropTarget
             ? 'bg-indigo-50/80 ring-2 ring-inset ring-indigo-400'
             : isSelected
               ? 'bg-emerald-50/50 hover:bg-emerald-50/70'
@@ -209,7 +209,7 @@
               aria-label="Delete {asset.title}"
               title="Delete Asset"
               onclick={() => onRequestDeleteAsset(asset)}
-              class="rounded-md p-1.5 text-slate-400 opacity-0 transition hover:bg-rose-50 hover:text-rose-600 focus:opacity-100 group-hover:opacity-100"
+              class="rounded-md p-1.5 text-slate-400 opacity-0 transition-opacity hover:bg-rose-50 hover:text-rose-600 focus:opacity-100 group-hover:opacity-100"
             >
               <Trash2 class="h-3.5 w-3.5" />
             </button>
@@ -227,10 +227,10 @@
           data-testid="asset-group-row-{group.id}"
           data-drop-target={isDropTarget ? 'true' : undefined}
           {...dragGrouping.groupHandlers(group.id)}
-          class="list-row-virtual bg-white transition {isDropTarget ? 'bg-indigo-50/80 ring-2 ring-inset ring-indigo-400' : ''}"
+          class="list-row-virtual bg-white {isDropTarget ? 'bg-indigo-50/80 ring-2 ring-inset ring-indigo-400' : ''}"
         >
           <div
-            class="group flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition {isDropTarget
+            class="group flex flex-wrap items-center justify-between gap-3 px-4 py-3 {isDropTarget
               ? 'bg-indigo-50/60'
               : isSelected
                 ? 'bg-emerald-50/50 hover:bg-emerald-50/70'
@@ -364,7 +364,7 @@
                 aria-label="Delete {group.title}"
                 title="Delete Asset Group"
                 onclick={() => onRequestDeleteGroup(group)}
-                class="rounded-md p-1.5 text-slate-400 opacity-0 transition hover:bg-rose-50 hover:text-rose-600 focus:opacity-100 group-hover:opacity-100"
+                class="rounded-md p-1.5 text-slate-400 opacity-0 transition-opacity hover:bg-rose-50 hover:text-rose-600 focus:opacity-100 group-hover:opacity-100"
               >
                 <Trash2 class="h-3.5 w-3.5" />
               </button>
@@ -433,8 +433,8 @@
 {#if dragGrouping.draggedAssetId && dragGrouping.dragPosition}
   <div
     data-testid="asset-drag-preview"
-    class="pointer-events-none fixed z-50 flex max-w-xs items-center gap-2 rounded-xl border border-indigo-300 bg-white/95 px-3 py-2 shadow-lg ring-1 ring-indigo-200/70 backdrop-blur-xs"
-    style="left: {dragGrouping.dragPosition.x + 14}px; top: {dragGrouping.dragPosition.y + 14}px;"
+    class="pointer-events-none fixed left-0 top-0 z-50 flex max-w-xs items-center gap-2 rounded-xl border border-indigo-300 bg-white/95 px-3 py-2 shadow-lg ring-1 ring-indigo-200/70 backdrop-blur-xs will-change-transform"
+    style="transform: translate3d({dragGrouping.dragPosition.x + 14}px, {dragGrouping.dragPosition.y + 14}px, 0);"
   >
     <Layers class="h-4 w-4 shrink-0 text-indigo-600" />
     <div class="min-w-0">

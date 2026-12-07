@@ -114,7 +114,7 @@
       {disabled}
       onclick={handlePrimaryClick}
       data-mode={isCommandHeld ? 'move' : 'copy'}
-      class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60 {primaryClasses}"
+      class="lv-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold disabled:opacity-60 {primaryClasses}"
     >
       <Upload class="h-3.5 w-3.5 shrink-0" />
       <span>{isCommandHeld ? '⌘ Move Files' : 'Add Files'}</span>
@@ -144,7 +144,7 @@
       }}
       role="menu"
       aria-label="File import mode"
-      class="absolute right-0 top-full z-30 mt-1.5 w-72 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
+      class="lv-popover-enter origin-top-right absolute right-0 top-full z-30 mt-1.5 w-72 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
     >
       <button
         type="button"

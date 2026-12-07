@@ -19,7 +19,7 @@
 <div
   role="status"
   aria-live="polite"
-  class="flex max-w-md items-center gap-3 rounded-2xl border border-slate-200 bg-slate-900 px-4 py-3 text-white shadow-xl"
+  class="lv-toast-enter flex max-w-md items-center gap-3 rounded-2xl border border-slate-200 bg-slate-900 px-4 py-3 text-white shadow-xl"
 >
   <CheckCircle2 class="h-5 w-5 shrink-0 text-emerald-400" />
 
@@ -36,7 +36,7 @@
     type="button"
     disabled={isTrashing}
     onclick={() => void onTrashOriginals()}
-    class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-800 disabled:opacity-60"
+    class="lv-press inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60"
   >
     <Trash2 class="h-3.5 w-3.5" />
     <span>{isTrashing ? 'Moving…' : 'Move originals to Trash?'}</span>

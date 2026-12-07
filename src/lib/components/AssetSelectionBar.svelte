@@ -68,7 +68,7 @@
     class="pointer-events-none sticky bottom-4 z-20 mt-6 flex justify-center"
   >
     <div
-      class="pointer-events-auto flex flex-wrap items-center gap-2 rounded-2xl border border-slate-800/15 bg-[#1e232a] px-4 py-2.5 text-white shadow-xl ring-1 ring-white/10"
+      class="lv-selection-bar-enter pointer-events-auto flex flex-wrap items-center gap-2 rounded-2xl border border-slate-800/15 bg-[#1e232a] px-4 py-2.5 text-white shadow-xl ring-1 ring-white/10"
     >
       <span class="mr-1 text-xs font-semibold tabular-nums text-emerald-300">
         {selectedCount} {selectionNoun} selected
@@ -80,7 +80,7 @@
         type="button"
         disabled={isBusy}
         onclick={() => void onCreateLesson()}
-        class="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 disabled:opacity-60"
+        class="lv-press inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white shadow-2xs hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 disabled:opacity-60"
       >
         <Plus class="h-3.5 w-3.5" />
         <span>Create Lesson</span>
@@ -100,9 +100,10 @@
           <FolderPlus class="h-3.5 w-3.5 text-slate-300" />
           <span>Add to…</span>
           <ChevronUp
-            class="h-3.5 w-3.5 text-slate-300 transition-transform {addToMenuOpen
+            class="h-3.5 w-3.5 text-slate-300 transition-transform duration-150 ease-[var(--ease-out)] motion-reduce:transition-none {addToMenuOpen
               ? 'rotate-180'
               : ''}"
+            aria-hidden="true"
           />
         </button>
 
@@ -120,7 +121,7 @@
             }}
             role="menu"
             aria-label="Add selected items to"
-            class="absolute bottom-full left-0 z-30 mb-2 w-56 rounded-xl border border-white/10 bg-[#252b34] p-1.5 shadow-xl"
+            class="lv-popover-up-enter origin-bottom-left absolute bottom-full left-0 z-30 mb-2 w-56 rounded-xl border border-white/10 bg-[#252b34] p-1.5 shadow-xl"
           >
             <button
               type="button"
