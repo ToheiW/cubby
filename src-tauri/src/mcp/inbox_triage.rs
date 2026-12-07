@@ -54,37 +54,37 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                         "description": "One or more Inbox item relative paths inside vault/inbox/ (e.g. 'Teachers/Weather/cloud.pdf')."
                     },
                     "title": {
-                        "type": ["string", "null"],
+                        "type": "string",
                         "description": "Optional custom Asset title (applied when filing a single Inbox item)."
                     },
                     "notes_markdown": {
-                        "type": ["string", "null"],
+                        "type": "string",
                         "description": "Optional Markdown notes for the Asset (applied when filing a single Inbox item)."
                     },
                     "theme_ids": {
-                        "type": ["array", "null"],
+                        "type": "array",
                         "items": { "type": "string" },
                         "description": "Existing Theme IDs to assign (unknown Theme IDs are rejected)."
                     },
                     "tag_names": {
-                        "type": ["array", "null"],
+                        "type": "array",
                         "items": { "type": "string" },
                         "description": "Tag names to attach (reuses existing Tags case-insensitively, creates new ones as needed)."
                     },
                     "lesson_id": {
-                        "type": ["string", "null"],
+                        "type": "string",
                         "description": "Optional existing Lesson ID to link the filed Asset(s) or Asset Group to."
                     },
                     "group_id": {
-                        "type": ["string", "null"],
+                        "type": "string",
                         "description": "Optional existing Asset Group ID to append the filed Asset(s) to. Mutually exclusive with create_group_title."
                     },
                     "create_group_title": {
-                        "type": ["string", "null"],
+                        "type": "string",
                         "description": "Optional title for a new Asset Group bundling the filed Asset(s). Mutually exclusive with group_id."
                     },
                     "allow_unassigned": {
-                        "type": ["boolean", "null"],
+                        "type": "boolean",
                         "description": "Set true to explicitly file into Unassigned without any Theme, Tag, Lesson, or Asset Group."
                     }
                 },

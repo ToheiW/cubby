@@ -58,26 +58,17 @@ impl<'de> Deserialize<'de> for WeekdayInput {
 
 pub fn weekday_json_schema(description: &str) -> Value {
     json!({
-        "description": description,
-        "oneOf": [
-            {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 7
-            },
-            {
-                "type": "string",
-                "enum": [
-                    "monday", "mon",
-                    "tuesday", "tue",
-                    "wednesday", "wed",
-                    "thursday", "thu",
-                    "friday", "fri",
-                    "saturday", "sat",
-                    "sunday", "sun"
-                ]
-            }
-        ]
+        "type": "string",
+        "enum": [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday"
+        ],
+        "description": description
     })
 }
 

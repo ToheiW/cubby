@@ -30,7 +30,7 @@ pub fn call_tool(vault: &mut Vault, name: &str, arguments: &Value) -> Option<Too
 
 fn schedule_timetable_items_tool_definition() -> ToolDefinition {
     let weekday_schema = weekday_json_schema(
-        "Target weekday when destination is 'slot': ISO integer 1–7 (Monday–Sunday) or case-insensitive day name (monday/mon..sunday/sun).",
+        "Target weekday when destination is 'slot': lowercase weekday name ('monday' through 'sunday').",
     );
 
     ToolDefinition {
@@ -48,79 +48,44 @@ fn schedule_timetable_items_tool_definition() -> ToolDefinition {
                     "minItems": 1,
                     "description": "Ordered non-empty list of scheduling operations executed atomically in sequence.",
                     "items": {
-                        "oneOf": [
-                            {
-                                "type": "object",
-                                "properties": {
-                                    "action": { "const": "add" },
-                                    "destination": {
-                                        "type": "string",
-                                        "enum": ["slot", "unscheduled"],
-                                        "description": "Place into a specific Slot ('slot', requires week_row_id and weekday) or the Unscheduled Tray ('unscheduled')."
-                                    },
-                                    "week_row_id": {
-                                        "type": "string",
-                                        "description": "Required when destination is 'slot': Timetable Week row ID or Schedule Template row ID."
-                                    },
-                                    "weekday": weekday_schema,
-                                    "item_kind": {
-                                        "type": "string",
-                                        "enum": ["lesson", "asset", "asset_group"],
-                                        "description": "Kind of Vault entity to schedule."
-                                    },
-                                    "item_id": {
-                                        "type": "string",
-                                        "description": "ID of the existing Lesson, Asset, or Asset Group to place."
-                                    },
-                                    "target_index": {
-                                        "type": "integer",
-                                        "minimum": 0,
-                                        "description": "Optional zero-based insertion index within the target Slot or Unscheduled Tray (defaults to append)."
-                                    }
-                                },
-                                "required": ["action", "destination", "item_kind", "item_id"],
-                                "additionalProperties": false
+                        "type": "object",
+                        "properties": {
+                            "action": {
+                                "type": "string",
+                                "enum": ["add", "move", "remove"],
+                                "description": "Scheduling operation: 'add' (requires destination, item_kind, item_id), 'move' (requires placement_id, destination), or 'remove' (requires placement_id)."
                             },
-                            {
-                                "type": "object",
-                                "properties": {
-                                    "action": { "const": "move" },
-                                    "placement_id": {
-                                        "type": "string",
-                                        "description": "Existing placement ID within this Timetable Week to relocate or reorder."
-                                    },
-                                    "destination": {
-                                        "type": "string",
-                                        "enum": ["slot", "unscheduled"],
-                                        "description": "Destination: 'slot' (requires week_row_id and weekday) or 'unscheduled' (Unscheduled Tray)."
-                                    },
-                                    "week_row_id": {
-                                        "type": "string",
-                                        "description": "Required when destination is 'slot': Timetable Week row ID or Schedule Template row ID."
-                                    },
-                                    "weekday": weekday_schema,
-                                    "target_index": {
-                                        "type": "integer",
-                                        "minimum": 0,
-                                        "description": "Optional zero-based insertion index within the destination Slot or Unscheduled Tray (defaults to append)."
-                                    }
-                                },
-                                "required": ["action", "placement_id", "destination"],
-                                "additionalProperties": false
+                            "destination": {
+                                "type": "string",
+                                "enum": ["slot", "unscheduled"],
+                                "description": "Required for 'add' and 'move': place into a specific Slot ('slot', requires week_row_id and weekday) or the Unscheduled Tray ('unscheduled')."
                             },
-                            {
-                                "type": "object",
-                                "properties": {
-                                    "action": { "const": "remove" },
-                                    "placement_id": {
-                                        "type": "string",
-                                        "description": "Existing placement ID within this Timetable Week to unschedule (does not delete the underlying Vault item)."
-                                    }
-                                },
-                                "required": ["action", "placement_id"],
-                                "additionalProperties": false
+                            "week_row_id": {
+                                "type": "string",
+                                "description": "Required when destination is 'slot': Timetable Week row ID or Schedule Template row ID."
+                            },
+                            "weekday": weekday_schema,
+                            "item_kind": {
+                                "type": "string",
+                                "enum": ["lesson", "asset", "asset_group"],
+                                "description": "Required for 'add': kind of Vault entity to schedule."
+                            },
+                            "item_id": {
+                                "type": "string",
+                                "description": "Required for 'add': ID of the existing Lesson, Asset, or Asset Group to place."
+                            },
+                            "placement_id": {
+                                "type": "string",
+                                "description": "Required for 'move' and 'remove': existing placement ID within this Timetable Week to relocate, reorder, or unschedule (never deletes the underlying Vault item)."
+                            },
+                            "target_index": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Optional for 'add' and 'move': zero-based insertion index within the target Slot or Unscheduled Tray (defaults to append)."
                             }
-                        ]
+                        },
+                        "required": ["action"],
+                        "additionalProperties": false
                     }
                 }
             },
@@ -293,7 +258,7 @@ fn handle_schedule_timetable_items(vault: &mut Vault, arguments: Value) -> ToolC
 
 fn update_timetable_slot_tool_definition() -> ToolDefinition {
     let weekday_schema = weekday_json_schema(
-        "Target weekday: ISO integer 1–7 (Monday–Sunday) or case-insensitive day name (monday/mon..sunday/sun).",
+        "Target weekday: lowercase weekday name ('monday' through 'sunday').",
     );
 
     ToolDefinition {

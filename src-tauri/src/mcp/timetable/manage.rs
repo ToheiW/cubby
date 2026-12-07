@@ -51,18 +51,18 @@ fn manage_timetable_week_tool_definition() -> ToolDefinition {
                     "description": "Week management action to execute."
                 },
                 "note": {
-                    "type": ["string", "null"],
-                    "description": "For set_note: optional week note text. Pass null, omit, or pass an empty string to clear."
+                    "type": "string",
+                    "description": "For set_note: optional week note text. Omit or pass an empty string to clear."
                 },
                 "weekday": weekday_json_schema(
-                    "For set_day_off and toggle_extra_day: ISO weekday integer (1=Monday..7=Sunday) or case-insensitive day name (monday/mon..sunday/sun)."
+                    "For set_day_off and toggle_extra_day: lowercase weekday name ('monday' through 'sunday')."
                 ),
                 "is_day_off": {
                     "type": "boolean",
                     "description": "For set_day_off: true to mark the day as a Day Off (preserving existing placements), false to clear."
                 },
                 "reason": {
-                    "type": ["string", "null"],
+                    "type": "string",
                     "description": "For set_day_off: optional Day Off reason (e.g. 'Holiday', 'Field Trip'). Ignored when is_day_off is false."
                 },
                 "enabled": {
@@ -70,20 +70,20 @@ fn manage_timetable_week_tool_definition() -> ToolDefinition {
                     "description": "For toggle_extra_day: true to enable an extra weekday (such as Saturday or Sunday) for this week only; false to remove an extra weekday (moving any items on that day to the Unscheduled Tray)."
                 },
                 "row_id": {
-                    "type": ["string", "null"],
-                    "description": "For upsert_row (optional; omit/null to add a week-only row, or pass a Timetable Week row ID / Schedule Template row ID to update an existing row), and required for hide_row and restore_row."
+                    "type": "string",
+                    "description": "For upsert_row (optional; omit to add a week-only row, or pass a Timetable Week row ID / Schedule Template row ID to update an existing row), and required for hide_row and restore_row."
                 },
                 "start_time": {
                     "type": "string",
                     "description": "For upsert_row: required 24-hour HH:MM start time (e.g. '09:00')."
                 },
                 "end_time": {
-                    "type": ["string", "null"],
-                    "description": "For upsert_row: optional 24-hour HH:MM end time (pass null or empty string to clear)."
+                    "type": "string",
+                    "description": "For upsert_row: optional 24-hour HH:MM end time (omit or pass an empty string to clear)."
                 },
                 "default_label": {
-                    "type": ["string", "null"],
-                    "description": "For upsert_row: optional default row label (pass null or empty string to clear)."
+                    "type": "string",
+                    "description": "For upsert_row: optional default row label (omit or pass an empty string to clear)."
                 },
                 "ordered_row_ids": {
                     "type": "array",
@@ -92,8 +92,8 @@ fn manage_timetable_week_tool_definition() -> ToolDefinition {
                     "description": "For reorder_rows: ordered list of Timetable Week row IDs (or Schedule Template row IDs). Any omitted hidden rows retain their relative anchor positions."
                 },
                 "source_week_date": {
-                    "type": ["string", "null"],
-                    "description": "For copy_week: optional YYYY-MM-DD date within the source Timetable Week to copy from (normalized to Monday). Defaults to the previous week (target - 7 days) when omitted or null."
+                    "type": "string",
+                    "description": "For copy_week: optional YYYY-MM-DD date within the source Timetable Week to copy from (normalized to Monday). Defaults to the previous week (target - 7 days) when omitted."
                 }
             },
             "additionalProperties": false

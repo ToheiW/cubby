@@ -247,6 +247,54 @@ fn mcp_tool_surface_safety_audit() {
     }
 }
 
+fn collect_strict_schema_violations(schema: &Value, path: &str, out: &mut Vec<String>) {
+    match schema {
+        Value::Object(map) => {
+            for forbidden in ["oneOf", "anyOf", "const"] {
+                if map.contains_key(forbidden) {
+                    out.push(format!("{path}: forbidden keyword '{forbidden}'"));
+                }
+            }
+            if let Some(type_val) = map.get("type") {
+                if type_val.is_array() {
+                    out.push(format!("{path}: array 'type' declaration {type_val}"));
+                }
+            }
+            for (key, value) in map {
+                collect_strict_schema_violations(value, &format!("{path}.{key}"), out);
+            }
+        }
+        Value::Array(items) => {
+            for (idx, item) in items.iter().enumerate() {
+                collect_strict_schema_violations(item, &format!("{path}[{idx}]"), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn all_mcp_tool_schemas_are_strict_client_compatible() {
+    let temp = TempDir::new().expect("tempdir");
+    let vault = Vault::create(&temp.path().join("SchemaLintVault")).expect("create vault");
+    let mut server = McpServer::new(vault);
+
+    let list_res = send_request(&mut server, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+    let tools = list_res["result"]["tools"].as_array().expect("tools array");
+
+    let mut violations = Vec::new();
+    for tool in tools {
+        let name = tool["name"].as_str().expect("tool name");
+        collect_strict_schema_violations(&tool["inputSchema"], name, &mut violations);
+    }
+
+    assert!(
+        violations.is_empty(),
+        "MCP tool schemas must avoid oneOf, anyOf, const, and array type declarations for strict clients (e.g. Gemini):\n{}",
+        violations.join("\n")
+    );
+}
+
 #[test]
 fn mcp_e2e_inbox_triage_workflow_and_live_db_watcher_coexistence() {
     let temp = TempDir::new().expect("tempdir");

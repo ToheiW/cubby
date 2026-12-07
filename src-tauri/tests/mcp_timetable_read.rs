@@ -121,6 +121,53 @@ fn overview_resource_and_tool_include_timetable_summary() {
             "hasScheduleTemplate": true
         })
     );
+    assert_eq!(
+        updated_resource["timetableReadTools"],
+        json!([
+            "get_timetable_week",
+            "get_schedule_template",
+            "list_timetable_weeks"
+        ])
+    );
+}
+
+#[test]
+fn overview_and_timetable_read_tool_descriptions_advertise_slot_reading() {
+    let temp = TempDir::new().expect("tempdir");
+    let vault = Vault::create(&temp.path().join("DiscoverabilityVault")).expect("create vault");
+
+    let responses = run_stdio_session(
+        vault,
+        &[json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })],
+    );
+    let tools = responses[0]["result"]["tools"]
+        .as_array()
+        .expect("tools array");
+
+    let find_desc = |name: &str| -> String {
+        tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("missing tool {name}"))["description"]
+            .as_str()
+            .expect("description string")
+            .to_string()
+    };
+
+    let overview_desc = find_desc("get_vault_overview");
+    assert!(overview_desc.contains("get_timetable_week"));
+    assert!(overview_desc.contains("get_schedule_template"));
+    assert!(overview_desc.contains("list_timetable_weeks"));
+
+    let week_desc = find_desc("get_timetable_week").to_ascii_lowercase();
+    assert!(week_desc.contains("timetable") && week_desc.contains("slot"));
+    assert!(week_desc.contains("daily") || week_desc.contains("schedule"));
+
+    let template_desc = find_desc("get_schedule_template").to_ascii_lowercase();
+    assert!(template_desc.contains("slot") && template_desc.contains("schedule"));
+
+    let list_desc = find_desc("list_timetable_weeks").to_ascii_lowercase();
+    assert!(list_desc.contains("timetable") && list_desc.contains("slot"));
 }
 
 #[test]

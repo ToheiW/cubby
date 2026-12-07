@@ -6,6 +6,12 @@ use crate::mcp::timetable::parsing::{parse_item_kind, parse_optional_week_date};
 use crate::mcp::timetable::views::McpTimetableWeekView;
 use crate::vault::{ListTimetableWeeksInput, Vault};
 
+pub const TIMETABLE_READ_TOOL_NAMES: &[&str] = &[
+    "get_timetable_week",
+    "get_schedule_template",
+    "list_timetable_weeks",
+];
+
 pub fn tool_definitions() -> Vec<ToolDefinition> {
     vec![
         get_schedule_template_tool_definition(),
@@ -26,7 +32,7 @@ pub fn call_tool(vault: &Vault, name: &str, arguments: &Value) -> Option<ToolCal
 fn get_schedule_template_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "get_schedule_template".to_string(),
-        description: "Return the read-only global Schedule Template (active weekdays, daily time rows, per-weekday Slot label overrides, and soft noPlanNeeded planning hints). Mirrors vault://schedule-template.".to_string(),
+        description: "Read the global Schedule Template defining the default weekly Timetable structure: active weekdays, daily time rows, per-weekday Slot label overrides, and soft noPlanNeeded planning hints. Mirrors vault://schedule-template.".to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {},
@@ -39,7 +45,7 @@ fn get_schedule_template_tool_definition() -> ToolDefinition {
 fn list_timetable_weeks_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "list_timetable_weeks".to_string(),
-        description: "List materialized Timetable Weeks ordered newest-first with scheduled item counts, Unscheduled Tray counts, Days Off, week notes, and total matching count. Supports optional date-range filters (normalized to Monday), scheduled item lookup across Slots and Unscheduled Trays, and limit pagination.".to_string(),
+        description: "Read and browse planned Timetable Weeks ordered newest-first, showing scheduled Slot item counts, Unscheduled Tray counts, Days Off, week notes, and total matching count. Supports optional date-range filters (normalized to Monday), scheduled Lesson/Asset/Asset Group lookup across Slots and Unscheduled Trays, and limit pagination.".to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -76,7 +82,7 @@ fn list_timetable_weeks_tool_definition() -> ToolDefinition {
 fn get_timetable_week_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "get_timetable_week".to_string(),
-        description: "Return a Timetable Week grid (enriched days with weekday/dayName/date/Day Off flags, rows, Slots with effective labels/hints/notes/placements, Unscheduled Tray items, isMaterialized, and templateDiffers). Defaults to the current week when week_date is omitted, normalizes any YYYY-MM-DD date to Monday, and projects untouched weeks read-only from the live Schedule Template without writing to vault.db. Pass include_prep_summary: true to include weekly Prop checklists, deduplicated Props, missing-file warnings, excluded inactive item count, and Bundle size estimate.".to_string(),
+        description: "Read a Timetable Week's full weekly schedule grid and individual Slots (days with weekday/dayName/date/Day Off flags, daily time rows, Slots with effective labels/times/noPlanNeeded hints/notes and scheduled Lessons, Assets, and Asset Groups, plus Unscheduled Tray items, isMaterialized, and templateDiffers). Use this tool whenever you need to read what is scheduled on Monday–Sunday or inspect Timetable Slots. Defaults to the current week when week_date is omitted, normalizes any YYYY-MM-DD date to Monday, and projects untouched weeks read-only from the live Schedule Template without writing to vault.db. Pass include_prep_summary: true to include weekly Prop checklists, deduplicated Props, missing-file warnings, excluded inactive item count, and Bundle size estimate.".to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {

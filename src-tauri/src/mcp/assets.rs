@@ -309,8 +309,8 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                         "description": "In single-asset mode, replaces the Asset's Tags. In bulk mode, adds these Tags to all target Assets. Reused case-insensitively or created when new."
                     },
                     "group_id": {
-                        "type": ["string", "null"],
-                        "description": "Move the Asset(s) into this Asset Group (or pass null / remove_from_group: true to remove from their current Asset Group)."
+                        "type": "string",
+                        "description": "Move the Asset(s) into this Asset Group (or pass remove_from_group: true to remove from their current Asset Group)."
                     },
                     "remove_from_group": {
                         "type": "boolean",

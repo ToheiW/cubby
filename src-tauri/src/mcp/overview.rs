@@ -5,6 +5,7 @@ use crate::mcp::protocol::{
     JsonRpcError, ResourceContents, ResourceDefinition, ToolAnnotations, ToolCallResult,
     ToolDefinition,
 };
+use crate::mcp::timetable::read::TIMETABLE_READ_TOOL_NAMES;
 use crate::vault::{TimetableOverviewSummary, Vault, VaultError};
 
 pub const VAULT_OVERVIEW_URI: &str = "vault://overview";
@@ -36,6 +37,7 @@ pub struct VaultOverview {
     pub themes: Vec<OverviewTheme>,
     pub tags: Vec<OverviewTag>,
     pub timetable: TimetableOverviewSummary,
+    pub timetable_read_tools: Vec<String>,
 }
 
 pub fn build_vault_overview(vault: &Vault) -> Result<VaultOverview, VaultError> {
@@ -69,6 +71,10 @@ pub fn build_vault_overview(vault: &Vault) -> Result<VaultOverview, VaultError> 
         themes,
         tags,
         timetable,
+        timetable_read_tools: TIMETABLE_READ_TOOL_NAMES
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect(),
     })
 }
 
@@ -105,7 +111,7 @@ pub fn read_resource(vault: &Vault, uri: &str) -> Option<Result<ResourceContents
 pub fn overview_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "get_vault_overview".to_string(),
-        description: "Return the active Vault overview: Vault name, item counts (Themes, Lessons, Assets, Inbox), all Themes (id, name, icon, color), all Tags (id, name), and a lightweight Timetable summary (currentWeekStartDate, plannedWeekCount, hasScheduleTemplate). Call this first to learn the curriculum taxonomy and Timetable state before searching, planning, or saving.".to_string(),
+        description: "Return the active Vault overview: Vault name, item counts (Themes, Lessons, Assets, Inbox), all Themes (id, name, icon, color), all Tags (id, name), and a lightweight Timetable summary (currentWeekStartDate, plannedWeekCount, hasScheduleTemplate). This overview does NOT include individual Timetable Slots—call get_timetable_week to read a week's daily Slots, times, labels, notes, and scheduled Lessons/Assets/Asset Groups, get_schedule_template to read the default weekly Slot template, or list_timetable_weeks to browse planned weeks.".to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {},
