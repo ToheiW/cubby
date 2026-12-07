@@ -22,3 +22,7 @@ screenshots/
 
 # Local notes
 vault_advice.md
+
+# Local agent / design tool state
+.gemini/
+.impeccable/
