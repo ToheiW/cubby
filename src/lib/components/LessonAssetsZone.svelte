@@ -26,6 +26,7 @@
   import { isVisualAssetKind, notesExcerpt } from '$lib/utils/assetDisplay';
   import { formatBytes } from '$lib/utils/format';
   import AddFilesSplitButton from './AddFilesSplitButton.svelte';
+  import AssetShareActions from './AssetShareActions.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import FileDropOverlay from './FileDropOverlay.svelte';
   import LinkExistingAssetModal from './LinkExistingAssetModal.svelte';
@@ -418,6 +419,7 @@
             </div>
 
             <div class="flex shrink-0 items-center gap-1">
+              <AssetShareActions target={{ kind: 'group', group }} variant="icon" iconSize="md" />
               <button
                 type="button"
                 disabled={unlinkingGroupId === group.id}
@@ -522,6 +524,7 @@
                             <Image class="h-3.5 w-3.5" />
                           </button>
                         {/if}
+                        <AssetShareActions target={{ kind: 'asset', asset: member }} variant="icon" />
                         {#if member.kind !== 'text'}
                           <button
                             type="button"
@@ -648,6 +651,7 @@
                 <Image class="h-4 w-4" />
               </button>
             {/if}
+            <AssetShareActions target={{ kind: 'asset', asset }} variant="icon" iconSize="md" />
             {#if asset.kind !== 'text'}
               <button
                 type="button"

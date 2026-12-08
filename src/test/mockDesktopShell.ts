@@ -4,6 +4,8 @@ import {
   type PickFilesOptions,
   type PickFolderOptions,
   type QuickLookMode,
+  type ShareAnchorRect,
+  type ShareOutcome,
   type ThumbnailBucket,
 } from '$lib/adapter/desktopShell';
 import type { DockFilesDroppedEvent, FileDropEvent } from '$lib/types';
@@ -38,6 +40,16 @@ export interface InboxQuickLookCall {
   mode: QuickLookMode;
 }
 
+export interface ShareAssetCall {
+  assetId: string;
+  anchor: ShareAnchorRect;
+}
+
+export interface ShareAssetGroupCall {
+  groupId: string;
+  anchor: ShareAnchorRect;
+}
+
 export interface MockDesktopShellOptions {
   folderResponses?: Array<string | null>;
   fileResponses?: string[][];
@@ -70,6 +82,13 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
   private readonly pendingDockDrops: string[];
   private readonly openedAssetIds: string[] = [];
   private readonly revealedAssetIds: string[] = [];
+  private readonly copiedAssetIds: string[] = [];
+  private readonly sharedAssetCalls: ShareAssetCall[] = [];
+  private readonly copiedAssetGroupIds: string[] = [];
+  private readonly sharedAssetGroupCalls: ShareAssetGroupCall[] = [];
+  private readonly shareOutcomes = new Map<string, ShareOutcome>();
+  private readonly shareErrors = new Map<string, string>();
+  private defaultShareError: string | null = null;
   private readonly revealedPaths: string[] = [];
   private openInboxFolderCount = 0;
   private readonly openedInboxPaths: string[] = [];
@@ -243,6 +262,45 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     return [...this.revealedAssetIds];
   }
 
+  getCopiedAssetIds(): string[] {
+    return [...this.copiedAssetIds];
+  }
+
+  getSharedAssetCalls(): ShareAssetCall[] {
+    return this.sharedAssetCalls.map((call) => ({ assetId: call.assetId, anchor: { ...call.anchor } }));
+  }
+
+  getCopiedAssetGroupIds(): string[] {
+    return [...this.copiedAssetGroupIds];
+  }
+
+  getSharedAssetGroupCalls(): ShareAssetGroupCall[] {
+    return this.sharedAssetGroupCalls.map((call) => ({
+      groupId: call.groupId,
+      anchor: { ...call.anchor },
+    }));
+  }
+
+  setShareOutcome(id: string, outcome: ShareOutcome | null): void {
+    if (outcome === null) {
+      this.shareOutcomes.delete(id);
+    } else {
+      this.shareOutcomes.set(id, outcome);
+    }
+  }
+
+  setShareError(id: string, error: string | null): void {
+    if (error === null) {
+      this.shareErrors.delete(id);
+    } else {
+      this.shareErrors.set(id, error);
+    }
+  }
+
+  setDefaultShareError(error: string | null): void {
+    this.defaultShareError = error;
+  }
+
   getRevealedPaths(): string[] {
     return [...this.revealedPaths];
   }
@@ -278,6 +336,10 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
   clearRecordedActions(): void {
     this.openedAssetIds.length = 0;
     this.revealedAssetIds.length = 0;
+    this.copiedAssetIds.length = 0;
+    this.sharedAssetCalls.length = 0;
+    this.copiedAssetGroupIds.length = 0;
+    this.sharedAssetGroupCalls.length = 0;
     this.revealedPaths.length = 0;
     this.openInboxFolderCount = 0;
     this.openedInboxPaths.length = 0;
@@ -368,6 +430,41 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
 
   async revealAssetInFinder(assetId: string): Promise<void> {
     this.revealedAssetIds.push(assetId);
+  }
+
+  private resolveMockShareOutcome(id: string): ShareOutcome {
+    const err = this.shareErrors.get(id) ?? this.defaultShareError;
+    if (err !== null) {
+      throw new Error(err);
+    }
+    return (
+      this.shareOutcomes.get(id) ?? {
+        kind: 'files',
+        itemCount: 1,
+        skippedTextCount: 0,
+        skippedMissingCount: 0,
+      }
+    );
+  }
+
+  async copyAssetToClipboard(assetId: string): Promise<ShareOutcome> {
+    this.copiedAssetIds.push(assetId);
+    return this.resolveMockShareOutcome(assetId);
+  }
+
+  async shareAsset(assetId: string, anchor: ShareAnchorRect): Promise<ShareOutcome> {
+    this.sharedAssetCalls.push({ assetId, anchor: { ...anchor } });
+    return this.resolveMockShareOutcome(assetId);
+  }
+
+  async copyAssetGroupToClipboard(groupId: string): Promise<ShareOutcome> {
+    this.copiedAssetGroupIds.push(groupId);
+    return this.resolveMockShareOutcome(groupId);
+  }
+
+  async shareAssetGroup(groupId: string, anchor: ShareAnchorRect): Promise<ShareOutcome> {
+    this.sharedAssetGroupCalls.push({ groupId, anchor: { ...anchor } });
+    return this.resolveMockShareOutcome(groupId);
   }
 
   async revealPathInFinder(filePath: string): Promise<void> {

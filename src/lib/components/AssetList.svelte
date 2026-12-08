@@ -16,6 +16,7 @@
     notesExcerpt,
   } from '$lib/utils/assetDisplay';
   import { createAssetDragGrouping } from '$lib/utils/dragGroup.svelte';
+  import AssetShareActions from './AssetShareActions.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import TagPill from './TagPill.svelte';
   import ThemeIcon from './ThemeIcon.svelte';
@@ -202,17 +203,20 @@
                 : `${lessonCount} ${lessonCount === 1 ? 'Lesson' : 'Lessons'}`}
             </span>
 
-            <button
-              type="button"
-              data-no-drag="true"
-              draggable="false"
-              aria-label="Delete {asset.title}"
-              title="Delete Asset"
-              onclick={() => onRequestDeleteAsset(asset)}
-              class="rounded-md p-1.5 text-slate-400 opacity-0 transition-opacity hover:bg-rose-50 hover:text-rose-600 focus:opacity-100 group-hover:opacity-100"
-            >
-              <Trash2 class="h-3.5 w-3.5" />
-            </button>
+            <div class="flex shrink-0 items-center gap-0.5">
+              <AssetShareActions target={{ kind: 'asset', asset }} variant="card" />
+              <button
+                type="button"
+                data-no-drag="true"
+                draggable="false"
+                aria-label="Delete {asset.title}"
+                title="Delete Asset"
+                onclick={() => onRequestDeleteAsset(asset)}
+                class="rounded-md p-1.5 text-slate-400 opacity-0 transition-opacity hover:bg-rose-50 hover:text-rose-600 focus:opacity-100 group-hover:opacity-100"
+              >
+                <Trash2 class="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         </li>
       {:else}
@@ -359,15 +363,18 @@
                   : `${lessonCount} ${lessonCount === 1 ? 'Lesson' : 'Lessons'}`}
               </span>
 
-              <button
-                type="button"
-                aria-label="Delete {group.title}"
-                title="Delete Asset Group"
-                onclick={() => onRequestDeleteGroup(group)}
-                class="rounded-md p-1.5 text-slate-400 opacity-0 transition-opacity hover:bg-rose-50 hover:text-rose-600 focus:opacity-100 group-hover:opacity-100"
-              >
-                <Trash2 class="h-3.5 w-3.5" />
-              </button>
+              <div class="flex shrink-0 items-center gap-0.5">
+                <AssetShareActions target={{ kind: 'group', group }} variant="card" />
+                <button
+                  type="button"
+                  aria-label="Delete {group.title}"
+                  title="Delete Asset Group"
+                  onclick={() => onRequestDeleteGroup(group)}
+                  class="rounded-md p-1.5 text-slate-400 opacity-0 transition-opacity hover:bg-rose-50 hover:text-rose-600 focus:opacity-100 group-hover:opacity-100"
+                >
+                  <Trash2 class="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           </div>
 

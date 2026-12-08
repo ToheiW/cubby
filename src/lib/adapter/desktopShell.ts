@@ -1,7 +1,13 @@
-import type { QuickLookMode, ThumbnailBucket } from '$lib/bindings';
+import type {
+  QuickLookMode,
+  ShareAnchorRect,
+  ShareOutcome,
+  SharePayloadKind,
+  ThumbnailBucket,
+} from '$lib/bindings';
 import type { DockFilesDroppedEvent, FileDropEvent } from '$lib/types';
 
-export type { QuickLookMode, ThumbnailBucket };
+export type { QuickLookMode, ShareAnchorRect, ShareOutcome, SharePayloadKind, ThumbnailBucket };
 
 export interface PickFolderOptions {
   title?: string;
@@ -29,6 +35,10 @@ export interface DesktopShellAdapter {
   closeAssetQuickLook(): Promise<void>;
   openAssetInDefaultApp(assetId: string): Promise<void>;
   revealAssetInFinder(assetId: string): Promise<void>;
+  copyAssetToClipboard(assetId: string): Promise<ShareOutcome>;
+  shareAsset(assetId: string, anchor: ShareAnchorRect): Promise<ShareOutcome>;
+  copyAssetGroupToClipboard(groupId: string): Promise<ShareOutcome>;
+  shareAssetGroup(groupId: string, anchor: ShareAnchorRect): Promise<ShareOutcome>;
   revealPathInFinder(filePath: string): Promise<void>;
   openInboxFolderInFinder(): Promise<void>;
   openInboxFileInDefaultApp(relativePath: string): Promise<void>;

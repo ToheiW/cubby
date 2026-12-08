@@ -27,6 +27,7 @@
   import { focusTrap } from '$lib/utils/focusTrap';
   import { createSaveFeedback } from '$lib/utils/saveFeedback.svelte';
   import AddFilesSplitButton from './AddFilesSplitButton.svelte';
+  import AssetShareActions from './AssetShareActions.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import AutosaveTitle from './AutosaveTitle.svelte';
   import DeleteAssetGroupDialog from './DeleteAssetGroupDialog.svelte';
@@ -255,6 +256,11 @@
           </div>
         </div>
       {/if}
+
+      <!-- Quick Copy & Share actions -->
+      <div class="flex flex-wrap items-center justify-end gap-2">
+        <AssetShareActions target={{ kind: 'group', group }} variant="labeled" />
+      </div>
 
       <!-- Asset Group Notes & Instructions -->
       <section aria-labelledby="group-inspector-notes-heading">

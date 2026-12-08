@@ -111,6 +111,38 @@ async closeAssetQuickLook() : Promise<Result<null, string>> {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+async copyAssetToClipboard(assetId: string) : Promise<Result<ShareOutcome, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("copy_asset_to_clipboard", { assetId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async shareAsset(assetId: string, anchor: ShareAnchorRect) : Promise<Result<ShareOutcome, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("share_asset", { assetId, anchor }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async copyAssetGroupToClipboard(groupId: string) : Promise<Result<ShareOutcome, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("copy_asset_group_to_clipboard", { groupId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async shareAssetGroup(groupId: string, anchor: ShareAnchorRect) : Promise<Result<ShareOutcome, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("share_asset_group", { groupId, anchor }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -169,6 +201,9 @@ export type ScheduleTemplateSlot = { weekday: number; labelOverride: string | nu
 export type ScheduleTemplateSlotInput = { weekday: number; labelOverride?: string | null; noPlanNeeded?: boolean }
 export type SetTimetableDayOffInput = { weekStartDate: string; weekday: number; isDayOff: boolean; reason?: string | null }
 export type SetTimetableWeekNoteInput = { weekStartDate: string; note?: string | null }
+export type ShareAnchorRect = { x: number; y: number; width: number; height: number }
+export type ShareOutcome = { kind: SharePayloadKind; itemCount: number; skippedTextCount: number; skippedMissingCount: number }
+export type SharePayloadKind = "files" | "text"
 export type StartupVaultState = { status: "none" } | { status: "opened"; vault: VaultInfo } | { status: "missing"; missingPath: string } | { status: "error"; path: string; message: string }
 export type Tag = { id: string; name: string; createdAt: string }
 export type Theme = { id: string; name: string; icon: string; color: string; sortOrder: number; lessonCount: number; assetCount: number; createdAt: string; updatedAt: string }

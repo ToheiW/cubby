@@ -11,6 +11,8 @@ import {
   type PickFilesOptions,
   type PickFolderOptions,
   type QuickLookMode,
+  type ShareAnchorRect,
+  type ShareOutcome,
   type ThumbnailBucket,
 } from './desktopShell';
 import { unwrapSpectaResult } from './tauriVaultClient';
@@ -30,6 +32,16 @@ export interface TauriDesktopShellDeps {
   closeAssetQuickLook?: () => Promise<Result<null, string>>;
   openAssetInDefaultApp?: (assetId: string) => Promise<Result<null, string>>;
   revealAssetInFinder?: (assetId: string) => Promise<Result<null, string>>;
+  copyAssetToClipboard?: (assetId: string) => Promise<Result<ShareOutcome, string>>;
+  shareAsset?: (
+    assetId: string,
+    anchor: ShareAnchorRect
+  ) => Promise<Result<ShareOutcome, string>>;
+  copyAssetGroupToClipboard?: (groupId: string) => Promise<Result<ShareOutcome, string>>;
+  shareAssetGroup?: (
+    groupId: string,
+    anchor: ShareAnchorRect
+  ) => Promise<Result<ShareOutcome, string>>;
   revealItemInDir?: (filePath: string) => Promise<void>;
   openInboxFolderInFinder?: () => Promise<Result<null, string>>;
   openInboxFileInDefaultApp?: (relativePath: string) => Promise<Result<null, string>>;
@@ -61,6 +73,10 @@ export function createTauriDesktopShellAdapter(
   const closeQuickLook = deps.closeAssetQuickLook ?? commands.closeAssetQuickLook;
   const openAsset = deps.openAssetInDefaultApp ?? commands.openAssetInDefaultApp;
   const revealAsset = deps.revealAssetInFinder ?? commands.revealAssetInFinder;
+  const copyAsset = deps.copyAssetToClipboard ?? commands.copyAssetToClipboard;
+  const shareAssetCmd = deps.shareAsset ?? commands.shareAsset;
+  const copyGroup = deps.copyAssetGroupToClipboard ?? commands.copyAssetGroupToClipboard;
+  const shareGroupCmd = deps.shareAssetGroup ?? commands.shareAssetGroup;
   const revealPath = deps.revealItemInDir ?? tauriRevealItemInDir;
   const openInboxFolder = deps.openInboxFolderInFinder ?? commands.openInboxFolderInFinder;
   const openInboxFile = deps.openInboxFileInDefaultApp ?? commands.openInboxFileInDefaultApp;
@@ -167,6 +183,22 @@ export function createTauriDesktopShellAdapter(
 
     async revealAssetInFinder(assetId: string): Promise<void> {
       unwrapSpectaResult(await revealAsset(assetId));
+    },
+
+    async copyAssetToClipboard(assetId: string): Promise<ShareOutcome> {
+      return unwrapSpectaResult(await copyAsset(assetId));
+    },
+
+    async shareAsset(assetId: string, anchor: ShareAnchorRect): Promise<ShareOutcome> {
+      return unwrapSpectaResult(await shareAssetCmd(assetId, anchor));
+    },
+
+    async copyAssetGroupToClipboard(groupId: string): Promise<ShareOutcome> {
+      return unwrapSpectaResult(await copyGroup(groupId));
+    },
+
+    async shareAssetGroup(groupId: string, anchor: ShareAnchorRect): Promise<ShareOutcome> {
+      return unwrapSpectaResult(await shareGroupCmd(groupId, anchor));
     },
 
     async revealPathInFinder(filePath: string): Promise<void> {

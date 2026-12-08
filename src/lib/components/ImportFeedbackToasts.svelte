@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { CheckCircle2, Inbox, X } from 'lucide-svelte';
+  import { AlertCircle, CheckCircle2, Inbox, X } from 'lucide-svelte';
   import { useAssetImport, useVaultStore } from '$lib/context/appContext';
   import TrashOriginalsToast from './TrashOriginalsToast.svelte';
 
@@ -7,8 +7,41 @@
   const vaultStore = useVaultStore();
 </script>
 
-{#if vaultStore.warmInboxToast || assetImport.pendingTrashOriginals || assetImport.moveNotice}
+{#if vaultStore.shareToast || vaultStore.warmInboxToast || assetImport.pendingTrashOriginals || assetImport.moveNotice}
   <div class="fixed bottom-5 right-5 z-50 flex flex-col items-end gap-2.5">
+    {#if vaultStore.shareToast}
+      {@const toast = vaultStore.shareToast}
+      <div
+        role={toast.tone === 'error' ? 'alert' : 'status'}
+        aria-live="polite"
+        data-testid="share-feedback-toast"
+        class="lv-toast-enter flex max-w-md items-center gap-3 rounded-2xl border bg-slate-900 px-4 py-3 text-white shadow-xl {toast.tone ===
+        'error'
+          ? 'border-rose-500/40'
+          : 'border-emerald-500/30'}"
+      >
+        {#if toast.tone === 'error'}
+          <AlertCircle class="h-5 w-5 shrink-0 text-rose-400" />
+        {:else}
+          <CheckCircle2 class="h-5 w-5 shrink-0 text-emerald-400" />
+        {/if}
+        <div class="min-w-0 flex-1">
+          <p class="text-xs font-medium text-white">{toast.title}</p>
+          {#if toast.detail}
+            <p class="mt-0.5 text-[11px] text-slate-400">{toast.detail}</p>
+          {/if}
+        </div>
+        <button
+          type="button"
+          aria-label="Dismiss notification"
+          title="Dismiss"
+          onclick={() => vaultStore.dismissShareToast()}
+          class="rounded-lg p-1 text-slate-400 transition hover:bg-white/10 hover:text-white"
+        >
+          <X class="h-4 w-4" />
+        </button>
+      </div>
+    {/if}
     {#if vaultStore.warmInboxToast}
       {@const toast = vaultStore.warmInboxToast}
       <div

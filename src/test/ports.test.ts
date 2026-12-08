@@ -128,6 +128,84 @@ describe('TauriDesktopShellAdapter', () => {
     );
   });
 
+  it('forwards Copy and Share commands for Assets and Asset Groups with anchor rects and unwraps errors', async () => {
+    const shareCalls: Array<{ target: string; id: string; anchor: { x: number; y: number; width: number; height: number } }> = [];
+    const shell = createTauriDesktopShellAdapter({
+      copyAssetToClipboard: async (assetId) =>
+        assetId === 'a-ok'
+          ? {
+              status: 'ok',
+              data: {
+                kind: 'files',
+                itemCount: 1,
+                skippedTextCount: 0,
+                skippedMissingCount: 0,
+              },
+            }
+          : { status: 'error', error: 'Asset file is missing' },
+      shareAsset: async (assetId, anchor) => {
+        shareCalls.push({ target: 'asset', id: assetId, anchor });
+        return {
+          status: 'ok',
+          data: {
+            kind: 'text',
+            itemCount: 1,
+            skippedTextCount: 0,
+            skippedMissingCount: 0,
+          },
+        };
+      },
+      copyAssetGroupToClipboard: async (groupId) =>
+        groupId === 'g-ok'
+          ? {
+              status: 'ok',
+              data: {
+                kind: 'files',
+                itemCount: 2,
+                skippedTextCount: 1,
+                skippedMissingCount: 0,
+              },
+            }
+          : { status: 'error', error: 'Group is empty' },
+      shareAssetGroup: async (groupId, anchor) => {
+        shareCalls.push({ target: 'group', id: groupId, anchor });
+        return { status: 'error', error: 'Failed to open macOS Share Sheet' };
+      },
+    });
+
+    await expect(shell.copyAssetToClipboard('a-ok')).resolves.toEqual({
+      kind: 'files',
+      itemCount: 1,
+      skippedTextCount: 0,
+      skippedMissingCount: 0,
+    });
+    await expect(shell.copyAssetToClipboard('a-missing')).rejects.toThrow('Asset file is missing');
+
+    const anchor = { x: 120, y: 240, width: 32, height: 28 };
+    await expect(shell.shareAsset('a-text', anchor)).resolves.toEqual({
+      kind: 'text',
+      itemCount: 1,
+      skippedTextCount: 0,
+      skippedMissingCount: 0,
+    });
+
+    await expect(shell.copyAssetGroupToClipboard('g-ok')).resolves.toEqual({
+      kind: 'files',
+      itemCount: 2,
+      skippedTextCount: 1,
+      skippedMissingCount: 0,
+    });
+    await expect(shell.copyAssetGroupToClipboard('g-empty')).rejects.toThrow('Group is empty');
+    await expect(shell.shareAssetGroup('g-err', anchor)).rejects.toThrow(
+      'Failed to open macOS Share Sheet'
+    );
+
+    expect(shareCalls).toEqual([
+      { target: 'asset', id: 'a-text', anchor },
+      { target: 'group', id: 'g-err', anchor },
+    ]);
+  });
+
   it('converts cached Office thumbnail paths via convertFileSrc, returns null when unavailable, and unwraps errors', async () => {
     const requests: Array<{ assetId: string; bucket: string }> = [];
     const shell = createTauriDesktopShellAdapter({

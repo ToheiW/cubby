@@ -4,6 +4,7 @@ pub mod inbox_watcher;
 pub mod modifiers;
 pub mod opener;
 pub mod quicklook;
+pub mod share;
 pub mod thumbnails;
 pub mod vault_db_watcher;
 
@@ -30,6 +31,10 @@ pub use opener::{open_asset_in_default_app, reveal_asset_in_finder};
 pub use quicklook::{
     close_asset_quick_look, open_asset_quick_look, open_inbox_quick_look,
     MacOsQuickLookThumbnailer, QuickLookMode,
+};
+pub use share::{
+    copy_asset_group_to_clipboard, copy_asset_to_clipboard, share_asset, share_asset_group,
+    ShareAnchorRect, ShareOutcome, SharePayloadKind,
 };
 pub use thumbnails::{
     get_inbox_office_thumbnail, get_office_thumbnail, get_pdf_thumbnail, ThumbnailBucket,
@@ -183,6 +188,10 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             quicklook::open_asset_quick_look,
             quicklook::open_inbox_quick_look,
             quicklook::close_asset_quick_look,
+            share::copy_asset_to_clipboard,
+            share::share_asset,
+            share::copy_asset_group_to_clipboard,
+            share::share_asset_group,
         ])
         .typ::<dock_drop::DockFilesDroppedPayload>()
 }

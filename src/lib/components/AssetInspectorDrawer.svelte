@@ -36,6 +36,7 @@
   import { formatBytes } from '$lib/utils/format';
   import { focusTrap } from '$lib/utils/focusTrap';
   import { createSaveFeedback } from '$lib/utils/saveFeedback.svelte';
+  import AssetShareActions from './AssetShareActions.svelte';
   import AutosaveTitle from './AutosaveTitle.svelte';
   import DeleteAssetDialog from './DeleteAssetDialog.svelte';
   import NotesEditor from './NotesEditor.svelte';
@@ -631,6 +632,7 @@
             </div>
 
             <div class="flex flex-wrap items-center gap-2">
+              <AssetShareActions target={{ kind: 'asset', asset }} variant="labeled" />
               <button
                 type="button"
                 disabled={asset.isMissing}
@@ -661,6 +663,10 @@
             </div>
           </div>
         </section>
+      {:else}
+        <div class="flex flex-wrap items-center justify-end gap-2">
+          <AssetShareActions target={{ kind: 'asset', asset }} variant="labeled" />
+        </div>
       {/if}
 
       <!-- Notes & Instructions (reused TipTap Markdown editor) -->

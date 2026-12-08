@@ -46,6 +46,14 @@ impl VaultSession {
         }
     }
 
+    pub fn get_asset(&self, asset_id: &str) -> Result<crate::vault::Asset, VaultError> {
+        self.with_vault(|vault| vault.get_asset(asset_id))
+    }
+
+    pub fn get_asset_group(&self, group_id: &str) -> Result<crate::vault::AssetGroup, VaultError> {
+        self.with_vault(|vault| vault.get_asset_group(group_id))
+    }
+
     pub fn resolve_asset_path(&self, asset_id: &str) -> Result<PathBuf, VaultError> {
         self.with_vault(|vault| vault.resolve_asset_path(asset_id))
     }
