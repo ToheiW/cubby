@@ -190,6 +190,12 @@ impl PrintRuntime for MacOsPrintRuntime {
                 })?;
                 fs::create_dir_all(out_dir)?;
 
+                // Stage soffice output into a unique per-invocation directory inside `out_dir`
+                // so concurrent conversions with identical file stems never collide and the
+                // rename to `request.output_pdf_path` stays on the same filesystem.
+                let staging_dir = out_dir.join(format!(".lo-stage-{}", uuid::Uuid::new_v4()));
+                fs::create_dir_all(&staging_dir)?;
+
                 let profile_dir = std::env::temp_dir()
                     .join(format!("cubby-lo-profile-{}", uuid::Uuid::new_v4()));
                 let profile_arg = format!("-env:UserInstallation=file://{}", profile_dir.display());
@@ -201,16 +207,24 @@ impl PrintRuntime for MacOsPrintRuntime {
                     .arg("--convert-to")
                     .arg("pdf")
                     .arg("--outdir")
-                    .arg(out_dir)
+                    .arg(&staging_dir)
                     .arg(&request.input_path)
-                    .output()
-                    .map_err(|e| {
-                        PrintError::OfficeConversion(format!("failed to launch soffice: {e}"))
-                    })?;
+                    .output();
 
                 let _ = fs::remove_dir_all(&profile_dir);
 
+                let output = match output {
+                    Ok(o) => o,
+                    Err(e) => {
+                        let _ = fs::remove_dir_all(&staging_dir);
+                        return Err(PrintError::OfficeConversion(format!(
+                            "failed to launch soffice: {e}"
+                        )));
+                    }
+                };
+
                 if !output.status.success() {
+                    let _ = fs::remove_dir_all(&staging_dir);
                     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
                     return Err(PrintError::OfficeConversion(if stderr.is_empty() {
                         format!("soffice exited with status {}", output.status)
@@ -224,15 +238,22 @@ impl PrintRuntime for MacOsPrintRuntime {
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or("output");
-                let produced = out_dir.join(format!("{stem}.pdf"));
-                if produced != request.output_pdf_path && produced.is_file() {
-                    fs::rename(&produced, &request.output_pdf_path)?;
-                }
-                if !request.output_pdf_path.is_file() {
-                    return Err(PrintError::OfficeConversion(
-                        "soffice completed without producing a PDF".into(),
-                    ));
-                }
+                let produced = staging_dir.join(format!("{stem}.pdf"));
+                let move_result = if produced.is_file() {
+                    fs::rename(&produced, &request.output_pdf_path)
+                } else {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "soffice completed without producing a PDF",
+                    ))
+                };
+                let _ = fs::remove_dir_all(&staging_dir);
+
+                move_result.map_err(|e| {
+                    PrintError::OfficeConversion(format!(
+                        "failed to finalize soffice PDF output: {e}"
+                    ))
+                })?;
                 Ok(())
             }
             OfficeConverterTool::ApplePages

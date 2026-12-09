@@ -5,6 +5,7 @@ pub mod config;
 pub mod cups;
 pub mod error;
 pub mod ipp;
+pub mod office;
 pub mod preset;
 pub mod runtime;
 pub mod runtime_macos;
@@ -26,6 +27,10 @@ pub use ipp::{
     classify_printer_status, decode_get_printer_attributes, encode_get_printer_attributes,
     query_printer_status, DecodedIppAttributes, DEFAULT_IPP_TIMEOUT, REQUESTED_IPP_ATTRIBUTES,
 };
+pub use office::{
+    OfficeConversionResult, OfficePdfCache, DEFAULT_MAX_OFFICE_CACHE_BYTES,
+    DEFAULT_MAX_OFFICE_CACHE_ENTRIES, OFFICE_PDF_CACHE_SUBDIR,
+};
 pub use preset::{
     extract_preset_auth_options, is_sensitive_key, list_macos_presets, list_preset_names,
     load_preset_auth_options, PresetAuthOptions, KM_AUTH_OPTION_KEYS, REDACTED_OPTION_KEYS,
@@ -33,8 +38,10 @@ pub use preset::{
 pub use runtime::PrintRuntime;
 pub use runtime_macos::MacOsPrintRuntime;
 pub use types::{
-    is_image_path, BatchItemInput, BatchItemOutcome, BatchItemStatus, BatchPlan,
-    BatchSubmitReport, ColorMode, DriverDialect, DuplexMode, InputTrayStatus, MarkerSupplyStatus,
-    OfficeConvertRequest, OfficeConverterTool, PaperSize, PaperSource, PreparedBatchItem,
+    classify_input_path, is_image_path, is_office_path, is_pdf_path, BatchItemInput,
+    BatchItemOutcome, BatchItemStatus, BatchPlan, BatchSubmitReport, ColorMode, DriverDialect,
+    DuplexMode, InputFileKind, InputTrayStatus, MarkerSupplyStatus, OfficeConvertRequest,
+    OfficeConverterTool, OfficeDocumentKind, PaperSize, PaperSource, PreparedBatchItem,
     PrintSettings, PrintSettingsPatch, PrinterConfig, PrinterState, PrinterStatus, ScalingMode,
+    SkippedBatchItem, SkippedItemKind,
 };

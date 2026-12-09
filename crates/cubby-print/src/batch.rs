@@ -1,11 +1,13 @@
 use crate::cups::{build_lp_args, count_selected_pages, parse_cups_job_id, validate_page_range};
 use crate::error::PrintError;
 use crate::ipp::{query_printer_status, DEFAULT_IPP_TIMEOUT};
+use crate::office::OfficePdfCache;
 use crate::preset::load_preset_auth_options;
 use crate::runtime::PrintRuntime;
 use crate::types::{
-    BatchItemInput, BatchItemOutcome, BatchItemStatus, BatchPlan, BatchSubmitReport, DuplexMode,
-    PreparedBatchItem, PrinterConfig,
+    classify_input_path, BatchItemInput, BatchItemOutcome, BatchItemStatus, BatchPlan,
+    BatchSubmitReport, DuplexMode, InputFileKind, PreparedBatchItem, PrinterConfig,
+    SkippedBatchItem, SkippedItemKind,
 };
 use std::fs;
 use std::path::Path;
@@ -20,6 +22,8 @@ pub struct PrepareBatchOptions {
     pub override_safety_caps: bool,
     /// Skip live IPP preflight query even when `printer.ipp_uri` is configured.
     pub skip_preflight: bool,
+    /// Optional out-of-Vault Office-to-PDF cache override (defaults to `OfficePdfCache::default_location()`).
+    pub office_cache: Option<OfficePdfCache>,
 }
 
 impl Default for PrepareBatchOptions {
@@ -28,6 +32,7 @@ impl Default for PrepareBatchOptions {
             ipp_timeout: DEFAULT_IPP_TIMEOUT,
             override_safety_caps: false,
             skip_preflight: false,
+            office_cache: None,
         }
     }
 }
@@ -62,13 +67,45 @@ pub fn prepare_batch(
         let _ = load_preset_auth_options(runtime, &printer.cups_queue, preset_name)?;
     }
 
+    let office_cache = options
+        .office_cache
+        .clone()
+        .unwrap_or_else(OfficePdfCache::default_location);
+
     let mut prepared_items = Vec::with_capacity(items.len());
+    let mut skipped_items = Vec::new();
     let mut total_estimated_sheets: u32 = 0;
 
     for item in items {
         let path = Path::new(&item.file_path);
         if !path.is_file() {
-            return Err(PrintError::FileNotFound(path.to_path_buf()));
+            skipped_items.push(SkippedBatchItem {
+                id: item.id.clone(),
+                label: item.label.clone(),
+                source_path: item.file_path.clone(),
+                kind: SkippedItemKind::MissingFile,
+                reason: format!("File not found or unreadable: {}", path.display()),
+                file_exists: false,
+            });
+            continue;
+        }
+
+        let input_kind = classify_input_path(path);
+        if matches!(input_kind, InputFileKind::Unsupported) {
+            let ext_label = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| format!(".{e}"))
+                .unwrap_or_else(|| "file without extension".to_string());
+            skipped_items.push(SkippedBatchItem {
+                id: item.id.clone(),
+                label: item.label.clone(),
+                source_path: item.file_path.clone(),
+                kind: SkippedItemKind::UnsupportedFormat,
+                reason: format!("Unsupported file format for batch printing ({ext_label})"),
+                file_exists: true,
+            });
+            continue;
         }
 
         if item.settings.copies == 0 || item.settings.copies > 999 {
@@ -87,7 +124,26 @@ pub fn prepare_batch(
             _ => None,
         };
 
-        let doc_pages = estimate_file_page_count(path);
+        let printable_path = match input_kind {
+            InputFileKind::Pdf | InputFileKind::Image => path.to_path_buf(),
+            InputFileKind::Office(_) => match office_cache.get_or_convert(runtime, path) {
+                Ok(converted) => converted.pdf_path,
+                Err(err) => {
+                    skipped_items.push(SkippedBatchItem {
+                        id: item.id.clone(),
+                        label: item.label.clone(),
+                        source_path: item.file_path.clone(),
+                        kind: SkippedItemKind::ConversionFailed,
+                        reason: err.to_string(),
+                        file_exists: true,
+                    });
+                    continue;
+                }
+            },
+            InputFileKind::Unsupported => unreachable!(),
+        };
+
+        let doc_pages = estimate_file_page_count(&printable_path);
         let selected_pages = match range_segments {
             Some(ref segs) => count_selected_pages(segs, Some(doc_pages)).max(1),
             None => doc_pages.max(1),
@@ -106,7 +162,7 @@ pub fn prepare_batch(
             id: item.id.clone(),
             label: item.label.clone(),
             source_path: item.file_path.clone(),
-            printable_path: item.file_path.clone(),
+            printable_path: printable_path.to_string_lossy().into_owned(),
             settings: item.settings.clone(),
             estimated_pages: selected_pages,
             estimated_sheets,
@@ -134,6 +190,7 @@ pub fn prepare_batch(
     Ok(BatchPlan {
         printer: printer.clone(),
         items: prepared_items,
+        skipped_items,
         total_estimated_sheets,
         printer_status,
         preflight_blocked,

@@ -654,8 +654,8 @@ fn upfront_validation_and_safety_caps_prevent_partial_prints() {
 
     let runtime = FakePrintRuntime::default();
 
-    // 1. Missing file on item 2 blocks prepare before any lp call.
-    let err = prepare_batch(
+    // 1. Missing file on item 2 is classified as skipped upfront before any lp call.
+    let plan_with_missing = prepare_batch(
         &runtime,
         &printer,
         &[
@@ -672,10 +672,20 @@ fn upfront_validation_and_safety_caps_prevent_partial_prints() {
                 settings: PrintSettings::default(),
             },
         ],
-        &PrepareBatchOptions::default(),
+        &PrepareBatchOptions {
+            skip_preflight: true,
+            ..PrepareBatchOptions::default()
+        },
     )
-    .expect_err("missing file should fail prepare");
-    assert!(matches!(err, PrintError::FileNotFound(_)));
+    .expect("missing file should be classified as skipped during prepare");
+    assert_eq!(plan_with_missing.items.len(), 1);
+    assert_eq!(plan_with_missing.skipped_items.len(), 1);
+    assert_eq!(plan_with_missing.skipped_items[0].id, "2");
+    assert_eq!(
+        plan_with_missing.skipped_items[0].kind,
+        cubby_print::SkippedItemKind::MissingFile
+    );
+    assert!(!plan_with_missing.skipped_items[0].file_exists);
     assert!(runtime.submitted_jobs().is_empty());
 
     // 2. Invalid page range blocks prepare before any lp call.

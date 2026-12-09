@@ -138,6 +138,66 @@ pub fn is_image_path(path: &Path) -> bool {
     )
 }
 
+/// Returns true if the path's extension is `.pdf` (case-insensitive).
+pub fn is_pdf_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+}
+
+/// Microsoft Office document family supported for PDF conversion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub enum OfficeDocumentKind {
+    Word,
+    PowerPoint,
+    Excel,
+}
+
+impl OfficeDocumentKind {
+    /// Returns the Apple iWork fallback converter for this Office document family.
+    pub fn fallback_iwork_tool(self) -> OfficeConverterTool {
+        match self {
+            OfficeDocumentKind::Word => OfficeConverterTool::ApplePages,
+            OfficeDocumentKind::PowerPoint => OfficeConverterTool::AppleKeynote,
+            OfficeDocumentKind::Excel => OfficeConverterTool::AppleNumbers,
+        }
+    }
+}
+
+/// Printable input classification for a file path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InputFileKind {
+    Pdf,
+    Image,
+    Office(OfficeDocumentKind),
+    Unsupported,
+}
+
+/// Classifies a file path into PDF, Image, convertible Microsoft Office document, or Unsupported.
+pub fn classify_input_path(path: &Path) -> InputFileKind {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+
+    match ext.as_deref() {
+        Some("pdf") => InputFileKind::Pdf,
+        Some("docx" | "doc") => InputFileKind::Office(OfficeDocumentKind::Word),
+        Some("pptx" | "ppt") => InputFileKind::Office(OfficeDocumentKind::PowerPoint),
+        Some("xlsx" | "xls") => InputFileKind::Office(OfficeDocumentKind::Excel),
+        _ if is_image_path(path) => InputFileKind::Image,
+        _ => InputFileKind::Unsupported,
+    }
+}
+
+/// Returns true if the path's extension is a supported Microsoft Office format
+/// (`.docx`, `.doc`, `.pptx`, `.ppt`, `.xlsx`, `.xls`, case-insensitive).
+pub fn is_office_path(path: &Path) -> bool {
+    matches!(classify_input_path(path), InputFileKind::Office(_))
+}
+
 /// Partial override patch applied on top of a base `PrintSettings` (e.g., from a Print Profile).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -327,13 +387,39 @@ pub struct PreparedBatchItem {
     pub estimated_sheets: u32,
 }
 
-/// Output of Phase 1 (`prepare_batch`): validated items, sheet estimate, and preflight telemetry.
+/// Reason category for an item classified as skipped during batch preparation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub enum SkippedItemKind {
+    MissingFile,
+    UnsupportedFormat,
+    ConversionFailed,
+}
+
+/// An input item that could not be prepared for CUPS printing and should be surfaced
+/// in the "Skipped / Print manually" section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedBatchItem {
+    pub id: String,
+    pub label: String,
+    pub source_path: String,
+    pub kind: SkippedItemKind,
+    pub reason: String,
+    pub file_exists: bool,
+}
+
+/// Output of Phase 1 (`prepare_batch`): validated items, skipped items, sheet estimate, and preflight telemetry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct BatchPlan {
     pub printer: PrinterConfig,
     pub items: Vec<PreparedBatchItem>,
+    #[serde(default)]
+    pub skipped_items: Vec<SkippedBatchItem>,
     pub total_estimated_sheets: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub printer_status: Option<PrinterStatus>,
@@ -407,6 +493,7 @@ impl BatchSubmitReport {
         Some(BatchPlan {
             printer: original_plan.printer.clone(),
             items: remaining_items,
+            skipped_items: Vec::new(),
             total_estimated_sheets,
             printer_status: original_plan.printer_status.clone(),
             preflight_blocked: original_plan.preflight_blocked,
