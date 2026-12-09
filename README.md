@@ -7,29 +7,46 @@ A local-first desktop workspace for organizing reusable **Lessons**, **Props**, 
 ```bash
 npm install
 npm test
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo test --workspace
+```
+
+---
+
+## macOS Installation (`Cubby`, `Cubby Print`, and `lesson-vault-mcp`)
+
+`scripts/install-macos.sh` builds and installs:
+
+- **Cubby** (`/Applications/Cubby.app`)
+- **MCP server** (`/Applications/Cubby.app/Contents/MacOS/lesson-vault-mcp` + symlink `~/.local/bin/lesson-vault-mcp`)
+- **Cubby Print** standalone GPUI batch printer (`/Applications/Cubby Print.app` + symlink `~/.local/bin/cubby-print`, supporting Spotlight/Dock launch, Finder **Open With** / Dock-icon drag-and-drop, and CLI file paths)
+
+```bash
+# Full install (Cubby + lesson-vault-mcp + Cubby Print)
+npm run install:mac
+
+# Selective installs
+npm run install:cubby   # Cubby.app + lesson-vault-mcp only
+npm run install:print   # Cubby Print.app + ~/.local/bin/cubby-print only
+npm run install:mcp     # Refresh lesson-vault-mcp inside an existing Cubby.app
+
+# Pass --no-launch to skip opening the app after install
+bash scripts/install-macos.sh --no-launch
 ```
 
 ---
 
 ## MCP Server (`lesson-vault-mcp`) Setup
 
-Cubby ships a standalone, headless Rust `stdio` Model Context Protocol (MCP) server binary (`lesson-vault-mcp`) backed directly by the Rust **Vault** engine. AI assistants can search your **Vault**, inspect **Inbox** files, save new **Lessons**/**Assets**/**Asset Groups**, triage your **Inbox**, and inspect or plan **Timetable Weeks** (including weekly **Prop** checklists) whether Cubby is open or closed — and when Cubby is open side-by-side, external MCP writes automatically trigger a live GUI refresh.
+Cubby ships a standalone, headless Rust `stdio` Model Context Protocol (MCP) server binary (`lesson-vault-mcp`) backed directly by the Rust **Vault** engine and `cubby-print`. AI assistants can search your **Vault**, inspect **Inbox** files, save new **Lessons**/**Assets**/**Asset Groups**, triage your **Inbox**, inspect or plan **Timetable Weeks** (including weekly **Prop** checklists), and safely check printer status or batch-print **Timetable** days and local files whether Cubby is open or closed — and when Cubby is open side-by-side, external MCP writes automatically trigger a live GUI refresh.
 
 ### 1. Build & Install the Binary
 
-On macOS, `npm run install:mac` (which runs `scripts/install-macos.sh`) builds and installs both `Cubby.app` and `lesson-vault-mcp` into `/Applications/Cubby.app`:
+Run `npm run install:mac` (or `npm run install:mcp` after Cubby is installed) to install `/Applications/Cubby.app/Contents/MacOS/lesson-vault-mcp` and symlink it to `~/.local/bin/lesson-vault-mcp`.
+
+To build just the MCP binary without installing:
 
 ```bash
-npm run install:mac
-```
-
-The installed MCP binary is placed at `/Applications/Cubby.app/Contents/MacOS/lesson-vault-mcp`.
-
-To build just the MCP binary without reinstalling the app:
-
-```bash
-cargo build --manifest-path src-tauri/Cargo.toml --release --bin lesson-vault-mcp
+cargo build --release -p lesson-vault --bin lesson-vault-mcp
 ```
 
 Because `.cargo/config.toml` sets a shared `target-dir`, standalone `cargo build` places the binary at `/tmp/lesson-vault-cargo-target/release/lesson-vault-mcp` (unless `CARGO_TARGET_DIR` is overridden).
@@ -107,6 +124,12 @@ Restart or reload the client after saving the config.
   - `schedule_timetable_items` — Atomically executes an ordered batch of `add`, `move`, and `remove` operations across **Slots** and the **Unscheduled Tray** in a single SQLite transaction. Never deletes underlying **Lessons**, **Assets**, or **Asset Groups**, and returns structured `warnings` for `noPlanNeeded` **Slots**, Days Off, hidden rows, or same-**Slot**/same-tray duplicates.
   - `update_timetable_slot` — Atomically patches one or more **Slots** in a **Timetable Week** (`freeform_note`, `label_override`, `time_override`, `no_plan_needed_override`, or `clear_no_plan_needed_override`), returning soft `warnings` for Day Off or hidden-row targets.
   - `manage_timetable_week` — Manages week-scoped overrides and workflows (`set_note`, `set_day_off`, `toggle_extra_day`, `upsert_row`, `hide_row`, `restore_row`, `reorder_rows`, `apply_schedule_template`, and `copy_week` with optional `source_week_date` defaulting to the previous week) without modifying the global **Schedule Template**.
+- **Printing Tools** (plan-then-confirm flow):
+  - `printer_status` (`readOnlyHint: true`) — Returns live unauthenticated IPP telemetry (printer state, alerts, input tray levels, toner/consumable levels, queued job count, and warning vs blocking status).
+  - `list_print_profiles` (`readOnlyHint: true`) — Lists all **Vault** **Print Profiles**.
+  - `plan_timetable_day_print` (`readOnlyHint: true`) — Resolves a **Timetable** day's deduplicated scheduled **Assets** with **Print Profiles**, prepares Office files, estimates total sheets, checks live IPP preflight, and mints a short-lived `plan_token`.
+  - `plan_file_print_batch` (`readOnlyHint: true`) — Plans a print batch for arbitrary absolute local file paths and/or **Vault** **Asset** IDs, minting a short-lived `plan_token`.
+  - `submit_print_batch` (`openWorldHint: true`) — Consumes a valid `plan_token`, enforces copy/sheet safety caps and IPP preflight gating (overrideable with `force: true`), submits sequentially, and returns a fresh `retry_plan_token` for unsent items if CUPS halts mid-batch.
 - **Built-in Prompts**:
   - `triage-inbox` — Guides the assistant to check existing **Themes**/**Tags**, inspect ambiguous filenames with `inspect_item`, auto-file high-confidence items (grouping multi-part sets into an **Asset Group**), leave ambiguous/unmatched items in the **Inbox** without inventing duplicate **Themes**, and ask before moving suspected junk to macOS Trash.
   - `save-to-vault` — Guides the assistant to inspect existing **Themes**/**Tags** first, choose the right save tool (local import, generated file **Asset**, text-only **Asset**, or **Lesson** with **Props**), and summarize what was saved.

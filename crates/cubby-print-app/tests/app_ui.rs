@@ -896,3 +896,112 @@ fn save_setup_printer_can_promote_earlier_printer_back_to_default(cx: &mut TestA
     assert_eq!(default_printers.len(), 1);
     assert_eq!(default_printers[0].id, "first-printer");
 }
+
+#[gpui_kit::test]
+async fn open_urls_delivers_on_cold_launch_warm_append_and_reopen(cx: &mut TestAppContext) {
+    let dir = TempDir::new().unwrap();
+    let initial_pdf = dir.path().join("Initial.pdf");
+    let spaced_pdf = dir.path().join("Morning Worksheet #1.pdf");
+    let unicode_png = dir.path().join("天气海报.png");
+    let audio_mp3 = dir.path().join("song.mp3");
+    let reopened_pdf = dir.path().join("Reopened.pdf");
+    fs::write(&initial_pdf, b"%PDF-1.4\n/Type /Page\n%%EOF").unwrap();
+    fs::write(&spaced_pdf, b"%PDF-1.4\n/Type /Page\n/Type /Page\n%%EOF").unwrap();
+    fs::write(&unicode_png, b"fake png").unwrap();
+    fs::write(&audio_mp3, b"fake mp3").unwrap();
+    fs::write(&reopened_pdf, b"%PDF-1.4\n/Type /Page\n%%EOF").unwrap();
+
+    // Verify CLI launch arg filtering drops macOS LaunchServices -psn_ flags.
+    let cli_paths = cubby_print_app::parse_cli_paths([
+        std::ffi::OsString::from("-psn_0_123456"),
+        initial_pdf.as_os_str().to_os_string(),
+    ]);
+    assert_eq!(cli_paths, vec![initial_pdf.clone()]);
+
+    let dir_str = dir.path().to_str().unwrap();
+    let runtime = FakePrintRuntime::new_healthy();
+    let opener = FakeFileOpener::default();
+    let deps = make_test_deps(&dir, runtime, opener);
+
+    let queue = cubby_print_app::OpenUrlQueue::new();
+    // Simulate a cold-launch URL arriving before the window opens.
+    queue.push_urls(&[format!("file://{dir_str}/Initial.pdf")]);
+
+    cx.update(|cx| gpui_kit::init(cx));
+    let active_window = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let deps_for_open = deps.clone();
+    let (handle, view) = cx.update(|cx| {
+        let initial_paths = queue.drain_now();
+        gpui_kit::open_window(test_window_options(), cx, move |window, cx| {
+            cx.new(|cx| PrintBatchApp::new_with_deps(deps_for_open, initial_paths, window, cx))
+        })
+        .unwrap()
+    });
+    *active_window.borrow_mut() = Some((handle, view.downgrade()));
+
+    // Spawn the same async URL delivery loop used by main.rs.
+    let queue_for_loop = queue.clone();
+    let window_for_loop = active_window.clone();
+    let deps_for_reopen = deps.clone();
+    cx.spawn(async move |cx| loop {
+        let paths = queue_for_loop.next_batch().await;
+        let deps_clone = deps_for_reopen.clone();
+        cx.update(|cx| {
+            cubby_print_app::deliver_open_paths(&window_for_loop, paths, cx, move |paths, cx| {
+                gpui_kit::open_window(test_window_options(), cx, move |window, cx| {
+                    cx.new(|cx| PrintBatchApp::new_with_deps(deps_clone, paths, window, cx))
+                })
+                .unwrap()
+            });
+        });
+    })
+    .detach();
+
+    // 1. Cold-launch path is present.
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.rows().len(), 1);
+        assert_eq!(app.rows()[0].file_path, initial_pdf);
+    });
+
+    // 2. Warm Dock-drop / Open With appends decoded paths to the existing non-empty window.
+    let warm_urls = vec![
+        format!("file://{dir_str}/Morning%20Worksheet%20%231.pdf"),
+        format!("File://LocalHost{dir_str}/%E5%A4%A9%E6%B0%94%E6%B5%B7%E6%8A%A5.png"),
+        format!("file://{dir_str}/song.mp3"),
+        "https://example.com/not-a-file.pdf".to_string(),
+        "file://myhostab天/etc/passwd".to_string(),
+        format!("file://{dir_str}/bad%00name.pdf"),
+    ];
+    queue.push_urls(&warm_urls);
+    cx.run_until_parked();
+
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.rows().len(), 3);
+        assert_eq!(app.rows()[0].file_path, initial_pdf);
+        assert_eq!(app.rows()[1].file_path, spaced_pdf);
+        assert_eq!(app.rows()[2].file_path, unicode_png);
+        assert_eq!(app.skipped_items().len(), 1);
+        assert_eq!(
+            app.skipped_items()[0].source_path,
+            audio_mp3.to_string_lossy()
+        );
+    });
+
+    // 3. Closing the window and receiving a new Open With URL opens a fresh window with the file.
+    cx.update_window(handle, |_, window, _| {
+        window.remove_window();
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    queue.push_urls(&[format!("file://{dir_str}/Reopened.pdf")]);
+    cx.run_until_parked();
+
+    let (reopened_handle, reopened_weak) = active_window.borrow().clone().unwrap();
+    assert_ne!(reopened_handle, handle);
+    let reopened_view = reopened_weak.upgrade().expect("reopened view alive");
+    reopened_view.read_with(cx, |app, _| {
+        assert_eq!(app.rows().len(), 1);
+        assert_eq!(app.rows()[0].file_path, reopened_pdf);
+    });
+}
