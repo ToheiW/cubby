@@ -113,7 +113,7 @@ describe('Timetable — Collapsible Library drawer, Unscheduled Tray & drag-and-
     await seedTwoRowTemplate(ctx);
 
     // Apply a global library search filter before switching to Timetable to verify isolation
-    const globalSearch = await screen.findByPlaceholderText(/search lessons, notes, props/i);
+    const globalSearch = await screen.findByPlaceholderText(/search assets, filenames, notes/i);
     await user.type(globalSearch, 'Rainstorm');
 
     const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
@@ -246,7 +246,7 @@ describe('Timetable — Collapsible Library drawer, Unscheduled Tray & drag-and-
     expect(screen.queryByTestId('timetable-library-drawer')).not.toBeInTheDocument();
 
     await user.click(within(nav).getByRole('button', { name: /^all\b/i }));
-    const returnedSearch = await screen.findByPlaceholderText(/search lessons, notes, props/i);
+    const returnedSearch = await screen.findByPlaceholderText(/search assets, filenames, notes/i);
     expect(returnedSearch).toHaveValue('Rainstorm');
   });
 

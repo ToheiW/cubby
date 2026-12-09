@@ -69,6 +69,7 @@ describe('Office Quick Look Thumbnails — All Views, Inspector Preview, Missing
     const xlsxThumbUrl = `asset://localhost/cache/${ctx.assets.xlsx.id}__thumbnail.png`;
 
     // 1. Lessons Grid cover renders Office thumbnail with top-cropped white styling
+    await user.click(await screen.findByRole('tab', { name: /^lessons$/i }));
     const lessonGrid = await screen.findByTestId('lesson-grid');
     await waitFor(() => {
       const img = within(lessonGrid).getByRole('img', { name: /weather deck/i });
@@ -353,6 +354,7 @@ describe('Office Quick Look Thumbnails — All Views, Inspector Preview, Missing
       },
     });
 
+    await user.click(await screen.findByRole('tab', { name: /^lessons$/i }));
     await user.click(await screen.findByText('Reading Lesson'));
     const tile = await screen.findByTestId(`asset-tile-${ctx.assets.missingDocx.id}`);
     expect(within(tile).getByText(/^missing file$/i)).toBeInTheDocument();

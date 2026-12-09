@@ -484,6 +484,7 @@ describe('Timetable — Weekly Bundle export & live WeChat size estimate', () =>
     await seedStandardTemplate(ctx);
 
     // Queue Rainstorm Song into the manual Bundle drawer from All Lessons
+    await user.click(await screen.findByRole('tab', { name: /^lessons$/i }));
     const addBundleBtn = await screen.findByRole('button', {
       name: /add rainstorm song to bundle/i,
     });

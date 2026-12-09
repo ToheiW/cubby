@@ -98,6 +98,7 @@ describe('Inbox in-app intake and macOS Dock drops (real Rust stdio bridge)', ()
     });
 
     // Open the Lesson so the user is actively editing
+    await fireEvent.click(await screen.findByRole('tab', { name: /^lessons$/i }));
     await screen.findByText('Rainstorm Song');
     await fireEvent.click(screen.getByText('Rainstorm Song'));
     await screen.findByDisplayValue('Rainstorm Song');

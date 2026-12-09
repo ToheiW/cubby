@@ -326,10 +326,10 @@ describe('Asset Groups — In-App Drag-and-Drop Grouping', () => {
       const assetPrefix = view === 'grid' ? 'asset-card' : 'asset-row';
       const groupPrefix = view === 'grid' ? 'asset-group-card' : 'asset-group-row';
 
-      const alphaEl = within(container).getByTestId(`${assetPrefix}-${ctx.assets.a.id}`);
-      const betaEl = within(container).getByTestId(`${assetPrefix}-${ctx.assets.b.id}`);
-      const group1El = within(container).getByTestId(`${groupPrefix}-${group1.id}`);
-      const group2El = within(container).getByTestId(`${groupPrefix}-${group2.id}`);
+      const alphaEl = await within(container).findByTestId(`${assetPrefix}-${ctx.assets.a.id}`);
+      const betaEl = await within(container).findByTestId(`${assetPrefix}-${ctx.assets.b.id}`);
+      const group1El = await within(container).findByTestId(`${groupPrefix}-${group1.id}`);
+      const group2El = await within(container).findByTestId(`${groupPrefix}-${group2.id}`);
 
       // Asset Group cards/rows are not draggable (flat 1-level rule)
       expect(group1El).not.toHaveAttribute('draggable', 'true');

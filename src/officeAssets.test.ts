@@ -293,6 +293,7 @@ describe('Office Assets — Classification, Filtering, Format Badges & Cover Eli
     });
 
     // Open Lesson detail -> Weather Deck (first visual Office asset) is auto-selected as Cover
+    await user.click(await screen.findByRole('tab', { name: /^lessons$/i }));
     await user.click(await screen.findByText('Weather Slides'));
     const pptxTile = await screen.findByTestId(`asset-tile-${ctx.assets.pptx.id}`);
     expect(within(pptxTile).getByText(/^cover$/i)).toBeInTheDocument();

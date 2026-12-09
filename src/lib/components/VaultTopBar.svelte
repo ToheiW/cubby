@@ -105,9 +105,9 @@
       event.preventDefault();
       let nextTab: 'lessons' | 'assets';
       if (event.key === 'Home') {
-        nextTab = 'lessons';
-      } else if (event.key === 'End') {
         nextTab = 'assets';
+      } else if (event.key === 'End') {
+        nextTab = 'lessons';
       } else {
         nextTab = vaultStore.activeTab === 'lessons' ? 'assets' : 'lessons';
       }
@@ -304,27 +304,12 @@
           {sectionHeading}
         </h1>
 
-        <!-- Lessons | Assets segmented tab switcher -->
+        <!-- Assets | Lessons segmented tab switcher -->
         <div
           role="tablist"
           aria-label="Vault view"
           class="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-slate-100/80 p-0.5"
         >
-          <button
-            bind:this={lessonsTabEl}
-            type="button"
-            role="tab"
-            aria-selected={vaultStore.activeTab === 'lessons'}
-            tabindex={vaultStore.activeTab === 'lessons' ? 0 : -1}
-            onclick={() => void vaultStore.setActiveTab('lessons')}
-            onkeydown={handleTabKeydown}
-            class="rounded-md px-2.5 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 {vaultStore.activeTab ===
-            'lessons'
-              ? 'bg-white text-slate-900 shadow-2xs'
-              : 'text-slate-600 hover:text-slate-900'}"
-          >
-            Lessons
-          </button>
           <button
             bind:this={assetsTabEl}
             type="button"
@@ -339,6 +324,21 @@
               : 'text-slate-600 hover:text-slate-900'}"
           >
             Assets
+          </button>
+          <button
+            bind:this={lessonsTabEl}
+            type="button"
+            role="tab"
+            aria-selected={vaultStore.activeTab === 'lessons'}
+            tabindex={vaultStore.activeTab === 'lessons' ? 0 : -1}
+            onclick={() => void vaultStore.setActiveTab('lessons')}
+            onkeydown={handleTabKeydown}
+            class="rounded-md px-2.5 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 {vaultStore.activeTab ===
+            'lessons'
+              ? 'bg-white text-slate-900 shadow-2xs'
+              : 'text-slate-600 hover:text-slate-900'}"
+          >
+            Lessons
           </button>
         </div>
 

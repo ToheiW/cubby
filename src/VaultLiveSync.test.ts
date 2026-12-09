@@ -54,13 +54,13 @@ describe('Live background Vault refresh via onVaultChanged', () => {
 
     await waitFor(() => {
       expect(within(nav).getByRole('button', { name: /^weather & seasons$/i })).toBeInTheDocument();
-      expect(screen.getByText('Raindrop Rhythm Circle')).toBeInTheDocument();
+      expect(screen.getByText('Thunder Clap Warmup')).toBeInTheDocument();
     });
 
-    // Switch to Assets tab and verify the externally created Asset is also live in the refreshed snapshot
-    await user.click(screen.getByRole('tab', { name: /assets/i }));
+    // Switch to Lessons tab and verify the externally created Lesson is also live in the refreshed snapshot
+    await user.click(screen.getByRole('tab', { name: /lessons/i }));
     await waitFor(() => {
-      expect(screen.getByText('Thunder Clap Warmup')).toBeInTheDocument();
+      expect(screen.getByText('Raindrop Rhythm Circle')).toBeInTheDocument();
     });
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });

@@ -199,6 +199,7 @@ describe('Asset Groups — Lessons Integration, Covers & Lesson Search (Ticket 0
     });
 
     // Open Winter Craft Day
+    await user.click(await screen.findByRole('tab', { name: /^lessons$/i }));
     await user.click(await screen.findByText('Winter Craft Day'));
     await screen.findByLabelText(/lesson title/i);
 
@@ -422,6 +423,7 @@ describe('Asset Groups — Lessons Integration, Covers & Lesson Search (Ticket 0
       },
     });
 
+    await user.click(await screen.findByRole('tab', { name: /^lessons$/i }));
     await user.click(await screen.findByText('Winter Circle Time'));
     await screen.findByLabelText(/lesson title/i);
 

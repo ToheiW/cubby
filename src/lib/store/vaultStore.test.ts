@@ -2130,7 +2130,7 @@ describe('VaultStore', () => {
 
     // Dirty every slice of state
     await store.selectNav({ kind: 'theme', themeId: ctx.themes.music.id });
-    await store.setActiveTab('assets');
+    await store.setActiveTab('lessons');
     await store.setAssetFilterKind('text');
     await store.setSearchQuery('Beat');
     store.toggleAssetSelection(ctx.assets.a1.id);
@@ -2147,7 +2147,7 @@ describe('VaultStore', () => {
     expect(genAfterSwitch).toBeGreaterThan(genAfterInit);
     expect(store.activeVault?.name).toBe('ResetVaultB');
     expect(store.navSelection).toEqual({ kind: 'all' });
-    expect(store.activeTab).toBe('lessons');
+    expect(store.activeTab).toBe('assets');
     expect(store.searchQuery).toBe('');
     expect(store.assetFilterKind).toBeNull();
     expect(store.selectedAssetIds).toEqual([]);
@@ -2156,7 +2156,7 @@ describe('VaultStore', () => {
 
     // Re-initialize with a missing saved vault -> resets all state and advances vaultGeneration
     const missingPath = await ctx.bridge.setLastVaultPath('MissingVault');
-    await store.setActiveTab('assets');
+    await store.setActiveTab('lessons');
     await store.setSearchQuery('stale');
 
     await store.initialize();
@@ -2164,10 +2164,40 @@ describe('VaultStore', () => {
     expect(store.status).toBe('picker');
     expect(store.missingVaultPath).toBe(missingPath);
     expect(store.activeVault).toBeNull();
-    expect(store.activeTab).toBe('lessons');
+    expect(store.activeTab).toBe('assets');
     expect(store.navSelection).toEqual({ kind: 'all' });
     expect(store.searchQuery).toBe('');
     expect(store.assets).toEqual([]);
+  });
+
+  it('defaults activeTab to assets on init and resets to assets when navigating to All or a Theme', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'DefaultAssetsTabVault',
+      seed: {
+        themes: [{ key: 'music', name: 'Music', icon: 'music', color: 'amber' }],
+      },
+    });
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
+    await store.initialize();
+
+    expect(store.navSelection).toEqual({ kind: 'all' });
+    expect(store.activeTab).toBe('assets');
+
+    // Switch to Lessons, then click a Theme -> defaults back to Assets
+    await store.setActiveTab('lessons');
+    expect(store.activeTab).toBe('lessons');
+
+    await store.selectNav({ kind: 'theme', themeId: ctx.themes.music.id });
+    expect(store.navSelection).toEqual({ kind: 'theme', themeId: ctx.themes.music.id });
+    expect(store.activeTab).toBe('assets');
+
+    // Switch to Lessons inside Theme, then click All -> defaults back to Assets
+    await store.setActiveTab('lessons');
+    expect(store.activeTab).toBe('lessons');
+
+    await store.selectNav({ kind: 'all' });
+    expect(store.navSelection).toEqual({ kind: 'all' });
+    expect(store.activeTab).toBe('assets');
   });
 
   it('discards in-flight snapshots from a previous Vault on Vault switch and resolves overlapping snapshots latest-wins', async () => {

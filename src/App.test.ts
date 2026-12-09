@@ -22,7 +22,8 @@ describe('App walking skeleton & Vault picker flows', () => {
     expect(switcher).toHaveTextContent('MyTeachingVault');
     expect(screen.getByRole('button', { name: /^All$/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /no theme/i })).toBeInTheDocument();
-    expect(screen.getByText(/your vault is empty/i)).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^Assets$/i })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText(/no assets in all yet/i)).toBeInTheDocument();
   });
 
   it('auto-opens the last active Vault on launch and lets the user switch sidebar views', async () => {
@@ -272,8 +273,8 @@ describe('Theme management & sidebar navigation', () => {
 });
 
 describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
-  function renderWithThemesAndLessons() {
-    return renderApp(App, {
+  async function renderWithThemesAndLessons() {
+    const ctx = await renderApp(App, {
       vaultName: 'SpringVault',
       seed: {
         themes: [
@@ -286,14 +287,17 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
         ],
       },
     });
+    await fireEvent.click(await screen.findByRole('tab', { name: /^Lessons$/i }));
+    return ctx;
   }
 
   it('creates a Lesson pre-linked to the active Theme (or unassigned in All Lessons) and opens its detail view', async () => {
     const user = userEvent.setup();
     await renderWithThemesAndLessons();
 
-    // Select The Senses first, then click "+ New Lesson"
+    // Select The Senses first, switch to Lessons tab, then click "+ New Lesson"
     await user.click(await screen.findByRole('button', { name: 'The Senses' }));
+    await user.click(screen.getByRole('tab', { name: /^Lessons$/i }));
     await user.click(screen.getByRole('button', { name: /new lesson/i }));
 
     const titleInput = await screen.findByLabelText(/lesson title/i);
@@ -301,8 +305,9 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
     // Should be pre-linked to The Senses
     expect(screen.getByRole('button', { name: /remove theme the senses/i })).toBeInTheDocument();
 
-    // Go back to All and create an unassigned Lesson
+    // Go back to All, switch to Lessons tab, and create an unassigned Lesson
     await user.click(screen.getByRole('button', { name: /^All$/i }));
+    await user.click(screen.getByRole('tab', { name: /^Lessons$/i }));
     await user.click(screen.getByRole('button', { name: /new lesson/i }));
 
     await screen.findByLabelText(/lesson title/i);
@@ -341,8 +346,9 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
       expect(within(unassignedGrid).queryByText('Listening Walk')).not.toBeInTheDocument();
     });
 
-    // Filter specific Theme -> only Listening Walk
+    // Filter specific Theme -> switch to Lessons tab -> only Listening Walk
     await user.click(within(nav).getByRole('button', { name: 'Music' }));
+    await user.click(screen.getByRole('tab', { name: /^Lessons$/i }));
     await waitFor(() => {
       const musicGrid = screen.getByTestId('lesson-grid');
       expect(within(musicGrid).getByText('Listening Walk')).toBeInTheDocument();
@@ -433,6 +439,7 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
     });
 
     // Re-open the Lesson, edit title without blur, then immediately return via Back button within the debounce window
+    await user.click(await screen.findByRole('tab', { name: /^Lessons$/i }));
     await user.click(await screen.findByText('Flushed On Sidebar Nav'));
     const reopenedTitleInput = await screen.findByLabelText(/lesson title/i);
     fireEvent.input(reopenedTitleInput, { target: { value: 'Flushed On Lesson Switch' } });
@@ -457,6 +464,7 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
       },
     });
 
+    await user.click(await screen.findByRole('tab', { name: /^Lessons$/i }));
     await screen.findByText('Leaf Rubbing Art');
 
     await user.click(screen.getByRole('button', { name: /delete theme autumn leaves/i }));
@@ -497,6 +505,7 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
       },
     });
 
+    await user.click(await screen.findByRole('tab', { name: /^Lessons$/i }));
     await user.click(await screen.findByText('Listening Walk'));
     await screen.findByLabelText(/lesson title/i);
 
@@ -532,8 +541,8 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
 });
 
 describe('Freeform Tags, inline autocomplete & pill filtering', () => {
-  function renderWithTaggedLessons() {
-    return renderApp(App, {
+  async function renderWithTaggedLessons() {
+    const ctx = await renderApp(App, {
       vaultName: 'SpringVault',
       seed: {
         themes: [
@@ -552,6 +561,8 @@ describe('Freeform Tags, inline autocomplete & pill filtering', () => {
         ],
       },
     });
+    await fireEvent.click(await screen.findByRole('tab', { name: /^Lessons$/i }));
+    return ctx;
   }
 
   it('suggests existing Tags case-insensitively, creates on Enter without case duplicates, and prunes orphaned Tags on detach', async () => {
@@ -629,9 +640,10 @@ describe('Freeform Tags, inline autocomplete & pill filtering', () => {
       expect(within(filteredGrid).queryByText('Tambourine Circle')).not.toBeInTheDocument();
     });
 
-    // Compose with Theme(The Senses) -> only Texture Collage
+    // Compose with Theme(The Senses) -> switch to Lessons tab -> only Texture Collage
     const nav = screen.getByRole('navigation', { name: /vault navigation/i });
     await user.click(within(nav).getByRole('button', { name: 'The Senses' }));
+    await user.click(screen.getByRole('tab', { name: /^Lessons$/i }));
     await waitFor(() => {
       const sensesGrid = screen.getByTestId('lesson-grid');
       expect(within(sensesGrid).getByText('Texture Collage')).toBeInTheDocument();
@@ -647,8 +659,9 @@ describe('Freeform Tags, inline autocomplete & pill filtering', () => {
       expect(within(unassignedGrid).queryByText('Texture Collage')).not.toBeInTheDocument();
     });
 
-    // Clear active Tag filter chip -> returns to unfiltered All when we switch to All
+    // Clear active Tag filter chip -> returns to unfiltered All when we switch to All -> Lessons
     await user.click(within(nav).getByRole('button', { name: /^All$/i }));
+    await user.click(screen.getByRole('tab', { name: /^Lessons$/i }));
     await user.click(screen.getByRole('button', { name: /clear tag filter/i }));
     expect(screen.queryByTestId('active-tag-filter')).not.toBeInTheDocument();
 
@@ -740,8 +753,8 @@ describe('Freeform Tags, inline autocomplete & pill filtering', () => {
 });
 
 describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
-  function renderWithMarkdownLessons() {
-    return renderApp(App, {
+  async function renderWithMarkdownLessons() {
+    const ctx = await renderApp(App, {
       vaultName: 'SpringVault',
       seed: {
         themes: [{ key: 'senses', name: 'The Senses', icon: 'ear', color: 'amber' }],
@@ -762,6 +775,8 @@ describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
         ],
       },
     });
+    await fireEvent.click(await screen.findByRole('tab', { name: /^Lessons$/i }));
+    return ctx;
   }
 
   it('loads persisted Markdown into the TipTap editor, auto-saves edits without a Save button, and flushes cleanly when navigating away', async () => {
@@ -851,8 +866,8 @@ describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
 });
 
 describe('Stateless Props list on Lessons', () => {
-  function renderWithPropsLesson() {
-    return renderApp(App, {
+  async function renderWithPropsLesson() {
+    const ctx = await renderApp(App, {
       vaultName: 'SpringVault',
       seed: {
         lessons: [
@@ -864,6 +879,8 @@ describe('Stateless Props list on Lessons', () => {
         ],
       },
     });
+    await fireEvent.click(await screen.findByRole('tab', { name: /^Lessons$/i }));
+    return ctx;
   }
 
   it('displays stateless Props without checkboxes, quick-adds on Enter, edits inline, and deletes with one click', async () => {
@@ -974,6 +991,7 @@ describe('Stateless Props list on Lessons', () => {
     ctx.view.unmount();
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
 
+    await user.click(await screen.findByRole('tab', { name: /^Lessons$/i }));
     await user.click(await screen.findByText('Rhythm Circle'));
     await screen.findByLabelText(/lesson title/i);
 
@@ -987,8 +1005,8 @@ describe('Stateless Props list on Lessons', () => {
 });
 
 describe('Copy-on-import Assets, asset-scoped storage & post-import Trash toast', () => {
-  function renderForAssets() {
-    return renderApp(App, {
+  async function renderForAssets() {
+    const ctx = await renderApp(App, {
       vaultName: 'SpringVault',
       seed: {
         lessons: [{ key: 'soundSafari', title: 'Sound Safari' }],
@@ -1009,6 +1027,8 @@ describe('Copy-on-import Assets, asset-scoped storage & post-import Trash toast'
         ],
       },
     });
+    await fireEvent.click(await screen.findByRole('tab', { name: /^Lessons$/i }));
+    return ctx;
   }
 
   it('imports files via native picker and drag-and-drop into asset-scoped storage preserving duplicate filenames, and trashes originals only when toast action is clicked', async () => {
@@ -1158,8 +1178,8 @@ describe('Copy-on-import Assets, asset-scoped storage & post-import Trash toast'
 });
 
 describe('Multi-field instant search across the Vault', () => {
-  function renderForSearch() {
-    return renderApp(App, {
+  async function renderForSearch() {
+    const ctx = await renderApp(App, {
       vaultName: 'SearchVault',
       seed: {
         themes: [
@@ -1206,6 +1226,8 @@ describe('Multi-field instant search across the Vault', () => {
         ],
       },
     });
+    await fireEvent.click(await screen.findByRole('tab', { name: /^Lessons$/i }));
+    return ctx;
   }
 
   it('filters Lessons immediately across title, aims, Props, Tags, and Asset filenames and clears search', async () => {
@@ -1257,9 +1279,10 @@ describe('Multi-field instant search across the Vault', () => {
 
     await screen.findByText('Listening Walk');
 
-    // Select Weather Theme
+    // Select Weather Theme and switch to Lessons tab
     const sidebarNav = screen.getByRole('navigation', { name: /vault navigation/i });
     await user.click(within(sidebarNav).getByRole('button', { name: 'Weather' }));
+    await user.click(screen.getByRole('tab', { name: /^Lessons$/i }));
     await waitFor(() => {
       expect(screen.getByText('Cloud Collage')).toBeInTheDocument();
       expect(screen.queryByText('Listening Walk')).not.toBeInTheDocument();
@@ -1303,8 +1326,8 @@ describe('Multi-field instant search across the Vault', () => {
 });
 
 describe('Thumbnails, Cover selection & Quick Preview modal', () => {
-  function renderForVisualPreview() {
-    return renderApp(App, {
+  async function renderForVisualPreview() {
+    const ctx = await renderApp(App, {
       vaultName: 'SpringVault',
       seed: {
         themes: [{ key: 'senses', name: 'The Senses', icon: 'ear', color: 'amber' }],
@@ -1317,6 +1340,8 @@ describe('Thumbnails, Cover selection & Quick Preview modal', () => {
         ],
       },
     });
+    await fireEvent.click(await screen.findByRole('tab', { name: /^Lessons$/i }));
+    return ctx;
   }
 
   it('auto-selects earliest visual Asset as Lesson grid cover, supports Set as Cover, and falls back on unlink', async () => {
@@ -1519,8 +1544,9 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
     expect(within(bundleToggle).queryByTestId('bundle-count-badge')).not.toBeInTheDocument();
     expect(screen.queryByTestId('bundle-drawer')).not.toBeInTheDocument();
 
-    // 1. Add Sound Matching from Grid view (under The Senses Theme) -> green tier (30 MB)
+    // 1. Add Sound Matching from Grid view (under The Senses Theme -> Lessons tab) -> green tier (30 MB)
     await user.click(screen.getByRole('button', { name: 'The Senses' }));
+    await user.click(screen.getByRole('tab', { name: /^Lessons$/i }));
     await screen.findByText('Sound Matching');
     await user.click(screen.getByRole('button', { name: /add sound matching to bundle/i }));
     expect(within(bundleToggle).getByTestId('bundle-count-badge')).toHaveTextContent('1');
@@ -1535,8 +1561,9 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
       );
     });
 
-    // 2. Switch to Weather Theme & List view, add Rainstorm Pack -> amber tier (120 MB)
+    // 2. Switch to Weather Theme -> Lessons tab & List view, add Rainstorm Pack -> amber tier (120 MB)
     await user.click(screen.getByRole('button', { name: 'Weather' }));
+    await user.click(screen.getByRole('tab', { name: /^Lessons$/i }));
     await user.click(screen.getByRole('button', { name: /list view/i }));
     await screen.findByTestId('lesson-list');
     await user.click(screen.getByRole('button', { name: /add rainstorm pack to bundle/i }));
@@ -1630,6 +1657,7 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
       },
     });
 
+    await user.click(await screen.findByRole('tab', { name: /^Lessons$/i }));
     await screen.findByText('Sound Matching');
     await user.click(screen.getByRole('button', { name: /add sound matching to bundle/i }));
     await user.click(screen.getByRole('button', { name: /toggle bundle drawer/i }));
@@ -1659,6 +1687,7 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
       },
     });
 
+    await user.click(await screen.findByRole('tab', { name: /^Lessons$/i }));
     await screen.findByText('Sound Matching');
     await user.click(screen.getByRole('button', { name: /add sound matching to bundle/i }));
     await user.click(screen.getByRole('button', { name: /toggle bundle drawer/i }));
@@ -1715,6 +1744,7 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
     });
 
     // Queue Sound Matching and open the Bundle drawer
+    await user.click(await screen.findByRole('tab', { name: /^Lessons$/i }));
     await screen.findByText('Sound Matching');
     await user.click(screen.getByRole('button', { name: /add sound matching to bundle/i }));
     await user.click(screen.getByRole('button', { name: /toggle bundle drawer/i }));
@@ -1809,6 +1839,7 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
     });
 
     // Queue Winter Craft and open the Bundle drawer
+    await user.click(await screen.findByRole('tab', { name: /^Lessons$/i }));
     await screen.findByText('Winter Craft');
     await user.click(screen.getByRole('button', { name: /add winter craft to bundle/i }));
     await user.click(screen.getByRole('button', { name: /toggle bundle drawer/i }));
@@ -1884,16 +1915,24 @@ describe('Reusable Assets, Lessons | Assets Theme switcher & Unlink workflow', (
     const tablist = screen.getByRole('tablist', { name: /vault view/i });
     const lessonsTab = within(tablist).getByRole('tab', { name: /^Lessons$/i });
     const assetsTab = within(tablist).getByRole('tab', { name: /^Assets$/i });
-    expect(lessonsTab).toHaveAttribute('aria-selected', 'true');
-
-    // Switch to Assets tab under All -> shows both Star Craft Template (1 Lesson, Craft, notes) and Freeze Dance Game (0 Lessons, Game)
-    await user.click(assetsTab);
     expect(assetsTab).toHaveAttribute('aria-selected', 'true');
+
+    // Assets tab is active by default under All -> shows both Star Craft Template (1 Lesson, Craft, notes) and Freeze Dance Game (0 Lessons, Game)
     const assetGrid = await screen.findByTestId('asset-grid');
     expect(within(assetGrid).getByText('Star Craft Template')).toBeInTheDocument();
     expect(within(assetGrid).getByText('Freeze Dance Game')).toBeInTheDocument();
     expect(within(assetGrid).getByText(/1 Lesson/i)).toBeInTheDocument();
     expect(within(assetGrid).getByText(/Unused/i)).toBeInTheDocument();
+
+    // Switching to Lessons and then clicking a Theme or All defaults back to Assets
+    await user.click(lessonsTab);
+    expect(lessonsTab).toHaveAttribute('aria-selected', 'true');
+    await user.click(within(nav).getByRole('button', { name: /^Christmas$/i }));
+    expect(assetsTab).toHaveAttribute('aria-selected', 'true');
+    await user.click(lessonsTab);
+    expect(lessonsTab).toHaveAttribute('aria-selected', 'true');
+    await user.click(within(nav).getByRole('button', { name: /^All$/i }));
+    expect(assetsTab).toHaveAttribute('aria-selected', 'true');
 
     // Toggle List view on Assets tab
     await user.click(screen.getByRole('button', { name: /list view/i }));
@@ -2334,6 +2373,7 @@ describe('Assets filter bar (Multi-Tag AND, Kind, Unused) and expanded Search', 
     await renderFilterTestApp();
 
     // In Lessons tab: search matches linked Asset display title & notes_markdown
+    await user.click(await screen.findByRole('tab', { name: /^Lessons$/i }));
     const lessonSearch = await screen.findByRole('searchbox', { name: /search lessons/i });
     await user.type(lessonSearch, 'gold dotted line');
     expect(await screen.findByText('Christmas Party Lesson')).toBeInTheDocument();
@@ -2379,9 +2419,9 @@ describe('Assets filter bar (Multi-Tag AND, Kind, Unused) and expanded Search', 
 });
 
 describe('Lesson-first linking (Link Existing Asset modal inside Lesson Detail)', () => {
-  function renderLinkModalApp() {
+  async function renderLinkModalApp() {
     const MB = 1024 * 1024;
-    return renderApp(App, {
+    const ctx = await renderApp(App, {
       vaultName: 'LinkModalVault',
       seed: {
         themes: [
@@ -2444,6 +2484,8 @@ describe('Lesson-first linking (Link Existing Asset modal inside Lesson Detail)'
         ],
       },
     });
+    await fireEvent.click(await screen.findByRole('tab', { name: /^Lessons$/i }));
+    return ctx;
   }
 
   it('defaults to Lesson first Theme, filters by Theme/Tag/Kind/Search, marks already-linked Assets, links selected Assets, auto-selects cover, and updates Bundle estimate', async () => {
@@ -2725,6 +2767,7 @@ describe('Text Assets, Asset Inspector Drawer, live sync & Vault deletion', () =
     const ctx = await renderInspectorApp();
 
     // Open Jingle Bells Circle (in Theme Christmas) and open New Text Asset
+    await user.click(await screen.findByRole('tab', { name: /^Lessons$/i }));
     await user.click(await screen.findByText('Jingle Bells Circle'));
     await user.click(await screen.findByRole('button', { name: /new text asset/i }));
 
@@ -2965,10 +3008,7 @@ describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson
     const freezeId = ctx.assets.freezeGame.id;
     const treeId = ctx.assets.treePdf.id;
 
-    // Switch to All -> Assets tab
-    await screen.findByText('Christmas Party Lesson');
-    await user.click(screen.getByRole('tab', { name: /^Assets$/i }));
-
+    // Assets tab is active by default under All
     // Select already-linked Origami Paper Tree + unused Christmas Freeze Dance
     await user.click(
       await screen.findByRole('checkbox', { name: /select origami paper tree/i })
@@ -3068,6 +3108,7 @@ describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson
     });
 
     // Select Lessons-tab Tag filter "Warm-up" by clicking its Tag pill on the Lesson card
+    await user.click(await screen.findByRole('tab', { name: /^Lessons$/i }));
     await user.click(await screen.findByRole('button', { name: /filter by tag warm-up/i }));
 
     // Switch to Assets tab (no assetFilterTagIds active) and open New Text Asset via Add Files menu
@@ -3096,7 +3137,7 @@ describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson
 
 describe('Shared TagPicker & ThemePicker accessibility and dismissal ergonomics', () => {
   async function renderPickerApp() {
-    return renderApp(App, {
+    const ctx = await renderApp(App, {
       vaultName: 'PickerErgonomicsVault',
       seed: {
         themes: [
@@ -3124,6 +3165,8 @@ describe('Shared TagPicker & ThemePicker accessibility and dismissal ergonomics'
         ],
       },
     });
+    await fireEvent.click(await screen.findByRole('tab', { name: /^Lessons$/i }));
+    return ctx;
   }
 
   it('gives simultaneous Lesson and Asset Inspector TagPicker comboboxes distinct aria-controls and listbox IDs', async () => {
