@@ -4,7 +4,12 @@
     useBundleQueue,
     useVaultStore,
   } from '$lib/context/appContext';
-  import { setShellModals, type NewTextAssetContext } from '$lib/context/shellModals';
+  import {
+    setShellModals,
+    type NewTextAssetContext,
+    type OpenSettingsOptions,
+    type PrintProfileDraftSeed,
+  } from '$lib/context/shellModals';
   import type { ResolvePrintBatchInput, Theme } from '$lib/types';
   import AssetGroupInspectorDrawer from './AssetGroupInspectorDrawer.svelte';
   import AssetInspectorDrawer from './AssetInspectorDrawer.svelte';
@@ -34,6 +39,8 @@
   let editingTheme = $state<Theme | null>(null);
   let newTextAssetContext = $state<NewTextAssetContext | null>(null);
   let settingsTab = $state<SettingsTab | null>(null);
+  let settingsInitialProfileDraft = $state<PrintProfileDraftSeed | null>(null);
+  let settingsCloseCount = $state(0);
   let printBatchInput = $state<ResolvePrintBatchInput | null>(null);
 
   function openCreateThemeModal() {
@@ -55,8 +62,12 @@
     newTextAssetContext = context;
   }
 
-  function openSettingsModal(initialTab: SettingsTab = 'printProfiles') {
+  function openSettingsModal(
+    initialTab: SettingsTab = 'printProfiles',
+    options?: OpenSettingsOptions
+  ) {
     settingsTab = initialTab;
+    settingsInitialProfileDraft = options?.initialProfileDraft ?? null;
   }
 
   function openPrintBatchModal(input: ResolvePrintBatchInput) {
@@ -173,12 +184,28 @@
   />
 {/if}
 
-{#if settingsTab}
-  <SettingsModal initialTab={settingsTab} onClose={() => (settingsTab = null)} />
+{#if printBatchInput}
+  <PrintBatchModal
+    input={printBatchInput}
+    isBackgrounded={settingsTab !== null}
+    printersRefreshToken={settingsCloseCount}
+    onClose={() => (printBatchInput = null)}
+  />
 {/if}
 
-{#if printBatchInput}
-  <PrintBatchModal input={printBatchInput} onClose={() => (printBatchInput = null)} />
+{#if settingsTab}
+  <SettingsModal
+    initialTab={settingsTab}
+    initialProfileDraft={settingsInitialProfileDraft}
+    onConsumeInitialProfileDraft={() => {
+      settingsInitialProfileDraft = null;
+    }}
+    onClose={() => {
+      settingsTab = null;
+      settingsInitialProfileDraft = null;
+      settingsCloseCount += 1;
+    }}
+  />
 {/if}
 
 <ImportFeedbackToasts />

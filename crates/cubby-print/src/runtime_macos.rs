@@ -1,8 +1,8 @@
-use crate::cups::validate_cups_queue;
+use crate::cups::{parse_lpstat_queue_state, validate_cups_queue};
 use crate::error::PrintError;
 use crate::preset::{is_sensitive_key, REDACTED_OPTION_KEYS};
 use crate::runtime::PrintRuntime;
-use crate::types::{OfficeConvertRequest, OfficeConverterTool};
+use crate::types::{CupsQueueState, OfficeConvertRequest, OfficeConverterTool};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -92,6 +92,53 @@ impl PrintRuntime for MacOsPrintRuntime {
             .map(str::to_string)
             .collect();
         Ok(queues)
+    }
+
+    fn query_cups_queue_state(&self, cups_queue: &str) -> Result<Option<CupsQueueState>, PrintError> {
+        validate_cups_queue(cups_queue)?;
+        let Ok(p_out) = Command::new("/usr/bin/lpstat")
+            .env("LC_ALL", "C")
+            .arg("-p")
+            .arg(cups_queue)
+            .output()
+        else {
+            return Ok(None);
+        };
+
+        let p_stdout = String::from_utf8_lossy(&p_out.stdout).into_owned();
+        let p_stderr = String::from_utf8_lossy(&p_out.stderr).into_owned();
+        if !p_out.status.success() {
+            return Ok(parse_lpstat_queue_state(
+                cups_queue,
+                false,
+                &p_stdout,
+                &p_stderr,
+                false,
+                "",
+            ));
+        }
+
+        let (a_success, a_stdout) = match Command::new("/usr/bin/lpstat")
+            .env("LC_ALL", "C")
+            .arg("-a")
+            .arg(cups_queue)
+            .output()
+        {
+            Ok(a_out) => (
+                a_out.status.success(),
+                String::from_utf8_lossy(&a_out.stdout).into_owned(),
+            ),
+            Err(_) => (false, String::new()),
+        };
+
+        Ok(parse_lpstat_queue_state(
+            cups_queue,
+            true,
+            &p_stdout,
+            &p_stderr,
+            a_success,
+            &a_stdout,
+        ))
     }
 
     fn send_ipp_request(

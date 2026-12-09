@@ -176,6 +176,22 @@ async listMacosPrintPresets(cupsQueue: string) : Promise<Result<string[], string
     else return { status: "error", error: e  as any };
 }
 },
+async listMacosPrintPresetsWithAuth(cupsQueue: string) : Promise<Result<MacOsPresetInfo[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_macos_print_presets_with_auth", { cupsQueue }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async inspectPrinterPreflight(printer: PrinterConfig) : Promise<Result<PrinterPreflightDiagnostics, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("inspect_printer_preflight", { printer }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async getPrinterStatus(printer: PrinterConfig) : Promise<Result<PrinterStatus, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_printer_status", { printer }) };
@@ -237,7 +253,7 @@ export type BatchItemStatus = "submitted" | "failed" | "unsent"
 /**
  * Output of Phase 1 (`prepare_batch`): validated items, skipped items, sheet estimate, and preflight telemetry.
  */
-export type BatchPlan = { printer: PrinterConfig; items: PreparedBatchItem[]; skippedItems?: SkippedBatchItem[]; totalEstimatedSheets: number; printerStatus?: PrinterStatus | null; preflightBlocked: boolean }
+export type BatchPlan = { printer: PrinterConfig; items: PreparedBatchItem[]; skippedItems?: SkippedBatchItem[]; totalEstimatedSheets: number; printerStatus?: PrinterStatus | null; authInspection?: PresetAuthInspection | null; cupsQueueState?: CupsQueueState | null; preflightBlocked: boolean }
 /**
  * Result of Phase 2 (`submit_batch`) across all items in a `BatchPlan`.
  */
@@ -255,6 +271,10 @@ export type CreateLessonInput = { title: string; themeIds?: string[] }
 export type CreatePrintProfileInput = { name: string; paperSize?: PaperSize; paperSource?: PaperSource; copies?: number; colorMode?: ColorMode; duplexMode?: DuplexMode; scalingMode?: ScalingMode }
 export type CreateTextAssetInput = { title: string; notesMarkdown?: string; themeIds?: string[] | null; tagNames?: string[]; lessonId?: string | null; groupId?: string | null }
 export type CreateThemeInput = { name: string; icon?: string; color?: string }
+/**
+ * Local macOS CUPS queue health checked via `lpstat -p` and `lpstat -a`.
+ */
+export type CupsQueueState = { queueName: string; exists: boolean; enabled: boolean; acceptingRequests: boolean; statusDetail?: string | null; blockingErrors?: string[]; fixHints?: string[] }
 export type DockFilesDroppedPayload = { paths: string[]; coldLaunch: boolean }
 /**
  * Printer driver PPD dialect.
@@ -280,6 +300,10 @@ export type LessonSummary = { id: string; title: string; aimsMarkdown: string; c
 export type ListAssetsInput = { filter?: NavSelection; tagIds?: string[]; kind?: AssetFilterKind | null; unusedOnly?: boolean; searchQuery?: string | null }
 export type ListLessonsInput = { filter?: NavSelection; tagId?: string | null; searchQuery?: string | null }
 /**
+ * A saved macOS Print Preset paired with its Konica Minolta authentication inspection.
+ */
+export type MacOsPresetInfo = { name: string; auth: PresetAuthInspection }
+/**
  * Status of a single consumable / toner marker reported by IPP `marker-*`.
  */
 export type MarkerSupplyStatus = { name: string; markerType?: string | null; color?: string | null; level?: number | null; lowLevel?: number | null; highLevel?: number | null }
@@ -300,6 +324,44 @@ export type PreparePrintBatchInput = { printer: PrinterConfig; items: BatchItemI
  */
 export type PreparedBatchItem = { id: string; label: string; sourcePath: string; printablePath: string; settings: PrintSettings; estimatedPages: number; estimatedSheets: number }
 /**
+ * Safe, secret-free diagnostic report for a printer's or preset's authentication settings.
+ * 
+ * Never includes encrypted credentials (`UserKey`, `SectionKey`, `SecureKey`, etc.).
+ */
+export type PresetAuthInspection = { presetName?: string | null; status: PresetAuthStatus; summary: string; fixHints?: string[]; hasUserAuth: boolean; hasAccountTrack: boolean; hasNameServerAuth: boolean; outputMethod?: string | null; hasPrivateUserName: boolean; hasUserKey: boolean; detectedAuthKeys?: string[] }
+/**
+ * Status classification of a printer's macOS Print Preset authentication setup.
+ */
+export type PresetAuthStatus = 
+/**
+ * Driver dialect does not require a Konica Minolta authentication preset.
+ */
+"notRequired" | 
+/**
+ * Active Konica Minolta authentication / secure output settings were verified.
+ */
+"ready" | 
+/**
+ * No macOS print preset is selected on a Konica Minolta C458 printer.
+ */
+"missingPreset" | 
+/**
+ * The configured macOS print preset name was not found for this queue.
+ */
+"presetNotFound" | 
+/**
+ * The preset exists, but contains no Konica Minolta auth/output keys (e.g. a layout-only preset).
+ */
+"noAuthSettings" | 
+/**
+ * Konica Minolta auth keys exist in the preset, but all auth & secure output modes are disabled.
+ */
+"authDisabled" | 
+/**
+ * Auth is partially enabled, but required credentials or options are missing or conflicting.
+ */
+"incompleteCredentials"
+/**
  * Slot context badge attached to a deduplicated Asset in a Timetable day print batch.
  */
 export type PrintBatchSlotContext = { weekRowId: string; weekday: number; timeLabel: string; slotLabel?: string | null }
@@ -316,6 +378,10 @@ export type PrintSettingsPatch = { paperSize?: PaperSize | null; paperSource?: P
  * Machine-local printer configuration stored outside the Vault.
  */
 export type PrinterConfig = { id: string; name: string; cupsQueue: string; ippUri?: string | null; macosPresetName?: string | null; driverDialect?: DriverDialect; isDefault?: boolean; maxCopiesPerItem?: number; maxTotalSheetsPerBatch?: number }
+/**
+ * Combined fast local preflight diagnostics (preset auth + local CUPS queue state).
+ */
+export type PrinterPreflightDiagnostics = { auth: PresetAuthInspection; cupsQueue?: CupsQueueState | null }
 /**
  * IPP printer operational state (`printer-state`).
  */

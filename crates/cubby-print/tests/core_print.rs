@@ -18,7 +18,7 @@ fn canonical_print_types_serialize_camel_case_and_apply_patches() {
     assert_eq!(base.paper_size, PaperSize::A4);
     assert_eq!(base.paper_source, PaperSource::Auto);
     assert_eq!(base.copies, 1);
-    assert_eq!(base.color_mode, ColorMode::Grayscale);
+    assert_eq!(base.color_mode, ColorMode::Color);
     assert_eq!(base.duplex_mode, DuplexMode::OneSided);
     assert_eq!(base.page_range, None);
     assert_eq!(base.scaling_mode, ScalingMode::ActualSize);
@@ -28,7 +28,7 @@ fn canonical_print_types_serialize_camel_case_and_apply_patches() {
         paper_size: Some(PaperSize::A3),
         paper_source: Some(PaperSource::BypassTray),
         copies: Some(20),
-        color_mode: Some(ColorMode::Color),
+        color_mode: Some(ColorMode::Grayscale),
         duplex_mode: Some(DuplexMode::TwoSidedLongEdge),
         page_range: Some("1-3,5".to_string()),
         scaling_mode: Some(ScalingMode::FitToPage),
@@ -39,7 +39,7 @@ fn canonical_print_types_serialize_camel_case_and_apply_patches() {
     assert_eq!(merged.paper_size, PaperSize::A3);
     assert_eq!(merged.paper_source, PaperSource::BypassTray);
     assert_eq!(merged.copies, 20);
-    assert_eq!(merged.color_mode, ColorMode::Color);
+    assert_eq!(merged.color_mode, ColorMode::Grayscale);
     assert_eq!(merged.duplex_mode, DuplexMode::TwoSidedLongEdge);
     assert_eq!(merged.page_range.as_deref(), Some("1-3,5"));
     assert_eq!(merged.scaling_mode, ScalingMode::FitToPage);
@@ -49,7 +49,7 @@ fn canonical_print_types_serialize_camel_case_and_apply_patches() {
     assert_eq!(json["paperSize"], "a3");
     assert_eq!(json["paperSource"], "bypassTray");
     assert_eq!(json["copies"], 20);
-    assert_eq!(json["colorMode"], "color");
+    assert_eq!(json["colorMode"], "grayscale");
     assert_eq!(json["duplexMode"], "twoSidedLongEdge");
     assert_eq!(json["pageRange"], "1-3,5");
     assert_eq!(json["scalingMode"], "fitToPage");
@@ -268,7 +268,7 @@ fn c458_ppd_mapping_emits_verified_flags_with_auth_before_layout() {
     assert!(args.windows(2).any(|w| w == ["-o", "page-ranges=1-3,5"]));
     assert!(args.windows(2).any(|w| w == ["-o", "fit-to-page"]));
 
-    // Single copy, one-sided, grayscale, A4, Auto tray, Actual size:
+    // Single copy, one-sided, default color, A4, Auto tray, Actual size:
     let single = PrintSettings::default();
     let single_args = build_lp_args(&printer, &single, None).expect("build single args");
     assert!(single_args.windows(2).any(|w| w == ["-n", "1"]));
@@ -280,15 +280,28 @@ fn c458_ppd_mapping_emits_verified_flags_with_auth_before_layout() {
         .any(|w| w == ["-o", "KMInputSlot=Auto"]));
     assert!(single_args
         .windows(2)
-        .any(|w| w == ["-o", "SelectColor=Grayscale"]));
+        .any(|w| w == ["-o", "SelectColor=Color"]));
     assert!(single_args
         .windows(2)
-        .any(|w| w == ["-o", "ColorModel=Gray"]));
+        .any(|w| w == ["-o", "ColorModel=CMYK"]));
     assert!(single_args
         .windows(2)
         .any(|w| w == ["-o", "KMDuplex=Single"]));
     assert!(single_args.windows(2).any(|w| w == ["-o", "Offset=False"]));
     assert!(!single_args.iter().any(|a| a == "fit-to-page"));
+
+    // Explicit grayscale emits SelectColor=Grayscale and ColorModel=Gray:
+    let gray = PrintSettings {
+        color_mode: ColorMode::Grayscale,
+        ..PrintSettings::default()
+    };
+    let gray_args = build_lp_args(&printer, &gray, None).expect("build grayscale args");
+    assert!(gray_args
+        .windows(2)
+        .any(|w| w == ["-o", "SelectColor=Grayscale"]));
+    assert!(gray_args
+        .windows(2)
+        .any(|w| w == ["-o", "ColorModel=Gray"]));
 
     // Two-sided short edge uses TopBinding:
     let short_edge = PrintSettings {
@@ -369,6 +382,8 @@ fn generic_cups_dialect_and_page_range_validation_work() {
 struct FakePrintRuntime {
     queues: Vec<String>,
     preset_plists: HashMap<String, Vec<u8>>,
+    cups_queue_states: HashMap<String, cubby_print::CupsQueueState>,
+    login_name: Option<String>,
     ipp_responses: Mutex<VecDeque<Result<Vec<u8>, String>>>,
     lp_responses: Mutex<VecDeque<Result<String, String>>>,
     submitted_jobs: Mutex<Vec<(String, Vec<String>, PathBuf)>>,
@@ -456,6 +471,17 @@ impl PrintRuntime for FakePrintRuntime {
         Err(PrintError::OfficeConversion(
             "not configured in fake runtime".to_string(),
         ))
+    }
+
+    fn query_cups_queue_state(
+        &self,
+        cups_queue: &str,
+    ) -> Result<Option<cubby_print::CupsQueueState>, PrintError> {
+        Ok(self.cups_queue_states.get(cups_queue).cloned())
+    }
+
+    fn current_login_name(&self) -> Option<String> {
+        self.login_name.clone()
     }
 }
 
@@ -1035,4 +1061,471 @@ fn review_regressions_queue_validation_ipp_uri_page_ranges_warnings_and_compress
     .expect("prepare compressed pdf with range");
     assert_eq!(plan.items[0].estimated_pages, 20);
     assert_eq!(plan.items[0].estimated_sheets, 20);
+}
+
+#[test]
+fn c458_emits_km_general_pjl_trigger_options_and_media_for_a3_and_a4() {
+    use cubby_print::{build_lp_args_with_job_info, sanitize_pjl_value, LpJobInfo, DEFAULT_JOB_NAME};
+
+    let printer = PrinterConfig::default_c458();
+    let auth = PresetAuthOptions::from_pairs([
+        ("KMAuthentication", "True"),
+        ("UserType", "Private"),
+        ("UserName", "scott"),
+        ("UserKey", "TOP_SECRET_AES_KEY"),
+        ("OutputMethod", "AuthPrint"),
+    ]);
+
+    // A3 job with unsanitized job name & explicit login name
+    let a3_settings = PrintSettings {
+        paper_size: PaperSize::A3,
+        ..PrintSettings::default()
+    };
+    let job_info = LpJobInfo {
+        job_name: Some("  Unit 4 \"Poster\"\nSheet\\1\t".to_string()),
+        login_name: Some("scottjenkins".to_string()),
+    };
+    let args = build_lp_args_with_job_info(&printer, &a3_settings, Some(&auth), &job_info)
+        .expect("build a3 args");
+
+    assert!(args.windows(2).any(|w| w == [
+        "-o",
+        "com.apple.print.DocumentTicket.PMSpoolFormat=application/pdf"
+    ]));
+    assert!(args.windows(2).any(|w| w == [
+        "-o",
+        "com.apple.print.JobInfo.PMJobName=Unit 4 PosterSheet1"
+    ]));
+    assert!(args
+        .windows(2)
+        .any(|w| w == ["-t", "Unit 4 PosterSheet1"]));
+    assert!(args.windows(2).any(|w| w == [
+        "-o",
+        "jp.konicaminolta.printers.loginName=scottjenkins"
+    ]));
+    assert!(args.windows(2).any(|w| w == ["-o", "PageSize=A3JIS"]));
+    assert!(args.windows(2).any(|w| w == ["-o", "media=A3JIS"]));
+
+    // A4 job with empty job name falls back to DEFAULT_JOB_NAME; existing loginName in auth is not duplicated.
+    let auth_with_login = PresetAuthOptions::from_pairs([
+        ("KMAuthentication", "True"),
+        ("jp.konicaminolta.printers.loginName", "preset_user"),
+    ]);
+    let a4_args = build_lp_args_with_job_info(
+        &printer,
+        &PrintSettings::default(),
+        Some(&auth_with_login),
+        &LpJobInfo {
+            job_name: Some("   \"\n\t  ".to_string()),
+            login_name: Some("os_user".to_string()),
+        },
+    )
+    .expect("build a4 args");
+
+    assert!(a4_args.windows(2).any(|w| w == [
+        "-o",
+        &format!("com.apple.print.JobInfo.PMJobName={DEFAULT_JOB_NAME}")
+    ]));
+    assert!(a4_args.windows(2).any(|w| w == ["-o", "PageSize=A4JIS"]));
+    assert!(a4_args.windows(2).any(|w| w == ["-o", "media=A4JIS"]));
+    let login_opts: Vec<&String> = a4_args
+        .iter()
+        .filter(|a| a.starts_with("jp.konicaminolta.printers.loginName="))
+        .collect();
+    assert_eq!(login_opts, vec!["jp.konicaminolta.printers.loginName=preset_user"]);
+
+    // GenericCups does NOT emit Konica Minolta PJL trigger options
+    let generic = PrinterConfig {
+        driver_dialect: DriverDialect::GenericCups,
+        ..PrinterConfig::default_c458()
+    };
+    let generic_args = build_lp_args_with_job_info(&generic, &PrintSettings::default(), None, &job_info)
+        .expect("generic args");
+    assert!(!generic_args
+        .iter()
+        .any(|a| a.contains("PMSpoolFormat") || a.contains("jp.konicaminolta")));
+    assert!(generic_args
+        .windows(2)
+        .any(|w| w == ["-t", "Unit 4 PosterSheet1"]));
+
+    // Sanitizer caps length and strips control chars
+    assert_eq!(sanitize_pjl_value("a\"b'c\\d\ne\tf"), "abcdef");
+    assert_eq!(sanitize_pjl_value(&"x".repeat(120)).len(), 64);
+}
+
+fn build_multi_preset_plist(presets: Vec<(&str, Vec<(&str, plist::Value)>)>) -> Vec<u8> {
+    let items: Vec<plist::Value> = presets
+        .into_iter()
+        .map(|(name, kv)| {
+            let mut settings = plist::Dictionary::new();
+            for (k, v) in kv {
+                settings.insert(k.to_string(), v);
+            }
+            let mut entry = plist::Dictionary::new();
+            entry.insert("PresetName".into(), plist::Value::String(name.to_string()));
+            entry.insert(
+                "com.apple.print.preset.settings".into(),
+                plist::Value::Dictionary(settings),
+            );
+            plist::Value::Dictionary(entry)
+        })
+        .collect();
+    let mut root = plist::Dictionary::new();
+    root.insert(
+        "com.apple.print.customPresetsList".into(),
+        plist::Value::Array(items),
+    );
+    let mut bytes = Vec::new();
+    plist::to_writer_xml(&mut bytes, &plist::Value::Dictionary(root)).expect("encode plist");
+    bytes
+}
+
+#[test]
+fn preset_auth_inspection_catches_broken_presets_validates_modes_and_never_leaks_secrets() {
+    use cubby_print::{
+        inspect_preset_auth_options, inspect_printer_auth, list_macos_presets_with_auth,
+        PresetAuthStatus,
+    };
+
+    let secret_user_key = "SUPER_SECRET_AES_USER_KEY_998877";
+    let secret_section_key = "SUPER_SECRET_SECTION_KEY_112233";
+
+    let plist_bytes = build_multi_preset_plist(vec![
+        (
+            "School Computer",
+            vec![
+                ("KMAuthentication", plist::Value::String("True".into())),
+                ("UserType", plist::Value::String("Private".into())),
+                ("UserName", plist::Value::String("teacher01".into())),
+                ("UserKey", plist::Value::String(secret_user_key.into())),
+                ("OutputMethod", plist::Value::String("AuthPrint".into())),
+            ],
+        ),
+        (
+            "School Computer One Sided",
+            vec![("KMDuplex", plist::Value::String("Single".into()))],
+        ),
+        (
+            "Auth Turned Off",
+            vec![
+                ("KMAuthentication", plist::Value::String("False".into())),
+                ("KMSection", plist::Value::String("False".into())),
+                ("NameServerEnable", plist::Value::String("None".into())),
+                ("OutputMethod", plist::Value::String("Off".into())),
+            ],
+        ),
+        (
+            "Broken ID&Print",
+            vec![
+                ("KMAuthentication", plist::Value::String("False".into())),
+                ("OutputMethod", plist::Value::String("AuthPrint".into())),
+            ],
+        ),
+        (
+            "Missing Password",
+            vec![
+                ("KMAuthentication", plist::Value::String("True".into())),
+                ("UserType", plist::Value::String("Private".into())),
+                ("UserName", plist::Value::String("teacher01".into())),
+            ],
+        ),
+        (
+            "Public User",
+            vec![
+                ("KMAuthentication", plist::Value::String("True".into())),
+                ("UserType", plist::Value::String("Public".into())),
+            ],
+        ),
+        (
+            "Account Track Only",
+            vec![
+                ("KMAuthentication", plist::Value::String("False".into())),
+                ("KMSection", plist::Value::String("True".into())),
+                ("SectionName", plist::Value::String("Science".into())),
+                ("SectionKey", plist::Value::String(secret_section_key.into())),
+            ],
+        ),
+        (
+            "Secure Print Only",
+            vec![
+                ("OutputMethod", plist::Value::String("Secure".into())),
+                ("SecureName", plist::Value::String("doc-pin".into())),
+                ("SecureKey", plist::Value::String("SECRET_SECURE_PIN".into())),
+            ],
+        ),
+        (
+            "Name Server Auth",
+            vec![("NameServerEnable", plist::Value::String("Server1".into()))],
+        ),
+    ]);
+
+    let mut runtime = FakePrintRuntime::default();
+    runtime
+        .preset_plists
+        .insert("KONICA_MINOLTA_bizhub_C458".to_string(), plist_bytes);
+
+    let listed = list_macos_presets_with_auth(&runtime, "KONICA_MINOLTA_bizhub_C458")
+        .expect("list presets with auth");
+    assert_eq!(listed.len(), 9);
+
+    let by_name = |name: &str| {
+        listed
+            .iter()
+            .find(|p| p.name == name)
+            .unwrap_or_else(|| panic!("missing preset {name}"))
+            .auth
+            .clone()
+    };
+
+    // Valid presets
+    let school = by_name("School Computer");
+    assert_eq!(school.status, PresetAuthStatus::Ready);
+    assert!(school.is_ready());
+    assert!(school.has_user_auth);
+    assert!(school.has_private_user_name);
+    assert!(school.has_user_key);
+    assert_eq!(school.output_method.as_deref(), Some("AuthPrint"));
+    assert!(school.summary.contains("ID&Print"));
+    assert!(school.fix_hints.is_empty());
+
+    assert_eq!(by_name("Public User").status, PresetAuthStatus::Ready);
+    assert_eq!(by_name("Account Track Only").status, PresetAuthStatus::Ready);
+    assert_eq!(by_name("Secure Print Only").status, PresetAuthStatus::Ready);
+    assert_eq!(by_name("Name Server Auth").status, PresetAuthStatus::Ready);
+
+    // Broken presets
+    let layout_only = by_name("School Computer One Sided");
+    assert_eq!(layout_only.status, PresetAuthStatus::NoAuthSettings);
+    assert!(layout_only.is_hard_error());
+    assert!(!layout_only.fix_hints.is_empty());
+
+    let disabled = by_name("Auth Turned Off");
+    assert_eq!(disabled.status, PresetAuthStatus::AuthDisabled);
+    assert!(disabled.is_hard_error());
+    assert!(!disabled.fix_hints.is_empty());
+
+    let broken_id_print = by_name("Broken ID&Print");
+    assert_eq!(broken_id_print.status, PresetAuthStatus::IncompleteCredentials);
+    assert!(broken_id_print.is_hard_error());
+
+    let missing_pw = by_name("Missing Password");
+    assert_eq!(missing_pw.status, PresetAuthStatus::IncompleteCredentials);
+    assert!(missing_pw.is_hard_error());
+    assert!(missing_pw.summary.contains("UserKey"));
+
+    // Secret values must NEVER appear in serialized inspections
+    let serialized_all = serde_json::to_string(&listed).expect("serialize inspections");
+    assert!(!serialized_all.contains(secret_user_key));
+    assert!(!serialized_all.contains(secret_section_key));
+    assert!(!serialized_all.contains("SECRET_SECURE_PIN"));
+
+    // inspect_printer_auth with no preset selected on C458 suggests the working presets
+    let mut c458 = PrinterConfig::default_c458();
+    c458.ipp_uri = None;
+    let missing_preset = inspect_printer_auth(&runtime, &c458).expect("inspect missing");
+    assert_eq!(missing_preset.status, PresetAuthStatus::MissingPreset);
+    assert!(!missing_preset.is_hard_error());
+    assert!(missing_preset.has_problem());
+    assert!(missing_preset
+        .fix_hints
+        .iter()
+        .any(|h| h.contains("School Computer")));
+
+    // Batch enforcement: broken presets hard-fail prepare_batch!
+    let dir = TempDir::new().expect("tempdir");
+    let pdf = write_dummy_pdf(dir.path(), "lesson.pdf", 2);
+    let item = BatchItemInput {
+        id: "1".into(),
+        label: "Lesson Sheet".into(),
+        file_path: pdf.to_string_lossy().into_owned(),
+        settings: PrintSettings::default(),
+    };
+
+    for broken_name in [
+        "School Computer One Sided",
+        "Auth Turned Off",
+        "Broken ID&Print",
+        "Missing Password",
+    ] {
+        let mut p = c458.clone();
+        p.macos_preset_name = Some(broken_name.to_string());
+        let err = prepare_batch(&runtime, &p, &[item.clone()], &PrepareBatchOptions::default())
+            .expect_err(&format!("{broken_name} must fail prepare_batch"));
+        assert!(
+            matches!(err, PrintError::PresetAuthInvalid { .. }),
+            "expected PresetAuthInvalid for {broken_name}, got {err:?}"
+        );
+        let msg = err.to_string();
+        assert!(msg.contains("How to fix:"), "expected fix hints in {msg}");
+        assert!(!msg.contains(secret_user_key));
+    }
+
+    // Missing preset on C458 sets preflight_blocked=true and requires override_preflight=true
+    let missing_plan = prepare_batch(&runtime, &c458, &[item.clone()], &PrepareBatchOptions::default())
+        .expect("prepare returns blocked plan when no preset configured");
+    assert!(missing_plan.preflight_blocked);
+    assert_eq!(
+        missing_plan.auth_inspection.as_ref().map(|a| a.status),
+        Some(PresetAuthStatus::MissingPreset)
+    );
+    let blocked_err = submit_batch(&runtime, &missing_plan, &SubmitBatchOptions::default())
+        .expect_err("submit must block unauthenticated C458 without override");
+    assert!(matches!(blocked_err, PrintError::PreflightBlocked(_)));
+    assert!(blocked_err.to_string().contains("How to fix:"));
+
+    // Overriding preflight allows submission on unauthenticated C458
+    runtime.login_name = Some("scott".to_string());
+    let override_report = submit_batch(
+        &runtime,
+        &missing_plan,
+        &SubmitBatchOptions {
+            override_preflight: true,
+        },
+    )
+    .expect("override submits");
+    assert_eq!(override_report.outcomes[0].status, BatchItemStatus::Submitted);
+
+    // Valid preset succeeds cleanly with ZERO preflight block and emits PJL headers
+    let mut valid_c458 = c458.clone();
+    valid_c458.macos_preset_name = Some("School Computer".to_string());
+    let valid_plan = prepare_batch(&runtime, &valid_c458, &[item], &PrepareBatchOptions::default())
+        .expect("prepare valid c458");
+    assert!(!valid_plan.preflight_blocked);
+    let valid_report =
+        submit_batch(&runtime, &valid_plan, &SubmitBatchOptions::default()).expect("submit valid");
+    assert_eq!(valid_report.outcomes[0].status, BatchItemStatus::Submitted);
+    let submitted = runtime.submitted_jobs();
+    let last_args = &submitted.last().unwrap().1;
+    assert!(last_args
+        .iter()
+        .any(|a| a == "com.apple.print.DocumentTicket.PMSpoolFormat=application/pdf"));
+    assert!(last_args
+        .iter()
+        .any(|a| a == "com.apple.print.JobInfo.PMJobName=Lesson Sheet"));
+    assert!(last_args
+        .iter()
+        .any(|a| a == "jp.konicaminolta.printers.loginName=scott"));
+
+    // Verify direct inspect_preset_auth_options with only loginName still flags NoAuthSettings
+    let login_only = PresetAuthOptions::from_pairs([("jp.konicaminolta.printers.loginName", "scott")]);
+    assert_eq!(
+        inspect_preset_auth_options(Some("Login Only"), &login_only).status,
+        PresetAuthStatus::NoAuthSettings
+    );
+}
+
+#[test]
+fn local_cups_queue_state_parsing_and_preflight_blocking_work() {
+    use cubby_print::parse_lpstat_queue_state;
+
+    // 1. Disabled / paused queue (like Victoria_Second_Floor)
+    let paused = parse_lpstat_queue_state(
+        "Victoria_Second_Floor",
+        true,
+        "printer Victoria_Second_Floor disabled since Mon Nov 13 09:00:00 2023 -\n\tPaused\n",
+        "",
+        true,
+        "Victoria_Second_Floor accepting requests since Mon Nov 13 09:00:00 2023\n",
+    )
+    .expect("paused state");
+    assert!(paused.exists);
+    assert!(!paused.enabled);
+    assert!(paused.accepting_requests);
+    assert!(paused.is_blocked());
+    assert!(paused.blocking_errors[0].contains("paused/disabled"));
+    assert!(paused.fix_hints.iter().any(|h| h.contains("cupsenable")));
+
+    // 2. Missing queue
+    let missing = parse_lpstat_queue_state(
+        "Ghost_Printer",
+        false,
+        "",
+        "lpstat: Invalid destination name in list \"Ghost_Printer\".\n",
+        false,
+        "",
+    )
+    .expect("missing state");
+    assert!(!missing.exists);
+    assert!(missing.is_blocked());
+    assert!(missing.blocking_errors[0].contains("was not found"));
+
+    // 3. Not accepting requests
+    let rejecting = parse_lpstat_queue_state(
+        "C458",
+        true,
+        "printer C458 is idle.  enabled since Tue Dec  9 08:00:00 2026\n",
+        "",
+        true,
+        "C458 not accepting requests since Tue Dec  9 08:15:00 2026 -\n\tMaintenance\n",
+    )
+    .expect("rejecting state");
+    assert!(rejecting.exists);
+    assert!(rejecting.enabled);
+    assert!(!rejecting.accepting_requests);
+    assert!(rejecting.is_blocked());
+    assert!(rejecting.fix_hints.iter().any(|h| h.contains("cupsaccept")));
+
+    // 4. Healthy queue
+    let healthy = parse_lpstat_queue_state(
+        "KONICA_MINOLTA_bizhub_C458",
+        true,
+        "printer KONICA_MINOLTA_bizhub_C458 is idle.  enabled since Tue Dec  9 08:00:00 2026\n",
+        "",
+        true,
+        "KONICA_MINOLTA_bizhub_C458 accepting requests since Tue Dec  9 08:00:00 2026\n",
+    )
+    .expect("healthy state");
+    assert!(healthy.exists && healthy.enabled && healthy.accepting_requests);
+    assert!(!healthy.is_blocked());
+
+    // 5. Non-destination lpstat failure (e.g. sandboxed / daemon down) returns None instead of false positive
+    assert!(parse_lpstat_queue_state(
+        "C458",
+        false,
+        "",
+        "lpstat: Bad file descriptor\n",
+        false,
+        ""
+    )
+    .is_none());
+
+    // 6. prepare_batch blocks when local CUPS queue is paused
+    let dir = TempDir::new().expect("tempdir");
+    let pdf = write_dummy_pdf(dir.path(), "quiz.pdf", 1);
+    let mut runtime = FakePrintRuntime::default();
+    runtime
+        .cups_queue_states
+        .insert("Victoria_Second_Floor".to_string(), paused);
+    let printer = PrinterConfig {
+        id: "vic".into(),
+        name: "Victoria 2F".into(),
+        cups_queue: "Victoria_Second_Floor".into(),
+        ipp_uri: None,
+        macos_preset_name: None,
+        driver_dialect: DriverDialect::GenericCups,
+        is_default: true,
+        max_copies_per_item: 100,
+        max_total_sheets_per_batch: 500,
+    };
+    let plan = prepare_batch(
+        &runtime,
+        &printer,
+        &[BatchItemInput {
+            id: "1".into(),
+            label: "Quiz".into(),
+            file_path: pdf.to_string_lossy().into_owned(),
+            settings: PrintSettings::default(),
+        }],
+        &PrepareBatchOptions::default(),
+    )
+    .expect("prepare returns blocked plan");
+    assert!(plan.preflight_blocked);
+    assert!(plan
+        .preflight_blocking_reasons()
+        .iter()
+        .any(|r| r.contains("paused/disabled")));
+    let err = submit_batch(&runtime, &plan, &SubmitBatchOptions::default())
+        .expect_err("paused queue blocks submit");
+    assert!(matches!(err, PrintError::PreflightBlocked(_)));
+    assert!(err.to_string().contains("cupsenable Victoria_Second_Floor"));
 }

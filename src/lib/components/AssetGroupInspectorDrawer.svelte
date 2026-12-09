@@ -49,6 +49,7 @@
   const assetImport = useAssetImport();
   const shellModals = useShellModals();
 
+  let drawerEl = $state<HTMLDivElement | null>(null);
   let titleInputRef: AutosaveTitle | null = $state(null);
   let notesEditorRef: NotesEditor | null = $state(null);
   let addExistingModalOpen = $state(false);
@@ -148,6 +149,12 @@
     if (addExistingModalOpen || deleteDialogOpen || event.defaultPrevented) {
       return;
     }
+    const hasOtherOpenModal = Array.from(
+      document.querySelectorAll('[role="dialog"][aria-modal="true"]')
+    ).some((el) => el !== drawerEl);
+    if (hasOtherOpenModal) {
+      return;
+    }
     if (event.key === 'Escape') {
       event.preventDefault();
       if (confirmingUngroup) {
@@ -177,6 +184,7 @@
   }}
 >
   <div
+    bind:this={drawerEl}
     use:focusTrap={{ trap: !addExistingModalOpen && !deleteDialogOpen }}
     role="dialog"
     aria-modal="true"

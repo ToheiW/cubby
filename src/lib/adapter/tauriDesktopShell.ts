@@ -10,10 +10,12 @@ import {
   type BatchPlan,
   type BatchSubmitReport,
   type DesktopShellAdapter,
+  type MacOsPresetInfo,
   type PickFilesOptions,
   type PickFolderOptions,
   type PreparePrintBatchInput,
   type PrinterConfig,
+  type PrinterPreflightDiagnostics,
   type PrinterStatus,
   type QuickLookMode,
   type ShareAnchorRect,
@@ -70,6 +72,10 @@ export interface TauriDesktopShellDeps {
   savePrinters?: (printers: PrinterConfig[]) => Promise<Result<PrinterConfig[], string>>;
   listCupsQueues?: () => Promise<Result<string[], string>>;
   listMacosPrintPresets?: (cupsQueue: string) => Promise<Result<string[], string>>;
+  listMacosPrintPresetsWithAuth?: (cupsQueue: string) => Promise<Result<MacOsPresetInfo[], string>>;
+  inspectPrinterPreflight?: (
+    printer: PrinterConfig
+  ) => Promise<Result<PrinterPreflightDiagnostics, string>>;
   getPrinterStatus?: (printer: PrinterConfig) => Promise<Result<PrinterStatus, string>>;
   preparePrintBatch?: (input: PreparePrintBatchInput) => Promise<Result<BatchPlan, string>>;
   submitPrintBatch?: (input: SubmitPrintBatchInput) => Promise<Result<BatchSubmitReport, string>>;
@@ -119,6 +125,10 @@ export function createTauriDesktopShellAdapter(
   const savePrintersCmd = deps.savePrinters ?? commands.savePrinters;
   const listCupsQueuesCmd = deps.listCupsQueues ?? commands.listCupsQueues;
   const listMacosPrintPresetsCmd = deps.listMacosPrintPresets ?? commands.listMacosPrintPresets;
+  const listMacosPrintPresetsWithAuthCmd =
+    deps.listMacosPrintPresetsWithAuth ?? commands.listMacosPrintPresetsWithAuth;
+  const inspectPrinterPreflightCmd =
+    deps.inspectPrinterPreflight ?? commands.inspectPrinterPreflight;
   const getPrinterStatusCmd = deps.getPrinterStatus ?? commands.getPrinterStatus;
   const preparePrintBatchCmd = deps.preparePrintBatch ?? commands.preparePrintBatch;
   const submitPrintBatchCmd = deps.submitPrintBatch ?? commands.submitPrintBatch;
@@ -284,6 +294,14 @@ export function createTauriDesktopShellAdapter(
 
     async listMacOsPrintPresets(cupsQueue: string): Promise<string[]> {
       return unwrapSpectaResult(await listMacosPrintPresetsCmd(cupsQueue));
+    },
+
+    async listMacOsPrintPresetsWithAuth(cupsQueue: string): Promise<MacOsPresetInfo[]> {
+      return unwrapSpectaResult(await listMacosPrintPresetsWithAuthCmd(cupsQueue));
+    },
+
+    async inspectPrinterPreflight(printer: PrinterConfig): Promise<PrinterPreflightDiagnostics> {
+      return unwrapSpectaResult(await inspectPrinterPreflightCmd(printer));
     },
 
     async getPrinterStatus(printer: PrinterConfig): Promise<PrinterStatus> {

@@ -635,6 +635,7 @@ fn converted_office_pdf_page_counts_feed_sheet_estimates_safety_caps_and_cups_su
     runtime.push_convert_pdf(6);
 
     let mut printer = PrinterConfig::default_c458();
+    printer.driver_dialect = cubby_print::DriverDialect::GenericCups;
     printer.ipp_uri = None;
     printer.max_total_sheets_per_batch = 25;
 

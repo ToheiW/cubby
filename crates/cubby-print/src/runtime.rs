@@ -1,5 +1,5 @@
 use crate::error::PrintError;
-use crate::types::{OfficeConvertRequest, OfficeConverterTool};
+use crate::types::{CupsQueueState, OfficeConvertRequest, OfficeConverterTool};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -38,4 +38,23 @@ pub trait PrintRuntime: Send + Sync {
 
     /// Runs an Office-to-PDF conversion tool to convert `request.input_path` to `request.output_pdf_path`.
     fn run_office_converter(&self, request: &OfficeConvertRequest) -> Result<(), PrintError>;
+
+    /// Inspects the local CUPS queue's state (existence, enabled/paused, accepting jobs).
+    /// Returns `Ok(None)` if local CUPS state cannot be probed (or is not mocked in tests).
+    fn query_cups_queue_state(&self, _cups_queue: &str) -> Result<Option<CupsQueueState>, PrintError> {
+        Ok(None)
+    }
+
+    /// Returns the current macOS login username for Konica Minolta `jp.konicaminolta.printers.loginName`.
+    /// Defaults to reading `USER` / `LOGNAME` environment variables.
+    fn current_login_name(&self) -> Option<String> {
+        std::env::var("USER")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| {
+                std::env::var("LOGNAME")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            })
+    }
 }

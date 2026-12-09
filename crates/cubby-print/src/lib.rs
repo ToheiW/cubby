@@ -20,8 +20,9 @@ pub use config::{
     PRINTERS_CONFIG_FILENAME,
 };
 pub use cups::{
-    build_lp_args, count_selected_pages, normalize_page_range, parse_cups_job_id,
-    validate_cups_queue, validate_page_range, PageRangeSegment,
+    build_lp_args, build_lp_args_with_job_info, count_selected_pages, normalize_page_range,
+    parse_cups_job_id, parse_lpstat_queue_state, sanitize_pjl_value, validate_cups_queue,
+    validate_page_range, LpJobInfo, PageRangeSegment, DEFAULT_JOB_NAME,
 };
 pub use error::PrintError;
 pub use ipp::{
@@ -33,16 +34,19 @@ pub use office::{
     DEFAULT_MAX_OFFICE_CACHE_ENTRIES, OFFICE_PDF_CACHE_SUBDIR,
 };
 pub use preset::{
-    extract_preset_auth_options, is_sensitive_key, list_macos_presets, list_preset_names,
-    load_preset_auth_options, PresetAuthOptions, KM_AUTH_OPTION_KEYS, REDACTED_OPTION_KEYS,
+    extract_preset_auth_options, inspect_preset_auth_options, inspect_printer_auth,
+    inspect_printer_preflight, is_sensitive_key, list_macos_presets, list_macos_presets_with_auth,
+    list_preset_names, list_presets_with_auth, load_preset_auth_options, PresetAuthOptions,
+    KM_AUTH_OPTION_KEYS, REDACTED_OPTION_KEYS,
 };
 pub use runtime::PrintRuntime;
 pub use runtime_macos::{validate_ipp_uri, MacOsPrintRuntime, MAX_IPP_RESPONSE_BYTES};
 pub use types::{
     classify_input_path, is_image_path, is_office_path, is_pdf_path, BatchItemInput,
-    BatchItemOutcome, BatchItemStatus, BatchPlan, BatchSubmitReport, ColorMode, DriverDialect,
-    DuplexMode, InputFileKind, InputTrayStatus, MarkerSupplyStatus, OfficeConvertRequest,
-    OfficeConverterTool, OfficeDocumentKind, PaperSize, PaperSource, PreparedBatchItem,
-    PrintSettings, PrintSettingsPatch, PrinterConfig, PrinterState, PrinterStatus, ScalingMode,
-    SkippedBatchItem, SkippedItemKind,
+    BatchItemOutcome, BatchItemStatus, BatchPlan, BatchSubmitReport, ColorMode, CupsQueueState,
+    DriverDialect, DuplexMode, InputFileKind, InputTrayStatus, MacOsPresetInfo,
+    MarkerSupplyStatus, OfficeConvertRequest, OfficeConverterTool, OfficeDocumentKind, PaperSize,
+    PaperSource, PreparedBatchItem, PresetAuthInspection, PresetAuthStatus, PrintSettings,
+    PrintSettingsPatch, PrinterConfig, PrinterPreflightDiagnostics, PrinterState, PrinterStatus,
+    ScalingMode, SkippedBatchItem, SkippedItemKind,
 };

@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { PrinterConfig, PrinterStatus } from '$lib/types';
 import App from './App.svelte';
 import { createTestVault } from './test/testVaultHarness';
@@ -48,7 +48,7 @@ const BLOCKED_STATUS: PrinterStatus = {
 };
 
 describe('Cubby Batch Printing & Printer Settings', () => {
-  it('manages local Printers in Settings including add, edit, default, delete, and live IPP test', async () => {
+  it('manages local Printers in Settings including add, edit, default, delete confirmation with auto-promote, and live IPP test', async () => {
     const user = userEvent.setup();
     const ctx = await createTestVault({ vaultName: 'PrintersSettingsVault' });
     ctx.shell.setCupsQueues(['KONICA_MINOLTA_bizhub_C458', 'Home_LaserJet']);
@@ -65,29 +65,49 @@ describe('Cubby Batch Printing & Printer Settings', () => {
     const printersPanel = await within(settingsModal).findByTestId('printers-settings');
     expect(within(printersPanel).getByText(/no printers configured yet/i)).toBeInTheDocument();
 
-    // Quick-add School C458
-    await user.click(within(printersPanel).getByRole('button', { name: /add school c458/i }));
+    // Quick-fill Konica Minolta C458 from empty state
+    await user.click(
+      within(printersPanel).getByRole('button', { name: /quick-fill konica minolta c458/i })
+    );
     const form = await within(printersPanel).findByTestId('printer-form');
-    await user.type(within(form).getByLabelText(/saved macos print preset/i), 'School Auth');
+    expect(within(form).getByTestId('c458-prefill-notice')).toBeInTheDocument();
+
+    // Discovered macOS Driver Auth Setup appears as a visible <select>
+    const authSelect = await waitFor(() => {
+      const el = within(form).getByLabelText(/macos driver auth setup/i);
+      expect(el.tagName).toBe('SELECT');
+      return el as HTMLSelectElement;
+    });
+    await user.selectOptions(authSelect, 'School Auth');
     await user.click(within(form).getByRole('button', { name: /^add printer$/i }));
 
     await waitFor(() => {
       expect(within(printersPanel).getByText('KONICA MINOLTA bizhub C458')).toBeInTheDocument();
     });
     expect(within(printersPanel).getByText('School Auth')).toBeInTheDocument();
+    expect(
+      within(printersPanel).getByText(/safety limits: up to 100 copies · 500 sheets\/batch/i)
+    ).toBeInTheDocument();
 
-    // Test live IPP connection
+    // Test live IPP connection on saved card (plain-language state, unitized tray, timestamp, dismiss)
     await user.click(within(printersPanel).getByRole('button', { name: /test connection/i }));
     const testStatus = await within(printersPanel).findByTestId('printer-test-status');
+    expect(testStatus).toHaveTextContent(/ready with warnings · ready/i);
     expect(testStatus).toHaveTextContent(/Low Paper Tray1/i);
+    expect(testStatus).toHaveTextContent(/50\/500 sheets/i);
+    expect(testStatus).toHaveTextContent(/tested just now/i);
 
-    // Add a second home printer and set it as default
+    // Dismiss test status
+    await user.click(within(testStatus).getByRole('button', { name: /dismiss connection test/i }));
+    expect(within(printersPanel).queryByTestId('printer-test-status')).not.toBeInTheDocument();
+
+    // Add a second home printer via visible macOS Printer picker and set it as default
     await user.click(within(printersPanel).getByRole('button', { name: /^add printer$/i }));
     const form2 = await within(printersPanel).findByTestId('printer-form');
-    await user.type(within(form2).getByLabelText(/display name/i), 'Home LaserJet');
-    const queueInput = within(form2).getByLabelText(/cups queue/i);
-    await user.clear(queueInput);
-    await user.type(queueInput, 'Home_LaserJet');
+    await user.selectOptions(within(form2).getByLabelText(/^macos printer$/i), 'Home_LaserJet');
+    const nameInput = within(form2).getByLabelText(/^printer name$/i);
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Home LaserJet');
     await user.click(within(form2).getByRole('button', { name: /^add printer$/i }));
 
     await waitFor(() => {
@@ -97,16 +117,144 @@ describe('Cubby Batch Printing & Printer Settings', () => {
     const homeCard = within(printersPanel)
       .getAllByTestId('printer-card')
       .find((el) => el.textContent?.includes('Home LaserJet'))!;
-    await user.click(within(homeCard).getByRole('button', { name: /set default/i }));
+    expect(homeCard).toHaveTextContent(/add a network status address to check live ink & paper/i);
 
+    await user.click(within(homeCard).getByRole('button', { name: /set default/i }));
     await waitFor(() => {
       expect(within(homeCard).getByText('Default')).toBeInTheDocument();
     });
 
-    // Delete Home LaserJet
+    // Delete Home LaserJet (current Default) -> inline confirmation notes auto-promotion
     await user.click(within(homeCard).getByRole('button', { name: /delete home laserjet/i }));
+    const deleteConfirm = await within(homeCard).findByTestId('delete-printer-confirm');
+    expect(deleteConfirm).toHaveAttribute('role', 'alertdialog');
+    expect(deleteConfirm).toHaveTextContent(/automatically make/i);
+    expect(deleteConfirm).toHaveTextContent(/KONICA MINOLTA bizhub C458/i);
+
+    await user.click(within(deleteConfirm).getByRole('button', { name: /^delete printer$/i }));
     await waitFor(() => {
       expect(within(printersPanel).queryByText('Home LaserJet')).not.toBeInTheDocument();
+    });
+
+    // Remaining printer was automatically promoted back to Default
+    const c458Card = within(printersPanel)
+      .getAllByTestId('printer-card')
+      .find((el) => el.textContent?.includes('KONICA MINOLTA bizhub C458'))!;
+    expect(within(c458Card).getByText('Default')).toBeInTheDocument();
+    expect(within(printersPanel).getByTestId('printer-status-banner')).toHaveTextContent(
+      /is now your default printer/i
+    );
+  });
+
+  it('shows a mutually exclusive Printers load-error state with Try Again recovery', async () => {
+    const user = userEvent.setup();
+    const ctx = await createTestVault({ vaultName: 'PrintersLoadErrorVault' });
+    const listSpy = vi
+      .spyOn(ctx.shell, 'listPrinters')
+      .mockRejectedValueOnce(new Error('Could not read printers.json'));
+
+    render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
+
+    await user.click(await screen.findByTestId('sidebar-settings-button'));
+    const settingsModal = await screen.findByTestId('settings-modal');
+    await user.click(within(settingsModal).getByRole('tab', { name: /^printers$/i }));
+
+    const printersPanel = await within(settingsModal).findByTestId('printers-settings');
+    const errorCard = await within(printersPanel).findByTestId('printers-load-error');
+    expect(errorCard).toHaveTextContent(/couldn.?t load your saved printers/i);
+    expect(errorCard).toHaveTextContent(/Could not read printers\.json/);
+    expect(within(printersPanel).queryByText(/no printers configured yet/i)).not.toBeInTheDocument();
+
+    await user.click(within(errorCard).getByRole('button', { name: /try again/i }));
+    await waitFor(() => {
+      expect(within(printersPanel).queryByTestId('printers-load-error')).not.toBeInTheDocument();
+      expect(within(printersPanel).getByText(/no printers configured yet/i)).toBeInTheDocument();
+    });
+    expect(listSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('validates IPP URI schemes and supports inline Test Connection inside the Printer form', async () => {
+    const user = userEvent.setup();
+    const ctx = await createTestVault({ vaultName: 'PrintersFormValidationVault' });
+    ctx.shell.setCupsQueues(['Office_Copier']);
+    ctx.shell.setPrinterStatus({
+      ...BLOCKED_STATUS,
+      inputTrays: [{ name: 'Tray 1', level: 0, maxCapacity: 500, status: 0 }],
+    });
+
+    render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
+
+    await user.click(await screen.findByTestId('sidebar-settings-button'));
+    const settingsModal = await screen.findByTestId('settings-modal');
+    await user.click(within(settingsModal).getByRole('tab', { name: /^printers$/i }));
+
+    const printersPanel = await within(settingsModal).findByTestId('printers-settings');
+    await user.click(within(printersPanel).getByRole('button', { name: /^add printer$/i }));
+
+    const form = await within(printersPanel).findByTestId('printer-form');
+    await user.selectOptions(within(form).getByLabelText(/^macos printer$/i), 'Office_Copier');
+
+    // Expand Advanced & Safety Limits and enter an invalid URI
+    await user.click(within(form).getByText(/advanced & safety limits/i));
+    const ippInput = within(form).getByLabelText(/network status address/i);
+    await user.type(ippInput, 'ftp://192.168.1.50');
+
+    const inlineTestBtn = within(form).getByTestId('form-test-connection-btn');
+    expect(inlineTestBtn).toBeDisabled();
+
+    await user.click(within(form).getByRole('button', { name: /^add printer$/i }));
+    expect(ippInput).toHaveAttribute('aria-invalid', 'true');
+    expect(within(form).getByText(/starting with http:\/\/, https:\/\/, ipp:\/\/, or ipps:\/\//i)).toBeInTheDocument();
+
+    // Fix URI -> inline Test Connection enables and displays plain-language state + Empty tray
+    await user.clear(ippInput);
+    await user.type(ippInput, 'ipp://192.168.1.50:631/ipp');
+    expect(inlineTestBtn).toBeEnabled();
+
+    await user.click(inlineTestBtn);
+    const formStatus = await within(form).findByTestId('form-printer-test-status');
+    expect(formStatus).toHaveTextContent(/unavailable · paused \/ needs attention/i);
+    expect(formStatus).toHaveTextContent(/printer is stopped/i);
+    expect(within(formStatus).getByTestId('printer-test-trays')).toHaveTextContent(/Tray 1:.*Empty/i);
+  });
+
+  it('guards dirty Printer edits on Escape and SettingsModal tab switching', async () => {
+    const user = userEvent.setup();
+    const ctx = await createTestVault({ vaultName: 'PrintersGuardVault' });
+    ctx.shell.setCupsQueues(['Office_Copier']);
+
+    render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
+
+    await user.click(await screen.findByTestId('sidebar-settings-button'));
+    const settingsModal = await screen.findByTestId('settings-modal');
+    await user.click(within(settingsModal).getByRole('tab', { name: /^printers$/i }));
+
+    const printersPanel = await within(settingsModal).findByTestId('printers-settings');
+    await user.click(within(printersPanel).getByRole('button', { name: /^add printer$/i }));
+
+    const form = await within(printersPanel).findByTestId('printer-form');
+    await user.type(within(form).getByLabelText(/^printer name$/i), 'Hallway Copier');
+
+    // Escape prompts inline discard instead of closing SettingsModal
+    await user.keyboard('{Escape}');
+    const discardConfirm = await within(form).findByTestId('printer-discard-confirm');
+    expect(discardConfirm).toHaveAttribute('role', 'alertdialog');
+    expect(screen.getByTestId('settings-modal')).toBeInTheDocument();
+
+    await user.click(within(discardConfirm).getByRole('button', { name: /keep editing/i }));
+    expect(within(form).queryByTestId('printer-discard-confirm')).not.toBeInTheDocument();
+    expect((within(form).getByLabelText(/^printer name$/i) as HTMLInputElement).value).toBe(
+      'Hallway Copier'
+    );
+
+    // Switching tabs triggers SettingsModal's unsaved guard
+    await user.click(within(settingsModal).getByRole('tab', { name: /^print profiles$/i }));
+    const modalGuard = await within(settingsModal).findByTestId('settings-unsaved-guard');
+    expect(modalGuard).toHaveTextContent(/discard and switch to print profiles/i);
+
+    await user.click(within(modalGuard).getByRole('button', { name: /discard & switch/i }));
+    await waitFor(() => {
+      expect(within(settingsModal).getByTestId('print-profiles-settings')).toBeInTheDocument();
     });
   });
 
@@ -240,12 +388,24 @@ describe('Cubby Batch Printing & Printer Settings', () => {
     await user.click(within(audioSkipped).getByRole('button', { name: /open in default app/i }));
     expect(ctx.shell.getOpenedAssetIds()).toContain(ctx.assets.audio.id);
 
-    // Quick-apply Class Worksheet profile + override tray to Bypass Tray + Save as default
+    // Batch and per-row Grayscale checkboxes default to unchecked (Color)
+    const batchGrayscale = within(modal).getByLabelText(
+      /set all assets to grayscale/i
+    ) as HTMLInputElement;
+    const rowGrayscale = within(printableRows[0]).getByLabelText(
+      /grayscale for phonics sheet/i
+    ) as HTMLInputElement;
+    expect(batchGrayscale.checked).toBe(false);
+    expect(rowGrayscale.checked).toBe(false);
+
+    // Quick-apply Class Worksheet profile (which is grayscale) + override tray to Bypass Tray + Save as default
     const profileSelect = within(printableRows[0]).getByLabelText(/print profile for phonics sheet/i);
     const worksheetOpt = within(profileSelect).getByRole('option', {
       name: 'Class Worksheet',
     }) as HTMLOptionElement;
     await user.selectOptions(profileSelect, worksheetOpt.value);
+    expect(rowGrayscale.checked).toBe(true);
+    expect(batchGrayscale.checked).toBe(true);
     await user.selectOptions(
       within(printableRows[0]).getByLabelText(/tray for phonics sheet/i),
       'bypassTray'
@@ -353,15 +513,33 @@ describe('Cubby Batch Printing & Printer Settings', () => {
     const printBtn = within(modal).getByRole('button', { name: /print \(3\)/i });
     expect(printBtn).toBeDisabled();
 
-    // Check override preflight -> Print becomes enabled
+    // Toggling batch-level Grayscale checkbox updates all 3 rows and toggles back to Color
+    const batchGrayscale = within(modal).getByLabelText(
+      /set all assets to grayscale/i
+    ) as HTMLInputElement;
+    expect(batchGrayscale.checked).toBe(false);
+    await user.click(batchGrayscale);
+    expect(batchGrayscale.checked).toBe(true);
+    for (const row of within(modal).getAllByTestId('print-batch-row')) {
+      expect(
+        (within(row).getByLabelText(/grayscale for/i) as HTMLInputElement).checked
+      ).toBe(true);
+    }
+    await user.click(batchGrayscale);
+    expect(batchGrayscale.checked).toBe(false);
+
+    // Check override preflight -> Print escalates to amber "Print anyway (3)" and becomes enabled
     await user.click(within(modal).getByLabelText(/print anyway/i));
     expect(printBtn).toBeEnabled();
+    expect(printBtn).toHaveTextContent(/print anyway \(3\)/i);
 
-    // Submit -> halts on item 2 with Retry remaining
+    // Submit -> halts on item 2 with Retry remaining (2)
     await user.click(printBtn);
-    const retryBtn = await within(modal).findByRole('button', { name: /retry remaining/i });
+    const retryBtn = await within(modal).findByRole('button', { name: /retry remaining \(2\)/i });
     expect(within(modal).getByText(/C458-101/)).toBeInTheDocument();
-    expect(within(modal).getByText(/CUPS connection dropped/)).toBeInTheDocument();
+    expect(within(modal).getByTestId('row-error-callout')).toHaveTextContent(
+      /CUPS connection dropped/
+    );
     expect(within(modal).getByText('Unsent')).toBeInTheDocument();
 
     // Click Retry remaining -> submits ONLY items 2 & 3
@@ -370,8 +548,10 @@ describe('Cubby Batch Printing & Printer Settings', () => {
       expect(within(modal).getByText(/C458-201/)).toBeInTheDocument();
       expect(within(modal).getByText(/C458-202/)).toBeInTheDocument();
     });
-    // F8: Footer counts all 3 submitted jobs across initial + retry passes
-    expect(within(modal).getByText(/Submitted 3 jobs/i)).toBeInTheDocument();
+    // Footer counts all 3 sent jobs across initial + retry passes and shows Done + Print again (F1)
+    expect(within(modal).getByText(/Sent 3 jobs/i)).toBeInTheDocument();
+    expect(within(modal).getByRole('button', { name: /^print again$/i })).toBeInTheDocument();
+    const doneBtn = within(modal).getByRole('button', { name: /^done$/i });
 
     const submitCalls = ctx.shell.getSubmitPrintBatchCalls();
     expect(submitCalls).toHaveLength(2);
@@ -380,8 +560,8 @@ describe('Cubby Batch Printing & Printer Settings', () => {
       ctx.assets.pdf3.id,
     ]);
 
-    // Close modal
-    await user.click(within(modal).getByRole('button', { name: /close print batch/i }));
+    // Close modal via primary Done button
+    await user.click(doneBtn);
     await waitFor(() => {
       expect(screen.queryByTestId('print-batch-modal')).not.toBeInTheDocument();
     });
@@ -543,10 +723,13 @@ describe('Cubby Batch Printing & Printer Settings', () => {
     expect(markers).toHaveTextContent('Cyan Toner');
     expect(markers).toHaveTextContent('75%');
 
-    // Click Print -> pdf2 is skipped in Phase 1 and removed from printable rows (S6/F4)
+    // Click Print -> pdf2 is skipped in Phase 1 and removed from printable rows (S6/F4/F9)
     await user.click(within(modal).getByRole('button', { name: /print \(3\)/i }));
-    await within(modal).findByRole('button', { name: /retry remaining/i });
+    await within(modal).findByRole('button', { name: /retry remaining \(2\)/i });
 
+    expect(within(modal).getByTestId('phase1-skipped-alert')).toHaveTextContent(
+      /1 Asset couldn't be prepared/i
+    );
     expect(within(modal).getAllByTestId('print-batch-row')).toHaveLength(2);
     const skippedSection = within(modal).getByTestId('skipped-items-section');
     expect(skippedSection).toHaveTextContent('LibreOffice conversion failed');
@@ -556,5 +739,587 @@ describe('Cubby Batch Printing & Printer Settings', () => {
     await user.selectOptions(printerSelect, 'backup-laser');
     expect(within(modal).queryByRole('button', { name: /retry remaining/i })).not.toBeInTheDocument();
     expect(within(modal).getByRole('button', { name: /print \(2\)/i })).toBeEnabled();
+  });
+
+  it('enforces Print Batch guardrails: Options disclosure, inline validation, Select All, halted-row edits, large-batch confirm, and Printer Settings stacking', async () => {
+    const user = userEvent.setup();
+    const ctx = await createTestVault({
+      vaultName: 'PrintBatchGuardrailsVault',
+      seed: {
+        lessons: [{ key: 'art', title: 'Art Activity' }],
+        fileAssets: [
+          { key: 'a1', filename: 'sheet-a.pdf', title: 'Sheet A', lessonKeys: ['art'] },
+          { key: 'a2', filename: 'sheet-b.pdf', title: 'Sheet B', lessonKeys: ['art'] },
+        ],
+      },
+    });
+    ctx.shell.setPrinters([SCHOOL_PRINTER]);
+    ctx.shell.setPrinterStatus({
+      ...WARNING_STATUS,
+      warnings: [],
+      alertDescriptions: [],
+      stateReasons: [],
+    });
+
+    let submitAttempt = 0;
+    let lastPreparedCopiesForA2 = 0;
+    ctx.shell.setPreparePrintBatchHandler((input) => {
+      const a2Item = input.items.find((i) => i.id === ctx.assets.a2.id);
+      if (a2Item) {
+        lastPreparedCopiesForA2 = a2Item.settings.copies ?? 1;
+      }
+      return {
+        printer: { ...input.printer },
+        items: input.items.map((item) => ({
+          id: item.id,
+          label: item.label,
+          sourcePath: item.filePath,
+          printablePath: item.filePath,
+          settings: { ...item.settings },
+          estimatedPages: 1,
+          estimatedSheets: item.settings.copies ?? 1,
+        })),
+        skippedItems: [],
+        totalEstimatedSheets: input.items.reduce(
+          (sum, item) => sum + (item.settings.copies ?? 1),
+          0
+        ),
+        printerStatus: null,
+        preflightBlocked: false,
+      };
+    });
+
+    ctx.shell.setSubmitPrintBatchHandler((input) => {
+      submitAttempt += 1;
+      if (submitAttempt === 1) {
+        return {
+          printerId: input.plan.printer.id,
+          printerName: input.plan.printer.name,
+          haltedOnError: true,
+          outcomes: [
+            {
+              id: input.plan.items[0].id,
+              label: input.plan.items[0].label,
+              status: 'submitted',
+              cupsJobId: 'C458-301',
+              error: null,
+            },
+            {
+              id: input.plan.items[1].id,
+              label: input.plan.items[1].label,
+              status: 'failed',
+              cupsJobId: null,
+              error: 'Paper jam in Tray 1',
+            },
+          ],
+        };
+      }
+      return {
+        printerId: input.plan.printer.id,
+        printerName: input.plan.printer.name,
+        haltedOnError: false,
+        outcomes: input.plan.items.map((item) => ({
+          id: item.id,
+          label: item.label,
+          status: 'submitted' as const,
+          cupsJobId: 'C458-302',
+          error: null,
+        })),
+      };
+    });
+
+    render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
+
+    await user.click(await screen.findByRole('tab', { name: /^lessons$/i }));
+    await user.click(await screen.findByText('Art Activity'));
+    await user.click(await screen.findByTestId('print-lesson-btn'));
+
+    const modal = await screen.findByTestId('print-batch-modal');
+    const batchRows = await within(modal).findAllByTestId('print-batch-row');
+    expect(batchRows).toHaveLength(2);
+
+    // F4: Multi-row batch starts with secondary Options collapsed & scannable summary pill visible
+    expect(within(batchRows[0]).queryByTestId('row-options-panel')).not.toBeInTheDocument();
+    expect(within(batchRows[0]).getByTestId('row-settings-summary')).toHaveTextContent(
+      /A4.*Auto.*(?:1-sided|One-sided).*All/
+    );
+
+    // Expand Options on row 0 and test F6 inline page range validation
+    await user.click(within(batchRows[0]).getByRole('button', { name: /show options for sheet a/i }));
+    const pageInput = within(batchRows[0]).getByLabelText(/page range for sheet a/i);
+    await user.type(pageInput, '1 to 3');
+    expect(pageInput).toHaveAttribute('aria-invalid', 'true');
+    expect(within(batchRows[0]).getByText(/use page numbers or ranges/i)).toBeInTheDocument();
+    expect(within(modal).getByRole('button', { name: /print \(2\)/i })).toBeDisabled();
+
+    // Clear invalid range -> Print re-enables
+    await user.clear(pageInput);
+    expect(pageInput).not.toHaveAttribute('aria-invalid', 'true');
+    expect(within(modal).getByRole('button', { name: /print \(2\)/i })).toBeEnabled();
+
+    // F11: Select All unchecks all rows and rechecks them; scoped Grayscale affects only checked rows
+    const selectAll = within(modal).getByLabelText(/select all assets/i) as HTMLInputElement;
+    expect(selectAll.checked).toBe(true);
+    await user.click(selectAll);
+    expect(selectAll.checked).toBe(false);
+    expect(within(modal).getByRole('button', { name: /print \(0\)/i })).toBeDisabled();
+    await user.click(selectAll);
+    expect(selectAll.checked).toBe(true);
+
+    // Uncheck row 1, toggle master Grayscale -> only row 0 switches to Grayscale
+    await user.click(within(batchRows[1]).getByLabelText(/include sheet b/i));
+    const masterGray = within(modal).getByLabelText(/set all assets to grayscale/i);
+    await user.click(masterGray);
+    expect(
+      (within(batchRows[0]).getByLabelText(/grayscale for sheet a/i) as HTMLInputElement).checked
+    ).toBe(true);
+    await user.click(within(batchRows[1]).getByLabelText(/include sheet b/i));
+    expect(
+      (within(batchRows[1]).getByLabelText(/grayscale for sheet b/i) as HTMLInputElement).checked
+    ).toBe(false);
+
+    // F13: Opening Printer Settings keeps PrintBatchModal open behind it and preserves edits
+    await user.click(within(modal).getByRole('button', { name: /printer settings/i }));
+    const settingsModal = await screen.findByTestId('settings-modal');
+    expect(screen.getByTestId('print-batch-modal')).toBeInTheDocument();
+    await user.click(within(settingsModal).getByRole('button', { name: /close settings/i }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('settings-modal')).not.toBeInTheDocument();
+    });
+    expect(
+      (within(batchRows[0]).getByLabelText(/grayscale for sheet a/i) as HTMLInputElement).checked
+    ).toBe(true);
+
+    // F5: Large batch (>= 50 sheets) triggers inline two-step confirmation
+    const copiesA1 = within(batchRows[0]).getByLabelText(/copies for sheet a/i);
+    await user.clear(copiesA1);
+    await user.type(copiesA1, '55');
+    await user.click(within(modal).getByRole('button', { name: /print \(2\)/i }));
+    const largeConfirm = within(modal).getByTestId('large-batch-confirm');
+    expect(largeConfirm).toHaveTextContent(/56 sheets/i);
+    await user.click(within(largeConfirm).getByRole('button', { name: /^cancel$/i }));
+
+    // Reset row 0 back to saved default (F12)
+    await user.click(within(batchRows[0]).getByRole('button', { name: /reset settings for sheet a/i }));
+    expect((copiesA1 as HTMLInputElement).value).toBe('1');
+
+    // Submit -> halts with row 0 Sent (locked) and row 1 Failed (editable)
+    await user.click(within(modal).getByRole('button', { name: /print \(2\)/i }));
+    await within(modal).findByRole('button', { name: /retry remaining \(1\)/i });
+
+    // F2: Trying to close while halted asks for discard confirmation
+    await user.click(within(modal).getByRole('button', { name: /^close$/i }));
+    const discardPrompt = within(modal).getByTestId('discard-remaining-confirm');
+    expect(discardPrompt).toHaveTextContent(/discard remaining unsent jobs/i);
+    await user.click(within(discardPrompt).getByRole('button', { name: /keep open/i }));
+
+    // F3: Row 0 is locked read-only; editing Row 1 preserves Retry remaining (1) and re-prepares with new copies
+    expect(within(batchRows[0]).getByLabelText(/copies for sheet a/i)).toBeDisabled();
+    const copiesA2 = within(batchRows[1]).getByLabelText(/copies for sheet b/i);
+    expect(copiesA2).toBeEnabled();
+    await user.clear(copiesA2);
+    await user.type(copiesA2, '4');
+
+    const retryRemainingBtn = within(modal).getByRole('button', { name: /retry remaining \(1\)/i });
+    await user.click(retryRemainingBtn);
+
+    await waitFor(() => {
+      expect(within(modal).getByRole('button', { name: /^done$/i })).toBeInTheDocument();
+    });
+    expect(lastPreparedCopiesForA2).toBe(4);
+
+    // F1: Clicking "Print again" resets to review mode
+    await user.click(within(modal).getByRole('button', { name: /^print again$/i }));
+    expect(within(modal).getByRole('button', { name: /print \(2\)/i })).toBeEnabled();
+  });
+
+  it('allows valid page ranges on Office docs, renders empty tray as Empty, handles Phase-1 safety cap completion, halted master Grayscale, and Escape from AssetGroupInspectorDrawer', async () => {
+    const user = userEvent.setup();
+    const ctx = await createTestVault({
+      vaultName: 'PrintBatchCodeReviewFixesVault',
+      seed: {
+        lessons: [{ key: 'reading', title: 'Reading Pack' }],
+        fileAssets: [
+          {
+            key: 'doc',
+            filename: 'reading-guide.docx',
+            title: 'Reading Guide',
+            lessonKeys: ['reading'],
+          },
+          {
+            key: 'sheet',
+            filename: 'reading-sheet.pdf',
+            title: 'Reading Sheet',
+            lessonKeys: ['reading'],
+          },
+        ],
+      },
+    });
+
+    await ctx.vault.mutate({
+      op: 'createAssetGroup',
+      input: {
+        title: 'Reading Group',
+        assetIds: [ctx.assets.doc.id, ctx.assets.sheet.id],
+      },
+    });
+
+    const tightCapPrinter: PrinterConfig = {
+      ...SCHOOL_PRINTER,
+      maxCopiesPerItem: 100,
+      maxTotalSheetsPerBatch: 10,
+    };
+    ctx.shell.setPrinters([tightCapPrinter]);
+    ctx.shell.setPrinterStatus({
+      ...WARNING_STATUS,
+      warnings: [],
+      alertDescriptions: [],
+      stateReasons: [],
+      inputTrays: [{ name: 'Tray 1', level: 0, maxCapacity: 500, status: 0 }],
+    });
+
+    let prepareCalls = 0;
+    ctx.shell.setPreparePrintBatchHandler((input) => {
+      prepareCalls += 1;
+      if (prepareCalls === 1 && !input.overrideSafetyCaps) {
+        throw new Error('Batch exceeds safety limit of 10 sheets (converted to 18 sheets).');
+      }
+      return {
+        printer: { ...input.printer },
+        items: input.items.map((item) => ({
+          id: item.id,
+          label: item.label,
+          sourcePath: item.filePath,
+          printablePath: item.filePath,
+          settings: { ...item.settings },
+          estimatedPages: 1,
+          estimatedSheets: item.settings.copies ?? 1,
+        })),
+        skippedItems: [],
+        totalEstimatedSheets: input.items.reduce(
+          (sum, item) => sum + (item.settings.copies ?? 1),
+          0
+        ),
+        printerStatus: null,
+        preflightBlocked: false,
+      };
+    });
+
+    let submitCalls = 0;
+    ctx.shell.setSubmitPrintBatchHandler((input) => {
+      submitCalls += 1;
+      if (submitCalls === 1) {
+        return {
+          printerId: input.plan.printer.id,
+          printerName: input.plan.printer.name,
+          haltedOnError: true,
+          outcomes: [
+            {
+              id: input.plan.items[0].id,
+              label: input.plan.items[0].label,
+              status: 'submitted',
+              cupsJobId: 'C458-401',
+              error: null,
+            },
+            {
+              id: input.plan.items[1].id,
+              label: input.plan.items[1].label,
+              status: 'failed',
+              cupsJobId: null,
+              error: 'Temporary stall',
+            },
+          ],
+        };
+      }
+      return {
+        printerId: input.plan.printer.id,
+        printerName: input.plan.printer.name,
+        haltedOnError: false,
+        outcomes: input.plan.items.map((item) => ({
+          id: item.id,
+          label: item.label,
+          status: 'submitted' as const,
+          cupsJobId: 'C458-402',
+          error: null,
+        })),
+      };
+    });
+
+    render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
+
+    // Open Asset Group Inspector -> Print -> Escape closes PrintBatchModal without closing drawer (R11)
+    await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
+    await user.click(await screen.findByText('Reading Group'));
+    expect(await screen.findByTestId('asset-group-inspector-drawer')).toBeInTheDocument();
+
+    await user.click(await screen.findByTestId('print-group-btn'));
+    const modal = await screen.findByTestId('print-batch-modal');
+
+    // S4: Empty tray with maxCapacity > 0 renders "Empty" rather than "0/500"
+    const trays = await within(modal).findByTestId('ipp-input-trays');
+    expect(trays).toHaveTextContent(/Tray 1:.*Empty/i);
+    expect(trays).not.toHaveTextContent('0/500');
+
+    // R1: Office doc shows "? pages · Estimated on print" and accepts valid range "1-3"
+    const batchRows = await within(modal).findAllByTestId('print-batch-row');
+    const docRow = batchRows.find((r) => r.textContent?.includes('Reading Guide'))!;
+    expect(within(docRow).getByTestId('row-page-estimate')).toHaveTextContent(
+      /\? pages · Estimated on print/i
+    );
+
+    await user.click(within(docRow).getByRole('button', { name: /show options for reading guide/i }));
+    const docPages = within(docRow).getByLabelText(/page range for reading guide/i);
+    await user.type(docPages, '1-3');
+    expect(docPages).not.toHaveAttribute('aria-invalid', 'true');
+    expect(within(modal).getByRole('button', { name: /print \(2\)/i })).toBeEnabled();
+
+    // Still rejects reversed ranges on Office docs
+    await user.clear(docPages);
+    await user.type(docPages, '3-1');
+    expect(docPages).toHaveAttribute('aria-invalid', 'true');
+    await user.clear(docPages);
+    await user.type(docPages, '1-3');
+
+    // S11 + R2: Backend Phase-1 safety cap error uses "Print anyway (exceeds limit)"
+    await user.click(within(modal).getByRole('button', { name: /print \(2\)/i }));
+    const safetyBanner = await within(modal).findByTestId('safety-cap-banner');
+    const overrideBtn = within(safetyBanner).getByRole('button', {
+      name: /print anyway \(exceeds limit\)/i,
+    });
+    expect(overrideBtn).toBeEnabled();
+
+    // Override -> halts after item 0 submitted (Color) and item 1 failed (Color)
+    await user.click(overrideBtn);
+    await within(modal).findByRole('button', { name: /retry remaining \(1\)/i });
+
+    // S3: Master Grayscale toggles remaining editable row cleanly (not stuck indeterminate)
+    const masterGray = within(modal).getByLabelText(
+      /set all assets to grayscale/i
+    ) as HTMLInputElement;
+    expect(masterGray.checked).toBe(false);
+    expect(masterGray.indeterminate).toBe(false);
+    await user.click(masterGray);
+    expect(masterGray.checked).toBe(true);
+    expect(masterGray.indeterminate).toBe(false);
+    await user.click(masterGray);
+    expect(masterGray.checked).toBe(false);
+    expect(masterGray.indeterminate).toBe(false);
+
+    // Increase copies on remaining row above safety cap (12 > 10), then complete via safety cap override
+    const sheetRow = within(modal)
+      .getAllByTestId('print-batch-row')
+      .find((r) => r.textContent?.includes('Reading Sheet'))!;
+    const sheetCopies = within(sheetRow).getByLabelText(/copies for reading sheet/i);
+    await user.clear(sheetCopies);
+    await user.type(sheetCopies, '12');
+
+    const retrySafetyBanner = await within(modal).findByTestId('safety-cap-banner');
+    await user.click(within(retrySafetyBanner).getByRole('button', { name: /print all/i }));
+
+    // Batch completes -> safety-cap-banner MUST disappear on completion (R2)
+    await waitFor(() => {
+      expect(within(modal).getByRole('button', { name: /^done$/i })).toBeInTheDocument();
+    });
+    expect(within(modal).queryByTestId('safety-cap-banner')).not.toBeInTheDocument();
+
+    // R11: Escape closes PrintBatchModal while keeping AssetGroupInspectorDrawer open underneath
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByTestId('print-batch-modal')).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId('asset-group-inspector-drawer')).toBeInTheDocument();
+  });
+
+  it('guards dirty Printer edits when clicking Edit on another printer', async () => {
+    const user = userEvent.setup();
+    const ctx = await createTestVault({ vaultName: 'PrintersDirtyEditGuardVault' });
+    ctx.shell.setCupsQueues(['KONICA_MINOLTA_bizhub_C458', 'Home_LaserJet']);
+    ctx.shell.setPrinters([
+      SCHOOL_PRINTER,
+      {
+        id: 'home-laser',
+        name: 'Home LaserJet',
+        cupsQueue: 'Home_LaserJet',
+        ippUri: null,
+        macosPresetName: null,
+        driverDialect: 'genericCups',
+        isDefault: false,
+        maxCopiesPerItem: 50,
+        maxTotalSheetsPerBatch: 200,
+      },
+    ]);
+
+    render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
+
+    await user.click(await screen.findByTestId('sidebar-settings-button'));
+    const settingsModal = await screen.findByTestId('settings-modal');
+    await user.click(within(settingsModal).getByRole('tab', { name: /^printers$/i }));
+
+    const printersPanel = await within(settingsModal).findByTestId('printers-settings');
+    await user.click(
+      await within(printersPanel).findByRole('button', { name: /edit konica minolta bizhub c458/i })
+    );
+    const form = await within(printersPanel).findByTestId('printer-form');
+    const nameInput = within(form).getByLabelText(/^printer name$/i) as HTMLInputElement;
+    await user.type(nameInput, ' Modified');
+
+    // Clicking Edit on Home LaserJet prompts inline discard instead of silently wiping edits
+    await user.click(within(printersPanel).getByRole('button', { name: /edit home laserjet/i }));
+    const discardConfirm = await within(form).findByTestId('printer-discard-confirm');
+    expect(nameInput.value).toBe('KONICA MINOLTA bizhub C458 Modified');
+
+    // Confirming discard switches the form to editing Home LaserJet
+    await user.click(within(discardConfirm).getByRole('button', { name: /discard changes/i }));
+    await waitFor(() => {
+      expect((within(form).getByLabelText(/^printer name$/i) as HTMLInputElement).value).toBe(
+        'Home LaserJet'
+      );
+    });
+  });
+
+  it('surfaces preset auth diagnostics and fix hints in Printer Settings and blocks broken/missing C458 presets in Print Batch Modal', async () => {
+    const user = userEvent.setup();
+    const ctx = await createTestVault({
+      vaultName: 'AuthDiagnosticsVault',
+      seed: {
+        lessons: [{ key: 'l1', title: 'Phonics Day' }],
+        fileAssets: [
+          {
+            key: 'a1',
+            filename: 'worksheet.pdf',
+            title: 'Phonics Worksheet',
+            content: '%PDF-1.4\n/Type /Page\n%%EOF\n',
+            lessonKey: 'l1',
+          },
+        ],
+      },
+    });
+
+    ctx.shell.setCupsQueues(['KONICA_MINOLTA_bizhub_C458']);
+    ctx.shell.setMacOsPrintPresetsWithAuth('KONICA_MINOLTA_bizhub_C458', [
+      {
+        name: 'School Computer',
+        auth: {
+          presetName: 'School Computer',
+          status: 'ready',
+          summary: 'User Auth & ID&Print ready',
+          fixHints: [],
+          hasUserAuth: true,
+          hasAccountTrack: false,
+          hasNameServerAuth: false,
+          outputMethod: 'AuthPrint',
+          hasPrivateUserName: true,
+          hasUserKey: true,
+          detectedAuthKeys: ['KMAuthentication', 'UserType', 'UserName', 'UserKey', 'OutputMethod'],
+        },
+      },
+      {
+        name: 'School Computer One Sided',
+        auth: {
+          presetName: 'School Computer One Sided',
+          status: 'noAuthSettings',
+          summary:
+            "Preset 'School Computer One Sided' has no Konica Minolta authentication or ID&Print settings.",
+          fixHints: [
+            'Choose a macOS preset in Printer Settings that has User Authentication / ID&Print enabled.',
+          ],
+          hasUserAuth: false,
+          hasAccountTrack: false,
+          hasNameServerAuth: false,
+          outputMethod: null,
+          hasPrivateUserName: false,
+          hasUserKey: false,
+          detectedAuthKeys: [],
+        },
+      },
+    ]);
+
+    const brokenPrinter: PrinterConfig = {
+      ...SCHOOL_PRINTER,
+      id: 'c458-broken',
+      name: 'School Copier (Broken Preset)',
+      macosPresetName: 'School Computer One Sided',
+      isDefault: true,
+    };
+    const missingPresetPrinter: PrinterConfig = {
+      ...SCHOOL_PRINTER,
+      id: 'c458-no-preset',
+      name: 'School Copier (No Preset)',
+      macosPresetName: null,
+      isDefault: false,
+    };
+    ctx.shell.setPrinters([brokenPrinter, missingPresetPrinter]);
+
+    render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
+
+    // 1. Open Print Batch Modal from Lesson Detail -> broken preset hard-blocks printing with fix hints
+    await user.click(await screen.findByRole('tab', { name: /^lessons$/i }));
+    const lessonCard = await screen.findByText('Phonics Day');
+    await user.click(lessonCard);
+    await user.click(await screen.findByTestId('print-lesson-btn'));
+
+    const modal = await screen.findByTestId('print-batch-modal');
+    const brokenAlert = await within(modal).findByTestId('auth-preflight-alert');
+    expect(brokenAlert).toHaveAttribute('data-auth-status', 'noAuthSettings');
+    expect(brokenAlert).toHaveTextContent(/School Computer One Sided/i);
+    expect(brokenAlert).toHaveTextContent(/User Authentication \/ ID&Print enabled/i);
+    // Hard auth block disables Print button and does NOT show an override checkbox
+    expect(within(modal).getByRole('button', { name: /print \(1\)/i })).toBeDisabled();
+    expect(
+      within(brokenAlert).queryByRole('checkbox', { name: /print anyway/i })
+    ).not.toBeInTheDocument();
+
+    // 2. Switch to C458 with NO preset -> warning alert with fix hints + override checkbox
+    await user.selectOptions(
+      within(modal).getByLabelText(/^printer$/i),
+      'c458-no-preset'
+    );
+    await waitFor(() => {
+      const alert = within(modal).getByTestId('auth-preflight-alert');
+      expect(alert).toHaveAttribute('data-auth-status', 'missingPreset');
+    });
+    const missingAlert = within(modal).getByTestId('auth-preflight-alert');
+    expect(within(modal).getByRole('button', { name: /print \(1\)/i })).toBeDisabled();
+    const overrideChk = within(missingAlert).getByRole('checkbox', {
+      name: /print anyway without an auth preset/i,
+    });
+    await user.click(overrideChk);
+    expect(within(modal).getByRole('button', { name: /print anyway \(1\)/i })).toBeEnabled();
+
+    // 3. Click "Open Printer Settings" from the alert card -> inspect dropdown labels & inline diagnostic
+    await user.click(within(missingAlert).getByRole('button', { name: /open printer settings/i }));
+    const settingsModal = await screen.findByTestId('settings-modal');
+    const printersPanel = await within(settingsModal).findByTestId('printers-settings');
+
+    // Saved broken printer card surfaces preflight alert + Fix Auth Setup button
+    const brokenCard = within(printersPanel)
+      .getAllByTestId('printer-card')
+      .find((el) => el.textContent?.includes('School Copier (Broken Preset)'))!;
+    const cardAlert = await within(brokenCard).findByTestId('printer-card-preflight-alert');
+    expect(cardAlert).toHaveTextContent(/no Konica Minolta authentication/i);
+
+    await user.click(within(cardAlert).getByRole('button', { name: /fix auth setup/i }));
+    const form = await within(printersPanel).findByTestId('printer-form');
+
+    // Dropdown shows auth readiness inline and form-auth-diagnostic reflects selected preset
+    const authSelect = (await within(form).findByLabelText(
+      /macos driver auth setup/i
+    )) as HTMLSelectElement;
+    expect(authSelect.textContent).toContain('School Computer — User Auth & ID&Print ready');
+    expect(authSelect.textContent).toContain(
+      'School Computer One Sided — Missing auth (will fail)'
+    );
+
+    const brokenFormDiag = await within(form).findByTestId('form-auth-diagnostic');
+    expect(brokenFormDiag).toHaveAttribute('data-auth-status', 'noAuthSettings');
+    expect(brokenFormDiag).toHaveTextContent(/Switch to a working preset/i);
+
+    // Selecting valid "School Computer" switches diagnostic to ready
+    await user.selectOptions(authSelect, 'School Computer');
+    await waitFor(() => {
+      const readyDiag = within(form).getByTestId('form-auth-diagnostic');
+      expect(readyDiag).toHaveAttribute('data-auth-status', 'ready');
+      expect(readyDiag).toHaveTextContent(/User Auth & ID&Print ready/i);
+    });
   });
 });

@@ -1,8 +1,10 @@
 import type {
   BatchPlan,
   BatchSubmitReport,
+  MacOsPresetInfo,
   PreparePrintBatchInput,
   PrinterConfig,
+  PrinterPreflightDiagnostics,
   PrinterStatus,
   QuickLookMode,
   ShareAnchorRect,
@@ -16,8 +18,10 @@ import type { DockFilesDroppedEvent, FileDropEvent } from '$lib/types';
 export type {
   BatchPlan,
   BatchSubmitReport,
+  MacOsPresetInfo,
   PreparePrintBatchInput,
   PrinterConfig,
+  PrinterPreflightDiagnostics,
   PrinterStatus,
   QuickLookMode,
   ShareAnchorRect,
@@ -71,6 +75,8 @@ export interface DesktopShellAdapter {
   savePrinters(printers: PrinterConfig[]): Promise<PrinterConfig[]>;
   listCupsQueues(): Promise<string[]>;
   listMacOsPrintPresets(cupsQueue: string): Promise<string[]>;
+  listMacOsPrintPresetsWithAuth(cupsQueue: string): Promise<MacOsPresetInfo[]>;
+  inspectPrinterPreflight(printer: PrinterConfig): Promise<PrinterPreflightDiagnostics>;
   getPrinterStatus(printer: PrinterConfig): Promise<PrinterStatus>;
   preparePrintBatch(input: PreparePrintBatchInput): Promise<BatchPlan>;
   submitPrintBatch(input: SubmitPrintBatchInput): Promise<BatchSubmitReport>;

@@ -1,5 +1,14 @@
+use crate::types::PresetAuthStatus;
 use std::path::PathBuf;
 use thiserror::Error;
+
+fn format_fix_hints(hints: &[String]) -> String {
+    if hints.is_empty() {
+        String::new()
+    } else {
+        format!(" How to fix: {}", hints.join(" "))
+    }
+}
 
 /// Errors returned by the `cubby-print` core engine.
 #[derive(Debug, Error)]
@@ -15,6 +24,15 @@ pub enum PrintError {
 
     #[error("macOS print preset '{preset_name}' was not found for CUPS queue '{queue}'")]
     PresetNotFound { queue: String, preset_name: String },
+
+    #[error("{summary}{}", format_fix_hints(.fix_hints))]
+    PresetAuthInvalid {
+        queue: String,
+        preset_name: String,
+        status: PresetAuthStatus,
+        summary: String,
+        fix_hints: Vec<String>,
+    },
 
     #[error("invalid copies value {0}: must be between 1 and 999")]
     InvalidCopies(u16),

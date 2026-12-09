@@ -120,11 +120,57 @@ fn stopped_ipp_response() -> Vec<u8> {
 // FakePrintRuntime
 // ---------------------------------------------------------------------------
 
+fn sample_c458_presets_plist() -> Vec<u8> {
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.print.customPresetsList</key>
+  <array>
+    <dict>
+      <key>PresetName</key>
+      <string>School Computer</string>
+      <key>com.apple.print.preset.settings</key>
+      <dict>
+        <key>KMAuthentication</key>
+        <string>True</string>
+        <key>UserType</key>
+        <string>Private</string>
+        <key>UserName</key>
+        <string>teacher01</string>
+        <key>UserKey</key>
+        <string>ENCRYPTED_SECRET_KEY</string>
+        <key>OutputMethod</key>
+        <string>AuthPrint</string>
+      </dict>
+    </dict>
+    <dict>
+      <key>PresetName</key>
+      <string>School Computer One Sided</string>
+      <key>com.apple.print.preset.settings</key>
+      <dict>
+        <key>KMDuplex</key>
+        <string>Single</string>
+      </dict>
+    </dict>
+  </array>
+</dict>
+</plist>"#;
+    xml.as_bytes().to_vec()
+}
+
+fn c458_with_auth() -> PrinterConfig {
+    let mut p = PrinterConfig::default_c458();
+    p.macos_preset_name = Some("School Computer".to_string());
+    p
+}
+
 struct FakePrintRuntime {
     ipp_responses: Mutex<VecDeque<Result<Vec<u8>, String>>>,
     default_ipp: Mutex<Result<Vec<u8>, String>>,
     lp_responses: Mutex<VecDeque<Result<String, String>>>,
     submitted_jobs: Mutex<Vec<(String, Vec<String>, PathBuf)>>,
+    preset_plist: Mutex<Option<Vec<u8>>>,
     office_pdf_pages: u32,
 }
 
@@ -135,6 +181,7 @@ impl FakePrintRuntime {
             default_ipp: Mutex::new(Ok(idle_ipp_with_low_paper_warning())),
             lp_responses: Mutex::new(VecDeque::new()),
             submitted_jobs: Mutex::new(Vec::new()),
+            preset_plist: Mutex::new(Some(sample_c458_presets_plist())),
             office_pdf_pages: 2,
         }
     }
@@ -202,7 +249,7 @@ impl PrintRuntime for FakePrintRuntime {
     }
 
     fn read_preset_plist(&self, _cups_queue: &str) -> Result<Option<Vec<u8>>, PrintError> {
-        Ok(None)
+        Ok(self.preset_plist.lock().unwrap().clone())
     }
 
     fn probe_office_converter(&self, tool: OfficeConverterTool) -> Option<PathBuf> {
@@ -378,7 +425,7 @@ fn printer_status_and_list_print_profiles_return_live_telemetry_and_vault_profil
         max_copies_per_item: 50,
         max_total_sheets_per_batch: 200,
     };
-    let school_printer = PrinterConfig::default_c458();
+    let school_printer = c458_with_auth();
 
     let runtime = Arc::new(FakePrintRuntime::healthy());
     let mut server = setup_server_with_printers(
@@ -610,7 +657,7 @@ fn plan_timetable_day_print_matches_cubby_rules_and_submit_consumes_single_use_t
 
     let runtime = Arc::new(FakePrintRuntime::healthy());
     let mut server =
-        setup_server_with_printers(vault, &dir, runtime.clone(), &[PrinterConfig::default_c458()]);
+        setup_server_with_printers(vault, &dir, runtime.clone(), &[c458_with_auth()]);
 
     // Plan Wednesday with an override on a_pdf (BypassTray) and excluding a_img
     let plan_resp = send_request(
@@ -761,7 +808,7 @@ fn plan_file_print_batch_handles_arbitrary_files_vault_assets_profiles_and_skipp
 
     let runtime = Arc::new(FakePrintRuntime::healthy());
     let mut server =
-        setup_server_with_printers(vault, &dir, runtime.clone(), &[PrinterConfig::default_c458()]);
+        setup_server_with_printers(vault, &dir, runtime.clone(), &[c458_with_auth()]);
 
     let plan_resp = send_request(
         &mut server,
@@ -1043,7 +1090,7 @@ fn mid_batch_cups_error_halts_and_issues_retry_plan_token_for_failed_and_unsent_
     runtime.push_lp_ok("request id is KONICA_MINOLTA_bizhub_C458-103 (1 file(s))\n");
 
     let mut server =
-        setup_server_with_printers(vault, &dir, runtime.clone(), &[PrinterConfig::default_c458()]);
+        setup_server_with_printers(vault, &dir, runtime.clone(), &[c458_with_auth()]);
 
     let plan_resp = send_request(
         &mut server,
@@ -1181,4 +1228,113 @@ fn plan_file_print_batch_rejects_relative_file_paths() {
         .as_str()
         .unwrap()
         .contains("absolute path"));
+}
+
+#[test]
+fn surfaces_auth_diagnostics_and_blocks_missing_or_broken_c458_presets_with_fix_hints() {
+    let dir = TempDir::new().expect("tempdir");
+    let vault = Vault::create(&dir.path().join("AuthPreflightVault")).expect("create vault");
+    let pdf = dir.path().join("worksheet.pdf");
+    make_two_page_pdf(&pdf);
+
+    let runtime = Arc::new(FakePrintRuntime::healthy());
+
+    let no_preset_c458 = PrinterConfig::default_c458();
+    let mut broken_preset_c458 = PrinterConfig::default_c458();
+    broken_preset_c458.id = "c458-broken".to_string();
+    broken_preset_c458.name = "Broken Preset C458".to_string();
+    broken_preset_c458.is_default = false;
+    broken_preset_c458.macos_preset_name = Some("School Computer One Sided".to_string());
+
+    let mut server = setup_server_with_printers(
+        vault,
+        &dir,
+        runtime.clone(),
+        &[no_preset_c458, broken_preset_c458],
+    );
+
+    // 1. printer_status reports authInspection + fixHints + preflightBlocked=true for C458 without preset
+    let status_resp = send_request(
+        &mut server,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "printer_status", "arguments": {} }
+        }),
+    );
+    let status = parse_tool_ok(&status_resp);
+    assert_eq!(status["preflightBlocked"], true);
+    assert_eq!(status["authInspection"]["status"], "missingPreset");
+    assert!(status["fixHints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|h| h.as_str().unwrap_or("").contains("School Computer")));
+    // Never leaks encrypted key
+    assert!(!status.to_string().contains("ENCRYPTED_SECRET_KEY"));
+
+    // 2. plan_file_print_batch on C458 with broken layout-only preset hard-errors with fix hints
+    let broken_plan_resp = send_request(
+        &mut server,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "plan_file_print_batch",
+                "arguments": {
+                    "printer": "c458-broken",
+                    "items": [{ "file_path": pdf.to_string_lossy() }]
+                }
+            }
+        }),
+    );
+    assert_eq!(broken_plan_resp["result"]["isError"], true);
+    let broken_text = broken_plan_resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(broken_text.contains("School Computer One Sided"));
+    assert!(broken_text.contains("How to fix:"));
+    assert!(!broken_text.contains("ENCRYPTED_SECRET_KEY"));
+
+    // 3. plan_file_print_batch on C458 with no preset returns preflightBlocked=true + fixHints
+    let missing_plan_resp = send_request(
+        &mut server,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "plan_file_print_batch",
+                "arguments": {
+                    "items": [{ "file_path": pdf.to_string_lossy() }]
+                }
+            }
+        }),
+    );
+    let missing_plan = parse_tool_ok(&missing_plan_resp);
+    assert_eq!(missing_plan["preflightBlocked"], true);
+    assert_eq!(missing_plan["authInspection"]["status"], "missingPreset");
+    assert!(!missing_plan["preflightFixHints"].as_array().unwrap().is_empty());
+
+    let tok = missing_plan["planToken"].as_str().unwrap().to_string();
+    let blocked_submit = send_request(
+        &mut server,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "submit_print_batch",
+                "arguments": { "plan_token": tok }
+            }
+        }),
+    );
+    assert_eq!(blocked_submit["result"]["isError"], true);
+    assert!(blocked_submit["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("How to fix:"));
+    assert!(runtime.submitted_jobs().is_empty());
 }

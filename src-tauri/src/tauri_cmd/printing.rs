@@ -2,9 +2,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use cubby_print::{
-    list_macos_presets, prepare_batch, query_printer_status, submit_batch, BatchItemInput,
-    BatchPlan, BatchSubmitReport, LocalPrinterConfigStore, MacOsPrintRuntime, OfficePdfCache,
-    PrepareBatchOptions, PrintRuntime, PrinterConfig, PrinterStatus, SubmitBatchOptions,
+    list_macos_presets, list_macos_presets_with_auth, prepare_batch, query_printer_status,
+    submit_batch, BatchItemInput, BatchPlan, BatchSubmitReport, LocalPrinterConfigStore,
+    MacOsPresetInfo, MacOsPrintRuntime, OfficePdfCache, PrepareBatchOptions, PrintRuntime,
+    PrinterConfig, PrinterPreflightDiagnostics, PrinterStatus, SubmitBatchOptions,
     DEFAULT_IPP_TIMEOUT, OFFICE_PDF_CACHE_SUBDIR, PRINTERS_CONFIG_FILENAME,
 };
 use serde::{Deserialize, Serialize};
@@ -75,6 +76,21 @@ impl PrintService {
         list_macos_presets(self.runtime.as_ref(), cups_queue).map_err(|e| e.to_string())
     }
 
+    pub fn list_macos_print_presets_with_auth(
+        &self,
+        cups_queue: &str,
+    ) -> Result<Vec<MacOsPresetInfo>, String> {
+        list_macos_presets_with_auth(self.runtime.as_ref(), cups_queue).map_err(|e| e.to_string())
+    }
+
+    pub fn inspect_printer_preflight(
+        &self,
+        printer: &PrinterConfig,
+    ) -> Result<PrinterPreflightDiagnostics, String> {
+        cubby_print::inspect_printer_preflight(self.runtime.as_ref(), printer)
+            .map_err(|e| e.to_string())
+    }
+
     pub fn get_printer_status(&self, printer: &PrinterConfig) -> Result<PrinterStatus, String> {
         query_printer_status(self.runtime.as_ref(), printer, DEFAULT_IPP_TIMEOUT)
             .map_err(|e| e.to_string())
@@ -137,6 +153,26 @@ pub async fn list_macos_print_presets(
 ) -> Result<Vec<String>, String> {
     let service = app.state::<PrintService>().inner().clone();
     run_vault_blocking(move || service.list_macos_print_presets(&cups_queue)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_macos_print_presets_with_auth(
+    app: AppHandle,
+    cups_queue: String,
+) -> Result<Vec<MacOsPresetInfo>, String> {
+    let service = app.state::<PrintService>().inner().clone();
+    run_vault_blocking(move || service.list_macos_print_presets_with_auth(&cups_queue)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn inspect_printer_preflight(
+    app: AppHandle,
+    printer: PrinterConfig,
+) -> Result<PrinterPreflightDiagnostics, String> {
+    let service = app.state::<PrintService>().inner().clone();
+    run_vault_blocking(move || service.inspect_printer_preflight(&printer)).await
 }
 
 #[tauri::command]

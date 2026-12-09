@@ -1,16 +1,17 @@
 use crate::cups::{
-    build_lp_args, count_selected_pages, parse_cups_job_id, validate_cups_queue,
-    validate_page_range,
+    build_lp_args_with_job_info, count_selected_pages, parse_cups_job_id, validate_cups_queue,
+    validate_page_range, LpJobInfo,
 };
 use crate::error::PrintError;
 use crate::ipp::{query_printer_status, DEFAULT_IPP_TIMEOUT};
 use crate::office::OfficePdfCache;
-use crate::preset::load_preset_auth_options;
+use crate::preset::{inspect_printer_auth, load_preset_auth_options};
 use crate::runtime::PrintRuntime;
 use crate::types::{
     classify_input_path, BatchItemInput, BatchItemOutcome, BatchItemStatus, BatchPlan,
-    BatchSubmitReport, DuplexMode, InputFileKind, PreparedBatchItem, PrinterConfig,
-    SkippedBatchItem, SkippedItemKind,
+    BatchSubmitReport, CupsQueueState, DuplexMode, InputFileKind, PreparedBatchItem,
+    PresetAuthInspection, PresetAuthStatus, PrinterConfig, PrinterStatus, SkippedBatchItem,
+    SkippedItemKind,
 };
 use std::fs;
 use std::path::Path;
@@ -47,8 +48,66 @@ pub struct SubmitBatchOptions {
     pub override_preflight: bool,
 }
 
-/// Phase 1: Validates every file, page range, copy/sheet safety cap, saved macOS Print Preset,
-/// and live IPP preflight before any `lp` command is invoked.
+fn enforce_preset_auth_hard_errors(
+    printer: &PrinterConfig,
+    inspection: &PresetAuthInspection,
+) -> Result<(), PrintError> {
+    if !inspection.is_hard_error() {
+        return Ok(());
+    }
+    let preset_name = inspection
+        .preset_name
+        .clone()
+        .or_else(|| printer.macos_preset_name.clone())
+        .unwrap_or_default();
+
+    if inspection.status == PresetAuthStatus::PresetNotFound {
+        return Err(PrintError::PresetNotFound {
+            queue: printer.cups_queue.clone(),
+            preset_name,
+        });
+    }
+
+    Err(PrintError::PresetAuthInvalid {
+        queue: printer.cups_queue.clone(),
+        preset_name,
+        status: inspection.status,
+        summary: inspection.summary.clone(),
+        fix_hints: inspection.fix_hints.clone(),
+    })
+}
+
+fn format_plan_preflight_block_reason(plan: &BatchPlan) -> String {
+    let reasons = plan.preflight_blocking_reasons();
+    let hints = plan.preflight_fix_hints();
+    let base = if reasons.is_empty() {
+        "printer preflight failed".to_string()
+    } else {
+        reasons.join("; ")
+    };
+    if hints.is_empty() {
+        base
+    } else {
+        format!("{base} How to fix: {}", hints.join(" "))
+    }
+}
+
+fn job_name_for_item(item: &PreparedBatchItem) -> Option<String> {
+    let label = item.label.trim();
+    if !label.is_empty() {
+        return Some(label.to_string());
+    }
+    Path::new(&item.printable_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Phase 1: Validates every file, page range, copy/sheet safety cap, saved macOS Print Preset
+/// (including Konica Minolta auth readiness), local CUPS queue health, and live IPP preflight
+/// before any `lp` command is invoked.
 pub fn prepare_batch(
     runtime: &dyn PrintRuntime,
     printer: &PrinterConfig,
@@ -57,14 +116,9 @@ pub fn prepare_batch(
 ) -> Result<BatchPlan, PrintError> {
     validate_cups_queue(&printer.cups_queue)?;
 
-    // Validate preset existence upfront if configured.
-    if let Some(preset_name) = printer
-        .macos_preset_name
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
-        let _ = load_preset_auth_options(runtime, &printer.cups_queue, preset_name)?;
-    }
+    // Validate preset existence and active Konica Minolta authentication upfront.
+    let auth_inspection = inspect_printer_auth(runtime, printer)?;
+    enforce_preset_auth_hard_errors(printer, &auth_inspection)?;
 
     let office_cache = options
         .office_cache
@@ -113,7 +167,7 @@ pub fn prepare_batch(
 
         if !options.override_safety_caps && item.settings.copies > printer.max_copies_per_item {
             return Err(PrintError::SafetyCapExceeded(format!(
-                "item '{}' requests {} copies, exceeding maxCopiesPerItem ({})",
+                "'{}' requests {} copies, which exceeds this printer's limit of {} copies per file",
                 item.label, item.settings.copies, printer.max_copies_per_item
             )));
         }
@@ -171,10 +225,19 @@ pub fn prepare_batch(
     if !options.override_safety_caps && total_estimated_sheets > printer.max_total_sheets_per_batch
     {
         return Err(PrintError::SafetyCapExceeded(format!(
-            "batch estimates {} total sheets, exceeding maxTotalSheetsPerBatch ({})",
+            "this batch estimates {} sheets, which exceeds this printer's limit of {} sheets per batch",
             total_estimated_sheets, printer.max_total_sheets_per_batch
         )));
     }
+
+    let cups_queue_state = if !options.skip_preflight {
+        runtime
+            .query_cups_queue_state(&printer.cups_queue)
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
 
     let printer_status = if !options.skip_preflight && printer.ipp_uri.is_some() {
         Some(query_printer_status(runtime, printer, options.ipp_timeout)?)
@@ -182,9 +245,13 @@ pub fn prepare_batch(
         None
     };
 
-    let preflight_blocked = printer_status
+    let ipp_blocked = printer_status.as_ref().is_some_and(PrinterStatus::is_blocked);
+    let queue_blocked = cups_queue_state
         .as_ref()
-        .is_some_and(crate::types::PrinterStatus::is_blocked);
+        .is_some_and(CupsQueueState::is_blocked);
+    let missing_auth_blocked =
+        !options.skip_preflight && auth_inspection.status == PresetAuthStatus::MissingPreset;
+    let preflight_blocked = ipp_blocked || queue_blocked || missing_auth_blocked;
 
     Ok(BatchPlan {
         printer: printer.clone(),
@@ -192,13 +259,16 @@ pub fn prepare_batch(
         skipped_items,
         total_estimated_sheets,
         printer_status,
+        auth_inspection: Some(auth_inspection),
+        cups_queue_state,
         preflight_blocked,
     })
 }
 
 /// Phase 2: Submits a prepared [`BatchPlan`] sequentially via `lp`, capturing each CUPS job ID.
 ///
-/// Refuses to start if `plan.preflight_blocked` is true unless `options.override_preflight` is set.
+/// Refuses to start if a configured macOS preset is broken/missing, or if `plan.preflight_blocked`
+/// is true unless `options.override_preflight` is set.
 /// Halts immediately on the first `lp` failure and marks all remaining items as [`BatchItemStatus::Unsent`].
 pub fn submit_batch(
     runtime: &dyn PrintRuntime,
@@ -207,13 +277,12 @@ pub fn submit_batch(
 ) -> Result<BatchSubmitReport, PrintError> {
     validate_cups_queue(&plan.printer.cups_queue)?;
 
+    // Always enforce hard errors for configured presets (even with override_preflight=true).
+    let auth_inspection = inspect_printer_auth(runtime, &plan.printer)?;
+    enforce_preset_auth_hard_errors(&plan.printer, &auth_inspection)?;
+
     if plan.preflight_blocked && !options.override_preflight {
-        let reason = plan
-            .printer_status
-            .as_ref()
-            .map(|s| s.blocking_errors.join("; "))
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "printer preflight failed".to_string());
+        let reason = format_plan_preflight_block_reason(plan);
         return Err(PrintError::PreflightBlocked(reason));
     }
 
@@ -231,6 +300,7 @@ pub fn submit_batch(
         None => None,
     };
 
+    let login_name = runtime.current_login_name();
     let mut outcomes = Vec::with_capacity(plan.items.len());
     let mut halted_on_error = false;
 
@@ -246,7 +316,12 @@ pub fn submit_batch(
             continue;
         }
 
-        let args = build_lp_args(&plan.printer, &item.settings, auth.as_ref())?;
+        let job_info = LpJobInfo {
+            job_name: job_name_for_item(item),
+            login_name: login_name.clone(),
+        };
+        let args =
+            build_lp_args_with_job_info(&plan.printer, &item.settings, auth.as_ref(), &job_info)?;
         let printable_path = Path::new(&item.printable_path);
 
         match runtime.submit_cups_job(&plan.printer.cups_queue, &args, printable_path) {

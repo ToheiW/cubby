@@ -5,11 +5,12 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use cubby_print::{
-    prepare_batch, query_printer_status, submit_batch, BatchItemInput, BatchItemOutcome,
-    BatchItemStatus, BatchPlan, ColorMode, DuplexMode, LocalPrinterConfigStore, MacOsPrintRuntime,
-    OfficePdfCache, PaperSize, PaperSource, PrepareBatchOptions, PrintRuntime, PrintSettings,
-    PrintSettingsPatch, PrinterConfig, PrinterStatus, ScalingMode, SkippedBatchItem,
-    SkippedItemKind, SubmitBatchOptions, DEFAULT_IPP_TIMEOUT,
+    inspect_printer_preflight, prepare_batch, query_printer_status, submit_batch, BatchItemInput,
+    BatchItemOutcome, BatchItemStatus, BatchPlan, ColorMode, CupsQueueState, DuplexMode,
+    LocalPrinterConfigStore, MacOsPrintRuntime, OfficePdfCache, PaperSize, PaperSource,
+    PrepareBatchOptions, PresetAuthInspection, PrintRuntime, PrintSettings, PrintSettingsPatch,
+    PrinterConfig, PrinterStatus, ScalingMode, SkippedBatchItem, SkippedItemKind,
+    SubmitBatchOptions, DEFAULT_IPP_TIMEOUT,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -570,6 +571,12 @@ struct McpPlanResponse {
     safety_cap_violations: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     printer_status: Option<PrinterStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auth_inspection: Option<PresetAuthInspection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cups_queue_state: Option<CupsQueueState>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    preflight_fix_hints: Vec<String>,
     preflight_blocked: bool,
 }
 
@@ -717,13 +724,32 @@ fn handle_printer_status(ctx: &PrintingContext, arguments: Value) -> ToolCallRes
         Err(msg) => return ToolCallResult::error(msg),
     };
 
+    let local_preflight = inspect_printer_preflight(ctx.runtime.as_ref(), &printer).ok();
+    let auth_inspection = local_preflight.as_ref().map(|d| d.auth.clone());
+    let cups_queue_state = local_preflight.as_ref().and_then(|d| d.cups_queue.clone());
+    let local_blocked = local_preflight
+        .as_ref()
+        .is_some_and(cubby_print::PrinterPreflightDiagnostics::is_blocked);
+    let mut fix_hints = Vec::new();
+    if let Some(ref queue) = cups_queue_state {
+        fix_hints.extend(queue.fix_hints.iter().cloned());
+    }
+    if let Some(ref auth) = auth_inspection {
+        if auth.has_problem() {
+            fix_hints.extend(auth.fix_hints.iter().cloned());
+        }
+    }
+
     if printer.ipp_uri.is_none() {
         return ToolCallResult::json(&json!({
             "printer": McpPrinterSummary::from(&printer),
             "ippConfigured": false,
-            "preflightBlocked": false,
+            "preflightBlocked": local_blocked,
             "hasWarnings": false,
             "status": Value::Null,
+            "authInspection": auth_inspection,
+            "cupsQueueState": cups_queue_state,
+            "fixHints": fix_hints,
             "message": "No IPP URI configured for this printer; live telemetry is unavailable."
         }));
     }
@@ -732,9 +758,12 @@ fn handle_printer_status(ctx: &PrintingContext, arguments: Value) -> ToolCallRes
         Ok(status) => ToolCallResult::json(&json!({
             "printer": McpPrinterSummary::from(&printer),
             "ippConfigured": true,
-            "preflightBlocked": status.is_blocked(),
+            "preflightBlocked": status.is_blocked() || local_blocked,
             "hasWarnings": !status.warnings.is_empty(),
-            "status": status
+            "status": status,
+            "authInspection": auth_inspection,
+            "cupsQueueState": cups_queue_state,
+            "fixHints": fix_hints
         })),
         Err(err) => ToolCallResult::error(format!("Failed to query printer status: {err}")),
     }
@@ -905,6 +934,8 @@ fn handle_plan_timetable_day_print(
         (Some(tok), Some(exp))
     };
 
+    let preflight_fix_hints = plan.preflight_fix_hints();
+
     ToolCallResult::json(&McpPlanResponse {
         plan_token,
         expires_at,
@@ -921,6 +952,9 @@ fn handle_plan_timetable_day_print(
         safety_cap_exceeded,
         safety_cap_violations,
         printer_status: plan.printer_status,
+        auth_inspection: plan.auth_inspection,
+        cups_queue_state: plan.cups_queue_state,
+        preflight_fix_hints,
         preflight_blocked: plan.preflight_blocked,
     })
 }
@@ -1107,6 +1141,8 @@ fn handle_plan_file_print_batch(
         (Some(tok), Some(exp))
     };
 
+    let preflight_fix_hints = plan.preflight_fix_hints();
+
     ToolCallResult::json(&McpPlanResponse {
         plan_token,
         expires_at,
@@ -1123,6 +1159,9 @@ fn handle_plan_file_print_batch(
         safety_cap_exceeded,
         safety_cap_violations,
         printer_status: plan.printer_status,
+        auth_inspection: plan.auth_inspection,
+        cups_queue_state: plan.cups_queue_state,
+        preflight_fix_hints,
         preflight_blocked: plan.preflight_blocked,
     })
 }
@@ -1172,14 +1211,21 @@ fn handle_submit_print_batch(ctx: &mut PrintingContext, arguments: Value) -> Too
     }
 
     if plan_ref.preflight_blocked && !args.force {
-        let reason = plan_ref
-            .printer_status
-            .as_ref()
-            .map(|s| s.blocking_errors.join("; "))
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "printer preflight failed".to_string());
+        let reasons = plan_ref.preflight_blocking_reasons();
+        let reason = if reasons.is_empty() {
+            "printer preflight failed".to_string()
+        } else {
+            reasons.join("; ")
+        };
+        let hints = plan_ref.preflight_fix_hints();
+        let hints_suffix = if hints.is_empty() {
+            String::new()
+        } else {
+            format!(" How to fix: {}", hints.join(" "))
+        };
+        let reason_trimmed = reason.trim_end_matches('.');
         return ToolCallResult::error(format!(
-            "Printer preflight blocked: {reason}. Resolve the printer issue or re-call submit_print_batch with force=true to spool anyway."
+            "Printer preflight blocked: {reason_trimmed}.{hints_suffix} Resolve the printer issue or re-call submit_print_batch with force=true to spool anyway."
         ));
     }
 

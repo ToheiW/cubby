@@ -1,7 +1,9 @@
-use cubby_print_app::{deliver_open_paths, parse_cli_paths, OpenUrlQueue, PrintBatchApp};
+use cubby_print_app::{
+    bind_keys, deliver_open_paths, parse_cli_paths, OpenUrlQueue, PrintBatchApp,
+};
 use gpui_kit::{
-    px, size, AnyWindowHandle, App, AppContext as _, Bounds, Entity, WeakEntity, WindowBounds,
-    WindowOptions,
+    px, size, AnyWindowHandle, App, AppContext as _, Bounds, Entity, TitlebarOptions, WeakEntity,
+    WindowBounds, WindowOptions,
 };
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -16,6 +18,11 @@ fn open_batch_window(
     let bounds = Bounds::centered(None, size(px(1080.), px(720.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(860.), px(560.))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Cubby Print".into()),
+            ..Default::default()
+        }),
         ..WindowOptions::default()
     };
 
@@ -57,6 +64,7 @@ fn main() {
 
     app.run(move |cx| {
         gpui_kit::init(cx);
+        bind_keys(cx);
 
         let mut initial_paths = cli_paths;
         initial_paths.extend(url_queue.drain_now());

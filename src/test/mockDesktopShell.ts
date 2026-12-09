@@ -3,10 +3,12 @@ import {
   type BatchPlan,
   type BatchSubmitReport,
   type DesktopShellAdapter,
+  type MacOsPresetInfo,
   type PickFilesOptions,
   type PickFolderOptions,
   type PreparePrintBatchInput,
   type PrinterConfig,
+  type PrinterPreflightDiagnostics,
   type PrinterStatus,
   type QuickLookMode,
   type ShareAnchorRect,
@@ -74,6 +76,10 @@ export interface MockDesktopShellOptions {
   printers?: PrinterConfig[];
   cupsQueues?: string[];
   macOsPrintPresets?: Record<string, string[]>;
+  macOsPrintPresetsWithAuth?: Record<string, MacOsPresetInfo[]>;
+  printerPreflight?:
+    | PrinterPreflightDiagnostics
+    | ((printer: PrinterConfig) => PrinterPreflightDiagnostics | Promise<PrinterPreflightDiagnostics>);
   printerStatus?: PrinterStatus | ((printer: PrinterConfig) => PrinterStatus | Promise<PrinterStatus>);
   preparePrintBatchHandler?: (input: PreparePrintBatchInput) => BatchPlan | Promise<BatchPlan>;
   submitPrintBatchHandler?: (
@@ -123,6 +129,11 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
   private printers: PrinterConfig[];
   private cupsQueues: string[];
   private readonly macOsPrintPresets = new Map<string, string[]>();
+  private readonly macOsPrintPresetsWithAuth = new Map<string, MacOsPresetInfo[]>();
+  private printerPreflightProvider:
+    | PrinterPreflightDiagnostics
+    | ((printer: PrinterConfig) => PrinterPreflightDiagnostics | Promise<PrinterPreflightDiagnostics>)
+    | null;
   private printerStatusProvider:
     | PrinterStatus
     | ((printer: PrinterConfig) => PrinterStatus | Promise<PrinterStatus>)
@@ -150,6 +161,15 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
         this.macOsPrintPresets.set(queue, [...presets]);
       }
     }
+    if (options.macOsPrintPresetsWithAuth) {
+      for (const [queue, infos] of Object.entries(options.macOsPrintPresetsWithAuth)) {
+        this.macOsPrintPresetsWithAuth.set(
+          queue,
+          infos.map((info) => ({ ...info, auth: { ...info.auth } }))
+        );
+      }
+    }
+    this.printerPreflightProvider = options.printerPreflight ?? null;
     this.printerStatusProvider = options.printerStatus ?? null;
     this.preparePrintBatchHandler = options.preparePrintBatchHandler ?? null;
     this.submitPrintBatchHandler = options.submitPrintBatchHandler ?? null;
@@ -402,6 +422,26 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
 
   setMacOsPrintPresets(cupsQueue: string, presets: string[]): void {
     this.macOsPrintPresets.set(cupsQueue, [...presets]);
+  }
+
+  setMacOsPrintPresetsWithAuth(cupsQueue: string, presets: MacOsPresetInfo[]): void {
+    this.macOsPrintPresetsWithAuth.set(
+      cupsQueue,
+      presets.map((info) => ({ ...info, auth: { ...info.auth } }))
+    );
+    this.macOsPrintPresets.set(
+      cupsQueue,
+      presets.map((info) => info.name)
+    );
+  }
+
+  setPrinterPreflight(
+    preflight:
+      | PrinterPreflightDiagnostics
+      | ((printer: PrinterConfig) => PrinterPreflightDiagnostics | Promise<PrinterPreflightDiagnostics>)
+      | null
+  ): void {
+    this.printerPreflightProvider = preflight;
   }
 
   setPrinterStatus(
@@ -670,6 +710,149 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
 
   async listMacOsPrintPresets(cupsQueue: string): Promise<string[]> {
     return [...(this.macOsPrintPresets.get(cupsQueue) ?? [])];
+  }
+
+  async listMacOsPrintPresetsWithAuth(cupsQueue: string): Promise<MacOsPresetInfo[]> {
+    const explicit = this.macOsPrintPresetsWithAuth.get(cupsQueue);
+    if (explicit) {
+      return explicit.map((info) => ({
+        name: info.name,
+        auth: {
+          ...info.auth,
+          fixHints: [...(info.auth.fixHints ?? [])],
+          detectedAuthKeys: [...(info.auth.detectedAuthKeys ?? [])],
+        },
+      }));
+    }
+    const names = this.macOsPrintPresets.get(cupsQueue) ?? [];
+    return names.map((name) => ({
+      name,
+      auth: {
+        presetName: name,
+        status: 'ready',
+        summary: 'User Auth & ID&Print ready',
+        fixHints: [],
+        hasUserAuth: true,
+        hasAccountTrack: false,
+        hasNameServerAuth: false,
+        outputMethod: 'AuthPrint',
+        hasPrivateUserName: true,
+        hasUserKey: true,
+        detectedAuthKeys: ['KMAuthentication', 'UserType', 'UserName', 'UserKey', 'OutputMethod'],
+      },
+    }));
+  }
+
+  async inspectPrinterPreflight(printer: PrinterConfig): Promise<PrinterPreflightDiagnostics> {
+    if (typeof this.printerPreflightProvider === 'function') {
+      return await this.printerPreflightProvider(printer);
+    }
+    if (this.printerPreflightProvider) {
+      return {
+        auth: {
+          ...this.printerPreflightProvider.auth,
+          fixHints: [...(this.printerPreflightProvider.auth.fixHints ?? [])],
+          detectedAuthKeys: [...(this.printerPreflightProvider.auth.detectedAuthKeys ?? [])],
+        },
+        cupsQueue: this.printerPreflightProvider.cupsQueue
+          ? {
+              ...this.printerPreflightProvider.cupsQueue,
+              blockingErrors: [...(this.printerPreflightProvider.cupsQueue.blockingErrors ?? [])],
+              fixHints: [...(this.printerPreflightProvider.cupsQueue.fixHints ?? [])],
+            }
+          : null,
+      };
+    }
+
+    if (printer.driverDialect !== 'konicaMinoltaC458') {
+      return {
+        auth: {
+          presetName: printer.macosPresetName ?? null,
+          status: 'notRequired',
+          summary: 'Standard CUPS printer — macOS auth preset not required.',
+          fixHints: [],
+          hasUserAuth: false,
+          hasAccountTrack: false,
+          hasNameServerAuth: false,
+          outputMethod: null,
+          hasPrivateUserName: false,
+          hasUserKey: false,
+          detectedAuthKeys: [],
+        },
+        cupsQueue: null,
+      };
+    }
+
+    const presetName = printer.macosPresetName?.trim() || null;
+    if (!presetName) {
+      return {
+        auth: {
+          presetName: null,
+          status: 'missingPreset',
+          summary:
+            'No macOS Driver Auth Setup preset is selected for this Konica Minolta C458. School copiers requiring User Authentication or ID&Print silently discard unauthenticated jobs without returning an error.',
+          fixHints: [
+            'Open Printer Settings and select a saved macOS Print Preset that has User Authentication / ID&Print enabled.',
+          ],
+          hasUserAuth: false,
+          hasAccountTrack: false,
+          hasNameServerAuth: false,
+          outputMethod: null,
+          hasPrivateUserName: false,
+          hasUserKey: false,
+          detectedAuthKeys: [],
+        },
+        cupsQueue: null,
+      };
+    }
+
+    const explicitList = this.macOsPrintPresetsWithAuth.get(printer.cupsQueue);
+    if (explicitList) {
+      const matched = explicitList.find((p) => p.name === presetName);
+      if (matched) {
+        return {
+          auth: {
+            ...matched.auth,
+            fixHints: [...(matched.auth.fixHints ?? [])],
+            detectedAuthKeys: [...(matched.auth.detectedAuthKeys ?? [])],
+          },
+          cupsQueue: null,
+        };
+      }
+      return {
+        auth: {
+          presetName,
+          status: 'presetNotFound',
+          summary: `macOS print preset '${presetName}' was not found for printer queue '${printer.cupsQueue}'.`,
+          fixHints: ['Open Printer Settings and pick a saved macOS Print Preset for this printer.'],
+          hasUserAuth: false,
+          hasAccountTrack: false,
+          hasNameServerAuth: false,
+          outputMethod: null,
+          hasPrivateUserName: false,
+          hasUserKey: false,
+          detectedAuthKeys: [],
+        },
+        cupsQueue: null,
+      };
+    }
+
+    return {
+      auth: {
+        presetName,
+        status: 'ready',
+        summary: 'User Auth & ID&Print ready',
+        fixHints: [],
+        hasUserAuth: true,
+        hasAccountTrack: false,
+        hasNameServerAuth: false,
+        outputMethod: 'AuthPrint',
+        hasPrivateUserName: true,
+        hasUserKey: true,
+        detectedAuthKeys: ['KMAuthentication', 'UserType', 'UserName', 'UserKey', 'OutputMethod'],
+      },
+      cupsQueue: null,
+    };
   }
 
   async getPrinterStatus(printer: PrinterConfig): Promise<PrinterStatus> {

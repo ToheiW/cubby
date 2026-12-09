@@ -1,5 +1,13 @@
 import { getContext, setContext } from 'svelte';
-import type { ResolvePrintBatchInput, Theme } from '$lib/types';
+import type {
+  ColorMode,
+  DuplexMode,
+  PaperSize,
+  PaperSource,
+  ResolvePrintBatchInput,
+  ScalingMode,
+  Theme,
+} from '$lib/types';
 
 export interface NewTextAssetContext {
   themeIds: string[];
@@ -10,11 +18,25 @@ export interface NewTextAssetContext {
   groupTitle?: string | null;
 }
 
+export interface PrintProfileDraftSeed {
+  name?: string;
+  paperSize: PaperSize;
+  paperSource: PaperSource;
+  copies: number;
+  colorMode: ColorMode;
+  duplexMode: DuplexMode;
+  scalingMode: ScalingMode;
+}
+
+export interface OpenSettingsOptions {
+  initialProfileDraft?: PrintProfileDraftSeed | null;
+}
+
 export interface ShellModals {
   openCreateTheme(): void;
   openEditTheme(theme: Theme): void;
   openNewTextAsset(context: NewTextAssetContext): void;
-  openSettings(initialTab?: 'printProfiles' | 'printers'): void;
+  openSettings(initialTab?: 'printProfiles' | 'printers', options?: OpenSettingsOptions): void;
   openPrintBatch(input: ResolvePrintBatchInput): void;
 }
 

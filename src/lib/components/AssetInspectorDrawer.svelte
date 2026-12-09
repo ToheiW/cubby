@@ -37,6 +37,7 @@
   } from '$lib/utils/assetDisplay';
   import { formatBytes } from '$lib/utils/format';
   import { focusTrap } from '$lib/utils/focusTrap';
+  import { isPrintableAssetKind } from '$lib/utils/printSettingsFormat';
   import { createSaveFeedback } from '$lib/utils/saveFeedback.svelte';
   import AssetPrintSettingsSection from './AssetPrintSettingsSection.svelte';
   import AssetShareActions from './AssetShareActions.svelte';
@@ -65,6 +66,7 @@
   let drawerEl = $state<HTMLDivElement | null>(null);
   let titleInputRef: AutosaveTitle | null = $state(null);
   let notesEditorRef: NotesEditor | null = $state(null);
+  let printSettingsRef: AssetPrintSettingsSection | null = $state(null);
 
   // File preview state (PDF & cover action)
   let currentPage = $state(1);
@@ -99,6 +101,7 @@
   );
   const displayName = $derived(asset.title || asset.filename || 'Asset');
   const isVisual = $derived(isVisualAssetKind(asset.kind));
+  const isPrintableKind = $derived(isPrintableAssetKind(asset.kind));
   const officeMeta = $derived(getOfficeFormatMeta(asset));
   const assetKind = $derived(asset.kind);
   const assetIsMissing = $derived(asset.isMissing);
@@ -260,21 +263,28 @@
     quickLookActive = opened;
   }
 
-  function handleClose() {
+  async function handleClose() {
     titleInputRef?.flush();
     notesEditorRef?.flush();
+    if (printSettingsRef?.hasPendingChanges()) {
+      await printSettingsRef.flush();
+    }
     inspector.close();
   }
 
-  function handleBackToParentGroup() {
+  async function handleBackToParentGroup() {
     titleInputRef?.flush();
     notesEditorRef?.flush();
+    if (printSettingsRef?.hasPendingChanges()) {
+      await printSettingsRef.flush();
+    }
     void inspector.backToParentGroup();
   }
 
   async function handleConfirmDelete() {
     titleInputRef?.cancelPending();
     notesEditorRef?.cancelPending();
+    printSettingsRef?.cancelPending();
     quickLookActive = false;
     closedQuickLookForExit = true;
     await vaultStore.closeAssetQuickLook();
@@ -290,9 +300,15 @@
     if (deleteDialogOpen) {
       return;
     }
+    const hasOtherOpenModal = Array.from(
+      document.querySelectorAll('[role="dialog"][aria-modal="true"]')
+    ).some((el) => el !== drawerEl);
+    if (hasOtherOpenModal) {
+      return;
+    }
     if (event.key === 'Escape') {
       event.preventDefault();
-      handleClose();
+      void handleClose();
     } else if (
       shouldTriggerInspectorQuickLookSpace(event, {
         asset,
@@ -636,16 +652,24 @@
             </div>
 
             <div class="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                data-testid="print-asset-btn"
-                aria-label="Print {asset.title}"
-                onclick={() => shellModals?.openPrintBatch({ kind: 'asset', assetId: asset.id })}
-                class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 hover:text-slate-900"
-              >
-                <Printer class="h-3.5 w-3.5" />
-                <span>Print</span>
-              </button>
+              {#if isPrintableKind}
+                <button
+                  type="button"
+                  data-testid="print-asset-btn"
+                  disabled={asset.isMissing}
+                  aria-label="Print {asset.title}"
+                  onclick={async () => {
+                    if (printSettingsRef?.hasPendingChanges()) {
+                      await printSettingsRef.flush();
+                    }
+                    shellModals?.openPrintBatch({ kind: 'asset', assetId: asset.id });
+                  }}
+                  class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Printer class="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Print</span>
+                </button>
+              {/if}
               <AssetShareActions target={{ kind: 'asset', asset }} variant="labeled" />
               <button
                 type="button"
@@ -734,8 +758,14 @@
         {/if}
       </section>
 
-      <!-- Print Settings -->
-      <AssetPrintSettingsSection {asset} />
+      <!-- Print Settings (printable Assets only: PDF, image, Office) -->
+      {#if isPrintableKind}
+        <AssetPrintSettingsSection
+          bind:this={printSettingsRef}
+          {asset}
+          pdfPageCount={asset.kind === 'pdf' && totalPages > 0 ? totalPages : null}
+        />
+      {/if}
 
       <!-- Used in Lessons -->
       <section aria-labelledby="inspector-lessons-heading" class="border-t border-slate-100 pt-4">

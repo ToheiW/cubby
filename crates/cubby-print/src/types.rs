@@ -42,8 +42,8 @@ pub enum PaperSource {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum ColorMode {
-    #[default]
     Grayscale,
+    #[default]
     Color,
 }
 
@@ -107,7 +107,7 @@ impl Default for PrintSettings {
             paper_size: PaperSize::A4,
             paper_source: PaperSource::Auto,
             copies: 1,
-            color_mode: ColorMode::Grayscale,
+            color_mode: ColorMode::Color,
             duplex_mode: DuplexMode::OneSided,
             page_range: None,
             scaling_mode: ScalingMode::ActualSize,
@@ -362,6 +362,131 @@ impl PrinterStatus {
     }
 }
 
+/// Status classification of a printer's macOS Print Preset authentication setup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub enum PresetAuthStatus {
+    /// Driver dialect does not require a Konica Minolta authentication preset.
+    NotRequired,
+    /// Active Konica Minolta authentication / secure output settings were verified.
+    Ready,
+    /// No macOS print preset is selected on a Konica Minolta C458 printer.
+    MissingPreset,
+    /// The configured macOS print preset name was not found for this queue.
+    PresetNotFound,
+    /// The preset exists, but contains no Konica Minolta auth/output keys (e.g. a layout-only preset).
+    NoAuthSettings,
+    /// Konica Minolta auth keys exist in the preset, but all auth & secure output modes are disabled.
+    AuthDisabled,
+    /// Auth is partially enabled, but required credentials or options are missing or conflicting.
+    IncompleteCredentials,
+}
+
+/// Safe, secret-free diagnostic report for a printer's or preset's authentication settings.
+///
+/// Never includes encrypted credentials (`UserKey`, `SectionKey`, `SecureKey`, etc.).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct PresetAuthInspection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_name: Option<String>,
+    pub status: PresetAuthStatus,
+    pub summary: String,
+    #[serde(default)]
+    pub fix_hints: Vec<String>,
+    pub has_user_auth: bool,
+    pub has_account_track: bool,
+    pub has_name_server_auth: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_method: Option<String>,
+    pub has_private_user_name: bool,
+    pub has_user_key: bool,
+    #[serde(default)]
+    pub detected_auth_keys: Vec<String>,
+}
+
+impl PresetAuthInspection {
+    /// Returns true when printing is ready (either valid active auth or auth not required).
+    pub fn is_ready(&self) -> bool {
+        matches!(
+            self.status,
+            PresetAuthStatus::Ready | PresetAuthStatus::NotRequired
+        )
+    }
+
+    /// Returns true when a configured preset is missing, empty of auth keys, disabled, or incomplete.
+    pub fn is_hard_error(&self) -> bool {
+        matches!(
+            self.status,
+            PresetAuthStatus::PresetNotFound
+                | PresetAuthStatus::NoAuthSettings
+                | PresetAuthStatus::AuthDisabled
+                | PresetAuthStatus::IncompleteCredentials
+        )
+    }
+
+    /// Returns true if any auth issue was detected (hard error or missing C458 preset).
+    pub fn has_problem(&self) -> bool {
+        !self.is_ready()
+    }
+}
+
+/// A saved macOS Print Preset paired with its Konica Minolta authentication inspection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct MacOsPresetInfo {
+    pub name: String,
+    pub auth: PresetAuthInspection,
+}
+
+/// Local macOS CUPS queue health checked via `lpstat -p` and `lpstat -a`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct CupsQueueState {
+    pub queue_name: String,
+    pub exists: bool,
+    pub enabled: bool,
+    pub accepting_requests: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_detail: Option<String>,
+    #[serde(default)]
+    pub blocking_errors: Vec<String>,
+    #[serde(default)]
+    pub fix_hints: Vec<String>,
+}
+
+impl CupsQueueState {
+    /// Returns true if the local CUPS queue has any blocking issue (missing, disabled/paused, or rejecting).
+    pub fn is_blocked(&self) -> bool {
+        !self.blocking_errors.is_empty()
+    }
+}
+
+/// Combined fast local preflight diagnostics (preset auth + local CUPS queue state).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct PrinterPreflightDiagnostics {
+    pub auth: PresetAuthInspection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cups_queue: Option<CupsQueueState>,
+}
+
+impl PrinterPreflightDiagnostics {
+    /// Returns true if any blocking auth or local CUPS queue issue is detected.
+    pub fn is_blocked(&self) -> bool {
+        self.auth.has_problem()
+            || self
+                .cups_queue
+                .as_ref()
+                .is_some_and(CupsQueueState::is_blocked)
+    }
+}
+
 /// Input item requested for batch preparation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -423,7 +548,63 @@ pub struct BatchPlan {
     pub total_estimated_sheets: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub printer_status: Option<PrinterStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_inspection: Option<PresetAuthInspection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cups_queue_state: Option<CupsQueueState>,
     pub preflight_blocked: bool,
+}
+
+impl BatchPlan {
+    /// Collects all human-readable blocking preflight reasons across IPP telemetry,
+    /// local CUPS queue health, and Konica Minolta authentication preset checks.
+    pub fn preflight_blocking_reasons(&self) -> Vec<String> {
+        let mut reasons = Vec::new();
+        if let Some(ref status) = self.printer_status {
+            for err in &status.blocking_errors {
+                if !err.trim().is_empty() && !reasons.contains(err) {
+                    reasons.push(err.clone());
+                }
+            }
+        }
+        if let Some(ref queue) = self.cups_queue_state {
+            for err in &queue.blocking_errors {
+                if !err.trim().is_empty() && !reasons.contains(err) {
+                    reasons.push(err.clone());
+                }
+            }
+        }
+        if let Some(ref auth) = self.auth_inspection {
+            if auth.has_problem() && !auth.summary.trim().is_empty() {
+                if !reasons.contains(&auth.summary) {
+                    reasons.push(auth.summary.clone());
+                }
+            }
+        }
+        reasons
+    }
+
+    /// Collects all actionable fix hints associated with blocking preflight diagnostics.
+    pub fn preflight_fix_hints(&self) -> Vec<String> {
+        let mut hints = Vec::new();
+        if let Some(ref queue) = self.cups_queue_state {
+            for hint in &queue.fix_hints {
+                if !hint.trim().is_empty() && !hints.contains(hint) {
+                    hints.push(hint.clone());
+                }
+            }
+        }
+        if let Some(ref auth) = self.auth_inspection {
+            if auth.has_problem() {
+                for hint in &auth.fix_hints {
+                    if !hint.trim().is_empty() && !hints.contains(hint) {
+                        hints.push(hint.clone());
+                    }
+                }
+            }
+        }
+        hints
+    }
 }
 
 /// Per-item outcome status after Phase 2 (`submit_batch`).
@@ -496,6 +677,8 @@ impl BatchSubmitReport {
             skipped_items: Vec::new(),
             total_estimated_sheets,
             printer_status: original_plan.printer_status.clone(),
+            auth_inspection: original_plan.auth_inspection.clone(),
+            cups_queue_state: original_plan.cups_queue_state.clone(),
             preflight_blocked: original_plan.preflight_blocked,
         })
     }
