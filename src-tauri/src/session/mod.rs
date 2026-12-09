@@ -116,6 +116,9 @@ impl VaultSession {
             VaultQuery::GetTimetableLibraryItems { input } => self
                 .with_vault(|vault| vault.get_timetable_library_items(input))
                 .map(|data| VaultQueryReply::GetTimetableLibraryItems { data }),
+            VaultQuery::ListPrintProfiles => self
+                .with_vault(|vault| vault.list_print_profiles())
+                .map(|data| VaultQueryReply::ListPrintProfiles { data }),
         }
     }
 
@@ -347,6 +350,19 @@ impl VaultSession {
             VaultMutation::ExportTimetableWeekBundle { week_start_date } => self
                 .export_timetable_week_bundle(&week_start_date)
                 .map(|data| VaultMutationReply::ExportTimetableWeekBundle { data }),
+
+            VaultMutation::CreatePrintProfile { input } => self
+                .with_vault(|vault| vault.create_print_profile(input))
+                .map(|data| VaultMutationReply::CreatePrintProfile { data }),
+            VaultMutation::UpdatePrintProfile { input } => self
+                .with_vault(|vault| vault.update_print_profile(input))
+                .map(|data| VaultMutationReply::UpdatePrintProfile { data }),
+            VaultMutation::DeletePrintProfile { id } => self
+                .with_vault(|vault| vault.delete_print_profile(&id))
+                .map(|data| VaultMutationReply::DeletePrintProfile { data }),
+            VaultMutation::UpdateAssetPrintSettings { input } => self
+                .with_vault(|vault| vault.update_asset_print_settings(input))
+                .map(|data| VaultMutationReply::UpdateAssetPrintSettings { data }),
         }
     }
 

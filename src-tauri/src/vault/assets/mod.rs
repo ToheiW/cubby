@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use chrono::Utc;
+use cubby_print::{PrintSettings, PrintSettingsPatch};
 use rusqlite::{
     params, params_from_iter,
     types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Value, ValueRef},
@@ -21,6 +22,9 @@ use crate::vault::invariants::{
     SQLITE_IN_CHUNK_SIZE,
 };
 use crate::vault::lessons::{dedup_ids, escape_like_pattern};
+use crate::vault::print_profiles::{
+    parse_print_overrides_json, resolve_asset_effective_print_settings,
+};
 use crate::vault::tags::{prune_orphan_tags, upsert_tag_in_tx};
 use crate::vault::{LessonDetail, LessonSummary, NavSelection, Tag, Vault, VaultError};
 
@@ -150,6 +154,9 @@ pub struct Asset {
     pub theme_ids: Vec<String>,
     pub tags: Vec<Tag>,
     pub lesson_ids: Vec<String>,
+    pub print_profile_id: Option<String>,
+    pub print_overrides: Option<PrintSettingsPatch>,
+    pub effective_print_settings: PrintSettings,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -250,6 +257,8 @@ pub(super) struct AssetBaseRow {
     pub mime_type: String,
     pub kind: AssetKind,
     pub size_bytes: i64,
+    pub print_profile_id: Option<String>,
+    pub print_overrides_json: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -266,8 +275,10 @@ impl AssetBaseRow {
             mime_type: row.get(6)?,
             kind: row.get(7)?,
             size_bytes: row.get(8)?,
-            created_at: row.get(9)?,
-            updated_at: row.get(10)?,
+            print_profile_id: row.get(9)?,
+            print_overrides_json: row.get(10)?,
+            created_at: row.get(11)?,
+            updated_at: row.get(12)?,
         })
     }
 }
@@ -398,6 +409,13 @@ impl Vault {
             }
         }
 
+        let has_profile_links = base_rows.iter().any(|row| row.print_profile_id.is_some());
+        let print_profiles_by_id = if has_profile_links {
+            self.load_print_profiles_map()?
+        } else {
+            HashMap::new()
+        };
+
         let mut assets = Vec::with_capacity(base_rows.len());
         for base in base_rows {
             let mut size_bytes = base.size_bytes;
@@ -425,6 +443,17 @@ impl Vault {
                 .get(&base.id)
                 .cloned()
                 .unwrap_or_default();
+            let print_overrides =
+                parse_print_overrides_json(base.print_overrides_json.as_deref())?;
+            let linked_profile = base
+                .print_profile_id
+                .as_deref()
+                .and_then(|pid| print_profiles_by_id.get(pid));
+            let effective_print_settings = resolve_asset_effective_print_settings(
+                base.kind,
+                linked_profile,
+                print_overrides.as_ref(),
+            );
 
             assets.push(Asset {
                 id: base.id,
@@ -440,6 +469,9 @@ impl Vault {
                 theme_ids,
                 tags,
                 lesson_ids,
+                print_profile_id: base.print_profile_id,
+                print_overrides,
+                effective_print_settings,
                 created_at: base.created_at,
                 updated_at: base.updated_at,
             });
@@ -462,7 +494,8 @@ impl Vault {
             let placeholders = sql_placeholders(chunk.len());
             let sql = format!(
                 "SELECT id, group_id, title, notes_markdown, filename, relative_path,
-                        mime_type, kind, size_bytes, created_at, updated_at
+                        mime_type, kind, size_bytes, print_profile_id, print_overrides_json,
+                        created_at, updated_at
                  FROM assets
                  WHERE id IN ({placeholders})"
             );
@@ -670,7 +703,8 @@ impl Vault {
     pub fn list_assets(&self, input: ListAssetsInput) -> Result<Vec<Asset>, VaultError> {
         let mut sql = String::from(
             "SELECT a.id, a.group_id, a.title, a.notes_markdown, a.filename, a.relative_path,
-                    a.mime_type, a.kind, a.size_bytes, a.created_at, a.updated_at
+                    a.mime_type, a.kind, a.size_bytes, a.print_profile_id, a.print_overrides_json,
+                    a.created_at, a.updated_at
              FROM assets a",
         );
         let mut conditions: Vec<String> = vec!["a.group_id IS NULL".to_string()];
@@ -852,7 +886,8 @@ impl Vault {
             let sql = format!(
                 "SELECT la.lesson_id,
                         a.id, a.group_id, a.title, a.notes_markdown, a.filename, a.relative_path,
-                        a.mime_type, a.kind, a.size_bytes, a.created_at, a.updated_at
+                        a.mime_type, a.kind, a.size_bytes, a.print_profile_id, a.print_overrides_json,
+                        a.created_at, a.updated_at
                  FROM lesson_assets la
                  INNER JOIN assets a ON a.id = la.asset_id
                  WHERE la.lesson_id IN ({placeholders})
@@ -871,8 +906,10 @@ impl Vault {
                     mime_type: row.get(7)?,
                     kind: row.get(8)?,
                     size_bytes: row.get(9)?,
-                    created_at: row.get(10)?,
-                    updated_at: row.get(11)?,
+                    print_profile_id: row.get(10)?,
+                    print_overrides_json: row.get(11)?,
+                    created_at: row.get(12)?,
+                    updated_at: row.get(13)?,
                 };
                 Ok((lesson_id, base))
             })?;
@@ -897,7 +934,8 @@ impl Vault {
             .conn
             .query_row(
                 "SELECT id, group_id, title, notes_markdown, filename, relative_path,
-                        mime_type, kind, size_bytes, created_at, updated_at
+                        mime_type, kind, size_bytes, print_profile_id, print_overrides_json,
+                        created_at, updated_at
                  FROM assets
                  WHERE id = ?1",
                 params![asset_id],

@@ -14,6 +14,7 @@ export interface ShellModals {
   openCreateTheme(): void;
   openEditTheme(theme: Theme): void;
   openNewTextAsset(context: NewTextAssetContext): void;
+  openSettings(initialTab?: 'printProfiles'): void;
 }
 
 const SHELL_MODALS_KEY = Symbol('lesson-vault:shell-modals');

@@ -36,6 +36,7 @@
   import { formatBytes } from '$lib/utils/format';
   import { focusTrap } from '$lib/utils/focusTrap';
   import { createSaveFeedback } from '$lib/utils/saveFeedback.svelte';
+  import AssetPrintSettingsSection from './AssetPrintSettingsSection.svelte';
   import AssetShareActions from './AssetShareActions.svelte';
   import AutosaveTitle from './AutosaveTitle.svelte';
   import DeleteAssetDialog from './DeleteAssetDialog.svelte';
@@ -719,6 +720,9 @@
           />
         {/if}
       </section>
+
+      <!-- Print Settings -->
+      <AssetPrintSettingsSection {asset} />
 
       <!-- Used in Lessons -->
       <section aria-labelledby="inspector-lessons-heading" class="border-t border-slate-100 pt-4">

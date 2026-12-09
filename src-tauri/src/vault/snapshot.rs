@@ -6,8 +6,8 @@ use specta::Type;
 use crate::vault::bundle::estimate_bundle_size_for_lessons;
 use crate::vault::{
     Asset, AssetFilterKind, AssetGroup, AssetLibraryItem, BundleSizeEstimate, InboxItem,
-    LessonDetail, LessonSummary, ListAssetsInput, ListLessonsInput, NavSelection, Tag, Theme,
-    TimetableSnapshot, Vault, VaultError, VaultInfo,
+    LessonDetail, LessonSummary, ListAssetsInput, ListLessonsInput, NavSelection, PrintProfile,
+    Tag, Theme, TimetableSnapshot, Vault, VaultError, VaultInfo,
 };
 
 fn default_true() -> bool {
@@ -80,6 +80,7 @@ pub struct VaultSnapshot {
     pub bundle_items: Vec<LessonSummary>,
     pub bundle_estimate: BundleSizeEstimate,
     pub inbox_items: Vec<InboxItem>,
+    pub print_profiles: Vec<PrintProfile>,
     pub timetable: Option<TimetableSnapshot>,
 }
 
@@ -134,6 +135,7 @@ impl Vault {
         let vault_info = self.info_with_inbox_count(inbox_items.len())?;
         let themes = self.list_themes()?;
         let tags = self.list_tags()?;
+        let print_profiles = self.list_print_profiles()?;
 
         let theme_ids: HashSet<&str> = themes.iter().map(|t| t.id.as_str()).collect();
         let tag_ids: HashSet<&str> = tags.iter().map(|t| t.id.as_str()).collect();
@@ -243,6 +245,7 @@ impl Vault {
             bundle_items,
             bundle_estimate,
             inbox_items,
+            print_profiles,
             timetable,
         })
     }

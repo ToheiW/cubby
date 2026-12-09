@@ -15,6 +15,7 @@
   import LessonDetail from './LessonDetail.svelte';
   import LessonsCanvas from './LessonsCanvas.svelte';
   import NewTextAssetModal from './NewTextAssetModal.svelte';
+  import SettingsModal, { type SettingsTab } from './SettingsModal.svelte';
   import ThemeModal from './ThemeModal.svelte';
   import TimetableWorkspace from './TimetableWorkspace.svelte';
   import VaultSidebar from './VaultSidebar.svelte';
@@ -31,6 +32,7 @@
   let themeModalMode = $state<'create' | 'edit' | null>(null);
   let editingTheme = $state<Theme | null>(null);
   let newTextAssetContext = $state<NewTextAssetContext | null>(null);
+  let settingsTab = $state<SettingsTab | null>(null);
 
   function openCreateThemeModal() {
     editingTheme = null;
@@ -51,10 +53,15 @@
     newTextAssetContext = context;
   }
 
+  function openSettingsModal(initialTab: SettingsTab = 'printProfiles') {
+    settingsTab = initialTab;
+  }
+
   setShellModals({
     openCreateTheme: openCreateThemeModal,
     openEditTheme: openEditThemeModal,
     openNewTextAsset: openNewTextAssetModal,
+    openSettings: openSettingsModal,
   });
 
   async function handleThemeModalSubmit(values: { name: string; icon: string; color: string }) {
@@ -157,6 +164,10 @@
     onSubmit={(input) => vaultStore.createTextAsset(input)}
     onClose={() => (newTextAssetContext = null)}
   />
+{/if}
+
+{#if settingsTab}
+  <SettingsModal initialTab={settingsTab} onClose={() => (settingsTab = null)} />
 {/if}
 
 <ImportFeedbackToasts />

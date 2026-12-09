@@ -6,6 +6,7 @@ mod inbox;
 mod invariants;
 mod lessons;
 mod migrations;
+mod print_profiles;
 mod props;
 mod snapshot;
 mod tags;
@@ -43,6 +44,10 @@ pub use inbox::{
 pub use lessons::{
     CreateLessonFromAssetsInput, CreateLessonInput, LessonDetail, LessonSummary, ListLessonsInput,
     UpdateLessonInput,
+};
+pub use print_profiles::{
+    resolve_asset_effective_print_settings, CreatePrintProfileInput, PrintProfile,
+    UpdateAssetPrintSettingsInput, UpdatePrintProfileInput,
 };
 pub use props::PropItem;
 pub use snapshot::{AssetPickerInput, AssetPickerResult, VaultSnapshot, VaultSnapshotInput};
@@ -966,7 +971,7 @@ mod tests {
         }
 
         let vault = Vault::open(&vault_root).expect("open and migrate v4 -> v5");
-        assert_eq!(vault.migration_version().expect("version"), 5);
+        assert!(vault.migration_version().expect("version") >= 5);
         assert!(vault.foreign_keys_enabled().expect("fk enabled"));
 
         // All pre-existing entities and Inbox remain completely intact

@@ -4,14 +4,15 @@ use specta::Type;
 use crate::vault::{
     AddTimetableSlotItemInput, AddTimetableUnscheduledItemInput, AddToInboxInput, Asset,
     AssetGroup, BulkUpdateAssetMetadataInput, BundleExportResult, CreateAssetGroupInput,
-    CreateLessonFromAssetsInput, CreateLessonInput, CreateTextAssetInput, CreateThemeInput,
-    FileInboxItemsInput, FileInboxItemsResult, HideTimetableWeekRowInput, ImportAssetsResult,
-    ImportFileAssetsInput, InboxIntakeResult, LessonDetail, LessonSummary, ListAssetsInput,
-    ListLessonsInput, MoveTimetableItemInput, PropItem, ReorderTimetableWeekRowsInput,
-    RestoreTimetableWeekRowInput, SaveScheduleTemplateInput, ScheduleTemplate,
-    SetTimetableDayOffInput, SetTimetableWeekNoteInput, Theme, TimetableLibraryInput,
-    TimetableLibraryResult, TimetableWeek, ToggleTimetableExtraDayInput, UpdateAssetGroupInput,
-    UpdateAssetInput, UpdateLessonInput, UpdateThemeInput, UpdateTimetableSlotInput,
+    CreateLessonFromAssetsInput, CreateLessonInput, CreatePrintProfileInput, CreateTextAssetInput,
+    CreateThemeInput, FileInboxItemsInput, FileInboxItemsResult, HideTimetableWeekRowInput,
+    ImportAssetsResult, ImportFileAssetsInput, InboxIntakeResult, LessonDetail, LessonSummary,
+    ListAssetsInput, ListLessonsInput, MoveTimetableItemInput, PrintProfile, PropItem,
+    ReorderTimetableWeekRowsInput, RestoreTimetableWeekRowInput, SaveScheduleTemplateInput,
+    ScheduleTemplate, SetTimetableDayOffInput, SetTimetableWeekNoteInput, Theme,
+    TimetableLibraryInput, TimetableLibraryResult, TimetableWeek, ToggleTimetableExtraDayInput,
+    UpdateAssetGroupInput, UpdateAssetInput, UpdateAssetPrintSettingsInput, UpdateLessonInput,
+    UpdatePrintProfileInput, UpdateThemeInput, UpdateTimetableSlotInput,
     UpsertTimetableWeekRowInput, VaultInfo,
 };
 pub use crate::vault::{
@@ -129,6 +130,7 @@ pub enum VaultQuery {
         #[specta(optional)]
         input: TimetableLibraryInput,
     },
+    ListPrintProfiles,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -161,6 +163,10 @@ pub enum VaultQueryReply {
     #[serde(rename_all = "camelCase")]
     GetTimetableLibraryItems {
         data: TimetableLibraryResult,
+    },
+    #[serde(rename_all = "camelCase")]
+    ListPrintProfiles {
+        data: Vec<PrintProfile>,
     },
 }
 
@@ -452,6 +458,24 @@ pub enum VaultMutation {
     ExportTimetableWeekBundle {
         week_start_date: String,
     },
+
+    // Print Profiles & Asset Print Settings (4)
+    #[serde(rename_all = "camelCase")]
+    CreatePrintProfile {
+        input: CreatePrintProfileInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdatePrintProfile {
+        input: UpdatePrintProfileInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeletePrintProfile {
+        id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateAssetPrintSettings {
+        input: UpdateAssetPrintSettingsInput,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -713,5 +737,23 @@ pub enum VaultMutationReply {
     #[serde(rename_all = "camelCase")]
     ExportTimetableWeekBundle {
         data: BundleExportResult,
+    },
+
+    // Print Profiles & Asset Print Settings (4)
+    #[serde(rename_all = "camelCase")]
+    CreatePrintProfile {
+        data: PrintProfile,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdatePrintProfile {
+        data: PrintProfile,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeletePrintProfile {
+        data: (),
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateAssetPrintSettings {
+        data: Asset,
     },
 }

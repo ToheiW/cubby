@@ -10,6 +10,7 @@
     Layers,
     Pencil,
     Plus,
+    Settings,
     Trash2,
   } from 'lucide-svelte';
   import { useVaultStore } from '$lib/context/appContext';
@@ -278,6 +279,19 @@
       {/if}
     </div>
   </nav>
+
+  <!-- Sidebar footer: Settings -->
+  <div class="border-t border-white/10 p-2.5">
+    <button
+      type="button"
+      data-testid="sidebar-settings-button"
+      onclick={() => shellModals.openSettings('printProfiles')}
+      class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-slate-300 transition hover:bg-white/5 hover:text-white"
+    >
+      <Settings class="h-4 w-4 shrink-0 text-slate-400" />
+      <span>Settings</span>
+    </button>
+  </div>
 </aside>
 
 {#if deletingTheme}

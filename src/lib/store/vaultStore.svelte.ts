@@ -31,6 +31,7 @@ import type {
   AssetPickerResult,
   CreateTextAssetInput,
   CreateThemeInput,
+  CreatePrintProfileInput,
   FileInboxItemsInput,
   FileInboxItemsResult,
   InboxFilterKind,
@@ -39,10 +40,13 @@ import type {
   LessonDetail,
   LessonSummary,
   NavSelection,
+  PrintProfile,
   PropItem,
   Tag,
   Theme,
+  UpdateAssetPrintSettingsInput,
   UpdateLessonInput,
+  UpdatePrintProfileInput,
   UpdateThemeInput,
   VaultInfo,
   VaultSnapshotInput,
@@ -70,6 +74,7 @@ export class VaultStore {
   activeTab = $state<VaultTab>('assets');
   viewMode = $state<ViewMode>('grid');
   themes = $state<Theme[]>([]);
+  printProfiles = $state<PrintProfile[]>([]);
   tags = $state<Tag[]>([]);
   scopedAssetTags = $state<Tag[]>([]);
   activeTagId = $state<string | null>(null);
@@ -271,6 +276,11 @@ export class VaultStore {
         this.assetFilterTagIds = snapshot.effectiveAssetFilterTagIds;
       }
       this.themes = reconcileListByKey(this.themes, snapshot.themes, (t) => t.id);
+      this.printProfiles = reconcileListByKey(
+        this.printProfiles,
+        snapshot.printProfiles,
+        (p) => p.id
+      );
       this.tags = reconcileListByKey(this.tags, snapshot.tags, (t) => t.id);
       this.scopedAssetTags = reconcileListByKey(
         this.scopedAssetTags,
@@ -486,6 +496,7 @@ export class VaultStore {
     this.navSelection = { kind: 'all' };
     this.activeTab = 'assets';
     this.themes = [];
+    this.printProfiles = [];
     this.tags = [];
     this.scopedAssetTags = [];
     this.activeTagId = null;
@@ -1037,6 +1048,54 @@ export class VaultStore {
     } catch (err) {
       this.errorMessage = formatError(err);
       return false;
+    }
+  }
+
+  async createPrintProfile(input: CreatePrintProfileInput): Promise<PrintProfile | null> {
+    this.errorMessage = null;
+    try {
+      const created = await this.vault.mutate({ op: 'createPrintProfile', input });
+      await this.syncSnapshot();
+      return created;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return null;
+    }
+  }
+
+  async updatePrintProfile(input: UpdatePrintProfileInput): Promise<PrintProfile | null> {
+    this.errorMessage = null;
+    try {
+      const updated = await this.vault.mutate({ op: 'updatePrintProfile', input });
+      await this.syncSnapshot();
+      return updated;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return null;
+    }
+  }
+
+  async deletePrintProfile(id: string): Promise<boolean> {
+    this.errorMessage = null;
+    try {
+      await this.vault.mutate({ op: 'deletePrintProfile', id });
+      await this.syncSnapshot();
+      return true;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return false;
+    }
+  }
+
+  async updateAssetPrintSettings(input: UpdateAssetPrintSettingsInput): Promise<Asset | null> {
+    this.errorMessage = null;
+    try {
+      const updated = await this.vault.mutate({ op: 'updateAssetPrintSettings', input });
+      await this.syncSnapshot();
+      return updated;
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return null;
     }
   }
 

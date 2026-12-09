@@ -6,6 +6,7 @@ import type {
   LessonSummary,
   UpdateAssetGroupInput,
   UpdateAssetInput,
+  UpdateAssetPrintSettingsInput,
 } from '$lib/types';
 
 export interface AssetInspectorDeps {
@@ -169,6 +170,12 @@ export class AssetInspector {
   updateAsset(input: UpdateAssetInput): Promise<Asset | null> {
     return this.runAssetMutation(() =>
       this.deps.vault.mutate({ op: 'updateAsset', input })
+    );
+  }
+
+  updatePrintSettings(input: UpdateAssetPrintSettingsInput): Promise<Asset | null> {
+    return this.runAssetMutation(() =>
+      this.deps.vault.mutate({ op: 'updateAssetPrintSettings', input })
     );
   }
 
