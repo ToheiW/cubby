@@ -6,6 +6,7 @@ mod inbox;
 mod invariants;
 mod lessons;
 mod migrations;
+mod print_batch;
 mod print_profiles;
 mod props;
 mod snapshot;
@@ -44,6 +45,10 @@ pub use inbox::{
 pub use lessons::{
     CreateLessonFromAssetsInput, CreateLessonInput, LessonDetail, LessonSummary, ListLessonsInput,
     UpdateLessonInput,
+};
+pub use print_batch::{
+    classify_vault_asset_for_print, PrintBatchSlotContext, ResolvedPrintBatchItem,
+    ResolvedVaultPrintBatch, SkippedPrintBatchItem, SkippedVaultAssetReason,
 };
 pub use print_profiles::{
     resolve_asset_effective_print_settings, CreatePrintProfileInput, PrintProfile,

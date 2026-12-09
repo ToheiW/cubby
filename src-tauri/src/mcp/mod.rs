@@ -5,6 +5,7 @@ pub mod inbox_triage;
 pub mod inspect;
 pub mod lessons;
 pub mod overview;
+pub mod printing;
 pub mod prompts;
 pub mod protocol;
 pub mod resources;
@@ -15,8 +16,12 @@ pub mod tools;
 
 use std::io::{self, BufRead, Write};
 use std::sync::Arc;
+use std::time::Duration;
 
+use cubby_print::{LocalPrinterConfigStore, OfficePdfCache, PrintRuntime};
 use serde_json::{json, Value};
+
+use crate::mcp::printing::PrintingContext;
 
 use crate::mcp::protocol::{
     JsonRpcError, JsonRpcRequest, JsonRpcResponse, DEFAULT_PROTOCOL_VERSION, JSONRPC_VERSION,
@@ -28,11 +33,12 @@ use crate::vault::Vault;
 pub const SERVER_NAME: &str = "lesson-vault-mcp";
 pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const SERVER_INSTRUCTIONS: &str = "Connected to a single Lesson Asset & Prep Vault. Read vault://overview (or call get_vault_overview) first to see existing Themes, Tags, counts, and a lightweight Timetable summary before searching, organizing, saving Lessons, Assets, Asset Groups, or Inbox items, or inspecting and planning Timetable Weeks (via vault://schedule-template, get_schedule_template, list_timetable_weeks, get_timetable_week, schedule_timetable_items, update_timetable_slot, and manage_timetable_week).";
+const SERVER_INSTRUCTIONS: &str = "Connected to a single Lesson Asset & Prep Vault. Read vault://overview (or call get_vault_overview) first to see existing Themes, Tags, counts, and a lightweight Timetable summary before searching, organizing, saving Lessons, Assets, Asset Groups, or Inbox items, or inspecting and planning Timetable Weeks (via vault://schedule-template, get_schedule_template, list_timetable_weeks, get_timetable_week, schedule_timetable_items, update_timetable_slot, and manage_timetable_week). For printing, check printer readiness with printer_status and inspect Vault Print Profiles with list_print_profiles, then always plan first with plan_timetable_day_print or plan_file_print_batch (read-only), present the resolved files, settings, estimated sheet count, skipped items, and any printer warnings to the user, and only call submit_print_batch with the single-use plan_token after explicit user confirmation (passing force=true only if the user explicitly agrees to override a blocking IPP preflight error).";
 
 pub struct McpServer {
     vault: Vault,
     thumbnailer: Arc<dyn QuickLookThumbnailer>,
+    printing: PrintingContext,
 }
 
 impl McpServer {
@@ -40,11 +46,32 @@ impl McpServer {
         Self {
             vault,
             thumbnailer: Arc::new(MacOsQuickLookThumbnailer),
+            printing: PrintingContext::default(),
         }
     }
 
     pub fn with_thumbnailer(mut self, thumbnailer: Arc<dyn QuickLookThumbnailer>) -> Self {
         self.thumbnailer = thumbnailer;
+        self
+    }
+
+    pub fn with_print_runtime(mut self, runtime: Arc<dyn PrintRuntime>) -> Self {
+        self.printing.runtime = runtime;
+        self
+    }
+
+    pub fn with_printer_config_store(mut self, store: LocalPrinterConfigStore) -> Self {
+        self.printing.printer_store = store;
+        self
+    }
+
+    pub fn with_office_pdf_cache(mut self, cache: OfficePdfCache) -> Self {
+        self.printing.office_cache = Some(cache);
+        self
+    }
+
+    pub fn with_plan_token_ttl(mut self, ttl: Duration) -> Self {
+        self.printing.plan_store.set_ttl(ttl);
         self
     }
 
@@ -154,8 +181,13 @@ impl McpServer {
             }
         };
 
-        let result =
-            tools::call_tool_with_thumbnailer(&mut self.vault, self.thumbnailer.as_ref(), name, arguments);
+        let result = tools::call_tool_with_context(
+            &mut self.vault,
+            self.thumbnailer.as_ref(),
+            &mut self.printing,
+            name,
+            arguments,
+        );
         serde_json::to_value(result).map_err(|e| JsonRpcError::internal_error(e.to_string()))
     }
 

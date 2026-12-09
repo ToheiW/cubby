@@ -1,7 +1,10 @@
 use serde_json::Value;
 
+use crate::mcp::printing::PrintingContext;
 use crate::mcp::protocol::{ToolCallResult, ToolDefinition};
-use crate::mcp::{assets, inbox_triage, inspect, lessons, overview, search, taxonomy, timetable};
+use crate::mcp::{
+    assets, inbox_triage, inspect, lessons, overview, printing, search, taxonomy, timetable,
+};
 use crate::quicklook::{MacOsQuickLookThumbnailer, QuickLookThumbnailer};
 use crate::vault::Vault;
 
@@ -16,6 +19,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
     tools.extend(taxonomy::tool_definitions());
     tools.extend(assets::tool_definitions());
     tools.extend(timetable::tool_definitions());
+    tools.extend(printing::tool_definitions());
     tools
 }
 
@@ -29,6 +33,21 @@ pub fn call_tool_with_thumbnailer(
     name: &str,
     arguments: Value,
 ) -> ToolCallResult {
+    let mut printing_ctx = PrintingContext::default();
+    call_tool_with_context(vault, thumbnailer, &mut printing_ctx, name, arguments)
+}
+
+pub fn call_tool_with_context(
+    vault: &mut Vault,
+    thumbnailer: &dyn QuickLookThumbnailer,
+    printing_ctx: &mut PrintingContext,
+    name: &str,
+    arguments: Value,
+) -> ToolCallResult {
+    if let Some(result) = printing::call_tool(vault, printing_ctx, name, arguments.clone()) {
+        return result;
+    }
+
     match name {
         "get_vault_overview" => overview::handle_get_vault_overview(vault, arguments),
         "inspect_item" => inspect::handle_inspect_item(vault, thumbnailer, arguments),
