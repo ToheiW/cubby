@@ -405,7 +405,10 @@ fn printer_status_and_list_print_profiles_return_live_telemetry_and_vault_profil
     assert_eq!(status_payload["hasWarnings"], true);
     assert_eq!(status_payload["status"]["state"], "idle");
     assert_eq!(status_payload["status"]["queuedJobCount"], 1);
-    assert_eq!(status_payload["status"]["warnings"], json!(["Low Paper Tray1"]));
+    assert_eq!(
+        status_payload["status"]["warnings"],
+        json!(["Low Paper Tray1", "media-low-warning"])
+    );
     assert_eq!(status_payload["status"]["inputTrays"][0]["name"], "Tray1");
     assert_eq!(status_payload["status"]["markers"][0]["name"], "Black Toner");
 
@@ -1149,4 +1152,33 @@ fn mid_batch_cups_error_halts_and_issues_retry_plan_token_for_failed_and_unsent_
         }),
     );
     assert_eq!(retry_replay["result"]["isError"], true);
+}
+
+#[test]
+fn plan_file_print_batch_rejects_relative_file_paths() {
+    let dir = TempDir::new().expect("tempdir");
+    let vault = Vault::create(&dir.path().join("RelPathVault")).expect("create vault");
+    let runtime = Arc::new(FakePrintRuntime::healthy());
+    let mut server =
+        setup_server_with_printers(vault, &dir, runtime, &[PrinterConfig::default_c458()]);
+
+    let resp = send_request(
+        &mut server,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "plan_file_print_batch",
+                "arguments": {
+                    "items": [{ "file_path": "../../secret.pdf" }]
+                }
+            }
+        }),
+    );
+    assert_eq!(resp["result"]["isError"], true);
+    assert!(resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("absolute path"));
 }

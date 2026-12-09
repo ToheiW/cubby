@@ -465,20 +465,18 @@ pub fn classify_printer_status(
         }
     }
 
-    // If state-reasons report warnings/errors not already captured by alert descriptions, include them.
-    if warnings.is_empty() {
-        for reason in &decoded.state_reasons {
-            let trimmed = reason.trim();
-            if trimmed.is_empty()
-                || trimmed == "none"
-                || trimmed == "other-report"
-                || trimmed.ends_with("-report")
-            {
-                continue;
-            }
-            if !warnings.iter().any(|w| w == trimmed) {
-                warnings.push(trimmed.to_string());
-            }
+    // Include non-benign state-reasons not already represented in alert descriptions.
+    for reason in &decoded.state_reasons {
+        let trimmed = reason.trim();
+        if trimmed.is_empty()
+            || trimmed == "none"
+            || trimmed == "other-report"
+            || trimmed.ends_with("-report")
+        {
+            continue;
+        }
+        if !warnings.iter().any(|w| w.eq_ignore_ascii_case(trimmed)) {
+            warnings.push(trimmed.to_string());
         }
     }
 

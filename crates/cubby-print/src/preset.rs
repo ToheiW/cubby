@@ -1,3 +1,4 @@
+use crate::cups::validate_cups_queue;
 use crate::error::PrintError;
 use crate::runtime::PrintRuntime;
 use std::collections::BTreeMap;
@@ -200,6 +201,7 @@ pub fn list_macos_presets(
     runtime: &dyn PrintRuntime,
     cups_queue: &str,
 ) -> Result<Vec<String>, PrintError> {
+    validate_cups_queue(cups_queue)?;
     let Some(bytes) = runtime.read_preset_plist(cups_queue)? else {
         return Ok(Vec::new());
     };
@@ -212,6 +214,7 @@ pub fn load_preset_auth_options(
     cups_queue: &str,
     preset_name: &str,
 ) -> Result<PresetAuthOptions, PrintError> {
+    validate_cups_queue(cups_queue)?;
     let Some(bytes) = runtime.read_preset_plist(cups_queue)? else {
         return Err(PrintError::PresetNotFound {
             queue: cups_queue.to_string(),

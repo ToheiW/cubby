@@ -62,16 +62,24 @@
     void loadInitialData();
   });
 
+  let presetRefreshSeq = 0;
+
   async function refreshPresetsForQueue(queue: string) {
+    const seq = ++presetRefreshSeq;
     const trimmed = queue.trim();
     if (!trimmed) {
       macOsPresets = [];
       return;
     }
     try {
-      macOsPresets = await desktopShell.listMacOsPrintPresets(trimmed);
+      const presets = await desktopShell.listMacOsPrintPresets(trimmed);
+      if (seq === presetRefreshSeq) {
+        macOsPresets = presets;
+      }
     } catch {
-      macOsPresets = [];
+      if (seq === presetRefreshSeq) {
+        macOsPresets = [];
+      }
     }
   }
 
@@ -556,6 +564,60 @@
                   <span>Connected ({status.state}) · {status.queuedJobCount} queued</span>
                 {/if}
               </div>
+
+              {#if status.inputTrays.length > 0}
+                <div class="mt-2 flex flex-wrap gap-1.5" data-testid="printer-test-trays">
+                  {#each status.inputTrays as tray}
+                    <span class="inline-flex items-center gap-1 rounded bg-white/70 px-2 py-0.5 text-[11px] font-medium ring-1 ring-current/15">
+                      <span>{tray.name}:</span>
+                      <span>
+                        {#if tray.level != null && tray.level >= 0 && tray.maxCapacity != null && tray.maxCapacity > 0}
+                          {tray.level}/{tray.maxCapacity}
+                        {:else if tray.level === 0}
+                          Empty
+                        {:else if tray.level === -3}
+                          Ready
+                        {:else}
+                          Unknown
+                        {/if}
+                      </span>
+                    </span>
+                  {/each}
+                </div>
+              {/if}
+
+              {#if status.markers.length > 0}
+                <div class="mt-2 flex flex-wrap gap-2" data-testid="printer-test-markers">
+                  {#each status.markers as marker}
+                    {@const pct =
+                      marker.level != null && marker.level >= 0
+                        ? Math.max(
+                            0,
+                            Math.min(
+                              100,
+                              marker.highLevel && marker.highLevel > 0
+                                ? Math.round((marker.level / marker.highLevel) * 100)
+                                : marker.level
+                            )
+                          )
+                        : null}
+                    <div class="flex items-center gap-1.5 rounded bg-white/70 px-2 py-0.5 text-[11px] ring-1 ring-current/15">
+                      <span class="font-medium">{marker.name}</span>
+                      {#if pct != null}
+                        <div class="h-1.5 w-10 overflow-hidden rounded-full bg-slate-200">
+                          <div
+                            class="h-full rounded-full {pct <= 15 ? 'bg-rose-500' : pct <= 30 ? 'bg-amber-500' : 'bg-emerald-500'}"
+                            style="width: {pct}%"
+                          ></div>
+                        </div>
+                        <span class="tabular-nums">{pct}%</span>
+                      {:else}
+                        <span class="text-slate-500">N/A</span>
+                      {/if}
+                    </div>
+                  {/each}
+                </div>
+              {/if}
             </div>
           {/if}
         </li>

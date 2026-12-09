@@ -370,6 +370,8 @@ describe('Cubby Batch Printing & Printer Settings', () => {
       expect(within(modal).getByText(/C458-201/)).toBeInTheDocument();
       expect(within(modal).getByText(/C458-202/)).toBeInTheDocument();
     });
+    // F8: Footer counts all 3 submitted jobs across initial + retry passes
+    expect(within(modal).getByText(/Submitted 3 jobs/i)).toBeInTheDocument();
 
     const submitCalls = ctx.shell.getSubmitPrintBatchCalls();
     expect(submitCalls).toHaveLength(2);
@@ -402,5 +404,157 @@ describe('Cubby Batch Printing & Printer Settings', () => {
     const assetModal = await screen.findByTestId('print-batch-modal');
     expect(await within(assetModal).findAllByTestId('print-batch-row')).toHaveLength(1);
     expect(assetModal).toHaveTextContent('Step 3 Poster');
+  });
+
+  it('renders IPP trays/markers, removes Phase-1 skipped rows, and resets Retry remaining on printer switch', async () => {
+    const user = userEvent.setup();
+    const ctx = await createTestVault({
+      vaultName: 'PrintBatchRegressionVault',
+      seed: {
+        lessons: [{ key: 'craft', title: 'Winter Craft' }],
+        fileAssets: [
+          { key: 'pdf1', filename: 'step1.pdf', title: 'Step 1 Template', lessonKeys: ['craft'] },
+          { key: 'pdf2', filename: 'step2.pdf', title: 'Step 2 Cutout', lessonKeys: ['craft'] },
+          { key: 'pdf3', filename: 'step3.pdf', title: 'Step 3 Poster', lessonKeys: ['craft'] },
+        ],
+      },
+    });
+
+    ctx.shell.setPrinters([
+      {
+        id: 'c458',
+        name: 'School C458',
+        cupsQueue: 'KONICA_MINOLTA_bizhub_C458',
+        ippUri: 'http://192.168.48.255:631/ipp',
+        macosPresetName: 'School Auth',
+        driverDialect: 'konicaMinoltaC458',
+        isDefault: true,
+        maxCopiesPerItem: 100,
+        maxTotalSheetsPerBatch: 500,
+      },
+      {
+        id: 'backup-laser',
+        name: 'Backup Laser',
+        cupsQueue: 'Office_Laser',
+        ippUri: null,
+        macosPresetName: null,
+        driverDialect: 'genericCups',
+        isDefault: false,
+        maxCopiesPerItem: 50,
+        maxTotalSheetsPerBatch: 200,
+      },
+    ]);
+
+    ctx.shell.setPrinterStatus({
+      printerName: 'School C458',
+      ippUri: 'http://192.168.48.255:631/ipp',
+      reachable: true,
+      state: 'idle',
+      stateReasons: [],
+      alertDescriptions: [],
+      acceptingJobs: true,
+      queuedJobCount: 1,
+      inputTrays: [
+        {
+          name: 'Tray 1 (A4)',
+          maxCapacity: 500,
+          level: 320,
+          status: 0,
+        },
+      ],
+      markers: [
+        {
+          name: 'Cyan Toner',
+          markerType: 'toner',
+          color: '#00FFFF',
+          level: 75,
+          lowLevel: 10,
+          highLevel: 100,
+        },
+      ],
+      blockingErrors: [],
+      warnings: [],
+    });
+
+    // Phase 1 skips pdf2 (conversion failure) and leaves pdf1 + pdf3 printable
+    ctx.shell.setPreparePrintBatchHandler((input) => ({
+      printer: { ...input.printer },
+      items: input.items
+        .filter((item) => item.id !== ctx.assets.pdf2.id)
+        .map((item) => ({
+          id: item.id,
+          label: item.label,
+          sourcePath: item.filePath,
+          printablePath: item.filePath,
+          settings: { ...item.settings },
+          estimatedPages: 1,
+          estimatedSheets: item.settings.copies ?? 1,
+        })),
+      skippedItems: input.items
+        .filter((item) => item.id === ctx.assets.pdf2.id)
+        .map((item) => ({
+          id: item.id,
+          label: item.label,
+          sourcePath: item.filePath,
+          kind: 'conversionFailed' as const,
+          reason: 'LibreOffice conversion failed',
+          fileExists: true,
+        })),
+      totalEstimatedSheets: 2,
+      printerStatus: null,
+      preflightBlocked: false,
+    }));
+
+    // Halt on first item so Retry remaining appears
+    ctx.shell.setSubmitPrintBatchHandler((input) => ({
+      printerId: input.plan.printer.id,
+      printerName: input.plan.printer.name,
+      haltedOnError: true,
+      outcomes: [
+        {
+          id: input.plan.items[0].id,
+          label: input.plan.items[0].label,
+          status: 'failed',
+          cupsJobId: null,
+          error: 'Printer offline',
+        },
+        ...input.plan.items.slice(1).map((item) => ({
+          id: item.id,
+          label: item.label,
+          status: 'unsent' as const,
+          cupsJobId: null,
+          error: null,
+        })),
+      ],
+    }));
+
+    render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
+
+    await user.click(await screen.findByRole('tab', { name: /^lessons$/i }));
+    await user.click(await screen.findByText('Winter Craft'));
+    await user.click(await screen.findByTestId('print-lesson-btn'));
+
+    const modal = await screen.findByTestId('print-batch-modal');
+    // F1: Live IPP trays and toner markers are visible inside the status banner
+    const trays = await within(modal).findByTestId('ipp-input-trays');
+    expect(trays).toHaveTextContent('Tray 1 (A4)');
+    expect(trays).toHaveTextContent('320/500');
+    const markers = await within(modal).findByTestId('ipp-markers');
+    expect(markers).toHaveTextContent('Cyan Toner');
+    expect(markers).toHaveTextContent('75%');
+
+    // Click Print -> pdf2 is skipped in Phase 1 and removed from printable rows (S6/F4)
+    await user.click(within(modal).getByRole('button', { name: /print \(3\)/i }));
+    await within(modal).findByRole('button', { name: /retry remaining/i });
+
+    expect(within(modal).getAllByTestId('print-batch-row')).toHaveLength(2);
+    const skippedSection = within(modal).getByTestId('skipped-items-section');
+    expect(skippedSection).toHaveTextContent('LibreOffice conversion failed');
+
+    // F3: Switching printer clears stale Retry remaining and restores Print (2) for the new printer
+    const printerSelect = within(modal).getByRole('combobox', { name: /^printer$/i });
+    await user.selectOptions(printerSelect, 'backup-laser');
+    expect(within(modal).queryByRole('button', { name: /retry remaining/i })).not.toBeInTheDocument();
+    expect(within(modal).getByRole('button', { name: /print \(2\)/i })).toBeEnabled();
   });
 });

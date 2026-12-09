@@ -1,4 +1,7 @@
-use crate::cups::{build_lp_args, count_selected_pages, parse_cups_job_id, validate_page_range};
+use crate::cups::{
+    build_lp_args, count_selected_pages, parse_cups_job_id, validate_cups_queue,
+    validate_page_range,
+};
 use crate::error::PrintError;
 use crate::ipp::{query_printer_status, DEFAULT_IPP_TIMEOUT};
 use crate::office::OfficePdfCache;
@@ -52,11 +55,7 @@ pub fn prepare_batch(
     items: &[BatchItemInput],
     options: &PrepareBatchOptions,
 ) -> Result<BatchPlan, PrintError> {
-    if printer.cups_queue.trim().is_empty() {
-        return Err(PrintError::InvalidConfig(
-            "printer CUPS queue name must not be empty".to_string(),
-        ));
-    }
+    validate_cups_queue(&printer.cups_queue)?;
 
     // Validate preset existence upfront if configured.
     if let Some(preset_name) = printer
@@ -143,10 +142,10 @@ pub fn prepare_batch(
             InputFileKind::Unsupported => unreachable!(),
         };
 
-        let doc_pages = estimate_file_page_count(&printable_path);
+        let doc_pages = estimate_file_page_count_opt(&printable_path);
         let selected_pages = match range_segments {
-            Some(ref segs) => count_selected_pages(segs, Some(doc_pages)).max(1),
-            None => doc_pages.max(1),
+            Some(ref segs) => count_selected_pages(segs, doc_pages).max(1),
+            None => doc_pages.unwrap_or(1).max(1),
         };
 
         let sheets_per_copy = match item.settings.duplex_mode {
@@ -206,6 +205,8 @@ pub fn submit_batch(
     plan: &BatchPlan,
     options: &SubmitBatchOptions,
 ) -> Result<BatchSubmitReport, PrintError> {
+    validate_cups_queue(&plan.printer.cups_queue)?;
+
     if plan.preflight_blocked && !options.override_preflight {
         let reason = plan
             .printer_status
@@ -287,26 +288,28 @@ pub fn submit_batch(
     })
 }
 
-/// Estimates the page count of a printable file.
-///
-/// For PDFs, counts `/Type /Page` (excluding `/Type /Pages`) object dictionaries as a fast,
-/// zero-dependency heuristic; defaults to `1` for images or PDFs with compressed object streams.
-pub fn estimate_file_page_count(path: &Path) -> u32 {
+/// Estimates the page count of a printable file, returning `None` when a PDF's page count
+/// cannot be determined heuristically (e.g. PDF 1.5+ compressed object streams without an
+/// uncompressed `/Count` entry).
+pub fn estimate_file_page_count_opt(path: &Path) -> Option<u32> {
     let is_pdf = path
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
     if !is_pdf {
-        return 1;
+        return Some(1);
     }
 
-    let Ok(bytes) = fs::read(path) else {
-        return 1;
-    };
-    count_pdf_pages_heuristic(&bytes).max(1)
+    let bytes = fs::read(path).ok()?;
+    count_pdf_pages_heuristic(&bytes)
 }
 
-fn count_pdf_pages_heuristic(bytes: &[u8]) -> u32 {
+/// Estimates the page count of a printable file, defaulting to `1` when unknown.
+pub fn estimate_file_page_count(path: &Path) -> u32 {
+    estimate_file_page_count_opt(path).unwrap_or(1).max(1)
+}
+
+fn count_pdf_pages_heuristic(bytes: &[u8]) -> Option<u32> {
     let needle = b"/Type";
     let mut count = 0u32;
     let mut i = 0usize;
@@ -331,5 +334,40 @@ fn count_pdf_pages_heuristic(bytes: &[u8]) -> u32 {
         i += 1;
     }
 
-    count
+    if count > 0 {
+        return Some(count);
+    }
+
+    // Fallback: look for `/Count <N>` in an uncompressed `/Pages` root dictionary.
+    let count_needle = b"/Count";
+    let mut max_count: Option<u32> = None;
+    let mut k = 0usize;
+    while k + count_needle.len() < bytes.len() {
+        if &bytes[k..k + count_needle.len()] == count_needle {
+            let mut j = k + count_needle.len();
+            if j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                let start = j;
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+                if j > start {
+                    if let Ok(num_str) = std::str::from_utf8(&bytes[start..j]) {
+                        if let Ok(n) = num_str.parse::<u32>() {
+                            if n > 0 {
+                                max_count = Some(max_count.map_or(n, |cur| cur.max(n)));
+                            }
+                        }
+                    }
+                }
+                k = j;
+                continue;
+            }
+        }
+        k += 1;
+    }
+
+    max_count
 }

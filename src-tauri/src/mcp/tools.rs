@@ -44,11 +44,13 @@ pub fn call_tool_with_context(
     name: &str,
     arguments: Value,
 ) -> ToolCallResult {
-    if let Some(result) = printing::call_tool(vault, printing_ctx, name, arguments.clone()) {
-        return result;
-    }
-
     match name {
+        "printer_status"
+        | "list_print_profiles"
+        | "plan_timetable_day_print"
+        | "plan_file_print_batch"
+        | "submit_print_batch" => printing::call_tool(vault, printing_ctx, name, arguments)
+            .unwrap_or_else(|| ToolCallResult::error(format!("Unknown tool: {name}"))),
         "get_vault_overview" => overview::handle_get_vault_overview(vault, arguments),
         "inspect_item" => inspect::handle_inspect_item(vault, thumbnailer, arguments),
         "file_inbox_items" | "trash_inbox_items" => {

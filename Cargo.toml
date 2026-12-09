@@ -5,6 +5,10 @@ members = [
     "crates/cubby-print-app",
     "src-tauri",
 ]
+default-members = [
+    "crates/cubby-print",
+    "src-tauri",
+]
 
 [profile.dev.package.flate2]
 opt-level = 3

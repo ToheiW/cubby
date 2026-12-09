@@ -41,7 +41,7 @@ pub struct PlanTokenStore {
 
 #[derive(Debug, Clone)]
 struct StoredPlan {
-    plan: BatchPlan,
+    plan: Option<BatchPlan>,
     expires_at: Instant,
     consumed: bool,
 }
@@ -66,8 +66,10 @@ impl PlanTokenStore {
     }
 
     pub fn issue(&mut self, plan: BatchPlan) -> (String, String) {
-        let token = format!("print-plan-{}", Uuid::new_v4());
         let now = Instant::now();
+        self.entries.retain(|_, entry| now < entry.expires_at);
+
+        let token = format!("print-plan-{}", Uuid::new_v4());
         let expires_at = now + self.ttl;
         let ttl_chrono =
             chrono::Duration::from_std(self.ttl).unwrap_or_else(|_| chrono::Duration::seconds(600));
@@ -76,7 +78,7 @@ impl PlanTokenStore {
         self.entries.insert(
             token.clone(),
             StoredPlan {
-                plan,
+                plan: Some(plan),
                 expires_at,
                 consumed: false,
             },
@@ -92,7 +94,7 @@ impl PlanTokenStore {
         if Instant::now() >= entry.expires_at {
             return Err(PlanTokenError::Expired);
         }
-        Ok(&entry.plan)
+        entry.plan.as_ref().ok_or(PlanTokenError::AlreadyConsumed)
     }
 
     pub fn consume(&mut self, token: &str) -> Result<BatchPlan, PlanTokenError> {
@@ -104,7 +106,7 @@ impl PlanTokenStore {
             return Err(PlanTokenError::Expired);
         }
         entry.consumed = true;
-        Ok(entry.plan.clone())
+        entry.plan.take().ok_or(PlanTokenError::AlreadyConsumed)
     }
 }
 
@@ -971,6 +973,11 @@ fn handle_plan_file_print_batch(
                     ));
                 }
                 let path = Path::new(&trimmed);
+                if !path.is_absolute() {
+                    return ToolCallResult::error(format!(
+                        "items[{idx}].file_path must be an absolute path: '{trimmed}'"
+                    ));
+                }
                 let label = item
                     .label
                     .as_deref()

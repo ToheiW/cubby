@@ -104,32 +104,63 @@
   const checkedRows = $derived(rows.filter((r) => r.checked));
 
   function estimatePagesForRange(pageRange: string | null | undefined, docPages: number): number {
+    const maxPages = Math.max(1, docPages);
     const raw = (pageRange ?? '').trim();
     if (!raw) {
-      return Math.max(1, docPages);
+      return maxPages;
     }
-    let total = 0;
+    const intervals: Array<[number, number]> = [];
     for (const part of raw.split(',')) {
       const token = part.trim();
       if (!token) {
-        return Math.max(1, docPages);
+        return maxPages;
       }
       if (token.includes('-')) {
-        const [startStr, endStr] = token.split('-').map((s) => s.trim());
-        const start = Number(startStr);
-        const end = endStr === '' ? docPages : Number(endStr);
-        if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start) {
-          return Math.max(1, docPages);
+        const pieces = token.split('-');
+        if (pieces.length !== 2) {
+          return maxPages;
         }
-        total += end - start + 1;
+        const startStr = pieces[0].trim();
+        const endStr = pieces[1].trim();
+        if (!startStr || !endStr) {
+          return maxPages;
+        }
+        const start = Number(startStr);
+        const end = Number(endStr);
+        if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start) {
+          return maxPages;
+        }
+        const clampedEnd = Math.min(end, maxPages);
+        if (start <= clampedEnd) {
+          intervals.push([start, clampedEnd]);
+        }
       } else {
         const page = Number(token);
         if (!Number.isInteger(page) || page < 1) {
-          return Math.max(1, docPages);
+          return maxPages;
         }
-        total += 1;
+        if (page <= maxPages) {
+          intervals.push([page, page]);
+        }
       }
     }
+    if (intervals.length === 0) {
+      return 1;
+    }
+    intervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    let total = 0;
+    let [curStart, curEnd] = intervals[0];
+    for (let i = 1; i < intervals.length; i++) {
+      const [start, end] = intervals[i];
+      if (start <= curEnd + 1) {
+        curEnd = Math.max(curEnd, end);
+      } else {
+        total += curEnd - curStart + 1;
+        curStart = start;
+        curEnd = end;
+      }
+    }
+    total += curEnd - curStart + 1;
     return Math.max(1, total);
   }
 
@@ -149,6 +180,10 @@
     Object.values(outcomesById).filter(
       (o) => o.status === 'failed' || o.status === 'unsent'
     ).length
+  );
+
+  const totalSubmittedCount = $derived(
+    Object.values(outcomesById).filter((o) => o.status === 'submitted').length
   );
 
   const canRetryRemaining = $derived(
@@ -238,29 +273,44 @@
     if (row.settings.scalingMode !== base.scalingMode) {
       patch.scalingMode = row.settings.scalingMode;
     }
+    if (row.settings.collate !== base.collate) {
+      patch.collate = row.settings.collate;
+    }
     return Object.keys(patch).length > 0 ? patch : null;
   }
 
+  let statusRefreshSeq = 0;
+
   async function refreshPrinterStatus(printer: PrinterConfig | null) {
+    const seq = ++statusRefreshSeq;
     if (!printer) {
       printerStatus = null;
       statusError = null;
+      isCheckingStatus = false;
       return;
     }
     if (!printer.ippUri) {
       printerStatus = null;
       statusError = null;
+      isCheckingStatus = false;
       return;
     }
     isCheckingStatus = true;
     statusError = null;
     try {
-      printerStatus = await desktopShell.getPrinterStatus(printer);
+      const nextStatus = await desktopShell.getPrinterStatus(printer);
+      if (seq === statusRefreshSeq) {
+        printerStatus = nextStatus;
+      }
     } catch (err) {
-      printerStatus = null;
-      statusError = err instanceof Error ? err.message : String(err);
+      if (seq === statusRefreshSeq) {
+        printerStatus = null;
+        statusError = err instanceof Error ? err.message : String(err);
+      }
     } finally {
-      isCheckingStatus = false;
+      if (seq === statusRefreshSeq) {
+        isCheckingStatus = false;
+      }
     }
   }
 
@@ -319,9 +369,24 @@
     void loadModalData();
   });
 
+  function resetExecutionState() {
+    lastPlan = null;
+    lastReport = null;
+    outcomesById = {};
+    executionPhase = 'idle';
+    executionError = null;
+  }
+
+  function handleRowMutation() {
+    if (lastPlan || lastReport || Object.keys(outcomesById).length > 0) {
+      resetExecutionState();
+    }
+  }
+
   function handlePrinterChange(nextId: string) {
     selectedPrinterId = nextId;
     overridePreflight = false;
+    resetExecutionState();
     const nextPrinter = printers.find((p) => p.id === nextId) ?? null;
     void refreshPrinterStatus(nextPrinter);
   }
@@ -376,6 +441,9 @@
         row.savedSettings = { ...updated.effectivePrintSettings };
         row.settings = { ...updated.effectivePrintSettings };
         row.savedDefaultFeedback = true;
+      } else {
+        executionError =
+          vaultStore.errorMessage ?? 'Failed to save default print settings.';
       }
     } finally {
       row.isSavingDefault = false;
@@ -418,6 +486,7 @@
       // Surface any Office conversion failures or missing files discovered during Phase 1
       const planSkipped = plan.skippedItems ?? [];
       if (planSkipped.length > 0) {
+        const planSkippedIds = new Set(planSkipped.map((s) => s.id));
         const existingSkippedIds = new Set(skippedItems.map((s) => s.assetId));
         const newlySkipped: SkippedDisplayItem[] = [];
         for (const skipped of planSkipped) {
@@ -435,6 +504,7 @@
         if (newlySkipped.length > 0) {
           skippedItems = [...skippedItems, ...newlySkipped];
         }
+        rows = rows.filter((r) => !planSkippedIds.has(r.assetId));
       }
 
       if (plan.preflightBlocked && !overridePreflight) {
@@ -680,6 +750,62 @@
                 </ul>
               {/if}
 
+              {#if printerStatus.inputTrays.length > 0}
+                <div class="flex flex-wrap items-center gap-1.5 pt-0.5" data-testid="ipp-input-trays">
+                  <span class="text-[11px] font-semibold uppercase tracking-wide opacity-75">Trays:</span>
+                  {#each printerStatus.inputTrays as tray}
+                    <span class="inline-flex items-center gap-1 rounded bg-white/75 px-2 py-0.5 text-[11px] font-medium ring-1 ring-current/15">
+                      <span>{tray.name}:</span>
+                      <span class="tabular-nums">
+                        {#if tray.level != null && tray.level >= 0 && tray.maxCapacity != null && tray.maxCapacity > 0}
+                          {tray.level}/{tray.maxCapacity}
+                        {:else if tray.level === 0}
+                          Empty
+                        {:else if tray.level === -3}
+                          Ready
+                        {:else}
+                          Unknown
+                        {/if}
+                      </span>
+                    </span>
+                  {/each}
+                </div>
+              {/if}
+
+              {#if printerStatus.markers.length > 0}
+                <div class="flex flex-wrap items-center gap-2 pt-0.5" data-testid="ipp-markers">
+                  <span class="text-[11px] font-semibold uppercase tracking-wide opacity-75">Toner:</span>
+                  {#each printerStatus.markers as marker}
+                    {@const pct =
+                      marker.level != null && marker.level >= 0
+                        ? Math.max(
+                            0,
+                            Math.min(
+                              100,
+                              marker.highLevel && marker.highLevel > 0
+                                ? Math.round((marker.level / marker.highLevel) * 100)
+                                : marker.level
+                            )
+                          )
+                        : null}
+                    <div class="inline-flex items-center gap-1.5 rounded bg-white/75 px-2 py-0.5 text-[11px] ring-1 ring-current/15">
+                      <span class="font-medium">{marker.name}</span>
+                      {#if pct != null}
+                        <div class="h-1.5 w-12 overflow-hidden rounded-full bg-slate-200">
+                          <div
+                            class="h-full rounded-full {pct <= 15 ? 'bg-rose-500' : pct <= 30 ? 'bg-amber-500' : 'bg-emerald-500'}"
+                            style="width: {pct}%"
+                          ></div>
+                        </div>
+                        <span class="tabular-nums font-medium">{pct}%</span>
+                      {:else}
+                        <span class="opacity-70">N/A</span>
+                      {/if}
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+
               {#if isPreflightBlocked}
                 <label class="mt-1 inline-flex items-center gap-2 text-xs font-medium text-rose-900">
                   <input
@@ -733,6 +859,8 @@
                 <div
                   data-testid="print-batch-row"
                   data-asset-id={row.assetId}
+                  onchange={handleRowMutation}
+                  oninput={handleRowMutation}
                   class="rounded-xl border border-slate-200 bg-white p-3 transition {!row.checked
                     ? 'opacity-60'
                     : ''}"
@@ -995,7 +1123,7 @@
         {#if executionPhase === 'preparing'}
           <span class="inline-flex items-center gap-1.5 font-medium text-slate-800">
             <Loader2 class="h-3.5 w-3.5 animate-spin" />
-            <span>Preparing files &amp; converting Office documents…</span>
+            <span>Preparing Assets &amp; converting Office documents…</span>
           </span>
         {:else if executionPhase === 'submitting'}
           <span class="inline-flex items-center gap-1.5 font-medium text-slate-800">
@@ -1009,12 +1137,12 @@
             </span>
           {:else}
             <span class="font-medium text-emerald-700">
-              Submitted {lastReport.outcomes.length} {lastReport.outcomes.length === 1 ? 'job' : 'jobs'} to {lastReport.printerName}
+              Submitted {totalSubmittedCount} {totalSubmittedCount === 1 ? 'job' : 'jobs'} to {lastReport.printerName}
             </span>
           {/if}
         {:else}
           <span>
-            {checkedRows.length} {checkedRows.length === 1 ? 'file' : 'files'} · ~{totalEstimatedSheets}
+            {checkedRows.length} {checkedRows.length === 1 ? 'Asset' : 'Assets'} · ~{totalEstimatedSheets}
             {totalEstimatedSheets === 1 ? 'sheet' : 'sheets'}
           </span>
         {/if}

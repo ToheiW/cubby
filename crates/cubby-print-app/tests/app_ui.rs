@@ -842,3 +842,57 @@ fn two_phase_submit_blocks_on_preflight_allows_override_surfaces_office_failure_
         );
     });
 }
+
+#[gpui_kit::test]
+fn save_setup_printer_can_promote_earlier_printer_back_to_default(cx: &mut TestAppContext) {
+    let dir = TempDir::new().unwrap();
+    let runtime = FakePrintRuntime::new_healthy();
+    let opener = FakeFileOpener::default();
+    let printer_store_path = dir.path().join("printers.json");
+    let deps = make_test_deps(&dir, runtime, opener);
+
+    let first = PrinterConfig {
+        id: "first-printer".to_string(),
+        name: "First C458".to_string(),
+        is_default: false,
+        ..PrinterConfig::default_c458()
+    };
+    let second = PrinterConfig {
+        id: "second-printer".to_string(),
+        name: "Second Laser".to_string(),
+        cups_queue: "Home_LaserJet".to_string(),
+        ipp_uri: None,
+        macos_preset_name: None,
+        driver_dialect: DriverDialect::GenericCups,
+        is_default: true,
+        max_copies_per_item: 50,
+        max_total_sheets_per_batch: 200,
+    };
+    deps.printer_store.save(&[first.clone(), second]).unwrap();
+
+    cx.update(|cx| gpui_kit::init(cx));
+    let (handle, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(test_window_options(), cx, move |window, cx| {
+                cx.new(|cx| PrintBatchApp::new_with_deps(deps, vec![], window, cx))
+            })
+        })
+        .unwrap();
+
+    // Load the earlier printer (index 0), mark it as default, and save.
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |app, cx| {
+            app.load_printer_into_draft("first-printer", window, cx);
+            app.update_setup_draft(|d| d.is_default = true, window, cx);
+            app.save_setup_printer(cx).expect("save setup printer");
+        });
+    })
+    .unwrap();
+
+    let saved = LocalPrinterConfigStore::new(printer_store_path)
+        .load()
+        .unwrap();
+    let default_printers: Vec<_> = saved.iter().filter(|p| p.is_default).collect();
+    assert_eq!(default_printers.len(), 1);
+    assert_eq!(default_printers[0].id, "first-printer");
+}

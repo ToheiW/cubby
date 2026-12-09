@@ -115,12 +115,16 @@
   }
 
   function handleCopiesChange(event: Event) {
-    const raw = (event.currentTarget as HTMLInputElement).value;
+    const input = event.currentTarget as HTMLInputElement;
+    const raw = input.value.trim();
     const parsed = Math.trunc(Number(raw));
-    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 999) {
+    if (!raw || !Number.isFinite(parsed)) {
+      input.value = String(effectiveCopies);
       return;
     }
-    setOverrideField('copies', parsed);
+    const clamped = Math.max(1, Math.min(999, parsed));
+    input.value = String(clamped);
+    setOverrideField('copies', clamped);
   }
 
   function fieldBadgeLabel(isOverridden: boolean): string {

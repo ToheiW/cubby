@@ -1,4 +1,6 @@
+use crate::cups::validate_cups_queue;
 use crate::error::PrintError;
+use crate::runtime_macos::validate_ipp_uri;
 use crate::types::PrinterConfig;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -31,7 +33,7 @@ pub fn default_app_config_dir() -> PathBuf {
             .join("Application Support")
             .join(APP_IDENTIFIER)
     } else {
-        PathBuf::from(".").join(APP_IDENTIFIER)
+        std::env::temp_dir().join(APP_IDENTIFIER)
     }
 }
 
@@ -91,11 +93,10 @@ impl LocalPrinterConfigStore {
                     "printer id must not be empty".to_string(),
                 ));
             }
-            if printer.cups_queue.trim().is_empty() {
-                return Err(PrintError::InvalidConfig(format!(
-                    "printer '{}' must have a non-empty CUPS queue name",
-                    printer.id
-                )));
+            validate_cups_queue(&printer.cups_queue)?;
+            if let Some(ref ipp_uri) = printer.ipp_uri {
+                validate_ipp_uri(ipp_uri)
+                    .map_err(|e| PrintError::InvalidConfig(e.to_string()))?;
             }
             if !seen_ids.insert(printer.id.as_str()) {
                 return Err(PrintError::InvalidConfig(format!(

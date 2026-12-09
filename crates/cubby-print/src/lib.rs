@@ -12,7 +12,8 @@ pub mod runtime_macos;
 pub mod types;
 
 pub use batch::{
-    estimate_file_page_count, prepare_batch, submit_batch, PrepareBatchOptions, SubmitBatchOptions,
+    estimate_file_page_count, estimate_file_page_count_opt, prepare_batch, submit_batch,
+    PrepareBatchOptions, SubmitBatchOptions,
 };
 pub use config::{
     default_app_cache_dir, default_app_config_dir, LocalPrinterConfigStore, APP_IDENTIFIER,
@@ -20,7 +21,7 @@ pub use config::{
 };
 pub use cups::{
     build_lp_args, count_selected_pages, normalize_page_range, parse_cups_job_id,
-    validate_page_range, PageRangeSegment,
+    validate_cups_queue, validate_page_range, PageRangeSegment,
 };
 pub use error::PrintError;
 pub use ipp::{
@@ -36,7 +37,7 @@ pub use preset::{
     load_preset_auth_options, PresetAuthOptions, KM_AUTH_OPTION_KEYS, REDACTED_OPTION_KEYS,
 };
 pub use runtime::PrintRuntime;
-pub use runtime_macos::MacOsPrintRuntime;
+pub use runtime_macos::{validate_ipp_uri, MacOsPrintRuntime, MAX_IPP_RESPONSE_BYTES};
 pub use types::{
     classify_input_path, is_image_path, is_office_path, is_pdf_path, BatchItemInput,
     BatchItemOutcome, BatchItemStatus, BatchPlan, BatchSubmitReport, ColorMode, DriverDialect,

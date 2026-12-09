@@ -1,4 +1,6 @@
+use crate::cups::validate_cups_queue;
 use crate::error::PrintError;
+use crate::preset::{is_sensitive_key, REDACTED_OPTION_KEYS};
 use crate::runtime::PrintRuntime;
 use crate::types::{OfficeConvertRequest, OfficeConverterTool};
 use std::fs;
@@ -7,6 +9,9 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
+
+/// Maximum IPP HTTP response size (1 MiB) to guard against unbounded reads.
+pub const MAX_IPP_RESPONSE_BYTES: usize = 1024 * 1024;
 
 /// Production macOS implementation of [`PrintRuntime`] using CUPS (`lp`/`lpstat`),
 /// raw HTTP/1.1 IPP over TCP, macOS custom print preset plists, and LibreOffice/iWork converters.
@@ -20,6 +25,7 @@ impl MacOsPrintRuntime {
 
     /// Returns the macOS Preferences plist path for a CUPS queue's saved custom print presets.
     pub fn preset_plist_path(cups_queue: &str) -> Option<PathBuf> {
+        validate_cups_queue(cups_queue).ok()?;
         let home = std::env::var_os("HOME")?;
         Some(
             PathBuf::from(home)
@@ -39,6 +45,7 @@ impl PrintRuntime for MacOsPrintRuntime {
         args: &[String],
         file_path: &Path,
     ) -> Result<String, PrintError> {
+        validate_cups_queue(queue)?;
         let output = Command::new("/usr/bin/lp")
             .arg("-d")
             .arg(queue)
@@ -53,9 +60,10 @@ impl PrintRuntime for MacOsPrintRuntime {
             let detail = if stderr.is_empty() {
                 format!("lp exited with status {}", output.status)
             } else {
-                stderr
+                scrub_lp_stderr(&stderr, args)
             };
-            // Intentionally do NOT include `args` in the error message so encrypted preset keys never leak.
+            // Intentionally do NOT include `args` in the error message and scrub stderr so
+            // encrypted preset keys never leak.
             return Err(PrintError::Cups(detail));
         }
 
@@ -125,13 +133,20 @@ impl PrintRuntime for MacOsPrintRuntime {
 
         let mut raw_response = Vec::new();
         stream
+            .take((MAX_IPP_RESPONSE_BYTES as u64) + 1)
             .read_to_end(&mut raw_response)
             .map_err(|e| PrintError::Ipp(format!("read failed: {e}")))?;
+        if raw_response.len() > MAX_IPP_RESPONSE_BYTES {
+            return Err(PrintError::Ipp(format!(
+                "IPP response exceeded maximum size of {MAX_IPP_RESPONSE_BYTES} bytes"
+            )));
+        }
 
         extract_http_response_body(&raw_response)
     }
 
     fn read_preset_plist(&self, cups_queue: &str) -> Result<Option<Vec<u8>>, PrintError> {
+        validate_cups_queue(cups_queue)?;
         let Some(path) = Self::preset_plist_path(cups_queue) else {
             return Ok(None);
         };
@@ -196,6 +211,22 @@ impl PrintRuntime for MacOsPrintRuntime {
                 let staging_dir = out_dir.join(format!(".lo-stage-{}", uuid::Uuid::new_v4()));
                 fs::create_dir_all(&staging_dir)?;
 
+                let safe_input_path = match fs::canonicalize(&request.input_path) {
+                    Ok(canonical) => canonical,
+                    Err(_) => {
+                        if request
+                            .input_path
+                            .to_str()
+                            .is_some_and(|s| s.starts_with('-'))
+                        {
+                            return Err(PrintError::OfficeConversion(
+                                "input path must not start with '-'".into(),
+                            ));
+                        }
+                        request.input_path.clone()
+                    }
+                };
+
                 let profile_dir = std::env::temp_dir()
                     .join(format!("cubby-lo-profile-{}", uuid::Uuid::new_v4()));
                 let profile_arg = format!("-env:UserInstallation=file://{}", profile_dir.display());
@@ -208,7 +239,7 @@ impl PrintRuntime for MacOsPrintRuntime {
                     .arg("pdf")
                     .arg("--outdir")
                     .arg(&staging_dir)
-                    .arg(&request.input_path)
+                    .arg(&safe_input_path)
                     .output();
 
                 let _ = fs::remove_dir_all(&profile_dir);
@@ -233,8 +264,7 @@ impl PrintRuntime for MacOsPrintRuntime {
                     }));
                 }
 
-                let stem = request
-                    .input_path
+                let stem = safe_input_path
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or("output");
@@ -316,7 +346,66 @@ struct IppEndpoint {
     path: String,
 }
 
+/// Validates an IPP/HTTP endpoint URI against header injection, userinfo, fragments, and malformed hosts.
+pub fn validate_ipp_uri(uri: &str) -> Result<(), PrintError> {
+    parse_ipp_endpoint(uri).map(|_| ())
+}
+
+/// Redacts sensitive Konica Minolta `key=value` tokens and exact secret values from `/usr/bin/lp` stderr.
+pub(crate) fn scrub_lp_stderr(stderr: &str, args: &[String]) -> String {
+    let mut scrubbed = stderr.to_string();
+
+    // 1. Replace any exact sensitive values passed in `args` (`-o Key=Value` or `Key=Value`).
+    for arg in args {
+        if let Some((key, value)) = arg.split_once('=') {
+            if is_sensitive_key(key.trim()) && !value.is_empty() {
+                scrubbed = scrubbed.replace(value, "[REDACTED]");
+            }
+        }
+    }
+
+    // 2. Redact any `key=value` token matching REDACTED_OPTION_KEYS (case-insensitive).
+    for &sensitive_key in REDACTED_OPTION_KEYS {
+        let lower_key = format!("{}=", sensitive_key.to_ascii_lowercase());
+        let mut search_from = 0usize;
+        while search_from < scrubbed.len() {
+            let lower_slice = scrubbed[search_from..].to_ascii_lowercase();
+            let Some(rel_pos) = lower_slice.find(&lower_key) else {
+                break;
+            };
+            let match_start = search_from + rel_pos;
+            let val_start = match_start + lower_key.len();
+            let val_end = scrubbed[val_start..]
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, '\'' | '"' | ',' | ';' | ')' | ']' | '}')
+                })
+                .map(|off| val_start + off)
+                .unwrap_or(scrubbed.len());
+
+            if &scrubbed[val_start..val_end] != "[REDACTED]" {
+                scrubbed.replace_range(val_start..val_end, "[REDACTED]");
+                search_from = val_start + "[REDACTED]".len();
+            } else {
+                search_from = val_end;
+            }
+        }
+    }
+
+    scrubbed
+}
+
 fn parse_ipp_endpoint(uri: &str) -> Result<IppEndpoint, PrintError> {
+    if uri.bytes().any(|b| b <= 0x20 || b == 0x7F) {
+        return Err(PrintError::Ipp(
+            "IPP URI must not contain whitespace or control characters".to_string(),
+        ));
+    }
+    if uri.contains('@') || uri.contains('#') {
+        return Err(PrintError::Ipp(
+            "IPP URI must not contain '@' userinfo or '#' fragments".to_string(),
+        ));
+    }
+
     let without_scheme = uri
         .strip_prefix("http://")
         .or_else(|| uri.strip_prefix("ipp://"))
@@ -337,13 +426,23 @@ fn parse_ipp_endpoint(uri: &str) -> Result<IppEndpoint, PrintError> {
 
     let (host, port) = match authority.rsplit_once(':') {
         Some((h, p)) => {
+            if h.is_empty() {
+                return Err(PrintError::Ipp(format!("missing host in IPP URI: {uri}")));
+            }
             let parsed_port: u16 = p
                 .parse()
                 .map_err(|_| PrintError::Ipp(format!("invalid port in IPP URI: {uri}")))?;
+            if parsed_port == 0 {
+                return Err(PrintError::Ipp(format!("invalid port 0 in IPP URI: {uri}")));
+            }
             (h.to_string(), parsed_port)
         }
         None => (authority.to_string(), 631),
     };
+
+    if host.is_empty() {
+        return Err(PrintError::Ipp(format!("missing host in IPP URI: {uri}")));
+    }
 
     Ok(IppEndpoint {
         host,
@@ -452,5 +551,52 @@ mod tests {
             extract_http_response_body(chunked).unwrap(),
             vec![2, 0, 0, 0]
         );
+    }
+
+    #[test]
+    fn rejects_malformed_and_injected_ipp_endpoints() {
+        for bad in [
+            "http://192.168.1.1:631/ipp\r\nX-Injected: true",
+            "http://192.168.1.1:631/ipp\nEvil: 1",
+            "http://192.168.1.1:631/ipp with space",
+            "http://user@192.168.1.1:631/ipp",
+            "http://192.168.1.1:631/ipp#frag",
+            "http://:631/ipp",
+            "http://192.168.1.1:0/ipp",
+            "http://192.168.1.1\0:631/ipp",
+        ] {
+            assert!(
+                parse_ipp_endpoint(bad).is_err(),
+                "expected parse_ipp_endpoint to reject {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scrubs_sensitive_keys_and_values_from_lp_stderr() {
+        let args = vec![
+            "-o".to_string(),
+            "UserName=teacher01".to_string(),
+            "-o".to_string(),
+            "SecureKey=TOP_SECRET_AES_TOKEN".to_string(),
+            "-o".to_string(),
+            "SectionKey=SEC_999".to_string(),
+        ];
+        let stderr = "lp: invalid option SecureKey=TOP_SECRET_AES_TOKEN; bad value TOP_SECRET_AES_TOKEN; sectionkey=OTHER_VAL and UserName=teacher01";
+        let scrubbed = scrub_lp_stderr(stderr, &args);
+        assert!(!scrubbed.contains("TOP_SECRET_AES_TOKEN"));
+        assert!(!scrubbed.contains("OTHER_VAL"));
+        assert!(scrubbed.contains("[REDACTED]"));
+        assert!(scrubbed.contains("UserName=teacher01"));
+    }
+
+    #[test]
+    fn preset_plist_path_rejects_traversal_queues() {
+        assert!(MacOsPrintRuntime::preset_plist_path("../evil").is_none());
+        assert!(MacOsPrintRuntime::preset_plist_path("a/b").is_none());
+        assert!(MacOsPrintRuntime::preset_plist_path("-dash").is_none());
+        assert!(MacOsPrintRuntime::preset_plist_path(".dot").is_none());
+        assert!(MacOsPrintRuntime::preset_plist_path("has space").is_none());
+        assert!(MacOsPrintRuntime::preset_plist_path("").is_none());
     }
 }

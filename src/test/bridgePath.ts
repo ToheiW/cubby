@@ -43,7 +43,7 @@ function readConfiguredTargetDir(repoRoot: string): string | null {
 export function resolveBridgeBinaryPath(repoRoot: string = resolveRepoRoot()): string {
   const targetDir = process.env.CARGO_TARGET_DIR
     ? path.resolve(repoRoot, process.env.CARGO_TARGET_DIR)
-    : (readConfiguredTargetDir(repoRoot) ?? path.join(repoRoot, 'src-tauri', 'target'));
+    : (readConfiguredTargetDir(repoRoot) ?? path.join(repoRoot, 'target'));
   const ext = process.platform === 'win32' ? '.exe' : '';
   return path.join(targetDir, 'debug', `vault_test_bridge${ext}`);
 }

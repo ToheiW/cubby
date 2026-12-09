@@ -12,14 +12,15 @@ pub struct MacOsFileOpener;
 
 impl FileOpener for MacOsFileOpener {
     fn open_in_default_app(&self, path: &Path) -> Result<(), String> {
-        let status = Command::new("open")
+        let status = Command::new("/usr/bin/open")
+            .arg("--")
             .arg(path)
             .status()
-            .map_err(|err| format!("failed to launch open: {err}"))?;
+            .map_err(|err| format!("failed to launch /usr/bin/open: {err}"))?;
         if status.success() {
             Ok(())
         } else {
-            Err(format!("open exited with status {status}"))
+            Err(format!("/usr/bin/open exited with status {status}"))
         }
     }
 }

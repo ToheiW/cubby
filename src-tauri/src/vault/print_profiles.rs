@@ -264,6 +264,8 @@ fn normalize_overrides(
         if trimmed.is_empty() {
             patch.page_range = None;
         } else {
+            cubby_print::validate_page_range(trimmed)
+                .map_err(|e| VaultError::Validation(e.to_string()))?;
             patch.page_range = Some(trimmed.to_string());
         }
     }
@@ -880,5 +882,16 @@ mod tests {
             .expect("clear overrides");
         assert_eq!(cleared.print_overrides, None);
         assert_eq!(cleared.effective_print_settings, PrintSettings::default());
+
+        // Invalid page_range syntax is rejected before persisting to Vault
+        let bad_range = vault.update_asset_print_settings(UpdateAssetPrintSettingsInput {
+            asset_id: text_asset.id.clone(),
+            print_profile_id: None,
+            print_overrides: Some(PrintSettingsPatch {
+                page_range: Some("5-2".to_string()),
+                ..Default::default()
+            }),
+        });
+        assert!(matches!(bad_range, Err(VaultError::Validation(_))));
     }
 }

@@ -4,7 +4,6 @@ import type {
   PaperSize,
   PaperSource,
   PrintProfile,
-  PrintSettings,
   PrintSettingsPatch,
   ScalingMode,
 } from '$lib/types';
@@ -88,13 +87,4 @@ export function hasAnyPrintOverride(overrides: PrintSettingsPatch | null | undef
     (overrides.pageRange != null && overrides.pageRange.trim().length > 0) ||
     overrides.collate != null
   );
-}
-
-export function resolveEffectiveValue<K extends keyof PrintSettings>(
-  settings: PrintSettings,
-  key: K,
-  fallback: NonNullable<PrintSettings[K]>
-): NonNullable<PrintSettings[K]> {
-  const value = settings[key];
-  return (value ?? fallback) as NonNullable<PrintSettings[K]>;
 }

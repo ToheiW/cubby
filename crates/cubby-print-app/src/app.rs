@@ -105,7 +105,14 @@ impl PrintBatchApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut printers = deps.printer_store.load().unwrap_or_default();
+        let mut startup_errors = Vec::new();
+        let mut printers = match deps.printer_store.load() {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                startup_errors.push(format!("Failed to load printer configuration: {err}"));
+                Vec::new()
+            }
+        };
         if printers.is_empty() {
             printers.push(PrinterConfig::default_c458());
         }
@@ -117,10 +124,18 @@ impl PrintBatchApp {
             .unwrap_or_else(PrinterConfig::default_c458);
         let active_printer_id = active_printer.id.clone();
 
-        let local_presets = deps
-            .preset_store
-            .load_or_default()
-            .unwrap_or_else(|_| LocalPrintPreset::built_in_defaults());
+        let local_presets = match deps.preset_store.load_or_default() {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                startup_errors.push(format!("Failed to load local presets: {err}"));
+                LocalPrintPreset::built_in_defaults()
+            }
+        };
+        let initial_banner_error = if startup_errors.is_empty() {
+            None
+        } else {
+            Some(startup_errors.join(" | "))
+        };
 
         let setup_draft = PrinterSetupDraft::from_config(&active_printer);
         let setup_inputs = build_setup_inputs(&setup_draft, window, cx);
@@ -141,7 +156,7 @@ impl PrintBatchApp {
             pending_preflight_plan: None,
             retry_plan: None,
             banner_message: None,
-            banner_error: None,
+            banner_error: initial_banner_error,
             show_printer_setup: false,
             setup_draft,
             setup_inputs,
@@ -587,11 +602,15 @@ impl PrintBatchApp {
     }
 
     pub fn refresh_setup_discovery(&mut self, cx: &mut Context<Self>) {
-        self.discovered_queues = self
-            .deps
-            .runtime
-            .list_cups_queues()
-            .unwrap_or_default();
+        match self.deps.runtime.list_cups_queues() {
+            Ok(queues) => {
+                self.discovered_queues = queues;
+            }
+            Err(err) => {
+                self.discovered_queues.clear();
+                self.banner_error = Some(format!("Failed to list CUPS queues: {err}"));
+            }
+        }
         self.refresh_presets_for_draft_queue(cx);
     }
 
@@ -600,8 +619,15 @@ impl PrintBatchApp {
         if queue.is_empty() {
             self.discovered_presets.clear();
         } else {
-            self.discovered_presets =
-                list_macos_presets(self.deps.runtime.as_ref(), &queue).unwrap_or_default();
+            match list_macos_presets(self.deps.runtime.as_ref(), &queue) {
+                Ok(presets) => {
+                    self.discovered_presets = presets;
+                }
+                Err(err) => {
+                    self.discovered_presets.clear();
+                    self.banner_error = Some(format!("Failed to load macOS presets: {err}"));
+                }
+            }
         }
         cx.notify();
     }
@@ -686,6 +712,11 @@ impl PrintBatchApp {
     pub fn save_setup_printer(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         let config = self.setup_draft.to_config()?;
         let mut updated = self.printers.clone();
+        if config.is_default {
+            for printer in &mut updated {
+                printer.is_default = false;
+            }
+        }
         if let Some(existing) = updated.iter_mut().find(|p| p.id == config.id) {
             *existing = config.clone();
         } else {
@@ -2032,16 +2063,36 @@ fn build_setup_inputs(
     }));
     subs.push(cx.subscribe(&max_copies, |this, input, event: &InputEvent, cx| {
         if matches!(event, InputEvent::Change) {
-            if let Ok(val) = input.read(cx).value().trim().parse::<u16>() {
-                this.setup_draft.max_copies_per_item = val;
+            let raw = input.read(cx).value().trim().to_string();
+            match raw.parse::<u16>() {
+                Ok(val) if (1..=999).contains(&val) => {
+                    this.setup_draft.max_copies_per_item = val;
+                    this.banner_error = None;
+                }
+                _ => {
+                    this.banner_error = Some(
+                        "Max copies per item must be a whole number between 1 and 999.".to_string(),
+                    );
+                }
             }
+            cx.notify();
         }
     }));
     subs.push(cx.subscribe(&max_sheets, |this, input, event: &InputEvent, cx| {
         if matches!(event, InputEvent::Change) {
-            if let Ok(val) = input.read(cx).value().trim().parse::<u32>() {
-                this.setup_draft.max_total_sheets_per_batch = val;
+            let raw = input.read(cx).value().trim().to_string();
+            match raw.parse::<u32>() {
+                Ok(val) if val >= 1 => {
+                    this.setup_draft.max_total_sheets_per_batch = val;
+                    this.banner_error = None;
+                }
+                _ => {
+                    this.banner_error = Some(
+                        "Max total sheets per batch must be a positive whole number.".to_string(),
+                    );
+                }
             }
+            cx.notify();
         }
     }));
 

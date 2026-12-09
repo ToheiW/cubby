@@ -713,7 +713,11 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
         ? await this.getPrinterStatus(input.printer)
         : null;
     const preparedItems = input.items.map((item) => {
-      const sheetsPerCopy = item.settings.duplexMode === 'oneSided' ? 1 : 1;
+      const estimatedPages = 1;
+      const sheetsPerCopy =
+        item.settings.duplexMode === 'oneSided'
+          ? estimatedPages
+          : Math.ceil(estimatedPages / 2);
       const estimatedSheets = sheetsPerCopy * (item.settings.copies ?? 1);
       return {
         id: item.id,
@@ -721,7 +725,7 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
         sourcePath: item.filePath,
         printablePath: item.filePath,
         settings: { ...item.settings },
-        estimatedPages: 1,
+        estimatedPages,
         estimatedSheets,
       };
     });

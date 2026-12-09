@@ -15,8 +15,38 @@ pub struct PageRangeSegment {
 impl PageRangeSegment {
     /// Returns the number of pages covered by this segment (inclusive).
     pub fn page_count(&self) -> u32 {
-        self.end - self.start + 1
+        if self.start > self.end {
+            return 0;
+        }
+        self.end.saturating_sub(self.start).saturating_add(1)
     }
+}
+
+/// Validates a CUPS queue name against path traversal, option injection, and control characters.
+pub fn validate_cups_queue(queue: &str) -> Result<(), PrintError> {
+    if queue.is_empty() {
+        return Err(PrintError::InvalidConfig(
+            "CUPS queue name must not be empty".to_string(),
+        ));
+    }
+    if queue.starts_with('-') || queue.starts_with('.') {
+        return Err(PrintError::InvalidConfig(format!(
+            "invalid CUPS queue name '{queue}': must not start with '-' or '.'"
+        )));
+    }
+    if queue.contains("..") {
+        return Err(PrintError::InvalidConfig(format!(
+            "invalid CUPS queue name '{queue}': must not contain '..'"
+        )));
+    }
+    for byte in queue.bytes() {
+        if !(0x21..=0x7E).contains(&byte) || matches!(byte, b'/' | b'\\' | b'#') {
+            return Err(PrintError::InvalidConfig(format!(
+                "invalid CUPS queue name '{queue}': contains disallowed character"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Validates a CUPS page-range string (e.g. `"1-3, 5, 8-10"`) and returns parsed segments.
@@ -100,19 +130,35 @@ pub fn normalize_page_range(segments: &[PageRangeSegment]) -> String {
 
 /// Estimates how many pages from a document with `doc_pages` total pages are selected by `segments`.
 pub fn count_selected_pages(segments: &[PageRangeSegment], doc_pages: Option<u32>) -> u32 {
-    let mut unique_pages = std::collections::BTreeSet::new();
-    for seg in segments {
-        let end = match doc_pages {
-            Some(max_pages) => seg.end.min(max_pages),
-            None => seg.end,
-        };
-        if seg.start <= end {
-            for p in seg.start..=end {
-                unique_pages.insert(p);
-            }
+    let mut intervals: Vec<(u32, u32)> = segments
+        .iter()
+        .filter_map(|seg| {
+            let end = match doc_pages {
+                Some(max_pages) => seg.end.min(max_pages),
+                None => seg.end,
+            };
+            (seg.start <= end).then_some((seg.start, end))
+        })
+        .collect();
+
+    if intervals.is_empty() {
+        return 0;
+    }
+
+    intervals.sort_unstable_by_key(|&(start, end)| (start, end));
+
+    let mut total: u32 = 0;
+    let (mut cur_start, mut cur_end) = intervals[0];
+    for (start, end) in intervals.into_iter().skip(1) {
+        if start <= cur_end.saturating_add(1) {
+            cur_end = cur_end.max(end);
+        } else {
+            total = total.saturating_add(cur_end.saturating_sub(cur_start).saturating_add(1));
+            cur_start = start;
+            cur_end = end;
         }
     }
-    unique_pages.len() as u32
+    total.saturating_add(cur_end.saturating_sub(cur_start).saturating_add(1))
 }
 
 /// Builds the full `lp` argument vector (excluding `-d <queue>` and the trailing file path)

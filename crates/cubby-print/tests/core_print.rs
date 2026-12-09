@@ -909,3 +909,130 @@ fn mid_batch_halt_marks_remaining_unsent_and_retry_skips_succeeded_items() {
     assert!(retry_report.retry_plan(&retry).is_none());
     assert_eq!(runtime.submitted_jobs().len(), 4);
 }
+
+#[test]
+fn review_regressions_queue_validation_ipp_uri_page_ranges_warnings_and_compressed_pdfs() {
+    use cubby_print::{
+        classify_printer_status, count_selected_pages, estimate_file_page_count_opt,
+        list_macos_presets, validate_cups_queue, validate_ipp_uri, DecodedIppAttributes,
+        PageRangeSegment,
+    };
+
+    // S1: validate_cups_queue enforced across queue validation, config save, preset lookup, prepare/submit
+    for bad_queue in [
+        "",
+        "../Preferences",
+        "foo/bar",
+        "foo\\bar",
+        "-leading-dash",
+        ".leading-dot",
+        "bad..queue",
+        "has space",
+        "has#hash",
+        "has\nnewline",
+    ] {
+        assert!(
+            validate_cups_queue(bad_queue).is_err(),
+            "queue {bad_queue:?} must be rejected"
+        );
+    }
+    assert!(validate_cups_queue("KONICA_MINOLTA_bizhub_C458").is_ok());
+
+    let dir = TempDir::new().expect("tempdir");
+    let store = LocalPrinterConfigStore::new(dir.path().join("printers.json"));
+    let mut bad_printer = PrinterConfig::default_c458();
+    bad_printer.cups_queue = "../../evil".to_string();
+    assert!(matches!(
+        store.save(&[bad_printer.clone()]),
+        Err(PrintError::InvalidConfig(_))
+    ));
+
+    let runtime = FakePrintRuntime::default();
+    assert!(matches!(
+        list_macos_presets(&runtime, "../evil"),
+        Err(PrintError::InvalidConfig(_))
+    ));
+    assert!(matches!(
+        prepare_batch(&runtime, &bad_printer, &[], &PrepareBatchOptions::default()),
+        Err(PrintError::InvalidConfig(_))
+    ));
+
+    // S2: validate_ipp_uri enforced on config save
+    assert!(validate_ipp_uri("http://192.168.48.255:631/ipp").is_ok());
+    assert!(validate_ipp_uri("http://192.168.1.1:631/ipp\r\nHost: evil").is_err());
+    let mut bad_ipp_printer = PrinterConfig::default_c458();
+    bad_ipp_printer.ipp_uri = Some("http://192.168.1.1:631/ipp\r\nInjected: 1".into());
+    assert!(matches!(
+        store.save(&[bad_ipp_printer]),
+        Err(PrintError::InvalidConfig(_))
+    ));
+
+    // S4: O(k log k) interval merging + safe saturating PageRangeSegment::page_count
+    assert_eq!(PageRangeSegment { start: 5, end: 2 }.page_count(), 0);
+    assert_eq!(
+        PageRangeSegment {
+            start: 1,
+            end: u32::MAX
+        }
+        .page_count(),
+        u32::MAX
+    );
+    let huge = validate_page_range("1-999999999").expect("valid huge range");
+    assert_eq!(count_selected_pages(&huge, None), 999_999_999);
+    let overlapping = validate_page_range("1-3, 2-5, 6-8, 10").expect("overlapping");
+    assert_eq!(count_selected_pages(&overlapping, None), 9);
+    assert_eq!(count_selected_pages(&overlapping, Some(6)), 6);
+
+    // F6: non-benign state_reasons preserved even when alert_descriptions is non-empty
+    let decoded = DecodedIppAttributes {
+        status_code: 0,
+        state: PrinterState::Idle,
+        state_reasons: vec![
+            "media-low-warning".into(),
+            "other-report".into(),
+            "none".into(),
+        ],
+        alert_descriptions: vec!["Toner Low Cyan".into()],
+        accepting_jobs: true,
+        queued_job_count: 0,
+        input_trays: vec![],
+        markers: vec![],
+    };
+    let status = classify_printer_status("C458", None, decoded);
+    assert!(status.warnings.iter().any(|w| w == "Toner Low Cyan"));
+    assert!(status.warnings.iter().any(|w| w == "media-low-warning"));
+    assert!(!status.warnings.iter().any(|w| w == "other-report"));
+
+    // F9: compressed-object-stream PDF with /Count fallback and unknown-page-count non-clamping
+    let count_pdf = dir.path().join("with-count.pdf");
+    std::fs::write(&count_pdf, b"%PDF-1.5\n1 0 obj << /Type /Pages /Count 12 >> endobj\n%%EOF")
+        .unwrap();
+    assert_eq!(estimate_file_page_count_opt(&count_pdf), Some(12));
+
+    let compressed_pdf = dir.path().join("compressed.pdf");
+    std::fs::write(&compressed_pdf, b"%PDF-1.5\n1 0 obj << /Type /ObjStm >> endobj\n%%EOF")
+        .unwrap();
+    assert_eq!(estimate_file_page_count_opt(&compressed_pdf), None);
+
+    let printer = PrinterConfig::default_c458();
+    let plan = prepare_batch(
+        &runtime,
+        &printer,
+        &[BatchItemInput {
+            id: "c1".into(),
+            label: "Compressed".into(),
+            file_path: compressed_pdf.to_string_lossy().into_owned(),
+            settings: PrintSettings {
+                page_range: Some("1-20".into()),
+                ..PrintSettings::default()
+            },
+        }],
+        &PrepareBatchOptions {
+            skip_preflight: true,
+            ..PrepareBatchOptions::default()
+        },
+    )
+    .expect("prepare compressed pdf with range");
+    assert_eq!(plan.items[0].estimated_pages, 20);
+    assert_eq!(plan.items[0].estimated_sheets, 20);
+}
