@@ -20,15 +20,15 @@
     BatchItemOutcome,
     BatchPlan,
     BatchSubmitReport,
-    PrintBatchSlotBadge,
+    PrintBatchSlotContext,
     PrintProfile,
     PrintSettings,
     PrintSettingsPatch,
     PrinterConfig,
     PrinterStatus,
     ResolvePrintBatchInput,
-    ResolvedPrintBatch,
     ResolvedPrintBatchItem,
+    ResolvedVaultPrintBatch,
   } from '$lib/types';
   import {
     COLOR_MODE_OPTIONS,
@@ -50,7 +50,7 @@
     kind: ResolvedPrintBatchItem['kind'];
     filePath: string;
     estimatedPages: number;
-    slotBadges: PrintBatchSlotBadge[];
+    slotContexts: PrintBatchSlotContext[];
     checked: boolean;
     printProfileId: string | null;
     settings: PrintSettings;
@@ -65,7 +65,7 @@
     title: string;
     reason: string;
     fileExists: boolean;
-    slotBadges: PrintBatchSlotBadge[];
+    slotContexts: PrintBatchSlotContext[];
   }
 
   let { input, onClose }: Props = $props();
@@ -74,7 +74,7 @@
   const desktopShell = useDesktopShell();
   const shellModals = useShellModals();
 
-  let batch = $state<ResolvedPrintBatch | null>(null);
+  let batch = $state<ResolvedVaultPrintBatch | null>(null);
   let rows = $state<EditableBatchRow[]>([]);
   let skippedItems = $state<SkippedDisplayItem[]>([]);
   let printers = $state<PrinterConfig[]>([]);
@@ -279,18 +279,18 @@
         desktopShell.listPrinters(),
       ]);
       batch = resolved;
-      rows = resolved.items.map((item) => ({
+      rows = resolved.printableItems.map((item) => ({
         assetId: item.assetId,
         title: item.title,
-        filename: item.filename,
+        filename: item.filename ?? null,
         kind: item.kind,
-        filePath: item.filePath,
+        filePath: item.absolutePath,
         estimatedPages: item.estimatedPages,
-        slotBadges: item.slotBadges,
+        slotContexts: item.slotContexts ?? [],
         checked: true,
-        printProfileId: item.printProfileId,
+        printProfileId: item.printProfileId ?? null,
         settings: { ...item.effectivePrintSettings },
-        savedProfileId: item.printProfileId,
+        savedProfileId: item.printProfileId ?? null,
         savedSettings: { ...item.effectivePrintSettings },
         isSavingDefault: false,
         savedDefaultFeedback: false,
@@ -300,7 +300,7 @@
         title: item.title,
         reason: item.reason,
         fileExists: item.fileExists,
-        slotBadges: item.slotBadges,
+        slotContexts: item.slotContexts ?? [],
       }));
       printers = loadedPrinters;
       const defaultPrinter =
@@ -428,7 +428,7 @@
               title: skipped.label,
               reason: skipped.reason,
               fileExists: skipped.fileExists,
-              slotBadges: sourceRow?.slotBadges ?? [],
+              slotContexts: sourceRow?.slotContexts ?? [],
             });
           }
         }
@@ -545,8 +545,8 @@
             Print Batch{batch ? ` — ${batch.title}` : ''}
           </h2>
         </div>
-        {#if batch?.subtitle}
-          <p class="mt-0.5 text-xs text-slate-500">{batch.subtitle}</p>
+        {#if batch?.weekStartDate}
+          <p class="mt-0.5 text-xs text-slate-500">Week of {batch.weekStartDate}</p>
         {/if}
       </div>
       <button
@@ -760,15 +760,15 @@
                             ~{estimateRowSheets(row)} {estimateRowSheets(row) === 1 ? 'sheet' : 'sheets'}
                           </span>
                         </div>
-                        {#if row.slotBadges.length > 0}
+                        {#if row.slotContexts.length > 0}
                           <div class="mt-1 flex flex-wrap items-center gap-1" data-testid="slot-badges">
-                            {#each row.slotBadges as badge}
+                            {#each row.slotContexts as ctx}
                               <span
                                 class="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-800 ring-1 ring-indigo-200/70"
                               >
-                                <span>{badge.label}</span>
-                                {#if badge.sourceLabel}
-                                  <span class="text-indigo-500">· {badge.sourceLabel}</span>
+                                <span>{ctx.slotLabel ?? ctx.timeLabel}</span>
+                                {#if ctx.slotLabel && ctx.timeLabel}
+                                  <span class="text-indigo-500">· {ctx.timeLabel}</span>
                                 {/if}
                               </span>
                             {/each}

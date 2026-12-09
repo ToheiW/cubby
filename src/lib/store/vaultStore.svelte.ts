@@ -43,7 +43,7 @@ import type {
   PrintProfile,
   PropItem,
   ResolvePrintBatchInput,
-  ResolvedPrintBatch,
+  ResolvedVaultPrintBatch,
   Tag,
   Theme,
   UpdateAssetPrintSettingsInput,
@@ -1970,7 +1970,7 @@ export class VaultStore {
     }
   }
 
-  async resolvePrintBatch(input: ResolvePrintBatchInput): Promise<ResolvedPrintBatch> {
+  async resolvePrintBatch(input: ResolvePrintBatchInput): Promise<ResolvedVaultPrintBatch> {
     return await this.vault.query({
       op: 'resolvePrintBatch',
       input,

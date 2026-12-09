@@ -8,7 +8,7 @@ use crate::vault::{
     CreateThemeInput, FileInboxItemsInput, FileInboxItemsResult, HideTimetableWeekRowInput,
     ImportAssetsResult, ImportFileAssetsInput, InboxIntakeResult, LessonDetail, LessonSummary,
     ListAssetsInput, ListLessonsInput, MoveTimetableItemInput, PrintProfile, PropItem,
-    ReorderTimetableWeekRowsInput, ResolvePrintBatchInput, ResolvedPrintBatch,
+    ReorderTimetableWeekRowsInput, ResolvePrintBatchInput, ResolvedVaultPrintBatch,
     RestoreTimetableWeekRowInput, SaveScheduleTemplateInput,
     ScheduleTemplate, SetTimetableDayOffInput, SetTimetableWeekNoteInput, Theme,
     TimetableLibraryInput, TimetableLibraryResult, TimetableWeek, ToggleTimetableExtraDayInput,
@@ -175,7 +175,7 @@ pub enum VaultQueryReply {
     },
     #[serde(rename_all = "camelCase")]
     ResolvePrintBatch {
-        data: ResolvedPrintBatch,
+        data: ResolvedVaultPrintBatch,
     },
 }
 

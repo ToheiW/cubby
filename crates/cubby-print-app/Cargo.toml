@@ -1,0 +1,16 @@
+[package]
+name = "cubby-print-app"
+version = "0.1.0"
+edition = "2021"
+description = "Standalone GPUI + gpui-kit desktop batch-printing utility for Cubby"
+
+[dependencies]
+cubby-print = { path = "../cubby-print" }
+gpui-kit = "=0.11.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+gpui-kit = { version = "=0.11.0", features = ["test-support"] }
+tempfile = "3"

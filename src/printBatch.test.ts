@@ -392,7 +392,7 @@ describe('Cubby Batch Printing & Printer Settings', () => {
     await user.click(await screen.findByText('Craft Pack'));
     await user.click(await screen.findByTestId('print-group-btn'));
     const groupModal = await screen.findByTestId('print-batch-modal');
-    expect(within(groupModal).getAllByTestId('print-batch-row')).toHaveLength(2);
+    expect(await within(groupModal).findAllByTestId('print-batch-row')).toHaveLength(2);
     await user.click(within(groupModal).getByRole('button', { name: /close print batch/i }));
 
     // Close group inspector, open single Asset Inspector -> Print
@@ -400,7 +400,7 @@ describe('Cubby Batch Printing & Printer Settings', () => {
     await user.click(await screen.findByText('Step 3 Poster'));
     await user.click(await screen.findByTestId('print-asset-btn'));
     const assetModal = await screen.findByTestId('print-batch-modal');
-    expect(within(assetModal).getAllByTestId('print-batch-row')).toHaveLength(1);
+    expect(await within(assetModal).findAllByTestId('print-batch-row')).toHaveLength(1);
     expect(assetModal).toHaveTextContent('Step 3 Poster');
   });
 });

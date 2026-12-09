@@ -47,8 +47,9 @@ pub use lessons::{
     UpdateLessonInput,
 };
 pub use print_batch::{
-    PrintBatchSlotBadge, ResolvePrintBatchInput, ResolvedPrintBatch, ResolvedPrintBatchItem,
-    ResolvedPrintBatchSkippedItem, ResolvedPrintBatchSkippedReason,
+    classify_vault_asset_for_print, PrintBatchSlotContext, ResolvePrintBatchInput,
+    ResolvedPrintBatchItem, ResolvedVaultPrintBatch, SkippedPrintBatchItem,
+    SkippedVaultAssetReason,
 };
 pub use print_profiles::{
     resolve_asset_effective_print_settings, CreatePrintProfileInput, PrintProfile,
