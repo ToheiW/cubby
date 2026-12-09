@@ -295,6 +295,7 @@ impl Vault {
                 let sql = format!(
                     "SELECT id, group_id, title, notes_markdown, filename, relative_path,
                             mime_type, kind, size_bytes, print_profile_id, print_overrides_json,
+                            prep_steps_json, prep_no_prep_needed, already_made,
                             created_at, updated_at
                      FROM assets
                      WHERE group_id IN ({placeholders})

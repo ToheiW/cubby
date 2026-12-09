@@ -598,7 +598,15 @@ fn get_timetable_week_handles_default_week_midweek_normalization_untouched_proje
                 "date": "2026-03-09",
                 "isExtraDay": false,
                 "isDayOff": false,
-                "dayOffReason": null
+                "dayOffReason": null,
+                "prepReadiness": {
+                    "totalAssets": 0,
+                    "readyAssets": 0,
+                    "remainingPrintCount": 0,
+                    "remainingOtherPrepCount": 0,
+                    "remainingTotalCount": 0,
+                    "isReady": true
+                }
             })
         );
         assert_eq!(projected["days"][2]["dayName"], "Wednesday");

@@ -122,6 +122,11 @@ impl VaultSession {
             VaultQuery::ResolvePrintBatch { input } => self
                 .with_vault(|vault| vault.resolve_print_batch(input))
                 .map(|data| VaultQueryReply::ResolvePrintBatch { data }),
+            VaultQuery::GetTimetableWeekPrepChecklist { week_start_date } => self
+                .with_vault(|vault| {
+                    vault.get_timetable_week_prep_checklist(week_start_date.as_deref())
+                })
+                .map(|data| VaultQueryReply::GetTimetableWeekPrepChecklist { data }),
         }
     }
 
@@ -366,6 +371,22 @@ impl VaultSession {
             VaultMutation::UpdateAssetPrintSettings { input } => self
                 .with_vault(|vault| vault.update_asset_print_settings(input))
                 .map(|data| VaultMutationReply::UpdateAssetPrintSettings { data }),
+
+            VaultMutation::UpdateAssetPrepConfig { input } => self
+                .with_vault_mut(|vault| vault.update_asset_prep_config(input))
+                .map(|data| VaultMutationReply::UpdateAssetPrepConfig { data }),
+            VaultMutation::SetWeekAssetPrepStep { input } => self
+                .with_vault_mut(|vault| vault.set_week_asset_prep_step(input))
+                .map(|data| VaultMutationReply::SetWeekAssetPrepStep { data }),
+            VaultMutation::ToggleWeekAssetPrepStep { input } => self
+                .with_vault_mut(|vault| vault.toggle_week_asset_prep_step(input))
+                .map(|data| VaultMutationReply::ToggleWeekAssetPrepStep { data }),
+            VaultMutation::UpdateWeekAssetPrepSteps { input } => self
+                .with_vault_mut(|vault| vault.update_week_asset_prep_steps(input))
+                .map(|data| VaultMutationReply::UpdateWeekAssetPrepSteps { data }),
+            VaultMutation::MarkWeekAssetsPrinted { input } => self
+                .with_vault_mut(|vault| vault.mark_week_assets_printed(input))
+                .map(|data| VaultMutationReply::MarkWeekAssetsPrinted { data }),
         }
     }
 
@@ -2182,5 +2203,179 @@ mod tests {
         assert_eq!(exported.zip_filename, "Week_Prep_2026-03-09.zip");
         assert!(Path::new(&exported.zip_path).is_file());
         assert!(Path::new(&exported.zip_path).starts_with(dir.path().join("exports")));
+    }
+
+    #[test]
+    fn session_dispatches_prep_checklist_queries_and_mutations() {
+        use crate::vault::{
+            AddTimetableSlotItemInput, MarkWeekAssetsPrintedInput, PrepPrintState,
+            ResolvePrintBatchInput, SaveScheduleTemplateInput, ScheduleTemplateRowInput,
+            SetWeekAssetPrepStepInput, TimetableItemKind, ToggleWeekAssetPrepStepInput,
+            UpdateAssetPrepConfigInput, UpdateWeekAssetPrepStepsInput,
+        };
+
+        let dir = TempDir::new().expect("temp dir");
+        let (session, _, _) = open_fresh_vault(&dir, "PrepSessionVault");
+
+        let template = match session
+            .execute(VaultRequest::Mutate(VaultMutation::SaveScheduleTemplate {
+                input: SaveScheduleTemplateInput {
+                    active_weekdays: vec![1, 2],
+                    rows: vec![ScheduleTemplateRowInput {
+                        id: None,
+                        start_time: "09:00".to_string(),
+                        end_time: None,
+                        default_label: Some("Morning".to_string()),
+                        slots: vec![],
+                    }],
+                },
+            }))
+            .expect("save template")
+        {
+            VaultReply::Mutate(VaultMutationReply::SaveScheduleTemplate { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let pdf = dir.path().join("cards.pdf");
+        fs::write(&pdf, b"%PDF-1.4\n/Type /Page\n").unwrap();
+        let imported = match session
+            .execute(VaultRequest::Mutate(VaultMutation::ImportFileAssets {
+                input: ImportFileAssetsInput {
+                    source_paths: vec![pdf.to_string_lossy().into_owned()],
+                    ..Default::default()
+                },
+            }))
+            .expect("import")
+        {
+            VaultReply::Mutate(VaultMutationReply::ImportFileAssets { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let asset_id = imported.assets[0].id.clone();
+
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::AddTimetableSlotItem {
+                input: AddTimetableSlotItemInput {
+                    week_start_date: "2026-03-09".to_string(),
+                    week_row_id: template.rows[0].id.clone(),
+                    weekday: 1,
+                    item_kind: TimetableItemKind::Asset,
+                    item_id: asset_id.clone(),
+                    target_index: None,
+                },
+            }))
+            .expect("schedule");
+
+        let updated_asset = match session
+            .execute(VaultRequest::Mutate(VaultMutation::UpdateAssetPrepConfig {
+                input: UpdateAssetPrepConfigInput {
+                    asset_id: asset_id.clone(),
+                    prep_steps: Some(vec!["print".into(), "laminate".into()]),
+                    ..Default::default()
+                },
+            }))
+            .expect("update prep config")
+        {
+            VaultReply::Mutate(VaultMutationReply::UpdateAssetPrepConfig { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(updated_asset.prep_steps, vec!["print", "laminate"]);
+
+        let checklist = match session
+            .execute(VaultRequest::Query(
+                VaultQuery::GetTimetableWeekPrepChecklist {
+                    week_start_date: Some("2026-03-09".to_string()),
+                },
+            ))
+            .expect("get checklist")
+        {
+            VaultReply::Query(VaultQueryReply::GetTimetableWeekPrepChecklist { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(checklist.items.len(), 1);
+        assert_eq!(checklist.remaining_total_count, 2);
+
+        let after_printed = match session
+            .execute(VaultRequest::Mutate(VaultMutation::MarkWeekAssetsPrinted {
+                input: MarkWeekAssetsPrintedInput {
+                    week_start_date: "2026-03-09".to_string(),
+                    asset_ids: vec![asset_id.clone()],
+                },
+            }))
+            .expect("mark printed")
+        {
+            VaultReply::Mutate(VaultMutationReply::MarkWeekAssetsPrinted { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(after_printed.remaining_print_count, 0);
+        assert_eq!(after_printed.remaining_other_prep_count, 1);
+
+        let batch = match session
+            .execute(VaultRequest::Query(VaultQuery::ResolvePrintBatch {
+                input: ResolvePrintBatchInput::TimetableWeek {
+                    week_start_date: Some("2026-03-09".to_string()),
+                    include_unscheduled: Some(false),
+                },
+            }))
+            .expect("resolve week batch")
+        {
+            VaultReply::Query(VaultQueryReply::ResolvePrintBatch { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(
+            batch.printable_items[0].prep_print_state,
+            PrepPrintState::AlreadyPrinted
+        );
+        assert!(!batch.printable_items[0].default_checked);
+
+        let after_week_step = match session
+            .execute(VaultRequest::Mutate(
+                VaultMutation::UpdateWeekAssetPrepSteps {
+                    input: UpdateWeekAssetPrepStepsInput {
+                        week_start_date: "2026-03-09".to_string(),
+                        asset_id: asset_id.clone(),
+                        add_steps: vec!["Hole punch".to_string()],
+                        remove_steps: vec![],
+                    },
+                },
+            ))
+            .expect("add week step")
+        {
+            VaultReply::Mutate(VaultMutationReply::UpdateWeekAssetPrepSteps { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(after_week_step.remaining_other_prep_count, 2);
+
+        let after_toggle = match session
+            .execute(VaultRequest::Mutate(
+                VaultMutation::ToggleWeekAssetPrepStep {
+                    input: ToggleWeekAssetPrepStepInput {
+                        week_start_date: "2026-03-09".to_string(),
+                        asset_id: asset_id.clone(),
+                        step: "laminate".to_string(),
+                    },
+                },
+            ))
+            .expect("toggle step")
+        {
+            VaultReply::Mutate(VaultMutationReply::ToggleWeekAssetPrepStep { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(after_toggle.remaining_other_prep_count, 1);
+
+        let after_set = match session
+            .execute(VaultRequest::Mutate(VaultMutation::SetWeekAssetPrepStep {
+                input: SetWeekAssetPrepStepInput {
+                    week_start_date: "2026-03-09".to_string(),
+                    asset_id,
+                    step: "Hole punch".to_string(),
+                    completed: true,
+                },
+            }))
+            .expect("set step")
+        {
+            VaultReply::Mutate(VaultMutationReply::SetWeekAssetPrepStep { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(after_set.is_week_ready);
     }
 }

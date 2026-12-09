@@ -175,7 +175,7 @@ pub fn get_prompt(
    - Use `manage_timetable_week` if the teacher asks to set a week note, mark or clear Days Off, toggle an extra day, tweak week-only rows, or sync with the Schedule Template.\n\
 5. Search existing Lessons, Assets, and Asset Groups in the Vault first using `search_vault` (and `get_lesson` / `get_asset` for details) before creating any new Lessons or Assets.\n\
 6. Schedule items efficiently in a single atomic batch with `schedule_timetable_items` across target Slots and the Unscheduled Tray (using flexible weekday names or ISO 1–7 integers and explicit `week_row_id` values), and use `update_timetable_slot` for any Slot notes, label overrides, time overrides, or `noPlanNeeded` overrides.\n\
-7. Finish by calling `get_timetable_week` with `include_prep_summary: true` and present a concise summary of the planned Timetable Week, the weekly Prop checklist (`propsByLesson` and `deduplicatedProps`), any `missingAssets` warnings, excluded inactive items, and the Bundle size estimate."
+7. Finish by calling `get_timetable_week` with `include_prep_summary: true` (and `get_weekly_prep_checklist` if you want to focus on remaining Prep Steps) and present a concise summary of the planned Timetable Week, the weekly Prep Checklist readiness (remaining Print/Laminate/Cut/custom Prep Steps vs Already Made items), the weekly Prop checklist (`propsByLesson` and `deduplicatedProps`), any `missingAssets` warnings, excluded inactive items, and the Bundle size estimate."
             );
 
             Ok(GetPromptResult {

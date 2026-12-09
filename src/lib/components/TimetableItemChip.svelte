@@ -16,6 +16,7 @@
     ArrowRightLeft,
     ArrowUp,
     BookOpen,
+    Check,
     ChevronDown,
     ChevronRight,
     File,
@@ -28,9 +29,16 @@
     Trash2,
     X,
   } from 'lucide-svelte';
-  import type { Theme, TimetableItemTarget, TimetablePlacedItem } from '$lib/types';
+  import type {
+    PrepChecklistAssetItem,
+    PrepChecklistPlacedItemSummary,
+    Theme,
+    TimetableItemTarget,
+    TimetablePlacedItem,
+  } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import { formatAssetBadgeLabel, getOfficeFormatMeta } from '$lib/utils/assetDisplay';
+  import { buildPlacementPrepTooltip } from '$lib/utils/prepDisplay';
   import { focusTrap } from '$lib/utils/focusTrap';
   import { popoverDismiss } from '$lib/utils/popoverDismiss';
   import { portalPopover } from '$lib/utils/popoverPosition';
@@ -49,6 +57,9 @@
     inUnscheduledTray?: boolean;
     currentSlotKey?: string | null;
     availableSlots?: TimetableSlotOption[];
+    prepSummary?: PrepChecklistPlacedItemSummary | null;
+    prepAssetsById?: ReadonlyMap<string, PrepChecklistAssetItem>;
+    onOpenPrepItem?: (summary: PrepChecklistPlacedItemSummary) => void;
     onInspect: (target: TimetableItemTarget) => void;
     onRemove: (placementId: string) => void;
     onMoveOrder?: (delta: -1 | 1) => void | Promise<void>;
@@ -73,6 +84,9 @@
     inUnscheduledTray = false,
     currentSlotKey = null,
     availableSlots = [],
+    prepSummary = null,
+    prepAssetsById = new Map<string, PrepChecklistAssetItem>(),
+    onOpenPrepItem,
     onInspect,
     onRemove,
     onMoveOrder,
@@ -130,6 +144,16 @@
 
   const officeMeta = $derived(
     target.itemKind === 'asset' ? getOfficeFormatMeta(target.asset) : null
+  );
+
+  const showPrepIndicator = $derived(
+    prepSummary !== null && prepSummary.totalAssets > 0 && !prepSummary.allNoPrepNeeded
+  );
+
+  const prepTooltip = $derived(
+    prepSummary && showPrepIndicator
+      ? buildPlacementPrepTooltip(prepSummary, prepAssetsById)
+      : ''
   );
 
   const countLabel = $derived.by(() => {
@@ -258,6 +282,31 @@
       {/if}
     </span>
   </button>
+
+  <!-- Subtle Prep Checklist readiness indicator -->
+  {#if showPrepIndicator && prepSummary}
+    <button
+      type="button"
+      data-testid="chip-prep-indicator"
+      data-prep-ready={prepSummary.isReady ? 'true' : 'false'}
+      title={prepTooltip}
+      aria-label="Prep status for {title}: {prepTooltip}"
+      onclick={(event) => {
+        event.stopPropagation();
+        onOpenPrepItem?.(prepSummary);
+      }}
+      class="mt-0.5 flex h-5 shrink-0 items-center justify-center self-start rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {prepSummary.isReady
+        ? 'w-5 bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80 hover:bg-emerald-100'
+        : 'gap-1 bg-amber-50 px-1.5 text-[10px] font-semibold tabular-nums text-amber-800 ring-1 ring-amber-200/90 hover:bg-amber-100'}"
+    >
+      {#if prepSummary.isReady}
+        <Check class="h-3 w-3" aria-hidden="true" />
+      {:else}
+        <span class="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true"></span>
+        <span>{prepSummary.remainingTotalCount}</span>
+      {/if}
+    </button>
+  {/if}
 
   <!-- Keyboard-reachable actions menu trigger -->
   <button

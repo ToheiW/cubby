@@ -7,9 +7,11 @@
     CalendarDays,
     CalendarOff,
     CalendarPlus,
+    Check,
     ChevronDown,
     ChevronLeft,
     ChevronRight,
+    ClipboardCheck,
     Copy,
     Eye,
     EyeOff,
@@ -31,6 +33,7 @@
   } from '$lib/context/appContext';
   import { tryUseShellModals } from '$lib/context/shellModals';
   import type {
+    PrepChecklistPlacedItemSummary,
     SaveScheduleTemplateInput,
     TimetableItemKind,
     TimetableItemTarget,
@@ -41,6 +44,7 @@
   import { focusTrap } from '$lib/utils/focusTrap';
   import { popoverDismiss } from '$lib/utils/popoverDismiss';
   import { portalPopover } from '$lib/utils/popoverPosition';
+  import { formatDayPrepPill } from '$lib/utils/prepDisplay';
   import { createTimetableDnd } from '$lib/utils/timetableDnd.svelte';
   import {
     formatDayHeaderDate,
@@ -57,6 +61,7 @@
   import TimetableExtraDayPopover from './TimetableExtraDayPopover.svelte';
   import type { TimetableSlotOption } from './TimetableItemChip.svelte';
   import TimetableLibraryDrawer from './TimetableLibraryDrawer.svelte';
+  import TimetablePrepDrawer from './TimetablePrepDrawer.svelte';
   import TimetableSlotCard from './TimetableSlotCard.svelte';
   import TimetableUnscheduledTray from './TimetableUnscheduledTray.svelte';
   import TimetableWeekRowPopover from './TimetableWeekRowPopover.svelte';
@@ -397,6 +402,9 @@
     if (showFirstRunSetup && timetable.libraryDrawerOpen) {
       timetable.closeLibraryDrawer();
     }
+    if (showFirstRunSetup && timetable.prepDrawerOpen) {
+      timetable.closePrepDrawer();
+    }
   });
 
   // Reset popovers, undo toast, and week note draft only when switching to a different week
@@ -502,6 +510,25 @@
         void inspector.openGroup(target.group);
         break;
     }
+  }
+
+  function handleOpenPrepItem(summary: PrepChecklistPlacedItemSummary) {
+    closeAllPopovers();
+    const focusAssetId = !summary.isReady
+      ? (summary.assetIds.find((id) => !timetable.prepAssetById.get(id)?.isReady) ??
+          summary.assetIds[0] ??
+          null)
+      : (summary.assetIds[0] ?? null);
+    timetable.openPrepDrawer({
+      scope: summary.weekday ?? 'unscheduled',
+      statusFilter: summary.isReady ? 'all' : 'remaining',
+      focusAssetId,
+    });
+  }
+
+  function handleInspectPrepAsset(assetId: string) {
+    closeAllPopovers();
+    void inspector.openById(assetId);
   }
 
   function closeAllPopovers() {
@@ -1054,6 +1081,47 @@
       </div>
 
       {#if week && !showFirstRunSetup}
+        {@const weekPrep = timetable.prepChecklist}
+        <button
+          type="button"
+          data-testid="timetable-prep-drawer-toggle"
+          aria-expanded={timetable.prepDrawerOpen}
+          aria-controls="timetable-prep-drawer"
+          title="Toggle Weekly Prep Checklist"
+          onclick={() => timetable.togglePrepDrawer()}
+          class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-2xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 xl:px-3 {timetable.prepDrawerOpen
+            ? 'border-slate-900 bg-slate-900 text-white hover:bg-slate-800'
+            : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'}"
+        >
+          <ClipboardCheck
+            class="h-3.5 w-3.5 shrink-0 {timetable.prepDrawerOpen
+              ? 'text-emerald-400'
+              : 'text-slate-500'}"
+            aria-hidden="true"
+          />
+          <span>Prep Checklist</span>
+          {#if weekPrep && weekPrep.remainingTotalCount > 0}
+            <span
+              data-testid="timetable-prep-remaining-badge"
+              class="rounded-full px-1.5 py-0.2 text-[10px] font-bold tabular-nums {timetable.prepDrawerOpen
+                ? 'bg-amber-400/25 text-amber-200'
+                : 'bg-amber-100 text-amber-800'}"
+            >
+              {weekPrep.remainingTotalCount}
+            </span>
+          {:else if weekPrep && weekPrep.totalAssets > 0 && weekPrep.isWeekReady}
+            <span
+              data-testid="timetable-prep-ready-badge"
+              class="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.2 text-[10px] font-semibold {timetable.prepDrawerOpen
+                ? 'bg-emerald-500/25 text-emerald-200'
+                : 'bg-emerald-50 text-emerald-700'}"
+            >
+              <Check class="h-2.5 w-2.5" aria-hidden="true" />
+              <span>Ready</span>
+            </span>
+          {/if}
+        </button>
+
         <button
           type="button"
           aria-expanded={timetable.libraryDrawerOpen}
@@ -1443,6 +1511,35 @@
                       {day.dayOffReason ? `Day Off · ${day.dayOffReason}` : 'Day Off'}
                     </span>
                   </button>
+                {:else}
+                  {@const dayPrep = timetable.prepDayByWeekday.get(day.weekday)}
+                  {@const dayPrepPill = formatDayPrepPill(dayPrep)}
+                  {#if dayPrepPill}
+                    <button
+                      type="button"
+                      data-testid="day-prep-pill"
+                      data-weekday={day.weekday}
+                      data-prep-ready={dayPrepPill.isReady ? 'true' : 'false'}
+                      title="Open Prep Checklist for {meta.longLabel}"
+                      onclick={() => {
+                        closeAllPopovers();
+                        timetable.openPrepDrawer({
+                          scope: day.weekday,
+                          statusFilter: dayPrepPill.isReady ? 'all' : 'remaining',
+                        });
+                      }}
+                      class="inline-flex w-fit max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {dayPrepPill.isReady
+                        ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80 hover:bg-emerald-100'
+                        : 'bg-amber-50 text-amber-800 ring-1 ring-amber-200/90 hover:bg-amber-100'}"
+                    >
+                      {#if dayPrepPill.isReady}
+                        <Check class="h-3 w-3 shrink-0" aria-hidden="true" />
+                      {:else}
+                        <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" aria-hidden="true"></span>
+                      {/if}
+                      <span class="truncate">{dayPrepPill.label}</span>
+                    </button>
+                  {/if}
                 {/if}
 
                 {#if openDayOffWeekday === day.weekday}
@@ -1643,6 +1740,9 @@
                     {themesById}
                     {dnd}
                     {availableSlots}
+                    prepPlacedItemById={timetable.prepPlacedItemById}
+                    prepAssetsById={timetable.prepAssetById}
+                    onOpenPrepItem={handleOpenPrepItem}
                     isPickerOpen={openPickerKey === slotKey}
                     isOverrideOpen={openSlotOverrideKey === slotKey}
                     isCompactRow={compactRow}
@@ -1752,6 +1852,9 @@
           {themesById}
           {dnd}
           {availableSlots}
+          prepPlacedItemById={timetable.prepPlacedItemById}
+          prepAssetsById={timetable.prepAssetById}
+          onOpenPrepItem={handleOpenPrepItem}
           isPickerOpen={openPickerKey === 'unscheduled'}
           onOpenPicker={() => {
             closeAllPopovers();
@@ -1770,6 +1873,45 @@
         />
       {/if}
     </div>
+
+    {#if timetable.prepDrawerOpen && week && timetable.prepChecklist && !showFirstRunSetup}
+      <TimetablePrepDrawer
+        checklist={timetable.prepChecklist}
+        scope={timetable.prepDrawerScope}
+        statusFilter={timetable.prepDrawerStatusFilter}
+        focusedAssetId={timetable.prepDrawerFocusedAssetId}
+        onChangeScope={(scope) => timetable.setPrepDrawerScope(scope)}
+        onChangeStatusFilter={(filter) => timetable.setPrepDrawerStatusFilter(filter)}
+        onToggleStep={async (assetId, step) => {
+          await timetable.toggleWeekAssetPrepStep(assetId, step, week.weekStartDate);
+        }}
+        onUpdateWeekSteps={async (assetId, options) => {
+          const updated = await timetable.updateWeekAssetPrepSteps(
+            assetId,
+            options,
+            week.weekStartDate
+          );
+          return updated !== null;
+        }}
+        onToggleAlreadyMade={async (assetId, alreadyMade) => {
+          await timetable.setAssetAlreadyMade(assetId, alreadyMade);
+        }}
+        onInspectAsset={handleInspectPrepAsset}
+        onPrintDay={(weekday) =>
+          shellModals?.openPrintBatch({
+            kind: 'timetableDay',
+            weekStartDate: week.weekStartDate,
+            weekday,
+          })}
+        onPrintWeek={() =>
+          shellModals?.openPrintBatch({
+            kind: 'timetableWeek',
+            weekStartDate: week.weekStartDate,
+            includeUnscheduled: true,
+          })}
+        onClose={() => timetable.closePrepDrawer()}
+      />
+    {/if}
 
     {#if timetable.libraryDrawerOpen && week && !showFirstRunSetup}
       <TimetableLibraryDrawer

@@ -17,9 +17,12 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::mcp::protocol::{ToolAnnotations, ToolCallResult, ToolDefinition};
-use crate::mcp::timetable::parsing::{parse_required_week_date, weekday_json_schema, WeekdayInput};
+use crate::mcp::timetable::parsing::{
+    parse_optional_week_date, parse_required_week_date, weekday_json_schema, WeekdayInput,
+};
 use crate::vault::{
-    classify_vault_asset_for_print, PrintBatchSlotContext, PrintProfile, SkippedPrintBatchItem,
+    classify_vault_asset_for_print, Asset, MarkWeekAssetsPrintedInput, PrepPrintState,
+    PrintBatchSlotContext, PrintProfile, ResolvedVaultPrintBatch, SkippedPrintBatchItem,
     SkippedVaultAssetReason, Vault,
 };
 
@@ -29,6 +32,7 @@ pub const PRINTING_TOOL_NAMES: &[&str] = &[
     "printer_status",
     "list_print_profiles",
     "plan_timetable_day_print",
+    "plan_timetable_week_print",
     "plan_file_print_batch",
     "submit_print_batch",
 ];
@@ -43,8 +47,17 @@ pub struct PlanTokenStore {
 #[derive(Debug, Clone)]
 struct StoredPlan {
     plan: Option<BatchPlan>,
+    week_start_date: Option<String>,
+    item_asset_ids: HashMap<String, String>,
     expires_at: Instant,
     consumed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConsumedPlan {
+    pub plan: BatchPlan,
+    pub week_start_date: Option<String>,
+    pub item_asset_ids: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +80,15 @@ impl PlanTokenStore {
     }
 
     pub fn issue(&mut self, plan: BatchPlan) -> (String, String) {
+        self.issue_with_prep_context(plan, None, HashMap::new())
+    }
+
+    pub fn issue_with_prep_context(
+        &mut self,
+        plan: BatchPlan,
+        week_start_date: Option<String>,
+        item_asset_ids: HashMap<String, String>,
+    ) -> (String, String) {
         let now = Instant::now();
         self.entries.retain(|_, entry| now < entry.expires_at);
 
@@ -80,6 +102,8 @@ impl PlanTokenStore {
             token.clone(),
             StoredPlan {
                 plan: Some(plan),
+                week_start_date,
+                item_asset_ids,
                 expires_at,
                 consumed: false,
             },
@@ -98,7 +122,7 @@ impl PlanTokenStore {
         entry.plan.as_ref().ok_or(PlanTokenError::AlreadyConsumed)
     }
 
-    pub fn consume(&mut self, token: &str) -> Result<BatchPlan, PlanTokenError> {
+    pub fn consume(&mut self, token: &str) -> Result<ConsumedPlan, PlanTokenError> {
         let entry = self.entries.get_mut(token).ok_or(PlanTokenError::Unknown)?;
         if entry.consumed {
             return Err(PlanTokenError::AlreadyConsumed);
@@ -107,7 +131,12 @@ impl PlanTokenStore {
             return Err(PlanTokenError::Expired);
         }
         entry.consumed = true;
-        entry.plan.take().ok_or(PlanTokenError::AlreadyConsumed)
+        let plan = entry.plan.take().ok_or(PlanTokenError::AlreadyConsumed)?;
+        Ok(ConsumedPlan {
+            plan,
+            week_start_date: entry.week_start_date.clone(),
+            item_asset_ids: entry.item_asset_ids.clone(),
+        })
     }
 }
 
@@ -135,13 +164,14 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         printer_status_tool_definition(),
         list_print_profiles_tool_definition(),
         plan_timetable_day_print_tool_definition(),
+        plan_timetable_week_print_tool_definition(),
         plan_file_print_batch_tool_definition(),
         submit_print_batch_tool_definition(),
     ]
 }
 
 pub fn call_tool(
-    vault: &Vault,
+    vault: &mut Vault,
     ctx: &mut PrintingContext,
     name: &str,
     arguments: Value,
@@ -150,8 +180,9 @@ pub fn call_tool(
         "printer_status" => Some(handle_printer_status(ctx, arguments)),
         "list_print_profiles" => Some(handle_list_print_profiles(vault, arguments)),
         "plan_timetable_day_print" => Some(handle_plan_timetable_day_print(vault, ctx, arguments)),
+        "plan_timetable_week_print" => Some(handle_plan_timetable_week_print(vault, ctx, arguments)),
         "plan_file_print_batch" => Some(handle_plan_file_print_batch(vault, ctx, arguments)),
-        "submit_print_batch" => Some(handle_submit_print_batch(ctx, arguments)),
+        "submit_print_batch" => Some(handle_submit_print_batch(vault, ctx, arguments)),
         _ => None,
     }
 }
@@ -239,10 +270,33 @@ fn list_print_profiles_tool_definition() -> ToolDefinition {
     }
 }
 
+fn asset_overrides_json_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "asset_id": {
+                    "type": "string",
+                    "description": "Asset ID to override for this print run."
+                },
+                "print_profile": {
+                    "type": "string",
+                    "description": "Optional Vault Print Profile ID or name to use as base settings for this Asset."
+                },
+                "settings": print_settings_patch_json_schema()
+            },
+            "required": ["asset_id"],
+            "additionalProperties": false
+        },
+        "description": "Optional per-Asset setting overrides or Print Profile swaps for this run only."
+    })
+}
+
 fn plan_timetable_day_print_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "plan_timetable_day_print".to_string(),
-        description: "Read-only planning step for printing a Timetable day's scheduled Assets. Resolves active Slots chronologically (respecting Days Off and hidden rows, excluding the Unscheduled Tray), expands Lessons and Asset Groups, deduplicates Assets with Slot badges, applies each Asset's Print Profile and optional per-run overrides/exclusions, validates/converts Office files, estimates total sheets, checks live IPP preflight, lists skipped items, and returns a short-lived single-use plan_token for submit_print_batch. Never prints directly.".to_string(),
+        description: "Read-only planning step for printing a Timetable day's scheduled Assets. Resolves active Slots chronologically (respecting Days Off and hidden rows, excluding the Unscheduled Tray), expands Lessons and Asset Groups, deduplicates Assets with Slot badges, annotates each Asset's prepPrintState (needsPrint, alreadyPrinted, alreadyMade, noPrintNeeded), excludes already-prepped/no-print Assets by default (unless include_already_prepped=true, reporting excluded items in alreadyPreppedExcluded), applies each Asset's Print Profile and optional per-run overrides/exclusions, validates/converts Office files, estimates total sheets, checks live IPP preflight, lists skipped items, and returns a short-lived single-use plan_token bound to that Timetable Week for submit_print_batch. Never prints directly.".to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -261,31 +315,52 @@ fn plan_timetable_day_print_tool_definition() -> ToolDefinition {
                     "type": "string",
                     "description": "Optional target printer ID, display name, or CUPS queue name (defaults to default configured printer)."
                 },
+                "include_already_prepped": {
+                    "type": "boolean",
+                    "description": "When false (default), excludes Assets that are alreadyPrinted for this week, Already Made, or noPrintNeeded (listing them in alreadyPreppedExcluded). Set true to include them for intentional reprinting."
+                },
                 "exclude_asset_ids": {
                     "type": "array",
                     "items": { "type": "string" },
                     "description": "Optional list of Asset IDs to exclude from this print batch."
                 },
-                "asset_overrides": {
+                "asset_overrides": asset_overrides_json_schema()
+            },
+            "additionalProperties": false
+        }),
+        annotations: ToolAnnotations::read_only(),
+    }
+}
+
+fn plan_timetable_week_print_tool_definition() -> ToolDefinition {
+    ToolDefinition {
+        name: "plan_timetable_week_print".to_string(),
+        description: "Read-only planning step for printing a Timetable Week's printable Assets across active non-Day-Off weekdays (and optionally the Unscheduled Tray, included by default). Deduplicates Assets chronologically with Slot badges, annotates each Asset's prepPrintState, excludes alreadyPrinted / Already Made / noPrintNeeded Assets by default (reporting them in alreadyPreppedExcluded unless include_already_prepped=true), checks live IPP preflight, and returns a short-lived single-use plan_token bound to that Timetable Week so submit_print_batch automatically marks Print completed for submitted Assets. Never prints directly.".to_string(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "week_date": {
+                    "type": "string",
+                    "description": "Optional YYYY-MM-DD date within the target Timetable Week (normalized to Monday). Defaults to the current local week when omitted."
+                },
+                "include_unscheduled": {
+                    "type": "boolean",
+                    "description": "Whether to include printable Assets from the week's Unscheduled Tray. Defaults to true."
+                },
+                "include_already_prepped": {
+                    "type": "boolean",
+                    "description": "When false (default), excludes Assets that are alreadyPrinted for this week, Already Made, or noPrintNeeded (listing them in alreadyPreppedExcluded). Set true to include them for intentional reprinting."
+                },
+                "printer": {
+                    "type": "string",
+                    "description": "Optional target printer ID, display name, or CUPS queue name (defaults to default configured printer)."
+                },
+                "exclude_asset_ids": {
                     "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "asset_id": {
-                                "type": "string",
-                                "description": "Asset ID to override for this print run."
-                            },
-                            "print_profile": {
-                                "type": "string",
-                                "description": "Optional Vault Print Profile ID or name to use as base settings for this Asset."
-                            },
-                            "settings": print_settings_patch_json_schema()
-                        },
-                        "required": ["asset_id"],
-                        "additionalProperties": false
-                    },
-                    "description": "Optional per-Asset setting overrides or Print Profile swaps for this run only."
-                }
+                    "items": { "type": "string" },
+                    "description": "Optional list of Asset IDs to exclude from this print batch."
+                },
+                "asset_overrides": asset_overrides_json_schema()
             },
             "additionalProperties": false
         }),
@@ -296,7 +371,7 @@ fn plan_timetable_day_print_tool_definition() -> ToolDefinition {
 fn plan_file_print_batch_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "plan_file_print_batch".to_string(),
-        description: "Read-only planning step for printing arbitrary local file paths and/or Vault Asset IDs. Resolves Print Profiles and per-item settings, validates/converts Office files, estimates total sheets, checks live IPP preflight, lists skipped items, and returns a short-lived single-use plan_token for submit_print_batch. Never prints directly.".to_string(),
+        description: "Read-only planning step for printing arbitrary local file paths and/or Vault Asset IDs. Resolves Print Profiles and per-item settings, optionally evaluates prepPrintState against a Timetable Week (via week_date) so submit_print_batch auto-marks Print done for submitted Vault Assets, validates/converts Office files, estimates total sheets, checks live IPP preflight, lists skipped items, and returns a short-lived single-use plan_token for submit_print_batch. Never prints directly.".to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -331,6 +406,10 @@ fn plan_file_print_batch_tool_definition() -> ToolDefinition {
                 "printer": {
                     "type": "string",
                     "description": "Optional target printer ID, display name, or CUPS queue name (defaults to default configured printer)."
+                },
+                "week_date": {
+                    "type": "string",
+                    "description": "Optional YYYY-MM-DD date within a Timetable Week (normalized to Monday). When provided, Vault Asset items are annotated with their weekly prepPrintState and submit_print_batch will automatically mark their Print Prep Step completed for that week."
                 }
             },
             "required": ["items"],
@@ -343,13 +422,13 @@ fn plan_file_print_batch_tool_definition() -> ToolDefinition {
 fn submit_print_batch_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "submit_print_batch".to_string(),
-        description: "Physically submit a previously planned print batch to CUPS using its short-lived single-use plan_token. Always show the resolved plan (files, settings, total sheets, warnings) to the user and get confirmation before calling this tool. Enforces per-item copy and per-batch sheet safety caps, refuses submission when IPP preflight is blocking unless force=true is explicitly passed, halts on the first CUPS error, and returns a fresh retry_plan_token for any failed/unsent items.".to_string(),
+        description: "Physically submit a previously planned print batch to CUPS using its short-lived single-use plan_token. Always show the resolved plan (files, settings, total sheets, warnings) to the user and get confirmation before calling this tool. Enforces per-item copy and per-batch sheet safety caps, refuses submission when IPP preflight is blocking unless force=true is explicitly passed, halts on the first CUPS error, automatically marks the 'print' Prep Step completed in the Vault for any submitted Vault Assets when the plan is bound to a Timetable Week (never auto-flipping Already Made), and returns a fresh retry_plan_token for any failed/unsent items.".to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {
                 "plan_token": {
                     "type": "string",
-                    "description": "Single-use unexpired plan_token returned by plan_timetable_day_print, plan_file_print_batch, or a previous submit_print_batch retry_plan_token."
+                    "description": "Single-use unexpired plan_token returned by plan_timetable_day_print, plan_timetable_week_print, plan_file_print_batch, or a previous submit_print_batch retry_plan_token."
                 },
                 "force": {
                     "type": "boolean",
@@ -449,6 +528,29 @@ struct PlanTimetableDayPrintArgs {
     #[serde(default)]
     printer: Option<String>,
     #[serde(default)]
+    include_already_prepped: bool,
+    #[serde(default)]
+    exclude_asset_ids: Vec<String>,
+    #[serde(default)]
+    asset_overrides: Vec<TimetableAssetOverrideArgs>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+struct PlanTimetableWeekPrintArgs {
+    #[serde(default)]
+    week_date: Option<String>,
+    #[serde(default = "default_true")]
+    include_unscheduled: bool,
+    #[serde(default)]
+    include_already_prepped: bool,
+    #[serde(default)]
+    printer: Option<String>,
+    #[serde(default)]
     exclude_asset_ids: Vec<String>,
     #[serde(default)]
     asset_overrides: Vec<TimetableAssetOverrideArgs>,
@@ -475,6 +577,8 @@ struct PlanFilePrintBatchArgs {
     items: Vec<FilePrintItemArgs>,
     #[serde(default)]
     printer: Option<String>,
+    #[serde(default)]
+    week_date: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -524,6 +628,22 @@ struct McpPlannedItem {
     settings: PrintSettings,
     estimated_pages: u32,
     estimated_sheets: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prep_print_state: Option<PrepPrintState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_checked: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    slot_contexts: Vec<PrintBatchSlotContext>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct McpAlreadyPreppedItem {
+    asset_id: String,
+    label: String,
+    prep_print_state: PrepPrintState,
+    default_checked: bool,
+    reason: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     slot_contexts: Vec<PrintBatchSlotContext>,
 }
@@ -565,6 +685,8 @@ struct McpPlanResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     day_off_reason: Option<String>,
     items: Vec<McpPlannedItem>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    already_prepped_excluded: Vec<McpAlreadyPreppedItem>,
     skipped_items: Vec<McpSkippedItem>,
     total_estimated_sheets: u32,
     safety_cap_exceeded: bool,
@@ -590,6 +712,12 @@ struct McpSubmitResponse {
     failed_count: usize,
     unsent_count: usize,
     outcomes: Vec<BatchItemOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    week_start_date: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    prep_marked_printed_asset_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prep_sync_warning: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     retry_plan_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -783,49 +911,32 @@ fn handle_list_print_profiles(vault: &Vault, arguments: Value) -> ToolCallResult
     }
 }
 
-fn handle_plan_timetable_day_print(
+fn prep_excluded_reason(state: PrepPrintState) -> &'static str {
+    match state {
+        PrepPrintState::AlreadyPrinted => "Already marked printed for this Timetable Week.",
+        PrepPrintState::AlreadyMade => "Marked Already Made in the Vault (durable classroom copy).",
+        PrepPrintState::NoPrintNeeded => "Print Prep Step is disabled or marked no prep needed.",
+        PrepPrintState::NeedsPrint => "Needs print.",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_vault_timetable_plan(
     vault: &Vault,
     ctx: &mut PrintingContext,
-    arguments: Value,
+    resolved: ResolvedVaultPrintBatch,
+    printer_selector: Option<&str>,
+    exclude_asset_ids: Vec<String>,
+    asset_overrides: Vec<TimetableAssetOverrideArgs>,
+    include_already_prepped: bool,
+    include_day_off_fields: bool,
 ) -> ToolCallResult {
-    let args: PlanTimetableDayPrintArgs = match serde_json::from_value(arguments) {
-        Ok(args) => args,
-        Err(err) => return ToolCallResult::error(format!("Invalid arguments: {err}")),
-    };
-
-    let resolved = match (args.date.as_deref(), args.week_start_date.as_deref(), args.weekday) {
-        (Some(date), None, None) => vault.resolve_timetable_date_print_batch(date),
-        (None, Some(week_raw), Some(WeekdayInput(weekday))) => {
-            let week_start = match parse_required_week_date(week_raw, "week_start_date") {
-                Ok(w) => w,
-                Err(msg) => return ToolCallResult::error(msg),
-            };
-            vault.resolve_timetable_day_print_batch(&week_start, weekday)
-        }
-        (Some(_), Some(_), _) | (Some(_), _, Some(_)) => {
-            return ToolCallResult::error(
-                "Provide either 'date' OR ('week_start_date' and 'weekday'), not both.",
-            );
-        }
-        _ => {
-            return ToolCallResult::error(
-                "Provide either 'date' (YYYY-MM-DD) OR both 'week_start_date' and 'weekday'.",
-            );
-        }
-    };
-
-    let resolved = match resolved {
-        Ok(batch) => batch,
-        Err(err) => return ToolCallResult::error(format!("Failed to resolve Timetable day: {err}")),
-    };
-
-    let printer = match resolve_printer(&ctx.printer_store, args.printer.as_deref()) {
+    let printer = match resolve_printer(&ctx.printer_store, printer_selector) {
         Ok(p) => p,
         Err(msg) => return ToolCallResult::error(msg),
     };
 
-    let excluded: HashSet<String> = args
-        .exclude_asset_ids
+    let excluded: HashSet<String> = exclude_asset_ids
         .into_iter()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -833,7 +944,7 @@ fn handle_plan_timetable_day_print(
 
     let mut overrides_by_asset: HashMap<String, (Option<PrintProfile>, Option<PrintSettingsPatch>)> =
         HashMap::new();
-    for entry in args.asset_overrides {
+    for entry in asset_overrides {
         let asset_id = entry.asset_id.trim().to_string();
         if asset_id.is_empty() {
             return ToolCallResult::error("asset_overrides[].asset_id cannot be empty.");
@@ -857,9 +968,23 @@ fn handle_plan_timetable_day_print(
 
     let mut batch_inputs = Vec::new();
     let mut contexts_by_id: HashMap<String, Vec<PrintBatchSlotContext>> = HashMap::new();
+    let mut prep_state_by_id: HashMap<String, (PrepPrintState, bool)> = HashMap::new();
+    let mut item_asset_ids: HashMap<String, String> = HashMap::new();
+    let mut already_prepped_excluded: Vec<McpAlreadyPreppedItem> = Vec::new();
 
     for item in resolved.printable_items {
         if excluded.contains(&item.asset_id) {
+            continue;
+        }
+        if !include_already_prepped && !item.default_checked {
+            already_prepped_excluded.push(McpAlreadyPreppedItem {
+                asset_id: item.asset_id,
+                label: item.title,
+                prep_print_state: item.prep_print_state,
+                default_checked: item.default_checked,
+                reason: prep_excluded_reason(item.prep_print_state).to_string(),
+                slot_contexts: item.slot_contexts,
+            });
             continue;
         }
         let mut settings = item.effective_print_settings;
@@ -872,6 +997,11 @@ fn handle_plan_timetable_day_print(
             }
         }
         contexts_by_id.insert(item.asset_id.clone(), item.slot_contexts);
+        prep_state_by_id.insert(
+            item.asset_id.clone(),
+            (item.prep_print_state, item.default_checked),
+        );
+        item_asset_ids.insert(item.asset_id.clone(), item.asset_id.clone());
         batch_inputs.push(BatchItemInput {
             id: item.asset_id,
             label: item.title,
@@ -914,23 +1044,35 @@ fn handle_plan_timetable_day_print(
     let planned_items: Vec<McpPlannedItem> = plan
         .items
         .iter()
-        .map(|item| McpPlannedItem {
-            id: item.id.clone(),
-            asset_id: Some(item.id.clone()),
-            label: item.label.clone(),
-            source_path: item.source_path.clone(),
-            printable_path: item.printable_path.clone(),
-            settings: item.settings.clone(),
-            estimated_pages: item.estimated_pages,
-            estimated_sheets: item.estimated_sheets,
-            slot_contexts: contexts_by_id.get(&item.id).cloned().unwrap_or_default(),
+        .map(|item| {
+            let (prep_print_state, default_checked) = prep_state_by_id
+                .get(&item.id)
+                .map(|(state, checked)| (Some(*state), Some(*checked)))
+                .unwrap_or((None, None));
+            McpPlannedItem {
+                id: item.id.clone(),
+                asset_id: Some(item.id.clone()),
+                label: item.label.clone(),
+                source_path: item.source_path.clone(),
+                printable_path: item.printable_path.clone(),
+                settings: item.settings.clone(),
+                estimated_pages: item.estimated_pages,
+                estimated_sheets: item.estimated_sheets,
+                prep_print_state,
+                default_checked,
+                slot_contexts: contexts_by_id.get(&item.id).cloned().unwrap_or_default(),
+            }
         })
         .collect();
 
     let (plan_token, expires_at) = if plan.items.is_empty() {
         (None, None)
     } else {
-        let (tok, exp) = ctx.plan_store.issue(plan.clone());
+        let (tok, exp) = ctx.plan_store.issue_with_prep_context(
+            plan.clone(),
+            resolved.week_start_date.clone(),
+            item_asset_ids,
+        );
         (Some(tok), Some(exp))
     };
 
@@ -944,9 +1086,18 @@ fn handle_plan_timetable_day_print(
         week_start_date: resolved.week_start_date,
         weekday: resolved.weekday,
         day_name: resolved.day_name,
-        is_day_off: Some(resolved.is_day_off),
-        day_off_reason: resolved.day_off_reason,
+        is_day_off: if include_day_off_fields {
+            Some(resolved.is_day_off)
+        } else {
+            None
+        },
+        day_off_reason: if include_day_off_fields {
+            resolved.day_off_reason
+        } else {
+            None
+        },
         items: planned_items,
+        already_prepped_excluded,
         skipped_items,
         total_estimated_sheets: plan.total_estimated_sheets,
         safety_cap_exceeded,
@@ -957,6 +1108,91 @@ fn handle_plan_timetable_day_print(
         preflight_fix_hints,
         preflight_blocked: plan.preflight_blocked,
     })
+}
+
+fn handle_plan_timetable_day_print(
+    vault: &Vault,
+    ctx: &mut PrintingContext,
+    arguments: Value,
+) -> ToolCallResult {
+    let args: PlanTimetableDayPrintArgs = match serde_json::from_value(arguments) {
+        Ok(args) => args,
+        Err(err) => return ToolCallResult::error(format!("Invalid arguments: {err}")),
+    };
+
+    let resolved = match (args.date.as_deref(), args.week_start_date.as_deref(), args.weekday) {
+        (Some(date), None, None) => vault.resolve_timetable_date_print_batch(date),
+        (None, Some(week_raw), Some(WeekdayInput(weekday))) => {
+            let week_start = match parse_required_week_date(week_raw, "week_start_date") {
+                Ok(w) => w,
+                Err(msg) => return ToolCallResult::error(msg),
+            };
+            vault.resolve_timetable_day_print_batch(&week_start, weekday)
+        }
+        (Some(_), Some(_), _) | (Some(_), _, Some(_)) => {
+            return ToolCallResult::error(
+                "Provide either 'date' OR ('week_start_date' and 'weekday'), not both.",
+            );
+        }
+        _ => {
+            return ToolCallResult::error(
+                "Provide either 'date' (YYYY-MM-DD) OR both 'week_start_date' and 'weekday'.",
+            );
+        }
+    };
+
+    let resolved = match resolved {
+        Ok(batch) => batch,
+        Err(err) => return ToolCallResult::error(format!("Failed to resolve Timetable day: {err}")),
+    };
+
+    finalize_vault_timetable_plan(
+        vault,
+        ctx,
+        resolved,
+        args.printer.as_deref(),
+        args.exclude_asset_ids,
+        args.asset_overrides,
+        args.include_already_prepped,
+        true,
+    )
+}
+
+fn handle_plan_timetable_week_print(
+    vault: &Vault,
+    ctx: &mut PrintingContext,
+    arguments: Value,
+) -> ToolCallResult {
+    let args: PlanTimetableWeekPrintArgs = match serde_json::from_value(arguments) {
+        Ok(args) => args,
+        Err(err) => return ToolCallResult::error(format!("Invalid arguments: {err}")),
+    };
+
+    let normalized_week_date = match parse_optional_week_date(args.week_date.as_deref(), "week_date")
+    {
+        Ok(date) => date,
+        Err(msg) => return ToolCallResult::error(msg),
+    };
+
+    let resolved = match vault
+        .resolve_timetable_week_print_batch(normalized_week_date.as_deref(), args.include_unscheduled)
+    {
+        Ok(batch) => batch,
+        Err(err) => {
+            return ToolCallResult::error(format!("Failed to resolve Timetable Week: {err}"))
+        }
+    };
+
+    finalize_vault_timetable_plan(
+        vault,
+        ctx,
+        resolved,
+        args.printer.as_deref(),
+        args.exclude_asset_ids,
+        args.asset_overrides,
+        args.include_already_prepped,
+        false,
+    )
 }
 
 fn handle_plan_file_print_batch(
@@ -973,6 +1209,12 @@ fn handle_plan_file_print_batch(
         return ToolCallResult::error("items must contain at least one file_path or asset_id.");
     }
 
+    let normalized_week_date = match parse_optional_week_date(args.week_date.as_deref(), "week_date")
+    {
+        Ok(date) => date,
+        Err(msg) => return ToolCallResult::error(msg),
+    };
+
     let printer = match resolve_printer(&ctx.printer_store, args.printer.as_deref()) {
         Ok(p) => p,
         Err(msg) => return ToolCallResult::error(msg),
@@ -980,8 +1222,28 @@ fn handle_plan_file_print_batch(
 
     let mut batch_inputs = Vec::new();
     let mut asset_id_by_item_id: HashMap<String, String> = HashMap::new();
+    let mut prep_state_by_item_id: HashMap<String, (PrepPrintState, bool)> = HashMap::new();
     let mut skipped_items: Vec<McpSkippedItem> = Vec::new();
 
+    // Pre-validate and load all referenced Vault Assets + batch-load their weekly PrepPrintStates
+    // in a single query to avoid N+1 week prep map lookups.
+    enum PreparedFileOrAsset {
+        File {
+            idx: usize,
+            file_path: String,
+            label: String,
+            settings: PrintSettings,
+        },
+        VaultAsset {
+            idx: usize,
+            asset: Asset,
+            label_override: Option<String>,
+            profile: Option<PrintProfile>,
+            patch: Option<PrintSettingsPatch>,
+        },
+    }
+
+    let mut parsed_items: Vec<PreparedFileOrAsset> = Vec::with_capacity(args.items.len());
     for (idx, item) in args.items.into_iter().enumerate() {
         let profile = match item.print_profile.as_deref() {
             Some(selector) => match find_print_profile(vault, selector) {
@@ -1032,10 +1294,10 @@ fn handle_plan_file_print_batch(
                     Some(ref p) => p.apply_to(&base),
                     None => base,
                 };
-                batch_inputs.push(BatchItemInput {
-                    id: format!("file-{}", idx + 1),
-                    label,
+                parsed_items.push(PreparedFileOrAsset::File {
+                    idx,
                     file_path: trimmed,
+                    label,
                     settings,
                 });
             }
@@ -1054,36 +1316,19 @@ fn handle_plan_file_print_batch(
                         ));
                     }
                 };
-                match classify_vault_asset_for_print(vault, &asset, Vec::new()) {
-                    Ok(resolved) => {
-                        let base = match profile {
-                            Some(p) => p.to_print_settings(),
-                            None => resolved.effective_print_settings,
-                        };
-                        let settings = match patch {
-                            Some(ref p) => p.apply_to(&base),
-                            None => base,
-                        };
-                        let item_id = format!("asset-{}-{}", idx + 1, resolved.asset_id);
-                        let label = item
-                            .label
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string)
-                            .unwrap_or(resolved.title);
-                        asset_id_by_item_id.insert(item_id.clone(), resolved.asset_id);
-                        batch_inputs.push(BatchItemInput {
-                            id: item_id,
-                            label,
-                            file_path: resolved.absolute_path,
-                            settings,
-                        });
-                    }
-                    Err(skipped) => {
-                        skipped_items.push(skipped_from_vault_item(skipped));
-                    }
-                }
+                let label_override = item
+                    .label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                parsed_items.push(PreparedFileOrAsset::VaultAsset {
+                    idx,
+                    asset,
+                    label_override,
+                    profile,
+                    patch,
+                });
             }
             (Some(_), Some(_)) => {
                 return ToolCallResult::error(format!(
@@ -1095,6 +1340,80 @@ fn handle_plan_file_print_batch(
                     "items[{idx}] must specify either 'file_path' or 'asset_id'."
                 ));
             }
+        }
+    }
+
+    let asset_refs: Vec<&Asset> = parsed_items
+        .iter()
+        .filter_map(|entry| match entry {
+            PreparedFileOrAsset::VaultAsset { asset, .. } => Some(asset),
+            PreparedFileOrAsset::File { .. } => None,
+        })
+        .collect();
+    let prep_states_by_asset = if asset_refs.is_empty() {
+        HashMap::new()
+    } else {
+        match vault.load_week_prep_print_states(&asset_refs, normalized_week_date.as_deref()) {
+            Ok(map) => map,
+            Err(err) => {
+                return ToolCallResult::error(format!(
+                    "Failed to load weekly Prep Checklist print states: {err}"
+                ));
+            }
+        }
+    };
+
+    for entry in parsed_items {
+        match entry {
+            PreparedFileOrAsset::File {
+                idx,
+                file_path,
+                label,
+                settings,
+            } => {
+                batch_inputs.push(BatchItemInput {
+                    id: format!("file-{}", idx + 1),
+                    label,
+                    file_path,
+                    settings,
+                });
+            }
+            PreparedFileOrAsset::VaultAsset {
+                idx,
+                asset,
+                label_override,
+                profile,
+                patch,
+            } => match classify_vault_asset_for_print(vault, &asset, Vec::new()) {
+                Ok(resolved) => {
+                    let base = match profile {
+                        Some(p) => p.to_print_settings(),
+                        None => resolved.effective_print_settings,
+                    };
+                    let settings = match patch {
+                        Some(ref p) => p.apply_to(&base),
+                        None => base,
+                    };
+                    let item_id = format!("asset-{}-{}", idx + 1, resolved.asset_id);
+                    let label = label_override.unwrap_or(resolved.title);
+                    let prep_state = prep_states_by_asset
+                        .get(&resolved.asset_id)
+                        .copied()
+                        .unwrap_or(resolved.prep_print_state);
+                    let default_checked = prep_state == PrepPrintState::NeedsPrint;
+                    asset_id_by_item_id.insert(item_id.clone(), resolved.asset_id);
+                    prep_state_by_item_id.insert(item_id.clone(), (prep_state, default_checked));
+                    batch_inputs.push(BatchItemInput {
+                        id: item_id,
+                        label,
+                        file_path: resolved.absolute_path,
+                        settings,
+                    });
+                }
+                Err(skipped) => {
+                    skipped_items.push(skipped_from_vault_item(skipped));
+                }
+            },
         }
     }
 
@@ -1121,23 +1440,35 @@ fn handle_plan_file_print_batch(
     let planned_items: Vec<McpPlannedItem> = plan
         .items
         .iter()
-        .map(|item| McpPlannedItem {
-            id: item.id.clone(),
-            asset_id: asset_id_by_item_id.get(&item.id).cloned(),
-            label: item.label.clone(),
-            source_path: item.source_path.clone(),
-            printable_path: item.printable_path.clone(),
-            settings: item.settings.clone(),
-            estimated_pages: item.estimated_pages,
-            estimated_sheets: item.estimated_sheets,
-            slot_contexts: Vec::new(),
+        .map(|item| {
+            let (prep_print_state, default_checked) = prep_state_by_item_id
+                .get(&item.id)
+                .map(|(state, checked)| (Some(*state), Some(*checked)))
+                .unwrap_or((None, None));
+            McpPlannedItem {
+                id: item.id.clone(),
+                asset_id: asset_id_by_item_id.get(&item.id).cloned(),
+                label: item.label.clone(),
+                source_path: item.source_path.clone(),
+                printable_path: item.printable_path.clone(),
+                settings: item.settings.clone(),
+                estimated_pages: item.estimated_pages,
+                estimated_sheets: item.estimated_sheets,
+                prep_print_state,
+                default_checked,
+                slot_contexts: Vec::new(),
+            }
         })
         .collect();
 
     let (plan_token, expires_at) = if plan.items.is_empty() {
         (None, None)
     } else {
-        let (tok, exp) = ctx.plan_store.issue(plan.clone());
+        let (tok, exp) = ctx.plan_store.issue_with_prep_context(
+            plan.clone(),
+            normalized_week_date.clone(),
+            asset_id_by_item_id,
+        );
         (Some(tok), Some(exp))
     };
 
@@ -1148,12 +1479,13 @@ fn handle_plan_file_print_batch(
         expires_at,
         printer: McpPrinterSummary::from(&plan.printer),
         date: None,
-        week_start_date: None,
+        week_start_date: normalized_week_date,
         weekday: None,
         day_name: None,
         is_day_off: None,
         day_off_reason: None,
         items: planned_items,
+        already_prepped_excluded: Vec::new(),
         skipped_items,
         total_estimated_sheets: plan.total_estimated_sheets,
         safety_cap_exceeded,
@@ -1166,7 +1498,11 @@ fn handle_plan_file_print_batch(
     })
 }
 
-fn handle_submit_print_batch(ctx: &mut PrintingContext, arguments: Value) -> ToolCallResult {
+fn handle_submit_print_batch(
+    vault: &mut Vault,
+    ctx: &mut PrintingContext,
+    arguments: Value,
+) -> ToolCallResult {
     let args: SubmitPrintBatchArgs = match serde_json::from_value(arguments) {
         Ok(args) => args,
         Err(err) => return ToolCallResult::error(format!("Invalid arguments: {err}")),
@@ -1183,7 +1519,7 @@ fn handle_submit_print_batch(ctx: &mut PrintingContext, arguments: Value) -> Too
         Ok(plan) => plan,
         Err(PlanTokenError::Unknown) => {
             return ToolCallResult::error(format!(
-                "Unknown plan_token '{token}'. Run plan_timetable_day_print or plan_file_print_batch first."
+                "Unknown plan_token '{token}'. Run plan_timetable_day_print, plan_timetable_week_print, or plan_file_print_batch first."
             ));
         }
         Err(PlanTokenError::AlreadyConsumed) => {
@@ -1193,7 +1529,7 @@ fn handle_submit_print_batch(ctx: &mut PrintingContext, arguments: Value) -> Too
         }
         Err(PlanTokenError::Expired) => {
             return ToolCallResult::error(format!(
-                "plan_token '{token}' has expired. Re-run plan_timetable_day_print or plan_file_print_batch to get a fresh token."
+                "plan_token '{token}' has expired. Re-run plan_timetable_day_print, plan_timetable_week_print, or plan_file_print_batch to get a fresh token."
             ));
         }
     };
@@ -1230,10 +1566,11 @@ fn handle_submit_print_batch(ctx: &mut PrintingContext, arguments: Value) -> Too
     }
 
     // Consume the token immediately before invoking CUPS so duplicate calls cannot double-print.
-    let plan = match ctx.plan_store.consume(token) {
+    let consumed = match ctx.plan_store.consume(token) {
         Ok(plan) => plan,
         Err(err) => return ToolCallResult::error(format!("Failed to consume plan_token: {err:?}")),
     };
+    let plan = consumed.plan;
 
     let submit_opts = SubmitBatchOptions {
         override_preflight: args.force,
@@ -1244,10 +1581,56 @@ fn handle_submit_print_batch(ctx: &mut PrintingContext, arguments: Value) -> Too
         Err(err) => return ToolCallResult::error(format!("Failed to submit print batch: {err}")),
     };
 
+    // Auto-mark `print` Prep Step completed for any Vault Assets that actually submitted
+    // successfully when the batch was planned in a Timetable Week context.
+    let mut submitted_asset_ids: Vec<String> = Vec::new();
+    let mut seen_submitted_assets: HashSet<String> = HashSet::new();
+    for outcome in &report.outcomes {
+        if outcome.status == BatchItemStatus::Submitted {
+            if let Some(asset_id) = consumed.item_asset_ids.get(&outcome.id) {
+                if seen_submitted_assets.insert(asset_id.clone()) {
+                    submitted_asset_ids.push(asset_id.clone());
+                }
+            }
+        }
+    }
+
+    let mut prep_marked_printed_asset_ids: Vec<String> = Vec::new();
+    let mut prep_sync_warning: Option<String> = None;
+    if let Some(ref week_start) = consumed.week_start_date {
+        if !submitted_asset_ids.is_empty() {
+            match vault.mark_week_assets_printed_with_report(MarkWeekAssetsPrintedInput {
+                week_start_date: week_start.clone(),
+                asset_ids: submitted_asset_ids.clone(),
+            }) {
+                Ok(result) => {
+                    prep_marked_printed_asset_ids = result.marked_asset_ids;
+                }
+                Err(err) => {
+                    prep_sync_warning = Some(format!(
+                        "Print jobs were submitted, but syncing Prep Checklist completion failed: {err}"
+                    ));
+                }
+            }
+        }
+    }
+
     let (retry_plan_token, retry_expires_at) = if report.halted_on_error {
         match report.retry_plan(&plan) {
             Some(retry_plan) => {
-                let (tok, exp) = ctx.plan_store.issue(retry_plan);
+                let retry_item_ids: HashSet<&str> =
+                    retry_plan.items.iter().map(|i| i.id.as_str()).collect();
+                let retry_asset_ids: HashMap<String, String> = consumed
+                    .item_asset_ids
+                    .iter()
+                    .filter(|(item_id, _)| retry_item_ids.contains(item_id.as_str()))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                let (tok, exp) = ctx.plan_store.issue_with_prep_context(
+                    retry_plan,
+                    consumed.week_start_date.clone(),
+                    retry_asset_ids,
+                );
                 (Some(tok), Some(exp))
             }
             None => (None, None),
@@ -1280,6 +1663,9 @@ fn handle_submit_print_batch(ctx: &mut PrintingContext, arguments: Value) -> Too
         failed_count,
         unsent_count,
         outcomes: report.outcomes,
+        week_start_date: consumed.week_start_date,
+        prep_marked_printed_asset_ids,
+        prep_sync_warning,
         retry_plan_token,
         retry_expires_at,
     })

@@ -40,6 +40,11 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("migrations/0006_print_profiles.sql"),
         disable_foreign_keys: false,
     },
+    Migration {
+        version: 7,
+        sql: include_str!("migrations/0007_prep_checklist.sql"),
+        disable_foreign_keys: false,
+    },
 ];
 
 fn verify_foreign_keys(conn: &Connection) -> Result<(), VaultError> {

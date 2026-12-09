@@ -6,6 +6,7 @@ import type {
   LessonSummary,
   UpdateAssetGroupInput,
   UpdateAssetInput,
+  UpdateAssetPrepConfigInput,
   UpdateAssetPrintSettingsInput,
 } from '$lib/types';
 
@@ -17,6 +18,7 @@ export interface AssetInspectorDeps {
 
 export class AssetInspector {
   asset = $state<Asset | null>(null);
+  private pendingAssetId = $state<string | null>(null);
   lessons = $state<LessonSummary[]>([]);
   isLoadingLessons = $state(false);
   group = $state<AssetGroup | null>(null);
@@ -29,6 +31,10 @@ export class AssetInspector {
 
   constructor(private readonly deps: AssetInspectorDeps) {}
 
+  get requestedAssetId(): string | null {
+    return this.asset?.id ?? this.pendingAssetId;
+  }
+
   async open(asset: Asset): Promise<void> {
     this.saveError = null;
     this.lastFailedAction = null;
@@ -36,6 +42,7 @@ export class AssetInspector {
     this.groupLessons = [];
     this.isLoadingGroupLessons = false;
     this.shouldFocusTitle = false;
+    this.pendingAssetId = null;
     this.asset = asset;
     this.lessons = [];
     this.isLoadingLessons = true;
@@ -50,10 +57,34 @@ export class AssetInspector {
     }
   }
 
+  async openById(assetId: string): Promise<void> {
+    this.saveError = null;
+    this.lastFailedAction = null;
+    this.group = null;
+    this.groupLessons = [];
+    this.isLoadingGroupLessons = false;
+    this.shouldFocusTitle = false;
+    this.asset = null;
+    this.pendingAssetId = assetId;
+    this.lessons = [];
+    this.isLoadingLessons = true;
+    try {
+      await this.deps.syncSnapshot();
+    } catch (err) {
+      if (this.pendingAssetId === assetId) {
+        this.pendingAssetId = null;
+        this.lessons = [];
+        this.isLoadingLessons = false;
+        this.saveError = formatError(err);
+      }
+    }
+  }
+
   async openGroup(group: AssetGroup, options: { focusTitle?: boolean } = {}): Promise<void> {
     this.saveError = null;
     this.lastFailedAction = null;
     this.asset = null;
+    this.pendingAssetId = null;
     this.lessons = [];
     this.isLoadingLessons = false;
     this.group = group;
@@ -75,6 +106,7 @@ export class AssetInspector {
     this.saveError = null;
     this.lastFailedAction = null;
     this.shouldFocusTitle = false;
+    this.pendingAssetId = null;
     this.asset = member;
     this.lessons = [];
     this.isLoadingLessons = true;
@@ -93,6 +125,7 @@ export class AssetInspector {
     this.saveError = null;
     this.lastFailedAction = null;
     this.asset = null;
+    this.pendingAssetId = null;
     this.lessons = [];
     this.isLoadingLessons = false;
     this.shouldFocusTitle = false;
@@ -176,6 +209,12 @@ export class AssetInspector {
   updatePrintSettings(input: UpdateAssetPrintSettingsInput): Promise<Asset | null> {
     return this.runAssetMutation(() =>
       this.deps.vault.mutate({ op: 'updateAssetPrintSettings', input })
+    );
+  }
+
+  updatePrepConfig(input: UpdateAssetPrepConfigInput): Promise<Asset | null> {
+    return this.runAssetMutation(() =>
+      this.deps.vault.mutate({ op: 'updateAssetPrepConfig', input })
     );
   }
 
@@ -338,14 +377,16 @@ export class AssetInspector {
     group: AssetGroup | null,
     groupLessons: LessonSummary[]
   ): void {
-    if ((this.asset?.id ?? null) === requestedAssetId) {
+    if ((this.asset?.id ?? this.pendingAssetId) === requestedAssetId) {
       if (asset) {
+        this.pendingAssetId = null;
         if (!structuralEqual(this.asset, asset)) {
           this.asset = asset;
         }
         this.lessons = reconcileListByKey(this.lessons, lessons, (l) => l.id);
         this.isLoadingLessons = false;
       } else if (requestedAssetId !== null) {
+        this.pendingAssetId = null;
         this.asset = null;
         this.lessons = [];
         this.isLoadingLessons = false;
@@ -369,6 +410,7 @@ export class AssetInspector {
 
   reset(): void {
     this.asset = null;
+    this.pendingAssetId = null;
     this.lessons = [];
     this.isLoadingLessons = false;
     this.group = null;

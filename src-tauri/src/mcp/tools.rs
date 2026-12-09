@@ -3,7 +3,7 @@ use serde_json::Value;
 use crate::mcp::printing::PrintingContext;
 use crate::mcp::protocol::{ToolCallResult, ToolDefinition};
 use crate::mcp::{
-    assets, inbox_triage, inspect, lessons, overview, printing, search, taxonomy, timetable,
+    assets, inbox_triage, inspect, lessons, overview, prep, printing, search, taxonomy, timetable,
 };
 use crate::quicklook::{MacOsQuickLookThumbnailer, QuickLookThumbnailer};
 use crate::vault::Vault;
@@ -19,6 +19,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
     tools.extend(taxonomy::tool_definitions());
     tools.extend(assets::tool_definitions());
     tools.extend(timetable::tool_definitions());
+    tools.extend(prep::tool_definitions());
     tools.extend(printing::tool_definitions());
     tools
 }
@@ -48,8 +49,14 @@ pub fn call_tool_with_context(
         "printer_status"
         | "list_print_profiles"
         | "plan_timetable_day_print"
+        | "plan_timetable_week_print"
         | "plan_file_print_batch"
         | "submit_print_batch" => printing::call_tool(vault, printing_ctx, name, arguments)
+            .unwrap_or_else(|| ToolCallResult::error(format!("Unknown tool: {name}"))),
+        "get_weekly_prep_checklist"
+        | "set_weekly_prep_step"
+        | "update_weekly_prep_steps"
+        | "update_asset_prep_config" => prep::call_tool(vault, name, arguments)
             .unwrap_or_else(|| ToolCallResult::error(format!("Unknown tool: {name}"))),
         "get_vault_overview" => overview::handle_get_vault_overview(vault, arguments),
         "inspect_item" => inspect::handle_inspect_item(vault, thumbnailer, arguments),

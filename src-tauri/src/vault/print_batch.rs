@@ -5,13 +5,14 @@ use cubby_print::{estimate_file_page_count, PrintSettings, PrintSettingsPatch};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+use crate::vault::prep::{compute_prep_print_state, WeekAssetPrepRecord};
 use crate::vault::timetable::{
-    format_iso_date, normalize_week_start_date, weekday_name, TimetableItemTarget,
-    TimetableWeekRow, TimetableSlot,
+    format_iso_date, normalize_week_start_date, resolve_week_start_date, weekday_name,
+    TimetableItemTarget, TimetableSlot, TimetableWeekRow,
 };
 use crate::vault::{Asset, AssetKind, Vault, VaultError};
 
-/// Query input for resolving a Vault print batch from a Timetable day, Lesson, Asset Group, or Asset.
+/// Query input for resolving a Vault print batch from a Timetable week, Timetable day, Lesson, Asset Group, or Asset.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(
     tag = "kind",
@@ -19,6 +20,15 @@ use crate::vault::{Asset, AssetKind, Vault, VaultError};
     rename_all_fields = "camelCase"
 )]
 pub enum ResolvePrintBatchInput {
+    #[serde(rename_all = "camelCase")]
+    TimetableWeek {
+        #[serde(default)]
+        #[specta(optional)]
+        week_start_date: Option<String>,
+        #[serde(default)]
+        #[specta(optional)]
+        include_unscheduled: Option<bool>,
+    },
     #[serde(rename_all = "camelCase")]
     TimetableDay {
         #[serde(default)]
@@ -34,15 +44,34 @@ pub enum ResolvePrintBatchInput {
     #[serde(rename_all = "camelCase")]
     Lesson {
         lesson_id: String,
+        #[serde(default)]
+        #[specta(optional)]
+        week_start_date: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     AssetGroup {
         group_id: String,
+        #[serde(default)]
+        #[specta(optional)]
+        week_start_date: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     Asset {
         asset_id: String,
+        #[serde(default)]
+        #[specta(optional)]
+        week_start_date: Option<String>,
     },
+}
+
+/// Prep-aware print classification for a resolved printable item in a batch.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum PrepPrintState {
+    NeedsPrint,
+    AlreadyPrinted,
+    AlreadyMade,
+    NoPrintNeeded,
 }
 
 /// Slot context badge attached to a deduplicated Asset in a Timetable day print batch.
@@ -74,6 +103,8 @@ pub struct ResolvedPrintBatchItem {
     pub effective_print_settings: PrintSettings,
     #[serde(default)]
     pub slot_contexts: Vec<PrintBatchSlotContext>,
+    pub prep_print_state: PrepPrintState,
+    pub default_checked: bool,
 }
 
 /// Classification of a Vault Asset that cannot be directly printed in a batch.
@@ -150,6 +181,15 @@ pub fn classify_vault_asset_for_print(
     asset: &Asset,
     slot_contexts: Vec<PrintBatchSlotContext>,
 ) -> Result<ResolvedPrintBatchItem, SkippedPrintBatchItem> {
+    classify_vault_asset_for_print_with_prep(vault, asset, slot_contexts, None)
+}
+
+pub(super) fn classify_vault_asset_for_print_with_prep(
+    vault: &Vault,
+    asset: &Asset,
+    slot_contexts: Vec<PrintBatchSlotContext>,
+    week_prep: Option<&WeekAssetPrepRecord>,
+) -> Result<ResolvedPrintBatchItem, SkippedPrintBatchItem> {
     let disk_path = asset
         .relative_path
         .as_deref()
@@ -169,6 +209,8 @@ pub fn classify_vault_asset_for_print(
                     .as_deref()
                     .map(estimate_file_page_count)
                     .unwrap_or(1);
+                let prep_print_state = compute_prep_print_state(asset, week_prep);
+                let default_checked = prep_print_state == PrepPrintState::NeedsPrint;
                 Ok(ResolvedPrintBatchItem {
                     asset_id: asset.id.clone(),
                     title: asset.title.clone(),
@@ -180,6 +222,8 @@ pub fn classify_vault_asset_for_print(
                     print_overrides: asset.print_overrides.clone(),
                     effective_print_settings: asset.effective_print_settings.clone(),
                     slot_contexts,
+                    prep_print_state,
+                    default_checked,
                 })
             } else {
                 Err(SkippedPrintBatchItem {
@@ -262,6 +306,7 @@ impl DeduplicatedAssetCollector {
     fn finish(
         mut self,
         vault: &Vault,
+        week_prep_map: Option<&HashMap<String, WeekAssetPrepRecord>>,
     ) -> (Vec<ResolvedPrintBatchItem>, Vec<SkippedPrintBatchItem>) {
         let mut printable = Vec::new();
         let mut skipped = Vec::new();
@@ -271,7 +316,8 @@ impl DeduplicatedAssetCollector {
                 continue;
             };
             let contexts = self.slot_contexts.remove(&asset_id).unwrap_or_default();
-            match classify_vault_asset_for_print(vault, &asset, contexts) {
+            let week_prep = week_prep_map.and_then(|map| map.get(&asset_id));
+            match classify_vault_asset_for_print_with_prep(vault, &asset, contexts, week_prep) {
                 Ok(item) => printable.push(item),
                 Err(item) => skipped.push(item),
             }
@@ -416,7 +462,8 @@ impl Vault {
             }
         }
 
-        let (printable_items, skipped_items) = collector.finish(self);
+        let week_prep_map = self.load_week_asset_prep_map(&week_start_iso)?;
+        let (printable_items, skipped_items) = collector.finish(self, Some(&week_prep_map));
 
         Ok(ResolvedVaultPrintBatch {
             title,
@@ -431,11 +478,177 @@ impl Vault {
         })
     }
 
+    /// Resolves an entire Timetable Week into a deduplicated print batch.
+    ///
+    /// Respects Days Off and hidden rows, walks active weekdays chronologically
+    /// (weekday ASC -> row `sort_order` ASC -> item `sort_order` ASC), optionally
+    /// appends Unscheduled Tray items when `include_unscheduled` is true, and
+    /// annotates each printable item with its per-week Prep Checklist state.
+    pub fn resolve_timetable_week_print_batch(
+        &self,
+        week_start_date: Option<&str>,
+        include_unscheduled: bool,
+    ) -> Result<ResolvedVaultPrintBatch, VaultError> {
+        let monday = resolve_week_start_date(week_start_date)?;
+        let week_start_iso = format_iso_date(monday);
+        let title = format!("Week of {week_start_iso}");
+        let week = self.get_timetable_week(&week_start_iso)?;
+
+        let mut lesson_ids = Vec::new();
+        let mut seen_lesson_ids = HashSet::new();
+
+        for day in &week.days {
+            if day.is_day_off {
+                continue;
+            }
+            for row in &week.rows {
+                if row.is_hidden {
+                    continue;
+                }
+                let Some(slot) = row.slots.iter().find(|s| s.weekday == day.weekday) else {
+                    continue;
+                };
+                for item in &slot.items {
+                    if let TimetableItemTarget::Lesson { lesson, .. } = &item.target {
+                        if seen_lesson_ids.insert(lesson.id.clone()) {
+                            lesson_ids.push(lesson.id.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if include_unscheduled {
+            for item in &week.unscheduled_items {
+                if let TimetableItemTarget::Lesson { lesson, .. } = &item.target {
+                    if seen_lesson_ids.insert(lesson.id.clone()) {
+                        lesson_ids.push(lesson.id.clone());
+                    }
+                }
+            }
+        }
+
+        let loaded_lessons = self.get_lessons_batch(&lesson_ids, false)?;
+        let lessons_by_id: HashMap<&str, _> = loaded_lessons
+            .iter()
+            .map(|detail| (detail.summary.id.as_str(), detail))
+            .collect();
+
+        let mut collector = DeduplicatedAssetCollector::new();
+        for day in &week.days {
+            if day.is_day_off {
+                continue;
+            }
+            for row in &week.rows {
+                if row.is_hidden {
+                    continue;
+                }
+                let Some(slot) = row.slots.iter().find(|s| s.weekday == day.weekday) else {
+                    continue;
+                };
+                let ctx = build_slot_context(row, slot);
+                for item in &slot.items {
+                    match &item.target {
+                        TimetableItemTarget::Lesson { lesson, .. } => {
+                            if let Some(detail) = lessons_by_id.get(lesson.id.as_str()) {
+                                for asset in &detail.assets {
+                                    collector.push(asset, Some(&ctx));
+                                }
+                                for group in &detail.asset_groups {
+                                    for asset in &group.assets {
+                                        collector.push(asset, Some(&ctx));
+                                    }
+                                }
+                            }
+                        }
+                        TimetableItemTarget::AssetGroup { group } => {
+                            for asset in &group.assets {
+                                collector.push(asset, Some(&ctx));
+                            }
+                        }
+                        TimetableItemTarget::Asset { asset } => {
+                            collector.push(asset, Some(&ctx));
+                        }
+                    }
+                }
+            }
+        }
+
+        if include_unscheduled {
+            for item in &week.unscheduled_items {
+                match &item.target {
+                    TimetableItemTarget::Lesson { lesson, .. } => {
+                        if let Some(detail) = lessons_by_id.get(lesson.id.as_str()) {
+                            for asset in &detail.assets {
+                                collector.push(asset, None);
+                            }
+                            for group in &detail.asset_groups {
+                                for asset in &group.assets {
+                                    collector.push(asset, None);
+                                }
+                            }
+                        }
+                    }
+                    TimetableItemTarget::AssetGroup { group } => {
+                        for asset in &group.assets {
+                            collector.push(asset, None);
+                        }
+                    }
+                    TimetableItemTarget::Asset { asset } => {
+                        collector.push(asset, None);
+                    }
+                }
+            }
+        }
+
+        let week_prep_map = self.load_week_asset_prep_map(&week_start_iso)?;
+        let (printable_items, skipped_items) = collector.finish(self, Some(&week_prep_map));
+
+        Ok(ResolvedVaultPrintBatch {
+            title,
+            week_start_date: Some(week_start_iso),
+            weekday: None,
+            day_name: None,
+            date: None,
+            is_day_off: false,
+            day_off_reason: None,
+            printable_items,
+            skipped_items,
+        })
+    }
+
+    fn load_optional_week_prep(
+        &self,
+        week_start_date: Option<&str>,
+    ) -> Result<(Option<String>, Option<HashMap<String, WeekAssetPrepRecord>>), VaultError> {
+        match week_start_date
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => {
+                let monday = normalize_week_start_date(raw)?;
+                let week_start_iso = format_iso_date(monday);
+                let map = self.load_week_asset_prep_map(&week_start_iso)?;
+                Ok((Some(week_start_iso), Some(map)))
+            }
+            None => Ok((None, None)),
+        }
+    }
+
     /// Resolves a single Lesson (its direct Assets and linked Asset Groups' members) into a print batch.
     pub fn resolve_lesson_print_batch(
         &self,
         lesson_id: &str,
     ) -> Result<ResolvedVaultPrintBatch, VaultError> {
+        self.resolve_lesson_print_batch_for_week(lesson_id, None)
+    }
+
+    /// Resolves a single Lesson into a print batch, optionally applying a Timetable Week's prep state.
+    pub fn resolve_lesson_print_batch_for_week(
+        &self,
+        lesson_id: &str,
+        week_start_date: Option<&str>,
+    ) -> Result<ResolvedVaultPrintBatch, VaultError> {
+        let (normalized_week, week_prep_map) = self.load_optional_week_prep(week_start_date)?;
         let detail = self.get_lesson(lesson_id)?;
         let mut collector = DeduplicatedAssetCollector::new();
         for asset in &detail.assets {
@@ -446,10 +659,10 @@ impl Vault {
                 collector.push(asset, None);
             }
         }
-        let (printable_items, skipped_items) = collector.finish(self);
+        let (printable_items, skipped_items) = collector.finish(self, week_prep_map.as_ref());
         Ok(ResolvedVaultPrintBatch {
             title: detail.summary.title,
-            week_start_date: None,
+            week_start_date: normalized_week,
             weekday: None,
             day_name: None,
             date: None,
@@ -465,15 +678,25 @@ impl Vault {
         &self,
         group_id: &str,
     ) -> Result<ResolvedVaultPrintBatch, VaultError> {
+        self.resolve_asset_group_print_batch_for_week(group_id, None)
+    }
+
+    /// Resolves a single Asset Group into a print batch, optionally applying a Timetable Week's prep state.
+    pub fn resolve_asset_group_print_batch_for_week(
+        &self,
+        group_id: &str,
+        week_start_date: Option<&str>,
+    ) -> Result<ResolvedVaultPrintBatch, VaultError> {
+        let (normalized_week, week_prep_map) = self.load_optional_week_prep(week_start_date)?;
         let group = self.get_asset_group(group_id)?;
         let mut collector = DeduplicatedAssetCollector::new();
         for asset in &group.assets {
             collector.push(asset, None);
         }
-        let (printable_items, skipped_items) = collector.finish(self);
+        let (printable_items, skipped_items) = collector.finish(self, week_prep_map.as_ref());
         Ok(ResolvedVaultPrintBatch {
             title: group.title,
-            week_start_date: None,
+            week_start_date: normalized_week,
             weekday: None,
             day_name: None,
             date: None,
@@ -489,13 +712,23 @@ impl Vault {
         &self,
         asset_id: &str,
     ) -> Result<ResolvedVaultPrintBatch, VaultError> {
+        self.resolve_asset_print_batch_for_week(asset_id, None)
+    }
+
+    /// Resolves a single Asset into a print batch, optionally applying a Timetable Week's prep state.
+    pub fn resolve_asset_print_batch_for_week(
+        &self,
+        asset_id: &str,
+        week_start_date: Option<&str>,
+    ) -> Result<ResolvedVaultPrintBatch, VaultError> {
+        let (normalized_week, week_prep_map) = self.load_optional_week_prep(week_start_date)?;
         let asset = self.get_asset(asset_id)?;
         let mut collector = DeduplicatedAssetCollector::new();
         collector.push(&asset, None);
-        let (printable_items, skipped_items) = collector.finish(self);
+        let (printable_items, skipped_items) = collector.finish(self, week_prep_map.as_ref());
         Ok(ResolvedVaultPrintBatch {
             title: asset.title,
-            week_start_date: None,
+            week_start_date: normalized_week,
             weekday: None,
             day_name: None,
             date: None,
@@ -506,12 +739,19 @@ impl Vault {
         })
     }
 
-    /// Resolves a print batch for any supported entry point (Timetable day, Lesson, Asset Group, or Asset).
+    /// Resolves a print batch for any supported entry point (Timetable week, Timetable day, Lesson, Asset Group, or Asset).
     pub fn resolve_print_batch(
         &self,
         input: ResolvePrintBatchInput,
     ) -> Result<ResolvedVaultPrintBatch, VaultError> {
         match input {
+            ResolvePrintBatchInput::TimetableWeek {
+                week_start_date,
+                include_unscheduled,
+            } => self.resolve_timetable_week_print_batch(
+                week_start_date.as_deref(),
+                include_unscheduled.unwrap_or(false),
+            ),
             ResolvePrintBatchInput::TimetableDay {
                 week_start_date,
                 weekday,
@@ -534,13 +774,19 @@ impl Vault {
                     ))
                 }
             }
-            ResolvePrintBatchInput::Lesson { lesson_id } => {
-                self.resolve_lesson_print_batch(&lesson_id)
-            }
-            ResolvePrintBatchInput::AssetGroup { group_id } => {
-                self.resolve_asset_group_print_batch(&group_id)
-            }
-            ResolvePrintBatchInput::Asset { asset_id } => self.resolve_asset_print_batch(&asset_id),
+            ResolvePrintBatchInput::Lesson {
+                lesson_id,
+                week_start_date,
+            } => self.resolve_lesson_print_batch_for_week(&lesson_id, week_start_date.as_deref()),
+            ResolvePrintBatchInput::AssetGroup {
+                group_id,
+                week_start_date,
+            } => self
+                .resolve_asset_group_print_batch_for_week(&group_id, week_start_date.as_deref()),
+            ResolvePrintBatchInput::Asset {
+                asset_id,
+                week_start_date,
+            } => self.resolve_asset_print_batch_for_week(&asset_id, week_start_date.as_deref()),
         }
     }
 }
@@ -826,5 +1072,222 @@ mod tests {
         assert_eq!(day_off_batch.day_off_reason.as_deref(), Some("Field Trip"));
         assert!(day_off_batch.printable_items.is_empty());
         assert!(day_off_batch.skipped_items.is_empty());
+    }
+
+    #[test]
+    fn resolves_timetable_week_and_week_scoped_batches_with_prep_print_states_and_day_off_exclusion() {
+        use crate::vault::{SetWeekAssetPrepStepInput, UpdateAssetPrepConfigInput};
+
+        let dir = TempDir::new().expect("tempdir");
+        let mut vault = Vault::create(&dir.path().join("WeekPrintPrepVault")).expect("vault");
+
+        vault
+            .save_schedule_template(SaveScheduleTemplateInput {
+                active_weekdays: vec![1, 2, 3],
+                rows: vec![ScheduleTemplateRowInput {
+                    id: None,
+                    start_time: "09:00".to_string(),
+                    end_time: Some("09:45".to_string()),
+                    default_label: Some("Morning".to_string()),
+                    slots: vec![],
+                }],
+            })
+            .unwrap();
+
+        let p_needs = dir.path().join("needs_print.pdf");
+        let p_printed = dir.path().join("already_printed.pdf");
+        let p_made = dir.path().join("already_made.png");
+        let p_noprep = dir.path().join("no_prep.pdf");
+        let p_dayoff = dir.path().join("day_off.pdf");
+        let p_tray = dir.path().join("tray.pdf");
+        for p in [&p_needs, &p_printed, &p_made, &p_noprep, &p_dayoff, &p_tray] {
+            fs::write(p, b"%PDF-1.4\n/Type /Page\n").unwrap();
+        }
+
+        let imported = vault
+            .import_file_assets(ImportFileAssetsInput {
+                source_paths: vec![
+                    p_needs.to_string_lossy().into_owned(),
+                    p_printed.to_string_lossy().into_owned(),
+                    p_made.to_string_lossy().into_owned(),
+                    p_noprep.to_string_lossy().into_owned(),
+                    p_dayoff.to_string_lossy().into_owned(),
+                    p_tray.to_string_lossy().into_owned(),
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+        let a_needs = &imported.assets[0];
+        let a_printed = &imported.assets[1];
+        let a_made = &imported.assets[2];
+        let a_noprep = &imported.assets[3];
+        let a_dayoff = &imported.assets[4];
+        let a_tray = &imported.assets[5];
+
+        vault
+            .update_asset_prep_config(UpdateAssetPrepConfigInput {
+                asset_id: a_made.id.clone(),
+                already_made: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        vault
+            .update_asset_prep_config(UpdateAssetPrepConfigInput {
+                asset_id: a_noprep.id.clone(),
+                prep_no_prep_needed: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Mixed Lesson".to_string(),
+                theme_ids: vec![],
+            })
+            .unwrap();
+        vault
+            .link_assets_to_lesson(
+                &lesson.summary.id,
+                &[a_needs.id.clone(), a_printed.id.clone()],
+            )
+            .unwrap();
+
+        let week_start = "2026-03-09";
+        let week = vault.get_timetable_week(week_start).unwrap();
+        let row0 = week.rows[0].id.clone();
+
+        // Mon: lesson (a_needs, a_printed)
+        vault
+            .add_timetable_slot_item(AddTimetableSlotItemInput {
+                week_start_date: week_start.to_string(),
+                week_row_id: row0.clone(),
+                weekday: 1,
+                item_kind: TimetableItemKind::Lesson,
+                item_id: lesson.summary.id.clone(),
+                target_index: None,
+            })
+            .unwrap();
+        // Tue (Day Off): a_dayoff
+        vault
+            .add_timetable_slot_item(AddTimetableSlotItemInput {
+                week_start_date: week_start.to_string(),
+                week_row_id: row0.clone(),
+                weekday: 2,
+                item_kind: TimetableItemKind::Asset,
+                item_id: a_dayoff.id.clone(),
+                target_index: None,
+            })
+            .unwrap();
+        vault
+            .set_timetable_day_off(SetTimetableDayOffInput {
+                week_start_date: week_start.to_string(),
+                weekday: 2,
+                is_day_off: true,
+                reason: Some("Holiday".to_string()),
+            })
+            .unwrap();
+        // Wed: a_made, a_noprep, and a_needs again (dedup!)
+        for aid in [&a_made.id, &a_noprep.id, &a_needs.id] {
+            vault
+                .add_timetable_slot_item(AddTimetableSlotItemInput {
+                    week_start_date: week_start.to_string(),
+                    week_row_id: row0.clone(),
+                    weekday: 3,
+                    item_kind: TimetableItemKind::Asset,
+                    item_id: aid.clone(),
+                    target_index: None,
+                })
+                .unwrap();
+        }
+        // Unscheduled tray: a_tray
+        vault
+            .add_timetable_unscheduled_item(AddTimetableUnscheduledItemInput {
+                week_start_date: week_start.to_string(),
+                item_kind: TimetableItemKind::Asset,
+                item_id: a_tray.id.clone(),
+                target_index: None,
+            })
+            .unwrap();
+
+        // Mark a_printed as printed for week 2026-03-09
+        vault
+            .set_week_asset_prep_step(SetWeekAssetPrepStepInput {
+                week_start_date: week_start.to_string(),
+                asset_id: a_printed.id.clone(),
+                step: "print".to_string(),
+                completed: true,
+            })
+            .unwrap();
+
+        // 1. TimetableWeek without unscheduled -> excludes Day Off and Tray
+        let week_batch = vault
+            .resolve_print_batch(ResolvePrintBatchInput::TimetableWeek {
+                week_start_date: Some(week_start.to_string()),
+                include_unscheduled: Some(false),
+            })
+            .expect("resolve week batch");
+        assert_eq!(week_batch.week_start_date.as_deref(), Some("2026-03-09"));
+        assert!(!week_batch.is_day_off);
+        let states: Vec<(&str, PrepPrintState, bool)> = week_batch
+            .printable_items
+            .iter()
+            .map(|i| (i.asset_id.as_str(), i.prep_print_state, i.default_checked))
+            .collect();
+        assert_eq!(
+            states,
+            vec![
+                (a_needs.id.as_str(), PrepPrintState::NeedsPrint, true),
+                (a_printed.id.as_str(), PrepPrintState::AlreadyPrinted, false),
+                (a_made.id.as_str(), PrepPrintState::AlreadyMade, false),
+                (a_noprep.id.as_str(), PrepPrintState::NoPrintNeeded, false),
+            ]
+        );
+        // a_needs was scheduled on Mon and Wed -> 2 Slot contexts
+        assert_eq!(week_batch.printable_items[0].slot_contexts.len(), 2);
+
+        // 2. TimetableWeek with include_unscheduled: true -> appends a_tray
+        let week_with_tray = vault
+            .resolve_print_batch(ResolvePrintBatchInput::TimetableWeek {
+                week_start_date: Some(week_start.to_string()),
+                include_unscheduled: Some(true),
+            })
+            .expect("resolve week batch with tray");
+        assert_eq!(week_with_tray.printable_items.len(), 5);
+        assert_eq!(week_with_tray.printable_items[4].asset_id, a_tray.id);
+        assert_eq!(
+            week_with_tray.printable_items[4].prep_print_state,
+            PrepPrintState::NeedsPrint
+        );
+        assert!(week_with_tray.printable_items[4].default_checked);
+
+        // 3. Lesson with week_start_date sees AlreadyPrinted on a_printed; without week_start_date sees NeedsPrint
+        let lesson_with_week = vault
+            .resolve_print_batch(ResolvePrintBatchInput::Lesson {
+                lesson_id: lesson.summary.id.clone(),
+                week_start_date: Some("2026-03-11".to_string()), // normalizes to 2026-03-09
+            })
+            .unwrap();
+        assert_eq!(
+            lesson_with_week.week_start_date.as_deref(),
+            Some("2026-03-09")
+        );
+        assert_eq!(
+            lesson_with_week.printable_items[1].prep_print_state,
+            PrepPrintState::AlreadyPrinted
+        );
+        assert!(!lesson_with_week.printable_items[1].default_checked);
+
+        let lesson_no_week = vault
+            .resolve_print_batch(ResolvePrintBatchInput::Lesson {
+                lesson_id: lesson.summary.id.clone(),
+                week_start_date: None,
+            })
+            .unwrap();
+        assert_eq!(lesson_no_week.week_start_date, None);
+        assert_eq!(
+            lesson_no_week.printable_items[1].prep_print_state,
+            PrepPrintState::NeedsPrint
+        );
+        assert!(lesson_no_week.printable_items[1].default_checked);
     }
 }

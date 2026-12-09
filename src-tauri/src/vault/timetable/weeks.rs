@@ -317,7 +317,7 @@ fn load_timetable_week_with_meta(
     ))
 }
 
-pub(in crate::vault::timetable) fn ensure_week_materialized_in_tx(
+pub(in crate::vault) fn ensure_week_materialized_in_tx(
     tx: &Transaction<'_>,
     week_start_iso: &str,
 ) -> Result<(), VaultError> {
@@ -633,6 +633,7 @@ impl Vault {
 
         let (bundle_estimate, excluded_inactive_item_count) =
             self.estimate_timetable_week_bundle(&week)?;
+        let prep_checklist = self.build_timetable_week_prep_checklist(&week)?;
 
         Ok(TimetableSnapshot {
             template,
@@ -641,6 +642,7 @@ impl Vault {
             previous_week_has_content,
             bundle_estimate,
             excluded_inactive_item_count,
+            prep_checklist,
         })
     }
 }

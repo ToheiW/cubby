@@ -22,6 +22,7 @@ use crate::vault::invariants::{
     SQLITE_IN_CHUNK_SIZE,
 };
 use crate::vault::lessons::{dedup_ids, escape_like_pattern};
+use crate::vault::prep::{is_printable_asset_kind, resolve_asset_prep_steps};
 use crate::vault::print_profiles::{
     parse_print_overrides_json, resolve_asset_effective_print_settings,
 };
@@ -157,6 +158,10 @@ pub struct Asset {
     pub print_profile_id: Option<String>,
     pub print_overrides: Option<PrintSettingsPatch>,
     pub effective_print_settings: PrintSettings,
+    pub prep_steps: Vec<String>,
+    pub prep_no_prep_needed: bool,
+    pub already_made: bool,
+    pub prep_applies_by_default: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -259,12 +264,17 @@ pub(super) struct AssetBaseRow {
     pub size_bytes: i64,
     pub print_profile_id: Option<String>,
     pub print_overrides_json: Option<String>,
+    pub prep_steps_json: Option<String>,
+    pub prep_no_prep_needed: bool,
+    pub already_made: bool,
     pub created_at: String,
     pub updated_at: String,
 }
 
 impl AssetBaseRow {
     pub(super) fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        let prep_no_prep_needed: i64 = row.get(12)?;
+        let already_made: i64 = row.get(13)?;
         Ok(Self {
             id: row.get(0)?,
             group_id: row.get(1)?,
@@ -277,8 +287,11 @@ impl AssetBaseRow {
             size_bytes: row.get(8)?,
             print_profile_id: row.get(9)?,
             print_overrides_json: row.get(10)?,
-            created_at: row.get(11)?,
-            updated_at: row.get(12)?,
+            prep_steps_json: row.get(11)?,
+            prep_no_prep_needed: prep_no_prep_needed != 0,
+            already_made: already_made != 0,
+            created_at: row.get(14)?,
+            updated_at: row.get(15)?,
         })
     }
 }
@@ -454,6 +467,12 @@ impl Vault {
                 linked_profile,
                 print_overrides.as_ref(),
             );
+            let prep_steps = resolve_asset_prep_steps(
+                base.kind,
+                base.prep_steps_json.as_deref(),
+                base.prep_no_prep_needed,
+            )?;
+            let prep_applies_by_default = is_printable_asset_kind(base.kind);
 
             assets.push(Asset {
                 id: base.id,
@@ -472,6 +491,10 @@ impl Vault {
                 print_profile_id: base.print_profile_id,
                 print_overrides,
                 effective_print_settings,
+                prep_steps,
+                prep_no_prep_needed: base.prep_no_prep_needed,
+                already_made: base.already_made,
+                prep_applies_by_default,
                 created_at: base.created_at,
                 updated_at: base.updated_at,
             });
@@ -495,6 +518,7 @@ impl Vault {
             let sql = format!(
                 "SELECT id, group_id, title, notes_markdown, filename, relative_path,
                         mime_type, kind, size_bytes, print_profile_id, print_overrides_json,
+                        prep_steps_json, prep_no_prep_needed, already_made,
                         created_at, updated_at
                  FROM assets
                  WHERE id IN ({placeholders})"
@@ -704,6 +728,7 @@ impl Vault {
         let mut sql = String::from(
             "SELECT a.id, a.group_id, a.title, a.notes_markdown, a.filename, a.relative_path,
                     a.mime_type, a.kind, a.size_bytes, a.print_profile_id, a.print_overrides_json,
+                    a.prep_steps_json, a.prep_no_prep_needed, a.already_made,
                     a.created_at, a.updated_at
              FROM assets a",
         );
@@ -887,6 +912,7 @@ impl Vault {
                 "SELECT la.lesson_id,
                         a.id, a.group_id, a.title, a.notes_markdown, a.filename, a.relative_path,
                         a.mime_type, a.kind, a.size_bytes, a.print_profile_id, a.print_overrides_json,
+                        a.prep_steps_json, a.prep_no_prep_needed, a.already_made,
                         a.created_at, a.updated_at
                  FROM lesson_assets la
                  INNER JOIN assets a ON a.id = la.asset_id
@@ -896,6 +922,8 @@ impl Vault {
             let mut stmt = self.conn.prepare(&sql)?;
             let rows = stmt.query_map(params_from_iter(chunk.iter()), |row| {
                 let lesson_id: String = row.get(0)?;
+                let prep_no_prep_needed: i64 = row.get(13)?;
+                let already_made: i64 = row.get(14)?;
                 let base = AssetBaseRow {
                     id: row.get(1)?,
                     group_id: row.get(2)?,
@@ -908,8 +936,11 @@ impl Vault {
                     size_bytes: row.get(9)?,
                     print_profile_id: row.get(10)?,
                     print_overrides_json: row.get(11)?,
-                    created_at: row.get(12)?,
-                    updated_at: row.get(13)?,
+                    prep_steps_json: row.get(12)?,
+                    prep_no_prep_needed: prep_no_prep_needed != 0,
+                    already_made: already_made != 0,
+                    created_at: row.get(15)?,
+                    updated_at: row.get(16)?,
                 };
                 Ok((lesson_id, base))
             })?;
@@ -935,6 +966,7 @@ impl Vault {
             .query_row(
                 "SELECT id, group_id, title, notes_markdown, filename, relative_path,
                         mime_type, kind, size_bytes, print_profile_id, print_overrides_json,
+                        prep_steps_json, prep_no_prep_needed, already_made,
                         created_at, updated_at
                  FROM assets
                  WHERE id = ?1",

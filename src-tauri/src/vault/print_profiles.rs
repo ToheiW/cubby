@@ -601,9 +601,10 @@ mod tests {
             .expect("insert existing v5 asset");
         }
 
-        // Open migrates v5 -> v6 cleanly
-        let vault = Vault::open(&vault_root).expect("open and migrate v5 -> v6");
-        assert!(vault.migration_version().expect("version") >= 6);
+        // Open migrates v5 -> v6+ cleanly
+        let vault = Vault::open(&vault_root).expect("open and migrate v5 -> v6+");
+        let migrated_version = vault.migration_version().expect("version");
+        assert!(migrated_version >= 6);
         assert!(vault.foreign_keys_enabled().expect("fk enabled"));
 
         let asset = vault.get_asset("a1").expect("existing asset survives");
@@ -613,8 +614,8 @@ mod tests {
 
         // Reopening is idempotent
         drop(vault);
-        let reopened = Vault::open(&vault_root).expect("reopen v6");
-        assert_eq!(reopened.migration_version().expect("version"), 6);
+        let reopened = Vault::open(&vault_root).expect("reopen migrated vault");
+        assert_eq!(reopened.migration_version().expect("version"), migrated_version);
         assert_eq!(reopened.list_print_profiles().expect("list").len(), 0);
     }
 

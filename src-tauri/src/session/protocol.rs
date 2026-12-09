@@ -7,14 +7,16 @@ use crate::vault::{
     CreateLessonFromAssetsInput, CreateLessonInput, CreatePrintProfileInput, CreateTextAssetInput,
     CreateThemeInput, FileInboxItemsInput, FileInboxItemsResult, HideTimetableWeekRowInput,
     ImportAssetsResult, ImportFileAssetsInput, InboxIntakeResult, LessonDetail, LessonSummary,
-    ListAssetsInput, ListLessonsInput, MoveTimetableItemInput, PrintProfile, PropItem,
-    ReorderTimetableWeekRowsInput, ResolvePrintBatchInput, ResolvedVaultPrintBatch,
-    RestoreTimetableWeekRowInput, SaveScheduleTemplateInput,
-    ScheduleTemplate, SetTimetableDayOffInput, SetTimetableWeekNoteInput, Theme,
-    TimetableLibraryInput, TimetableLibraryResult, TimetableWeek, ToggleTimetableExtraDayInput,
-    UpdateAssetGroupInput, UpdateAssetInput, UpdateAssetPrintSettingsInput, UpdateLessonInput,
+    ListAssetsInput, ListLessonsInput, MarkWeekAssetsPrintedInput, MoveTimetableItemInput,
+    PrintProfile, PropItem, ReorderTimetableWeekRowsInput, ResolvePrintBatchInput,
+    ResolvedVaultPrintBatch, RestoreTimetableWeekRowInput, SaveScheduleTemplateInput,
+    ScheduleTemplate, SetTimetableDayOffInput, SetTimetableWeekNoteInput,
+    SetWeekAssetPrepStepInput, Theme, TimetableLibraryInput, TimetableLibraryResult,
+    TimetableWeek, TimetableWeekPrepChecklist, ToggleTimetableExtraDayInput,
+    ToggleWeekAssetPrepStepInput, UpdateAssetGroupInput, UpdateAssetInput,
+    UpdateAssetPrepConfigInput, UpdateAssetPrintSettingsInput, UpdateLessonInput,
     UpdatePrintProfileInput, UpdateThemeInput, UpdateTimetableSlotInput,
-    UpsertTimetableWeekRowInput, VaultInfo,
+    UpdateWeekAssetPrepStepsInput, UpsertTimetableWeekRowInput, VaultInfo,
 };
 pub use crate::vault::{
     AssetPickerInput, AssetPickerResult, VaultSnapshot, VaultSnapshotInput,
@@ -136,6 +138,12 @@ pub enum VaultQuery {
     ResolvePrintBatch {
         input: ResolvePrintBatchInput,
     },
+    #[serde(rename_all = "camelCase")]
+    GetTimetableWeekPrepChecklist {
+        #[serde(default)]
+        #[specta(optional)]
+        week_start_date: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -176,6 +184,10 @@ pub enum VaultQueryReply {
     #[serde(rename_all = "camelCase")]
     ResolvePrintBatch {
         data: ResolvedVaultPrintBatch,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetTimetableWeekPrepChecklist {
+        data: TimetableWeekPrepChecklist,
     },
 }
 
@@ -485,6 +497,28 @@ pub enum VaultMutation {
     UpdateAssetPrintSettings {
         input: UpdateAssetPrintSettingsInput,
     },
+
+    // Prep Checklist & Asset Prep Config (5)
+    #[serde(rename_all = "camelCase")]
+    UpdateAssetPrepConfig {
+        input: UpdateAssetPrepConfigInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetWeekAssetPrepStep {
+        input: SetWeekAssetPrepStepInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    ToggleWeekAssetPrepStep {
+        input: ToggleWeekAssetPrepStepInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateWeekAssetPrepSteps {
+        input: UpdateWeekAssetPrepStepsInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    MarkWeekAssetsPrinted {
+        input: MarkWeekAssetsPrintedInput,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -764,5 +798,27 @@ pub enum VaultMutationReply {
     #[serde(rename_all = "camelCase")]
     UpdateAssetPrintSettings {
         data: Asset,
+    },
+
+    // Prep Checklist & Asset Prep Config (5)
+    #[serde(rename_all = "camelCase")]
+    UpdateAssetPrepConfig {
+        data: Asset,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetWeekAssetPrepStep {
+        data: TimetableWeekPrepChecklist,
+    },
+    #[serde(rename_all = "camelCase")]
+    ToggleWeekAssetPrepStep {
+        data: TimetableWeekPrepChecklist,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateWeekAssetPrepSteps {
+        data: TimetableWeekPrepChecklist,
+    },
+    #[serde(rename_all = "camelCase")]
+    MarkWeekAssetsPrinted {
+        data: TimetableWeekPrepChecklist,
     },
 }

@@ -124,9 +124,11 @@ fn mcp_tool_surface_safety_audit() {
         ("get_schedule_template", (true, false)),
         ("list_timetable_weeks", (true, false)),
         ("get_timetable_week", (true, false)),
+        ("get_weekly_prep_checklist", (true, false)),
         ("printer_status", (true, false)),
         ("list_print_profiles", (true, false)),
         ("plan_timetable_day_print", (true, false)),
+        ("plan_timetable_week_print", (true, false)),
         ("plan_file_print_batch", (true, false)),
         // Non-destructive write tools
         ("create_theme", (false, false)),
@@ -144,6 +146,9 @@ fn mcp_tool_surface_safety_audit() {
         ("schedule_timetable_items", (false, false)),
         ("update_timetable_slot", (false, false)),
         ("manage_timetable_week", (false, false)),
+        ("set_weekly_prep_step", (false, false)),
+        ("update_weekly_prep_steps", (false, false)),
+        ("update_asset_prep_config", (false, false)),
         ("submit_print_batch", (false, false)),
         // Recoverable destructive tool (macOS Trash on vault/inbox/ only)
         ("trash_inbox_items", (false, true)),

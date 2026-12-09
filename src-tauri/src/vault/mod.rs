@@ -6,6 +6,7 @@ mod inbox;
 mod invariants;
 mod lessons;
 mod migrations;
+mod prep;
 mod print_batch;
 mod print_profiles;
 mod props;
@@ -46,8 +47,18 @@ pub use lessons::{
     CreateLessonFromAssetsInput, CreateLessonInput, LessonDetail, LessonSummary, ListLessonsInput,
     UpdateLessonInput,
 };
+pub use prep::{
+    is_built_in_prep_step, is_printable_asset_kind, normalize_prep_step, prep_step_label,
+    resolve_week_start_iso, validate_prep_step, MarkWeekAssetsPrintedInput,
+    MarkWeekAssetsPrintedResult, PrepChecklistAssetItem, PrepChecklistDaySummary,
+    PrepChecklistPlacedItemSummary, PrepChecklistPlacementRef, PrepStepState,
+    SetWeekAssetPrepStepInput, TimetableWeekPrepChecklist, ToggleWeekAssetPrepStepInput,
+    UpdateAssetPrepConfigInput, UpdateWeekAssetPrepStepsInput, WeekAssetPrepStepUpdate,
+    MAX_PREP_BATCH_UPDATES, MAX_PREP_STEPS_PER_ASSET, MAX_PREP_STEP_LEN, PREP_STEP_CUT,
+    PREP_STEP_LAMINATE, PREP_STEP_PRINT,
+};
 pub use print_batch::{
-    classify_vault_asset_for_print, PrintBatchSlotContext, ResolvePrintBatchInput,
+    classify_vault_asset_for_print, PrepPrintState, PrintBatchSlotContext, ResolvePrintBatchInput,
     ResolvedPrintBatchItem, ResolvedVaultPrintBatch, SkippedPrintBatchItem,
     SkippedVaultAssetReason,
 };

@@ -14,8 +14,10 @@ use sha2::{Digest, Sha256};
 use specta::Type;
 
 use super::{
-    Asset, AssetGroup, BundleSizeEstimate, LessonSummary, MissingAssetWarning, VaultError,
+    Asset, AssetGroup, BundleSizeEstimate, LessonSummary, MissingAssetWarning,
+    TimetableWeekPrepChecklist, VaultError,
 };
+pub(in crate::vault) use weeks::ensure_week_materialized_in_tx;
 
 pub const DEFAULT_ACTIVE_WEEKDAYS: [u8; 5] = [1, 2, 3, 4, 5];
 
@@ -221,6 +223,7 @@ pub struct TimetableSnapshot {
     pub previous_week_has_content: bool,
     pub bundle_estimate: BundleSizeEstimate,
     pub excluded_inactive_item_count: usize,
+    pub prep_checklist: TimetableWeekPrepChecklist,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

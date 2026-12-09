@@ -2,6 +2,8 @@
   import { tick, untrack } from 'svelte';
   import { Clock, Plus, SlidersHorizontal, StickyNote } from 'lucide-svelte';
   import type {
+    PrepChecklistAssetItem,
+    PrepChecklistPlacedItemSummary,
     Theme,
     TimetableItemKind,
     TimetableItemTarget,
@@ -29,6 +31,9 @@
     isCompactRow?: boolean;
     alignPickerRight?: boolean;
     availableSlots?: TimetableSlotOption[];
+    prepPlacedItemById?: ReadonlyMap<string, PrepChecklistPlacedItemSummary>;
+    prepAssetsById?: ReadonlyMap<string, PrepChecklistAssetItem>;
+    onOpenPrepItem?: (summary: PrepChecklistPlacedItemSummary) => void;
     onOpenPicker: () => void;
     onClosePicker: () => void;
     onOpenOverride: () => void;
@@ -63,6 +68,9 @@
     isCompactRow = false,
     alignPickerRight = false,
     availableSlots = [],
+    prepPlacedItemById = new Map<string, PrepChecklistPlacedItemSummary>(),
+    prepAssetsById = new Map<string, PrepChecklistAssetItem>(),
+    onOpenPrepItem,
     onOpenPicker,
     onClosePicker,
     onOpenOverride,
@@ -305,6 +313,9 @@
           canMoveDown={idx < placedItems.length - 1}
           currentSlotKey="{row.id}:{day.weekday}"
           {availableSlots}
+          prepSummary={prepPlacedItemById.get(placement.id) ?? null}
+          {prepAssetsById}
+          {onOpenPrepItem}
           onInspect={onInspectItem}
           onRemove={(id) => void onRemoveItem(id)}
           onMoveOrder={onMoveItem

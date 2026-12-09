@@ -39,6 +39,7 @@
   import { focusTrap } from '$lib/utils/focusTrap';
   import { isPrintableAssetKind } from '$lib/utils/printSettingsFormat';
   import { createSaveFeedback } from '$lib/utils/saveFeedback.svelte';
+  import AssetPrepSettingsSection from './AssetPrepSettingsSection.svelte';
   import AssetPrintSettingsSection from './AssetPrintSettingsSection.svelte';
   import AssetShareActions from './AssetShareActions.svelte';
   import AutosaveTitle from './AutosaveTitle.svelte';
@@ -757,6 +758,11 @@
           />
         {/if}
       </section>
+
+      <!-- Prep Steps & Already Made (printable Assets only: PDF, image, Office) -->
+      {#if isPrintableKind}
+        <AssetPrepSettingsSection {asset} />
+      {/if}
 
       <!-- Print Settings (printable Assets only: PDF, image, Office) -->
       {#if isPrintableKind}

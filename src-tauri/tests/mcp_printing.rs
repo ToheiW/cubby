@@ -331,6 +331,7 @@ fn exposes_five_printing_tools_with_strict_schemas_annotations_and_instructions(
         .expect("instructions");
     assert!(instructions.contains("printer_status"));
     assert!(instructions.contains("plan_timetable_day_print"));
+    assert!(instructions.contains("plan_timetable_week_print"));
     assert!(instructions.contains("plan_file_print_batch"));
     assert!(instructions.contains("submit_print_batch"));
 
@@ -344,6 +345,7 @@ fn exposes_five_printing_tools_with_strict_schemas_annotations_and_instructions(
         "printer_status",
         "list_print_profiles",
         "plan_timetable_day_print",
+        "plan_timetable_week_print",
         "plan_file_print_batch",
     ] {
         let tool = tools
@@ -1337,4 +1339,490 @@ fn surfaces_auth_diagnostics_and_blocks_missing_or_broken_c458_presets_with_fix_
         .unwrap()
         .contains("How to fix:"));
     assert!(runtime.submitted_jobs().is_empty());
+}
+
+#[test]
+fn plan_timetable_day_print_filters_already_prepped_by_default_and_supports_override() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut vault = Vault::create(&dir.path().join("PrepFilterVault")).expect("create vault");
+    let template = vault
+        .save_schedule_template(sample_three_row_template_input())
+        .expect("save template");
+    let row0_id = template.rows[0].id.clone();
+
+    let p_needs = dir.path().join("needs-print.pdf");
+    let p_printed = dir.path().join("already-printed.pdf");
+    let p_made = dir.path().join("already-made.pdf");
+    let p_no_prep = dir.path().join("slides-no-prep.pdf");
+    for p in [&p_needs, &p_printed, &p_made, &p_no_prep] {
+        make_two_page_pdf(p);
+    }
+
+    let imported = vault
+        .import_file_assets(ImportFileAssetsInput {
+            source_paths: vec![
+                p_needs.to_string_lossy().into_owned(),
+                p_printed.to_string_lossy().into_owned(),
+                p_made.to_string_lossy().into_owned(),
+                p_no_prep.to_string_lossy().into_owned(),
+            ],
+            theme_ids: vec![],
+            tag_names: vec![],
+            lesson_id: None,
+            group_id: None,
+            move_originals: false,
+        })
+        .expect("import");
+    let needs_id = imported.assets[0].id.clone();
+    let printed_id = imported.assets[1].id.clone();
+    let made_id = imported.assets[2].id.clone();
+    let no_prep_id = imported.assets[3].id.clone();
+
+    let week_start = "2026-03-09";
+    for aid in [&needs_id, &printed_id, &made_id, &no_prep_id] {
+        vault
+            .add_timetable_slot_item(AddTimetableSlotItemInput {
+                week_start_date: week_start.to_string(),
+                week_row_id: row0_id.clone(),
+                weekday: 1,
+                item_kind: TimetableItemKind::Asset,
+                item_id: aid.clone(),
+                target_index: None,
+            })
+            .expect("schedule");
+    }
+
+    let runtime = Arc::new(FakePrintRuntime::healthy());
+    let mut server = setup_server_with_printers(vault, &dir, runtime, &[c458_with_auth()]);
+
+    // Mark printed_id as printed for this week, made_id as Already Made, and no_prep_id as no_prep_needed
+    parse_tool_ok(&send_request(
+        &mut server,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "set_weekly_prep_step",
+                "arguments": {
+                    "week_date": week_start,
+                    "asset_id": printed_id,
+                    "step_key": "print",
+                    "done": true
+                }
+            }
+        }),
+    ));
+    parse_tool_ok(&send_request(
+        &mut server,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "update_asset_prep_config",
+                "arguments": { "asset_id": made_id, "already_made": true }
+            }
+        }),
+    ));
+    parse_tool_ok(&send_request(
+        &mut server,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "update_asset_prep_config",
+                "arguments": { "asset_id": no_prep_id, "no_prep_needed": true }
+            }
+        }),
+    ));
+
+    // Default plan_timetable_day_print excludes alreadyPrinted, alreadyMade, noPrintNeeded
+    let default_plan = parse_tool_ok(&send_request(
+        &mut server,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "plan_timetable_day_print",
+                "arguments": { "date": "2026-03-09" }
+            }
+        }),
+    ));
+    let items = default_plan["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["assetId"], needs_id);
+    assert_eq!(items[0]["prepPrintState"], "needsPrint");
+    assert_eq!(items[0]["defaultChecked"], true);
+
+    let excluded = default_plan["alreadyPreppedExcluded"].as_array().unwrap();
+    assert_eq!(excluded.len(), 3);
+    assert_eq!(excluded[0]["assetId"], printed_id);
+    assert_eq!(excluded[0]["prepPrintState"], "alreadyPrinted");
+    assert_eq!(excluded[0]["defaultChecked"], false);
+    assert_eq!(excluded[1]["assetId"], made_id);
+    assert_eq!(excluded[1]["prepPrintState"], "alreadyMade");
+    assert_eq!(excluded[1]["defaultChecked"], false);
+    assert_eq!(excluded[2]["assetId"], no_prep_id);
+    assert_eq!(excluded[2]["prepPrintState"], "noPrintNeeded");
+    assert_eq!(excluded[2]["defaultChecked"], false);
+
+    // include_already_prepped: true includes all 4 with accurate annotations
+    let full_plan = parse_tool_ok(&send_request(
+        &mut server,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "plan_timetable_day_print",
+                "arguments": {
+                    "date": "2026-03-09",
+                    "include_already_prepped": true
+                }
+            }
+        }),
+    ));
+    assert_eq!(full_plan["items"].as_array().unwrap().len(), 4);
+    assert!(full_plan.get("alreadyPreppedExcluded").is_none());
+    assert_eq!(full_plan["items"][0]["prepPrintState"], "needsPrint");
+    assert_eq!(full_plan["items"][0]["defaultChecked"], true);
+    assert_eq!(full_plan["items"][1]["prepPrintState"], "alreadyPrinted");
+    assert_eq!(full_plan["items"][1]["defaultChecked"], false);
+    assert_eq!(full_plan["items"][2]["prepPrintState"], "alreadyMade");
+    assert_eq!(full_plan["items"][2]["defaultChecked"], false);
+    assert_eq!(full_plan["items"][3]["prepPrintState"], "noPrintNeeded");
+    assert_eq!(full_plan["items"][3]["defaultChecked"], false);
+}
+
+#[test]
+fn plan_timetable_week_print_and_submit_auto_marks_printed_including_partial_halt_and_retry() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut vault = Vault::create(&dir.path().join("WeekPrintSyncVault")).expect("create vault");
+    let template = vault
+        .save_schedule_template(sample_three_row_template_input())
+        .expect("save template");
+    let row0_id = template.rows[0].id.clone();
+
+    let p_mon = dir.path().join("mon-sheet.pdf");
+    let p_tue = dir.path().join("tue-flashcards.pdf");
+    let p_unsched = dir.path().join("unsched-extra.pdf");
+    let p_dayoff = dir.path().join("wed-dayoff.pdf");
+    for p in [&p_mon, &p_tue, &p_unsched, &p_dayoff] {
+        make_two_page_pdf(p);
+    }
+
+    let imported = vault
+        .import_file_assets(ImportFileAssetsInput {
+            source_paths: vec![
+                p_mon.to_string_lossy().into_owned(),
+                p_tue.to_string_lossy().into_owned(),
+                p_unsched.to_string_lossy().into_owned(),
+                p_dayoff.to_string_lossy().into_owned(),
+            ],
+            theme_ids: vec![],
+            tag_names: vec![],
+            lesson_id: None,
+            group_id: None,
+            move_originals: false,
+        })
+        .expect("import");
+    let mon_id = imported.assets[0].id.clone();
+    let tue_id = imported.assets[1].id.clone();
+    let unsched_id = imported.assets[2].id.clone();
+    let dayoff_id = imported.assets[3].id.clone();
+
+    let week_start = "2026-03-09";
+    vault
+        .add_timetable_slot_item(AddTimetableSlotItemInput {
+            week_start_date: week_start.to_string(),
+            week_row_id: row0_id.clone(),
+            weekday: 1,
+            item_kind: TimetableItemKind::Asset,
+            item_id: mon_id.clone(),
+            target_index: None,
+        })
+        .expect("schedule mon");
+    vault
+        .add_timetable_slot_item(AddTimetableSlotItemInput {
+            week_start_date: week_start.to_string(),
+            week_row_id: row0_id.clone(),
+            weekday: 2,
+            item_kind: TimetableItemKind::Asset,
+            item_id: tue_id.clone(),
+            target_index: None,
+        })
+        .expect("schedule tue");
+    vault
+        .add_timetable_slot_item(AddTimetableSlotItemInput {
+            week_start_date: week_start.to_string(),
+            week_row_id: row0_id.clone(),
+            weekday: 3,
+            item_kind: TimetableItemKind::Asset,
+            item_id: dayoff_id.clone(),
+            target_index: None,
+        })
+        .expect("schedule wed");
+    vault
+        .set_timetable_day_off(SetTimetableDayOffInput {
+            week_start_date: week_start.to_string(),
+            weekday: 3,
+            is_day_off: true,
+            reason: Some("Field Trip".to_string()),
+        })
+        .expect("wed day off");
+    vault
+        .add_timetable_unscheduled_item(AddTimetableUnscheduledItemInput {
+            week_start_date: week_start.to_string(),
+            item_kind: TimetableItemKind::Asset,
+            item_id: unsched_id.clone(),
+            target_index: None,
+        })
+        .expect("add unscheduled");
+
+    let runtime = Arc::new(FakePrintRuntime::healthy());
+    // First item succeeds, second fails (halting batch before third), then retry succeeds for 2nd & 3rd
+    runtime.push_lp_ok("request id is KONICA_MINOLTA_bizhub_C458-201 (1 file(s))");
+    runtime.push_lp_err("lp: unable to connect to server");
+    runtime.push_lp_ok("request id is KONICA_MINOLTA_bizhub_C458-202 (1 file(s))");
+    runtime.push_lp_ok("request id is KONICA_MINOLTA_bizhub_C458-203 (1 file(s))");
+
+    let mut server = setup_server_with_printers(vault, &dir, runtime.clone(), &[c458_with_auth()]);
+
+    // Configure tue_id to also require laminate so we verify Print auto-marks without auto-flipping Already Made
+    parse_tool_ok(&send_request(
+        &mut server,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "update_asset_prep_config",
+                "arguments": {
+                    "asset_id": tue_id,
+                    "steps": ["print", "laminate"]
+                }
+            }
+        }),
+    ));
+
+    // Plan week excluding unscheduled first -> only mon & tue (wed day off excluded)
+    let sched_only_plan = parse_tool_ok(&send_request(
+        &mut server,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "plan_timetable_week_print",
+                "arguments": {
+                    "week_date": "2026-03-11",
+                    "include_unscheduled": false
+                }
+            }
+        }),
+    ));
+    assert_eq!(sched_only_plan["weekStartDate"], week_start);
+    assert_eq!(sched_only_plan["items"].as_array().unwrap().len(), 2);
+
+    // Plan week with default include_unscheduled: true -> mon, tue, unsched
+    let week_plan = parse_tool_ok(&send_request(
+        &mut server,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "plan_timetable_week_print",
+                "arguments": { "week_date": week_start }
+            }
+        }),
+    ));
+    assert_eq!(week_plan["items"].as_array().unwrap().len(), 3);
+    let plan_token = week_plan["planToken"].as_str().unwrap().to_string();
+
+    // First submit: mon succeeds, tue fails, unsched unsent -> ONLY mon marked printed!
+    let first_submit = parse_tool_ok(&send_request(
+        &mut server,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "submit_print_batch",
+                "arguments": { "plan_token": plan_token }
+            }
+        }),
+    ));
+    assert_eq!(first_submit["haltedOnError"], true);
+    assert_eq!(first_submit["submittedCount"], 1);
+    assert_eq!(first_submit["weekStartDate"], week_start);
+    assert_eq!(first_submit["prepMarkedPrintedAssetIds"], json!([mon_id]));
+
+    let mid_checklist = parse_tool_ok(&send_request(
+        &mut server,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "get_weekly_prep_checklist",
+                "arguments": { "week_date": week_start }
+            }
+        }),
+    ));
+    assert_eq!(mid_checklist["remainingPrintCount"], 2); // tue & unsched still need print
+
+    // Retry submit with retryPlanToken -> tue & unsched marked printed, Already Made never auto-flipped!
+    let retry_token = first_submit["retryPlanToken"].as_str().unwrap().to_string();
+    let retry_submit = parse_tool_ok(&send_request(
+        &mut server,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "submit_print_batch",
+                "arguments": { "plan_token": retry_token }
+            }
+        }),
+    ));
+    assert_eq!(retry_submit["haltedOnError"], false);
+    assert_eq!(retry_submit["submittedCount"], 2);
+    assert_eq!(
+        retry_submit["prepMarkedPrintedAssetIds"],
+        json!([tue_id, unsched_id])
+    );
+
+    let final_checklist = parse_tool_ok(&send_request(
+        &mut server,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "get_weekly_prep_checklist",
+                "arguments": { "week_date": week_start }
+            }
+        }),
+    ));
+    assert_eq!(final_checklist["remainingPrintCount"], 0);
+    assert_eq!(final_checklist["remainingOtherPrepCount"], 1); // laminate on tue_id
+    let tue_item = final_checklist["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["assetId"] == tue_id)
+        .unwrap();
+    assert_eq!(tue_item["alreadyMade"], false);
+    assert_eq!(tue_item["needsPrint"], false);
+
+    // Subsequent plan_timetable_week_print now excludes all 3 as alreadyPrinted!
+    let empty_plan = parse_tool_ok(&send_request(
+        &mut server,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "plan_timetable_week_print",
+                "arguments": { "week_date": week_start }
+            }
+        }),
+    ));
+    assert!(empty_plan["items"].as_array().unwrap().is_empty());
+    assert!(empty_plan.get("planToken").is_none());
+    assert_eq!(empty_plan["alreadyPreppedExcluded"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn plan_file_print_batch_with_week_date_syncs_print_prep_step_on_submit() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut vault = Vault::create(&dir.path().join("FileWeekSyncVault")).expect("create vault");
+    let template = vault
+        .save_schedule_template(sample_three_row_template_input())
+        .expect("save template");
+    let row0_id = template.rows[0].id.clone();
+
+    let p1 = dir.path().join("handout.pdf");
+    make_two_page_pdf(&p1);
+    let imported = vault
+        .import_file_assets(ImportFileAssetsInput {
+            source_paths: vec![p1.to_string_lossy().into_owned()],
+            theme_ids: vec![],
+            tag_names: vec![],
+            lesson_id: None,
+            group_id: None,
+            move_originals: false,
+        })
+        .expect("import");
+    let asset_id = imported.assets[0].id.clone();
+    let week_start = "2026-03-09";
+    vault
+        .add_timetable_slot_item(AddTimetableSlotItemInput {
+            week_start_date: week_start.to_string(),
+            week_row_id: row0_id,
+            weekday: 1,
+            item_kind: TimetableItemKind::Asset,
+            item_id: asset_id.clone(),
+            target_index: None,
+        })
+        .expect("schedule");
+
+    let runtime = Arc::new(FakePrintRuntime::healthy());
+    runtime.push_lp_ok("request id is KONICA_MINOLTA_bizhub_C458-301 (1 file(s))");
+    let mut server = setup_server_with_printers(vault, &dir, runtime, &[c458_with_auth()]);
+
+    let plan = parse_tool_ok(&send_request(
+        &mut server,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "plan_file_print_batch",
+                "arguments": {
+                    "week_date": "2026-03-10",
+                    "items": [{ "asset_id": asset_id }]
+                }
+            }
+        }),
+    ));
+    assert_eq!(plan["weekStartDate"], week_start);
+    assert_eq!(plan["items"][0]["prepPrintState"], "needsPrint");
+    assert_eq!(plan["items"][0]["defaultChecked"], true);
+    let tok = plan["planToken"].as_str().unwrap().to_string();
+
+    let submit = parse_tool_ok(&send_request(
+        &mut server,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "submit_print_batch",
+                "arguments": { "plan_token": tok }
+            }
+        }),
+    ));
+    assert_eq!(submit["submittedCount"], 1);
+    assert_eq!(submit["weekStartDate"], week_start);
+    assert_eq!(submit["prepMarkedPrintedAssetIds"], json!([asset_id]));
+
+    let checklist = parse_tool_ok(&send_request(
+        &mut server,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "get_weekly_prep_checklist",
+                "arguments": { "week_date": week_start }
+            }
+        }),
+    ));
+    assert_eq!(checklist["isWeekReady"], true);
+    assert_eq!(checklist["remainingPrintCount"], 0);
 }

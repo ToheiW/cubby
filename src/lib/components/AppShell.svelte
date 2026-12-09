@@ -71,6 +71,17 @@
   }
 
   function openPrintBatchModal(input: ResolvePrintBatchInput) {
+    if (
+      vaultStore.navSelection.kind === 'timetable' &&
+      (input.kind === 'lesson' || input.kind === 'assetGroup' || input.kind === 'asset') &&
+      input.weekStartDate === undefined
+    ) {
+      printBatchInput = {
+        ...input,
+        weekStartDate: vaultStore.timetable.displayedWeekStart,
+      };
+      return;
+    }
     printBatchInput = input;
   }
 

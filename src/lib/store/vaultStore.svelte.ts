@@ -238,7 +238,7 @@ export class VaultStore {
     const generation = this.vaultGeneration;
     const seq = ++this.syncSeq;
     const requestedActiveLessonId = this.activeLessonId;
-    const requestedInspectedAssetId = this.inspector.asset?.id ?? null;
+    const requestedInspectedAssetId = this.inspector.requestedAssetId;
     const requestedInspectedAssetGroupId = this.inspector.group?.id ?? null;
     const requestedBundleIds = this.bundle.getSnapshotInputIds();
 

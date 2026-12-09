@@ -29,7 +29,7 @@ A flat, reusable collection of **Assets** that belong together as a single unit 
 _Avoid_: Folder, pack, kit, stack, collection
 
 **Vault**:
-The single self-contained local folder on disk that holds the **Inbox**, **Schedule Template**, **Timetable Weeks**, and **Print Profiles** along with all **Lessons**, **Themes**, **Tags**, **Props**, **Assets**, and **Asset Groups** for the application.
+The single self-contained local folder on disk that holds the **Inbox**, **Schedule Template**, **Timetable Weeks**, **Prep Checklists**, and **Print Profiles** along with all **Lessons**, **Themes**, **Tags**, **Props**, **Assets**, and **Asset Groups** for the application.
 _Avoid_: Workspace, library, repository
 
 **Inbox**:
@@ -63,3 +63,15 @@ _Avoid_: Parking lot, backlog, staging area
 **Print Profile**:
 A reusable named set of printing options (such as paper size, copy count, color mode, and duplexing) stored in the **Vault** that **Assets** can inherit live—with optional per-**Asset** overrides—or that can be applied on the fly when printing.
 _Avoid_: Print preset, printer profile
+
+**Prep Step**:
+A physical preparation action required for an **Asset** (such as *Print*, *Laminate*, *Cut*, or a custom step), stored as reusable defaults on the **Asset**—or opted out as no-prep—with optional per-**Timetable Week** adjustments.
+_Avoid_: Task, todo, chore, action item
+
+**Prep Checklist**:
+The per-**Timetable Week** readiness view and completion record tracking which **Prep Steps** are done or remaining once per scheduled printable **Asset** across **Slots**, **Lessons**, **Asset Groups**, and the **Unscheduled Tray**.
+_Avoid_: Prep list, print log, weekly tasks, status tracker
+
+**Already Made**:
+An explicit flag on a durable **Asset** indicating a physical copy (such as laminated and cut flashcards) is kept ready in the classroom, satisfying all **Prep Steps** across future **Timetable Weeks** until cleared.
+_Avoid_: Reusable, in stock, permanently done

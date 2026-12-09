@@ -1322,4 +1322,298 @@ describe('Cubby Batch Printing & Printer Settings', () => {
       expect(readyDiag).toHaveTextContent(/User Auth & ID&Print ready/i);
     });
   });
+
+  it('pre-filters Print Batch rows using Prep Checklist state, allows manual reprint, and auto-marks only submitted items Printed', async () => {
+    const user = userEvent.setup();
+    const ctx = await createTestVault({
+      vaultName: 'PrintBatchPrepSyncVault',
+      seed: {
+        fileAssets: [
+          { key: 'needs', filename: 'needs-print.pdf', title: 'Needs Print Sheet' },
+          { key: 'printed', filename: 'already-printed.pdf', title: 'Already Printed Sheet' },
+          { key: 'made', filename: 'already-made.pdf', title: 'Already Made Cards' },
+          { key: 'slides', filename: 'screen-slides.pdf', title: 'Screen Slides' },
+        ],
+      },
+    });
+    const simplePrinter: PrinterConfig = {
+      ...SCHOOL_PRINTER,
+      id: 'simple-printer',
+      name: 'Hallway Printer',
+      driverDialect: 'genericCups',
+      macosPresetName: null,
+      ippUri: null,
+    };
+    ctx.shell.setPrinters([simplePrinter]);
+
+    await ctx.vault.mutate({
+      op: 'updateAssetPrepConfig',
+      input: { assetId: ctx.assets.made.id, alreadyMade: true },
+    });
+    await ctx.vault.mutate({
+      op: 'updateAssetPrepConfig',
+      input: { assetId: ctx.assets.slides.id, prepNoPrepNeeded: true },
+    });
+
+    await ctx.vault.mutate({
+      op: 'saveScheduleTemplate',
+      input: {
+        activeWeekdays: [1, 2, 3, 4, 5],
+        rows: [{ startTime: '09:00', endTime: '10:00', defaultLabel: 'Morning', slots: [] }],
+      },
+    });
+
+    const snap = await ctx.vault.query({
+      op: 'getVaultSnapshot',
+      input: { navSelection: { kind: 'timetable' } },
+    });
+    const week = snap.timetable!.week;
+    const rowId = week.rows[0].id;
+
+    for (const assetId of [
+      ctx.assets.needs.id,
+      ctx.assets.printed.id,
+      ctx.assets.made.id,
+      ctx.assets.slides.id,
+    ]) {
+      await ctx.vault.mutate({
+        op: 'addTimetableSlotItem',
+        input: {
+          weekStartDate: week.weekStartDate,
+          weekRowId: rowId,
+          weekday: 1,
+          itemKind: 'asset',
+          itemId: assetId,
+        },
+      });
+    }
+
+    // Mark Already Printed Sheet as printed for this week
+    await ctx.vault.mutate({
+      op: 'setWeekAssetPrepStep',
+      input: {
+        weekStartDate: week.weekStartDate,
+        assetId: ctx.assets.printed.id,
+        step: 'print',
+        completed: true,
+      },
+    });
+
+    // Simulate partial submission: first item succeeds, second item fails
+    vi.spyOn(ctx.shell, 'submitPrintBatch').mockResolvedValueOnce({
+      printerId: simplePrinter.id,
+      printerName: simplePrinter.name,
+      haltedOnError: true,
+      outcomes: [
+        {
+          id: ctx.assets.needs.id,
+          label: 'Needs Print Sheet',
+          status: 'submitted',
+          cupsJobId: 'job-101',
+          error: null,
+        },
+        {
+          id: ctx.assets.slides.id,
+          label: 'Screen Slides',
+          status: 'failed',
+          cupsJobId: null,
+          error: 'Paper jam',
+        },
+      ],
+    });
+
+    render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
+
+    await user.click(await screen.findByRole('button', { name: /^timetable$/i }));
+    const monHeader = await waitFor(() => {
+      const el = screen
+        .getAllByTestId('timetable-day-header')
+        .find((h) => h.getAttribute('data-weekday') === '1');
+      expect(el).toBeDefined();
+      return el!;
+    });
+
+    await user.click(within(monHeader).getByTestId('print-day-btn'));
+    const modal = await screen.findByTestId('print-batch-modal');
+
+    await waitFor(() => {
+      expect(within(modal).getAllByTestId('print-batch-row')).toHaveLength(4);
+    });
+
+    const rowById = (assetId: string) =>
+      within(modal)
+        .getAllByTestId('print-batch-row')
+        .find((r) => r.getAttribute('data-asset-id') === assetId)!;
+
+    // Default checked state and prep status badges
+    expect(
+      within(rowById(ctx.assets.needs.id)).getByRole('checkbox', { name: /include needs print sheet/i })
+    ).toBeChecked();
+    expect(within(rowById(ctx.assets.needs.id)).queryByTestId('row-prep-status-badge')).not.toBeInTheDocument();
+
+    expect(
+      within(rowById(ctx.assets.printed.id)).getByRole('checkbox', {
+        name: /include already printed sheet/i,
+      })
+    ).not.toBeChecked();
+    expect(within(rowById(ctx.assets.printed.id)).getByTestId('row-prep-status-badge')).toHaveTextContent(
+      'Already printed'
+    );
+
+    expect(
+      within(rowById(ctx.assets.made.id)).getByRole('checkbox', { name: /include already made cards/i })
+    ).not.toBeChecked();
+    expect(within(rowById(ctx.assets.made.id)).getByTestId('row-prep-status-badge')).toHaveTextContent(
+      'Already made'
+    );
+
+    expect(
+      within(rowById(ctx.assets.slides.id)).getByRole('checkbox', { name: /include screen slides/i })
+    ).not.toBeChecked();
+    expect(within(rowById(ctx.assets.slides.id)).getByTestId('row-prep-status-badge')).toHaveTextContent(
+      'No print needed'
+    );
+
+    // Manually re-check Screen Slides to intentionally print it along with Needs Print Sheet
+    await user.click(
+      within(rowById(ctx.assets.slides.id)).getByRole('checkbox', { name: /include screen slides/i })
+    );
+
+    // Submit batch -> item 1 succeeds, item 2 fails
+    await user.click(within(modal).getByRole('button', { name: /print \(2\)/i }));
+
+    await waitFor(() => {
+      expect(within(modal).getByTestId('print-prep-marked-note')).toHaveTextContent(
+        /marked print done for 1/i
+      );
+    });
+
+    // Verify in real Rust Vault: Needs Print Sheet is now printed, alreadyMade was NOT flipped
+    const updatedChecklist = await ctx.vault.query({
+      op: 'getTimetableWeekPrepChecklist',
+      weekStartDate: week.weekStartDate,
+    });
+    const needsItem = updatedChecklist.items.find((i) => i.assetId === ctx.assets.needs.id)!;
+    expect(needsItem.isReady).toBe(true);
+    expect(needsItem.alreadyMade).toBe(false);
+    expect(needsItem.steps.find((s) => s.step === 'print')?.isCompleted).toBe(true);
+  });
+
+  it('passes active weekStartDate when opening Print Batch for a Lesson from Timetable, skips false badge on Already Made reprint, and auto-marks Print on Retry remaining', async () => {
+    const user = userEvent.setup();
+    const ctx = await createTestVault({
+      vaultName: 'PrintBatchTimetableLessonRetryVault',
+      seed: {
+        lessons: [{ key: 'math', title: 'Counting Lesson' }],
+        fileAssets: [
+          { key: 'ws1', filename: 'count-1.pdf', title: 'Count Sheet 1', lessonKeys: ['math'] },
+          { key: 'ws2', filename: 'count-2.pdf', title: 'Count Sheet 2', lessonKeys: ['math'] },
+          { key: 'cards', filename: 'number-cards.pdf', title: 'Number Cards', lessonKeys: ['math'] },
+        ],
+      },
+    });
+    const simplePrinter: PrinterConfig = {
+      ...SCHOOL_PRINTER,
+      id: 'simple-printer-2',
+      name: 'Hallway Printer',
+      driverDialect: 'genericCups',
+      macosPresetName: null,
+      ippUri: null,
+    };
+    ctx.shell.setPrinters([simplePrinter]);
+
+    await ctx.vault.mutate({
+      op: 'updateAssetPrepConfig',
+      input: { assetId: ctx.assets.cards.id, alreadyMade: true },
+    });
+
+    await ctx.vault.mutate({
+      op: 'saveScheduleTemplate',
+      input: {
+        activeWeekdays: [1, 2, 3, 4, 5],
+        rows: [{ startTime: '09:00', endTime: '10:00', defaultLabel: 'Math', slots: [] }],
+      },
+    });
+
+    const snap = await ctx.vault.query({
+      op: 'getVaultSnapshot',
+      input: { navSelection: { kind: 'timetable' } },
+    });
+    const week = snap.timetable!.week;
+    const rowId = week.rows[0].id;
+
+    await ctx.vault.mutate({
+      op: 'addTimetableSlotItem',
+      input: {
+        weekStartDate: week.weekStartDate,
+        weekRowId: rowId,
+        weekday: 1,
+        itemKind: 'lesson',
+        itemId: ctx.lessons.math.id,
+      },
+    });
+
+    // First submit halts on ws2 (ws1 succeeds, ws2 fails); Retry remaining succeeds for ws2
+    vi.spyOn(ctx.shell, 'submitPrintBatch')
+      .mockResolvedValueOnce({
+        printerId: simplePrinter.id,
+        printerName: simplePrinter.name,
+        haltedOnError: true,
+        outcomes: [
+          { id: ctx.assets.ws1.id, label: 'Count Sheet 1', status: 'submitted', cupsJobId: 'j1', error: null },
+          { id: ctx.assets.ws2.id, label: 'Count Sheet 2', status: 'failed', cupsJobId: null, error: 'Out of paper' },
+        ],
+      })
+      .mockResolvedValueOnce({
+        printerId: simplePrinter.id,
+        printerName: simplePrinter.name,
+        haltedOnError: false,
+        outcomes: [
+          { id: ctx.assets.ws2.id, label: 'Count Sheet 2', status: 'submitted', cupsJobId: 'j2', error: null },
+        ],
+      });
+
+    render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
+
+    // Open Lesson directly from Timetable -> weekStartDate context must be forwarded to PrintBatchModal
+    await user.click(await screen.findByRole('button', { name: /^timetable$/i }));
+    const mathChip = await waitFor(() => {
+      const el = screen
+        .getAllByTestId('timetable-item-chip')
+        .find((c) => c.textContent?.includes('Counting Lesson'));
+      expect(el).toBeDefined();
+      return el!;
+    });
+    await user.click(within(mathChip).getByRole('button', { name: /^counting lesson/i }));
+    await user.click(await screen.findByTestId('print-lesson-btn'));
+
+    const modal = await screen.findByTestId('print-batch-modal');
+    await waitFor(() => {
+      expect(within(modal).getAllByTestId('print-batch-row')).toHaveLength(3);
+    });
+    expect(modal).toHaveTextContent(`Week of ${week.weekStartDate}`);
+
+    // Number Cards (Already Made) starts unchecked; Count Sheet 1 & 2 start checked
+    await user.click(within(modal).getByRole('button', { name: /print \(2\)/i }));
+    await waitFor(() => {
+      expect(within(modal).getByTestId('print-prep-marked-note')).toHaveTextContent(
+        /marked print done for 1/i
+      );
+    });
+
+    // Retry remaining -> marks Count Sheet 2 Print done as well!
+    await user.click(within(modal).getByRole('button', { name: /retry remaining \(1\)/i }));
+    await waitFor(() => {
+      expect(within(modal).getByTestId('print-prep-marked-note')).toHaveTextContent(
+        /marked print done/i
+      );
+    });
+
+    const checklist = await ctx.vault.query({
+      op: 'getTimetableWeekPrepChecklist',
+      weekStartDate: week.weekStartDate,
+    });
+    expect(checklist.isWeekReady).toBe(true);
+    expect(checklist.remainingPrintCount).toBe(0);
+  });
 });

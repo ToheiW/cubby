@@ -1,6 +1,8 @@
 <script lang="ts">
   import { Archive, Plus } from 'lucide-svelte';
   import type {
+    PrepChecklistAssetItem,
+    PrepChecklistPlacedItemSummary,
     Theme,
     TimetableItemKind,
     TimetableItemTarget,
@@ -22,6 +24,9 @@
     dnd: TimetableDndController;
     isPickerOpen: boolean;
     availableSlots?: TimetableSlotOption[];
+    prepPlacedItemById?: ReadonlyMap<string, PrepChecklistPlacedItemSummary>;
+    prepAssetsById?: ReadonlyMap<string, PrepChecklistAssetItem>;
+    onOpenPrepItem?: (summary: PrepChecklistPlacedItemSummary) => void;
     onOpenPicker: () => void;
     onClosePicker: () => void;
     onAddItem: (itemKind: TimetableItemKind, itemId: string) => Promise<boolean>;
@@ -42,6 +47,9 @@
     dnd,
     isPickerOpen,
     availableSlots = [],
+    prepPlacedItemById = new Map<string, PrepChecklistPlacedItemSummary>(),
+    prepAssetsById = new Map<string, PrepChecklistAssetItem>(),
+    onOpenPrepItem,
     onOpenPicker,
     onClosePicker,
     onAddItem,
@@ -132,6 +140,9 @@
             canMoveUp={idx > 0}
             canMoveDown={idx < items.length - 1}
             {availableSlots}
+            prepSummary={prepPlacedItemById.get(placement.id) ?? null}
+            {prepAssetsById}
+            {onOpenPrepItem}
             removeTooltip="Remove from Unscheduled Tray"
             isDragging={dnd.isDraggingPlacement(placement.id)}
             isDropTarget={dnd.isChipOver(placement.id)}

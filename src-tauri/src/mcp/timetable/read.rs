@@ -82,7 +82,7 @@ fn list_timetable_weeks_tool_definition() -> ToolDefinition {
 fn get_timetable_week_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "get_timetable_week".to_string(),
-        description: "Read a Timetable Week's full weekly schedule grid and individual Slots (days with weekday/dayName/date/Day Off flags, daily time rows, Slots with effective labels/times/noPlanNeeded hints/notes and scheduled Lessons, Assets, and Asset Groups, plus Unscheduled Tray items, isMaterialized, and templateDiffers). Use this tool whenever you need to read what is scheduled on Monday–Sunday or inspect Timetable Slots. Defaults to the current week when week_date is omitted, normalizes any YYYY-MM-DD date to Monday, and projects untouched weeks read-only from the live Schedule Template without writing to vault.db. Pass include_prep_summary: true to include weekly Prop checklists, deduplicated Props, missing-file warnings, excluded inactive item count, and Bundle size estimate.".to_string(),
+        description: "Read a Timetable Week's full weekly schedule grid and individual Slots (days with weekday/dayName/date/Day Off flags and compact prepReadiness counts on active days, daily time rows, Slots with effective labels/times/noPlanNeeded hints/notes and scheduled Lessons, Assets, and Asset Groups, plus Unscheduled Tray items, week-level prepReadiness, isMaterialized, and templateDiffers). Use this tool whenever you need to read what is scheduled on Monday–Sunday or inspect Timetable Slots. Defaults to the current week when week_date is omitted, normalizes any YYYY-MM-DD date to Monday, and projects untouched weeks read-only from the live Schedule Template without writing to vault.db. Pass include_prep_summary: true to also include weekly Prop checklists (propsByLesson, deduplicatedProps), missing-file warnings, excluded inactive item count, Bundle size estimate, and the full weekly prepChecklist.".to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -92,7 +92,7 @@ fn get_timetable_week_tool_definition() -> ToolDefinition {
                 },
                 "include_prep_summary": {
                     "type": "boolean",
-                    "description": "When true, include prepSummary (propsByLesson, deduplicatedProps, missingAssets, excludedInactiveItemCount, and bundleEstimate). Defaults to false."
+                    "description": "When true, include prepSummary (propsByLesson, deduplicatedProps, missingAssets, excludedInactiveItemCount, and bundleEstimate) and the full weekly prepChecklist. Defaults to false."
                 }
             },
             "additionalProperties": false
@@ -197,6 +197,15 @@ fn handle_get_timetable_week(vault: &Vault, arguments: Value) -> ToolCallResult 
         Err(err) => return ToolCallResult::error(format!("Failed to load Timetable Week: {err}")),
     };
 
+    let prep_checklist = match vault.build_timetable_week_prep_checklist(&week) {
+        Ok(checklist) => checklist,
+        Err(err) => {
+            return ToolCallResult::error(format!(
+                "Failed to build Timetable Week Prep Checklist: {err}"
+            ))
+        }
+    };
+
     let prep_summary = if args.include_prep_summary {
         match vault.get_timetable_week_prep_summary_for_week(&week) {
             Ok(summary) => Some(summary),
@@ -210,6 +219,12 @@ fn handle_get_timetable_week(vault: &Vault, arguments: Value) -> ToolCallResult 
         None
     };
 
-    let view = McpTimetableWeekView::from_week(week, template_differs, prep_summary);
+    let view = McpTimetableWeekView::from_week_with_prep(
+        week,
+        template_differs,
+        prep_summary,
+        prep_checklist,
+        args.include_prep_summary,
+    );
     ToolCallResult::json(&view)
 }

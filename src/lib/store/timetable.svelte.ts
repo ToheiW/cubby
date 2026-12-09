@@ -2,9 +2,13 @@ import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
 import type { VaultClient } from '$lib/adapter/vaultClient';
 import { formatError, structuralEqual } from '$lib/store/storeUtils';
 import type {
+  Asset,
   BundleExportResult,
   BundleSizeEstimate,
   BundleSizeTier,
+  PrepChecklistAssetItem,
+  PrepChecklistDaySummary,
+  PrepChecklistPlacedItemSummary,
   SaveScheduleTemplateInput,
   ScheduleTemplate,
   TimetableItemKind,
@@ -14,6 +18,7 @@ import type {
   TimetablePlacementDestination,
   TimetableSnapshot,
   TimetableWeek,
+  TimetableWeekPrepChecklist,
 } from '$lib/types';
 import { emptyBundleEstimate, getBundleSizeTier } from '$lib/utils/bundleTier';
 import {
@@ -141,6 +146,10 @@ export class TimetableStore {
   externalSyncCounter = $state(0);
   scheduleModalOpen = $state(false);
   libraryDrawerOpen = $state(false);
+  prepDrawerOpen = $state(false);
+  prepDrawerScope = $state<'all' | 'unscheduled' | number>('all');
+  prepDrawerStatusFilter = $state<'remaining' | 'all'>('remaining');
+  prepDrawerFocusedAssetId = $state<string | null>(null);
   isLoadingWeek = $state(false);
   isSavingTemplate = $state(false);
   isSavingWeekNote = $state(false);
@@ -181,6 +190,34 @@ export class TimetableStore {
   );
 
   excludedInactiveItemCount = $derived<number>(this.snapshot?.excludedInactiveItemCount ?? 0);
+
+  prepChecklist = $derived<TimetableWeekPrepChecklist | null>(
+    this.snapshot?.prepChecklist ?? null
+  );
+
+  prepDayByWeekday = $derived.by((): Map<number, PrepChecklistDaySummary> => {
+    const map = new Map<number, PrepChecklistDaySummary>();
+    for (const day of this.prepChecklist?.days ?? []) {
+      map.set(day.weekday, day);
+    }
+    return map;
+  });
+
+  prepPlacedItemById = $derived.by((): Map<string, PrepChecklistPlacedItemSummary> => {
+    const map = new Map<string, PrepChecklistPlacedItemSummary>();
+    for (const item of this.prepChecklist?.placedItems ?? []) {
+      map.set(item.placementId, item);
+    }
+    return map;
+  });
+
+  prepAssetById = $derived.by((): Map<string, PrepChecklistAssetItem> => {
+    const map = new Map<string, PrepChecklistAssetItem>();
+    for (const item of this.prepChecklist?.items ?? []) {
+      map.set(item.assetId, item);
+    }
+    return map;
+  });
 
   bundleSizeTier = $derived<BundleSizeTier>(getBundleSizeTier(this.bundleEstimate.totalBytes));
 
@@ -336,6 +373,7 @@ export class TimetableStore {
       snapshot !== null &&
       previous.week.weekStartDate === snapshot.week.weekStartDate &&
       (!structuralEqual(previous.week, snapshot.week) ||
+        !structuralEqual(previous.prepChecklist, snapshot.prepChecklist) ||
         previous.templateDiffers !== snapshot.templateDiffers)
     ) {
       this.externalSyncCounter += 1;
@@ -372,6 +410,10 @@ export class TimetableStore {
     this.externalSyncCounter = 0;
     this.scheduleModalOpen = false;
     this.libraryDrawerOpen = false;
+    this.prepDrawerOpen = false;
+    this.prepDrawerScope = 'all';
+    this.prepDrawerStatusFilter = 'remaining';
+    this.prepDrawerFocusedAssetId = null;
     this.isLoadingWeek = false;
     this.isSavingTemplate = false;
     this.isSavingWeekNote = false;
@@ -406,11 +448,203 @@ export class TimetableStore {
   }
 
   toggleLibraryDrawer(): void {
-    this.libraryDrawerOpen = !this.libraryDrawerOpen;
+    const next = !this.libraryDrawerOpen;
+    this.libraryDrawerOpen = next;
+    if (next) {
+      this.prepDrawerOpen = false;
+    }
   }
 
   closeLibraryDrawer(): void {
     this.libraryDrawerOpen = false;
+  }
+
+  togglePrepDrawer(): void {
+    const next = !this.prepDrawerOpen;
+    this.prepDrawerOpen = next;
+    if (next) {
+      this.libraryDrawerOpen = false;
+      this.prepDrawerFocusedAssetId = null;
+    }
+  }
+
+  openPrepDrawer(options?: {
+    scope?: 'all' | 'unscheduled' | number;
+    statusFilter?: 'remaining' | 'all';
+    focusAssetId?: string | null;
+  }): void {
+    this.libraryDrawerOpen = false;
+    this.prepDrawerOpen = true;
+    if (options?.scope !== undefined) {
+      this.prepDrawerScope = options.scope;
+    }
+    if (options?.statusFilter !== undefined) {
+      this.prepDrawerStatusFilter = options.statusFilter;
+    }
+    this.prepDrawerFocusedAssetId = options?.focusAssetId ?? null;
+  }
+
+  closePrepDrawer(): void {
+    this.prepDrawerOpen = false;
+    this.prepDrawerFocusedAssetId = null;
+  }
+
+  setPrepDrawerScope(scope: 'all' | 'unscheduled' | number): void {
+    this.prepDrawerScope = scope;
+    this.prepDrawerFocusedAssetId = null;
+  }
+
+  setPrepDrawerStatusFilter(filter: 'remaining' | 'all'): void {
+    this.prepDrawerStatusFilter = filter;
+    this.prepDrawerFocusedAssetId = null;
+  }
+
+  async setWeekAssetPrepStep(
+    assetId: string,
+    step: string,
+    completed: boolean,
+    weekStartDate?: string
+  ): Promise<TimetableWeekPrepChecklist | null> {
+    this.error = null;
+    const generation = this.deps.getVaultGeneration();
+    const targetWeek = weekStartDate ?? this.getSnapshotInputWeekStart();
+    try {
+      const checklist = await this.deps.vault.mutate({
+        op: 'setWeekAssetPrepStep',
+        input: {
+          weekStartDate: targetWeek,
+          assetId,
+          step,
+          completed,
+        },
+      });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return checklist;
+      }
+      await this.deps.syncSnapshot();
+      return checklist;
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.error = formatError(err);
+      }
+      return null;
+    }
+  }
+
+  async toggleWeekAssetPrepStep(
+    assetId: string,
+    step: string,
+    weekStartDate?: string
+  ): Promise<TimetableWeekPrepChecklist | null> {
+    this.error = null;
+    const generation = this.deps.getVaultGeneration();
+    const targetWeek = weekStartDate ?? this.getSnapshotInputWeekStart();
+    try {
+      const checklist = await this.deps.vault.mutate({
+        op: 'toggleWeekAssetPrepStep',
+        input: {
+          weekStartDate: targetWeek,
+          assetId,
+          step,
+        },
+      });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return checklist;
+      }
+      await this.deps.syncSnapshot();
+      return checklist;
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.error = formatError(err);
+      }
+      return null;
+    }
+  }
+
+  async updateWeekAssetPrepSteps(
+    assetId: string,
+    options: { addSteps?: string[]; removeSteps?: string[] },
+    weekStartDate?: string
+  ): Promise<TimetableWeekPrepChecklist | null> {
+    this.error = null;
+    const generation = this.deps.getVaultGeneration();
+    const targetWeek = weekStartDate ?? this.getSnapshotInputWeekStart();
+    try {
+      const checklist = await this.deps.vault.mutate({
+        op: 'updateWeekAssetPrepSteps',
+        input: {
+          weekStartDate: targetWeek,
+          assetId,
+          ...(options.addSteps ? { addSteps: options.addSteps } : {}),
+          ...(options.removeSteps ? { removeSteps: options.removeSteps } : {}),
+        },
+      });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return checklist;
+      }
+      await this.deps.syncSnapshot();
+      return checklist;
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.error = formatError(err);
+      }
+      return null;
+    }
+  }
+
+  async markWeekAssetsPrinted(
+    assetIds: string[],
+    weekStartDate?: string
+  ): Promise<TimetableWeekPrepChecklist | null> {
+    if (assetIds.length === 0) {
+      return this.prepChecklist;
+    }
+    this.error = null;
+    const generation = this.deps.getVaultGeneration();
+    const targetWeek = weekStartDate ?? this.getSnapshotInputWeekStart();
+    try {
+      const checklist = await this.deps.vault.mutate({
+        op: 'markWeekAssetsPrinted',
+        input: {
+          weekStartDate: targetWeek,
+          assetIds,
+        },
+      });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return checklist;
+      }
+      await this.deps.syncSnapshot();
+      return checklist;
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.error = formatError(err);
+      }
+      return null;
+    }
+  }
+
+  async setAssetAlreadyMade(assetId: string, alreadyMade: boolean): Promise<Asset | null> {
+    this.error = null;
+    const generation = this.deps.getVaultGeneration();
+    try {
+      const updated = await this.deps.vault.mutate({
+        op: 'updateAssetPrepConfig',
+        input: {
+          assetId,
+          alreadyMade,
+        },
+      });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return updated;
+      }
+      await this.deps.syncSnapshot();
+      return updated;
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.error = formatError(err);
+      }
+      return null;
+    }
   }
 
   async goToWeek(isoDate: string): Promise<void> {
@@ -422,6 +656,8 @@ export class TimetableStore {
     this.error = null;
     this.exportError = null;
     this.clearLastExport();
+    this.prepDrawerFocusedAssetId = null;
+    this.prepDrawerScope = 'all';
     this.selectedWeekStart = normalized;
     const generation = this.deps.getVaultGeneration();
     const loadSeq = ++this.weekLoadSeq;

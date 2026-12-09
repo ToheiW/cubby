@@ -24,6 +24,7 @@
     BatchItemOutcome,
     BatchPlan,
     BatchSubmitReport,
+    PrepPrintState,
     PrintBatchSlotContext,
     PrintProfile,
     PrintSettings,
@@ -70,6 +71,7 @@
     filePath: string;
     estimatedPages: number;
     slotContexts: PrintBatchSlotContext[];
+    prepPrintState: PrepPrintState;
     checked: boolean;
     printProfileId: string | null;
     settings: PrintSettings;
@@ -122,6 +124,8 @@
   let lastPlan = $state<BatchPlan | null>(null);
   let lastReport = $state<BatchSubmitReport | null>(null);
   let outcomesById = $state<Record<string, BatchItemOutcome>>({});
+  let prepMarkedAssetIds = $state<string[]>([]);
+  let prepSyncWarning = $state<string | null>(null);
   let remainingEditedSincePlan = $state(false);
 
   let expandedRowIds = $state<Record<string, boolean>>({});
@@ -608,6 +612,8 @@
     lastPlan = null;
     lastReport = null;
     outcomesById = {};
+    prepMarkedAssetIds = [];
+    prepSyncWarning = null;
     remainingEditedSincePlan = false;
     overridePreflight = false;
     phase1SkippedNoticeCount = 0;
@@ -640,7 +646,8 @@
         filePath: item.absolutePath,
         estimatedPages: item.estimatedPages,
         slotContexts: item.slotContexts ?? [],
-        checked: true,
+        prepPrintState: item.prepPrintState,
+        checked: item.defaultChecked,
         printProfileId: item.printProfileId ?? null,
         settings: { ...item.effectivePrintSettings },
         copiesText: String(item.effectivePrintSettings.copies),
@@ -714,6 +721,8 @@
     lastPlan = null;
     lastReport = null;
     outcomesById = {};
+    prepMarkedAssetIds = [];
+    prepSyncWarning = null;
     remainingEditedSincePlan = false;
     executionPhase = 'idle';
     executionError = null;
@@ -914,6 +923,79 @@
     void handlePrint(false);
   }
 
+  const WEEKDAY_SHORT_LABELS: Record<number, string> = {
+    1: 'Mon',
+    2: 'Tue',
+    3: 'Wed',
+    4: 'Thu',
+    5: 'Fri',
+    6: 'Sat',
+    7: 'Sun',
+  };
+
+  function getPrepPrintStateBadge(
+    state: PrepPrintState
+  ): { label: string; classes: string } | null {
+    switch (state) {
+      case 'alreadyPrinted':
+        return {
+          label: 'Already printed',
+          classes: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80',
+        };
+      case 'alreadyMade':
+        return {
+          label: 'Already made',
+          classes: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80',
+        };
+      case 'noPrintNeeded':
+        return {
+          label: 'No print needed',
+          classes: 'bg-slate-100 text-slate-600 ring-1 ring-slate-200/80',
+        };
+      case 'needsPrint':
+      default:
+        return null;
+    }
+  }
+
+  async function markSubmittedAssetsPrinted(report: BatchSubmitReport) {
+    const targetWeekStart = batch?.weekStartDate;
+    if (!targetWeekStart) {
+      return;
+    }
+    const submittedIds = Array.from(
+      new Set(
+        report.outcomes
+          .filter((outcome) => outcome.status === 'submitted')
+          .map((outcome) => outcome.id)
+      )
+    );
+    const eligibleIds = submittedIds.filter((id) => {
+      const row = rows.find((r) => r.assetId === id);
+      return row?.prepPrintState === 'needsPrint';
+    });
+    if (eligibleIds.length === 0) {
+      return;
+    }
+    const updatedChecklist = await vaultStore.timetable.markWeekAssetsPrinted(
+      eligibleIds,
+      targetWeekStart
+    );
+    if (updatedChecklist) {
+      prepSyncWarning = null;
+      prepMarkedAssetIds = Array.from(new Set([...prepMarkedAssetIds, ...eligibleIds]));
+      const markedSet = new Set(eligibleIds);
+      rows = rows.map((row) =>
+        markedSet.has(row.assetId) && row.prepPrintState === 'needsPrint'
+          ? { ...row, prepPrintState: 'alreadyPrinted' }
+          : row
+      );
+    } else {
+      prepSyncWarning =
+        'Print jobs were sent, but the Prep Checklist could not be updated automatically. You can check Print off manually.';
+    }
+  }
+
   async function handlePrint(overrideSafetyCaps = false) {
     if (!selectedPrinter || checkedRows.length === 0 || hasCheckedValidationErrors) {
       return;
@@ -976,6 +1058,7 @@
         nextOutcomes[outcome.id] = outcome;
       }
       outcomesById = nextOutcomes;
+      await markSubmittedAssetsPrinted(report);
       executionPhase = 'done';
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -1072,6 +1155,7 @@
         merged[outcome.id] = outcome;
       }
       outcomesById = merged;
+      await markSubmittedAssetsPrinted(report);
       executionPhase = 'done';
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -1144,6 +1228,10 @@
         <span
           class="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-800 ring-1 ring-indigo-200/70"
         >
+          {#if input.kind === 'timetableWeek' && WEEKDAY_SHORT_LABELS[ctx.weekday]}
+            <span class="font-semibold text-indigo-900">{WEEKDAY_SHORT_LABELS[ctx.weekday]}</span>
+            <span class="text-indigo-400">·</span>
+          {/if}
           <span>{ctx.slotLabel ?? ctx.timeLabel}</span>
           {#if ctx.slotLabel && ctx.timeLabel}
             <span class="text-indigo-700">· {ctx.timeLabel}</span>
@@ -1470,6 +1558,17 @@
           </div>
         {/if}
 
+        {#if prepSyncWarning}
+          <div
+            role="status"
+            data-testid="print-prep-sync-warning"
+            class="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900"
+          >
+            <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+            <span>{prepSyncWarning}</span>
+          </div>
+        {/if}
+
         {#if executionError}
           <div
             role="alert"
@@ -1579,6 +1678,16 @@
                           >
                             {row.kind}
                           </span>
+                          {#if getPrepPrintStateBadge(row.prepPrintState)}
+                            {@const prepBadge = getPrepPrintStateBadge(row.prepPrintState)!}
+                            <span
+                              data-testid="row-prep-status-badge"
+                              data-prep-state={row.prepPrintState}
+                              class="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium {prepBadge.classes}"
+                            >
+                              {prepBadge.label}
+                            </span>
+                          {/if}
                           {#if hasUnknownPageCount(row) && !trimmedRange}
                             <span
                               data-testid="row-page-estimate"
@@ -2026,15 +2135,33 @@
           </span>
         {:else if lastReport}
           {#if lastReport.haltedOnError}
-            <span class="font-medium text-rose-700 tabular-nums">
-              Halted on error — {remainingOutcomeCount} remaining
+            <span class="inline-flex flex-wrap items-center gap-2">
+              <span class="font-medium text-rose-700 tabular-nums">
+                Halted on error — {remainingOutcomeCount} remaining
+              </span>
+              {#if prepMarkedAssetIds.length > 0}
+                <span
+                  data-testid="print-prep-marked-note"
+                  class="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-200/80"
+                >
+                  Marked Print done for {prepMarkedAssetIds.length}
+                </span>
+              {/if}
             </span>
           {:else}
-            <span class="inline-flex items-center gap-1.5 font-medium text-emerald-700 tabular-nums">
+            <span class="inline-flex flex-wrap items-center gap-1.5 font-medium text-emerald-700 tabular-nums">
               <CheckCircle2 class="h-3.5 w-3.5 shrink-0" />
               <span>
                 Sent {totalSubmittedCount} {totalSubmittedCount === 1 ? 'job' : 'jobs'} to {lastReport.printerName}
               </span>
+              {#if prepMarkedAssetIds.length > 0}
+                <span
+                  data-testid="print-prep-marked-note"
+                  class="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-200/80"
+                >
+                  Marked Print done
+                </span>
+              {/if}
             </span>
           {/if}
         {:else if showPrinterSection}
