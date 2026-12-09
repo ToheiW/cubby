@@ -29,7 +29,7 @@ A flat, reusable collection of **Assets** that belong together as a single unit 
 _Avoid_: Folder, pack, kit, stack, collection
 
 **Vault**:
-The single self-contained local folder on disk that holds the **Inbox**, **Schedule Template**, and **Timetable Weeks** along with all **Lessons**, **Themes**, **Tags**, **Props**, **Assets**, and **Asset Groups** for the application.
+The single self-contained local folder on disk that holds the **Inbox**, **Schedule Template**, **Timetable Weeks**, and **Print Profiles** along with all **Lessons**, **Themes**, **Tags**, **Props**, **Assets**, and **Asset Groups** for the application.
 _Avoid_: Workspace, library, repository
 
 **Inbox**:
@@ -59,3 +59,7 @@ _Avoid_: Period, block, cell
 **Unscheduled Tray**:
 A per-week holding area on a **Timetable Week** for **Lessons**, **Assets**, and **Asset Groups** intended for that week without an assigned **Slot**, included when exporting the week as a **Bundle**.
 _Avoid_: Parking lot, backlog, staging area
+
+**Print Profile**:
+A reusable named set of printing options (such as paper size, copy count, color mode, and duplexing) stored in the **Vault** that **Assets** can inherit live—with optional per-**Asset** overrides—or that can be applied on the fly when printing.
+_Avoid_: Print preset, printer profile
