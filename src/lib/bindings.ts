@@ -143,6 +143,62 @@ async shareAssetGroup(groupId: string, anchor: ShareAnchorRect) : Promise<Result
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+async listPrinters() : Promise<Result<PrinterConfig[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_printers") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async savePrinters(printers: PrinterConfig[]) : Promise<Result<PrinterConfig[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_printers", { printers }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async listCupsQueues() : Promise<Result<string[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_cups_queues") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async listMacosPrintPresets(cupsQueue: string) : Promise<Result<string[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_macos_print_presets", { cupsQueue }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getPrinterStatus(printer: PrinterConfig) : Promise<Result<PrinterStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_printer_status", { printer }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async preparePrintBatch(input: PreparePrintBatchInput) : Promise<Result<BatchPlan, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("prepare_print_batch", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async submitPrintBatch(input: SubmitPrintBatchInput) : Promise<Result<BatchSubmitReport, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("submit_print_batch", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -166,6 +222,26 @@ export type AssetKind = "image" | "pdf" | "office" | "audio" | "text" | "other"
 export type AssetLibraryItem = { itemKind: "asset"; asset: Asset } | { itemKind: "group"; group: AssetGroup }
 export type AssetPickerInput = { filter?: NavSelection; tagIds?: string[]; kind?: AssetFilterKind | null; searchQuery?: string | null; includeGroups?: boolean }
 export type AssetPickerResult = { scopedTags: Tag[]; effectiveTagIds: string[]; items: AssetLibraryItem[] }
+/**
+ * Input item requested for batch preparation.
+ */
+export type BatchItemInput = { id: string; label: string; filePath: string; settings: PrintSettings }
+/**
+ * Per-item submission result recorded in `BatchSubmitReport`.
+ */
+export type BatchItemOutcome = { id: string; label: string; status: BatchItemStatus; cupsJobId?: string | null; error?: string | null }
+/**
+ * Per-item outcome status after Phase 2 (`submit_batch`).
+ */
+export type BatchItemStatus = "submitted" | "failed" | "unsent"
+/**
+ * Output of Phase 1 (`prepare_batch`): validated items, skipped items, sheet estimate, and preflight telemetry.
+ */
+export type BatchPlan = { printer: PrinterConfig; items: PreparedBatchItem[]; skippedItems?: SkippedBatchItem[]; totalEstimatedSheets: number; printerStatus?: PrinterStatus | null; preflightBlocked: boolean }
+/**
+ * Result of Phase 2 (`submit_batch`) across all items in a `BatchPlan`.
+ */
+export type BatchSubmitReport = { printerId: string; printerName: string; haltedOnError: boolean; outcomes: BatchItemOutcome[] }
 export type BulkUpdateAssetMetadataInput = { assetIds?: string[]; assetGroupIds?: string[]; tagNames?: string[]; themeIds?: string[] }
 export type BundleExportResult = { zipPath: string; zipFilename: string; totalBytes: number; lessonCount: number; assetCount: number; missingAssets: MissingAssetWarning[] }
 export type BundleSizeEstimate = { totalBytes: number; assetCount: number; missingAssets: MissingAssetWarning[] }
@@ -181,6 +257,10 @@ export type CreateTextAssetInput = { title: string; notesMarkdown?: string; them
 export type CreateThemeInput = { name: string; icon?: string; color?: string }
 export type DockFilesDroppedPayload = { paths: string[]; coldLaunch: boolean }
 /**
+ * Printer driver PPD dialect.
+ */
+export type DriverDialect = "konicaMinoltaC458" | "genericCups"
+/**
  * Single-sided or two-sided printing mode.
  */
 export type DuplexMode = "oneSided" | "twoSidedLongEdge" | "twoSidedShortEdge"
@@ -191,10 +271,18 @@ export type ImportAssetsResult = { assets: Asset[]; verifiedOriginalPaths: strin
 export type ImportFileAssetsInput = { sourcePaths: string[]; themeIds?: string[]; tagNames?: string[]; lessonId?: string | null; groupId?: string | null; moveOriginals?: boolean }
 export type InboxIntakeResult = { items: InboxItem[]; addedCount: number; skippedCount: number; verifiedOriginalPaths: string[] }
 export type InboxItem = { relativePath: string; filename: string; subfolder: string | null; titleSuggestion: string; mimeType: string; kind: AssetKind; sizeBytes: number; modifiedAt: string }
+/**
+ * Status of a single paper input tray reported by IPP `printer-input-tray`.
+ */
+export type InputTrayStatus = { name: string; level?: number | null; maxCapacity?: number | null; status?: number | null }
 export type LessonDetail = ({ id: string; title: string; aimsMarkdown: string; coverAssetId: string | null; coverAsset: Asset | null; themeIds: string[]; tags: Tag[]; createdAt: string; updatedAt: string }) & { props: PropItem[]; assets: Asset[]; assetGroups: AssetGroup[] }
 export type LessonSummary = { id: string; title: string; aimsMarkdown: string; coverAssetId: string | null; coverAsset: Asset | null; themeIds: string[]; tags: Tag[]; createdAt: string; updatedAt: string }
 export type ListAssetsInput = { filter?: NavSelection; tagIds?: string[]; kind?: AssetFilterKind | null; unusedOnly?: boolean; searchQuery?: string | null }
 export type ListLessonsInput = { filter?: NavSelection; tagId?: string | null; searchQuery?: string | null }
+/**
+ * Status of a single consumable / toner marker reported by IPP `marker-*`.
+ */
+export type MarkerSupplyStatus = { name: string; markerType?: string | null; color?: string | null; level?: number | null; lowLevel?: number | null; highLevel?: number | null }
 export type MissingAssetWarning = { lessonId: string; lessonTitle: string; assetGroupId?: string | null; assetGroupTitle?: string | null; assetId: string; filename: string }
 export type MoveTimetableItemInput = { placementId: string; destination: TimetablePlacementDestination; targetIndex?: number | null }
 export type NavSelection = { kind: "all" } | { kind: "inbox" } | { kind: "timetable" } | { kind: "unassigned" } | { kind: "theme"; themeId: string }
@@ -206,6 +294,12 @@ export type PaperSize = "a4" | "a3"
  * Paper source / input tray selection.
  */
 export type PaperSource = "auto" | "bypassTray"
+export type PreparePrintBatchInput = { printer: PrinterConfig; items: BatchItemInput[]; overrideSafetyCaps?: boolean; skipPreflight?: boolean }
+/**
+ * A validated item ready for CUPS submission.
+ */
+export type PreparedBatchItem = { id: string; label: string; sourcePath: string; printablePath: string; settings: PrintSettings; estimatedPages: number; estimatedSheets: number }
+export type PrintBatchSlotBadge = { label: string; timeLabel?: string | null; sourceLabel?: string | null }
 export type PrintProfile = { id: string; name: string; paperSize: PaperSize; paperSource: PaperSource; copies: number; colorMode: ColorMode; duplexMode: DuplexMode; scalingMode: ScalingMode; linkedAssetCount: number; createdAt: string; updatedAt: string }
 /**
  * Complete resolved print settings for a single print job.
@@ -215,9 +309,26 @@ export type PrintSettings = { paperSize?: PaperSize; paperSource?: PaperSource; 
  * Partial override patch applied on top of a base `PrintSettings` (e.g., from a Print Profile).
  */
 export type PrintSettingsPatch = { paperSize?: PaperSize | null; paperSource?: PaperSource | null; copies?: number | null; colorMode?: ColorMode | null; duplexMode?: DuplexMode | null; pageRange?: string | null; scalingMode?: ScalingMode | null; collate?: boolean | null }
+/**
+ * Machine-local printer configuration stored outside the Vault.
+ */
+export type PrinterConfig = { id: string; name: string; cupsQueue: string; ippUri?: string | null; macosPresetName?: string | null; driverDialect?: DriverDialect; isDefault?: boolean; maxCopiesPerItem?: number; maxTotalSheetsPerBatch?: number }
+/**
+ * IPP printer operational state (`printer-state`).
+ */
+export type PrinterState = "idle" | "processing" | "stopped" | "unknown"
+/**
+ * Live IPP preflight telemetry and health classification for a printer.
+ */
+export type PrinterStatus = { printerName: string; ippUri?: string | null; reachable: boolean; state: PrinterState; stateReasons: string[]; alertDescriptions: string[]; acceptingJobs: boolean; queuedJobCount: number; inputTrays: InputTrayStatus[]; markers: MarkerSupplyStatus[]; blockingErrors: string[]; warnings: string[] }
 export type PropItem = { id: string; lessonId: string; label: string; sortOrder: number; createdAt: string }
 export type QuickLookMode = "open" | "toggle" | "sync"
 export type ReorderTimetableWeekRowsInput = { weekStartDate: string; orderedRowIds: string[] }
+export type ResolvePrintBatchInput = { kind: "timetableDay"; weekStartDate?: string | null; weekday?: number | null; date?: string | null } | { kind: "lesson"; lessonId: string } | { kind: "assetGroup"; groupId: string } | { kind: "asset"; assetId: string }
+export type ResolvedPrintBatch = { title: string; subtitle: string | null; isDayOff: boolean; dayOffReason: string | null; items: ResolvedPrintBatchItem[]; skippedItems: ResolvedPrintBatchSkippedItem[] }
+export type ResolvedPrintBatchItem = { assetId: string; title: string; filename: string | null; kind: AssetKind; filePath: string; estimatedPages: number; printProfileId: string | null; printOverrides: PrintSettingsPatch | null; effectivePrintSettings: PrintSettings; slotBadges: PrintBatchSlotBadge[] }
+export type ResolvedPrintBatchSkippedItem = { assetId: string; title: string; filename: string | null; kind: AssetKind; filePath: string | null; fileExists: boolean; reasonKind: ResolvedPrintBatchSkippedReason; reason: string; slotBadges: PrintBatchSlotBadge[] }
+export type ResolvedPrintBatchSkippedReason = "nonPrintableKind" | "missingFile"
 export type RestoreTimetableWeekRowInput = { weekStartDate: string; rowId: string }
 export type SaveScheduleTemplateInput = { activeWeekdays: number[]; rows: ScheduleTemplateRowInput[] }
 /**
@@ -234,7 +345,17 @@ export type SetTimetableWeekNoteInput = { weekStartDate: string; note?: string |
 export type ShareAnchorRect = { x: number; y: number; width: number; height: number }
 export type ShareOutcome = { kind: SharePayloadKind; itemCount: number; skippedTextCount: number; skippedMissingCount: number }
 export type SharePayloadKind = "files" | "text"
+/**
+ * An input item that could not be prepared for CUPS printing and should be surfaced
+ * in the "Skipped / Print manually" section.
+ */
+export type SkippedBatchItem = { id: string; label: string; sourcePath: string; kind: SkippedItemKind; reason: string; fileExists: boolean }
+/**
+ * Reason category for an item classified as skipped during batch preparation.
+ */
+export type SkippedItemKind = "missingFile" | "unsupportedFormat" | "conversionFailed"
 export type StartupVaultState = { status: "none" } | { status: "opened"; vault: VaultInfo } | { status: "missing"; missingPath: string } | { status: "error"; path: string; message: string }
+export type SubmitPrintBatchInput = { plan: BatchPlan; overridePreflight?: boolean }
 export type Tag = { id: string; name: string; createdAt: string }
 export type Theme = { id: string; name: string; icon: string; color: string; sortOrder: number; lessonCount: number; assetCount: number; createdAt: string; updatedAt: string }
 export type ThumbnailBucket = "thumbnail" | "inspector"
@@ -261,8 +382,8 @@ export type UpsertTimetableWeekRowInput = { weekStartDate: string; rowId?: strin
 export type VaultInfo = { path: string; name: string; themeCount: number; lessonCount: number; assetCount: number; inboxCount: number }
 export type VaultMutation = { op: "createTheme"; input: CreateThemeInput } | { op: "updateTheme"; input: UpdateThemeInput } | { op: "reorderThemes"; orderedIds: string[] } | { op: "deleteTheme"; id: string } | { op: "createLesson"; input: CreateLessonInput } | { op: "createLessonFromAssets"; input: CreateLessonFromAssetsInput } | { op: "updateLesson"; input: UpdateLessonInput } | { op: "setLessonThemes"; lessonId: string; themeIds: string[] } | { op: "setLessonCoverAsset"; lessonId: string; assetId?: string | null } | { op: "deleteLesson"; id: string } | { op: "attachTagToLesson"; lessonId: string; name: string } | { op: "detachTagFromLesson"; lessonId: string; tagId: string } | { op: "attachTagToAsset"; assetId: string; name: string } | { op: "detachTagFromAsset"; assetId: string; tagId: string } | { op: "addProp"; lessonId: string; label: string } | { op: "updateProp"; id: string; label: string } | { op: "reorderProps"; lessonId: string; orderedIds: string[] } | { op: "deleteProp"; id: string } | { op: "createTextAsset"; input: CreateTextAssetInput } | { op: "importFileAssets"; input: ImportFileAssetsInput } | { op: "updateAsset"; input: UpdateAssetInput } | { op: "setAssetThemes"; assetId: string; themeIds: string[] } | { op: "linkAssetsToLesson"; lessonId: string; assetIds: string[] } | { op: "unlinkAssetFromLesson"; lessonId: string; assetId: string } | { op: "bulkUpdateAssetMetadata"; input: BulkUpdateAssetMetadataInput } | { op: "trashOriginalFiles"; paths: string[] } | { op: "deleteAsset"; assetId: string } | { op: "createAssetGroup"; input?: CreateAssetGroupInput } | { op: "updateAssetGroup"; input: UpdateAssetGroupInput } | { op: "setAssetGroupThemes"; groupId: string; themeIds: string[] } | { op: "attachTagToAssetGroup"; groupId: string; name: string } | { op: "detachTagFromAssetGroup"; groupId: string; tagId: string } | { op: "addAssetsToGroup"; groupId: string; assetIds: string[] } | { op: "reorderAssetGroupMembers"; groupId: string; orderedIds: string[] } | { op: "setAssetGroupCover"; groupId: string; assetId?: string | null } | { op: "removeAssetFromGroup"; groupId: string; assetId: string } | { op: "ungroupAssetGroup"; groupId: string } | { op: "deleteAssetGroup"; groupId: string; deleteAssets: boolean } | { op: "linkAssetGroupsToLesson"; lessonId: string; groupIds: string[] } | { op: "unlinkAssetGroupFromLesson"; lessonId: string; groupId: string } | { op: "exportBundleZip"; lessonIds: string[] } | { op: "addToInbox"; input: AddToInboxInput } | { op: "fileInboxItems"; input: FileInboxItemsInput } | { op: "trashInboxItems"; relativePaths: string[] } | { op: "saveScheduleTemplate"; input: SaveScheduleTemplateInput } | { op: "setTimetableWeekNote"; input: SetTimetableWeekNoteInput } | { op: "setTimetableDayOff"; input: SetTimetableDayOffInput } | { op: "toggleTimetableExtraDay"; input: ToggleTimetableExtraDayInput } | { op: "upsertTimetableWeekRow"; input: UpsertTimetableWeekRowInput } | { op: "hideTimetableWeekRow"; input: HideTimetableWeekRowInput } | { op: "restoreTimetableWeekRow"; input: RestoreTimetableWeekRowInput } | { op: "reorderTimetableWeekRows"; input: ReorderTimetableWeekRowsInput } | { op: "addTimetableSlotItem"; input: AddTimetableSlotItemInput } | { op: "addTimetableUnscheduledItem"; input: AddTimetableUnscheduledItemInput } | { op: "moveTimetableItem"; input: MoveTimetableItemInput } | { op: "removeTimetableItem"; placementId: string } | { op: "updateTimetableSlot"; input: UpdateTimetableSlotInput } | { op: "applyScheduleTemplateToWeek"; weekStartDate: string } | { op: "copyPreviousTimetableWeek"; weekStartDate: string } | { op: "exportTimetableWeekBundle"; weekStartDate: string } | { op: "createPrintProfile"; input: CreatePrintProfileInput } | { op: "updatePrintProfile"; input: UpdatePrintProfileInput } | { op: "deletePrintProfile"; id: string } | { op: "updateAssetPrintSettings"; input: UpdateAssetPrintSettingsInput }
 export type VaultMutationReply = { op: "createTheme"; data: Theme } | { op: "updateTheme"; data: Theme } | { op: "reorderThemes"; data: Theme[] } | { op: "deleteTheme"; data: null } | { op: "createLesson"; data: LessonDetail } | { op: "createLessonFromAssets"; data: LessonDetail } | { op: "updateLesson"; data: LessonDetail } | { op: "setLessonThemes"; data: LessonDetail } | { op: "setLessonCoverAsset"; data: LessonDetail } | { op: "deleteLesson"; data: null } | { op: "attachTagToLesson"; data: LessonDetail } | { op: "detachTagFromLesson"; data: LessonDetail } | { op: "attachTagToAsset"; data: Asset } | { op: "detachTagFromAsset"; data: Asset } | { op: "addProp"; data: PropItem } | { op: "updateProp"; data: PropItem } | { op: "reorderProps"; data: PropItem[] } | { op: "deleteProp"; data: null } | { op: "createTextAsset"; data: Asset } | { op: "importFileAssets"; data: ImportAssetsResult } | { op: "updateAsset"; data: Asset } | { op: "setAssetThemes"; data: Asset } | { op: "linkAssetsToLesson"; data: LessonDetail } | { op: "unlinkAssetFromLesson"; data: LessonDetail } | { op: "bulkUpdateAssetMetadata"; data: Asset[] } | { op: "trashOriginalFiles"; data: number } | { op: "deleteAsset"; data: null } | { op: "createAssetGroup"; data: AssetGroup } | { op: "updateAssetGroup"; data: AssetGroup } | { op: "setAssetGroupThemes"; data: AssetGroup } | { op: "attachTagToAssetGroup"; data: AssetGroup } | { op: "detachTagFromAssetGroup"; data: AssetGroup } | { op: "addAssetsToGroup"; data: AssetGroup } | { op: "reorderAssetGroupMembers"; data: AssetGroup } | { op: "setAssetGroupCover"; data: AssetGroup } | { op: "removeAssetFromGroup"; data: AssetGroup } | { op: "ungroupAssetGroup"; data: null } | { op: "deleteAssetGroup"; data: null } | { op: "linkAssetGroupsToLesson"; data: LessonDetail } | { op: "unlinkAssetGroupFromLesson"; data: LessonDetail } | { op: "exportBundleZip"; data: BundleExportResult } | { op: "addToInbox"; data: InboxIntakeResult } | { op: "fileInboxItems"; data: FileInboxItemsResult } | { op: "trashInboxItems"; data: number } | { op: "saveScheduleTemplate"; data: ScheduleTemplate } | { op: "setTimetableWeekNote"; data: TimetableWeek } | { op: "setTimetableDayOff"; data: TimetableWeek } | { op: "toggleTimetableExtraDay"; data: TimetableWeek } | { op: "upsertTimetableWeekRow"; data: TimetableWeek } | { op: "hideTimetableWeekRow"; data: TimetableWeek } | { op: "restoreTimetableWeekRow"; data: TimetableWeek } | { op: "reorderTimetableWeekRows"; data: TimetableWeek } | { op: "addTimetableSlotItem"; data: TimetableWeek } | { op: "addTimetableUnscheduledItem"; data: TimetableWeek } | { op: "moveTimetableItem"; data: TimetableWeek } | { op: "removeTimetableItem"; data: null } | { op: "updateTimetableSlot"; data: TimetableWeek } | { op: "applyScheduleTemplateToWeek"; data: TimetableWeek } | { op: "copyPreviousTimetableWeek"; data: TimetableWeek } | { op: "exportTimetableWeekBundle"; data: BundleExportResult } | { op: "createPrintProfile"; data: PrintProfile } | { op: "updatePrintProfile"; data: PrintProfile } | { op: "deletePrintProfile"; data: null } | { op: "updateAssetPrintSettings"; data: Asset }
-export type VaultQuery = { op: "listLessons"; input?: ListLessonsInput } | { op: "listAssetLessons"; assetId: string } | { op: "listAssetGroups"; input?: ListAssetsInput } | { op: "listAssetGroupLessons"; groupId: string } | { op: "getVaultSnapshot"; input?: VaultSnapshotInput } | { op: "getAssetPickerItems"; input?: AssetPickerInput } | { op: "getTimetableLibraryItems"; input?: TimetableLibraryInput } | { op: "listPrintProfiles" }
-export type VaultQueryReply = { op: "listLessons"; data: LessonSummary[] } | { op: "listAssetLessons"; data: LessonSummary[] } | { op: "listAssetGroups"; data: AssetGroup[] } | { op: "listAssetGroupLessons"; data: LessonSummary[] } | { op: "getVaultSnapshot"; data: VaultSnapshot } | { op: "getAssetPickerItems"; data: AssetPickerResult } | { op: "getTimetableLibraryItems"; data: TimetableLibraryResult } | { op: "listPrintProfiles"; data: PrintProfile[] }
+export type VaultQuery = { op: "listLessons"; input?: ListLessonsInput } | { op: "listAssetLessons"; assetId: string } | { op: "listAssetGroups"; input?: ListAssetsInput } | { op: "listAssetGroupLessons"; groupId: string } | { op: "getVaultSnapshot"; input?: VaultSnapshotInput } | { op: "getAssetPickerItems"; input?: AssetPickerInput } | { op: "getTimetableLibraryItems"; input?: TimetableLibraryInput } | { op: "listPrintProfiles" } | { op: "resolvePrintBatch"; input: ResolvePrintBatchInput }
+export type VaultQueryReply = { op: "listLessons"; data: LessonSummary[] } | { op: "listAssetLessons"; data: LessonSummary[] } | { op: "listAssetGroups"; data: AssetGroup[] } | { op: "listAssetGroupLessons"; data: LessonSummary[] } | { op: "getVaultSnapshot"; data: VaultSnapshot } | { op: "getAssetPickerItems"; data: AssetPickerResult } | { op: "getTimetableLibraryItems"; data: TimetableLibraryResult } | { op: "listPrintProfiles"; data: PrintProfile[] } | { op: "resolvePrintBatch"; data: ResolvedPrintBatch }
 export type VaultReply = { channel: "session"; payload: VaultSessionReply } | { channel: "query"; payload: VaultQueryReply } | { channel: "mutate"; payload: VaultMutationReply }
 export type VaultRequest = { channel: "session"; payload: VaultSessionCmd } | { channel: "query"; payload: VaultQuery } | { channel: "mutate"; payload: VaultMutation }
 export type VaultSessionCmd = { op: "startup" } | { op: "createVault"; path: string } | { op: "openVault"; path: string }

@@ -1,11 +1,17 @@
 import {
   joinVaultPath,
+  type BatchPlan,
+  type BatchSubmitReport,
   type DesktopShellAdapter,
   type PickFilesOptions,
   type PickFolderOptions,
+  type PreparePrintBatchInput,
+  type PrinterConfig,
+  type PrinterStatus,
   type QuickLookMode,
   type ShareAnchorRect,
   type ShareOutcome,
+  type SubmitPrintBatchInput,
   type ThumbnailBucket,
 } from '$lib/adapter/desktopShell';
 import type { DockFilesDroppedEvent, FileDropEvent } from '$lib/types';
@@ -65,6 +71,14 @@ export interface MockDesktopShellOptions {
   >;
   inboxOfficeThumbnailResolver?: InboxOfficeThumbnailResolver;
   pendingDockDrops?: string[];
+  printers?: PrinterConfig[];
+  cupsQueues?: string[];
+  macOsPrintPresets?: Record<string, string[]>;
+  printerStatus?: PrinterStatus | ((printer: PrinterConfig) => PrinterStatus | Promise<PrinterStatus>);
+  preparePrintBatchHandler?: (input: PreparePrintBatchInput) => BatchPlan | Promise<BatchPlan>;
+  submitPrintBatchHandler?: (
+    input: SubmitPrintBatchInput
+  ) => BatchSubmitReport | Promise<BatchSubmitReport>;
 }
 
 /**
@@ -106,6 +120,21 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
   private readonly inboxQuickLookCalls: InboxQuickLookCall[] = [];
   private revealPathError: string | null = null;
   private commandKeyPressed: boolean;
+  private printers: PrinterConfig[];
+  private cupsQueues: string[];
+  private readonly macOsPrintPresets = new Map<string, string[]>();
+  private printerStatusProvider:
+    | PrinterStatus
+    | ((printer: PrinterConfig) => PrinterStatus | Promise<PrinterStatus>)
+    | null;
+  private preparePrintBatchHandler:
+    | ((input: PreparePrintBatchInput) => BatchPlan | Promise<BatchPlan>)
+    | null;
+  private submitPrintBatchHandler:
+    | ((input: SubmitPrintBatchInput) => BatchSubmitReport | Promise<BatchSubmitReport>)
+    | null;
+  private readonly preparePrintBatchCalls: PreparePrintBatchInput[] = [];
+  private readonly submitPrintBatchCalls: SubmitPrintBatchInput[] = [];
 
   constructor(options: MockDesktopShellOptions = {}) {
     this.folderQueue = [...(options.folderResponses ?? [])];
@@ -114,6 +143,16 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     this.commandKeyPressed = options.commandKeyPressed ?? false;
     this.officeThumbnailResolver = options.officeThumbnailResolver ?? null;
     this.inboxOfficeThumbnailResolver = options.inboxOfficeThumbnailResolver ?? null;
+    this.printers = (options.printers ?? []).map((p) => ({ ...p }));
+    this.cupsQueues = [...(options.cupsQueues ?? ['KONICA_MINOLTA_bizhub_C458'])];
+    if (options.macOsPrintPresets) {
+      for (const [queue, presets] of Object.entries(options.macOsPrintPresets)) {
+        this.macOsPrintPresets.set(queue, [...presets]);
+      }
+    }
+    this.printerStatusProvider = options.printerStatus ?? null;
+    this.preparePrintBatchHandler = options.preparePrintBatchHandler ?? null;
+    this.submitPrintBatchHandler = options.submitPrintBatchHandler ?? null;
 
     if (options.officeThumbnailUrls) {
       for (const [assetId, value] of Object.entries(options.officeThumbnailUrls)) {
@@ -349,6 +388,58 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     this.officeThumbnailCalls.length = 0;
     this.inboxOfficeThumbnailCalls.length = 0;
     this.inboxQuickLookCalls.length = 0;
+    this.preparePrintBatchCalls.length = 0;
+    this.submitPrintBatchCalls.length = 0;
+  }
+
+  setPrinters(printers: PrinterConfig[]): void {
+    this.printers = printers.map((p) => ({ ...p }));
+  }
+
+  setCupsQueues(queues: string[]): void {
+    this.cupsQueues = [...queues];
+  }
+
+  setMacOsPrintPresets(cupsQueue: string, presets: string[]): void {
+    this.macOsPrintPresets.set(cupsQueue, [...presets]);
+  }
+
+  setPrinterStatus(
+    status: PrinterStatus | ((printer: PrinterConfig) => PrinterStatus | Promise<PrinterStatus>) | null
+  ): void {
+    this.printerStatusProvider = status;
+  }
+
+  setPreparePrintBatchHandler(
+    handler: ((input: PreparePrintBatchInput) => BatchPlan | Promise<BatchPlan>) | null
+  ): void {
+    this.preparePrintBatchHandler = handler;
+  }
+
+  setSubmitPrintBatchHandler(
+    handler:
+      | ((input: SubmitPrintBatchInput) => BatchSubmitReport | Promise<BatchSubmitReport>)
+      | null
+  ): void {
+    this.submitPrintBatchHandler = handler;
+  }
+
+  getPreparePrintBatchCalls(): PreparePrintBatchInput[] {
+    return this.preparePrintBatchCalls.map((call) => ({
+      ...call,
+      printer: { ...call.printer },
+      items: call.items.map((item) => ({ ...item, settings: { ...item.settings } })),
+    }));
+  }
+
+  getSubmitPrintBatchCalls(): SubmitPrintBatchInput[] {
+    return this.submitPrintBatchCalls.map((call) => ({
+      ...call,
+      plan: {
+        ...call.plan,
+        items: call.plan.items.map((item) => ({ ...item, settings: { ...item.settings } })),
+      },
+    }));
   }
 
   async pickFolder(_options?: PickFolderOptions): Promise<string | null> {
@@ -547,5 +638,123 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
 
   async takePendingDockDrops(): Promise<string[]> {
     return this.pendingDockDrops.splice(0, this.pendingDockDrops.length);
+  }
+
+  async listPrinters(): Promise<PrinterConfig[]> {
+    return this.printers.map((p) => ({ ...p }));
+  }
+
+  async savePrinters(printers: PrinterConfig[]): Promise<PrinterConfig[]> {
+    const normalized = printers.map((p) => ({ ...p }));
+    if (normalized.length > 0) {
+      let lastDefaultIdx = -1;
+      for (let i = 0; i < normalized.length; i += 1) {
+        if (normalized[i].isDefault) {
+          lastDefaultIdx = i;
+        }
+      }
+      if (lastDefaultIdx === -1) {
+        lastDefaultIdx = 0;
+      }
+      for (let i = 0; i < normalized.length; i += 1) {
+        normalized[i].isDefault = i === lastDefaultIdx;
+      }
+    }
+    this.printers = normalized;
+    return this.printers.map((p) => ({ ...p }));
+  }
+
+  async listCupsQueues(): Promise<string[]> {
+    return [...this.cupsQueues];
+  }
+
+  async listMacOsPrintPresets(cupsQueue: string): Promise<string[]> {
+    return [...(this.macOsPrintPresets.get(cupsQueue) ?? [])];
+  }
+
+  async getPrinterStatus(printer: PrinterConfig): Promise<PrinterStatus> {
+    if (typeof this.printerStatusProvider === 'function') {
+      return await this.printerStatusProvider(printer);
+    }
+    if (this.printerStatusProvider) {
+      return {
+        ...this.printerStatusProvider,
+        stateReasons: [...this.printerStatusProvider.stateReasons],
+        alertDescriptions: [...this.printerStatusProvider.alertDescriptions],
+        inputTrays: this.printerStatusProvider.inputTrays.map((t) => ({ ...t })),
+        markers: this.printerStatusProvider.markers.map((m) => ({ ...m })),
+        blockingErrors: [...this.printerStatusProvider.blockingErrors],
+        warnings: [...this.printerStatusProvider.warnings],
+      };
+    }
+    return {
+      printerName: printer.name,
+      ippUri: printer.ippUri ?? null,
+      reachable: true,
+      state: 'idle',
+      stateReasons: ['none'],
+      alertDescriptions: [],
+      acceptingJobs: true,
+      queuedJobCount: 0,
+      inputTrays: [],
+      markers: [],
+      blockingErrors: [],
+      warnings: [],
+    };
+  }
+
+  async preparePrintBatch(input: PreparePrintBatchInput): Promise<BatchPlan> {
+    this.preparePrintBatchCalls.push(input);
+    if (this.preparePrintBatchHandler) {
+      return await this.preparePrintBatchHandler(input);
+    }
+    const printerStatus =
+      !input.skipPreflight && input.printer.ippUri
+        ? await this.getPrinterStatus(input.printer)
+        : null;
+    const preparedItems = input.items.map((item) => {
+      const sheetsPerCopy = item.settings.duplexMode === 'oneSided' ? 1 : 1;
+      const estimatedSheets = sheetsPerCopy * (item.settings.copies ?? 1);
+      return {
+        id: item.id,
+        label: item.label,
+        sourcePath: item.filePath,
+        printablePath: item.filePath,
+        settings: { ...item.settings },
+        estimatedPages: 1,
+        estimatedSheets,
+      };
+    });
+    const totalEstimatedSheets = preparedItems.reduce((sum, i) => sum + i.estimatedSheets, 0);
+    return {
+      printer: { ...input.printer },
+      items: preparedItems,
+      skippedItems: [],
+      totalEstimatedSheets,
+      printerStatus,
+      preflightBlocked: Boolean(printerStatus && printerStatus.blockingErrors.length > 0),
+    };
+  }
+
+  async submitPrintBatch(input: SubmitPrintBatchInput): Promise<BatchSubmitReport> {
+    this.submitPrintBatchCalls.push(input);
+    if (this.submitPrintBatchHandler) {
+      return await this.submitPrintBatchHandler(input);
+    }
+    if (input.plan.preflightBlocked && !input.overridePreflight) {
+      throw new Error('Printer preflight blocked submission');
+    }
+    return {
+      printerId: input.plan.printer.id,
+      printerName: input.plan.printer.name,
+      haltedOnError: false,
+      outcomes: input.plan.items.map((item, idx) => ({
+        id: item.id,
+        label: item.label,
+        status: 'submitted' as const,
+        cupsJobId: `${input.plan.printer.cupsQueue}-${idx + 1}`,
+        error: null,
+      })),
+    };
   }
 }

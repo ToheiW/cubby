@@ -1,5 +1,5 @@
 import { getContext, setContext } from 'svelte';
-import type { Theme } from '$lib/types';
+import type { ResolvePrintBatchInput, Theme } from '$lib/types';
 
 export interface NewTextAssetContext {
   themeIds: string[];
@@ -14,7 +14,8 @@ export interface ShellModals {
   openCreateTheme(): void;
   openEditTheme(theme: Theme): void;
   openNewTextAsset(context: NewTextAssetContext): void;
-  openSettings(initialTab?: 'printProfiles'): void;
+  openSettings(initialTab?: 'printProfiles' | 'printers'): void;
+  openPrintBatch(input: ResolvePrintBatchInput): void;
 }
 
 const SHELL_MODALS_KEY = Symbol('lesson-vault:shell-modals');
@@ -29,4 +30,8 @@ export function useShellModals(): ShellModals {
     throw new Error('useShellModals() must be called inside a component mounted under <AppShell>.');
   }
   return modals;
+}
+
+export function tryUseShellModals(): ShellModals | undefined {
+  return getContext<ShellModals | undefined>(SHELL_MODALS_KEY);
 }

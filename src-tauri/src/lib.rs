@@ -10,7 +10,8 @@ use tauri::Manager;
 
 use crate::session::VaultSession;
 use crate::tauri_cmd::{
-    InboxWatcher, MacOsQuickLookThumbnailer, PendingDockDrops, ThumbnailCache, VaultDbWatcher,
+    InboxWatcher, MacOsQuickLookThumbnailer, PendingDockDrops, PrintService, ThumbnailCache,
+    VaultDbWatcher,
 };
 use crate::vault::trash::SystemTrashAdapter;
 
@@ -30,17 +31,18 @@ pub fn run() {
                 .path()
                 .download_dir()
                 .map_err(|e| format!("Failed to resolve Downloads directory: {e}"))?;
-            let thumbnail_cache_dir = app
+            let app_cache_dir = app
                 .path()
                 .app_cache_dir()
-                .map_err(|e| format!("Failed to resolve app cache directory: {e}"))?
-                .join("thumbnails");
+                .map_err(|e| format!("Failed to resolve app cache directory: {e}"))?;
+            let thumbnail_cache_dir = app_cache_dir.join("thumbnails");
             std::fs::create_dir_all(&thumbnail_cache_dir)
                 .map_err(|e| format!("Failed to create thumbnail cache directory: {e}"))?;
             app.asset_protocol_scope()
                 .allow_directory(&thumbnail_cache_dir, true)
                 .map_err(|e| format!("Failed to scope asset protocol for thumbnails: {e}"))?;
 
+            app.manage(PrintService::for_macos(config_dir.clone(), app_cache_dir));
             app.manage(VaultSession::new(
                 config_dir,
                 export_dir,

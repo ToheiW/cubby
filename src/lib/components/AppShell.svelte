@@ -5,7 +5,7 @@
     useVaultStore,
   } from '$lib/context/appContext';
   import { setShellModals, type NewTextAssetContext } from '$lib/context/shellModals';
-  import type { Theme } from '$lib/types';
+  import type { ResolvePrintBatchInput, Theme } from '$lib/types';
   import AssetGroupInspectorDrawer from './AssetGroupInspectorDrawer.svelte';
   import AssetInspectorDrawer from './AssetInspectorDrawer.svelte';
   import AssetsCanvas from './AssetsCanvas.svelte';
@@ -15,6 +15,7 @@
   import LessonDetail from './LessonDetail.svelte';
   import LessonsCanvas from './LessonsCanvas.svelte';
   import NewTextAssetModal from './NewTextAssetModal.svelte';
+  import PrintBatchModal from './PrintBatchModal.svelte';
   import SettingsModal, { type SettingsTab } from './SettingsModal.svelte';
   import ThemeModal from './ThemeModal.svelte';
   import TimetableWorkspace from './TimetableWorkspace.svelte';
@@ -33,6 +34,7 @@
   let editingTheme = $state<Theme | null>(null);
   let newTextAssetContext = $state<NewTextAssetContext | null>(null);
   let settingsTab = $state<SettingsTab | null>(null);
+  let printBatchInput = $state<ResolvePrintBatchInput | null>(null);
 
   function openCreateThemeModal() {
     editingTheme = null;
@@ -57,11 +59,16 @@
     settingsTab = initialTab;
   }
 
+  function openPrintBatchModal(input: ResolvePrintBatchInput) {
+    printBatchInput = input;
+  }
+
   setShellModals({
     openCreateTheme: openCreateThemeModal,
     openEditTheme: openEditThemeModal,
     openNewTextAsset: openNewTextAssetModal,
     openSettings: openSettingsModal,
+    openPrintBatch: openPrintBatchModal,
   });
 
   async function handleThemeModalSubmit(values: { name: string; icon: string; color: string }) {
@@ -168,6 +175,10 @@
 
 {#if settingsTab}
   <SettingsModal initialTab={settingsTab} onClose={() => (settingsTab = null)} />
+{/if}
+
+{#if printBatchInput}
+  <PrintBatchModal input={printBatchInput} onClose={() => (printBatchInput = null)} />
 {/if}
 
 <ImportFeedbackToasts />

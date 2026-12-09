@@ -17,6 +17,7 @@
     MoreHorizontal,
     Pencil,
     Plus,
+    Printer,
     RefreshCw,
     RotateCcw,
     Sparkles,
@@ -28,6 +29,7 @@
     useTimetableStore,
     useVaultStore,
   } from '$lib/context/appContext';
+  import { tryUseShellModals } from '$lib/context/shellModals';
   import type {
     SaveScheduleTemplateInput,
     TimetableItemKind,
@@ -62,6 +64,7 @@
   const vaultStore = useVaultStore();
   const inspector = useAssetInspector();
   const timetable = useTimetableStore();
+  const shellModals = tryUseShellModals();
 
   interface UndoToastState {
     id: number;
@@ -1379,6 +1382,24 @@
                       >
                         Today
                       </span>
+                    {/if}
+                    {#if !day.isDayOff}
+                      <button
+                        type="button"
+                        data-testid="print-day-btn"
+                        aria-label="Print Day for {meta.longLabel}"
+                        title="Print Day ({meta.longLabel})"
+                        onclick={() =>
+                          shellModals?.openPrintBatch({
+                            kind: 'timetableDay',
+                            weekStartDate: week.weekStartDate,
+                            weekday: day.weekday,
+                          })}
+                        class="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-slate-600 transition hover:bg-slate-200/70 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
+                      >
+                        <Printer class="h-3 w-3" />
+                        <span>Print Day</span>
+                      </button>
                     {/if}
                     <button
                       type="button"

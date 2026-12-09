@@ -119,6 +119,9 @@ impl VaultSession {
             VaultQuery::ListPrintProfiles => self
                 .with_vault(|vault| vault.list_print_profiles())
                 .map(|data| VaultQueryReply::ListPrintProfiles { data }),
+            VaultQuery::ResolvePrintBatch { input } => self
+                .with_vault(|vault| vault.resolve_print_batch(input))
+                .map(|data| VaultQueryReply::ResolvePrintBatch { data }),
         }
     }
 

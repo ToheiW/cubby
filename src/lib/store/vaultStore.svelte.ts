@@ -42,6 +42,8 @@ import type {
   NavSelection,
   PrintProfile,
   PropItem,
+  ResolvePrintBatchInput,
+  ResolvedPrintBatch,
   Tag,
   Theme,
   UpdateAssetPrintSettingsInput,
@@ -1966,6 +1968,13 @@ export class VaultStore {
     if (this.activeLesson) {
       await this.openLesson(this.activeLesson.id);
     }
+  }
+
+  async resolvePrintBatch(input: ResolvePrintBatchInput): Promise<ResolvedPrintBatch> {
+    return await this.vault.query({
+      op: 'resolvePrintBatch',
+      input,
+    });
   }
 }
 

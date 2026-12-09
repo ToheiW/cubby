@@ -7,12 +7,18 @@ import { commands, type Result } from '$lib/bindings';
 import type { DockFilesDroppedEvent, FileDropEvent } from '$lib/types';
 import {
   joinVaultPath,
+  type BatchPlan,
+  type BatchSubmitReport,
   type DesktopShellAdapter,
   type PickFilesOptions,
   type PickFolderOptions,
+  type PreparePrintBatchInput,
+  type PrinterConfig,
+  type PrinterStatus,
   type QuickLookMode,
   type ShareAnchorRect,
   type ShareOutcome,
+  type SubmitPrintBatchInput,
   type ThumbnailBucket,
 } from './desktopShell';
 import { unwrapSpectaResult } from './tauriVaultClient';
@@ -60,6 +66,13 @@ export interface TauriDesktopShellDeps {
   listenDockFilesDropped?: (
     handler: (event: DockFilesDroppedEvent) => void
   ) => Promise<() => void>;
+  listPrinters?: () => Promise<Result<PrinterConfig[], string>>;
+  savePrinters?: (printers: PrinterConfig[]) => Promise<Result<PrinterConfig[], string>>;
+  listCupsQueues?: () => Promise<Result<string[], string>>;
+  listMacosPrintPresets?: (cupsQueue: string) => Promise<Result<string[], string>>;
+  getPrinterStatus?: (printer: PrinterConfig) => Promise<Result<PrinterStatus, string>>;
+  preparePrintBatch?: (input: PreparePrintBatchInput) => Promise<Result<BatchPlan, string>>;
+  submitPrintBatch?: (input: SubmitPrintBatchInput) => Promise<Result<BatchSubmitReport, string>>;
 }
 
 export function createTauriDesktopShellAdapter(
@@ -102,6 +115,13 @@ export function createTauriDesktopShellAdapter(
       tauriListen<DockFilesDroppedEvent>('dock-files-dropped', (event) => {
         handler(event.payload);
       }));
+  const listPrintersCmd = deps.listPrinters ?? commands.listPrinters;
+  const savePrintersCmd = deps.savePrinters ?? commands.savePrinters;
+  const listCupsQueuesCmd = deps.listCupsQueues ?? commands.listCupsQueues;
+  const listMacosPrintPresetsCmd = deps.listMacosPrintPresets ?? commands.listMacosPrintPresets;
+  const getPrinterStatusCmd = deps.getPrinterStatus ?? commands.getPrinterStatus;
+  const preparePrintBatchCmd = deps.preparePrintBatch ?? commands.preparePrintBatch;
+  const submitPrintBatchCmd = deps.submitPrintBatch ?? commands.submitPrintBatch;
 
   return {
     async pickFolder(options?: PickFolderOptions): Promise<string | null> {
@@ -248,6 +268,34 @@ export function createTauriDesktopShellAdapter(
 
     async takePendingDockDrops(): Promise<string[]> {
       return unwrapSpectaResult(await takeDockDrops());
+    },
+
+    async listPrinters(): Promise<PrinterConfig[]> {
+      return unwrapSpectaResult(await listPrintersCmd());
+    },
+
+    async savePrinters(printers: PrinterConfig[]): Promise<PrinterConfig[]> {
+      return unwrapSpectaResult(await savePrintersCmd(printers));
+    },
+
+    async listCupsQueues(): Promise<string[]> {
+      return unwrapSpectaResult(await listCupsQueuesCmd());
+    },
+
+    async listMacOsPrintPresets(cupsQueue: string): Promise<string[]> {
+      return unwrapSpectaResult(await listMacosPrintPresetsCmd(cupsQueue));
+    },
+
+    async getPrinterStatus(printer: PrinterConfig): Promise<PrinterStatus> {
+      return unwrapSpectaResult(await getPrinterStatusCmd(printer));
+    },
+
+    async preparePrintBatch(input: PreparePrintBatchInput): Promise<BatchPlan> {
+      return unwrapSpectaResult(await preparePrintBatchCmd(input));
+    },
+
+    async submitPrintBatch(input: SubmitPrintBatchInput): Promise<BatchSubmitReport> {
+      return unwrapSpectaResult(await submitPrintBatchCmd(input));
     },
   };
 }

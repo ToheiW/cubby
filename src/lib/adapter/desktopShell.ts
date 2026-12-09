@@ -1,13 +1,31 @@
 import type {
+  BatchPlan,
+  BatchSubmitReport,
+  PreparePrintBatchInput,
+  PrinterConfig,
+  PrinterStatus,
   QuickLookMode,
   ShareAnchorRect,
   ShareOutcome,
   SharePayloadKind,
+  SubmitPrintBatchInput,
   ThumbnailBucket,
 } from '$lib/bindings';
 import type { DockFilesDroppedEvent, FileDropEvent } from '$lib/types';
 
-export type { QuickLookMode, ShareAnchorRect, ShareOutcome, SharePayloadKind, ThumbnailBucket };
+export type {
+  BatchPlan,
+  BatchSubmitReport,
+  PreparePrintBatchInput,
+  PrinterConfig,
+  PrinterStatus,
+  QuickLookMode,
+  ShareAnchorRect,
+  ShareOutcome,
+  SharePayloadKind,
+  SubmitPrintBatchInput,
+  ThumbnailBucket,
+};
 
 export interface PickFolderOptions {
   title?: string;
@@ -49,6 +67,13 @@ export interface DesktopShellAdapter {
   openInboxQuickLook(relativePath: string, mode?: QuickLookMode): Promise<void>;
   onDockFilesDropped(handler: (event: DockFilesDroppedEvent) => void): Promise<() => void>;
   takePendingDockDrops(): Promise<string[]>;
+  listPrinters(): Promise<PrinterConfig[]>;
+  savePrinters(printers: PrinterConfig[]): Promise<PrinterConfig[]>;
+  listCupsQueues(): Promise<string[]>;
+  listMacOsPrintPresets(cupsQueue: string): Promise<string[]>;
+  getPrinterStatus(printer: PrinterConfig): Promise<PrinterStatus>;
+  preparePrintBatch(input: PreparePrintBatchInput): Promise<BatchPlan>;
+  submitPrintBatch(input: SubmitPrintBatchInput): Promise<BatchSubmitReport>;
 }
 
 export function joinVaultPath(vaultRoot: string, relativePath: string): string {

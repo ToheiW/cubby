@@ -10,6 +10,7 @@
     Image,
     Layers,
     Link2,
+    Printer,
     StickyNote,
     Trash2,
     Ungroup,
@@ -257,8 +258,18 @@
         </div>
       {/if}
 
-      <!-- Quick Copy & Share actions -->
+      <!-- Quick Copy, Print & Share actions -->
       <div class="flex flex-wrap items-center justify-end gap-2">
+        <button
+          type="button"
+          data-testid="print-group-btn"
+          aria-label="Print {group.title}"
+          onclick={() => shellModals.openPrintBatch({ kind: 'assetGroup', groupId: group.id })}
+          class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 hover:text-slate-900"
+        >
+          <Printer class="h-3.5 w-3.5" />
+          <span>Print</span>
+        </button>
         <AssetShareActions target={{ kind: 'group', group }} variant="labeled" />
       </div>
 

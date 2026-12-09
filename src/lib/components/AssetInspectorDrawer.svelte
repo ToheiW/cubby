@@ -15,6 +15,7 @@
     FileText,
     FolderOpen,
     Image,
+    Printer,
     StickyNote,
     Trash2,
     X,
@@ -25,6 +26,7 @@
     usePdfRenderer,
     useVaultStore,
   } from '$lib/context/appContext';
+  import { tryUseShellModals } from '$lib/context/shellModals';
   import { createOfficeThumbnailLoader } from '$lib/office/officeThumbnailLoader.svelte';
   import { shouldTriggerInspectorQuickLookSpace } from '$lib/office/quickLookGuards';
   import type { Asset } from '$lib/types';
@@ -55,6 +57,7 @@
   const vaultStore = useVaultStore();
   const pdfRenderer = usePdfRenderer();
   const officeThumbnails = useOfficeThumbnailCache();
+  const shellModals = tryUseShellModals();
   const officePreview = createOfficeThumbnailLoader(officeThumbnails, 'inspector', () => asset);
 
   let lastAssetId = $state<string | null>(null);
@@ -633,6 +636,16 @@
             </div>
 
             <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="print-asset-btn"
+                aria-label="Print {asset.title}"
+                onclick={() => shellModals?.openPrintBatch({ kind: 'asset', assetId: asset.id })}
+                class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 hover:text-slate-900"
+              >
+                <Printer class="h-3.5 w-3.5" />
+                <span>Print</span>
+              </button>
               <AssetShareActions target={{ kind: 'asset', asset }} variant="labeled" />
               <button
                 type="button"

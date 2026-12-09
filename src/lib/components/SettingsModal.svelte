@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { Printer, X } from 'lucide-svelte';
+  import { Printer, SlidersHorizontal, X } from 'lucide-svelte';
   import PrintProfilesSettings from './PrintProfilesSettings.svelte';
+  import PrintersSettings from './PrintersSettings.svelte';
 
-  export type SettingsTab = 'printProfiles';
+  export type SettingsTab = 'printProfiles' | 'printers';
 
   interface Props {
     initialTab?: SettingsTab;
@@ -68,8 +69,21 @@
             ? 'border-slate-900 text-slate-900'
             : 'border-transparent text-slate-500 hover:text-slate-800'}"
         >
-          <Printer class="h-3.5 w-3.5" />
+          <SlidersHorizontal class="h-3.5 w-3.5" />
           <span>Print Profiles</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'printers'}
+          onclick={() => (activeTab = 'printers')}
+          class="inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition {activeTab ===
+          'printers'
+            ? 'border-slate-900 text-slate-900'
+            : 'border-transparent text-slate-500 hover:text-slate-800'}"
+        >
+          <Printer class="h-3.5 w-3.5" />
+          <span>Printers</span>
         </button>
       </div>
     </div>
@@ -77,6 +91,8 @@
     <div class="flex-1 overflow-y-auto p-5">
       {#if activeTab === 'printProfiles'}
         <PrintProfilesSettings />
+      {:else if activeTab === 'printers'}
+        <PrintersSettings />
       {/if}
     </div>
   </div>

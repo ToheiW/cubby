@@ -3,6 +3,7 @@ pub mod inbox;
 pub mod inbox_watcher;
 pub mod modifiers;
 pub mod opener;
+pub mod printing;
 pub mod quicklook;
 pub mod share;
 pub mod thumbnails;
@@ -28,6 +29,11 @@ pub use inbox::{
 pub use inbox_watcher::{InboxWatcher, INBOX_CHANGED_EVENT};
 pub use modifiers::is_command_key_pressed;
 pub use opener::{open_asset_in_default_app, reveal_asset_in_finder};
+pub use printing::{
+    get_printer_status, list_cups_queues, list_macos_print_presets, list_printers,
+    prepare_print_batch, save_printers, submit_print_batch, PreparePrintBatchInput, PrintService,
+    SubmitPrintBatchInput,
+};
 pub use quicklook::{
     close_asset_quick_look, open_asset_quick_look, open_inbox_quick_look,
     MacOsQuickLookThumbnailer, QuickLookMode,
@@ -192,6 +198,13 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             share::share_asset,
             share::copy_asset_group_to_clipboard,
             share::share_asset_group,
+            printing::list_printers,
+            printing::save_printers,
+            printing::list_cups_queues,
+            printing::list_macos_print_presets,
+            printing::get_printer_status,
+            printing::prepare_print_batch,
+            printing::submit_print_batch,
         ])
         .typ::<dock_drop::DockFilesDroppedPayload>()
 }

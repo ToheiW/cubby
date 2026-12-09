@@ -7,9 +7,11 @@
     Package,
     PackagePlus,
     Paperclip,
+    Printer,
     Trash2,
   } from 'lucide-svelte';
   import { useBundleQueue, useVaultStore } from '$lib/context/appContext';
+  import { tryUseShellModals } from '$lib/context/shellModals';
   import type { LessonDetail } from '$lib/types';
   import { getSectionHeading } from '$lib/utils/vaultScope';
   import { createSaveFeedback } from '$lib/utils/saveFeedback.svelte';
@@ -29,6 +31,7 @@
 
   const vaultStore = useVaultStore();
   const bundle = useBundleQueue();
+  const shellModals = tryUseShellModals();
 
   let deleteDialogOpen = $state(false);
   let titleInputRef: AutosaveTitle | null = $state(null);
@@ -88,6 +91,16 @@
           <span class="font-medium text-emerald-700">Saved</span>
         {/if}
       </span>
+      <button
+        type="button"
+        data-testid="print-lesson-btn"
+        aria-label="Print {lesson.title}"
+        onclick={() => shellModals?.openPrintBatch({ kind: 'lesson', lessonId: lesson.id })}
+        class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 hover:text-slate-900"
+      >
+        <Printer class="h-3.5 w-3.5" />
+        <span>Print</span>
+      </button>
       <button
         type="button"
         aria-label={isInBundle
