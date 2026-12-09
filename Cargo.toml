@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/cubby-print",
+    "src-tauri",
+]
+
+[profile.dev.package.flate2]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
+opt-level = 3

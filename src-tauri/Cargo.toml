@@ -50,15 +50,7 @@ specta = { version = "=2.0.0-rc.22", features = ["derive", "function"] }
 specta-typescript = "=0.0.9"
 tauri-specta = { version = "=2.0.0-rc.21", features = ["derive", "typescript"] }
 tempfile = { version = "3", optional = true }
+cubby-print = { path = "../crates/cubby-print", features = ["specta"] }
 
 [dev-dependencies]
 tempfile = "3"
-
-[profile.dev.package.flate2]
-opt-level = 3
-
-[profile.dev.package.miniz_oxide]
-opt-level = 3
-
-[profile.dev.package.crc32fast]
-opt-level = 3

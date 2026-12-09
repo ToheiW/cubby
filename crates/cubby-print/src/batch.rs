@@ -1,0 +1,278 @@
+use crate::cups::{build_lp_args, count_selected_pages, parse_cups_job_id, validate_page_range};
+use crate::error::PrintError;
+use crate::ipp::{query_printer_status, DEFAULT_IPP_TIMEOUT};
+use crate::preset::load_preset_auth_options;
+use crate::runtime::PrintRuntime;
+use crate::types::{
+    BatchItemInput, BatchItemOutcome, BatchItemStatus, BatchPlan, BatchSubmitReport, DuplexMode,
+    PreparedBatchItem, PrinterConfig,
+};
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+/// Options controlling Phase 1 (`prepare_batch`).
+#[derive(Debug, Clone)]
+pub struct PrepareBatchOptions {
+    /// Timeout for the live IPP preflight query (defaults to `DEFAULT_IPP_TIMEOUT`).
+    pub ipp_timeout: Duration,
+    /// Skip per-item copy and per-batch total sheet safety caps when true.
+    pub override_safety_caps: bool,
+    /// Skip live IPP preflight query even when `printer.ipp_uri` is configured.
+    pub skip_preflight: bool,
+}
+
+impl Default for PrepareBatchOptions {
+    fn default() -> Self {
+        Self {
+            ipp_timeout: DEFAULT_IPP_TIMEOUT,
+            override_safety_caps: false,
+            skip_preflight: false,
+        }
+    }
+}
+
+/// Options controlling Phase 2 (`submit_batch`).
+#[derive(Debug, Clone, Default)]
+pub struct SubmitBatchOptions {
+    /// Allow submitting even when IPP preflight reported blocking errors.
+    pub override_preflight: bool,
+}
+
+/// Phase 1: Validates every file, page range, copy/sheet safety cap, saved macOS Print Preset,
+/// and live IPP preflight before any `lp` command is invoked.
+pub fn prepare_batch(
+    runtime: &dyn PrintRuntime,
+    printer: &PrinterConfig,
+    items: &[BatchItemInput],
+    options: &PrepareBatchOptions,
+) -> Result<BatchPlan, PrintError> {
+    if printer.cups_queue.trim().is_empty() {
+        return Err(PrintError::InvalidConfig(
+            "printer CUPS queue name must not be empty".to_string(),
+        ));
+    }
+
+    // Validate preset existence upfront if configured.
+    if let Some(preset_name) = printer
+        .macos_preset_name
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        let _ = load_preset_auth_options(runtime, &printer.cups_queue, preset_name)?;
+    }
+
+    let mut prepared_items = Vec::with_capacity(items.len());
+    let mut total_estimated_sheets: u32 = 0;
+
+    for item in items {
+        let path = Path::new(&item.file_path);
+        if !path.is_file() {
+            return Err(PrintError::FileNotFound(path.to_path_buf()));
+        }
+
+        if item.settings.copies == 0 || item.settings.copies > 999 {
+            return Err(PrintError::InvalidCopies(item.settings.copies));
+        }
+
+        if !options.override_safety_caps && item.settings.copies > printer.max_copies_per_item {
+            return Err(PrintError::SafetyCapExceeded(format!(
+                "item '{}' requests {} copies, exceeding maxCopiesPerItem ({})",
+                item.label, item.settings.copies, printer.max_copies_per_item
+            )));
+        }
+
+        let range_segments = match item.settings.page_range.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => Some(validate_page_range(raw)?),
+            _ => None,
+        };
+
+        let doc_pages = estimate_file_page_count(path);
+        let selected_pages = match range_segments {
+            Some(ref segs) => count_selected_pages(segs, Some(doc_pages)).max(1),
+            None => doc_pages.max(1),
+        };
+
+        let sheets_per_copy = match item.settings.duplex_mode {
+            DuplexMode::OneSided => selected_pages,
+            DuplexMode::TwoSidedLongEdge | DuplexMode::TwoSidedShortEdge => {
+                selected_pages.div_ceil(2)
+            }
+        };
+        let estimated_sheets = sheets_per_copy.saturating_mul(u32::from(item.settings.copies));
+        total_estimated_sheets = total_estimated_sheets.saturating_add(estimated_sheets);
+
+        prepared_items.push(PreparedBatchItem {
+            id: item.id.clone(),
+            label: item.label.clone(),
+            source_path: item.file_path.clone(),
+            printable_path: item.file_path.clone(),
+            settings: item.settings.clone(),
+            estimated_pages: selected_pages,
+            estimated_sheets,
+        });
+    }
+
+    if !options.override_safety_caps && total_estimated_sheets > printer.max_total_sheets_per_batch
+    {
+        return Err(PrintError::SafetyCapExceeded(format!(
+            "batch estimates {} total sheets, exceeding maxTotalSheetsPerBatch ({})",
+            total_estimated_sheets, printer.max_total_sheets_per_batch
+        )));
+    }
+
+    let printer_status = if !options.skip_preflight && printer.ipp_uri.is_some() {
+        Some(query_printer_status(runtime, printer, options.ipp_timeout)?)
+    } else {
+        None
+    };
+
+    let preflight_blocked = printer_status
+        .as_ref()
+        .is_some_and(crate::types::PrinterStatus::is_blocked);
+
+    Ok(BatchPlan {
+        printer: printer.clone(),
+        items: prepared_items,
+        total_estimated_sheets,
+        printer_status,
+        preflight_blocked,
+    })
+}
+
+/// Phase 2: Submits a prepared [`BatchPlan`] sequentially via `lp`, capturing each CUPS job ID.
+///
+/// Refuses to start if `plan.preflight_blocked` is true unless `options.override_preflight` is set.
+/// Halts immediately on the first `lp` failure and marks all remaining items as [`BatchItemStatus::Unsent`].
+pub fn submit_batch(
+    runtime: &dyn PrintRuntime,
+    plan: &BatchPlan,
+    options: &SubmitBatchOptions,
+) -> Result<BatchSubmitReport, PrintError> {
+    if plan.preflight_blocked && !options.override_preflight {
+        let reason = plan
+            .printer_status
+            .as_ref()
+            .map(|s| s.blocking_errors.join("; "))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "printer preflight failed".to_string());
+        return Err(PrintError::PreflightBlocked(reason));
+    }
+
+    let auth = match plan
+        .printer
+        .macos_preset_name
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        Some(preset_name) => Some(load_preset_auth_options(
+            runtime,
+            &plan.printer.cups_queue,
+            preset_name,
+        )?),
+        None => None,
+    };
+
+    let mut outcomes = Vec::with_capacity(plan.items.len());
+    let mut halted_on_error = false;
+
+    for item in &plan.items {
+        if halted_on_error {
+            outcomes.push(BatchItemOutcome {
+                id: item.id.clone(),
+                label: item.label.clone(),
+                status: BatchItemStatus::Unsent,
+                cups_job_id: None,
+                error: None,
+            });
+            continue;
+        }
+
+        let args = build_lp_args(&plan.printer, &item.settings, auth.as_ref())?;
+        let printable_path = Path::new(&item.printable_path);
+
+        match runtime.submit_cups_job(&plan.printer.cups_queue, &args, printable_path) {
+            Ok(stdout) => {
+                let job_id = parse_cups_job_id(&stdout).or_else(|| {
+                    let trimmed = stdout.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                });
+                outcomes.push(BatchItemOutcome {
+                    id: item.id.clone(),
+                    label: item.label.clone(),
+                    status: BatchItemStatus::Submitted,
+                    cups_job_id: job_id,
+                    error: None,
+                });
+            }
+            Err(err) => {
+                halted_on_error = true;
+                outcomes.push(BatchItemOutcome {
+                    id: item.id.clone(),
+                    label: item.label.clone(),
+                    status: BatchItemStatus::Failed,
+                    cups_job_id: None,
+                    error: Some(err.to_string()),
+                });
+            }
+        }
+    }
+
+    Ok(BatchSubmitReport {
+        printer_id: plan.printer.id.clone(),
+        printer_name: plan.printer.name.clone(),
+        halted_on_error,
+        outcomes,
+    })
+}
+
+/// Estimates the page count of a printable file.
+///
+/// For PDFs, counts `/Type /Page` (excluding `/Type /Pages`) object dictionaries as a fast,
+/// zero-dependency heuristic; defaults to `1` for images or PDFs with compressed object streams.
+pub fn estimate_file_page_count(path: &Path) -> u32 {
+    let is_pdf = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    if !is_pdf {
+        return 1;
+    }
+
+    let Ok(bytes) = fs::read(path) else {
+        return 1;
+    };
+    count_pdf_pages_heuristic(&bytes).max(1)
+}
+
+fn count_pdf_pages_heuristic(bytes: &[u8]) -> u32 {
+    let needle = b"/Type";
+    let mut count = 0u32;
+    let mut i = 0usize;
+
+    while i + needle.len() < bytes.len() {
+        if &bytes[i..i + needle.len()] == needle {
+            let mut j = i + needle.len();
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if bytes[j..].starts_with(b"/Page") {
+                let after = j + 5;
+                // Exclude `/Type /Pages` (the page tree node).
+                let is_pages_node = after < bytes.len() && bytes[after].is_ascii_alphabetic();
+                if !is_pages_node {
+                    count = count.saturating_add(1);
+                }
+                i = after;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    count
+}
