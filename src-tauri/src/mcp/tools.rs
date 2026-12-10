@@ -3,7 +3,8 @@ use serde_json::Value;
 use crate::mcp::printing::PrintingContext;
 use crate::mcp::protocol::{ToolCallResult, ToolDefinition};
 use crate::mcp::{
-    assets, inbox_triage, inspect, lessons, overview, prep, printing, search, taxonomy, timetable,
+    assets, calendar, inbox_triage, inspect, lessons, overview, prep, printing, search, taxonomy,
+    timetable,
 };
 use crate::quicklook::{MacOsQuickLookThumbnailer, QuickLookThumbnailer};
 use crate::vault::Vault;
@@ -20,6 +21,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
     tools.extend(assets::tool_definitions());
     tools.extend(timetable::tool_definitions());
     tools.extend(prep::tool_definitions());
+    tools.extend(calendar::tool_definitions());
     tools.extend(printing::tool_definitions());
     tools
 }
@@ -57,6 +59,16 @@ pub fn call_tool_with_context(
         | "set_weekly_prep_step"
         | "update_weekly_prep_steps"
         | "update_asset_prep_config" => prep::call_tool(vault, name, arguments)
+            .unwrap_or_else(|| ToolCallResult::error(format!("Unknown tool: {name}"))),
+        "list_calendar_events"
+        | "create_calendar_event"
+        | "update_calendar_event"
+        | "delete_calendar_event"
+        | "list_calendar_todos"
+        | "create_calendar_todo"
+        | "update_calendar_todo"
+        | "set_calendar_todo_completed"
+        | "delete_calendar_todo" => calendar::call_tool(vault, name, arguments)
             .unwrap_or_else(|| ToolCallResult::error(format!("Unknown tool: {name}"))),
         "get_vault_overview" => overview::handle_get_vault_overview(vault, arguments),
         "inspect_item" => inspect::handle_inspect_item(vault, thumbnailer, arguments),
