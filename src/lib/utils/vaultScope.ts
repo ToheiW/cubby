@@ -14,6 +14,9 @@ export function getSectionHeading(
   if (navSelection.kind === 'timetable') {
     return 'Timetable';
   }
+  if (navSelection.kind === 'calendar') {
+    return 'Calendar';
+  }
   if (navSelection.kind === 'unassigned') {
     return 'No Theme';
   }

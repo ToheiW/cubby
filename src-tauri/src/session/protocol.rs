@@ -3,21 +3,24 @@ use specta::Type;
 
 use crate::vault::{
     AddTimetableSlotItemInput, AddTimetableUnscheduledItemInput, AddToInboxInput, Asset,
-    AssetGroup, BulkUpdateAssetMetadataInput, BundleExportResult, CreateAssetGroupInput,
-    CreateLessonFromAssetsInput, CreateLessonInput, CreatePrintProfileInput, CreateTextAssetInput,
-    CreateThemeInput, FileInboxItemsInput, FileInboxItemsResult, HideTimetableWeekRowInput,
-    ImportAssetsResult, ImportFileAssetsInput, InboxIntakeResult, LessonDetail, LessonSummary,
-    ListAssetsInput, ListLessonsInput, MarkWeekAssetsPrintedInput, MoveTimetableItemInput,
-    PrintProfile, PropItem, ReorderTimetableWeekRowsInput, ResolvePrintBatchInput,
-    ResolvedVaultPrintBatch, RestoreTimetableWeekRowInput, SaveScheduleTemplateInput,
-    ScheduleTemplate, SetTimetableDayOffInput, SetTimetableWeekNoteInput,
-    SetWeekAssetPrepStepInput, SetWeekAssetPrepStepsBatchInput, Theme, TimetableLibraryInput,
-    TimetableLibraryResult,
+    AssetGroup, BulkUpdateAssetMetadataInput, BundleExportResult, CalendarEvent,
+    CalendarRangeFilter, CalendarTodo, CreateAssetGroupInput, CreateCalendarEventInput,
+    CreateCalendarTodoInput, CreateLessonFromAssetsInput, CreateLessonInput,
+    CreatePrintProfileInput, CreateTextAssetInput, CreateThemeInput, DeleteCalendarEventInput,
+    FileInboxItemsInput, FileInboxItemsResult, HideTimetableWeekRowInput, ImportAssetsResult,
+    ImportFileAssetsInput, InboxIntakeResult, LessonDetail, LessonSummary, ListAssetsInput,
+    ListCalendarTodosFilter, ListLessonsInput, MarkWeekAssetsPrintedInput, MoveTimetableItemInput,
+    PrintProfile, PropItem, ReorderCalendarTodosInput, ReorderTimetableWeekRowsInput,
+    ResolvePrintBatchInput, ResolvedVaultPrintBatch, RestoreTimetableWeekRowInput,
+    SaveScheduleTemplateInput, ScheduleTemplate, SetCalendarTodoCompletedInput,
+    SetTimetableDayOffInput, SetTimetableWeekNoteInput, SetWeekAssetPrepStepInput,
+    SetWeekAssetPrepStepsBatchInput, Theme, TimetableLibraryInput, TimetableLibraryResult,
     TimetableWeek, TimetableWeekPrepChecklist, ToggleTimetableExtraDayInput,
     ToggleWeekAssetPrepStepInput, UpdateAssetGroupInput, UpdateAssetInput,
-    UpdateAssetPrepConfigInput, UpdateAssetPrintSettingsInput, UpdateLessonInput,
-    UpdatePrintProfileInput, UpdateThemeInput, UpdateTimetableSlotInput,
-    UpdateWeekAssetPrepStepsInput, UpsertTimetableWeekRowInput, VaultInfo,
+    UpdateAssetPrepConfigInput, UpdateAssetPrintSettingsInput, UpdateCalendarEventInput,
+    UpdateCalendarTodoInput, UpdateLessonInput, UpdatePrintProfileInput, UpdateThemeInput,
+    UpdateTimetableSlotInput, UpdateWeekAssetPrepStepsInput, UpsertTimetableWeekRowInput,
+    VaultInfo,
 };
 pub use crate::vault::{
     AssetPickerInput, AssetPickerResult, VaultSnapshot, VaultSnapshotInput,
@@ -145,6 +148,18 @@ pub enum VaultQuery {
         #[specta(optional)]
         week_start_date: Option<String>,
     },
+    #[serde(rename_all = "camelCase")]
+    ListCalendarEvents {
+        #[serde(default)]
+        #[specta(optional)]
+        filter: CalendarRangeFilter,
+    },
+    #[serde(rename_all = "camelCase")]
+    ListCalendarTodos {
+        #[serde(default)]
+        #[specta(optional)]
+        filter: ListCalendarTodosFilter,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -189,6 +204,14 @@ pub enum VaultQueryReply {
     #[serde(rename_all = "camelCase")]
     GetTimetableWeekPrepChecklist {
         data: TimetableWeekPrepChecklist,
+    },
+    #[serde(rename_all = "camelCase")]
+    ListCalendarEvents {
+        data: Vec<CalendarEvent>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ListCalendarTodos {
+        data: Vec<CalendarTodo>,
     },
 }
 
@@ -524,6 +547,45 @@ pub enum VaultMutation {
     MarkWeekAssetsPrinted {
         input: MarkWeekAssetsPrintedInput,
     },
+
+    // School Calendar & Non-Prep Todos (10)
+    #[serde(rename_all = "camelCase")]
+    CreateCalendarEvent {
+        input: CreateCalendarEventInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateCalendarEvent {
+        input: UpdateCalendarEventInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteCalendarEvent {
+        input: DeleteCalendarEventInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    DuplicateCalendarEvent {
+        id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    CreateCalendarTodo {
+        input: CreateCalendarTodoInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateCalendarTodo {
+        input: UpdateCalendarTodoInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetCalendarTodoCompleted {
+        input: SetCalendarTodoCompletedInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReorderCalendarTodos {
+        input: ReorderCalendarTodosInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteCalendarTodo {
+        id: String,
+    },
+    ClearCompletedCalendarTodos,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -829,5 +891,47 @@ pub enum VaultMutationReply {
     #[serde(rename_all = "camelCase")]
     MarkWeekAssetsPrinted {
         data: TimetableWeekPrepChecklist,
+    },
+
+    // School Calendar & Non-Prep Todos (10)
+    #[serde(rename_all = "camelCase")]
+    CreateCalendarEvent {
+        data: CalendarEvent,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateCalendarEvent {
+        data: CalendarEvent,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteCalendarEvent {
+        data: (),
+    },
+    #[serde(rename_all = "camelCase")]
+    DuplicateCalendarEvent {
+        data: CalendarEvent,
+    },
+    #[serde(rename_all = "camelCase")]
+    CreateCalendarTodo {
+        data: CalendarTodo,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateCalendarTodo {
+        data: CalendarTodo,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetCalendarTodoCompleted {
+        data: CalendarTodo,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReorderCalendarTodos {
+        data: Vec<CalendarTodo>,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteCalendarTodo {
+        data: (),
+    },
+    #[serde(rename_all = "camelCase")]
+    ClearCompletedCalendarTodos {
+        data: usize,
     },
 }

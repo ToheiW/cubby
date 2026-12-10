@@ -10,6 +10,7 @@ import type { VaultClient } from '$lib/adapter/vaultClient';
 import { AssetImport } from '$lib/store/assetImport.svelte';
 import { AssetInspector } from '$lib/store/assetInspector.svelte';
 import { BundleQueue } from '$lib/store/bundleQueue.svelte';
+import { CalendarStore } from '$lib/store/calendar.svelte';
 import { TimetableStore } from '$lib/store/timetable.svelte';
 import {
   formatError,
@@ -116,6 +117,7 @@ export class VaultStore {
 
   readonly inspector: AssetInspector;
   readonly timetable: TimetableStore;
+  readonly calendar: CalendarStore;
 
   private _vaultGeneration = $state(0);
   private syncSeq = 0;
@@ -228,6 +230,17 @@ export class VaultStore {
       shell: this.shell,
       syncSnapshot: () => this.safeSyncSnapshot(),
       getVaultGeneration: () => this.vaultGeneration,
+    });
+    this.calendar = new CalendarStore({
+      vault: this.vault,
+      syncSnapshot: () => this.safeSyncSnapshot(),
+      getVaultGeneration: () => this.vaultGeneration,
+      openCalendarNav: () => this.selectNav({ kind: 'calendar' }),
+      openTimetableForDate: async (isoDate) => {
+        this.navSelection = { kind: 'timetable' };
+        this.clearActiveLessonState();
+        await this.timetable.goToWeek(isoDate);
+      },
     });
   }
 
@@ -347,6 +360,7 @@ export class VaultStore {
       );
 
       this.timetable.applySnapshot(snapshot.timetable, options);
+      this.calendar.applySnapshot(snapshot.calendarEvents, snapshot.calendarTodos, options);
     } catch (err) {
       if (generation !== this.vaultGeneration || seq !== this.syncSeq) {
         return;
@@ -532,6 +546,7 @@ export class VaultStore {
     this.inspector.reset();
     this.bundle.reset();
     this.timetable.reset();
+    this.calendar.reset();
   }
 
   async initialize(): Promise<void> {

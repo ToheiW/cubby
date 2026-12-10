@@ -1,6 +1,7 @@
 mod asset_groups;
 mod assets;
 mod bundle;
+mod calendar;
 pub mod config;
 mod inbox;
 mod invariants;
@@ -39,6 +40,12 @@ pub use assets::{
     UpdateAssetInput, MAX_GENERATED_ASSET_BYTES,
 };
 pub use bundle::{BundleExportResult, BundleSizeEstimate, MissingAssetWarning};
+pub use calendar::{
+    CalendarEvent, CalendarRangeFilter, CalendarTodo, CreateCalendarEventInput,
+    CreateCalendarTodoInput, DeleteCalendarEventInput, ListCalendarTodosFilter,
+    ReorderCalendarTodosInput, SetCalendarTodoCompletedInput, UpdateCalendarEventInput,
+    UpdateCalendarTodoInput, CALENDAR_EVENT_COLORS, DEFAULT_CALENDAR_EVENT_COLOR,
+};
 pub use inbox::{
     AddToInboxInput, FileInboxItemsInput, FileInboxItemsResult, InboxIntakeResult, InboxItem,
     VAULT_INBOX_DIRNAME,
@@ -87,7 +94,9 @@ pub use timetable::{
     ToggleTimetableExtraDayInput, UpdateTimetableSlotInput, UpdateTimetableSlotsBatchInput,
     UpsertTimetableWeekRowInput,
 };
-pub(crate) use timetable::{format_iso_date, normalize_week_start_date, weekday_name};
+pub(crate) use timetable::{
+    format_iso_date, normalize_week_start_date, validate_time_hhmm, weekday_name,
+};
 
 pub const VAULT_DB_FILENAME: &str = "vault.db";
 pub const VAULT_ASSETS_DIRNAME: &str = "assets";
@@ -100,6 +109,7 @@ pub enum NavSelection {
     All,
     Inbox,
     Timetable,
+    Calendar,
     Unassigned,
     #[serde(rename_all = "camelCase")]
     Theme {

@@ -573,7 +573,7 @@ pub(super) fn validate_weekday(weekday: u8) -> Result<u8, VaultError> {
     }
 }
 
-pub(super) fn validate_time_hhmm(raw: &str, field_name: &str) -> Result<String, VaultError> {
+pub(crate) fn validate_time_hhmm(raw: &str, field_name: &str) -> Result<String, VaultError> {
     let trimmed = raw.trim();
     let bytes = trimmed.as_bytes();
     if bytes.len() != 5 || bytes[2] != b':' {

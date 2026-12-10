@@ -15,6 +15,7 @@
   import AssetInspectorDrawer from './AssetInspectorDrawer.svelte';
   import AssetsCanvas from './AssetsCanvas.svelte';
   import BundleDrawer from './BundleDrawer.svelte';
+  import CalendarWorkspace from './CalendarWorkspace.svelte';
   import ImportFeedbackToasts from './ImportFeedbackToasts.svelte';
   import InboxWorkspace from './InboxWorkspace.svelte';
   import LessonDetail from './LessonDetail.svelte';
@@ -33,6 +34,9 @@
 
   const isTimetableView = $derived(
     !vaultStore.activeLesson && vaultStore.navSelection.kind === 'timetable'
+  );
+  const isCalendarView = $derived(
+    !vaultStore.activeLesson && vaultStore.navSelection.kind === 'calendar'
   );
 
   let themeModalMode = $state<'create' | 'edit' | null>(null);
@@ -146,6 +150,10 @@
         <main class="flex min-h-0 min-w-0 flex-1 overflow-hidden">
           <TimetableWorkspace />
         </main>
+      {:else if isCalendarView}
+        <main class="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+          <CalendarWorkspace />
+        </main>
       {:else}
         <main class="@container min-w-0 flex-1 overflow-y-auto p-6">
           {#if vaultStore.activeLesson}
@@ -158,7 +166,7 @@
         </main>
       {/if}
 
-      {#if bundle.drawerOpen && vaultStore.navSelection.kind !== 'timetable'}
+      {#if bundle.drawerOpen && vaultStore.navSelection.kind !== 'timetable' && vaultStore.navSelection.kind !== 'calendar'}
         <BundleDrawer />
       {/if}
     </div>

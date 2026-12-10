@@ -44,6 +44,9 @@
   const isInboxView = $derived(!vaultStore.activeLesson && vaultStore.navSelection.kind === 'inbox');
   const isTimetableContext = $derived(vaultStore.navSelection.kind === 'timetable');
   const isTimetableView = $derived(!vaultStore.activeLesson && isTimetableContext);
+  const isCalendarView = $derived(
+    !vaultStore.activeLesson && vaultStore.navSelection.kind === 'calendar'
+  );
   const isTimetableLessonDetail = $derived(Boolean(vaultStore.activeLesson) && isTimetableContext);
   const INBOX_FILTER_OPTIONS: ReadonlyArray<{ value: InboxFilterKind; label: string }> = [
     { value: 'all', label: 'All' },
@@ -145,8 +148,8 @@
 </script>
 
 <!-- Top bar -->
-{#if isTimetableView}
-  <!-- TimetableWorkspace renders its own dedicated week navigation and controls header -->
+{#if isTimetableView || isCalendarView}
+  <!-- TimetableWorkspace and CalendarWorkspace render their own dedicated 56px headers -->
 {:else if isInboxView}
   <!-- Row 1: Inbox identity & primary actions -->
   <header

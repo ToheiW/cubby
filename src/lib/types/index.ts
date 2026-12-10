@@ -20,14 +20,20 @@ export type {
   BulkUpdateAssetMetadataInput,
   BundleExportResult,
   BundleSizeEstimate,
+  CalendarEvent,
+  CalendarRangeFilter,
+  CalendarTodo,
   ColorMode,
   CreateAssetGroupInput,
+  CreateCalendarEventInput,
+  CreateCalendarTodoInput,
   CreateLessonFromAssetsInput,
   CreateLessonInput,
   CreatePrintProfileInput,
   CreateTextAssetInput,
   CreateThemeInput,
   CupsQueueState,
+  DeleteCalendarEventInput,
   DockFilesDroppedPayload,
   DriverDialect,
   DuplexMode,
@@ -42,6 +48,7 @@ export type {
   LessonDetail,
   LessonSummary,
   ListAssetsInput,
+  ListCalendarTodosFilter,
   ListLessonsInput,
   MacOsPresetInfo,
   MarkWeekAssetsPrintedInput,
@@ -70,6 +77,7 @@ export type {
   PrinterState,
   PrinterStatus,
   PropItem,
+  ReorderCalendarTodosInput,
   ReorderTimetableWeekRowsInput,
   ResolvePrintBatchInput,
   ResolvedPrintBatchItem,
@@ -82,6 +90,7 @@ export type {
   ScheduleTemplateRowInput,
   ScheduleTemplateSlot,
   ScheduleTemplateSlotInput,
+  SetCalendarTodoCompletedInput,
   SetTimetableDayOffInput,
   SetTimetableWeekNoteInput,
   SetWeekAssetPrepStepInput,
@@ -112,6 +121,8 @@ export type {
   UpdateAssetInput,
   UpdateAssetPrepConfigInput,
   UpdateAssetPrintSettingsInput,
+  UpdateCalendarEventInput,
+  UpdateCalendarTodoInput,
   UpdateLessonInput,
   UpdatePrintProfileInput,
   UpdateThemeInput,
@@ -160,3 +171,9 @@ export interface WarmInboxToast {
 export type BundleSizeTier = 'green' | 'amber' | 'red';
 
 export type InboxFilterKind = 'all' | 'pdf' | 'office' | 'image' | 'audio' | 'other';
+
+export type CalendarViewMode = 'month' | 'upcoming';
+
+export type CalendarSelectedItem =
+  | { kind: 'event'; id: string }
+  | { kind: 'todo'; id: string };

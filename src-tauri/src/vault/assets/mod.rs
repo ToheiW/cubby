@@ -737,7 +737,9 @@ impl Vault {
 
         match input.filter {
             NavSelection::All => {}
-            NavSelection::Inbox | NavSelection::Timetable => return Ok(Vec::new()),
+            NavSelection::Inbox | NavSelection::Timetable | NavSelection::Calendar => {
+                return Ok(Vec::new())
+            }
             NavSelection::Unassigned => {
                 conditions.push(
                     "NOT EXISTS (SELECT 1 FROM asset_themes at WHERE at.asset_id = a.id)"
@@ -826,7 +828,9 @@ impl Vault {
         include_groups: bool,
     ) -> Result<Vec<Tag>, VaultError> {
         let (standalone_sql, group_sql, bind_values): (&str, &str, Vec<Value>) = match filter {
-            NavSelection::Inbox | NavSelection::Timetable => return Ok(Vec::new()),
+            NavSelection::Inbox | NavSelection::Timetable | NavSelection::Calendar => {
+                return Ok(Vec::new())
+            }
             NavSelection::All => (
                 "SELECT t.id, t.name, t.created_at
                  FROM tags t

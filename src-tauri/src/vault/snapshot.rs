@@ -5,9 +5,9 @@ use specta::Type;
 
 use crate::vault::bundle::estimate_bundle_size_for_lessons;
 use crate::vault::{
-    Asset, AssetFilterKind, AssetGroup, AssetLibraryItem, BundleSizeEstimate, InboxItem,
-    LessonDetail, LessonSummary, ListAssetsInput, ListLessonsInput, NavSelection, PrintProfile,
-    Tag, Theme, TimetableSnapshot, Vault, VaultError, VaultInfo,
+    Asset, AssetFilterKind, AssetGroup, AssetLibraryItem, BundleSizeEstimate, CalendarEvent,
+    CalendarTodo, InboxItem, LessonDetail, LessonSummary, ListAssetsInput, ListLessonsInput,
+    NavSelection, PrintProfile, Tag, Theme, TimetableSnapshot, Vault, VaultError, VaultInfo,
 };
 
 fn default_true() -> bool {
@@ -82,6 +82,8 @@ pub struct VaultSnapshot {
     pub inbox_items: Vec<InboxItem>,
     pub print_profiles: Vec<PrintProfile>,
     pub timetable: Option<TimetableSnapshot>,
+    pub calendar_events: Vec<CalendarEvent>,
+    pub calendar_todos: Vec<CalendarTodo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -224,6 +226,9 @@ impl Vault {
             None
         };
 
+        let calendar_events = self.list_calendar_events()?;
+        let calendar_todos = self.list_calendar_todos()?;
+
         tx.commit()?;
 
         Ok(VaultSnapshot {
@@ -247,6 +252,8 @@ impl Vault {
             inbox_items,
             print_profiles,
             timetable,
+            calendar_events,
+            calendar_todos,
         })
     }
 
@@ -1174,5 +1181,75 @@ mod tests {
         let refreshed_tt = refreshed.timetable.expect("timetable present");
         assert!(refreshed_tt.week.is_materialized);
         assert_eq!(refreshed_tt.week.note.as_deref(), Some("Parent Visit Week"));
+    }
+
+    #[test]
+    fn get_vault_snapshot_includes_calendar_events_and_todos_across_all_nav_views() {
+        use crate::vault::{CreateCalendarEventInput, CreateCalendarTodoInput};
+
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault =
+            Vault::create(&dir.path().join("CalendarSnapshotVault")).expect("create vault");
+
+        vault
+            .create_lesson(CreateLessonInput {
+                title: "Winter Circle".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson");
+
+        let event = vault
+            .create_calendar_event(CreateCalendarEventInput {
+                title: "Christmas Performance".to_string(),
+                start_date: "2026-12-18".to_string(),
+                color: Some("amber".to_string()),
+                ..Default::default()
+            })
+            .expect("create calendar event");
+
+        let todo = vault
+            .create_calendar_todo(CreateCalendarTodoInput {
+                title: "Send costume note".to_string(),
+                due_date: Some("2026-12-10".to_string()),
+                event_id: Some(event.id.clone()),
+                ..Default::default()
+            })
+            .expect("create calendar todo");
+
+        // Included even when viewing All
+        let all_snap = vault
+            .get_vault_snapshot(VaultSnapshotInput::default())
+            .expect("all snapshot");
+        assert_eq!(all_snap.calendar_events, vec![event.clone()]);
+        assert_eq!(all_snap.calendar_todos, vec![todo.clone()]);
+        assert_eq!(all_snap.lessons.len(), 1);
+
+        // Included on Timetable nav as well (read-only day header feed)
+        let tt_snap = vault
+            .get_vault_snapshot(VaultSnapshotInput {
+                nav_selection: NavSelection::Timetable,
+                timetable_week_start: Some("2026-12-14".to_string()),
+                ..Default::default()
+            })
+            .expect("timetable snapshot");
+        assert_eq!(tt_snap.calendar_events, vec![event.clone()]);
+        assert_eq!(tt_snap.calendar_todos, vec![todo.clone()]);
+
+        // Calendar nav omits library lists and timetable projection while returning calendar data
+        let cal_snap = vault
+            .get_vault_snapshot(VaultSnapshotInput {
+                nav_selection: NavSelection::Calendar,
+                ..Default::default()
+            })
+            .expect("calendar snapshot");
+        assert!(vault.conn().is_autocommit());
+        assert_eq!(cal_snap.effective_nav_selection, NavSelection::Calendar);
+        assert!(cal_snap.lessons.is_empty());
+        assert!(cal_snap.assets.is_empty());
+        assert!(cal_snap.asset_library_items.is_empty());
+        assert!(cal_snap.scoped_asset_tags.is_empty());
+        assert!(cal_snap.timetable.is_none());
+        assert_eq!(cal_snap.calendar_events, vec![event]);
+        assert_eq!(cal_snap.calendar_todos, vec![todo]);
     }
 }

@@ -5,6 +5,7 @@ import type { PdfRenderer } from '$lib/pdf/pdfRenderer';
 import type { AssetImport } from '$lib/store/assetImport.svelte';
 import type { AssetInspector } from '$lib/store/assetInspector.svelte';
 import type { BundleQueue } from '$lib/store/bundleQueue.svelte';
+import type { CalendarStore } from '$lib/store/calendar.svelte';
 import type { TimetableStore } from '$lib/store/timetable.svelte';
 import type { VaultStore } from '$lib/store/vaultStore.svelte';
 
@@ -47,6 +48,10 @@ export function useAssetImport(): AssetImport {
 
 export function useTimetableStore(): TimetableStore {
   return requireAppContext('useTimetableStore').store.timetable;
+}
+
+export function useCalendarStore(): CalendarStore {
+  return requireAppContext('useCalendarStore').store.calendar;
 }
 
 export function useDesktopShell(): DesktopShellAdapter {

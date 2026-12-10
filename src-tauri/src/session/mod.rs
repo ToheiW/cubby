@@ -127,6 +127,12 @@ impl VaultSession {
                     vault.get_timetable_week_prep_checklist(week_start_date.as_deref())
                 })
                 .map(|data| VaultQueryReply::GetTimetableWeekPrepChecklist { data }),
+            VaultQuery::ListCalendarEvents { filter } => self
+                .with_vault(|vault| vault.list_calendar_events_filtered(filter))
+                .map(|data| VaultQueryReply::ListCalendarEvents { data }),
+            VaultQuery::ListCalendarTodos { filter } => self
+                .with_vault(|vault| vault.list_calendar_todos_filtered(filter))
+                .map(|data| VaultQueryReply::ListCalendarTodos { data }),
         }
     }
 
@@ -392,6 +398,37 @@ impl VaultSession {
             VaultMutation::MarkWeekAssetsPrinted { input } => self
                 .with_vault_mut(|vault| vault.mark_week_assets_printed(input))
                 .map(|data| VaultMutationReply::MarkWeekAssetsPrinted { data }),
+
+            VaultMutation::CreateCalendarEvent { input } => self
+                .with_vault(|vault| vault.create_calendar_event(input))
+                .map(|data| VaultMutationReply::CreateCalendarEvent { data }),
+            VaultMutation::UpdateCalendarEvent { input } => self
+                .with_vault(|vault| vault.update_calendar_event(input))
+                .map(|data| VaultMutationReply::UpdateCalendarEvent { data }),
+            VaultMutation::DeleteCalendarEvent { input } => self
+                .with_vault_mut(|vault| vault.delete_calendar_event(input))
+                .map(|data| VaultMutationReply::DeleteCalendarEvent { data }),
+            VaultMutation::DuplicateCalendarEvent { id } => self
+                .with_vault(|vault| vault.duplicate_calendar_event(&id))
+                .map(|data| VaultMutationReply::DuplicateCalendarEvent { data }),
+            VaultMutation::CreateCalendarTodo { input } => self
+                .with_vault(|vault| vault.create_calendar_todo(input))
+                .map(|data| VaultMutationReply::CreateCalendarTodo { data }),
+            VaultMutation::UpdateCalendarTodo { input } => self
+                .with_vault(|vault| vault.update_calendar_todo(input))
+                .map(|data| VaultMutationReply::UpdateCalendarTodo { data }),
+            VaultMutation::SetCalendarTodoCompleted { input } => self
+                .with_vault(|vault| vault.set_calendar_todo_completed(input))
+                .map(|data| VaultMutationReply::SetCalendarTodoCompleted { data }),
+            VaultMutation::ReorderCalendarTodos { input } => self
+                .with_vault_mut(|vault| vault.reorder_calendar_todos(input))
+                .map(|data| VaultMutationReply::ReorderCalendarTodos { data }),
+            VaultMutation::DeleteCalendarTodo { id } => self
+                .with_vault(|vault| vault.delete_calendar_todo(&id))
+                .map(|data| VaultMutationReply::DeleteCalendarTodo { data }),
+            VaultMutation::ClearCompletedCalendarTodos => self
+                .with_vault(|vault| vault.clear_completed_calendar_todos())
+                .map(|data| VaultMutationReply::ClearCompletedCalendarTodos { data }),
         }
     }
 
@@ -2382,5 +2419,185 @@ mod tests {
             other => panic!("unexpected: {other:?}"),
         };
         assert!(after_set.is_week_ready);
+    }
+
+    #[test]
+    fn dispatches_calendar_event_and_todo_operations_and_reconciles_snapshot() {
+        use crate::vault::{
+            CalendarRangeFilter, CreateCalendarEventInput, CreateCalendarTodoInput,
+            DeleteCalendarEventInput, ListCalendarTodosFilter, ReorderCalendarTodosInput,
+            SetCalendarTodoCompletedInput, UpdateCalendarEventInput, UpdateCalendarTodoInput,
+        };
+
+        let dir = TempDir::new().expect("temp dir");
+        let (session, _, _) = open_fresh_vault(&dir, "CalendarSessionVault");
+
+        let created_event = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateCalendarEvent {
+                input: CreateCalendarEventInput {
+                    title: "Christmas Performance".to_string(),
+                    start_date: "2026-12-18".to_string(),
+                    color: Some("amber".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("create event")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateCalendarEvent { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let duplicated = match session
+            .execute(VaultRequest::Mutate(
+                VaultMutation::DuplicateCalendarEvent {
+                    id: created_event.id.clone(),
+                },
+            ))
+            .expect("duplicate event")
+        {
+            VaultReply::Mutate(VaultMutationReply::DuplicateCalendarEvent { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_ne!(duplicated.id, created_event.id);
+
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::UpdateCalendarEvent {
+                input: UpdateCalendarEventInput {
+                    id: duplicated.id.clone(),
+                    title: Some("Dress Rehearsal".to_string()),
+                    start_date: Some("2026-12-17".to_string()),
+                    end_date: Some("2026-12-17".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("update duplicated");
+
+        let todo_a = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateCalendarTodo {
+                input: CreateCalendarTodoInput {
+                    title: "Buy stage tinsel".to_string(),
+                    event_id: Some(created_event.id.clone()),
+                    ..Default::default()
+                },
+            }))
+            .expect("create todo a")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateCalendarTodo { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let todo_b = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateCalendarTodo {
+                input: CreateCalendarTodoInput {
+                    title: "Order costumes".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("create todo b")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateCalendarTodo { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::UpdateCalendarTodo {
+                input: UpdateCalendarTodoInput {
+                    id: todo_b.id.clone(),
+                    notes: Some("Check sizes".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("update todo");
+
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::ReorderCalendarTodos {
+                input: ReorderCalendarTodosInput {
+                    ordered_ids: vec![todo_b.id.clone(), todo_a.id.clone()],
+                },
+            }))
+            .expect("reorder todos");
+
+        session
+            .execute(VaultRequest::Mutate(
+                VaultMutation::SetCalendarTodoCompleted {
+                    input: SetCalendarTodoCompletedInput {
+                        id: todo_b.id.clone(),
+                        completed: true,
+                    },
+                },
+            ))
+            .expect("complete todo b");
+
+        let cleared = match session
+            .execute(VaultRequest::Mutate(
+                VaultMutation::ClearCompletedCalendarTodos,
+            ))
+            .expect("clear completed")
+        {
+            VaultReply::Mutate(VaultMutationReply::ClearCompletedCalendarTodos { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(cleared, 1);
+
+        let queried_events = match session
+            .execute(VaultRequest::Query(VaultQuery::ListCalendarEvents {
+                filter: CalendarRangeFilter {
+                    start_date: Some("2026-12-01".to_string()),
+                    end_date: Some("2026-12-31".to_string()),
+                    query: None,
+                },
+            }))
+            .expect("list events")
+        {
+            VaultReply::Query(VaultQueryReply::ListCalendarEvents { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(queried_events.len(), 2);
+
+        let queried_todos = match session
+            .execute(VaultRequest::Query(VaultQuery::ListCalendarTodos {
+                filter: ListCalendarTodosFilter::default(),
+            }))
+            .expect("list todos")
+        {
+            VaultReply::Query(VaultQueryReply::ListCalendarTodos { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(queried_todos.len(), 1);
+        assert_eq!(queried_todos[0].id, todo_a.id);
+
+        // Delete event keeping linked todo standalone
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::DeleteCalendarEvent {
+                input: DeleteCalendarEventInput {
+                    id: created_event.id.clone(),
+                    delete_linked_todos: false,
+                },
+            }))
+            .expect("delete event");
+
+        let snap = match session
+            .execute(VaultRequest::Query(VaultQuery::GetVaultSnapshot {
+                input: VaultSnapshotInput {
+                    nav_selection: NavSelection::Calendar,
+                    ..Default::default()
+                },
+            }))
+            .expect("snapshot")
+        {
+            VaultReply::Query(VaultQueryReply::GetVaultSnapshot { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(snap.effective_nav_selection, NavSelection::Calendar);
+        assert_eq!(snap.calendar_events.len(), 1);
+        assert_eq!(snap.calendar_events[0].title, "Dress Rehearsal");
+        assert_eq!(snap.calendar_todos.len(), 1);
+        assert_eq!(snap.calendar_todos[0].event_id, None);
+
+        // Delete remaining todo
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::DeleteCalendarTodo {
+                id: todo_a.id.clone(),
+            }))
+            .expect("delete todo");
     }
 }
