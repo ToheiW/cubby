@@ -230,7 +230,11 @@
 {#if jumpPickerOpen}
   <div
     use:portalPopover={{ triggerKey: 'calendar-month-jump' }}
-    use:popoverDismiss={{ onClose: closeJumpPicker, triggerKey: 'calendar-month-jump' }}
+    use:popoverDismiss={{
+      onClose: closeJumpPicker,
+      triggerKey: 'calendar-month-jump',
+      stopEscapePropagation: true,
+    }}
     use:focusTrap={{ trap: false }}
     role="dialog"
     aria-label="Choose month and year"

@@ -16,10 +16,9 @@
   import {
     formatEventDateSpan,
     formatShortIsoDate,
-    isValidIsoDate,
     monthKeyFromIsoDate,
+    validateCalendarEventDateTime,
   } from '$lib/utils/calendarDate';
-  import { isValidHhmm, parseHhmmToMinutes } from '$lib/utils/timetableDate';
   import InlineConfirmBanner from './InlineConfirmBanner.svelte';
 
   interface Props {
@@ -56,7 +55,16 @@
   let isDeleting = $state(false);
   let deleteError = $state<string | null>(null);
 
-  let syncedKey = $state<string | null>(null);
+  let syncedEventId = $state<string | null>(null);
+  let syncedUpdatedAt = $state<string | null>(null);
+  let syncedDraftToken = $state<number | null>(null);
+  let syncedTitle = $state('');
+  let syncedStartDate = $state('');
+  let syncedEndDate = $state('');
+  let syncedStartTime = $state('');
+  let syncedEndTime = $state('');
+  let syncedColor = $state('sky');
+  let syncedNotes = $state('');
 
   const isDraftMode = $derived(event === null && draft !== null);
 
@@ -108,28 +116,63 @@
 
   const activeColorOption = $derived(getThemeColorOption(color));
 
-  // Sync local form fields when switching to a different event or draft (or external updatedAt)
+  // Sync local form fields when switching to another event/draft, or on external live-sync when form has no unsaved local edits
   $effect(() => {
-    const nextKey = event ? `event:${event.id}:${event.updatedAt}` : draft ? 'draft' : null;
-    if (nextKey === untrack(() => syncedKey)) {
-      return;
-    }
-    syncedKey = nextKey;
-    formError = null;
-    saveNotice = null;
-    deleteConfirmOpen = false;
-    deleteLinkedTodos = false;
-    deleteError = null;
+    const prevEventId = untrack(() => syncedEventId);
+    const prevUpdatedAt = untrack(() => syncedUpdatedAt);
+    const prevDraftToken = untrack(() => syncedDraftToken);
 
     if (event) {
-      title = event.title;
-      startDate = event.startDate;
-      endDate = event.endDate;
-      startTime = event.startTime ?? '';
-      endTime = event.endTime ?? '';
-      color = event.color;
-      notes = event.notes ?? '';
+      const switchingTarget = event.id !== prevEventId || prevDraftToken !== null;
+      const updatedExternally = !switchingTarget && event.updatedAt !== prevUpdatedAt;
+
+      if (!switchingTarget && !updatedExternally) {
+        return;
+      }
+
+      const hasLocalEdits = untrack(
+        () =>
+          title.trim() !== syncedTitle ||
+          startDate !== syncedStartDate ||
+          endDate !== syncedEndDate ||
+          startTime.trim() !== syncedStartTime ||
+          endTime.trim() !== syncedEndTime ||
+          color !== syncedColor ||
+          notes.trim() !== syncedNotes
+      );
+
+      if (switchingTarget || !hasLocalEdits) {
+        title = event.title;
+        startDate = event.startDate;
+        endDate = event.endDate;
+        startTime = event.startTime ?? '';
+        endTime = event.endTime ?? '';
+        color = event.color;
+        notes = event.notes ?? '';
+        syncedTitle = event.title;
+        syncedStartDate = event.startDate;
+        syncedEndDate = event.endDate;
+        syncedStartTime = event.startTime ?? '';
+        syncedEndTime = event.endTime ?? '';
+        syncedColor = event.color;
+        syncedNotes = event.notes ?? '';
+        formError = null;
+        if (switchingTarget) {
+          saveNotice = null;
+          deleteConfirmOpen = false;
+          deleteLinkedTodos = false;
+          deleteError = null;
+        }
+      }
+
+      syncedEventId = event.id;
+      syncedUpdatedAt = event.updatedAt;
+      syncedDraftToken = null;
     } else if (draft) {
+      if (prevEventId === null && draft.token === prevDraftToken) {
+        return;
+      }
+
       title = draft.title;
       startDate = draft.startDate;
       endDate = draft.endDate;
@@ -137,6 +180,21 @@
       endTime = draft.endTime;
       color = draft.color;
       notes = draft.notes;
+      syncedTitle = draft.title;
+      syncedStartDate = draft.startDate;
+      syncedEndDate = draft.endDate;
+      syncedStartTime = draft.startTime;
+      syncedEndTime = draft.endTime;
+      syncedColor = draft.color;
+      syncedNotes = draft.notes;
+      formError = null;
+      saveNotice = null;
+      deleteConfirmOpen = false;
+      deleteLinkedTodos = false;
+      deleteError = null;
+      syncedEventId = null;
+      syncedUpdatedAt = null;
+      syncedDraftToken = draft.token;
     }
   });
 
@@ -144,34 +202,12 @@
     if (!title.trim()) {
       return 'Event title is required.';
     }
-    if (!isValidIsoDate(startDate)) {
-      return 'Enter a valid start date.';
-    }
-    if (!isValidIsoDate(endDate)) {
-      return 'Enter a valid end date.';
-    }
-    if (endDate < startDate) {
-      return 'End date must be on or after start date.';
-    }
-    const s = startTime.trim();
-    const e = endTime.trim();
-    if (e.length > 0 && s.length === 0) {
-      return 'Start time is required when end time is set.';
-    }
-    if (s.length > 0 && !isValidHhmm(s)) {
-      return 'Start time must use HH:MM (24-hour) format.';
-    }
-    if (e.length > 0 && !isValidHhmm(e)) {
-      return 'End time must use HH:MM (24-hour) format.';
-    }
-    if (s.length > 0 && e.length > 0) {
-      const sMin = parseHhmmToMinutes(s);
-      const eMin = parseHhmmToMinutes(e);
-      if (sMin !== null && eMin !== null && eMin < sMin) {
-        return 'End time must be on or after start time.';
-      }
-    }
-    return null;
+    return validateCalendarEventDateTime({
+      startDate,
+      endDate,
+      startTime,
+      endTime,
+    });
   }
 
   async function handleSave(submitEvent: SubmitEvent) {
@@ -230,6 +266,23 @@
           clearNotes: trimmedNotes.length === 0,
         });
         if (updated) {
+          syncedEventId = updated.id;
+          syncedUpdatedAt = updated.updatedAt;
+          syncedDraftToken = null;
+          title = updated.title;
+          startDate = updated.startDate;
+          endDate = updated.endDate;
+          startTime = updated.startTime ?? '';
+          endTime = updated.endTime ?? '';
+          color = updated.color;
+          notes = updated.notes ?? '';
+          syncedTitle = updated.title;
+          syncedStartDate = updated.startDate;
+          syncedEndDate = updated.endDate;
+          syncedStartTime = updated.startTime ?? '';
+          syncedEndTime = updated.endTime ?? '';
+          syncedColor = updated.color;
+          syncedNotes = updated.notes ?? '';
           saveNotice = 'Saved';
           calendar.announce(`Saved changes to "${updated.title}".`);
         } else {

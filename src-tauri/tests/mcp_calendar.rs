@@ -568,6 +568,14 @@ fn mcp_calendar_tools_enforce_vault_validation_and_strict_arguments() {
             "list_calendar_todos",
             json!({ "dueAfter": "2026-12-20", "dueBefore": "2026-12-10" }),
         ),
+        (
+            "list_calendar_todos",
+            json!({ "undatedOnly": true, "dueBefore": "2026-12-20" }),
+        ),
+        (
+            "list_calendar_todos",
+            json!({ "undatedOnly": true, "dueAfter": "2026-12-01" }),
+        ),
         ("create_calendar_todo", json!({ "title": "   " })),
         (
             "create_calendar_todo",

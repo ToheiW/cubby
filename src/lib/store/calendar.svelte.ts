@@ -12,7 +12,6 @@ import type {
   UpdateCalendarTodoInput,
 } from '$lib/types';
 import {
-  eventOverlapsRange,
   formatMonthYearLabel,
   getCurrentMonthKey,
   getMonthDateRange,
@@ -41,7 +40,7 @@ export interface CalendarDayOverflowState {
   anchor?: HTMLElement | null;
 }
 
-export interface CalendarDraftEvent {
+export interface CalendarDraftEventInput {
   title: string;
   startDate: string;
   endDate: string;
@@ -49,6 +48,10 @@ export interface CalendarDraftEvent {
   endTime: string;
   color: string;
   notes: string;
+}
+
+export interface CalendarDraftEvent extends CalendarDraftEventInput {
+  token: number;
 }
 
 export interface CalendarTodoUndoToast {
@@ -87,6 +90,7 @@ export class CalendarStore {
 
   private todoUndoTimer: ReturnType<typeof setTimeout> | null = null;
   private desktopTodosRailOpen = true;
+  private nextDraftToken = 0;
 
   monthRange = $derived(getMonthDateRange(this.displayedMonth));
   monthLabel = $derived(formatMonthYearLabel(this.displayedMonth));
@@ -101,16 +105,18 @@ export class CalendarStore {
     return map;
   });
 
+  sortedEvents = $derived(
+    [...this.events].sort(
+      (a, b) => a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title)
+    )
+  );
+
   filteredEvents = $derived.by(() => {
     const query = this.normalizedSearchQuery;
     if (!query) {
       return this.events;
     }
-    return this.events.filter((event) => {
-      const titleMatch = event.title.toLowerCase().includes(query);
-      const notesMatch = event.notes ? event.notes.toLowerCase().includes(query) : false;
-      return titleMatch || notesMatch;
-    });
+    return this.events.filter((event) => this.eventMatchesSearch(event, query));
   });
 
   filteredTodos = $derived.by(() => {
@@ -151,11 +157,6 @@ export class CalendarStore {
     return map;
   });
 
-  eventsForDisplayedMonth = $derived.by(() => {
-    const { startDate, endDate } = this.monthRange;
-    return this.filteredEvents.filter((event) => eventOverlapsRange(event, startDate, endDate));
-  });
-
   monthGridWeeks = $derived.by((): CalendarGridWeekLayout[] =>
     buildMonthGridLayout(
       this.displayedMonth,
@@ -170,24 +171,23 @@ export class CalendarStore {
   );
 
   openTodos = $derived(this.todos.filter((todo) => todo.completedAt === null));
-  completedTodos = $derived(this.todos.filter((todo) => todo.completedAt !== null));
+
+  filteredOpenTodos = $derived(this.filteredTodos.filter((todo) => todo.completedAt === null));
+  filteredCompletedTodos = $derived(
+    this.filteredTodos.filter((todo) => todo.completedAt !== null)
+  );
 
   overdueTodos = $derived.by(() => {
     const today = getTodayIsoDate();
-    return this.openTodos.filter((todo) => todo.dueDate !== null && todo.dueDate < today);
-  });
-
-  dueTodayTodos = $derived.by(() => {
-    const today = getTodayIsoDate();
-    return this.openTodos.filter((todo) => todo.dueDate !== null && todo.dueDate === today);
+    return this.filteredOpenTodos.filter((todo) => todo.dueDate !== null && todo.dueDate < today);
   });
 
   upcomingTodos = $derived.by(() => {
     const today = getTodayIsoDate();
-    return this.openTodos.filter((todo) => todo.dueDate !== null && todo.dueDate >= today);
+    return this.filteredOpenTodos.filter((todo) => todo.dueDate !== null && todo.dueDate >= today);
   });
 
-  undatedTodos = $derived(this.openTodos.filter((todo) => todo.dueDate === null));
+  undatedTodos = $derived(this.filteredOpenTodos.filter((todo) => todo.dueDate === null));
 
   /**
    * Quiet sidebar badge count: open Todos that are overdue or due today.
@@ -328,11 +328,12 @@ export class CalendarStore {
     this.dayOverflowPopover = null;
   }
 
-  openDraftEvent(draft: CalendarDraftEvent): void {
+  openDraftEvent(draft: CalendarDraftEventInput): void {
     this.quickAddPopover = null;
     this.dayOverflowPopover = null;
     this.selectedItem = null;
-    this.draftEvent = draft;
+    this.nextDraftToken += 1;
+    this.draftEvent = { ...draft, token: this.nextDraftToken };
   }
 
   closeDraftEvent(): void {
@@ -422,8 +423,28 @@ export class CalendarStore {
     this.draftEvent = null;
   }
 
-  async openCalendarForEvent(eventId: string): Promise<void> {
-    await this.openEvent(eventId);
+  private eventMatchesSearch(event: CalendarEvent, query: string): boolean {
+    if (!query) {
+      return true;
+    }
+    const titleMatch = event.title.toLowerCase().includes(query);
+    const notesMatch = event.notes ? event.notes.toLowerCase().includes(query) : false;
+    return titleMatch || notesMatch;
+  }
+
+  private focusEvent(eventId: string): void {
+    const event = this.eventsById.get(eventId);
+    if (!event) {
+      return;
+    }
+    if (this.normalizedSearchQuery && !this.eventMatchesSearch(event, this.normalizedSearchQuery)) {
+      this.searchQuery = '';
+    }
+    const monthKey = monthKeyFromIsoDate(event.startDate);
+    if (monthKey) {
+      this.displayedMonth = monthKey;
+    }
+    this.selectedItem = { kind: 'event', id: event.id };
   }
 
   async openEvent(eventId: string): Promise<void> {
@@ -431,23 +452,9 @@ export class CalendarStore {
     this.quickAddPopover = null;
     this.dayOverflowPopover = null;
     this.viewMode = 'month';
-    const existing = this.eventsById.get(eventId);
-    if (existing) {
-      const monthKey = monthKeyFromIsoDate(existing.startDate);
-      if (monthKey) {
-        this.displayedMonth = monthKey;
-      }
-      this.selectedItem = { kind: 'event', id: existing.id };
-    }
+    this.focusEvent(eventId);
     await this.deps.openCalendarNav();
-    const resolved = this.eventsById.get(eventId);
-    if (resolved) {
-      const monthKey = monthKeyFromIsoDate(resolved.startDate);
-      if (monthKey) {
-        this.displayedMonth = monthKey;
-      }
-      this.selectedItem = { kind: 'event', id: resolved.id };
-    }
+    this.focusEvent(eventId);
   }
 
   async openTimetableForDate(isoDate: string): Promise<void> {

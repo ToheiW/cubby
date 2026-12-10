@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App.svelte';
 import { VaultStore } from './lib/store/vaultStore.svelte';
+import { StdioVaultClient } from './test/stdioVaultClient';
 import { createTestVault, renderApp } from './test/testVaultHarness';
 
 afterEach(() => {
@@ -473,9 +474,11 @@ describe('Calendar — Month grid, header controls, keyboard shortcuts, and inli
       expect(within(drawer).queryByText('Buy stage tinsel')).not.toBeInTheDocument();
     });
 
-    // Close inspector and verify "More details..." in Quick Add promotes into the inspector
+    // Close inspector and verify "More details..." in Quick Add promotes into an unsaved draft inspector
     await user.click(within(drawer).getByRole('button', { name: /close event inspector/i }));
     expect(screen.queryByTestId('calendar-event-inspector-drawer')).not.toBeInTheDocument();
+
+    const eventsBeforeDraft = await ctx.bridge.query({ op: 'listCalendarEvents' });
 
     await user.click(within(monthGrid).getByRole('button', { name: /add event on 2026-12-22/i }));
     const quickAdd = await screen.findByTestId('calendar-quick-add-popover');
@@ -486,6 +489,14 @@ describe('Calendar — Month grid, header controls, keyboard shortcuts, and inli
     expect(within(promotedDrawer).getByLabelText(/event title/i)).toHaveValue(
       'Staff Holiday Brunch'
     );
+    expect(within(promotedDrawer).getByLabelText(/start date/i)).toHaveValue('2026-12-22');
+    expect(
+      within(promotedDrawer).getByRole('button', { name: /^create event$/i })
+    ).toBeInTheDocument();
+
+    // Must NOT persist prematurely to vault.db before clicking Create Event
+    const eventsWhileDraftOpen = await ctx.bridge.query({ op: 'listCalendarEvents' });
+    expect(eventsWhileDraftOpen).toHaveLength(eventsBeforeDraft.length);
   });
 
   it('safely deletes events via InlineConfirmBanner (default keep-unlinked vs opt-in delete-linked) and navigates to Timetable from inspector', async () => {
@@ -591,11 +602,118 @@ describe('Calendar — Month grid, header controls, keyboard shortcuts, and inli
     expect(store.navSelection).toEqual({ kind: 'timetable' });
     expect(store.timetable.displayedWeekStart).toBe('2026-12-14');
 
-    // Cross-navigate directly to the May 2027 Calendar Event -> jumps to Calendar on May 2027 + opens inspector
+    // Cross-navigate directly to the May 2027 Calendar Event -> clears stale non-matching search, jumps to May 2027 + opens inspector
+    store.calendar.setSearchQuery('unrelated-filter');
     await store.openCalendarForEvent(springTrip.id);
     expect(store.navSelection).toEqual({ kind: 'calendar' });
     expect(store.calendar.viewMode).toBe('month');
     expect(store.calendar.displayedMonth).toBe('2027-05');
+    expect(store.calendar.searchQuery).toBe('');
     expect(store.calendar.selectedEvent?.id).toBe(springTrip.id);
+  });
+
+  it('preserves Saved badge and unsaved local edits across live sync, updates subsequent drafts cleanly, and keeps inspector open when Escape dismisses the month jump picker', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-09T10:00:00'));
+
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { vaultName: 'CalendarInspectorRegressionVault' });
+    const vaultRoot = ctx.vaultInfo!.path;
+
+    const event = await ctx.bridge.mutate({
+      op: 'createCalendarEvent',
+      input: {
+        title: 'Winter Assembly',
+        startDate: '2026-12-15',
+        color: 'sky',
+        notes: 'Initial note',
+      },
+    });
+
+    await openCalendar(user);
+    const monthGrid = await screen.findByTestId('calendar-month-grid');
+
+    // Open event inspector, save an edit, and verify "Saved" badge persists after syncSnapshot
+    await user.click(within(monthGrid).getByText('Winter Assembly'));
+    const drawer = await screen.findByTestId('calendar-event-inspector-drawer');
+    const titleInput = within(drawer).getByLabelText(/event title/i);
+    await user.clear(titleInput);
+    await user.type(titleInput, 'Winter Choir Assembly');
+    await user.click(within(drawer).getByRole('button', { name: /save changes/i }));
+
+    await waitFor(() => {
+      expect(within(drawer).getByText('Saved')).toBeInTheDocument();
+    });
+
+    // Opening month/year jump picker while inspector is open and pressing Escape closes ONLY the picker
+    await user.click(screen.getByRole('button', { name: /jump to month or year/i }));
+    expect(await screen.findByTestId('calendar-month-jump-popover')).toBeInTheDocument();
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('calendar-month-jump-popover')).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId('calendar-event-inspector-drawer')).toBeInTheDocument();
+
+    // Start editing notes locally (unsaved) -> external write must NOT clobber local unsaved edits
+    const notesInput = within(drawer).getByLabelText(/notes/i);
+    await user.clear(notesInput);
+    await user.type(notesInput, 'Unsaved local draft note');
+
+    const externalClient = new StdioVaultClient();
+    try {
+      await externalClient.resetSession();
+      await externalClient.session({ op: 'openVault', path: vaultRoot });
+      await externalClient.mutate({
+        op: 'updateCalendarEvent',
+        input: {
+          id: event.id,
+          notes: 'External note overwrite attempt',
+        },
+      });
+    } finally {
+      await externalClient.close();
+    }
+
+    ctx.shell.emitVaultChanged();
+    // Wait for snapshot refresh to settle and confirm local edits survived
+    await waitFor(async () => {
+      const latest = await ctx.bridge.query({ op: 'listCalendarEvents' });
+      expect(latest.find((e) => e.id === event.id)?.notes).toBe('External note overwrite attempt');
+    });
+    expect(within(drawer).getByLabelText(/notes/i)).toHaveValue('Unsaved local draft note');
+
+    // Close inspector, open Quick Add on Dec 16 -> More details (unsaved draft) -> open Quick Add on Dec 22 -> More details
+    // Verify second draft updates startDate/endDate cleanly and cancelling persists nothing
+    await user.click(within(drawer).getByRole('button', { name: /close event inspector/i }));
+
+    await user.click(within(monthGrid).getByRole('button', { name: /add event on 2026-12-16/i }));
+    let quickAdd = await screen.findByTestId('calendar-quick-add-popover');
+    await user.type(within(quickAdd).getByLabelText(/event title/i), 'First Draft Event');
+    await user.click(within(quickAdd).getByRole('button', { name: /more details/i }));
+
+    const draftDrawer = await screen.findByTestId('calendar-event-inspector-drawer');
+    expect(within(draftDrawer).getByLabelText(/event title/i)).toHaveValue('First Draft Event');
+    expect(within(draftDrawer).getByLabelText(/start date/i)).toHaveValue('2026-12-16');
+
+    // Without closing the first draft, open Quick Add on Dec 22 and promote a second draft
+    await user.click(within(monthGrid).getByRole('button', { name: /add event on 2026-12-22/i }));
+    quickAdd = await screen.findByTestId('calendar-quick-add-popover');
+    await user.type(within(quickAdd).getByLabelText(/event title/i), 'Second Draft Event');
+    await user.click(within(quickAdd).getByRole('button', { name: /more details/i }));
+
+    await waitFor(() => {
+      expect(within(draftDrawer).getByLabelText(/event title/i)).toHaveValue('Second Draft Event');
+      expect(within(draftDrawer).getByLabelText(/start date/i)).toHaveValue('2026-12-22');
+      expect(within(draftDrawer).getByLabelText(/end date/i)).toHaveValue('2026-12-22');
+    });
+
+    // Escape closes draft without persisting either draft to vault.db
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('calendar-event-inspector-drawer')).not.toBeInTheDocument();
+    });
+    const finalEvents = await ctx.bridge.query({ op: 'listCalendarEvents' });
+    expect(finalEvents).toHaveLength(1);
+    expect(finalEvents[0].id).toBe(event.id);
   });
 });

@@ -245,7 +245,7 @@ export class VaultStore {
   }
 
   async openCalendarForEvent(eventId: string): Promise<void> {
-    await this.calendar.openCalendarForEvent(eventId);
+    await this.calendar.openEvent(eventId);
   }
 
   async openTimetableForDate(isoDate: string): Promise<void> {

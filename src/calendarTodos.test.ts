@@ -687,4 +687,94 @@ describe('Calendar Todos — inline capture, grouping, reorder, undo toast, insp
     expect(quickInput).toHaveValue('Call art supplier');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
+
+  it('clears stale quick-add event link after external event deletion and hides Clear completed while search is active', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-09T10:00:00'));
+
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { vaultName: 'CalendarTodoEdgeCasesVault' });
+    const vaultRoot = ctx.vaultInfo!.path;
+
+    const concert = await ctx.bridge.mutate({
+      op: 'createCalendarEvent',
+      input: {
+        title: 'Winter Concert',
+        startDate: '2026-12-18',
+        color: 'amber',
+      },
+    });
+    const doneAlpha = await ctx.bridge.mutate({
+      op: 'createCalendarTodo',
+      input: { title: 'Completed alpha task' },
+    });
+    const doneBeta = await ctx.bridge.mutate({
+      op: 'createCalendarTodo',
+      input: { title: 'Completed beta task' },
+    });
+    await ctx.bridge.mutate({
+      op: 'setCalendarTodoCompleted',
+      input: { id: doneAlpha.id, completed: true },
+    });
+    await ctx.bridge.mutate({
+      op: 'setCalendarTodoCompleted',
+      input: { id: doneBeta.id, completed: true },
+    });
+
+    await openCalendar(user);
+    const rail = await screen.findByTestId('calendar-todos-rail');
+
+    // 1. Link concert in quick-add bar, then externally delete concert -> submitting Todo succeeds as standalone
+    await user.click(within(rail).getByRole('button', { name: /link calendar event/i }));
+    const eventSelect = within(rail).getByLabelText(/link todo to calendar event/i);
+    await user.selectOptions(eventSelect, concert.id);
+
+    const externalClient = new StdioVaultClient();
+    try {
+      await externalClient.resetSession();
+      await externalClient.session({ op: 'openVault', path: vaultRoot });
+      await externalClient.mutate({
+        op: 'deleteCalendarEvent',
+        input: { id: concert.id, deleteLinkedTodos: false },
+      });
+    } finally {
+      await externalClient.close();
+    }
+
+    ctx.shell.emitVaultChanged();
+    await waitFor(() => {
+      expect(within(rail).queryByText('Winter Concert')).not.toBeInTheDocument();
+    });
+
+    const quickInput = within(rail).getByPlaceholderText(/add a todo/i);
+    await user.type(quickInput, 'Order extra chairs{Enter}');
+
+    await waitFor(() => {
+      expect(within(rail).getByText('Order extra chairs')).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    const persistedTodos = await ctx.bridge.query({
+      op: 'listCalendarTodos',
+      filter: { includeCompleted: true },
+    });
+    const createdTodo = persistedTodos.find((t) => t.title === 'Order extra chairs');
+    expect(createdTodo).toBeDefined();
+    expect(createdTodo?.eventId).toBeNull();
+
+    // 2. While search filter is active, expanding Completed hides "Clear completed" to protect hidden completed Todos
+    const searchInput = screen.getByRole('searchbox', { name: /search calendar/i });
+    await user.type(searchInput, 'alpha');
+
+    const filteredCompletedToggle = within(rail).getByRole('button', { name: /completed \(1\)/i });
+    await user.click(filteredCompletedToggle);
+    expect(within(rail).getByText('Completed alpha task')).toBeInTheDocument();
+    expect(
+      within(rail).queryByRole('button', { name: /clear completed/i })
+    ).not.toBeInTheDocument();
+
+    // Clearing search restores "Clear completed" and shows both completed Todos
+    await user.click(screen.getByRole('button', { name: /clear search/i }));
+    expect(within(rail).getByRole('button', { name: /completed \(2\)/i })).toBeInTheDocument();
+    expect(within(rail).getByRole('button', { name: /clear completed/i })).toBeInTheDocument();
+  });
 });

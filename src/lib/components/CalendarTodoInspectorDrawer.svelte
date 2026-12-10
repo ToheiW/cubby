@@ -55,11 +55,7 @@
     !isCompleted && todo.dueDate !== null && todo.dueDate < todayIso
   );
 
-  const availableEvents = $derived(
-    [...calendar.events].sort(
-      (a, b) => a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title)
-    )
-  );
+  const availableEvents = $derived(calendar.sortedEvents);
 
   const selectedLinkedEvent = $derived(
     eventId ? (calendar.eventsById.get(eventId) ?? null) : null
@@ -418,7 +414,7 @@
           id="inspector-todo-notes"
           rows={4}
           bind:value={notes}
-          placeholder="Store links, order numbers, parent reminders…"
+          placeholder="Store links, order numbers, parent notes…"
           class="mt-1 w-full resize-y rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-800 placeholder:text-slate-400 transition focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
         ></textarea>
       </div>

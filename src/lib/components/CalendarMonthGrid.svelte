@@ -1,9 +1,9 @@
 <script lang="ts">
   import { Check, Plus } from 'lucide-svelte';
   import { useCalendarStore } from '$lib/context/appContext';
-  import type { CalendarEvent, CalendarTodo } from '$lib/types';
+  import type { CalendarTodo } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
-  import { formatEventDateSpan } from '$lib/utils/calendarDate';
+  import { formatCalendarEventTooltip } from '$lib/utils/calendarDate';
   import { formatTimeRange, getTodayIsoDate } from '$lib/utils/timetableDate';
 
   const WEEKDAY_HEADERS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
@@ -76,17 +76,6 @@
       return;
     }
     calendar.openQuickAdd(isoDate, isoDate, `calendar-day-add:${isoDate}`, cellEl);
-  }
-
-  function buildEventTooltip(event: CalendarEvent): string {
-    const parts = [event.title, formatEventDateSpan(event.startDate, event.endDate)];
-    if (event.startTime) {
-      parts.push(formatTimeRange(event.startTime, event.endTime));
-    }
-    if (event.notes) {
-      parts.push(event.notes);
-    }
-    return parts.join(' · ');
   }
 
   async function handleToggleGridTodo(todo: CalendarTodo) {
@@ -263,7 +252,7 @@
                 data-event-id={seg.event.id}
                 data-multiday={seg.isMultiDay ? 'true' : 'false'}
                 data-col-span={seg.colSpan}
-                title={buildEventTooltip(seg.event)}
+                title={formatCalendarEventTooltip(seg.event)}
                 onclick={(e) => {
                   e.stopPropagation();
                   calendar.selectEvent(seg.event.id);

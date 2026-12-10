@@ -1,3 +1,5 @@
+import { formatTimeRange, isValidHhmm, parseHhmmToMinutes } from './timetableDate';
+
 export const LONG_MONTHS = [
   'January',
   'February',
@@ -235,4 +237,61 @@ export function eventOverlapsRange(
   rangeEnd: string
 ): boolean {
   return event.startDate <= rangeEnd && event.endDate >= rangeStart;
+}
+
+export function validateCalendarEventDateTime(input: {
+  startDate: string;
+  endDate: string;
+  startTime?: string | null;
+  endTime?: string | null;
+  validateTime?: boolean;
+}): string | null {
+  if (!isValidIsoDate(input.startDate)) {
+    return 'Enter a valid start date.';
+  }
+  if (!isValidIsoDate(input.endDate)) {
+    return 'Enter a valid end date.';
+  }
+  if (input.endDate < input.startDate) {
+    return 'End date must be on or after start date.';
+  }
+  if (input.validateTime !== false) {
+    const s = (input.startTime ?? '').trim();
+    const e = (input.endTime ?? '').trim();
+    if (e.length > 0 && s.length === 0) {
+      return 'Start time is required when end time is set.';
+    }
+    if (s.length > 0 && !isValidHhmm(s)) {
+      return 'Start time must use HH:MM (24-hour) format.';
+    }
+    if (e.length > 0 && !isValidHhmm(e)) {
+      return 'End time must use HH:MM (24-hour) format.';
+    }
+    if (s.length > 0 && e.length > 0) {
+      const sMin = parseHhmmToMinutes(s);
+      const eMin = parseHhmmToMinutes(e);
+      if (sMin !== null && eMin !== null && eMin < sMin) {
+        return 'End time must be on or after start time.';
+      }
+    }
+  }
+  return null;
+}
+
+export function formatCalendarEventTooltip(event: {
+  title: string;
+  startDate: string;
+  endDate: string;
+  startTime?: string | null;
+  endTime?: string | null;
+  notes?: string | null;
+}): string {
+  const parts: string[] = [event.title, formatEventDateSpan(event.startDate, event.endDate)];
+  if (event.startTime) {
+    parts.push(formatTimeRange(event.startTime, event.endTime ?? null));
+  }
+  if (event.notes) {
+    parts.push(event.notes);
+  }
+  return parts.join(' · ');
 }

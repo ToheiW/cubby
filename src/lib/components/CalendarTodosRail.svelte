@@ -45,20 +45,11 @@
   const todayIso = $derived(getTodayIsoDate());
   const isSearchFiltered = $derived(calendar.normalizedSearchQuery.length > 0);
 
-  const visibleOpenTodos = $derived(
-    calendar.filteredTodos.filter((todo) => todo.completedAt === null)
-  );
-  const visibleCompletedTodos = $derived(
-    calendar.filteredTodos.filter((todo) => todo.completedAt !== null)
-  );
-
-  const overdueTodos = $derived(
-    visibleOpenTodos.filter((todo) => todo.dueDate !== null && todo.dueDate < todayIso)
-  );
-  const upcomingTodos = $derived(
-    visibleOpenTodos.filter((todo) => todo.dueDate !== null && todo.dueDate >= todayIso)
-  );
-  const noDateTodos = $derived(visibleOpenTodos.filter((todo) => todo.dueDate === null));
+  const visibleOpenTodos = $derived(calendar.filteredOpenTodos);
+  const visibleCompletedTodos = $derived(calendar.filteredCompletedTodos);
+  const overdueTodos = $derived(calendar.overdueTodos);
+  const upcomingTodos = $derived(calendar.upcomingTodos);
+  const noDateTodos = $derived(calendar.undatedTodos);
 
   const upcomingSameDayCounts = $derived.by(() => {
     const counts = new Map<string, number>();
@@ -95,11 +86,13 @@
     quickEventId ? (calendar.eventsById.get(quickEventId) ?? null) : null
   );
 
-  const availableEvents = $derived(
-    [...calendar.events].sort(
-      (a, b) => a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title)
-    )
-  );
+  const availableEvents = $derived(calendar.sortedEvents);
+
+  $effect(() => {
+    if (quickEventId && !calendar.eventsById.has(quickEventId)) {
+      quickEventId = '';
+    }
+  });
 
   function canDragUpcomingTodo(todo: CalendarTodo): boolean {
     return (
@@ -157,7 +150,7 @@
 
     const prevTitle = quickTitle;
     const prevDueDate = quickDueDate;
-    const prevEventId = quickEventId;
+    const linkedEventId = selectedQuickEvent?.id ?? null;
 
     quickTitle = '';
     quickDueDate = '';
@@ -170,7 +163,7 @@
       const created = await calendar.createTodo({
         title: trimmed,
         dueDate: prevDueDate.trim().length > 0 ? prevDueDate.trim() : null,
-        eventId: prevEventId.trim().length > 0 ? prevEventId.trim() : null,
+        eventId: linkedEventId,
       });
       if (created) {
         calendar.announce(`Added todo "${created.title}".`);
@@ -178,7 +171,7 @@
       } else {
         quickTitle = prevTitle;
         quickDueDate = prevDueDate;
-        quickEventId = prevEventId;
+        quickEventId = linkedEventId ?? '';
       }
     } finally {
       isCreating = false;
@@ -193,7 +186,7 @@
   }
 
   async function handleClearCompleted() {
-    if (isClearingCompleted || visibleCompletedTodos.length === 0) {
+    if (isClearingCompleted || isSearchFiltered || visibleCompletedTodos.length === 0) {
       return;
     }
     isClearingCompleted = true;
@@ -638,7 +631,7 @@
               <span>Completed ({visibleCompletedTodos.length})</span>
             </button>
 
-            {#if completedExpanded}
+            {#if completedExpanded && !isSearchFiltered}
               <button
                 type="button"
                 disabled={isClearingCompleted}

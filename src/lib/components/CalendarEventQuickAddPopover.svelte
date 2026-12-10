@@ -4,11 +4,10 @@
   import { useCalendarStore } from '$lib/context/appContext';
   import type { CalendarQuickAddState } from '$lib/store/calendar.svelte';
   import { THEME_COLORS } from '$lib/types/themeCatalog';
-  import { isValidIsoDate } from '$lib/utils/calendarDate';
+  import { validateCalendarEventDateTime } from '$lib/utils/calendarDate';
   import { focusTrap } from '$lib/utils/focusTrap';
   import { popoverDismiss } from '$lib/utils/popoverDismiss';
   import { portalPopover } from '$lib/utils/popoverPosition';
-  import { isValidHhmm, parseHhmmToMinutes } from '$lib/utils/timetableDate';
 
   interface Props {
     state: CalendarQuickAddState;
@@ -37,36 +36,13 @@
   });
 
   function validateDatesAndTimes(): string | null {
-    if (!isValidIsoDate(startDate)) {
-      return 'Enter a valid start date.';
-    }
-    if (!isValidIsoDate(endDate)) {
-      return 'Enter a valid end date.';
-    }
-    if (endDate < startDate) {
-      return 'End date must be on or after start date.';
-    }
-    if (showTime) {
-      const s = startTime.trim();
-      const e = endTime.trim();
-      if (e.length > 0 && s.length === 0) {
-        return 'Start time is required when end time is set.';
-      }
-      if (s.length > 0 && !isValidHhmm(s)) {
-        return 'Start time must use HH:MM (24-hour) format.';
-      }
-      if (e.length > 0 && !isValidHhmm(e)) {
-        return 'End time must use HH:MM (24-hour) format.';
-      }
-      if (s.length > 0 && e.length > 0) {
-        const sMin = parseHhmmToMinutes(s);
-        const eMin = parseHhmmToMinutes(e);
-        if (sMin !== null && eMin !== null && eMin < sMin) {
-          return 'End time must be on or after start time.';
-        }
-      }
-    }
-    return null;
+    return validateCalendarEventDateTime({
+      startDate,
+      endDate,
+      startTime,
+      endTime,
+      validateTime: showTime,
+    });
   }
 
   async function handleSubmit(event: SubmitEvent) {
@@ -110,7 +86,7 @@
     }
   }
 
-  async function handleMoreDetails() {
+  function handleMoreDetails() {
     if (isSubmitting) {
       return;
     }
@@ -125,37 +101,15 @@
     const sTime = showTime ? startTime.trim() : '';
     const eTime = showTime ? endTime.trim() : '';
 
-    if (trimmedTitle.length > 0) {
-      isSubmitting = true;
-      try {
-        const created = await calendar.createEvent({
-          title: trimmedTitle,
-          startDate,
-          endDate,
-          startTime: sTime.length > 0 ? sTime : null,
-          endTime: eTime.length > 0 ? eTime : null,
-          color,
-        });
-        if (created) {
-          calendar.selectEvent(created.id);
-          onClose();
-        } else {
-          validationError = calendar.errorMessage ?? 'Could not create Calendar Event.';
-        }
-      } finally {
-        isSubmitting = false;
-      }
-    } else {
-      calendar.openDraftEvent({
-        title: '',
-        startDate,
-        endDate,
-        startTime: sTime,
-        endTime: eTime,
-        color,
-        notes: '',
-      });
-    }
+    calendar.openDraftEvent({
+      title: trimmedTitle,
+      startDate,
+      endDate,
+      startTime: sTime,
+      endTime: eTime,
+      color,
+      notes: '',
+    });
   }
 </script>
 
@@ -339,7 +293,7 @@
       <button
         type="button"
         disabled={isSubmitting}
-        onclick={() => void handleMoreDetails()}
+        onclick={handleMoreDetails}
         class="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 disabled:opacity-50"
       >
         <SlidersHorizontal class="h-3 w-3" aria-hidden="true" />

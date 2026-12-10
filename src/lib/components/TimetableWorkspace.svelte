@@ -45,7 +45,7 @@
     TimetableWeekRow,
   } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
-  import { formatEventDateSpan } from '$lib/utils/calendarDate';
+  import { formatCalendarEventTooltip } from '$lib/utils/calendarDate';
   import { focusTrap } from '$lib/utils/focusTrap';
   import { popoverDismiss } from '$lib/utils/popoverDismiss';
   import { portalPopover } from '$lib/utils/popoverPosition';
@@ -298,17 +298,6 @@
     dayLabel: string;
   }
 
-  function formatCalendarEventTooltip(event: CalendarEvent): string {
-    const parts: string[] = [event.title, formatEventDateSpan(event.startDate, event.endDate)];
-    if (event.startTime) {
-      parts.push(formatTimeRange(event.startTime, event.endTime));
-    }
-    if (event.notes) {
-      parts.push(event.notes);
-    }
-    return parts.join(' · ');
-  }
-
   function formatCalendarEventAriaLabel(event: CalendarEvent, prefix?: string): string {
     const parts: string[] = [];
     if (prefix) {
@@ -323,7 +312,6 @@
 
   function handleOpenCalendarEvent(eventId: string) {
     closeAllPopovers();
-    calendar.setViewMode('month');
     void calendar.openEvent(eventId);
   }
 

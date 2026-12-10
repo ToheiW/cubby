@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use uuid::Uuid;
 
+use crate::vault::lessons::escape_like_pattern;
+
 use super::{validate_time_hhmm, Vault, VaultError};
 
 pub const DEFAULT_CALENDAR_EVENT_COLOR: &str = "sky";
@@ -337,14 +339,6 @@ fn validate_calendar_color(raw: Option<String>) -> Result<String, VaultError> {
             CALENDAR_EVENT_COLORS.join(", ")
         )))
     }
-}
-
-fn escape_like_pattern(raw: &str) -> String {
-    let escaped = raw
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_");
-    format!("%{escaped}%")
 }
 
 fn map_calendar_event_row(row: &Row<'_>) -> rusqlite::Result<CalendarEvent> {
@@ -712,6 +706,11 @@ impl Vault {
                     "Due before ({before}) cannot be earlier than due after ({after})."
                 )));
             }
+        }
+        if filter.undated_only && (due_before.is_some() || due_after.is_some()) {
+            return Err(VaultError::Validation(
+                "Cannot combine undatedOnly with dueBefore or dueAfter.".to_string(),
+            ));
         }
 
         let mut conditions: Vec<String> = Vec::new();
@@ -1612,5 +1611,32 @@ mod tests {
             .expect("query notes");
         assert_eq!(query_notes.len(), 1);
         assert_eq!(query_notes[0].id, undated.id);
+
+        // Combining undated_only with due_before or due_after must fail validation
+        assert!(matches!(
+            vault.list_calendar_todos_filtered(ListCalendarTodosFilter {
+                undated_only: true,
+                due_before: Some("2026-12-20".to_string()),
+                ..Default::default()
+            }),
+            Err(VaultError::Validation(_))
+        ));
+        assert!(matches!(
+            vault.list_calendar_todos_filtered(ListCalendarTodosFilter {
+                undated_only: true,
+                due_after: Some("2026-12-01".to_string()),
+                ..Default::default()
+            }),
+            Err(VaultError::Validation(_))
+        ));
+        assert!(matches!(
+            vault.list_calendar_todos_filtered(ListCalendarTodosFilter {
+                undated_only: true,
+                due_after: Some("2026-12-01".to_string()),
+                due_before: Some("2026-12-20".to_string()),
+                ..Default::default()
+            }),
+            Err(VaultError::Validation(_))
+        ));
     }
 }
