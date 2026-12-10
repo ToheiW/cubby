@@ -4,11 +4,11 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Additive SQLite migration `8` creates `calendar_events` and `calendar_todos` tables (with `ON DELETE SET NULL` on `event_id`, indexes, and additive-friendly schema) and runs cleanly on both fresh and pre-existing **Vaults**.
-- [ ] Dedicated Rust **Vault** calendar submodule implements full validated CRUD and queries for **Calendar Events** (`create`, `update`, `delete` with `deleteLinkedTodos` opt-in, `duplicate`, range overlap query sorted deterministically by start date / span length desc / start time / title) and **Todos** (`create`, `update`, `set_completed`, `reorder`, `delete`, `clear_completed`, list), enforcing all domain invariants from the spec (ISO dates, `endDate >= startDate`, optional `HH:MM` time range validation, curated 10-color swatch validation, explicit uninherited `dueDate`, rescheduling leaving linked **Todo** due dates intact, and default unlink on event delete).
-- [ ] **Vault** snapshot includes `calendarEvents` and `calendarTodos` so opening/switching **Vaults** and `vault.db` live-sync refresh calendar state automatically.
-- [ ] Dedicated Tauri command submodule, `tauri-specta` bindings, thin Rust stdio session bridge, and TypeScript `VaultClient` expose all calendar operations end-to-end.
-- [ ] Sidebar includes a top-level **Calendar** entry next to **Timetable** (with a quiet count badge when overdue + due-today open **Todos** > 0), and selecting it mounts a dedicated **Calendar** workspace shell backed by a reactive **Calendar** store showing real persisted **Calendar Events** and **Todos** for the displayed month.
-- [ ] Rust unit tests cover migration `8` and every **Calendar Event** / **Todo** invariant, and Rust-backed Vitest integration tests verify sidebar navigation, badge count, per-**Vault** isolation, live snapshot sync, and real round-trip rendering.
+- [x] Additive SQLite migration `8` creates `calendar_events` and `calendar_todos` tables (with `ON DELETE SET NULL` on `event_id`, indexes, and additive-friendly schema) and runs cleanly on both fresh and pre-existing **Vaults**.
+- [x] Dedicated Rust **Vault** calendar submodule implements full validated CRUD and queries for **Calendar Events** (`create`, `update`, `delete` with `deleteLinkedTodos` opt-in, `duplicate`, range overlap query sorted deterministically by start date / span length desc / start time / title) and **Todos** (`create`, `update`, `set_completed`, `reorder`, `delete`, `clear_completed`, list), enforcing all domain invariants from the spec (ISO dates, `endDate >= startDate`, optional `HH:MM` time range validation, curated 10-color swatch validation, explicit uninherited `dueDate`, rescheduling leaving linked **Todo** due dates intact, and default unlink on event delete).
+- [x] **Vault** snapshot includes `calendarEvents` and `calendarTodos` so opening/switching **Vaults** and `vault.db` live-sync refresh calendar state automatically.
+- [x] Dedicated Tauri command submodule, `tauri-specta` bindings, thin Rust stdio session bridge, and TypeScript `VaultClient` expose all calendar operations end-to-end.
+- [x] Sidebar includes a top-level **Calendar** entry next to **Timetable** (with a quiet count badge when overdue + due-today open **Todos** > 0), and selecting it mounts a dedicated **Calendar** workspace shell backed by a reactive **Calendar** store showing real persisted **Calendar Events** and **Todos** for the displayed month.
+- [x] Rust unit tests cover migration `8` and every **Calendar Event** / **Todo** invariant, and Rust-backed Vitest integration tests verify sidebar navigation, badge count, per-**Vault** isolation, live snapshot sync, and real round-trip rendering.

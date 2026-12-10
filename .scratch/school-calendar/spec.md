@@ -1,6 +1,6 @@
 # School Calendar & Non-Prep Todos — Specification
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
