@@ -29,7 +29,7 @@ A flat, reusable collection of **Assets** that belong together as a single unit 
 _Avoid_: Folder, pack, kit, stack, collection
 
 **Vault**:
-The single self-contained local folder on disk that holds the **Inbox**, **Schedule Template**, **Timetable Weeks**, **Prep Checklists**, and **Print Profiles** along with all **Lessons**, **Themes**, **Tags**, **Props**, **Assets**, and **Asset Groups** for the application.
+The single self-contained local folder on disk that holds the **Inbox**, **Schedule Template**, **Timetable Weeks**, **Prep Checklists**, **Print Profiles**, **Calendar Events**, and **Todos** along with all **Lessons**, **Themes**, **Tags**, **Props**, **Assets**, and **Asset Groups** for the application.
 _Avoid_: Workspace, library, repository
 
 **Inbox**:
@@ -41,8 +41,8 @@ An exported prep package assembled either from an ad-hoc selection of **Lessons*
 _Avoid_: Pack, weekly plan, export set
 
 **Timetable**:
-The weekly calendar workspace in the **Vault** that displays **Timetable Weeks** as a visual grid of daily **Slots**.
-_Avoid_: Calendar, planner
+The weekly planning workspace in the **Vault** that displays **Timetable Weeks** as a visual grid of daily **Slots**, distinct from the school **Calendar**.
+_Avoid_: Planner, weekly calendar
 
 **Schedule Template**:
 The editable default weekly structure of active weekdays, shared daily time rows, and per-weekday **Slot** labels and soft planning hints (such as *Circle Time*, *IB*, or *P.E. — no plan needed*) that untouched **Timetable Weeks** inherit.
@@ -75,3 +75,15 @@ _Avoid_: Prep list, print log, weekly tasks, status tracker
 **Already Made**:
 An explicit flag on a durable **Asset** indicating a physical copy (such as laminated and cut flashcards) is kept ready in the classroom, satisfying all **Prep Steps** across future **Timetable Weeks** until cleared.
 _Avoid_: Reusable, in stock, permanently done
+
+**Calendar**:
+The date-based workspace in the **Vault** for tracking **Calendar Events** and non-prep **Todos** across weeks and months, separate from the weekly **Timetable**.
+_Avoid_: Planner, schedule, agenda
+
+**Calendar Event**:
+A school occurrence anchored to a date or date range in the **Calendar** (such as a *Christmas Performance*, *Spirit Week*, or *Staff Meeting*) that represents something happening rather than a checkable item.
+_Avoid_: Appointment, occasion, milestone, school event
+
+**Todo**:
+A checkable action item in the **Vault** for work outside weekly **Asset** **Prep Steps** (such as sending permission slips or ordering costumes), with an optional due date and an optional link to a **Calendar Event**.
+_Avoid_: Task, reminder, chore, prep step
