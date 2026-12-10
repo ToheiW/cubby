@@ -8,6 +8,7 @@
     ChevronUp,
     ExternalLink,
     Loader2,
+    PackageCheck,
     Printer,
     RefreshCw,
     RotateCcw,
@@ -54,6 +55,7 @@
     type CopiesValidationResult,
     type PageRangeValidationResult,
   } from '$lib/utils/printValidation';
+  import { formatWeekDateRange } from '$lib/utils/timetableDate';
   import PrinterStatusBanner from './PrinterStatusBanner.svelte';
 
   interface Props {
@@ -72,6 +74,7 @@
     estimatedPages: number;
     slotContexts: PrintBatchSlotContext[];
     prepPrintState: PrepPrintState;
+    inAlreadyPreppedGroup: boolean;
     checked: boolean;
     printProfileId: string | null;
     settings: PrintSettings;
@@ -129,6 +132,7 @@
   let remainingEditedSincePlan = $state(false);
 
   let expandedRowIds = $state<Record<string, boolean>>({});
+  let alreadyPreppedExpanded = $state(false);
   let phase1SkippedNoticeCount = $state(0);
   let pendingDiscardConfirm = $state(false);
   let pendingLargeBatchConfirm = $state(false);
@@ -181,12 +185,34 @@
     Boolean(executionPhase === 'done' && lastReport && !lastReport.haltedOnError)
   );
 
+  function isAlreadyPreppedState(state: PrepPrintState): boolean {
+    return (
+      state === 'alreadyPrinted' || state === 'alreadyMade' || state === 'noPrintNeeded'
+    );
+  }
+
+  const needsPrintRows = $derived(rows.filter((r) => !r.inAlreadyPreppedGroup));
+  const alreadyPreppedRows = $derived(rows.filter((r) => r.inAlreadyPreppedGroup));
+  const hasAlreadyPreppedRows = $derived(alreadyPreppedRows.length > 0);
+  const checkedAlreadyPreppedCount = $derived(
+    alreadyPreppedRows.filter((r) => r.checked).length
+  );
+  const showAllPreppedNotice = $derived(
+    rows.length > 0 &&
+      checkedRows.length === 0 &&
+      needsPrintRows.length === 0 &&
+      !isBatchCompleted
+  );
+
   function isRowSubmitted(assetId: string): boolean {
     return isHaltedBatch && outcomesById[assetId]?.status === 'submitted';
   }
 
   const selectableRows = $derived(
     isHaltedBatch ? rows.filter((r) => !isRowSubmitted(r.assetId)) : rows
+  );
+  const selectableNeedsPrintRows = $derived(
+    selectableRows.filter((r) => !r.inAlreadyPreppedGroup)
   );
 
   const allRowsSelected = $derived(
@@ -485,6 +511,39 @@
     handleRowMutation();
   }
 
+  function selectNeededRows() {
+    if (isBusy) {
+      return;
+    }
+    for (const row of selectableRows) {
+      row.checked = !row.inAlreadyPreppedGroup;
+    }
+    handleRowMutation();
+  }
+
+  function selectAllIncludingPrepped() {
+    if (isBusy) {
+      return;
+    }
+    for (const row of selectableRows) {
+      row.checked = true;
+    }
+    if (alreadyPreppedRows.length > 0) {
+      alreadyPreppedExpanded = true;
+    }
+    handleRowMutation();
+  }
+
+  function deselectAllRows() {
+    if (isBusy) {
+      return;
+    }
+    for (const row of selectableRows) {
+      row.checked = false;
+    }
+    handleRowMutation();
+  }
+
   function setAllRowsGrayscale(grayscale: boolean) {
     if (isBusy) {
       return;
@@ -647,6 +706,7 @@
         estimatedPages: item.estimatedPages,
         slotContexts: item.slotContexts ?? [],
         prepPrintState: item.prepPrintState,
+        inAlreadyPreppedGroup: isAlreadyPreppedState(item.prepPrintState),
         checked: item.defaultChecked,
         printProfileId: item.printProfileId ?? null,
         settings: { ...item.effectivePrintSettings },
@@ -656,6 +716,8 @@
         isSavingDefault: false,
         savedDefaultFeedback: false,
       }));
+      const loadedNeedsPrintCount = rows.filter((r) => !r.inAlreadyPreppedGroup).length;
+      alreadyPreppedExpanded = loadedNeedsPrintCount === 0;
       expandedRowIds =
         resolved.printableItems.length === 1
           ? { [resolved.printableItems[0].assetId]: true }
@@ -774,9 +836,8 @@
     handleRowMutation(row);
   }
 
-  function applyProfileToRow(rowIndex: number, profileId: string) {
-    const row = rows[rowIndex];
-    if (!row || isBusy || isRowSubmitted(row.assetId)) {
+  function applyProfileToRow(row: EditableBatchRow, profileId: string) {
+    if (isBusy || isRowSubmitted(row.assetId)) {
       return;
     }
     if (!profileId) {
@@ -802,9 +863,8 @@
     handleRowMutation(row);
   }
 
-  function handleResetRow(rowIndex: number) {
-    const row = rows[rowIndex];
-    if (!row || isBusy || isRowSubmitted(row.assetId)) {
+  function handleResetRow(row: EditableBatchRow) {
+    if (isBusy || isRowSubmitted(row.assetId)) {
       return;
     }
     row.printProfileId = row.savedProfileId;
@@ -813,9 +873,8 @@
     handleRowMutation(row);
   }
 
-  async function handleSaveRowAsDefault(rowIndex: number) {
-    const row = rows[rowIndex];
-    if (!row || isBusy || isRowSubmitted(row.assetId) || getRowValidation(row).hasError) {
+  async function handleSaveRowAsDefault(row: EditableBatchRow) {
+    if (isBusy || isRowSubmitted(row.assetId) || getRowValidation(row).hasError) {
       return;
     }
     const profile = row.printProfileId
@@ -935,22 +994,28 @@
 
   function getPrepPrintStateBadge(
     state: PrepPrintState
-  ): { label: string; classes: string } | null {
+  ): { label: string; classes: string; icon: 'printed' | 'alreadyMade' | null; title: string } | null {
     switch (state) {
       case 'alreadyPrinted':
         return {
           label: 'Already printed',
           classes: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80',
+          icon: 'printed',
+          title: 'Printed for this Timetable Week',
         };
       case 'alreadyMade':
         return {
-          label: 'Already made',
-          classes: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80',
+          label: 'Already Made',
+          classes: 'bg-sky-50 text-sky-800 ring-1 ring-sky-200/80',
+          icon: 'alreadyMade',
+          title: 'Physical copy kept ready in the classroom (Vault-wide)',
         };
       case 'noPrintNeeded':
         return {
           label: 'No print needed',
           classes: 'bg-slate-100 text-slate-600 ring-1 ring-slate-200/80',
+          icon: null,
+          title: 'Marked as no print needed',
         };
       case 'needsPrint':
       default:
@@ -1275,7 +1340,9 @@
           </h2>
         </div>
         {#if batch?.weekStartDate}
-          <p class="mt-0.5 text-xs text-slate-600">Week of {batch.weekStartDate}</p>
+          <p data-testid="print-batch-week-range" class="mt-0.5 text-xs text-slate-600">
+            Week of {formatWeekDateRange(batch.weekStartDate)}
+          </p>
         {/if}
       </div>
       <button
@@ -1591,78 +1658,48 @@
 
         <!-- Printable Assets List -->
         {#if rows.length > 0}
-          <section aria-label="Printable Assets" class="space-y-2.5">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="flex items-center gap-3">
-                <label class="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-700">
+          {#snippet batchRow(row: EditableBatchRow)}
+            {@const outcome = outcomesById[row.assetId]}
+            {@const rowSubmitted = isRowSubmitted(row.assetId)}
+            {@const rowControlsDisabled = isBusy || rowSubmitted}
+            {@const dirty = isRowDirty(row)}
+            {@const profileEdited = isProfileEdited(row)}
+            {@const validation = getRowValidation(row)}
+            {@const rowExpanded = isRowOptionsExpanded(row)}
+            {@const rowSheets = estimateRowSheets(row)}
+            {@const trimmedRange = (row.settings.pageRange ?? '').trim()}
+            {@const nonDefaultScaling = row.settings.scalingMode !== defaultScalingForKind(row.kind)}
+            {@const hasSecondaryException =
+              row.settings.paperSize !== 'a4' ||
+              row.settings.paperSource !== 'auto' ||
+              row.settings.duplexMode !== 'oneSided' ||
+              trimmedRange.length > 0 ||
+              nonDefaultScaling}
+            <div
+              data-testid="print-batch-row"
+              data-asset-id={row.assetId}
+              class="rounded-xl border p-3 transition {!row.checked
+                ? 'border-slate-200/80 bg-slate-50/80'
+                : rowSubmitted
+                  ? 'border-emerald-200/80 bg-emerald-50/30'
+                  : 'border-slate-200 bg-white'}"
+            >
+              <!-- Row Header -->
+              <div class="flex items-start justify-between gap-2">
+                <div class="flex min-w-0 flex-1 items-start gap-2.5">
                   <input
                     type="checkbox"
-                    aria-label="Select all Assets"
-                    checked={allRowsSelected}
-                    indeterminate={someRowsSelected && !allRowsSelected}
-                    disabled={isBusy || selectableRows.length === 0}
-                    onchange={(e) => setAllRowsSelected(e.currentTarget.checked)}
-                    class="h-3.5 w-3.5 rounded border-slate-300 text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
+                    aria-label="Include {row.title}"
+                    bind:checked={row.checked}
+                    disabled={rowControlsDisabled}
+                    onchange={() => {
+                      if (row.checked && row.inAlreadyPreppedGroup) {
+                        alreadyPreppedExpanded = true;
+                      }
+                      handleRowMutation(row);
+                    }}
+                    class="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
                   />
-                  <span>Select all</span>
-                </label>
-                <h3 class="text-xs font-semibold uppercase tracking-wide text-slate-600 tabular-nums">
-                  Printable Assets ({checkedRows.length}/{rows.length})
-                </h3>
-              </div>
-
-              <label class="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-700">
-                <input
-                  type="checkbox"
-                  aria-label="Set all Assets to Grayscale"
-                  checked={allRowsGrayscale}
-                  indeterminate={someRowsGrayscale && !allRowsGrayscale}
-                  disabled={isBusy || editableGrayscaleScopeRows.length === 0}
-                  onchange={(e) => setAllRowsGrayscale(e.currentTarget.checked)}
-                  class="h-3.5 w-3.5 rounded border-slate-300 text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
-                />
-                <span>Grayscale{checkedRows.length > 0 && checkedRows.length < rows.length ? ' (selected)' : ''}</span>
-              </label>
-            </div>
-
-            <div class="space-y-2.5">
-              {#each rows as row, rowIndex (row.assetId)}
-                {@const outcome = outcomesById[row.assetId]}
-                {@const rowSubmitted = isRowSubmitted(row.assetId)}
-                {@const rowControlsDisabled = isBusy || rowSubmitted}
-                {@const dirty = isRowDirty(row)}
-                {@const profileEdited = isProfileEdited(row)}
-                {@const validation = getRowValidation(row)}
-                {@const rowExpanded = isRowOptionsExpanded(row)}
-                {@const rowSheets = estimateRowSheets(row)}
-                {@const trimmedRange = (row.settings.pageRange ?? '').trim()}
-                {@const nonDefaultScaling = row.settings.scalingMode !== defaultScalingForKind(row.kind)}
-                {@const hasSecondaryException =
-                  row.settings.paperSize !== 'a4' ||
-                  row.settings.paperSource !== 'auto' ||
-                  row.settings.duplexMode !== 'oneSided' ||
-                  trimmedRange.length > 0 ||
-                  nonDefaultScaling}
-                <div
-                  data-testid="print-batch-row"
-                  data-asset-id={row.assetId}
-                  class="rounded-xl border p-3 transition {!row.checked
-                    ? 'border-slate-200/80 bg-slate-50/80'
-                    : rowSubmitted
-                      ? 'border-emerald-200/80 bg-emerald-50/30'
-                      : 'border-slate-200 bg-white'}"
-                >
-                  <!-- Row Header -->
-                  <div class="flex items-start justify-between gap-2">
-                    <div class="flex min-w-0 flex-1 items-start gap-2.5">
-                      <input
-                        type="checkbox"
-                        aria-label="Include {row.title}"
-                        bind:checked={row.checked}
-                        disabled={rowControlsDisabled}
-                        onchange={() => handleRowMutation(row)}
-                        class="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
-                      />
                       <div class="min-w-0 flex-1">
                         <div class="flex min-w-0 items-center gap-1.5">
                           <span
@@ -1683,9 +1720,15 @@
                             <span
                               data-testid="row-prep-status-badge"
                               data-prep-state={row.prepPrintState}
-                              class="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium {prepBadge.classes}"
+                              title={prepBadge.title}
+                              class="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium {prepBadge.classes}"
                             >
-                              {prepBadge.label}
+                              {#if prepBadge.icon === 'printed'}
+                                <Check class="h-3 w-3 shrink-0" aria-hidden="true" />
+                              {:else if prepBadge.icon === 'alreadyMade'}
+                                <PackageCheck class="h-3 w-3 shrink-0" aria-hidden="true" />
+                              {/if}
+                              <span>{prepBadge.label}</span>
                             </span>
                           {/if}
                           {#if hasUnknownPageCount(row) && !trimmedRange}
@@ -1741,7 +1784,7 @@
                           type="button"
                           disabled={rowControlsDisabled}
                           aria-label="Reset settings for {row.title}"
-                          onclick={() => handleResetRow(rowIndex)}
+                          onclick={() => handleResetRow(row)}
                           class="lv-press inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
                         >
                           <RotateCcw class="h-3 w-3" />
@@ -1751,7 +1794,7 @@
                           type="button"
                           title="Save these settings as this Asset's default in your Vault"
                           disabled={row.isSavingDefault || rowControlsDisabled || validation.hasError}
-                          onclick={() => void handleSaveRowAsDefault(rowIndex)}
+                          onclick={() => void handleSaveRowAsDefault(row)}
                           class="lv-press inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
                         >
                           <Save class="h-3 w-3" />
@@ -1792,7 +1835,7 @@
                           <span>Print Profile</span>
                           {#if profileEdited}
                             <span
-                              class="rounded bg-amber-100 px-1.5 py-0.2 text-[11px] font-medium text-amber-800"
+                              class="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800"
                             >
                               Edited
                             </span>
@@ -1802,7 +1845,7 @@
                           aria-label="Print Profile for {row.title}"
                           value={row.printProfileId ?? ''}
                           disabled={rowControlsDisabled}
-                          onchange={(e) => applyProfileToRow(rowIndex, e.currentTarget.value)}
+                          onchange={(e) => applyProfileToRow(row, e.currentTarget.value)}
                           class="h-7 w-full rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-800 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 {FOCUS_RING}"
                         >
                           <option value="">Custom</option>
@@ -1890,7 +1933,7 @@
                             >
                               {formatPaperSize(row.settings.paperSize ?? 'a4')}
                             </span>
-                            <span class="mx-1 text-slate-400">·</span>
+                            <span class="mx-1 text-slate-500">·</span>
                             <span
                               class={row.settings.paperSource !== 'auto'
                                 ? 'font-semibold text-amber-800'
@@ -1898,7 +1941,7 @@
                             >
                               {formatPaperSource(row.settings.paperSource ?? 'auto')}
                             </span>
-                            <span class="mx-1 text-slate-400">·</span>
+                            <span class="mx-1 text-slate-500">·</span>
                             <span
                               class={row.settings.duplexMode !== 'oneSided'
                                 ? 'font-semibold text-indigo-700'
@@ -1906,7 +1949,7 @@
                             >
                               {formatDuplexMode(row.settings.duplexMode ?? 'oneSided')}
                             </span>
-                            <span class="mx-1 text-slate-400">·</span>
+                            <span class="mx-1 text-slate-500">·</span>
                             {#if !validation.page.valid}
                               <span class="font-semibold text-rose-700">Invalid pages</span>
                             {:else if trimmedRange}
@@ -1917,7 +1960,7 @@
                               <span class="text-slate-600">All</span>
                             {/if}
                             {#if nonDefaultScaling}
-                              <span class="mx-1 text-slate-400">·</span>
+                              <span class="mx-1 text-slate-500">·</span>
                               <span class="font-semibold text-slate-800">
                                 {formatScalingMode(
                                   row.settings.scalingMode ?? defaultScalingForKind(row.kind)
@@ -2031,7 +2074,7 @@
                               row.settings.pageRange = e.currentTarget.value || null;
                               handleRowMutation(row);
                             }}
-                            class="h-7 w-full rounded-md border px-2 text-xs placeholder:text-slate-400 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 {validation
+                            class="h-7 w-full rounded-md border px-2 text-xs placeholder:text-slate-500 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 {validation
                               .page.valid
                               ? 'border-slate-200 bg-white text-slate-800'
                               : 'border-rose-400 bg-rose-50/50 text-rose-900'} {FOCUS_RING}"
@@ -2065,8 +2108,158 @@
                     {/if}
                   {/if}
                 </div>
-              {/each}
+          {/snippet}
+
+          <section aria-label="Printable Assets" class="space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2.5">
+                {#if !hasAlreadyPreppedRows}
+                  <label class="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all Assets"
+                      checked={allRowsSelected}
+                      indeterminate={someRowsSelected && !allRowsSelected}
+                      disabled={isBusy || selectableRows.length === 0}
+                      onchange={(e) => setAllRowsSelected(e.currentTarget.checked)}
+                      class="h-3.5 w-3.5 rounded border-slate-300 text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
+                    />
+                    <span>Select all</span>
+                  </label>
+                {/if}
+                <h3 class="text-xs font-semibold uppercase tracking-wide text-slate-600 tabular-nums">
+                  Printable Assets ({checkedRows.length}/{rows.length})
+                </h3>
+                {#if hasAlreadyPreppedRows}
+                  <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Batch selection">
+                    {#if needsPrintRows.length > 0}
+                      <button
+                        type="button"
+                        data-testid="print-batch-select-needed-btn"
+                        disabled={isBusy || selectableNeedsPrintRows.length === 0}
+                        onclick={selectNeededRows}
+                        class="lv-press inline-flex min-h-6 items-center rounded-md border border-slate-200 bg-white px-2 py-0.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-45 {FOCUS_RING}"
+                      >
+                        Select needed
+                      </button>
+                    {/if}
+                    <button
+                      type="button"
+                      data-testid="print-batch-select-all-prepped-btn"
+                      disabled={isBusy || selectableRows.length === 0}
+                      onclick={selectAllIncludingPrepped}
+                      class="lv-press inline-flex min-h-6 items-center rounded-md px-2 py-0.5 text-xs font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-45 {FOCUS_RING}"
+                    >
+                      Select all (incl. prepped)
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="print-batch-deselect-all-btn"
+                      disabled={isBusy || !someRowsSelected}
+                      onclick={deselectAllRows}
+                      class="lv-press inline-flex min-h-6 items-center rounded-md px-2 py-0.5 text-xs font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-45 {FOCUS_RING}"
+                    >
+                      Deselect all
+                    </button>
+                  </div>
+                {/if}
+              </div>
+
+              <label class="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  aria-label="Set all Assets to Grayscale"
+                  checked={allRowsGrayscale}
+                  indeterminate={someRowsGrayscale && !allRowsGrayscale}
+                  disabled={isBusy || editableGrayscaleScopeRows.length === 0}
+                  onchange={(e) => setAllRowsGrayscale(e.currentTarget.checked)}
+                  class="h-3.5 w-3.5 rounded border-slate-300 text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
+                />
+                <span>Grayscale{checkedRows.length > 0 && checkedRows.length < rows.length ? ' (selected)' : ''}</span>
+              </label>
             </div>
+
+            {#if showAllPreppedNotice}
+              <div
+                role="status"
+                data-testid="print-batch-all-prepped-notice"
+                class="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900"
+              >
+                <CheckCircle2 class="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
+                <span>
+                  Everything here is already printed, Already Made, or marked No print needed. Check
+                  any Asset below to reprint it.
+                </span>
+              </div>
+            {/if}
+
+            {#if !hasAlreadyPreppedRows}
+              <div class="space-y-2.5">
+                {#each rows as row (row.assetId)}
+                  {@render batchRow(row)}
+                {/each}
+              </div>
+            {:else}
+              {#if needsPrintRows.length > 0}
+                <div data-testid="print-batch-needs-print-section" class="space-y-2">
+                  <h4 class="text-xs font-semibold text-slate-700 tabular-nums">
+                    Needs printing ({needsPrintRows.length})
+                  </h4>
+                  <div class="space-y-2.5">
+                    {#each needsPrintRows as row (row.assetId)}
+                      {@render batchRow(row)}
+                    {/each}
+                  </div>
+                </div>
+              {/if}
+
+              <div
+                data-testid="print-batch-already-prepped-section"
+                data-expanded={alreadyPreppedExpanded ? 'true' : 'false'}
+                class="rounded-xl border border-slate-200/80 bg-slate-50/50"
+              >
+                <button
+                  type="button"
+                  data-testid="print-batch-already-prepped-toggle"
+                  aria-expanded={alreadyPreppedExpanded}
+                  aria-controls="print-batch-already-prepped-list"
+                  onclick={() => (alreadyPreppedExpanded = !alreadyPreppedExpanded)}
+                  class="flex w-full items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-left text-xs font-semibold text-slate-700 transition hover:bg-slate-100/70 {FOCUS_RING}"
+                >
+                  <span class="flex min-w-0 flex-wrap items-center gap-2">
+                    <span class="tabular-nums">
+                      Already prepped / No print needed ({alreadyPreppedRows.length})
+                    </span>
+                    {#if checkedAlreadyPreppedCount > 0}
+                      <span
+                        class="rounded-full bg-slate-200/80 px-2 py-0.5 text-[11px] font-medium text-slate-700 tabular-nums"
+                      >
+                        {checkedAlreadyPreppedCount} selected
+                      </span>
+                    {/if}
+                  </span>
+                  <span class="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-slate-600">
+                    <span>{alreadyPreppedExpanded ? 'Hide' : 'Show'}</span>
+                    {#if alreadyPreppedExpanded}
+                      <ChevronUp class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                    {:else}
+                      <ChevronDown class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                    {/if}
+                  </span>
+                </button>
+
+                {#if alreadyPreppedExpanded}
+                  <div
+                    id="print-batch-already-prepped-list"
+                    class="space-y-2.5 border-t border-slate-200/70 p-3"
+                  >
+                    {#each alreadyPreppedRows as row (row.assetId)}
+                      {@render batchRow(row)}
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+            {/if}
           </section>
         {/if}
 
@@ -2168,7 +2361,7 @@
           <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
             {#if selectedPrinter}
               <span class="font-medium text-slate-800">→ {selectedPrinter.name}</span>
-              <span class="text-slate-400">·</span>
+              <span class="text-slate-500">·</span>
             {/if}
             <span class="tabular-nums" data-testid="total-estimated-sheets">
               ~{totalEstimatedSheets} {totalEstimatedSheets === 1 ? 'sheet' : 'sheets'}

@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { PrinterConfig, PrinterStatus } from '$lib/types';
+import { formatWeekDateRange } from '$lib/utils/timetableDate';
 import App from './App.svelte';
 import { createTestVault } from './test/testVaultHarness';
 
@@ -1436,9 +1437,37 @@ describe('Cubby Batch Printing & Printer Settings', () => {
     await user.click(within(monHeader).getByTestId('print-day-btn'));
     const modal = await screen.findByTestId('print-batch-modal');
 
-    await waitFor(() => {
-      expect(within(modal).getAllByTestId('print-batch-row')).toHaveLength(4);
-    });
+    // F11: Partitioned view — Needs printing (1) visible, Already prepped / No print needed (3) collapsed by default
+    const needsSection = await within(modal).findByTestId('print-batch-needs-print-section');
+    expect(needsSection).toHaveTextContent('Needs printing (1)');
+    expect(within(needsSection).getAllByTestId('print-batch-row')).toHaveLength(1);
+
+    const alreadyPreppedSection = within(modal).getByTestId('print-batch-already-prepped-section');
+    expect(alreadyPreppedSection).toHaveAttribute('data-expanded', 'false');
+    const alreadyPreppedToggle = within(alreadyPreppedSection).getByTestId(
+      'print-batch-already-prepped-toggle'
+    );
+    expect(alreadyPreppedToggle).toHaveTextContent('Already prepped / No print needed (3)');
+    expect(alreadyPreppedToggle).toHaveTextContent('Show');
+    expect(within(modal).queryByTestId('print-batch-all-prepped-notice')).not.toBeInTheDocument();
+
+    // F11: Deselect all -> Print (0); Select needed checks ONLY Needs Print Sheet (never prepped rows)
+    await user.click(within(modal).getByTestId('print-batch-deselect-all-btn'));
+    expect(within(modal).getByRole('button', { name: /print \(0\)/i })).toBeDisabled();
+    expect(within(modal).queryByTestId('print-batch-all-prepped-notice')).not.toBeInTheDocument();
+
+    await user.click(within(modal).getByTestId('print-batch-select-needed-btn'));
+    expect(within(modal).getByRole('button', { name: /print \(1\)/i })).toBeEnabled();
+    expect(alreadyPreppedSection).toHaveAttribute('data-expanded', 'false');
+
+    // F11: Select all (incl. prepped) checks all 4 and expands the prepped section; Select needed returns to 1
+    await user.click(within(modal).getByTestId('print-batch-select-all-prepped-btn'));
+    expect(within(modal).getByRole('button', { name: /print \(4\)/i })).toBeEnabled();
+    expect(alreadyPreppedSection).toHaveAttribute('data-expanded', 'true');
+    expect(within(modal).getAllByTestId('print-batch-row')).toHaveLength(4);
+
+    await user.click(within(modal).getByTestId('print-batch-select-needed-btn'));
+    expect(within(modal).getByRole('button', { name: /print \(1\)/i })).toBeEnabled();
 
     const rowById = (assetId: string) =>
       within(modal)
@@ -1456,16 +1485,19 @@ describe('Cubby Batch Printing & Printer Settings', () => {
         name: /include already printed sheet/i,
       })
     ).not.toBeChecked();
-    expect(within(rowById(ctx.assets.printed.id)).getByTestId('row-prep-status-badge')).toHaveTextContent(
-      'Already printed'
-    );
+    const printedBadge = within(rowById(ctx.assets.printed.id)).getByTestId('row-prep-status-badge');
+    expect(printedBadge).toHaveTextContent('Already printed');
+    expect(printedBadge.className).toContain('bg-emerald-50');
+    expect(printedBadge.querySelector('svg')).not.toBeNull();
 
     expect(
       within(rowById(ctx.assets.made.id)).getByRole('checkbox', { name: /include already made cards/i })
     ).not.toBeChecked();
-    expect(within(rowById(ctx.assets.made.id)).getByTestId('row-prep-status-badge')).toHaveTextContent(
-      'Already made'
-    );
+    const madeBadge = within(rowById(ctx.assets.made.id)).getByTestId('row-prep-status-badge');
+    expect(madeBadge).toHaveTextContent('Already Made');
+    expect(madeBadge.className).toContain('bg-sky-50');
+    expect(madeBadge.className).not.toContain('bg-emerald-50');
+    expect(madeBadge.querySelector('svg')).not.toBeNull();
 
     expect(
       within(rowById(ctx.assets.slides.id)).getByRole('checkbox', { name: /include screen slides/i })
@@ -1589,9 +1621,17 @@ describe('Cubby Batch Printing & Printer Settings', () => {
 
     const modal = await screen.findByTestId('print-batch-modal');
     await waitFor(() => {
-      expect(within(modal).getAllByTestId('print-batch-row')).toHaveLength(3);
+      expect(within(modal).getAllByTestId('print-batch-row')).toHaveLength(2);
     });
-    expect(modal).toHaveTextContent(`Week of ${week.weekStartDate}`);
+    const preppedSection = within(modal).getByTestId('print-batch-already-prepped-section');
+    expect(preppedSection).toHaveAttribute('data-expanded', 'false');
+    expect(preppedSection).toHaveTextContent('Already prepped / No print needed (1)');
+    await user.click(within(preppedSection).getByTestId('print-batch-already-prepped-toggle'));
+    expect(within(modal).getAllByTestId('print-batch-row')).toHaveLength(3);
+    expect(within(modal).getByTestId('print-batch-week-range')).toHaveTextContent(
+      `Week of ${formatWeekDateRange(week.weekStartDate)}`
+    );
+    expect(modal).not.toHaveTextContent(week.weekStartDate);
 
     // Number Cards (Already Made) starts unchecked; Count Sheet 1 & 2 start checked
     await user.click(within(modal).getByRole('button', { name: /print \(2\)/i }));
@@ -1615,5 +1655,113 @@ describe('Cubby Batch Printing & Printer Settings', () => {
     });
     expect(checklist.isWeekReady).toBe(true);
     expect(checklist.remainingPrintCount).toBe(0);
+  });
+
+  it('auto-expands Already prepped section and shows Ready-day reprint notice when 0 items need printing (F11)', async () => {
+    const user = userEvent.setup();
+    const ctx = await createTestVault({
+      vaultName: 'PrintBatchReadyDayF11Vault',
+      seed: {
+        fileAssets: [
+          { key: 'printed', filename: 'printed.pdf', title: 'Printed Worksheet' },
+          { key: 'made', filename: 'made.pdf', title: 'Classroom Cards' },
+        ],
+      },
+    });
+    ctx.shell.setPrinters([
+      {
+        ...SCHOOL_PRINTER,
+        id: 'ready-day-printer',
+        name: 'Hallway Printer',
+        driverDialect: 'genericCups',
+        macosPresetName: null,
+        ippUri: null,
+      },
+    ]);
+
+    await ctx.vault.mutate({
+      op: 'updateAssetPrepConfig',
+      input: { assetId: ctx.assets.made.id, alreadyMade: true },
+    });
+    await ctx.vault.mutate({
+      op: 'saveScheduleTemplate',
+      input: {
+        activeWeekdays: [1, 2, 3, 4, 5],
+        rows: [{ startTime: '09:00', endTime: '10:00', defaultLabel: 'Morning', slots: [] }],
+      },
+    });
+
+    const snap = await ctx.vault.query({
+      op: 'getVaultSnapshot',
+      input: { navSelection: { kind: 'timetable' } },
+    });
+    const week = snap.timetable!.week;
+    const rowId = week.rows[0].id;
+
+    for (const assetId of [ctx.assets.printed.id, ctx.assets.made.id]) {
+      await ctx.vault.mutate({
+        op: 'addTimetableSlotItem',
+        input: {
+          weekStartDate: week.weekStartDate,
+          weekRowId: rowId,
+          weekday: 1,
+          itemKind: 'asset',
+          itemId: assetId,
+        },
+      });
+    }
+    await ctx.vault.mutate({
+      op: 'setWeekAssetPrepStep',
+      input: {
+        weekStartDate: week.weekStartDate,
+        assetId: ctx.assets.printed.id,
+        step: 'print',
+        completed: true,
+      },
+    });
+
+    render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
+
+    await user.click(await screen.findByRole('button', { name: /^timetable$/i }));
+    const monHeader = await waitFor(() => {
+      const el = screen
+        .getAllByTestId('timetable-day-header')
+        .find((h) => h.getAttribute('data-weekday') === '1');
+      expect(el).toBeDefined();
+      return el!;
+    });
+
+    // F23 quiet reprint icon button opens Print Batch for Ready Monday
+    const reprintBtn = within(monHeader).getByTestId('print-day-btn');
+    expect(reprintBtn).toHaveAttribute('data-print-state', 'reprint');
+    expect(reprintBtn).toHaveAttribute('aria-label', 'Reprint Monday');
+    await user.click(reprintBtn);
+
+    const modal = await screen.findByTestId('print-batch-modal');
+    const allPreppedNotice = await within(modal).findByTestId('print-batch-all-prepped-notice');
+    expect(allPreppedNotice).toHaveTextContent(
+      'Everything here is already printed, Already Made, or marked No print needed. Check any Asset below to reprint it.'
+    );
+    expect(within(modal).queryByTestId('print-batch-needs-print-section')).not.toBeInTheDocument();
+    expect(within(modal).queryByTestId('print-batch-select-needed-btn')).not.toBeInTheDocument();
+
+    // Auto-expanded when 0 needed so reprinting is immediately accessible
+    const preppedSection = within(modal).getByTestId('print-batch-already-prepped-section');
+    expect(preppedSection).toHaveAttribute('data-expanded', 'true');
+    expect(within(preppedSection).getAllByTestId('print-batch-row')).toHaveLength(2);
+    expect(within(modal).getByRole('button', { name: /print \(0\)/i })).toBeDisabled();
+
+    // Checking a row to reprint hides the all-prepped notice and enables Print (1)
+    const printedCheckbox = within(preppedSection).getByRole('checkbox', {
+      name: /include printed worksheet/i,
+    });
+    await user.click(printedCheckbox);
+    expect(within(modal).queryByTestId('print-batch-all-prepped-notice')).not.toBeInTheDocument();
+    expect(within(modal).getByRole('button', { name: /print \(1\)/i })).toBeEnabled();
+
+    // Unchecking returns to the calm all-prepped notice
+    await user.click(printedCheckbox);
+    expect(within(modal).getByTestId('print-batch-all-prepped-notice')).toBeInTheDocument();
+    expect(within(modal).getByRole('button', { name: /print \(0\)/i })).toBeDisabled();
   });
 });

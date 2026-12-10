@@ -75,9 +75,13 @@ export function isVisualAssetKind(kind: AssetKind): boolean {
   return kind === 'image' || kind === 'pdf' || kind === 'office';
 }
 
-export function getOfficeFormatMeta(
-  asset: Pick<Asset, 'kind' | 'filename' | 'mimeType'>
-): OfficeFormatMeta | null {
+export interface AssetFormatInput {
+  kind: AssetKind;
+  filename?: string | null;
+  mimeType?: string | null;
+}
+
+export function getOfficeFormatMeta(asset: AssetFormatInput): OfficeFormatMeta | null {
   if (asset.kind !== 'office') {
     return null;
   }
@@ -90,7 +94,8 @@ export function getOfficeFormatMeta(
       return byExt;
     }
   }
-  const byMime = OFFICE_FORMAT_BY_MIME[asset.mimeType.toLowerCase()];
+  const mime = (asset.mimeType ?? '').toLowerCase();
+  const byMime = OFFICE_FORMAT_BY_MIME[mime];
   if (byMime) {
     return byMime;
   }
@@ -98,6 +103,7 @@ export function getOfficeFormatMeta(
 }
 
 export interface FormatAssetKindLabelOptions {
+  imageLabel?: string;
   textLabel?: string;
   otherLabel?: string;
 }
@@ -126,10 +132,10 @@ export function formatAssetKindLabel(
   kind: AssetKind,
   options: FormatAssetKindLabelOptions = {}
 ): string {
-  const { textLabel = 'Text', otherLabel = 'File' } = options;
+  const { imageLabel = 'Image', textLabel = 'Text', otherLabel = 'File' } = options;
   switch (kind) {
     case 'image':
-      return 'Image';
+      return imageLabel;
     case 'pdf':
       return 'PDF';
     case 'office':
@@ -144,7 +150,7 @@ export function formatAssetKindLabel(
 }
 
 export function formatAssetBadgeLabel(
-  asset: Pick<Asset, 'kind' | 'filename' | 'mimeType'>,
+  asset: AssetFormatInput,
   options: FormatAssetKindLabelOptions = {}
 ): string {
   const officeMeta = getOfficeFormatMeta(asset);

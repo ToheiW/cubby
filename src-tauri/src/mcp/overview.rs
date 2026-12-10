@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::mcp::printing::PRINTING_TOOL_NAMES;
 use crate::mcp::protocol::{
     JsonRpcError, ResourceContents, ResourceDefinition, ToolAnnotations, ToolCallResult,
     ToolDefinition,
@@ -34,10 +35,12 @@ pub struct VaultOverview {
     pub lesson_count: usize,
     pub asset_count: usize,
     pub inbox_count: usize,
+    pub print_profile_count: usize,
     pub themes: Vec<OverviewTheme>,
     pub tags: Vec<OverviewTag>,
     pub timetable: TimetableOverviewSummary,
     pub timetable_read_tools: Vec<String>,
+    pub printing_tools: Vec<String>,
 }
 
 pub fn build_vault_overview(vault: &Vault) -> Result<VaultOverview, VaultError> {
@@ -61,6 +64,7 @@ pub fn build_vault_overview(vault: &Vault) -> Result<VaultOverview, VaultError> 
         })
         .collect();
     let timetable = vault.get_timetable_overview_summary()?;
+    let print_profile_count = vault.list_print_profiles()?.len();
 
     Ok(VaultOverview {
         name: info.name,
@@ -68,10 +72,15 @@ pub fn build_vault_overview(vault: &Vault) -> Result<VaultOverview, VaultError> 
         lesson_count: info.lesson_count,
         asset_count: info.asset_count,
         inbox_count: info.inbox_count,
+        print_profile_count,
         themes,
         tags,
         timetable,
         timetable_read_tools: TIMETABLE_READ_TOOL_NAMES
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect(),
+        printing_tools: PRINTING_TOOL_NAMES
             .iter()
             .map(|name| (*name).to_string())
             .collect(),
@@ -82,7 +91,7 @@ pub fn resource_definitions() -> Vec<ResourceDefinition> {
     vec![ResourceDefinition {
         uri: VAULT_OVERVIEW_URI.to_string(),
         name: "Vault Overview".to_string(),
-        description: "Summary of the active Vault including name, Theme/Lesson/Asset/Inbox counts, all Themes, all Tags, and a lightweight Timetable summary.".to_string(),
+        description: "Summary of the active Vault including name, Theme/Lesson/Asset/Inbox/Print Profile counts, all Themes, all Tags, a lightweight Timetable summary, and available Timetable and Printing tool names.".to_string(),
         mime_type: "application/json".to_string(),
     }]
 }
@@ -111,7 +120,7 @@ pub fn read_resource(vault: &Vault, uri: &str) -> Option<Result<ResourceContents
 pub fn overview_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "get_vault_overview".to_string(),
-        description: "Return the active Vault overview: Vault name, item counts (Themes, Lessons, Assets, Inbox), all Themes (id, name, icon, color), all Tags (id, name), and a lightweight Timetable summary (currentWeekStartDate, plannedWeekCount, hasScheduleTemplate). This overview does NOT include individual Timetable Slots—call get_timetable_week to read a week's daily Slots, times, labels, notes, and scheduled Lessons/Assets/Asset Groups, get_schedule_template to read the default weekly Slot template, or list_timetable_weeks to browse planned weeks.".to_string(),
+        description: "Return the active Vault overview: Vault name, item counts (Themes, Lessons, Assets, Inbox, Print Profiles), all Themes (id, name, icon, color), all Tags (id, name), a lightweight Timetable summary (currentWeekStartDate, plannedWeekCount, hasScheduleTemplate), and available Timetable and Printing tool names (printer_status, list_print_profiles, plan_timetable_day_print, plan_timetable_week_print, plan_file_print_batch, submit_print_batch). This overview does NOT include individual Timetable Slots—call get_timetable_week to read a week's daily Slots, times, labels, notes, and scheduled Lessons/Assets/Asset Groups, get_schedule_template to read the default weekly Slot template, or list_timetable_weeks to browse planned weeks.".to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {},

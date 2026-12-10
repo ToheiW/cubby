@@ -46,7 +46,7 @@ pub fn call_tool(vault: &mut Vault, name: &str, arguments: Value) -> Option<Tool
 fn get_weekly_prep_checklist_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "get_weekly_prep_checklist".to_string(),
-        description: "Read the Weekly Prep Checklist for a Timetable Week. Deduplicates printable Assets (PDF, Office, Image) across active non-Day-Off Slots (expanding Lessons and Asset Groups) and the Unscheduled Tray, showing per-Asset Prep Steps (Print, Laminate, Cut, or custom steps), Already Made status, per-day readiness summaries, and week-wide remaining print/prep counts. Defaults to the current local week when week_date is omitted.".to_string(),
+        description: "Read the Weekly Prep Checklist for a Timetable Week. Deduplicates printable Assets (PDF, Office, Image) across active non-Day-Off Slots (expanding Lessons and Asset Groups) and the Unscheduled Tray, showing per-Asset Prep Steps (Print, Laminate, Cut, or custom steps), Already Made status, per-day readiness summaries, and week-wide remaining print/prep counts. Defaults to the current local week when week_date is omitted. To physically print remaining items from this checklist, use plan_timetable_week_print or plan_timetable_day_print followed by submit_print_batch.".to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {

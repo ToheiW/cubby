@@ -405,6 +405,18 @@ mod tests {
         assert_eq!(resource_overview["lessonCount"], 1);
         assert_eq!(resource_overview["assetCount"], 1);
         assert_eq!(resource_overview["inboxCount"], 1);
+        assert_eq!(resource_overview["printProfileCount"], 0);
+        assert_eq!(
+            resource_overview["printingTools"],
+            json!([
+                "printer_status",
+                "list_print_profiles",
+                "plan_timetable_day_print",
+                "plan_timetable_week_print",
+                "plan_file_print_batch",
+                "submit_print_batch"
+            ])
+        );
         assert_eq!(
             resource_overview["themes"],
             json!([{

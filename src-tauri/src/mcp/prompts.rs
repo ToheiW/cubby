@@ -8,6 +8,7 @@ use crate::vault::Vault;
 pub const TRIAGE_INBOX_PROMPT: &str = "triage-inbox";
 pub const SAVE_TO_VAULT_PROMPT: &str = "save-to-vault";
 pub const PLAN_WEEK_PROMPT: &str = "plan-week";
+pub const PRINT_BATCH_PROMPT: &str = "print-batch";
 
 pub fn list_prompts() -> Vec<PromptDefinition> {
     vec![
@@ -47,6 +48,15 @@ pub fn list_prompts() -> Vec<PromptDefinition> {
                     required: false,
                 },
             ],
+        },
+        PromptDefinition {
+            name: PRINT_BATCH_PROMPT.to_string(),
+            description: "Plan and physically print a Timetable day, a Timetable Week, specific Vault Assets, or local files via CUPS: check printer_status and list_print_profiles, build a read-only print plan first, review files/settings/sheet counts/warnings with the teacher, and only call submit_print_batch after explicit confirmation.".to_string(),
+            arguments: vec![PromptArgument {
+                name: "target".to_string(),
+                description: "Optional description of what to print (e.g. a date like '2026-12-10', 'this week', an Asset title/ID, or local file paths).".to_string(),
+                required: false,
+            }],
         },
     ]
 }
@@ -175,11 +185,39 @@ pub fn get_prompt(
    - Use `manage_timetable_week` if the teacher asks to set a week note, mark or clear Days Off, toggle an extra day, tweak week-only rows, or sync with the Schedule Template.\n\
 5. Search existing Lessons, Assets, and Asset Groups in the Vault first using `search_vault` (and `get_lesson` / `get_asset` for details) before creating any new Lessons or Assets.\n\
 6. Schedule items efficiently in a single atomic batch with `schedule_timetable_items` across target Slots and the Unscheduled Tray (using flexible weekday names or ISO 1–7 integers and explicit `week_row_id` values), and use `update_timetable_slot` for any Slot notes, label overrides, time overrides, or `noPlanNeeded` overrides.\n\
-7. Finish by calling `get_timetable_week` with `include_prep_summary: true` (and `get_weekly_prep_checklist` if you want to focus on remaining Prep Steps) and present a concise summary of the planned Timetable Week, the weekly Prep Checklist readiness (remaining Print/Laminate/Cut/custom Prep Steps vs Already Made items), the weekly Prop checklist (`propsByLesson` and `deduplicatedProps`), any `missingAssets` warnings, excluded inactive items, and the Bundle size estimate."
+7. Finish by calling `get_timetable_week` with `include_prep_summary: true` (and `get_weekly_prep_checklist` if you want to focus on remaining Prep Steps) and present a concise summary of the planned Timetable Week, the weekly Prep Checklist readiness (remaining Print/Laminate/Cut/custom Prep Steps vs Already Made items), the weekly Prop checklist (`propsByLesson` and `deduplicatedProps`), any `missingAssets` warnings, excluded inactive items, and the Bundle size estimate. If the teacher wants to print the remaining printable Assets, plan first with `plan_timetable_week_print` or `plan_timetable_day_print` and only call `submit_print_batch` after explicit confirmation."
             );
 
             Ok(GetPromptResult {
                 description: "Workflow prompt for planning a Timetable Week using existing Vault materials and producing a weekly Prop checklist.".to_string(),
+                messages: vec![PromptMessage {
+                    role: "user".to_string(),
+                    content: PromptContent::Text { text },
+                }],
+            })
+        }
+        PRINT_BATCH_PROMPT => {
+            let target = optional_string_arg(&arguments, "target")?;
+            let target_line = target
+                .map(|t| format!("\nPrint target requested by the teacher: {t}\n"))
+                .unwrap_or_default();
+
+            let text = format!(
+                "Plan and submit a print batch for the Vault \"{vault_name}\" following these exact two-step safety rules:\n\
+{target_line}\n\
+1. Check printer readiness with `printer_status` and inspect saved Vault Print Profiles with `list_print_profiles` when selecting or overriding print settings.\n\
+2. Always run a read-only planning step first using the right planning tool:\n\
+   - A specific Timetable day: `plan_timetable_day_print` (pass `date` or `week_start_date` + `weekday`).\n\
+   - A whole Timetable Week (and optional Unscheduled Tray): `plan_timetable_week_print`.\n\
+   - Specific Vault Assets (by `asset_id`) and/or local files (by `file_path`): `plan_file_print_batch` (optionally pass `week_date` so submitted Vault Assets auto-mark their weekly 'print' Prep Step done).\n\
+   - Note: `alreadyPrinted`, Already Made, and `noPrintNeeded` Assets are excluded by default (`alreadyPreppedExcluded`) unless `include_already_prepped: true` is passed for intentional reprinting.\n\
+3. Present the resolved plan clearly to the teacher: target printer, each item's label and print settings (paper size, tray, copies, color, duplex), total estimated sheets, any excluded already-prepped items, any skipped items, and any IPP preflight warnings/errors or safety-cap violations.\n\
+4. Wait for explicit teacher confirmation before printing. Never call `submit_print_batch` without confirmation.\n\
+5. Once confirmed, call `submit_print_batch` with the single-use `plan_token` (only pass `force: true` if the teacher explicitly agrees to override a blocking IPP preflight error). Report the submitted/failed counts, any automatically marked 'print' Prep Steps, and any `retry_plan_token` if a CUPS error halted the batch."
+            );
+
+            Ok(GetPromptResult {
+                description: "Workflow prompt for safely planning and submitting physical print batches via CUPS.".to_string(),
                 messages: vec![PromptMessage {
                     role: "user".to_string(),
                     content: PromptContent::Text { text },
@@ -247,7 +285,10 @@ mod tests {
             .map(|p| p["name"].as_str().expect("prompt name"))
             .collect();
 
-        assert_eq!(names, vec!["triage-inbox", "save-to-vault", "plan-week"]);
+        assert_eq!(
+            names,
+            vec!["triage-inbox", "save-to-vault", "plan-week", "print-batch"]
+        );
         for prompt in prompts {
             assert!(
                 !prompt["description"].as_str().unwrap_or("").trim().is_empty(),
@@ -523,5 +564,62 @@ mod tests {
 
         // Non-string argument returns invalid_params
         assert_eq!(responses[2]["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn prompts_get_print_batch_guides_two_step_print_workflow() {
+        let temp = TempDir::new().expect("tempdir");
+        let vault = Vault::create(&temp.path().join("PrintPromptVault")).expect("create vault");
+
+        let responses = run_mcp(
+            vault,
+            &[
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "prompts/get",
+                    "params": { "name": "print-batch" }
+                }),
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "prompts/get",
+                    "params": {
+                        "name": "print-batch",
+                        "arguments": { "target": "Thursday worksheets" }
+                    }
+                }),
+            ],
+        );
+
+        assert!(responses[0].get("error").is_none());
+        let text = responses[0]["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .expect("prompt text");
+        let registered_tools: HashSet<String> =
+            list_tools().into_iter().map(|t| t.name).collect();
+
+        for required_tool in [
+            "printer_status",
+            "list_print_profiles",
+            "plan_timetable_day_print",
+            "plan_timetable_week_print",
+            "plan_file_print_batch",
+            "submit_print_batch",
+        ] {
+            assert!(
+                registered_tools.contains(required_tool),
+                "expected {required_tool} to be registered"
+            );
+            assert!(
+                text.contains(required_tool),
+                "print-batch prompt must reference {required_tool}"
+            );
+        }
+
+        let guided_text = responses[1]["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .expect("guided text");
+        assert!(guided_text.contains("Thursday worksheets"));
     }
 }

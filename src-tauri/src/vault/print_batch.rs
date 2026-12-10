@@ -12,7 +12,7 @@ use crate::vault::timetable::{
 };
 use crate::vault::{Asset, AssetKind, Vault, VaultError};
 
-/// Query input for resolving a Vault print batch from a Timetable week, Timetable day, Lesson, Asset Group, or Asset.
+/// Query input for resolving a Vault print batch from a Timetable week, Timetable day, Timetable Unscheduled Tray, Lesson, Asset Group, or Asset.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(
     tag = "kind",
@@ -40,6 +40,12 @@ pub enum ResolvePrintBatchInput {
         #[serde(default)]
         #[specta(optional)]
         date: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    TimetableUnscheduled {
+        #[serde(default)]
+        #[specta(optional)]
+        week_start_date: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     Lesson {
@@ -616,6 +622,76 @@ impl Vault {
         })
     }
 
+    /// Resolves only the Unscheduled Tray of a Timetable Week into a deduplicated print batch.
+    ///
+    /// Preserves tray ordering, expands Lessons and Asset Groups, deduplicates Assets,
+    /// and annotates each printable item with its per-week Prep Checklist state.
+    pub fn resolve_timetable_unscheduled_print_batch(
+        &self,
+        week_start_date: Option<&str>,
+    ) -> Result<ResolvedVaultPrintBatch, VaultError> {
+        let monday = resolve_week_start_date(week_start_date)?;
+        let week_start_iso = format_iso_date(monday);
+        let week = self.get_timetable_week(&week_start_iso)?;
+
+        let mut lesson_ids = Vec::new();
+        let mut seen_lesson_ids = HashSet::new();
+        for item in &week.unscheduled_items {
+            if let TimetableItemTarget::Lesson { lesson, .. } = &item.target {
+                if seen_lesson_ids.insert(lesson.id.clone()) {
+                    lesson_ids.push(lesson.id.clone());
+                }
+            }
+        }
+
+        let loaded_lessons = self.get_lessons_batch(&lesson_ids, false)?;
+        let lessons_by_id: HashMap<&str, _> = loaded_lessons
+            .iter()
+            .map(|detail| (detail.summary.id.as_str(), detail))
+            .collect();
+
+        let mut collector = DeduplicatedAssetCollector::new();
+        for item in &week.unscheduled_items {
+            match &item.target {
+                TimetableItemTarget::Lesson { lesson, .. } => {
+                    if let Some(detail) = lessons_by_id.get(lesson.id.as_str()) {
+                        for asset in &detail.assets {
+                            collector.push(asset, None);
+                        }
+                        for group in &detail.asset_groups {
+                            for asset in &group.assets {
+                                collector.push(asset, None);
+                            }
+                        }
+                    }
+                }
+                TimetableItemTarget::AssetGroup { group } => {
+                    for asset in &group.assets {
+                        collector.push(asset, None);
+                    }
+                }
+                TimetableItemTarget::Asset { asset } => {
+                    collector.push(asset, None);
+                }
+            }
+        }
+
+        let week_prep_map = self.load_week_asset_prep_map(&week_start_iso)?;
+        let (printable_items, skipped_items) = collector.finish(self, Some(&week_prep_map));
+
+        Ok(ResolvedVaultPrintBatch {
+            title: "Unscheduled Tray".to_string(),
+            week_start_date: Some(week_start_iso),
+            weekday: None,
+            day_name: None,
+            date: None,
+            is_day_off: false,
+            day_off_reason: None,
+            printable_items,
+            skipped_items,
+        })
+    }
+
     fn load_optional_week_prep(
         &self,
         week_start_date: Option<&str>,
@@ -773,6 +849,9 @@ impl Vault {
                             .to_string(),
                     ))
                 }
+            }
+            ResolvePrintBatchInput::TimetableUnscheduled { week_start_date } => {
+                self.resolve_timetable_unscheduled_print_batch(week_start_date.as_deref())
             }
             ResolvePrintBatchInput::Lesson {
                 lesson_id,
@@ -1289,5 +1368,42 @@ mod tests {
             PrepPrintState::NeedsPrint
         );
         assert!(lesson_no_week.printable_items[1].default_checked);
+
+        // 4. TimetableUnscheduled resolves ONLY Unscheduled Tray items with week prep state
+        let tray_batch = vault
+            .resolve_print_batch(ResolvePrintBatchInput::TimetableUnscheduled {
+                week_start_date: Some("2026-03-11".to_string()),
+            })
+            .expect("resolve unscheduled tray batch");
+        assert_eq!(tray_batch.title, "Unscheduled Tray");
+        assert_eq!(tray_batch.week_start_date.as_deref(), Some("2026-03-09"));
+        assert!(!tray_batch.is_day_off);
+        assert_eq!(tray_batch.printable_items.len(), 1);
+        assert_eq!(tray_batch.printable_items[0].asset_id, a_tray.id);
+        assert_eq!(
+            tray_batch.printable_items[0].prep_print_state,
+            PrepPrintState::NeedsPrint
+        );
+        assert!(tray_batch.printable_items[0].default_checked);
+
+        // Marking the tray asset printed flips it to AlreadyPrinted on re-resolve
+        vault
+            .set_week_asset_prep_step(SetWeekAssetPrepStepInput {
+                week_start_date: week_start.to_string(),
+                asset_id: a_tray.id.clone(),
+                step: "print".to_string(),
+                completed: true,
+            })
+            .unwrap();
+        let tray_batch_after = vault
+            .resolve_print_batch(ResolvePrintBatchInput::TimetableUnscheduled {
+                week_start_date: Some(week_start.to_string()),
+            })
+            .expect("resolve unscheduled tray batch after print");
+        assert_eq!(
+            tray_batch_after.printable_items[0].prep_print_state,
+            PrepPrintState::AlreadyPrinted
+        );
+        assert!(!tray_batch_after.printable_items[0].default_checked);
     }
 }

@@ -85,6 +85,7 @@ export type {
   SetTimetableDayOffInput,
   SetTimetableWeekNoteInput,
   SetWeekAssetPrepStepInput,
+  SetWeekAssetPrepStepsBatchInput,
   SkippedBatchItem,
   SkippedItemKind,
   SkippedPrintBatchItem,
@@ -120,6 +121,7 @@ export type {
   VaultInfo,
   VaultSnapshot,
   VaultSnapshotInput,
+  WeekAssetPrepStepUpdate,
 } from '$lib/bindings';
 
 /** Alias retained for UI components referencing `ListAssetsOptions`. */

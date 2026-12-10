@@ -185,11 +185,10 @@ sign_and_register_app() {
   local app_name="$1"
   local bundle_path="$2"
   shift 2
-  local extra_bins=("$@")
 
   echo "==> Ad-hoc signing ${app_name}.app and refreshing LaunchServices..."
   run_install_cmd "$bundle_path" xattr -cr "$bundle_path" 2>/dev/null || true
-  for bin_path in "${extra_bins[@]}"; do
+  for bin_path in "$@"; do
     run_install_cmd "$bin_path" codesign --force --sign - "$bin_path"
   done
   run_install_cmd "$bundle_path" codesign --force --deep --sign - "$bundle_path"

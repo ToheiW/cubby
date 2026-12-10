@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import {
     AlertCircle,
     AlertTriangle,
@@ -116,6 +116,40 @@
       lastAssetId = asset.id;
       deleteDialogOpen = false;
     }
+  });
+
+  // Scroll directly to a requested section (e.g. Prep Steps opened from TimetablePrepDrawer)
+  $effect(() => {
+    const targetSection = inspector.pendingScrollSection;
+    const currentAssetId = asset.id;
+    const container = drawerEl;
+    if (!targetSection || !currentAssetId || !container) {
+      return;
+    }
+    let cancelled = false;
+    void tick().then(() => {
+      if (cancelled) {
+        return;
+      }
+      const sectionEl = container.querySelector<HTMLElement>(
+        `[data-section="${targetSection}"]`
+      );
+      inspector.clearPendingScrollSection();
+      if (!sectionEl || typeof sectionEl.scrollIntoView !== 'function') {
+        return;
+      }
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      sectionEl.scrollIntoView({
+        behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        block: 'nearest',
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
   });
 
   // Synchronize or close the native Quick Look panel when the inspected Asset changes

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Archive, Plus } from 'lucide-svelte';
+  import { Archive, Check, Plus } from 'lucide-svelte';
   import type {
     PrepChecklistAssetItem,
     PrepChecklistPlacedItemSummary,
@@ -10,6 +10,7 @@
     TimetablePlacedItem,
     TimetablePlacementDestination,
   } from '$lib/types';
+  import { formatRemainingPrepCounts } from '$lib/utils/prepDisplay';
   import {
     UNSCHEDULED_ZONE_KEY,
     type TimetableDndController,
@@ -26,7 +27,12 @@
     availableSlots?: TimetableSlotOption[];
     prepPlacedItemById?: ReadonlyMap<string, PrepChecklistPlacedItemSummary>;
     prepAssetsById?: ReadonlyMap<string, PrepChecklistAssetItem>;
+    remainingUnscheduledPrintCount?: number;
+    remainingUnscheduledOtherPrepCount?: number;
+    remainingUnscheduledTotalCount?: number;
+    unscheduledTotalAssets?: number;
     onOpenPrepItem?: (summary: PrepChecklistPlacedItemSummary) => void;
+    onOpenPrepUnscheduled?: () => void;
     onOpenPicker: () => void;
     onClosePicker: () => void;
     onAddItem: (itemKind: TimetableItemKind, itemId: string) => Promise<boolean>;
@@ -49,7 +55,12 @@
     availableSlots = [],
     prepPlacedItemById = new Map<string, PrepChecklistPlacedItemSummary>(),
     prepAssetsById = new Map<string, PrepChecklistAssetItem>(),
+    remainingUnscheduledPrintCount = 0,
+    remainingUnscheduledOtherPrepCount = 0,
+    remainingUnscheduledTotalCount = 0,
+    unscheduledTotalAssets = 0,
     onOpenPrepItem,
+    onOpenPrepUnscheduled,
     onOpenPicker,
     onClosePicker,
     onAddItem,
@@ -61,6 +72,20 @@
 
   const trayDestination: TimetablePlacementDestination = { kind: 'unscheduled' };
   const isDropOver = $derived(dnd.isZoneOver(UNSCHEDULED_ZONE_KEY));
+  const unscheduledPrepPill = $derived.by(() => {
+    if (unscheduledTotalAssets <= 0) {
+      return null;
+    }
+    if (remainingUnscheduledTotalCount === 0) {
+      return { label: 'Ready', isReady: true };
+    }
+    const label =
+      formatRemainingPrepCounts(
+        remainingUnscheduledPrintCount,
+        remainingUnscheduledOtherPrepCount
+      ) || `${remainingUnscheduledTotalCount} to prep`;
+    return { label, isReady: false };
+  });
 </script>
 
 <section
@@ -82,13 +107,32 @@
         <Archive class="h-3.5 w-3.5" aria-hidden="true" />
       </span>
       <div class="min-w-0">
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <h2 class="text-xs font-semibold text-slate-900">Unscheduled Tray</h2>
           <span
             class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-slate-600"
           >
             {items.length}
           </span>
+          {#if unscheduledPrepPill}
+            <button
+              type="button"
+              data-testid="unscheduled-prep-pill"
+              data-prep-ready={unscheduledPrepPill.isReady ? 'true' : 'false'}
+              title="Open Prep Checklist for Unscheduled Tray"
+              onclick={() => onOpenPrepUnscheduled?.()}
+              class="inline-flex min-h-6 w-fit max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {unscheduledPrepPill.isReady
+                ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80 hover:bg-emerald-100'
+                : 'bg-amber-50 text-amber-800 ring-1 ring-amber-200/90 hover:bg-amber-100'}"
+            >
+              {#if unscheduledPrepPill.isReady}
+                <Check class="h-3 w-3 shrink-0" aria-hidden="true" />
+              {:else}
+                <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" aria-hidden="true"></span>
+              {/if}
+              <span class="truncate">{unscheduledPrepPill.label}</span>
+            </button>
+          {/if}
         </div>
         <p class="text-xs text-slate-600">
           Backup Lessons, Assets, and Asset Groups for this week — included automatically when you

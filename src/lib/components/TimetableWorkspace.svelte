@@ -90,9 +90,93 @@
   let addRowPopoverOpen = $state(false);
   let copyConfirmOpen = $state(false);
   let weekJumpOpen = $state(false);
+  let propsPopoverOpen = $state(false);
   let liveAnnouncement = $state('');
   let announceSeq = 0;
   let dismissedTemplateBannerKeys = $state<Record<string, true>>({});
+  let prepDrawerTriggerEl: HTMLElement | null = null;
+  let prepDrawerRef = $state<{
+    focusDrawer: () => void;
+    dismissActiveSubmode: () => boolean;
+  } | null>(null);
+
+  function capturePrepDrawerTrigger(explicitEl?: HTMLElement | null) {
+    const active =
+      typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const candidate = explicitEl ?? active;
+    if (!candidate) {
+      return;
+    }
+    const drawerEl =
+      typeof document !== 'undefined' ? document.getElementById('timetable-prep-drawer') : null;
+    if (drawerEl && drawerEl.contains(candidate)) {
+      return;
+    }
+    prepDrawerTriggerEl = candidate;
+  }
+
+  function openPrepDrawerWithFocus(
+    options?: {
+      scope?: 'all' | 'unscheduled' | number;
+      statusFilter?: 'remaining' | 'all';
+      focusAssetId?: string | null;
+    },
+    explicitTrigger?: HTMLElement | null
+  ) {
+    capturePrepDrawerTrigger(explicitTrigger);
+    timetable.openPrepDrawer(options);
+    void tick().then(() => {
+      if (timetable.prepDrawerOpen) {
+        prepDrawerRef?.focusDrawer();
+      }
+    });
+  }
+
+  function closePrepDrawerWithFocus(options?: { restoreFocus?: boolean }) {
+    const shouldRestore = options?.restoreFocus ?? true;
+    const triggerToRestore = prepDrawerTriggerEl;
+    prepDrawerTriggerEl = null;
+    timetable.closePrepDrawer();
+    if (!shouldRestore) {
+      return;
+    }
+    void tick().then(() => {
+      if (
+        timetable.prepDrawerOpen ||
+        timetable.libraryDrawerOpen ||
+        timetable.scheduleModalOpen
+      ) {
+        return;
+      }
+      if (typeof document !== 'undefined' && document.querySelector('[role="dialog"]') !== null) {
+        return;
+      }
+      if (
+        triggerToRestore &&
+        triggerToRestore.isConnected &&
+        triggerToRestore !== document.body &&
+        triggerToRestore !== document.documentElement
+      ) {
+        triggerToRestore.focus({ preventScroll: true });
+      }
+    });
+  }
+
+  function togglePrepDrawerWithFocus(explicitTrigger?: HTMLElement | null) {
+    if (timetable.prepDrawerOpen) {
+      closePrepDrawerWithFocus({ restoreFocus: true });
+    } else {
+      capturePrepDrawerTrigger(explicitTrigger);
+      timetable.togglePrepDrawer();
+      void tick().then(() => {
+        if (timetable.prepDrawerOpen) {
+          prepDrawerRef?.focusDrawer();
+        }
+      });
+    }
+  }
 
   function announce(message: string) {
     const seq = ++announceSeq;
@@ -403,7 +487,7 @@
       timetable.closeLibraryDrawer();
     }
     if (showFirstRunSetup && timetable.prepDrawerOpen) {
-      timetable.closePrepDrawer();
+      closePrepDrawerWithFocus({ restoreFocus: false });
     }
   });
 
@@ -519,7 +603,7 @@
           summary.assetIds[0] ??
           null)
       : (summary.assetIds[0] ?? null);
-    timetable.openPrepDrawer({
+    openPrepDrawerWithFocus({
       scope: summary.weekday ?? 'unscheduled',
       statusFilter: summary.isReady ? 'all' : 'remaining',
       focusAssetId,
@@ -528,7 +612,213 @@
 
   function handleInspectPrepAsset(assetId: string) {
     closeAllPopovers();
-    void inspector.openById(assetId);
+    void inspector.openById(assetId, { scrollTo: 'prep' });
+  }
+
+  const PREP_BUILTIN_LABELS: Record<string, string> = {
+    print: 'Print',
+    laminate: 'Laminate',
+    cut: 'Cut',
+  };
+
+  function formatPrepStepLabel(step: string): string {
+    return PREP_BUILTIN_LABELS[step.toLocaleLowerCase()] ?? step;
+  }
+
+  async function handleTogglePrepStep(assetId: string, step: string): Promise<void> {
+    const originWeekStart = week?.weekStartDate ?? null;
+    if (!originWeekStart) {
+      return;
+    }
+    const prevItem = timetable.prepAssetById.get(assetId);
+    const prevReady = prevItem?.isReady ?? false;
+    const title = prevItem?.title ?? 'Asset';
+    const prevStep = prevItem?.steps.find(
+      (s) => s.step.toLocaleLowerCase() === step.toLocaleLowerCase()
+    );
+    const stepLabel = prevStep?.label ?? formatPrepStepLabel(step);
+    const wasCompleted = prevStep?.isCompleted ?? false;
+    const wasRemainingFilter = timetable.prepDrawerStatusFilter === 'remaining';
+
+    const updated = await timetable.toggleWeekAssetPrepStep(assetId, step, originWeekStart);
+    if (!updated || timetable.week?.weekStartDate !== originWeekStart) {
+      return;
+    }
+
+    const nextItem = updated.items.find((item) => item.assetId === assetId);
+    const nextStep = nextItem?.steps.find(
+      (s) => s.step.toLocaleLowerCase() === step.toLocaleLowerCase()
+    );
+    const isNowCompleted = nextStep ? nextStep.isCompleted : !wasCompleted;
+    if (isNowCompleted) {
+      const remainingCount = nextItem
+        ? nextItem.steps.filter((s) => !s.isCompleted && !s.satisfiedByAlreadyMade).length
+        : 0;
+      if (nextItem?.isReady || remainingCount === 0) {
+        announce(`Marked ${stepLabel} done for ${title} — Ready`);
+      } else {
+        const unit = remainingCount === 1 ? 'Prep Step' : 'Prep Steps';
+        announce(`Marked ${stepLabel} done for ${title} — ${remainingCount} ${unit} remaining`);
+      }
+    } else {
+      announce(`Unchecked ${stepLabel} for ${title}`);
+    }
+
+    if (!prevReady && nextItem?.isReady && wasRemainingFilter) {
+      showUndoToast(`Prepped '${title}'`, async () => {
+        if (timetable.week?.weekStartDate !== originWeekStart) return;
+        const undone = await timetable.setWeekAssetPrepStep(assetId, step, false, originWeekStart);
+        if (undone) {
+          announce(`Undid marking ${stepLabel} done for ${title}`);
+        }
+      });
+    }
+  }
+
+  async function handleMarkAllPrepStepsDone(assetId: string, steps: string[]): Promise<void> {
+    const originWeekStart = week?.weekStartDate ?? null;
+    if (!originWeekStart || steps.length === 0) {
+      return;
+    }
+    const prevItem = timetable.prepAssetById.get(assetId);
+    const title = prevItem?.title ?? 'Asset';
+    const stepsToMark = Array.from(new Set(steps));
+
+    const updated = await timetable.setWeekAssetPrepStepsBatch(
+      stepsToMark.map((step) => ({ assetId, step, completed: true })),
+      originWeekStart
+    );
+    if (!updated || timetable.week?.weekStartDate !== originWeekStart) {
+      return;
+    }
+
+    announce(`Marked all Prep Steps done for ${title}`);
+
+    showUndoToast(`Prepped '${title}'`, async () => {
+      if (timetable.week?.weekStartDate !== originWeekStart) return;
+      const undone = await timetable.setWeekAssetPrepStepsBatch(
+        stepsToMark.map((step) => ({ assetId, step, completed: false })),
+        originWeekStart
+      );
+      if (undone) {
+        announce(`Undid marking all Prep Steps done for ${title}`);
+      }
+    });
+  }
+
+  async function handleUpdateWeekPrepSteps(
+    assetId: string,
+    options: { addSteps?: string[]; removeSteps?: string[] }
+  ): Promise<{ ok: boolean; error?: string | null }> {
+    const originWeekStart = week?.weekStartDate ?? null;
+    if (!originWeekStart) {
+      return { ok: false, error: 'No Timetable Week is loaded.' };
+    }
+    const prevItem = timetable.prepAssetById.get(assetId);
+    const title = prevItem?.title ?? 'Asset';
+    const addedStepKey =
+      options.addSteps && options.addSteps.length === 1 ? options.addSteps[0] : null;
+    const wasRemovedDefault =
+      addedStepKey !== null &&
+      (prevItem?.removedDefaultSteps ?? []).some(
+        (s) => s.toLocaleLowerCase() === addedStepKey.toLocaleLowerCase()
+      );
+    const removedStepKey =
+      options.removeSteps && options.removeSteps.length === 1 ? options.removeSteps[0] : null;
+    const removedStepState = removedStepKey
+      ? prevItem?.steps.find(
+          (s) => s.step.toLocaleLowerCase() === removedStepKey.toLocaleLowerCase()
+        )
+      : undefined;
+
+    const updated = await timetable.updateWeekAssetPrepSteps(
+      assetId,
+      options,
+      originWeekStart
+    );
+    if (!updated) {
+      return { ok: false, error: timetable.error };
+    }
+
+    if (timetable.week?.weekStartDate === originWeekStart) {
+      if (addedStepKey) {
+        const nextItem = updated.items.find((item) => item.assetId === assetId);
+        const addedLabel =
+          nextItem?.steps.find(
+            (s) => s.step.toLocaleLowerCase() === addedStepKey.toLocaleLowerCase()
+          )?.label ?? formatPrepStepLabel(addedStepKey);
+        announce(
+          wasRemovedDefault
+            ? `Restored ${addedLabel} for ${title} this week`
+            : `Added ${addedLabel} to ${title} for this week`
+        );
+      } else if (removedStepKey) {
+        const stepLabel = removedStepState?.label ?? formatPrepStepLabel(removedStepKey);
+        const wasCompleted = removedStepState?.isCompleted ?? false;
+        const message = removedStepState?.isWeekOnly
+          ? `Removed ${stepLabel} for ${title} this week`
+          : `Skipped ${stepLabel} for ${title} this week`;
+        announce(message);
+        showUndoToast(message, async () => {
+          if (timetable.week?.weekStartDate !== originWeekStart) return;
+          const restored = await timetable.updateWeekAssetPrepSteps(
+            assetId,
+            { addSteps: [removedStepKey] },
+            originWeekStart
+          );
+          if (restored) {
+            if (wasCompleted) {
+              await timetable.setWeekAssetPrepStep(assetId, removedStepKey, true, originWeekStart);
+            }
+            announce(
+              removedStepState?.isWeekOnly
+                ? `Undid removing ${stepLabel} for ${title} this week`
+                : `Undid skipping ${stepLabel} for ${title} this week`
+            );
+          }
+        });
+      }
+    }
+
+    return { ok: true };
+  }
+
+  async function handleTogglePrepAlreadyMade(
+    assetId: string,
+    alreadyMade: boolean
+  ): Promise<void> {
+    const prevItem = timetable.prepAssetById.get(assetId);
+    const title = prevItem?.title ?? 'Asset';
+    const prevNoPrepNeeded = prevItem?.prepNoPrepNeeded ?? false;
+
+    const updated = await timetable.setAssetAlreadyMade(assetId, alreadyMade);
+    if (!updated) {
+      return;
+    }
+
+    announce(
+      alreadyMade
+        ? `Marked ${title} as Already Made across all weeks`
+        : `Cleared Already Made for ${title}`
+    );
+
+    const message = alreadyMade
+      ? `Marked '${title}' as Already Made across all weeks`
+      : `Cleared Already Made for '${title}'`;
+    showUndoToast(message, async () => {
+      const undone = await timetable.setAssetAlreadyMade(
+        assetId,
+        !alreadyMade,
+        alreadyMade && prevNoPrepNeeded ? { prepNoPrepNeeded: true } : undefined
+      );
+      if (undone) {
+        announce(
+          alreadyMade
+            ? `Undid marking ${title} as Already Made`
+            : `Undid clearing Already Made for ${title}`
+        );
+      }
+    });
   }
 
   function closeAllPopovers() {
@@ -541,6 +831,7 @@
     addRowPopoverOpen = false;
     copyConfirmOpen = false;
     weekJumpOpen = false;
+    propsPopoverOpen = false;
   }
 
   function isEditableKeyboardTarget(target: EventTarget | null): boolean {
@@ -572,11 +863,16 @@
       editingRowId !== null ||
       addRowPopoverOpen ||
       copyConfirmOpen ||
-      (typeof document !== 'undefined' && document.querySelector('[role="dialog"]') !== null)
+      propsPopoverOpen ||
+      (typeof document !== 'undefined' &&
+        document.querySelector('[role="dialog"], [role="menu"]') !== null)
     );
   }
 
   function handleWorkspaceKeydown(event: KeyboardEvent) {
+    if (event.defaultPrevented) {
+      return;
+    }
     if (timetable.scheduleModalOpen) {
       return;
     }
@@ -587,6 +883,23 @@
       isEditableKeyboardTarget(event.target) ||
       isEditableKeyboardTarget(typeof document !== 'undefined' ? document.activeElement : null)
     ) {
+      return;
+    }
+
+    if (
+      event.key === 'Escape' &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.shiftKey
+    ) {
+      if (timetable.prepDrawerOpen) {
+        event.preventDefault();
+        if (prepDrawerRef?.dismissActiveSubmode()) {
+          return;
+        }
+        closePrepDrawerWithFocus({ restoreFocus: true });
+      }
       return;
     }
 
@@ -635,6 +948,11 @@
     } else if (event.key === 't' || event.key === 'T') {
       event.preventDefault();
       void timetable.goToToday();
+    } else if (event.key === 'p' || event.key === 'P') {
+      if (week && !showFirstRunSetup) {
+        event.preventDefault();
+        togglePrepDrawerWithFocus();
+      }
     }
   }
 
@@ -827,7 +1145,10 @@
 
 <svelte:window onkeydown={handleWorkspaceKeydown} />
 
-<div class="flex min-h-0 min-w-0 flex-1 flex-col bg-[#f5f6f8]">
+<div
+  data-testid="timetable-workspace"
+  class="@container/timetable flex min-h-0 min-w-0 flex-1 flex-col bg-[#f5f6f8]"
+>
   <div
     class="sr-only"
     role="status"
@@ -839,15 +1160,17 @@
   </div>
   <!-- Timetable header -->
   <header
-    class="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-slate-200 bg-white px-4 py-2 lg:px-6"
+    class="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-slate-200 bg-white px-4 py-2 @[1080px]/timetable:px-6"
   >
-    <div class="flex min-w-0 items-center gap-2 lg:gap-3">
+    <div class="flex min-w-0 items-center gap-2 @[1080px]/timetable:gap-3">
       <span
         class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600"
       >
         <CalendarDays class="h-4 w-4" />
       </span>
-      <h1 class="text-sm font-semibold tracking-tight text-slate-900 xl:text-base">Timetable</h1>
+      <h1 class="text-sm font-semibold tracking-tight text-slate-900 @[1080px]/timetable:text-base">
+        Timetable
+      </h1>
 
       <div
         role="group"
@@ -867,7 +1190,7 @@
           type="button"
           title="Today (T)"
           onclick={() => void timetable.goToToday()}
-          class="rounded-md px-2 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 xl:px-2.5 {timetable.isCurrentWeek
+          class="rounded-md px-2 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 @[1080px]/timetable:px-2.5 {timetable.isCurrentWeek
             ? 'bg-white text-emerald-700 shadow-2xs'
             : 'text-slate-700 hover:bg-white hover:text-slate-900'}"
         >
@@ -897,7 +1220,7 @@
             closeAllPopovers();
             weekJumpOpen = !wasOpen;
           }}
-          class="inline-flex max-w-full items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 xl:text-sm {weekJumpOpen
+          class="inline-flex max-w-full items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 @[1080px]/timetable:text-sm {weekJumpOpen
             ? 'bg-slate-100 text-slate-900'
             : ''}"
         >
@@ -988,7 +1311,7 @@
       {/if}
     </div>
 
-    <div class="flex shrink-0 items-center gap-1.5 xl:gap-2">
+    <div class="flex shrink-0 items-center gap-1.5 @[1080px]/timetable:gap-2">
       <div class="relative">
         <button
           type="button"
@@ -1012,14 +1335,14 @@
             closeAllPopovers();
             copyConfirmOpen = !wasOpen;
           }}
-          class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 disabled:cursor-not-allowed disabled:opacity-50 xl:px-3"
+          class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 disabled:cursor-not-allowed disabled:opacity-50 @[1080px]/timetable:px-3"
         >
           <Copy class="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
           {#if timetable.isCopyingPreviousWeek}
             <span>Copying…</span>
           {:else}
-            <span class="xl:hidden">Copy prev</span>
-            <span class="hidden xl:inline">Copy from previous week</span>
+            <span class="@[1080px]/timetable:hidden">Copy prev</span>
+            <span class="hidden @[1080px]/timetable:inline">Copy from previous week</span>
           {/if}
         </button>
 
@@ -1082,14 +1405,21 @@
 
       {#if week && !showFirstRunSetup}
         {@const weekPrep = timetable.prepChecklist}
+        {@const prepButtonLabel =
+          weekPrep && weekPrep.remainingTotalCount > 0
+            ? `Prep Checklist — ${weekPrep.remainingTotalCount} ${weekPrep.remainingTotalCount === 1 ? 'Prep Step' : 'Prep Steps'} remaining`
+            : weekPrep && weekPrep.totalAssets > 0 && weekPrep.isWeekReady
+              ? 'Prep Checklist — Ready'
+              : 'Prep Checklist'}
         <button
           type="button"
           data-testid="timetable-prep-drawer-toggle"
           aria-expanded={timetable.prepDrawerOpen}
           aria-controls="timetable-prep-drawer"
-          title="Toggle Weekly Prep Checklist"
-          onclick={() => timetable.togglePrepDrawer()}
-          class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-2xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 xl:px-3 {timetable.prepDrawerOpen
+          aria-label={prepButtonLabel}
+          title="{prepButtonLabel} (P)"
+          onclick={(event) => togglePrepDrawerWithFocus(event.currentTarget)}
+          class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-2xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 @[1080px]/timetable:px-3 {timetable.prepDrawerOpen
             ? 'border-slate-900 bg-slate-900 text-white hover:bg-slate-800'
             : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'}"
         >
@@ -1103,7 +1433,8 @@
           {#if weekPrep && weekPrep.remainingTotalCount > 0}
             <span
               data-testid="timetable-prep-remaining-badge"
-              class="rounded-full px-1.5 py-0.2 text-[10px] font-bold tabular-nums {timetable.prepDrawerOpen
+              aria-hidden="true"
+              class="rounded-full px-1.5 py-0.5 text-[11px] font-bold leading-none tabular-nums {timetable.prepDrawerOpen
                 ? 'bg-amber-400/25 text-amber-200'
                 : 'bg-amber-100 text-amber-800'}"
             >
@@ -1112,11 +1443,12 @@
           {:else if weekPrep && weekPrep.totalAssets > 0 && weekPrep.isWeekReady}
             <span
               data-testid="timetable-prep-ready-badge"
-              class="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.2 text-[10px] font-semibold {timetable.prepDrawerOpen
+              aria-hidden="true"
+              class="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[11px] font-semibold leading-none {timetable.prepDrawerOpen
                 ? 'bg-emerald-500/25 text-emerald-200'
                 : 'bg-emerald-50 text-emerald-700'}"
             >
-              <Check class="h-2.5 w-2.5" aria-hidden="true" />
+              <Check class="h-3 w-3" aria-hidden="true" />
               <span>Ready</span>
             </span>
           {/if}
@@ -1128,7 +1460,7 @@
           aria-controls="timetable-vault-drawer"
           title="Toggle Vault drawer (⌘L)"
           onclick={() => timetable.toggleLibraryDrawer()}
-          class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-2xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 xl:px-3 {timetable.libraryDrawerOpen
+          class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-2xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 @[1080px]/timetable:px-3 {timetable.libraryDrawerOpen
             ? 'border-slate-900 bg-slate-900 text-white hover:bg-slate-800'
             : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'}"
         >
@@ -1141,11 +1473,11 @@
         type="button"
         aria-label="Edit Schedule Template"
         onclick={() => timetable.openScheduleModal()}
-        class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 xl:px-3"
+        class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 @[1080px]/timetable:px-3"
       >
         <CalendarCog class="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
-        <span class="xl:hidden">Schedule Template</span>
-        <span class="hidden xl:inline">Edit Schedule Template</span>
+        <span class="@[1080px]/timetable:hidden">Schedule Template</span>
+        <span class="hidden @[1080px]/timetable:inline">Edit Schedule Template</span>
       </button>
     </div>
   </header>
@@ -1259,7 +1591,7 @@
     </div>
   {/if}
 
-  {#if timetable.error && !timetable.scheduleModalOpen}
+  {#if timetable.error && !timetable.scheduleModalOpen && !timetable.prepDrawerOpen}
     <div
       role="alert"
       class="mx-6 mt-4 flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800"
@@ -1400,6 +1732,7 @@
             {#each week.days as day, dayIdx (day.weekday)}
               {@const meta = getWeekdayMeta(day.weekday)}
               {@const isToday = day.date === todayIso}
+              {@const dayPrep = timetable.prepDayByWeekday.get(day.weekday)}
               <div
                 data-testid="timetable-day-header"
                 data-weekday={day.weekday}
@@ -1451,23 +1784,43 @@
                         Today
                       </span>
                     {/if}
-                    {#if !day.isDayOff}
-                      <button
-                        type="button"
-                        data-testid="print-day-btn"
-                        aria-label="Print Day for {meta.longLabel}"
-                        title="Print Day ({meta.longLabel})"
-                        onclick={() =>
-                          shellModals?.openPrintBatch({
-                            kind: 'timetableDay',
-                            weekStartDate: week.weekStartDate,
-                            weekday: day.weekday,
-                          })}
-                        class="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-slate-600 transition hover:bg-slate-200/70 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
-                      >
-                        <Printer class="h-3 w-3" />
-                        <span>Print Day</span>
-                      </button>
+                    {#if !day.isDayOff && dayPrep && dayPrep.totalAssets > 0}
+                      {#if dayPrep.remainingPrintCount > 0}
+                        <button
+                          type="button"
+                          data-testid="print-day-btn"
+                          data-print-state="active"
+                          aria-label="Print {dayPrep.dayName} ({dayPrep.remainingPrintCount} to print)"
+                          title="Print {dayPrep.dayName} ({dayPrep.remainingPrintCount} to print)"
+                          onclick={() =>
+                            shellModals?.openPrintBatch({
+                              kind: 'timetableDay',
+                              weekStartDate: week.weekStartDate,
+                              weekday: day.weekday,
+                            })}
+                          class="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-semibold tabular-nums text-slate-700 transition hover:bg-slate-200/70 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
+                        >
+                          <Printer class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>{dayPrep.remainingPrintCount}</span>
+                        </button>
+                      {:else}
+                        <button
+                          type="button"
+                          data-testid="print-day-btn"
+                          data-print-state="reprint"
+                          aria-label="Reprint {dayPrep.dayName}"
+                          title="Reprint {dayPrep.dayName} (all already printed)"
+                          onclick={() =>
+                            shellModals?.openPrintBatch({
+                              kind: 'timetableDay',
+                              weekStartDate: week.weekStartDate,
+                              weekday: day.weekday,
+                            })}
+                          class="flex h-6 w-6 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-200/60 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
+                        >
+                          <Printer class="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      {/if}
                     {/if}
                     <button
                       type="button"
@@ -1512,7 +1865,6 @@
                     </span>
                   </button>
                 {:else}
-                  {@const dayPrep = timetable.prepDayByWeekday.get(day.weekday)}
                   {@const dayPrepPill = formatDayPrepPill(dayPrep)}
                   {#if dayPrepPill}
                     <button
@@ -1521,14 +1873,17 @@
                       data-weekday={day.weekday}
                       data-prep-ready={dayPrepPill.isReady ? 'true' : 'false'}
                       title="Open Prep Checklist for {meta.longLabel}"
-                      onclick={() => {
+                      onclick={(event) => {
                         closeAllPopovers();
-                        timetable.openPrepDrawer({
-                          scope: day.weekday,
-                          statusFilter: dayPrepPill.isReady ? 'all' : 'remaining',
-                        });
+                        openPrepDrawerWithFocus(
+                          {
+                            scope: day.weekday,
+                            statusFilter: dayPrepPill.isReady ? 'all' : 'remaining',
+                          },
+                          event.currentTarget
+                        );
                       }}
-                      class="inline-flex w-fit max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {dayPrepPill.isReady
+                      class="inline-flex min-h-6 w-fit max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {dayPrepPill.isReady
                         ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80 hover:bg-emerald-100'
                         : 'bg-amber-50 text-amber-800 ring-1 ring-amber-200/90 hover:bg-amber-100'}"
                     >
@@ -1854,7 +2209,19 @@
           {availableSlots}
           prepPlacedItemById={timetable.prepPlacedItemById}
           prepAssetsById={timetable.prepAssetById}
+          remainingUnscheduledPrintCount={timetable.prepChecklist?.remainingUnscheduledPrintCount ?? 0}
+          remainingUnscheduledOtherPrepCount={timetable.prepChecklist?.remainingUnscheduledOtherPrepCount ?? 0}
+          remainingUnscheduledTotalCount={timetable.prepChecklist?.remainingUnscheduledTotalCount ?? 0}
+          unscheduledTotalAssets={timetable.prepChecklist?.totalUnscheduledAssets ?? 0}
           onOpenPrepItem={handleOpenPrepItem}
+          onOpenPrepUnscheduled={() => {
+            closeAllPopovers();
+            const isReady = (timetable.prepChecklist?.remainingUnscheduledTotalCount ?? 0) === 0;
+            openPrepDrawerWithFocus({
+              scope: 'unscheduled',
+              statusFilter: isReady ? 'all' : 'remaining',
+            });
+          }}
           isPickerOpen={openPickerKey === 'unscheduled'}
           onOpenPicker={() => {
             closeAllPopovers();
@@ -1875,27 +2242,27 @@
     </div>
 
     {#if timetable.prepDrawerOpen && week && timetable.prepChecklist && !showFirstRunSetup}
+      <div
+        data-testid="prep-drawer-backdrop"
+        role="presentation"
+        onclick={() => closePrepDrawerWithFocus({ restoreFocus: true })}
+        class="lv-backdrop-enter absolute inset-0 z-20 bg-slate-950/15 @[1140px]/timetable:hidden"
+      ></div>
       <TimetablePrepDrawer
+        bind:this={prepDrawerRef}
         checklist={timetable.prepChecklist}
+        weekDateRangeLabel={timetable.weekDateRangeLabel}
         scope={timetable.prepDrawerScope}
         statusFilter={timetable.prepDrawerStatusFilter}
         focusedAssetId={timetable.prepDrawerFocusedAssetId}
+        errorMessage={timetable.error}
+        onDismissError={() => timetable.clearError()}
         onChangeScope={(scope) => timetable.setPrepDrawerScope(scope)}
         onChangeStatusFilter={(filter) => timetable.setPrepDrawerStatusFilter(filter)}
-        onToggleStep={async (assetId, step) => {
-          await timetable.toggleWeekAssetPrepStep(assetId, step, week.weekStartDate);
-        }}
-        onUpdateWeekSteps={async (assetId, options) => {
-          const updated = await timetable.updateWeekAssetPrepSteps(
-            assetId,
-            options,
-            week.weekStartDate
-          );
-          return updated !== null;
-        }}
-        onToggleAlreadyMade={async (assetId, alreadyMade) => {
-          await timetable.setAssetAlreadyMade(assetId, alreadyMade);
-        }}
+        onToggleStep={handleTogglePrepStep}
+        onMarkAllStepsDone={handleMarkAllPrepStepsDone}
+        onUpdateWeekSteps={handleUpdateWeekPrepSteps}
+        onToggleAlreadyMade={handleTogglePrepAlreadyMade}
         onInspectAsset={handleInspectPrepAsset}
         onPrintDay={(weekday) =>
           shellModals?.openPrintBatch({
@@ -1903,13 +2270,23 @@
             weekStartDate: week.weekStartDate,
             weekday,
           })}
+        onPrintUnscheduled={() =>
+          shellModals?.openPrintBatch({
+            kind: 'timetableUnscheduled',
+            weekStartDate: week.weekStartDate,
+          })}
         onPrintWeek={() =>
           shellModals?.openPrintBatch({
             kind: 'timetableWeek',
             weekStartDate: week.weekStartDate,
             includeUnscheduled: true,
           })}
-        onClose={() => timetable.closePrepDrawer()}
+        weeklyPropsCount={timetable.weeklyPropsSummary.totalPropCount}
+        onOpenWeeklyProps={() => {
+          closeAllPopovers();
+          propsPopoverOpen = true;
+        }}
+        onClose={() => closePrepDrawerWithFocus({ restoreFocus: true })}
       />
     {/if}
 
@@ -1995,7 +2372,7 @@
       aria-label="Weekly prep and Bundle export"
       class="flex shrink-0 items-center border-t border-slate-200 bg-white px-4 py-2.5 lg:px-6"
     >
-      <TimetableExportBar section="controls" />
+      <TimetableExportBar section="controls" bind:propsPopoverOpen />
     </footer>
   {/if}
 </div>

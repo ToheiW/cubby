@@ -10,6 +10,7 @@
 </script>
 
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import {
     Archive,
     ArrowDown,
@@ -38,7 +39,10 @@
   } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import { formatAssetBadgeLabel, getOfficeFormatMeta } from '$lib/utils/assetDisplay';
-  import { buildPlacementPrepTooltip } from '$lib/utils/prepDisplay';
+  import {
+    buildPlacementPrepTooltip,
+    buildPlacementPrepTooltipContent,
+  } from '$lib/utils/prepDisplay';
   import { focusTrap } from '$lib/utils/focusTrap';
   import { popoverDismiss } from '$lib/utils/popoverDismiss';
   import { portalPopover } from '$lib/utils/popoverPosition';
@@ -100,9 +104,13 @@
 
   let menuOpen = $state(false);
   let slotListExpanded = $state(false);
+  let prepIndicatorEl = $state<HTMLButtonElement | null>(null);
+  let prepTooltipOpen = $state(false);
+  let prepTooltipTimer: ReturnType<typeof setTimeout> | null = null;
 
   const target = $derived(placement.target);
   const triggerKey = $derived(`chip-menu:${placement.id}`);
+  const prepTooltipId = $derived(`chip-prep-tooltip-${placement.id}`);
 
   const title = $derived.by(() => {
     switch (target.itemKind) {
@@ -156,6 +164,12 @@
       : ''
   );
 
+  const prepTooltipContent = $derived(
+    prepSummary && showPrepIndicator
+      ? buildPlacementPrepTooltipContent(prepSummary, prepAssetsById)
+      : null
+  );
+
   const countLabel = $derived.by(() => {
     switch (target.itemKind) {
       case 'lesson':
@@ -198,6 +212,65 @@
     menuOpen = false;
     slotListExpanded = false;
   }
+
+  function clearPrepTooltipTimer() {
+    if (prepTooltipTimer !== null) {
+      clearTimeout(prepTooltipTimer);
+      prepTooltipTimer = null;
+    }
+  }
+
+  function openPrepTooltipDelayed() {
+    if (menuOpen || isDragging) {
+      return;
+    }
+    clearPrepTooltipTimer();
+    prepTooltipTimer = setTimeout(() => {
+      prepTooltipTimer = null;
+      if (!menuOpen && !isDragging && showPrepIndicator) {
+        prepTooltipOpen = true;
+      }
+    }, 160);
+  }
+
+  function openPrepTooltipImmediate() {
+    clearPrepTooltipTimer();
+    if (!menuOpen && !isDragging && showPrepIndicator) {
+      prepTooltipOpen = true;
+    }
+  }
+
+  function closePrepTooltip() {
+    clearPrepTooltipTimer();
+    prepTooltipOpen = false;
+  }
+
+  $effect(() => {
+    if (!showPrepIndicator || menuOpen || isDragging) {
+      closePrepTooltip();
+    }
+  });
+
+  $effect(() => {
+    if (!prepTooltipOpen || typeof window === 'undefined') {
+      return;
+    }
+    const handleTooltipEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closePrepTooltip();
+      }
+    };
+    window.addEventListener('keydown', handleTooltipEscape, true);
+    return () => {
+      window.removeEventListener('keydown', handleTooltipEscape, true);
+    };
+  });
+
+  onDestroy(() => {
+    clearPrepTooltipTimer();
+  });
 </script>
 
 <div
@@ -239,65 +312,120 @@
     <span class="sr-only">Theme: {primaryTheme.name}</span>
   {/if}
 
-  <!-- Main click-to-inspect button -->
-  <button
-    type="button"
-    onclick={() => onInspect(target)}
-    class="flex min-w-0 flex-1 items-start gap-1.5 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
-  >
-    <span class="mt-0.5 shrink-0" aria-hidden="true">
-      {#if target.itemKind === 'lesson'}
-        <BookOpen class="h-3.5 w-3.5 text-indigo-600" />
-      {:else if target.itemKind === 'assetGroup'}
-        <Layers class="h-3.5 w-3.5 text-violet-600" />
-      {:else if target.asset.kind === 'audio'}
-        <FileAudio class="h-3.5 w-3.5 text-sky-600" />
-      {:else if target.asset.kind === 'pdf'}
-        <FileText class="h-3.5 w-3.5 text-sky-600" />
-      {:else if target.asset.kind === 'image'}
-        <Image class="h-3.5 w-3.5 text-sky-600" />
-      {:else if target.asset.kind === 'office' && officeMeta}
-        <OfficeFormatIcon format={officeMeta.format} class="h-3.5 w-3.5 text-sky-600" />
-      {:else if target.asset.kind === 'text'}
-        <FileText class="h-3.5 w-3.5 text-teal-600" />
-      {:else}
-        <File class="h-3.5 w-3.5 text-sky-600" />
-      {/if}
-    </span>
-
-    <span class="min-w-0 flex-1">
-      <span
-        class="line-clamp-2 break-words text-xs font-medium leading-tight text-slate-800"
-        {title}
-      >
-        {title}
+  <!-- Main click-to-inspect button + hover/focus action overlay -->
+  <div class="relative flex min-w-0 flex-1 items-stretch">
+    <button
+      type="button"
+      onclick={() => onInspect(target)}
+      class="flex min-w-0 flex-1 items-start gap-1.5 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
+    >
+      <span class="mt-0.5 shrink-0" aria-hidden="true">
+        {#if target.itemKind === 'lesson'}
+          <BookOpen class="h-3.5 w-3.5 text-indigo-600" />
+        {:else if target.itemKind === 'assetGroup'}
+          <Layers class="h-3.5 w-3.5 text-violet-600" />
+        {:else if target.asset.kind === 'audio'}
+          <FileAudio class="h-3.5 w-3.5 text-sky-600" />
+        {:else if target.asset.kind === 'pdf'}
+          <FileText class="h-3.5 w-3.5 text-sky-600" />
+        {:else if target.asset.kind === 'image'}
+          <Image class="h-3.5 w-3.5 text-sky-600" />
+        {:else if target.asset.kind === 'office' && officeMeta}
+          <OfficeFormatIcon format={officeMeta.format} class="h-3.5 w-3.5 text-sky-600" />
+        {:else if target.asset.kind === 'text'}
+          <FileText class="h-3.5 w-3.5 text-teal-600" />
+        {:else}
+          <File class="h-3.5 w-3.5 text-sky-600" />
+        {/if}
       </span>
-      {#if countLabel}
+
+      <span class="min-w-0 flex-1">
         <span
-          data-testid="chip-meta-badge"
-          class="mt-0.5 inline-block text-[11px] font-medium leading-none text-slate-500"
+          class="line-clamp-2 break-words text-xs font-medium leading-tight text-slate-800"
+          {title}
         >
-          {countLabel}
+          {title}
         </span>
-      {/if}
-    </span>
-  </button>
+        {#if countLabel}
+          <span
+            data-testid="chip-meta-badge"
+            class="mt-0.5 inline-block text-[11px] font-medium leading-none text-slate-500"
+          >
+            {countLabel}
+          </span>
+        {/if}
+      </span>
+    </button>
+
+    <!-- Hover/focus action overlay (out of normal flex flow so titles use full width at rest) -->
+    <div
+      data-testid="chip-hover-actions"
+      class="absolute inset-y-0 right-1 flex items-center gap-0.5 rounded-r-md bg-gradient-to-l from-white via-white pl-3 transition-opacity {menuOpen
+        ? 'pointer-events-auto opacity-100'
+        : 'pointer-events-none opacity-0 group-hover/chip:pointer-events-auto group-hover/chip:opacity-100 group-focus-within/chip:pointer-events-auto group-focus-within/chip:opacity-100'}"
+    >
+      <!-- Keyboard-reachable actions menu trigger -->
+      <button
+        type="button"
+        aria-label="Actions for {title}"
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        data-popover-trigger={triggerKey}
+        title="Actions for {title}"
+        onclick={(event) => {
+          event.stopPropagation();
+          if (menuOpen) {
+            closeMenu();
+          } else {
+            menuOpen = true;
+            slotListExpanded = false;
+          }
+        }}
+        class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {menuOpen
+          ? 'bg-slate-100 text-slate-700'
+          : 'text-slate-500 hover:bg-slate-100 hover:text-slate-700'}"
+      >
+        <MoreHorizontal class="h-3.5 w-3.5" aria-hidden="true" />
+      </button>
+
+      <!-- Quick remove button -->
+      <button
+        type="button"
+        aria-label="Remove {title}"
+        title={removeTooltip}
+        onclick={(event) => {
+          event.stopPropagation();
+          closeMenu();
+          onRemove(placement.id);
+        }}
+        class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-500 transition-[background-color,color] hover:bg-rose-50 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
+      >
+        <X class="h-3.5 w-3.5" aria-hidden="true" />
+      </button>
+    </div>
+  </div>
 
   <!-- Subtle Prep Checklist readiness indicator -->
   {#if showPrepIndicator && prepSummary}
     <button
+      bind:this={prepIndicatorEl}
       type="button"
       data-testid="chip-prep-indicator"
       data-prep-ready={prepSummary.isReady ? 'true' : 'false'}
-      title={prepTooltip}
       aria-label="Prep status for {title}: {prepTooltip}"
+      aria-describedby={prepTooltipOpen ? prepTooltipId : undefined}
+      onmouseenter={openPrepTooltipDelayed}
+      onmouseleave={closePrepTooltip}
+      onfocus={openPrepTooltipImmediate}
+      onblur={closePrepTooltip}
       onclick={(event) => {
         event.stopPropagation();
+        closePrepTooltip();
         onOpenPrepItem?.(prepSummary);
       }}
-      class="mt-0.5 flex h-5 shrink-0 items-center justify-center self-start rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {prepSummary.isReady
-        ? 'w-5 bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80 hover:bg-emerald-100'
-        : 'gap-1 bg-amber-50 px-1.5 text-[10px] font-semibold tabular-nums text-amber-800 ring-1 ring-amber-200/90 hover:bg-amber-100'}"
+      class="flex min-h-6 min-w-6 shrink-0 items-center justify-center self-start rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {prepSummary.isReady
+        ? 'h-6 w-6 bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80 hover:bg-emerald-100'
+        : 'h-6 gap-1 bg-amber-50 px-1.5 text-[11px] font-semibold tabular-nums text-amber-800 ring-1 ring-amber-200/90 hover:bg-amber-100'}"
     >
       {#if prepSummary.isReady}
         <Check class="h-3 w-3" aria-hidden="true" />
@@ -306,46 +434,75 @@
         <span>{prepSummary.remainingTotalCount}</span>
       {/if}
     </button>
+
+    {#if prepTooltipOpen && prepTooltipContent}
+      <div
+        use:portalPopover={{
+          anchor: prepIndicatorEl,
+          preferUpward: true,
+          preferAlignRight: true,
+          gap: 6,
+          margin: 8,
+        }}
+        id={prepTooltipId}
+        role="tooltip"
+        data-testid="chip-prep-tooltip"
+        class="lv-popover-enter pointer-events-none fixed z-50 w-max max-w-64 overflow-y-auto rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-left text-xs text-slate-800 shadow-lg ring-1 ring-slate-900/5"
+      >
+        {#if prepTooltipContent.kind === 'status'}
+          <div class="flex items-center gap-1.5 font-semibold text-emerald-800">
+            {#if prepTooltipContent.status === 'ready' || prepTooltipContent.status === 'alreadyMade'}
+              <Check class="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
+            {/if}
+            <span>{prepTooltipContent.label}</span>
+          </div>
+        {:else if prepTooltipContent.assets.length > 0}
+          <div class="space-y-1.5">
+            <div class="text-[11px] font-medium text-slate-600">Remaining prep</div>
+            {#if prepTooltipContent.singleAsset && prepTooltipContent.assets.length === 1}
+              <div class="flex flex-wrap items-center gap-1">
+                {#each prepTooltipContent.assets[0].remainingSteps as stepLabel (stepLabel)}
+                  <span
+                    class="inline-flex items-center rounded-md bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900 ring-1 ring-amber-200/90"
+                  >
+                    {stepLabel}
+                  </span>
+                {/each}
+              </div>
+            {:else}
+              <ul class="space-y-1.5">
+                {#each prepTooltipContent.assets as assetRow (assetRow.assetId)}
+                  <li class="min-w-0">
+                    <div class="break-words text-xs font-semibold leading-snug text-slate-900">
+                      {assetRow.title}
+                    </div>
+                    <div class="mt-0.5 flex flex-wrap items-center gap-1">
+                      {#each assetRow.remainingSteps as stepLabel (stepLabel)}
+                        <span
+                          class="inline-flex items-center rounded-md bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900 ring-1 ring-amber-200/90"
+                        >
+                          {stepLabel}
+                        </span>
+                      {/each}
+                    </div>
+                  </li>
+                {/each}
+              </ul>
+              {#if prepTooltipContent.extraAssetCount > 0}
+                <p class="text-[11px] font-medium text-slate-600">
+                  +{prepTooltipContent.extraAssetCount} more {prepTooltipContent.extraAssetCount === 1
+                    ? 'Asset'
+                    : 'Assets'}
+                </p>
+              {/if}
+            {/if}
+          </div>
+        {:else if prepTooltipContent.fallbackSummary}
+          <div class="font-medium text-slate-800">{prepTooltipContent.fallbackSummary}</div>
+        {/if}
+      </div>
+    {/if}
   {/if}
-
-  <!-- Keyboard-reachable actions menu trigger -->
-  <button
-    type="button"
-    aria-label="Actions for {title}"
-    aria-haspopup="menu"
-    aria-expanded={menuOpen}
-    data-popover-trigger={triggerKey}
-    title="Actions for {title}"
-    onclick={(event) => {
-      event.stopPropagation();
-      if (menuOpen) {
-        closeMenu();
-      } else {
-        menuOpen = true;
-        slotListExpanded = false;
-      }
-    }}
-    class="flex h-6 w-6 shrink-0 items-center justify-center self-center rounded-md transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {menuOpen
-      ? 'bg-slate-100 text-slate-700 opacity-100'
-      : 'text-slate-500 opacity-0 hover:bg-slate-100 hover:text-slate-700 group-hover/chip:opacity-100 group-focus-within/chip:opacity-100 focus-visible:opacity-100'}"
-  >
-    <MoreHorizontal class="h-3.5 w-3.5" aria-hidden="true" />
-  </button>
-
-  <!-- Quick remove button -->
-  <button
-    type="button"
-    aria-label="Remove {title}"
-    title={removeTooltip}
-    onclick={(event) => {
-      event.stopPropagation();
-      closeMenu();
-      onRemove(placement.id);
-    }}
-    class="flex h-6 w-6 shrink-0 items-center justify-center self-center rounded-md text-slate-500 opacity-0 transition-[opacity,background-color,color] hover:bg-rose-50 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 group-hover/chip:opacity-100 group-focus-within/chip:opacity-100 focus-visible:opacity-100"
-  >
-    <X class="h-3.5 w-3.5" aria-hidden="true" />
-  </button>
 
   {#if menuOpen}
     <div

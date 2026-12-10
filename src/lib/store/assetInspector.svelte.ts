@@ -10,6 +10,8 @@ import type {
   UpdateAssetPrintSettingsInput,
 } from '$lib/types';
 
+export type AssetInspectorScrollSection = 'prep';
+
 export interface AssetInspectorDeps {
   vault: VaultClient;
   syncSnapshot: () => Promise<void>;
@@ -19,6 +21,7 @@ export interface AssetInspectorDeps {
 export class AssetInspector {
   asset = $state<Asset | null>(null);
   private pendingAssetId = $state<string | null>(null);
+  pendingScrollSection = $state<AssetInspectorScrollSection | null>(null);
   lessons = $state<LessonSummary[]>([]);
   isLoadingLessons = $state(false);
   group = $state<AssetGroup | null>(null);
@@ -35,7 +38,7 @@ export class AssetInspector {
     return this.asset?.id ?? this.pendingAssetId;
   }
 
-  async open(asset: Asset): Promise<void> {
+  async open(asset: Asset, options: { scrollTo?: AssetInspectorScrollSection } = {}): Promise<void> {
     this.saveError = null;
     this.lastFailedAction = null;
     this.group = null;
@@ -43,6 +46,7 @@ export class AssetInspector {
     this.isLoadingGroupLessons = false;
     this.shouldFocusTitle = false;
     this.pendingAssetId = null;
+    this.pendingScrollSection = options.scrollTo ?? null;
     this.asset = asset;
     this.lessons = [];
     this.isLoadingLessons = true;
@@ -57,7 +61,10 @@ export class AssetInspector {
     }
   }
 
-  async openById(assetId: string): Promise<void> {
+  async openById(
+    assetId: string,
+    options: { scrollTo?: AssetInspectorScrollSection } = {}
+  ): Promise<void> {
     this.saveError = null;
     this.lastFailedAction = null;
     this.group = null;
@@ -66,6 +73,7 @@ export class AssetInspector {
     this.shouldFocusTitle = false;
     this.asset = null;
     this.pendingAssetId = assetId;
+    this.pendingScrollSection = options.scrollTo ?? null;
     this.lessons = [];
     this.isLoadingLessons = true;
     try {
@@ -73,6 +81,7 @@ export class AssetInspector {
     } catch (err) {
       if (this.pendingAssetId === assetId) {
         this.pendingAssetId = null;
+        this.pendingScrollSection = null;
         this.lessons = [];
         this.isLoadingLessons = false;
         this.saveError = formatError(err);
@@ -85,6 +94,7 @@ export class AssetInspector {
     this.lastFailedAction = null;
     this.asset = null;
     this.pendingAssetId = null;
+    this.pendingScrollSection = null;
     this.lessons = [];
     this.isLoadingLessons = false;
     this.group = group;
@@ -107,6 +117,7 @@ export class AssetInspector {
     this.lastFailedAction = null;
     this.shouldFocusTitle = false;
     this.pendingAssetId = null;
+    this.pendingScrollSection = null;
     this.asset = member;
     this.lessons = [];
     this.isLoadingLessons = true;
@@ -126,6 +137,7 @@ export class AssetInspector {
     this.lastFailedAction = null;
     this.asset = null;
     this.pendingAssetId = null;
+    this.pendingScrollSection = null;
     this.lessons = [];
     this.isLoadingLessons = false;
     this.shouldFocusTitle = false;
@@ -139,6 +151,10 @@ export class AssetInspector {
         }
       }
     }
+  }
+
+  clearPendingScrollSection(): void {
+    this.pendingScrollSection = null;
   }
 
   consumeFocusTitle(): boolean {
@@ -216,6 +232,13 @@ export class AssetInspector {
     return this.runAssetMutation(() =>
       this.deps.vault.mutate({ op: 'updateAssetPrepConfig', input })
     );
+  }
+
+  resetPrepStepsToDefault(assetId: string): Promise<Asset | null> {
+    return this.updatePrepConfig({
+      assetId,
+      resetPrepStepsToDefault: true,
+    });
   }
 
   setThemes(assetId: string, themeIds: string[]): Promise<Asset | null> {
@@ -387,6 +410,7 @@ export class AssetInspector {
         this.isLoadingLessons = false;
       } else if (requestedAssetId !== null) {
         this.pendingAssetId = null;
+        this.pendingScrollSection = null;
         this.asset = null;
         this.lessons = [];
         this.isLoadingLessons = false;
@@ -411,6 +435,7 @@ export class AssetInspector {
   reset(): void {
     this.asset = null;
     this.pendingAssetId = null;
+    this.pendingScrollSection = null;
     this.lessons = [];
     this.isLoadingLessons = false;
     this.group = null;

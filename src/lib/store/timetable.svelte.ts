@@ -19,6 +19,7 @@ import type {
   TimetableSnapshot,
   TimetableWeek,
   TimetableWeekPrepChecklist,
+  WeekAssetPrepStepUpdate,
 } from '$lib/types';
 import { emptyBundleEstimate, getBundleSizeTier } from '$lib/utils/bundleTier';
 import {
@@ -499,6 +500,16 @@ export class TimetableStore {
     this.prepDrawerFocusedAssetId = null;
   }
 
+  private applyReturnedPrepChecklist(checklist: TimetableWeekPrepChecklist): void {
+    if (this.snapshot && this.snapshot.week.weekStartDate === checklist.weekStartDate) {
+      this.snapshot = {
+        ...this.snapshot,
+        prepChecklist: checklist,
+      };
+      this.snapshotRevision += 1;
+    }
+  }
+
   async setWeekAssetPrepStep(
     assetId: string,
     step: string,
@@ -521,6 +532,39 @@ export class TimetableStore {
       if (generation !== this.deps.getVaultGeneration()) {
         return checklist;
       }
+      this.applyReturnedPrepChecklist(checklist);
+      await this.deps.syncSnapshot();
+      return checklist;
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.error = formatError(err);
+      }
+      return null;
+    }
+  }
+
+  async setWeekAssetPrepStepsBatch(
+    updates: WeekAssetPrepStepUpdate[],
+    weekStartDate?: string
+  ): Promise<TimetableWeekPrepChecklist | null> {
+    if (updates.length === 0) {
+      return this.prepChecklist;
+    }
+    this.error = null;
+    const generation = this.deps.getVaultGeneration();
+    const targetWeek = weekStartDate ?? this.getSnapshotInputWeekStart();
+    try {
+      const checklist = await this.deps.vault.mutate({
+        op: 'setWeekAssetPrepStepsBatch',
+        input: {
+          weekStartDate: targetWeek,
+          updates,
+        },
+      });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return checklist;
+      }
+      this.applyReturnedPrepChecklist(checklist);
       await this.deps.syncSnapshot();
       return checklist;
     } catch (err) {
@@ -551,6 +595,7 @@ export class TimetableStore {
       if (generation !== this.deps.getVaultGeneration()) {
         return checklist;
       }
+      this.applyReturnedPrepChecklist(checklist);
       await this.deps.syncSnapshot();
       return checklist;
     } catch (err) {
@@ -582,6 +627,7 @@ export class TimetableStore {
       if (generation !== this.deps.getVaultGeneration()) {
         return checklist;
       }
+      this.applyReturnedPrepChecklist(checklist);
       await this.deps.syncSnapshot();
       return checklist;
     } catch (err) {
@@ -613,6 +659,7 @@ export class TimetableStore {
       if (generation !== this.deps.getVaultGeneration()) {
         return checklist;
       }
+      this.applyReturnedPrepChecklist(checklist);
       await this.deps.syncSnapshot();
       return checklist;
     } catch (err) {
@@ -623,7 +670,11 @@ export class TimetableStore {
     }
   }
 
-  async setAssetAlreadyMade(assetId: string, alreadyMade: boolean): Promise<Asset | null> {
+  async setAssetAlreadyMade(
+    assetId: string,
+    alreadyMade: boolean,
+    options?: { prepNoPrepNeeded?: boolean }
+  ): Promise<Asset | null> {
     this.error = null;
     const generation = this.deps.getVaultGeneration();
     try {
@@ -632,6 +683,11 @@ export class TimetableStore {
         input: {
           assetId,
           alreadyMade,
+          ...(options?.prepNoPrepNeeded !== undefined
+            ? { prepNoPrepNeeded: options.prepNoPrepNeeded }
+            : alreadyMade
+              ? { prepNoPrepNeeded: false }
+              : {}),
         },
       });
       if (generation !== this.deps.getVaultGeneration()) {

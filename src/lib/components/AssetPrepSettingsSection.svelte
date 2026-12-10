@@ -1,5 +1,14 @@
 <script lang="ts">
-  import { Check, ClipboardCheck, Plus, Sparkles, X } from 'lucide-svelte';
+  import { onDestroy } from 'svelte';
+  import {
+    AlertCircle,
+    Check,
+    ClipboardCheck,
+    PackageCheck,
+    Plus,
+    RotateCcw,
+    X,
+  } from 'lucide-svelte';
   import { useAssetInspector } from '$lib/context/appContext';
   import type { Asset } from '$lib/types';
   import { isPrintableAssetKind } from '$lib/utils/printSettingsFormat';
@@ -24,19 +33,51 @@
   const customSteps = $derived(
     asset.prepSteps.filter((step) => !BUILTIN_KEYS.has(step.toLocaleLowerCase()))
   );
+  const isDefaultPrepSteps = $derived(
+    asset.prepSteps.length === 1 && asset.prepSteps[0].toLocaleLowerCase() === 'print'
+  );
+  const hasBothStatusFlags = $derived(asset.alreadyMade && asset.prepNoPrepNeeded);
 
   let customStepDraft = $state('');
   let customStepError = $state<string | null>(null);
   let isUpdating = $state(false);
+  let localSaveStatus = $state<'saved' | null>(null);
+  let localSaveError = $state<string | null>(null);
+  let lastFailedMutation = $state<(() => Promise<Asset | null>) | null>(null);
+  let savedStatusTimer: ReturnType<typeof setTimeout> | null = null;
   let lastAssetId = $state<string | null>(null);
+
+  function clearSavedStatusTimer() {
+    if (savedStatusTimer) {
+      clearTimeout(savedStatusTimer);
+      savedStatusTimer = null;
+    }
+  }
 
   $effect(() => {
     if (asset.id !== lastAssetId) {
       lastAssetId = asset.id;
+      clearSavedStatusTimer();
       customStepDraft = '';
       customStepError = null;
+      localSaveError = null;
+      localSaveStatus = null;
+      lastFailedMutation = null;
     }
   });
+
+  onDestroy(() => {
+    clearSavedStatusTimer();
+  });
+
+  function showSavedStatus() {
+    clearSavedStatusTimer();
+    localSaveStatus = 'saved';
+    savedStatusTimer = setTimeout(() => {
+      localSaveStatus = null;
+      savedStatusTimer = null;
+    }, 2200);
+  }
 
   function orderPrepSteps(steps: string[]): string[] {
     const builtins: string[] = [];
@@ -58,17 +99,58 @@
     return [...builtins, ...custom];
   }
 
-  async function savePrepSteps(nextSteps: string[]) {
+  async function runPrepMutation(mutate: () => Promise<Asset | null>): Promise<Asset | null> {
+    const targetAssetId = asset.id;
+    clearSavedStatusTimer();
+    localSaveStatus = null;
     isUpdating = true;
     customStepError = null;
+    localSaveError = null;
+    lastFailedMutation = null;
     try {
-      await inspector.updatePrepConfig({
-        assetId: asset.id,
-        prepSteps: orderPrepSteps(nextSteps),
-      });
+      const updated = await mutate();
+      if (asset.id === targetAssetId) {
+        if (updated) {
+          localSaveError = null;
+          lastFailedMutation = null;
+          showSavedStatus();
+        } else {
+          localSaveStatus = null;
+          lastFailedMutation = mutate;
+          localSaveError = inspector.saveError ?? 'Could not save Prep Steps. Try again.';
+        }
+      }
+      return updated;
+    } catch (err) {
+      if (asset.id === targetAssetId) {
+        localSaveStatus = null;
+        lastFailedMutation = mutate;
+        localSaveError =
+          err instanceof Error
+            ? err.message
+            : (inspector.saveError ?? 'Could not save Prep Steps. Try again.');
+      }
+      return null;
     } finally {
       isUpdating = false;
     }
+  }
+
+  async function handleRetrySave() {
+    if (!lastFailedMutation || isUpdating) {
+      return;
+    }
+    const retryAction = lastFailedMutation;
+    await runPrepMutation(retryAction);
+  }
+
+  async function savePrepSteps(nextSteps: string[]) {
+    await runPrepMutation(() =>
+      inspector.updatePrepConfig({
+        assetId: asset.id,
+        prepSteps: orderPrepSteps(nextSteps),
+      })
+    );
   }
 
   async function handleToggleBuiltin(key: string) {
@@ -101,20 +183,18 @@
       customStepError = `"${trimmed}" is already in this Asset's Prep Steps.`;
       return;
     }
-    customStepError = null;
+    const targetAssetId = asset.id;
     const nextSteps = orderPrepSteps([...asset.prepSteps, trimmed]);
-    isUpdating = true;
-    try {
+    await runPrepMutation(async () => {
       const updated = await inspector.updatePrepConfig({
-        assetId: asset.id,
+        assetId: targetAssetId,
         prepSteps: nextSteps,
       });
-      if (updated) {
+      if (updated && asset.id === targetAssetId) {
         customStepDraft = '';
       }
-    } finally {
-      isUpdating = false;
-    }
+      return updated;
+    });
   }
 
   async function handleRemoveCustomStep(stepLabel: string) {
@@ -126,36 +206,39 @@
     await savePrepSteps(nextSteps);
   }
 
+  async function handleResetToDefault() {
+    if (asset.prepNoPrepNeeded || isUpdating) {
+      return;
+    }
+    await runPrepMutation(() => inspector.resetPrepStepsToDefault(asset.id));
+  }
+
   async function handleToggleNoPrepNeeded() {
     if (isUpdating) {
       return;
     }
-    isUpdating = true;
-    customStepError = null;
-    try {
-      await inspector.updatePrepConfig({
+    const nextNoPrep = !asset.prepNoPrepNeeded;
+    await runPrepMutation(() =>
+      inspector.updatePrepConfig({
         assetId: asset.id,
-        prepNoPrepNeeded: !asset.prepNoPrepNeeded,
-      });
-    } finally {
-      isUpdating = false;
-    }
+        prepNoPrepNeeded: nextNoPrep,
+        ...(nextNoPrep && asset.alreadyMade ? { alreadyMade: false } : {}),
+      })
+    );
   }
 
   async function handleToggleAlreadyMade() {
     if (isUpdating) {
       return;
     }
-    isUpdating = true;
-    customStepError = null;
-    try {
-      await inspector.updatePrepConfig({
+    const nextAlreadyMade = !asset.alreadyMade;
+    await runPrepMutation(() =>
+      inspector.updatePrepConfig({
         assetId: asset.id,
-        alreadyMade: !asset.alreadyMade,
-      });
-    } finally {
-      isUpdating = false;
-    }
+        alreadyMade: nextAlreadyMade,
+        ...(nextAlreadyMade && asset.prepNoPrepNeeded ? { prepNoPrepNeeded: false } : {}),
+      })
+    );
   }
 </script>
 
@@ -163,25 +246,46 @@
   <section
     aria-labelledby="inspector-prep-steps-heading"
     data-testid="asset-prep-settings-section"
+    data-section="prep"
     class="space-y-3 border-t border-slate-100 pt-4"
   >
     <div class="flex items-center justify-between gap-2">
       <div class="flex items-center gap-2">
-        <ClipboardCheck class="h-4 w-4 text-slate-400" aria-hidden="true" />
+        <ClipboardCheck class="h-4 w-4 text-slate-500" aria-hidden="true" />
         <h3
           id="inspector-prep-steps-heading"
           class="text-xs font-semibold uppercase tracking-wider text-slate-500"
         >
           Prep Steps
         </h3>
+        <span
+          role="status"
+          aria-live="polite"
+          data-testid="prep-settings-save-status"
+          class="inline-flex items-center gap-1 text-[11px]"
+        >
+          {#if isUpdating}
+            <span class="text-slate-600">Saving…</span>
+          {:else if localSaveStatus === 'saved'}
+            <Check class="h-3 w-3 text-emerald-600" aria-hidden="true" />
+            <span class="font-medium text-emerald-700">Saved</span>
+          {/if}
+        </span>
       </div>
 
-      {#if asset.alreadyMade}
+      {#if hasBothStatusFlags}
+        <span
+          data-testid="prep-status-pill"
+          class="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-amber-200/90"
+        >
+          Already Made · No prep needed
+        </span>
+      {:else if asset.alreadyMade}
         <span
           data-testid="prep-status-pill"
           class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-200/80"
         >
-          <Sparkles class="h-3 w-3" aria-hidden="true" />
+          <PackageCheck class="h-3 w-3" aria-hidden="true" />
           <span>Already Made</span>
         </span>
       {:else if asset.prepNoPrepNeeded}
@@ -193,6 +297,80 @@
         </span>
       {/if}
     </div>
+
+    {#if localSaveError}
+      <div
+        role="alert"
+        data-testid="prep-settings-save-error"
+        class="flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"
+      >
+        <div class="flex min-w-0 items-center gap-1.5">
+          <AlertCircle class="h-3.5 w-3.5 shrink-0 text-rose-600" aria-hidden="true" />
+          <span class="break-words">{localSaveError}</span>
+        </div>
+        <div class="flex shrink-0 items-center gap-1">
+          {#if lastFailedMutation}
+            <button
+              type="button"
+              data-testid="prep-settings-save-retry-btn"
+              disabled={isUpdating}
+              onclick={() => void handleRetrySave()}
+              class="inline-flex min-h-6 items-center rounded px-1.5 py-0.5 text-[11px] font-semibold text-rose-800 hover:bg-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/40 disabled:opacity-50"
+            >
+              Retry
+            </button>
+          {/if}
+          <button
+            type="button"
+            onclick={() => {
+              localSaveError = null;
+              lastFailedMutation = null;
+            }}
+            class="inline-flex min-h-6 items-center rounded px-1.5 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/40"
+          >
+            Dismiss
+          </button>
+        </div>
+      </div>
+    {/if}
+
+    {#if hasBothStatusFlags}
+      <p
+        data-testid="prep-conflicting-flags-note"
+        class="rounded-lg border border-amber-200/90 bg-amber-50/80 px-3 py-2 text-[11px] leading-relaxed text-amber-900"
+      >
+        Both <strong>Already Made</strong> and <strong>No prep needed</strong> are active. Uncheck
+        one below to keep a single status.
+      </p>
+    {/if}
+
+    {#if (asset.alreadyMade && !asset.prepNoPrepNeeded) || (!isDefaultPrepSteps && !asset.prepNoPrepNeeded)}
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        {#if asset.alreadyMade && !asset.prepNoPrepNeeded}
+          <p
+            data-testid="prep-already-made-defaults-note"
+            class="text-[11px] font-medium text-emerald-800"
+          >
+            Saved defaults — currently satisfied by Already Made
+          </p>
+        {:else}
+          <span></span>
+        {/if}
+
+        {#if !isDefaultPrepSteps && !asset.prepNoPrepNeeded}
+          <button
+            type="button"
+            data-testid="prep-reset-default-btn"
+            disabled={isUpdating}
+            onclick={() => void handleResetToDefault()}
+            class="inline-flex min-h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/40 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <RotateCcw class="h-3 w-3" aria-hidden="true" />
+            <span>Reset to default (Print)</span>
+          </button>
+        {/if}
+      </div>
+    {/if}
 
     <!-- Reusable default Prep Steps -->
     <div
@@ -239,7 +417,7 @@
                 aria-label="Remove {step} Prep Step"
                 disabled={asset.prepNoPrepNeeded || isUpdating}
                 onclick={() => void handleRemoveCustomStep(step)}
-                class="rounded p-0.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/40 disabled:cursor-not-allowed"
+                class="flex h-6 w-6 items-center justify-center rounded text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/40 disabled:cursor-not-allowed"
               >
                 <X class="h-3 w-3" aria-hidden="true" />
               </button>
@@ -262,7 +440,7 @@
               customStepError = null;
             }
           }}
-          class="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 transition focus-visible:border-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/40 disabled:cursor-not-allowed disabled:bg-slate-100"
+          class="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-500 transition focus-visible:border-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/40 disabled:cursor-not-allowed disabled:bg-slate-100"
         />
         <button
           type="submit"

@@ -52,8 +52,9 @@ pub use prep::{
     resolve_week_start_iso, validate_prep_step, MarkWeekAssetsPrintedInput,
     MarkWeekAssetsPrintedResult, PrepChecklistAssetItem, PrepChecklistDaySummary,
     PrepChecklistPlacedItemSummary, PrepChecklistPlacementRef, PrepStepState,
-    SetWeekAssetPrepStepInput, TimetableWeekPrepChecklist, ToggleWeekAssetPrepStepInput,
-    UpdateAssetPrepConfigInput, UpdateWeekAssetPrepStepsInput, WeekAssetPrepStepUpdate,
+    SetWeekAssetPrepStepInput, SetWeekAssetPrepStepsBatchInput, TimetableWeekPrepChecklist,
+    ToggleWeekAssetPrepStepInput, UpdateAssetPrepConfigInput, UpdateWeekAssetPrepStepsInput,
+    WeekAssetPrepStepUpdate,
     MAX_PREP_BATCH_UPDATES, MAX_PREP_STEPS_PER_ASSET, MAX_PREP_STEP_LEN, PREP_STEP_CUT,
     PREP_STEP_LAMINATE, PREP_STEP_PRINT,
 };

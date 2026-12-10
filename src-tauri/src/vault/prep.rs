@@ -246,6 +246,14 @@ pub struct WeekAssetPrepStepUpdate {
     pub completed: bool,
 }
 
+/// Input for transactionally setting multiple Prep Steps on a Timetable Week.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SetWeekAssetPrepStepsBatchInput {
+    pub week_start_date: String,
+    pub updates: Vec<WeekAssetPrepStepUpdate>,
+}
+
 /// Input for marking the `print` Prep Step completed for a batch of Assets on a Timetable Week.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

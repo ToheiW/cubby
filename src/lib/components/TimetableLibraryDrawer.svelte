@@ -273,7 +273,7 @@
   aria-label="Timetable Vault"
   data-testid="timetable-library-drawer"
   onkeydown={handleDrawerKeydown}
-  class="absolute inset-y-0 right-0 z-30 flex w-80 max-w-[min(20rem,calc(100%-1rem))] shrink-0 flex-col border-l border-slate-200 bg-white shadow-xl xl:static xl:z-auto xl:max-w-none xl:shadow-none"
+  class="absolute inset-y-0 right-0 z-30 flex w-80 max-w-[min(20rem,calc(100%-1rem))] shrink-0 flex-col border-l border-slate-200 bg-white shadow-xl @[1140px]/timetable:static @[1140px]/timetable:z-auto @[1140px]/timetable:max-w-none @[1140px]/timetable:border-l @[1140px]/timetable:shadow-none"
 >
   <!-- Drawer header -->
   <div class="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">

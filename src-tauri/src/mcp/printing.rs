@@ -296,7 +296,7 @@ fn asset_overrides_json_schema() -> Value {
 fn plan_timetable_day_print_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "plan_timetable_day_print".to_string(),
-        description: "Read-only planning step for printing a Timetable day's scheduled Assets. Resolves active Slots chronologically (respecting Days Off and hidden rows, excluding the Unscheduled Tray), expands Lessons and Asset Groups, deduplicates Assets with Slot badges, annotates each Asset's prepPrintState (needsPrint, alreadyPrinted, alreadyMade, noPrintNeeded), excludes already-prepped/no-print Assets by default (unless include_already_prepped=true, reporting excluded items in alreadyPreppedExcluded), applies each Asset's Print Profile and optional per-run overrides/exclusions, validates/converts Office files, estimates total sheets, checks live IPP preflight, lists skipped items, and returns a short-lived single-use plan_token bound to that Timetable Week for submit_print_batch. Never prints directly.".to_string(),
+        description: "Print a Timetable day's scheduled Assets (read-only planning step 1 of 2 before submit_print_batch). Resolves active Slots chronologically (respecting Days Off and hidden rows, excluding the Unscheduled Tray), expands Lessons and Asset Groups, deduplicates Assets with Slot badges, annotates each Asset's prepPrintState (needsPrint, alreadyPrinted, alreadyMade, noPrintNeeded), excludes already-prepped/no-print Assets by default (unless include_already_prepped=true, reporting excluded items in alreadyPreppedExcluded), applies each Asset's Print Profile and optional per-run overrides/exclusions, validates/converts Office files, estimates total sheets, checks live IPP preflight, lists skipped items, and returns a short-lived single-use plan_token bound to that Timetable Week for submit_print_batch. Never prints directly.".to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -335,7 +335,7 @@ fn plan_timetable_day_print_tool_definition() -> ToolDefinition {
 fn plan_timetable_week_print_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "plan_timetable_week_print".to_string(),
-        description: "Read-only planning step for printing a Timetable Week's printable Assets across active non-Day-Off weekdays (and optionally the Unscheduled Tray, included by default). Deduplicates Assets chronologically with Slot badges, annotates each Asset's prepPrintState, excludes alreadyPrinted / Already Made / noPrintNeeded Assets by default (reporting them in alreadyPreppedExcluded unless include_already_prepped=true), checks live IPP preflight, and returns a short-lived single-use plan_token bound to that Timetable Week so submit_print_batch automatically marks Print completed for submitted Assets. Never prints directly.".to_string(),
+        description: "Print a Timetable Week's printable Assets (read-only planning step 1 of 2 before submit_print_batch) across active non-Day-Off weekdays (and optionally the Unscheduled Tray, included by default). Deduplicates Assets chronologically with Slot badges, annotates each Asset's prepPrintState, excludes alreadyPrinted / Already Made / noPrintNeeded Assets by default (reporting them in alreadyPreppedExcluded unless include_already_prepped=true), checks live IPP preflight, and returns a short-lived single-use plan_token bound to that Timetable Week so submit_print_batch automatically marks Print completed for submitted Assets. Never prints directly.".to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -371,7 +371,7 @@ fn plan_timetable_week_print_tool_definition() -> ToolDefinition {
 fn plan_file_print_batch_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "plan_file_print_batch".to_string(),
-        description: "Read-only planning step for printing arbitrary local file paths and/or Vault Asset IDs. Resolves Print Profiles and per-item settings, optionally evaluates prepPrintState against a Timetable Week (via week_date) so submit_print_batch auto-marks Print done for submitted Vault Assets, validates/converts Office files, estimates total sheets, checks live IPP preflight, lists skipped items, and returns a short-lived single-use plan_token for submit_print_batch. Never prints directly.".to_string(),
+        description: "Print specific Vault Assets (by asset_id) and/or local file paths (read-only planning step 1 of 2 before submit_print_batch). Resolves Print Profiles and per-item settings, optionally evaluates prepPrintState against a Timetable Week (via week_date) so submit_print_batch auto-marks Print done for submitted Vault Assets, validates/converts Office files, estimates total sheets, checks live IPP preflight, lists skipped items, and returns a short-lived single-use plan_token for submit_print_batch. Never prints directly.".to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -422,7 +422,7 @@ fn plan_file_print_batch_tool_definition() -> ToolDefinition {
 fn submit_print_batch_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "submit_print_batch".to_string(),
-        description: "Physically submit a previously planned print batch to CUPS using its short-lived single-use plan_token. Always show the resolved plan (files, settings, total sheets, warnings) to the user and get confirmation before calling this tool. Enforces per-item copy and per-batch sheet safety caps, refuses submission when IPP preflight is blocking unless force=true is explicitly passed, halts on the first CUPS error, automatically marks the 'print' Prep Step completed in the Vault for any submitted Vault Assets when the plan is bound to a Timetable Week (never auto-flipping Already Made), and returns a fresh retry_plan_token for any failed/unsent items.".to_string(),
+        description: "Send/submit a planned print batch to the physical printer via CUPS (step 2 of 2 after plan_timetable_day_print, plan_timetable_week_print, or plan_file_print_batch) using its short-lived single-use plan_token. Always show the resolved plan (files, settings, total sheets, warnings) to the user and get confirmation before calling this tool. Enforces per-item copy and per-batch sheet safety caps, refuses submission when IPP preflight is blocking unless force=true is explicitly passed, halts on the first CUPS error, automatically marks the 'print' Prep Step completed in the Vault for any submitted Vault Assets when the plan is bound to a Timetable Week (never auto-flipping Already Made), and returns a fresh retry_plan_token for any failed/unsent items.".to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {

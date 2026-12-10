@@ -11,7 +11,8 @@ use crate::vault::{
     PrintProfile, PropItem, ReorderTimetableWeekRowsInput, ResolvePrintBatchInput,
     ResolvedVaultPrintBatch, RestoreTimetableWeekRowInput, SaveScheduleTemplateInput,
     ScheduleTemplate, SetTimetableDayOffInput, SetTimetableWeekNoteInput,
-    SetWeekAssetPrepStepInput, Theme, TimetableLibraryInput, TimetableLibraryResult,
+    SetWeekAssetPrepStepInput, SetWeekAssetPrepStepsBatchInput, Theme, TimetableLibraryInput,
+    TimetableLibraryResult,
     TimetableWeek, TimetableWeekPrepChecklist, ToggleTimetableExtraDayInput,
     ToggleWeekAssetPrepStepInput, UpdateAssetGroupInput, UpdateAssetInput,
     UpdateAssetPrepConfigInput, UpdateAssetPrintSettingsInput, UpdateLessonInput,
@@ -498,7 +499,7 @@ pub enum VaultMutation {
         input: UpdateAssetPrintSettingsInput,
     },
 
-    // Prep Checklist & Asset Prep Config (5)
+    // Prep Checklist & Asset Prep Config (6)
     #[serde(rename_all = "camelCase")]
     UpdateAssetPrepConfig {
         input: UpdateAssetPrepConfigInput,
@@ -506,6 +507,10 @@ pub enum VaultMutation {
     #[serde(rename_all = "camelCase")]
     SetWeekAssetPrepStep {
         input: SetWeekAssetPrepStepInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetWeekAssetPrepStepsBatch {
+        input: SetWeekAssetPrepStepsBatchInput,
     },
     #[serde(rename_all = "camelCase")]
     ToggleWeekAssetPrepStep {
@@ -800,13 +805,17 @@ pub enum VaultMutationReply {
         data: Asset,
     },
 
-    // Prep Checklist & Asset Prep Config (5)
+    // Prep Checklist & Asset Prep Config (6)
     #[serde(rename_all = "camelCase")]
     UpdateAssetPrepConfig {
         data: Asset,
     },
     #[serde(rename_all = "camelCase")]
     SetWeekAssetPrepStep {
+        data: TimetableWeekPrepChecklist,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetWeekAssetPrepStepsBatch {
         data: TimetableWeekPrepChecklist,
     },
     #[serde(rename_all = "camelCase")]

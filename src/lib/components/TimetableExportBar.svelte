@@ -24,9 +24,10 @@
 
   interface Props {
     section: 'controls' | 'banners';
+    propsPopoverOpen?: boolean;
   }
 
-  let { section }: Props = $props();
+  let { section, propsPopoverOpen = $bindable(false) }: Props = $props();
 
   const vaultStore = useVaultStore();
   const inspector = useAssetInspector();
@@ -86,7 +87,6 @@
     }
   }
 
-  let propsPopoverOpen = $state(false);
   let lastWeekStart = $state<string | null>(null);
 
   $effect(() => {
@@ -198,6 +198,7 @@
             use:popoverDismiss={{
               onClose: () => (propsPopoverOpen = false),
               triggerKey: 'timetable-props-preview',
+              stopEscapePropagation: true,
             }}
             use:focusTrap={{ trap: false }}
             role="dialog"

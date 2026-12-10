@@ -378,6 +378,11 @@ impl VaultSession {
             VaultMutation::SetWeekAssetPrepStep { input } => self
                 .with_vault_mut(|vault| vault.set_week_asset_prep_step(input))
                 .map(|data| VaultMutationReply::SetWeekAssetPrepStep { data }),
+            VaultMutation::SetWeekAssetPrepStepsBatch { input } => self
+                .with_vault_mut(|vault| {
+                    vault.set_week_asset_prep_steps_batch(&input.week_start_date, &input.updates)
+                })
+                .map(|data| VaultMutationReply::SetWeekAssetPrepStepsBatch { data }),
             VaultMutation::ToggleWeekAssetPrepStep { input } => self
                 .with_vault_mut(|vault| vault.toggle_week_asset_prep_step(input))
                 .map(|data| VaultMutationReply::ToggleWeekAssetPrepStep { data }),
