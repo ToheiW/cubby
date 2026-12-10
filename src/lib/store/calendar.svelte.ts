@@ -51,6 +51,13 @@ export interface CalendarDraftEvent {
   notes: string;
 }
 
+export interface CalendarTodoUndoToast {
+  todoId: string;
+  title: string;
+  completed: boolean;
+  previousCompleted: boolean;
+}
+
 export interface CalendarStoreDeps {
   vault: VaultClient;
   syncSnapshot: () => Promise<void>;
@@ -67,14 +74,19 @@ export class CalendarStore {
   searchQuery = $state<string>('');
   showTodosOnGrid = $state<boolean>(true);
   todosRailOpen = $state<boolean>(true);
+  todosRailCompact = $state<boolean>(false);
   selectedItem = $state<CalendarSelectedItem | null>(null);
   draftEvent = $state<CalendarDraftEvent | null>(null);
   quickAddPopover = $state<CalendarQuickAddState | null>(null);
   dayOverflowPopover = $state<CalendarDayOverflowState | null>(null);
   statusAnnouncement = $state<string>('');
+  todoUndoToast = $state<CalendarTodoUndoToast | null>(null);
   errorMessage = $state<string | null>(null);
   isMutating = $state<boolean>(false);
   externalSyncCounter = $state(0);
+
+  private todoUndoTimer: ReturnType<typeof setTimeout> | null = null;
+  private desktopTodosRailOpen = true;
 
   monthRange = $derived(getMonthDateRange(this.displayedMonth));
   monthLabel = $derived(formatMonthYearLabel(this.displayedMonth));
@@ -228,6 +240,10 @@ export class CalendarStore {
       }
     }
 
+    if (this.todoUndoToast && !this.todos.some((todo) => todo.id === this.todoUndoToast?.todoId)) {
+      this.dismissTodoUndoToast();
+    }
+
     if (options?.external && (eventsChanged || todosChanged)) {
       this.externalSyncCounter += 1;
     }
@@ -241,11 +257,14 @@ export class CalendarStore {
     this.searchQuery = '';
     this.showTodosOnGrid = true;
     this.todosRailOpen = true;
+    this.todosRailCompact = false;
+    this.desktopTodosRailOpen = true;
     this.selectedItem = null;
     this.draftEvent = null;
     this.quickAddPopover = null;
     this.dayOverflowPopover = null;
     this.statusAnnouncement = '';
+    this.dismissTodoUndoToast();
     this.errorMessage = null;
     this.isMutating = false;
     this.externalSyncCounter = 0;
@@ -256,6 +275,23 @@ export class CalendarStore {
     queueMicrotask(() => {
       this.statusAnnouncement = message;
     });
+  }
+
+  dismissTodoUndoToast(): void {
+    if (this.todoUndoTimer !== null) {
+      clearTimeout(this.todoUndoTimer);
+      this.todoUndoTimer = null;
+    }
+    this.todoUndoToast = null;
+  }
+
+  private showTodoUndoToast(toast: CalendarTodoUndoToast): void {
+    this.dismissTodoUndoToast();
+    this.todoUndoToast = toast;
+    this.todoUndoTimer = setTimeout(() => {
+      this.todoUndoToast = null;
+      this.todoUndoTimer = null;
+    }, 6000);
   }
 
   openQuickAdd(
@@ -343,10 +379,28 @@ export class CalendarStore {
 
   toggleTodosRail(): void {
     this.todosRailOpen = !this.todosRailOpen;
+    if (!this.todosRailCompact) {
+      this.desktopTodosRailOpen = this.todosRailOpen;
+    }
   }
 
   setTodosRailOpen(open: boolean): void {
     this.todosRailOpen = open;
+    if (!this.todosRailCompact) {
+      this.desktopTodosRailOpen = open;
+    }
+  }
+
+  setCompactLayout(compact: boolean): void {
+    if (this.todosRailCompact === compact) {
+      return;
+    }
+    this.todosRailCompact = compact;
+    if (compact) {
+      this.todosRailOpen = false;
+    } else {
+      this.todosRailOpen = this.desktopTodosRailOpen;
+    }
   }
 
   selectEvent(id: string): void {
@@ -473,6 +527,45 @@ export class CalendarStore {
         input: { id, completed },
       })
     );
+  }
+
+  async toggleTodoCompleted(id: string, nextCompleted?: boolean): Promise<CalendarTodo | null> {
+    const existing = this.todos.find((todo) => todo.id === id);
+    if (!existing) {
+      return null;
+    }
+    const previousCompleted = existing.completedAt !== null;
+    const targetCompleted = nextCompleted ?? !previousCompleted;
+    const updated = await this.setTodoCompleted(id, targetCompleted);
+    if (updated) {
+      this.announce(
+        targetCompleted ? `Completed "${existing.title}".` : `Reopened "${existing.title}".`
+      );
+      this.showTodoUndoToast({
+        todoId: existing.id,
+        title: existing.title,
+        completed: targetCompleted,
+        previousCompleted,
+      });
+    }
+    return updated;
+  }
+
+  async undoLastTodoToggle(): Promise<CalendarTodo | null> {
+    const toast = this.todoUndoToast;
+    if (!toast) {
+      return null;
+    }
+    this.dismissTodoUndoToast();
+    const updated = await this.setTodoCompleted(toast.todoId, toast.previousCompleted);
+    if (updated) {
+      this.announce(
+        toast.previousCompleted
+          ? `Restored "${toast.title}" as completed.`
+          : `Restored "${toast.title}" to open.`
+      );
+    }
+    return updated;
   }
 
   async reorderTodos(orderedIds: string[]): Promise<CalendarTodo[] | null> {

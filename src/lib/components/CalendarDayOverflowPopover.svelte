@@ -36,10 +36,7 @@
   });
 
   async function handleCompleteTodo(todo: CalendarTodo) {
-    const updated = await calendar.setTodoCompleted(todo.id, true);
-    if (updated) {
-      calendar.announce(`Completed "${todo.title}".`);
-    }
+    await calendar.toggleTodoCompleted(todo.id, true);
   }
 </script>
 

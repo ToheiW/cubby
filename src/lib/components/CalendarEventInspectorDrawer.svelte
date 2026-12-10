@@ -268,13 +268,7 @@
   }
 
   async function handleToggleLinkedTodo(todo: CalendarTodo) {
-    const nextCompleted = todo.completedAt === null;
-    const updated = await calendar.setTodoCompleted(todo.id, nextCompleted);
-    if (updated) {
-      calendar.announce(
-        nextCompleted ? `Completed "${todo.title}".` : `Reopened "${todo.title}".`
-      );
-    }
+    await calendar.toggleTodoCompleted(todo.id);
   }
 
   async function handleDuplicate() {
