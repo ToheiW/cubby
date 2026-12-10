@@ -125,6 +125,8 @@ fn mcp_tool_surface_safety_audit() {
         ("list_timetable_weeks", (true, false)),
         ("get_timetable_week", (true, false)),
         ("get_weekly_prep_checklist", (true, false)),
+        ("list_calendar_events", (true, false)),
+        ("list_calendar_todos", (true, false)),
         ("printer_status", (true, false)),
         ("list_print_profiles", (true, false)),
         ("plan_timetable_day_print", (true, false)),
@@ -149,9 +151,16 @@ fn mcp_tool_surface_safety_audit() {
         ("set_weekly_prep_step", (false, false)),
         ("update_weekly_prep_steps", (false, false)),
         ("update_asset_prep_config", (false, false)),
+        ("create_calendar_event", (false, false)),
+        ("update_calendar_event", (false, false)),
+        ("create_calendar_todo", (false, false)),
+        ("update_calendar_todo", (false, false)),
+        ("set_calendar_todo_completed", (false, false)),
         ("submit_print_batch", (false, false)),
-        // Recoverable destructive tool (macOS Trash on vault/inbox/ only)
+        // Destructive tools (macOS Trash on vault/inbox/ and permanent Calendar Event / Todo deletion)
         ("trash_inbox_items", (false, true)),
+        ("delete_calendar_event", (false, true)),
+        ("delete_calendar_todo", (false, true)),
     ]);
 
     let mut seen = HashSet::new();
@@ -204,10 +213,15 @@ fn mcp_tool_surface_safety_audit() {
         expected.len(),
         "registered tool set must match expected audited tool set"
     );
+    let destructive_set: HashSet<&str> = destructive_tools.iter().map(String::as_str).collect();
     assert_eq!(
-        destructive_tools,
-        vec!["trash_inbox_items".to_string()],
-        "only trash_inbox_items may carry destructiveHint: true"
+        destructive_set,
+        HashSet::from([
+            "trash_inbox_items",
+            "delete_calendar_event",
+            "delete_calendar_todo",
+        ]),
+        "only trash_inbox_items, delete_calendar_event, and delete_calendar_todo may carry destructiveHint: true"
     );
 
     // Explicitly verify all 6 Timetable tools are registered with destructiveHint: false

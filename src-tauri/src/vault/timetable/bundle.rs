@@ -3,7 +3,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::Path;
 
-use chrono::Duration;
+use chrono::{Duration, NaiveDate};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -20,8 +20,8 @@ use crate::vault::bundle::{
     NOMINAL_GROUP_NOTES_OVERHEAD_BYTES, WEEKLY_CHECKLIST_FILENAME,
 };
 use crate::vault::{
-    Asset, AssetGroup, AssetKind, BundleExportResult, BundleSizeEstimate, LessonDetail,
-    MissingAssetWarning, Vault, VaultError,
+    Asset, AssetGroup, AssetKind, BundleExportResult, BundleSizeEstimate, CalendarEvent,
+    LessonDetail, MissingAssetWarning, Vault, VaultError,
 };
 
 const NOMINAL_WEEKLY_TIMETABLE_OVERHEAD_BYTES: u64 = 512;
@@ -372,6 +372,8 @@ impl Vault {
             .into_iter()
             .map(|t| (t.id, t.name))
             .collect();
+        let calendar_events =
+            self.list_calendar_events_overlapping(&week_start_iso, &week_end_iso)?;
 
         // Precompute deterministic archive paths so 00_Weekly_Timetable.txt can be written first
         // while referencing every Lesson folder, direct Asset, and Asset Group accurately.
@@ -437,8 +439,10 @@ impl Vault {
             // 1. 00_Weekly_Timetable.txt
             let timetable_text = build_weekly_timetable_overview(
                 &week,
+                monday,
                 &week_start_iso,
                 &week_end_iso,
+                &calendar_events,
                 &lesson_archive_paths,
                 &asset_archive_paths,
                 &group_archive_paths,
@@ -878,10 +882,33 @@ fn format_placed_item_line(
     }
 }
 
+fn format_calendar_event_line(event: &CalendarEvent) -> String {
+    match event.start_time.as_deref() {
+        Some(start) => format!(
+            "{} | {}",
+            format_row_time_range(start, event.end_time.as_deref()),
+            event.title
+        ),
+        None => format!("All day | {}", event.title),
+    }
+}
+
+fn events_overlapping_date<'a>(
+    calendar_events: &'a [CalendarEvent],
+    date_iso: &str,
+) -> Vec<&'a CalendarEvent> {
+    calendar_events
+        .iter()
+        .filter(|event| event.start_date.as_str() <= date_iso && event.end_date.as_str() >= date_iso)
+        .collect()
+}
+
 fn build_weekly_timetable_overview(
     week: &TimetableWeek,
+    monday: NaiveDate,
     week_start_iso: &str,
     week_end_iso: &str,
+    calendar_events: &[CalendarEvent],
     lesson_paths: &HashMap<String, String>,
     asset_paths: &HashMap<String, String>,
     group_paths: &HashMap<String, String>,
@@ -895,6 +922,7 @@ fn build_weekly_timetable_overview(
     lines.push(String::new());
 
     let visible_rows: Vec<_> = week.rows.iter().filter(|row| !row.is_hidden).collect();
+    let active_weekdays: HashSet<u8> = week.days.iter().map(|day| day.weekday).collect();
 
     for day in &week.days {
         let mut header = format!("{}, {}", weekday_long_name(day.weekday), day.date);
@@ -909,6 +937,14 @@ fn build_weekly_timetable_overview(
         }
         lines.push(header.clone());
         lines.push("-".repeat(header.chars().count().min(60)));
+
+        let day_events = events_overlapping_date(calendar_events, &day.date);
+        if !day_events.is_empty() {
+            lines.push("  Calendar Events:".to_string());
+            for event in day_events {
+                lines.push(format!("    - {}", format_calendar_event_line(event)));
+            }
+        }
 
         if day.is_day_off {
             match day.day_off_reason.as_deref() {
@@ -968,6 +1004,30 @@ fn build_weekly_timetable_overview(
         lines.push(String::new());
     }
 
+    let mut inactive_weekend_days: Vec<(u8, String, Vec<&CalendarEvent>)> = Vec::new();
+    for (weekday, day_offset) in [(6u8, 5i64), (7u8, 6i64)] {
+        if active_weekdays.contains(&weekday) {
+            continue;
+        }
+        let date_iso = format_iso_date(monday + Duration::days(day_offset));
+        let day_events = events_overlapping_date(calendar_events, &date_iso);
+        if !day_events.is_empty() {
+            inactive_weekend_days.push((weekday, date_iso, day_events));
+        }
+    }
+
+    if !inactive_weekend_days.is_empty() {
+        lines.push("Weekend Calendar Events".to_string());
+        lines.push("-----------------------".to_string());
+        for (weekday, date_iso, events) in inactive_weekend_days {
+            lines.push(format!("  {}, {}:", weekday_long_name(weekday), date_iso));
+            for event in events {
+                lines.push(format!("    - {}", format_calendar_event_line(event)));
+            }
+        }
+        lines.push(String::new());
+    }
+
     lines.push("Unscheduled".to_string());
     lines.push("-----------".to_string());
     if week.unscheduled_items.is_empty() {
@@ -990,9 +1050,10 @@ mod tests {
 
     use crate::vault::{
         AddTimetableSlotItemInput, AddTimetableUnscheduledItemInput, CreateAssetGroupInput,
-        CreateLessonInput, CreateTextAssetInput, HideTimetableWeekRowInput, ImportFileAssetsInput,
+        CreateCalendarEventInput, CreateCalendarTodoInput, CreateLessonInput,
+        CreateTextAssetInput, HideTimetableWeekRowInput, ImportFileAssetsInput,
         SaveScheduleTemplateInput, ScheduleTemplateRowInput, SetTimetableDayOffInput,
-        TimetableItemKind, Vault,
+        TimetableItemKind, ToggleTimetableExtraDayInput, Vault,
     };
 
     #[test]
@@ -1888,5 +1949,266 @@ mod tests {
         assert!(entries.contains_key("01__CON/00_Lesson_Notes.txt"));
         assert!(entries.contains_key("Timetable_Assets/a_b_.pdf"));
         assert!(!entries.contains_key("Timetable_Assets/lost_song.mp3"));
+    }
+
+    #[test]
+    fn export_timetable_week_bundle_includes_calendar_events_and_excludes_todos() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("TimetableCalendarBundleVault");
+        let out_dir = dir.path().join("Downloads");
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+
+        let template = vault
+            .save_schedule_template(SaveScheduleTemplateInput {
+                active_weekdays: vec![1, 2, 3, 4, 5],
+                rows: vec![ScheduleTemplateRowInput {
+                    id: None,
+                    start_time: "08:30".to_string(),
+                    end_time: Some("09:00".to_string()),
+                    default_label: Some("Circle Time".to_string()),
+                    slots: vec![],
+                }],
+            })
+            .expect("save template");
+        let row0 = template.rows[0].id.clone();
+
+        // Week of Mon 2026-12-07 .. Sun 2026-12-13
+        // 1. Cross-week multi-day all-day event overlapping Mon–Tue (Dec 6 – Dec 8)
+        vault
+            .create_calendar_event(CreateCalendarEventInput {
+                title: "Book Fair".to_string(),
+                start_date: "2026-12-06".to_string(),
+                end_date: Some("2026-12-08".to_string()),
+                color: Some("emerald".to_string()),
+                ..Default::default()
+            })
+            .expect("create Book Fair");
+
+        // 2. Multi-day timed event on Wed–Thu (Dec 9 – Dec 10, 15:00–18:00)
+        let conferences = vault
+            .create_calendar_event(CreateCalendarEventInput {
+                title: "Parent-Teacher Conferences".to_string(),
+                start_date: "2026-12-09".to_string(),
+                end_date: Some("2026-12-10".to_string()),
+                start_time: Some("15:00".to_string()),
+                end_time: Some("18:00".to_string()),
+                color: Some("amber".to_string()),
+                ..Default::default()
+            })
+            .expect("create Conferences");
+
+        // 3. Single-day start-time-only event on Wednesday (Dec 9, 09:30)
+        vault
+            .create_calendar_event(CreateCalendarEventInput {
+                title: "Fire Drill".to_string(),
+                start_date: "2026-12-09".to_string(),
+                start_time: Some("09:30".to_string()),
+                color: Some("rose".to_string()),
+                ..Default::default()
+            })
+            .expect("create Fire Drill");
+
+        // 4. Weekend events: Sat Dec 12 (timed) and Sun Dec 13 (all-day)
+        vault
+            .create_calendar_event(CreateCalendarEventInput {
+                title: "Christmas Fair".to_string(),
+                start_date: "2026-12-12".to_string(),
+                start_time: Some("10:00".to_string()),
+                end_time: Some("14:00".to_string()),
+                color: Some("sky".to_string()),
+                ..Default::default()
+            })
+            .expect("create Christmas Fair");
+
+        vault
+            .create_calendar_event(CreateCalendarEventInput {
+                title: "Community Caroling".to_string(),
+                start_date: "2026-12-13".to_string(),
+                color: Some("violet".to_string()),
+                ..Default::default()
+            })
+            .expect("create Community Caroling");
+
+        // 5. Out-of-week event that must NOT appear
+        vault
+            .create_calendar_event(CreateCalendarEventInput {
+                title: "Next Week Assembly".to_string(),
+                start_date: "2026-12-14".to_string(),
+                color: Some("sky".to_string()),
+                ..Default::default()
+            })
+            .expect("create Next Week Assembly");
+
+        // 6. Calendar Todos (linked + standalone, dated + undated) that must NEVER appear in Bundles
+        vault
+            .create_calendar_todo(CreateCalendarTodoInput {
+                title: "Send conference sign-up sheet".to_string(),
+                due_date: Some("2026-12-08".to_string()),
+                event_id: Some(conferences.id),
+                notes: Some("Secret todo note".to_string()),
+            })
+            .expect("create linked todo");
+        vault
+            .create_calendar_todo(CreateCalendarTodoInput {
+                title: "Order stage tinsel".to_string(),
+                due_date: None,
+                event_id: None,
+                notes: None,
+            })
+            .expect("create standalone todo");
+
+        // Empty week with Calendar Events + Todos alone still fails with EmptyBundle
+        let empty_err = vault
+            .export_timetable_week_bundle_to_dir("2026-12-07", &out_dir)
+            .expect_err("week with only calendar events must fail as EmptyBundle");
+        assert!(matches!(empty_err, crate::vault::VaultError::EmptyBundle));
+
+        // Schedule a real Lesson on Monday and mark Thursday as Day Off (Conferences still listed on Thu)
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Winter Song Circle".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson");
+        vault
+            .add_timetable_slot_item(AddTimetableSlotItemInput {
+                week_start_date: "2026-12-07".to_string(),
+                week_row_id: row0.clone(),
+                weekday: 1,
+                item_kind: TimetableItemKind::Lesson,
+                item_id: lesson.summary.id.clone(),
+                target_index: None,
+            })
+            .expect("schedule lesson on Monday");
+        vault
+            .set_timetable_day_off(SetTimetableDayOffInput {
+                week_start_date: "2026-12-07".to_string(),
+                weekday: 4,
+                is_day_off: true,
+                reason: Some("Conference Prep".to_string()),
+            })
+            .expect("mark Thursday day off");
+
+        let exported = vault
+            .export_timetable_week_bundle_to_dir("2026-12-07", &out_dir)
+            .expect("export week with calendar events");
+        let entries = read_zip_entries(std::path::Path::new(&exported.zip_path));
+        let overview =
+            String::from_utf8(entries["00_Weekly_Timetable.txt"].clone()).expect("utf8 overview");
+        assert_strict_crlf(&overview);
+
+        // Verify per-day placement: Book Fair under Mon & Tue; Fire Drill & Conferences under Wed;
+        // Conferences still under Day-Off Thu; no events under Fri.
+        let mon_idx = overview.find("Monday, 2026-12-07").expect("Monday header");
+        let tue_idx = overview.find("Tuesday, 2026-12-08").expect("Tuesday header");
+        let wed_idx = overview.find("Wednesday, 2026-12-09").expect("Wednesday header");
+        let thu_idx = overview.find("Thursday, 2026-12-10").expect("Thursday header");
+        let fri_idx = overview.find("Friday, 2026-12-11").expect("Friday header");
+        let weekend_idx = overview
+            .find("Weekend Calendar Events")
+            .expect("Weekend Calendar Events section");
+        let unsched_idx = overview.find("Unscheduled").expect("Unscheduled section");
+
+        let mon_section = &overview[mon_idx..tue_idx];
+        let tue_section = &overview[tue_idx..wed_idx];
+        let wed_section = &overview[wed_idx..thu_idx];
+        let thu_section = &overview[thu_idx..fri_idx];
+        let fri_section = &overview[fri_idx..weekend_idx];
+        let weekend_section = &overview[weekend_idx..unsched_idx];
+
+        assert!(mon_section.contains("Book Fair"), "Mon missing Book Fair:\n{mon_section}");
+        assert!(tue_section.contains("Book Fair"), "Tue missing Book Fair:\n{tue_section}");
+        assert!(
+            wed_section.contains("15:00–18:00") && wed_section.contains("Parent-Teacher Conferences"),
+            "Wed missing Conferences:\n{wed_section}"
+        );
+        assert!(
+            wed_section.contains("09:30") && wed_section.contains("Fire Drill"),
+            "Wed missing Fire Drill:\n{wed_section}"
+        );
+        assert!(
+            thu_section.contains("15:00–18:00") && thu_section.contains("Parent-Teacher Conferences"),
+            "Day-off Thu missing Conferences:\n{thu_section}"
+        );
+        assert!(
+            !fri_section.contains("Calendar Events:"),
+            "Fri with no events should not print Calendar Events header:\n{fri_section}"
+        );
+        assert!(
+            weekend_section.contains("Saturday, 2026-12-12")
+                && weekend_section.contains("10:00–14:00")
+                && weekend_section.contains("Christmas Fair"),
+            "Weekend missing Saturday Christmas Fair:\n{weekend_section}"
+        );
+        assert!(
+            weekend_section.contains("Sunday, 2026-12-13")
+                && weekend_section.contains("Community Caroling"),
+            "Weekend missing Sunday Community Caroling:\n{weekend_section}"
+        );
+
+        // Out-of-week events and Todos must NOT appear in any file of the ZIP
+        assert!(!overview.contains("Next Week Assembly"));
+        for (name, bytes) in &entries {
+            let text = String::from_utf8_lossy(bytes);
+            assert!(
+                !text.contains("Send conference sign-up sheet"),
+                "Todo leaked into {name}:\n{text}"
+            );
+            assert!(
+                !text.contains("Order stage tinsel"),
+                "Todo leaked into {name}:\n{text}"
+            );
+            assert!(
+                !text.contains("Secret todo note"),
+                "Todo note leaked into {name}:\n{text}"
+            );
+        }
+
+        // Activating Saturday as an Extra Day moves Saturday's event into Saturday's active day section
+        // and keeps only inactive Sunday in Weekend Calendar Events.
+        vault
+            .toggle_timetable_extra_day(ToggleTimetableExtraDayInput {
+                week_start_date: "2026-12-07".to_string(),
+                weekday: 6,
+                enabled: true,
+            })
+            .expect("enable Saturday extra day");
+        let exported_with_sat = vault
+            .export_timetable_week_bundle_to_dir("2026-12-07", &out_dir)
+            .expect("export with extra Saturday");
+        let sat_entries = read_zip_entries(std::path::Path::new(&exported_with_sat.zip_path));
+        let sat_overview = String::from_utf8(sat_entries["00_Weekly_Timetable.txt"].clone())
+            .expect("utf8 sat overview");
+        let sat_day_idx = sat_overview
+            .find("Saturday, 2026-12-12 (Extra Day)")
+            .expect("Extra Saturday section");
+        let sat_weekend_idx = sat_overview
+            .find("Weekend Calendar Events")
+            .expect("Weekend section for remaining inactive Sunday");
+        let sat_day_section = &sat_overview[sat_day_idx..sat_weekend_idx];
+        let sat_weekend_section = &sat_overview[sat_weekend_idx..];
+        assert!(sat_day_section.contains("Christmas Fair"));
+        assert!(!sat_weekend_section.contains("Christmas Fair"));
+        assert!(sat_weekend_section.contains("Community Caroling"));
+
+        // Week with NO overlapping Calendar Events (2026-12-21) emits no Calendar Events headers
+        vault
+            .add_timetable_slot_item(AddTimetableSlotItemInput {
+                week_start_date: "2026-12-21".to_string(),
+                week_row_id: row0,
+                weekday: 1,
+                item_kind: TimetableItemKind::Lesson,
+                item_id: lesson.summary.id,
+                target_index: None,
+            })
+            .expect("schedule lesson on event-free week");
+        let no_event_export = vault
+            .export_timetable_week_bundle_to_dir("2026-12-21", &out_dir)
+            .expect("export event-free week");
+        let no_event_entries = read_zip_entries(std::path::Path::new(&no_event_export.zip_path));
+        let no_event_overview =
+            String::from_utf8(no_event_entries["00_Weekly_Timetable.txt"].clone())
+                .expect("utf8 no-event overview");
+        assert!(!no_event_overview.contains("Calendar Events"));
     }
 }

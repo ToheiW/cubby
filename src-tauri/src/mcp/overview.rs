@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::mcp::calendar::{
+    build_calendar_overview_summary, CalendarOverviewSummary, CALENDAR_TOOL_NAMES,
+};
 use crate::mcp::printing::PRINTING_TOOL_NAMES;
 use crate::mcp::protocol::{
     JsonRpcError, ResourceContents, ResourceDefinition, ToolAnnotations, ToolCallResult,
@@ -40,6 +43,8 @@ pub struct VaultOverview {
     pub tags: Vec<OverviewTag>,
     pub timetable: TimetableOverviewSummary,
     pub timetable_read_tools: Vec<String>,
+    pub calendar: CalendarOverviewSummary,
+    pub calendar_tools: Vec<String>,
     pub printing_tools: Vec<String>,
 }
 
@@ -64,6 +69,7 @@ pub fn build_vault_overview(vault: &Vault) -> Result<VaultOverview, VaultError> 
         })
         .collect();
     let timetable = vault.get_timetable_overview_summary()?;
+    let calendar = build_calendar_overview_summary(vault)?;
     let print_profile_count = vault.list_print_profiles()?.len();
 
     Ok(VaultOverview {
@@ -80,6 +86,11 @@ pub fn build_vault_overview(vault: &Vault) -> Result<VaultOverview, VaultError> 
             .iter()
             .map(|name| (*name).to_string())
             .collect(),
+        calendar,
+        calendar_tools: CALENDAR_TOOL_NAMES
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect(),
         printing_tools: PRINTING_TOOL_NAMES
             .iter()
             .map(|name| (*name).to_string())
@@ -91,7 +102,7 @@ pub fn resource_definitions() -> Vec<ResourceDefinition> {
     vec![ResourceDefinition {
         uri: VAULT_OVERVIEW_URI.to_string(),
         name: "Vault Overview".to_string(),
-        description: "Summary of the active Vault including name, Theme/Lesson/Asset/Inbox/Print Profile counts, all Themes, all Tags, a lightweight Timetable summary, and available Timetable and Printing tool names.".to_string(),
+        description: "Summary of the active Vault including name, Theme/Lesson/Asset/Inbox/Print Profile counts, all Themes, all Tags, a lightweight Timetable summary, a Calendar summary (upcoming Calendar Events in the next 30 days plus open/overdue/due-today Todo counts), and available Timetable, Calendar, and Printing tool names.".to_string(),
         mime_type: "application/json".to_string(),
     }]
 }
@@ -120,7 +131,7 @@ pub fn read_resource(vault: &Vault, uri: &str) -> Option<Result<ResourceContents
 pub fn overview_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "get_vault_overview".to_string(),
-        description: "Return the active Vault overview: Vault name, item counts (Themes, Lessons, Assets, Inbox, Print Profiles), all Themes (id, name, icon, color), all Tags (id, name), a lightweight Timetable summary (currentWeekStartDate, plannedWeekCount, hasScheduleTemplate), and available Timetable and Printing tool names (printer_status, list_print_profiles, plan_timetable_day_print, plan_timetable_week_print, plan_file_print_batch, submit_print_batch). This overview does NOT include individual Timetable Slots—call get_timetable_week to read a week's daily Slots, times, labels, notes, and scheduled Lessons/Assets/Asset Groups, get_schedule_template to read the default weekly Slot template, or list_timetable_weeks to browse planned weeks.".to_string(),
+        description: "Return the active Vault overview: Vault name, item counts (Themes, Lessons, Assets, Inbox, Print Profiles), all Themes (id, name, icon, color), all Tags (id, name), a lightweight Timetable summary (currentWeekStartDate, plannedWeekCount, hasScheduleTemplate), a Calendar summary (upcoming Calendar Events in the next 30 days plus open, overdue, and due-today non-prep Todo counts), and available Timetable, Calendar, and Printing tool names (printer_status, list_print_profiles, plan_timetable_day_print, plan_timetable_week_print, plan_file_print_batch, submit_print_batch). This overview does NOT include individual Timetable Slots—call get_timetable_week to read a week's daily Slots, times, labels, notes, and scheduled Lessons/Assets/Asset Groups, get_schedule_template to read the default weekly Slot template, list_timetable_weeks to browse planned weeks, or list_calendar_events / list_calendar_todos to inspect full School Calendar Events and Todos.".to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {},
