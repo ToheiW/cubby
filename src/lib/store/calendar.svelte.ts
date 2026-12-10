@@ -20,7 +20,36 @@ import {
   monthKeyFromIsoDate,
   shiftMonthKey,
 } from '$lib/utils/calendarDate';
+import {
+  buildMonthGridLayout,
+  groupUpcomingEventsByMonth,
+  type CalendarGridWeekLayout,
+  type UpcomingEventMonthGroup,
+} from '$lib/utils/calendarGrid';
 import { getTodayIsoDate } from '$lib/utils/timetableDate';
+
+export interface CalendarQuickAddState {
+  startDate: string;
+  endDate: string;
+  triggerKey: string;
+  anchor?: HTMLElement | null;
+}
+
+export interface CalendarDayOverflowState {
+  isoDate: string;
+  triggerKey: string;
+  anchor?: HTMLElement | null;
+}
+
+export interface CalendarDraftEvent {
+  title: string;
+  startDate: string;
+  endDate: string;
+  startTime: string;
+  endTime: string;
+  color: string;
+  notes: string;
+}
 
 export interface CalendarStoreDeps {
   vault: VaultClient;
@@ -39,6 +68,10 @@ export class CalendarStore {
   showTodosOnGrid = $state<boolean>(true);
   todosRailOpen = $state<boolean>(true);
   selectedItem = $state<CalendarSelectedItem | null>(null);
+  draftEvent = $state<CalendarDraftEvent | null>(null);
+  quickAddPopover = $state<CalendarQuickAddState | null>(null);
+  dayOverflowPopover = $state<CalendarDayOverflowState | null>(null);
+  statusAnnouncement = $state<string>('');
   errorMessage = $state<string | null>(null);
   isMutating = $state<boolean>(false);
   externalSyncCounter = $state(0);
@@ -46,12 +79,48 @@ export class CalendarStore {
   monthRange = $derived(getMonthDateRange(this.displayedMonth));
   monthLabel = $derived(formatMonthYearLabel(this.displayedMonth));
 
+  normalizedSearchQuery = $derived(this.searchQuery.trim().toLowerCase());
+
   eventsById = $derived.by(() => {
     const map = new Map<string, CalendarEvent>();
     for (const event of this.events) {
       map.set(event.id, event);
     }
     return map;
+  });
+
+  filteredEvents = $derived.by(() => {
+    const query = this.normalizedSearchQuery;
+    if (!query) {
+      return this.events;
+    }
+    return this.events.filter((event) => {
+      const titleMatch = event.title.toLowerCase().includes(query);
+      const notesMatch = event.notes ? event.notes.toLowerCase().includes(query) : false;
+      return titleMatch || notesMatch;
+    });
+  });
+
+  filteredTodos = $derived.by(() => {
+    const query = this.normalizedSearchQuery;
+    if (!query) {
+      return this.todos;
+    }
+    return this.todos.filter((todo) => {
+      if (todo.title.toLowerCase().includes(query)) {
+        return true;
+      }
+      if (todo.notes && todo.notes.toLowerCase().includes(query)) {
+        return true;
+      }
+      if (todo.eventId) {
+        const linked = this.eventsById.get(todo.eventId);
+        if (linked && linked.title.toLowerCase().includes(query)) {
+          return true;
+        }
+      }
+      return false;
+    });
   });
 
   todosByEventId = $derived.by(() => {
@@ -72,8 +141,21 @@ export class CalendarStore {
 
   eventsForDisplayedMonth = $derived.by(() => {
     const { startDate, endDate } = this.monthRange;
-    return this.events.filter((event) => eventOverlapsRange(event, startDate, endDate));
+    return this.filteredEvents.filter((event) => eventOverlapsRange(event, startDate, endDate));
   });
+
+  monthGridWeeks = $derived.by((): CalendarGridWeekLayout[] =>
+    buildMonthGridLayout(
+      this.displayedMonth,
+      this.filteredEvents,
+      this.filteredTodos,
+      this.showTodosOnGrid
+    )
+  );
+
+  upcomingEventGroups = $derived.by((): UpcomingEventMonthGroup[] =>
+    groupUpcomingEventsByMonth(this.filteredEvents, getTodayIsoDate())
+  );
 
   openTodos = $derived(this.todos.filter((todo) => todo.completedAt === null));
   completedTodos = $derived(this.todos.filter((todo) => todo.completedAt !== null));
@@ -160,9 +242,65 @@ export class CalendarStore {
     this.showTodosOnGrid = true;
     this.todosRailOpen = true;
     this.selectedItem = null;
+    this.draftEvent = null;
+    this.quickAddPopover = null;
+    this.dayOverflowPopover = null;
+    this.statusAnnouncement = '';
     this.errorMessage = null;
     this.isMutating = false;
     this.externalSyncCounter = 0;
+  }
+
+  announce(message: string): void {
+    this.statusAnnouncement = '';
+    queueMicrotask(() => {
+      this.statusAnnouncement = message;
+    });
+  }
+
+  openQuickAdd(
+    startDate: string,
+    endDate: string = startDate,
+    triggerKey: string = `calendar-day-add:${startDate}`,
+    anchor?: HTMLElement | null
+  ): void {
+    const normalizedStart = startDate <= endDate ? startDate : endDate;
+    const normalizedEnd = startDate <= endDate ? endDate : startDate;
+    this.dayOverflowPopover = null;
+    this.quickAddPopover = {
+      startDate: normalizedStart,
+      endDate: normalizedEnd,
+      triggerKey,
+      anchor: anchor ?? null,
+    };
+  }
+
+  closeQuickAdd(): void {
+    this.quickAddPopover = null;
+  }
+
+  openDayOverflow(isoDate: string, triggerKey: string, anchor?: HTMLElement | null): void {
+    this.quickAddPopover = null;
+    this.dayOverflowPopover = {
+      isoDate,
+      triggerKey,
+      anchor: anchor ?? null,
+    };
+  }
+
+  closeDayOverflow(): void {
+    this.dayOverflowPopover = null;
+  }
+
+  openDraftEvent(draft: CalendarDraftEvent): void {
+    this.quickAddPopover = null;
+    this.dayOverflowPopover = null;
+    this.selectedItem = null;
+    this.draftEvent = draft;
+  }
+
+  closeDraftEvent(): void {
+    this.draftEvent = null;
   }
 
   clearError(): void {
@@ -212,30 +350,55 @@ export class CalendarStore {
   }
 
   selectEvent(id: string): void {
+    this.draftEvent = null;
+    this.quickAddPopover = null;
+    this.dayOverflowPopover = null;
     this.selectedItem = { kind: 'event', id };
   }
 
   selectTodo(id: string): void {
+    this.draftEvent = null;
+    this.quickAddPopover = null;
+    this.dayOverflowPopover = null;
     this.selectedItem = { kind: 'todo', id };
   }
 
   clearSelection(): void {
     this.selectedItem = null;
+    this.draftEvent = null;
+  }
+
+  async openCalendarForEvent(eventId: string): Promise<void> {
+    await this.openEvent(eventId);
   }
 
   async openEvent(eventId: string): Promise<void> {
-    const event = this.eventsById.get(eventId);
-    if (event) {
-      const monthKey = monthKeyFromIsoDate(event.startDate);
+    this.draftEvent = null;
+    this.quickAddPopover = null;
+    this.dayOverflowPopover = null;
+    this.viewMode = 'month';
+    const existing = this.eventsById.get(eventId);
+    if (existing) {
+      const monthKey = monthKeyFromIsoDate(existing.startDate);
       if (monthKey) {
         this.displayedMonth = monthKey;
       }
-      this.selectedItem = { kind: 'event', id: event.id };
+      this.selectedItem = { kind: 'event', id: existing.id };
     }
     await this.deps.openCalendarNav();
+    const resolved = this.eventsById.get(eventId);
+    if (resolved) {
+      const monthKey = monthKeyFromIsoDate(resolved.startDate);
+      if (monthKey) {
+        this.displayedMonth = monthKey;
+      }
+      this.selectedItem = { kind: 'event', id: resolved.id };
+    }
   }
 
   async openTimetableForDate(isoDate: string): Promise<void> {
+    this.quickAddPopover = null;
+    this.dayOverflowPopover = null;
     await this.deps.openTimetableForDate(isoDate);
   }
 

@@ -244,6 +244,14 @@ export class VaultStore {
     });
   }
 
+  async openCalendarForEvent(eventId: string): Promise<void> {
+    await this.calendar.openCalendarForEvent(eventId);
+  }
+
+  async openTimetableForDate(isoDate: string): Promise<void> {
+    await this.calendar.openTimetableForDate(isoDate);
+  }
+
   private async syncSnapshot(options?: { external?: boolean }): Promise<void> {
     if (!this.activeVault) {
       return;

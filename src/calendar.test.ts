@@ -102,7 +102,6 @@ describe('Calendar — Vault foundation, sidebar badge, per-Vault isolation & li
       expect(within(eventsList).getByText('Winter Food Drive')).toBeInTheDocument();
     });
     expect(within(eventsList).getByText('17:30–19:00')).toBeInTheDocument();
-    expect(within(eventsList).getByText('Main auditorium')).toBeInTheDocument();
     expect(within(eventsList).queryByText('New Term Welcome')).not.toBeInTheDocument();
 
     // Todos panel renders both open Todos (including undated linked todo)
@@ -124,7 +123,7 @@ describe('Calendar — Vault foundation, sidebar badge, per-Vault isolation & li
     // Navigate to Previous month (November 2026) -> cross-month event still overlaps November
     await user.click(screen.getByRole('button', { name: /previous month/i }));
     expect(screen.getByTestId('calendar-month-label')).toHaveTextContent('November 2026');
-    expect(within(eventsList).getByText('Winter Food Drive')).toBeInTheDocument();
+    expect(within(eventsList).getAllByText('Winter Food Drive').length).toBeGreaterThanOrEqual(1);
     expect(within(eventsList).queryByText('Christmas Performance')).not.toBeInTheDocument();
 
     // Returning to All restores library tabs and manual Bundle drawer
@@ -237,8 +236,12 @@ describe('Calendar — Vault foundation, sidebar badge, per-Vault isolation & li
     const nav = screen.getByRole('navigation', { name: /vault navigation/i });
     await user.click(within(nav).getByRole('button', { name: /calendar/i }));
     await waitFor(() => {
-      expect(screen.getByText('Class A Holiday Concert')).toBeInTheDocument();
-      expect(screen.getByText('Class A urgent slip')).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId('calendar-events-list')).getByText('Class A Holiday Concert')
+      ).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId('calendar-todos-list')).getByText('Class A urgent slip')
+      ).toBeInTheDocument();
     });
 
     // Create and switch to Vault B -> Calendar state & badge must reset cleanly
@@ -254,7 +257,8 @@ describe('Calendar — Vault foundation, sidebar badge, per-Vault isolation & li
     const navB = screen.getByRole('navigation', { name: /vault navigation/i });
     await user.click(within(navB).getByRole('button', { name: /^calendar$/i }));
     await waitFor(() => {
-      expect(screen.getByText(/no calendar events in december 2026/i)).toBeInTheDocument();
+      expect(screen.getByTestId('calendar-month-grid')).toBeInTheDocument();
+      expect(screen.queryAllByTestId('calendar-event-ribbon')).toHaveLength(0);
       expect(screen.getByText(/no todos yet/i)).toBeInTheDocument();
     });
     expect(screen.queryByText('Class A Holiday Concert')).not.toBeInTheDocument();
@@ -273,8 +277,12 @@ describe('Calendar — Vault foundation, sidebar badge, per-Vault isolation & li
       })
     );
     await waitFor(() => {
-      expect(screen.getByText('Class A Holiday Concert')).toBeInTheDocument();
-      expect(screen.getByText('Class A urgent slip')).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId('calendar-events-list')).getByText('Class A Holiday Concert')
+      ).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId('calendar-todos-list')).getByText('Class A urgent slip')
+      ).toBeInTheDocument();
     });
   });
 

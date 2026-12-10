@@ -1,4 +1,4 @@
-const LONG_MONTHS = [
+export const LONG_MONTHS = [
   'January',
   'February',
   'March',
@@ -13,7 +13,7 @@ const LONG_MONTHS = [
   'December',
 ] as const;
 
-const SHORT_MONTHS = [
+export const SHORT_MONTHS = [
   'Jan',
   'Feb',
   'Mar',
@@ -28,8 +28,135 @@ const SHORT_MONTHS = [
   'Dec',
 ] as const;
 
+const LONG_WEEKDAYS = [
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+  'Sunday',
+] as const;
+
+const SHORT_WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
+
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
+}
+
+function formatUtcIsoDate(utc: Date): string {
+  return `${utc.getUTCFullYear()}-${pad2(utc.getUTCMonth() + 1)}-${pad2(utc.getUTCDate())}`;
+}
+
+export function isValidIsoDate(isoDate: string): boolean {
+  const trimmed = isoDate.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return false;
+  }
+  const [y, m, d] = trimmed.split('-').map((part) => Number.parseInt(part, 10));
+  const utc = new Date(Date.UTC(y, m - 1, d));
+  return (
+    !Number.isNaN(utc.getTime()) &&
+    utc.getUTCFullYear() === y &&
+    utc.getUTCMonth() === m - 1 &&
+    utc.getUTCDate() === d
+  );
+}
+
+export function parseIsoDateToUtc(isoDate: string): Date {
+  const [y, m, d] = isoDate.split('-').map((part) => Number.parseInt(part, 10));
+  return new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+}
+
+export function addDaysIso(isoDate: string, deltaDays: number): string {
+  const utc = parseIsoDateToUtc(isoDate);
+  utc.setUTCDate(utc.getUTCDate() + deltaDays);
+  return formatUtcIsoDate(utc);
+}
+
+export function diffDaysIso(startIso: string, endIso: string): number {
+  const start = parseIsoDateToUtc(startIso).getTime();
+  const end = parseIsoDateToUtc(endIso).getTime();
+  return Math.round((end - start) / 86_400_000);
+}
+
+export function getIsoWeekday(isoDate: string): number {
+  // 1 = Mon .. 7 = Sun
+  const day = parseIsoDateToUtc(isoDate).getUTCDay();
+  return day === 0 ? 7 : day;
+}
+
+export function formatLongDayDate(isoDate: string): string {
+  const utc = parseIsoDateToUtc(isoDate);
+  const weekday = getIsoWeekday(isoDate);
+  return `${LONG_WEEKDAYS[weekday - 1]}, ${SHORT_MONTHS[utc.getUTCMonth()]} ${utc.getUTCDate()}`;
+}
+
+export function formatShortWeekdayDate(isoDate: string): string {
+  const utc = parseIsoDateToUtc(isoDate);
+  const weekday = getIsoWeekday(isoDate);
+  return `${SHORT_WEEKDAYS[weekday - 1]}, ${SHORT_MONTHS[utc.getUTCMonth()]} ${utc.getUTCDate()}`;
+}
+
+export interface CalendarGridDay {
+  isoDate: string;
+  dayOfMonth: number;
+  inDisplayedMonth: boolean;
+  isWeekend: boolean;
+  weekday: number;
+}
+
+export interface CalendarGridWeek {
+  weekStart: string;
+  weekEnd: string;
+  days: CalendarGridDay[];
+}
+
+/**
+ * Builds complete Monday-start 7-column weeks covering the displayed month (`YYYY-MM`).
+ */
+export function getMonthCalendarGridWeeks(monthKey: string): CalendarGridWeek[] {
+  const { year, month } = parseMonthKey(monthKey);
+  const firstOfMonth = new Date(Date.UTC(year, month - 1, 1));
+  const lastOfMonth = new Date(Date.UTC(year, month, 0));
+
+  const firstOffsetFromMonday = (firstOfMonth.getUTCDay() + 6) % 7;
+  const gridStart = new Date(firstOfMonth.getTime());
+  gridStart.setUTCDate(gridStart.getUTCDate() - firstOffsetFromMonday);
+
+  const lastOffsetFromMonday = (lastOfMonth.getUTCDay() + 6) % 7;
+  const gridEnd = new Date(lastOfMonth.getTime());
+  gridEnd.setUTCDate(gridEnd.getUTCDate() + (6 - lastOffsetFromMonday));
+
+  const weeks: CalendarGridWeek[] = [];
+  const cursor = new Date(gridStart.getTime());
+
+  while (cursor.getTime() <= gridEnd.getTime()) {
+    const days: CalendarGridDay[] = [];
+    for (let col = 0; col < 7; col += 1) {
+      const isoDate = formatUtcIsoDate(cursor);
+      const weekday = col + 1;
+      days.push({
+        isoDate,
+        dayOfMonth: cursor.getUTCDate(),
+        inDisplayedMonth: cursor.getUTCFullYear() === year && cursor.getUTCMonth() === month - 1,
+        isWeekend: weekday === 6 || weekday === 7,
+        weekday,
+      });
+      cursor.setUTCDate(cursor.getUTCDate() + 1);
+    }
+    weeks.push({
+      weekStart: days[0].isoDate,
+      weekEnd: days[6].isoDate,
+      days,
+    });
+  }
+
+  return weeks;
+}
+
+export function getMonthKeyFromYearMonth(year: number, monthIndex1Based: number): string {
+  return `${year}-${pad2(monthIndex1Based)}`;
 }
 
 export function getCurrentMonthKey(now: Date = new Date()): string {
