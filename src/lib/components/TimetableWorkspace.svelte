@@ -3,6 +3,7 @@
   import {
     ArrowDown,
     ArrowUp,
+    Calendar,
     CalendarCog,
     CalendarDays,
     CalendarOff,
@@ -28,11 +29,13 @@
   } from 'lucide-svelte';
   import {
     useAssetInspector,
+    useCalendarStore,
     useTimetableStore,
     useVaultStore,
   } from '$lib/context/appContext';
   import { tryUseShellModals } from '$lib/context/shellModals';
   import type {
+    CalendarEvent,
     PrepChecklistPlacedItemSummary,
     SaveScheduleTemplateInput,
     TimetableItemKind,
@@ -41,6 +44,8 @@
     TimetableSlot,
     TimetableWeekRow,
   } from '$lib/types';
+  import { getThemeColorOption } from '$lib/types/themeCatalog';
+  import { formatEventDateSpan } from '$lib/utils/calendarDate';
   import { focusTrap } from '$lib/utils/focusTrap';
   import { popoverDismiss } from '$lib/utils/popoverDismiss';
   import { portalPopover } from '$lib/utils/popoverPosition';
@@ -52,6 +57,7 @@
     getCurrentWeekStartDate,
     getTodayIsoDate,
     getWeekdayMeta,
+    isoDateForWeekday,
     isWeekendIsoDate,
     shiftWeekStartDate,
   } from '$lib/utils/timetableDate';
@@ -69,6 +75,7 @@
   const vaultStore = useVaultStore();
   const inspector = useAssetInspector();
   const timetable = useTimetableStore();
+  const calendar = useCalendarStore();
   const shellModals = tryUseShellModals();
 
   interface UndoToastState {
@@ -285,6 +292,94 @@
 
   const week = $derived(timetable.week);
   const themesById = $derived(new Map(vaultStore.themes.map((t) => [t.id, t])));
+
+  interface InactiveWeekendCalendarEvent {
+    event: CalendarEvent;
+    dayLabel: string;
+  }
+
+  function formatCalendarEventTooltip(event: CalendarEvent): string {
+    const parts: string[] = [event.title, formatEventDateSpan(event.startDate, event.endDate)];
+    if (event.startTime) {
+      parts.push(formatTimeRange(event.startTime, event.endTime));
+    }
+    if (event.notes) {
+      parts.push(event.notes);
+    }
+    return parts.join(' · ');
+  }
+
+  function formatCalendarEventAriaLabel(event: CalendarEvent, prefix?: string): string {
+    const parts: string[] = [];
+    if (prefix) {
+      parts.push(prefix);
+    }
+    if (event.startTime) {
+      parts.push(event.startTime);
+    }
+    parts.push(event.title);
+    return `${parts.join(' ')} — Open in Calendar`;
+  }
+
+  function handleOpenCalendarEvent(eventId: string) {
+    closeAllPopovers();
+    calendar.setViewMode('month');
+    void calendar.openEvent(eventId);
+  }
+
+  const calendarEventsByDayDate = $derived.by((): Map<string, CalendarEvent[]> => {
+    const map = new Map<string, CalendarEvent[]>();
+    if (!week || calendar.events.length === 0) {
+      return map;
+    }
+    for (const day of week.days) {
+      const overlapping = calendar.events.filter(
+        (event) => event.startDate <= day.date && event.endDate >= day.date
+      );
+      if (overlapping.length > 0) {
+        map.set(day.date, overlapping);
+      }
+    }
+    return map;
+  });
+
+  const inactiveWeekendCalendarEvents = $derived.by((): InactiveWeekendCalendarEvent[] => {
+    if (!week || calendar.events.length === 0) {
+      return [];
+    }
+    const activeWeekdays = new Set(week.days.map((day) => day.weekday));
+    const inactiveSatDate = activeWeekdays.has(6)
+      ? null
+      : isoDateForWeekday(week.weekStartDate, 6);
+    const inactiveSunDate = activeWeekdays.has(7)
+      ? null
+      : isoDateForWeekday(week.weekStartDate, 7);
+
+    if (!inactiveSatDate && !inactiveSunDate) {
+      return [];
+    }
+
+    const result: InactiveWeekendCalendarEvent[] = [];
+    for (const event of calendar.events) {
+      const overlapsSat =
+        inactiveSatDate !== null &&
+        event.startDate <= inactiveSatDate &&
+        event.endDate >= inactiveSatDate;
+      const overlapsSun =
+        inactiveSunDate !== null &&
+        event.startDate <= inactiveSunDate &&
+        event.endDate >= inactiveSunDate;
+
+      if (overlapsSat && overlapsSun) {
+        result.push({ event, dayLabel: 'Sat–Sun' });
+      } else if (overlapsSat) {
+        result.push({ event, dayLabel: 'Sat' });
+      } else if (overlapsSun) {
+        result.push({ event, dayLabel: 'Sun' });
+      }
+    }
+    return result;
+  });
   const visibleRows = $derived((week?.rows ?? []).filter((row) => !row.isHidden));
   const hiddenRows = $derived((week?.rows ?? []).filter((row) => row.isHidden));
   const availableSlots = $derived.by((): TimetableSlotOption[] => {
@@ -1540,6 +1635,42 @@
     </div>
   {/if}
 
+  {#if week && inactiveWeekendCalendarEvents.length > 0}
+    <div
+      data-testid="timetable-weekend-events-note"
+      class="flex shrink-0 items-center gap-2 overflow-x-auto border-b border-slate-200/80 bg-slate-50/70 px-4 py-1.5 text-xs text-slate-600 lg:px-6"
+    >
+      <span class="inline-flex shrink-0 items-center gap-1.5 font-medium text-slate-500">
+        <Calendar class="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+        <span>Weekend:</span>
+      </span>
+      <div class="flex min-w-0 items-center gap-1.5">
+        {#each inactiveWeekendCalendarEvents as entry (entry.event.id)}
+          {@const colorOption = getThemeColorOption(entry.event.color)}
+          <button
+            type="button"
+            data-testid="timetable-weekend-calendar-event"
+            data-event-id={entry.event.id}
+            title={formatCalendarEventTooltip(entry.event)}
+            aria-label={formatCalendarEventAriaLabel(entry.event, entry.dayLabel)}
+            onclick={() => handleOpenCalendarEvent(entry.event.id)}
+            class="inline-flex max-w-[260px] shrink-0 items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium transition hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {colorOption.badgeBgClass} {colorOption.badgeTextClass}"
+          >
+            <span
+              class="h-1.5 w-1.5 shrink-0 rounded-full {colorOption.swatchClass}"
+              aria-hidden="true"
+            ></span>
+            <span class="shrink-0 font-semibold opacity-80">{entry.dayLabel}</span>
+            {#if entry.event.startTime}
+              <span class="shrink-0 tabular-nums opacity-85">{entry.event.startTime}</span>
+            {/if}
+            <span class="truncate">{entry.event.title}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+  {/if}
+
   {#if showTemplateDiffersBanner}
     <div
       role="status"
@@ -1733,6 +1864,7 @@
               {@const meta = getWeekdayMeta(day.weekday)}
               {@const isToday = day.date === todayIso}
               {@const dayPrep = timetable.prepDayByWeekday.get(day.weekday)}
+              {@const dayCalendarEvents = calendarEventsByDayDate.get(day.date) ?? []}
               <div
                 data-testid="timetable-day-header"
                 data-weekday={day.weekday}
@@ -1745,102 +1877,132 @@
                     ? 'bg-emerald-50/60'
                     : ''}"
               >
-                <div class="flex items-start justify-between gap-1.5">
-                  <div class="min-w-0">
-                    <div class="flex items-center gap-1.5">
-                      <span
-                        class="truncate text-xs font-semibold {day.isDayOff
-                          ? 'text-slate-500 line-through decoration-amber-500/70'
-                          : isToday
-                            ? 'text-emerald-800'
-                            : 'text-slate-900'}"
-                      >
-                        {meta.longLabel}
-                      </span>
-                      {#if day.isExtraDay}
+                <div class="flex flex-col gap-1.5">
+                  <div class="flex items-start justify-between gap-1.5">
+                    <div class="min-w-0">
+                      <div class="flex items-center gap-1.5">
                         <span
-                          class="rounded bg-sky-100 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-sky-800"
+                          class="truncate text-xs font-semibold {day.isDayOff
+                            ? 'text-slate-500 line-through decoration-amber-500/70'
+                            : isToday
+                              ? 'text-emerald-800'
+                              : 'text-slate-900'}"
                         >
-                          Extra
+                          {meta.longLabel}
+                        </span>
+                        {#if day.isExtraDay}
+                          <span
+                            class="rounded bg-sky-100 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-sky-800"
+                          >
+                            Extra
+                          </span>
+                        {/if}
+                      </div>
+                      <div
+                        class="text-[11px] {day.isDayOff
+                          ? 'text-slate-600'
+                          : isToday
+                            ? 'font-medium text-emerald-700'
+                            : 'text-slate-600'}"
+                      >
+                        {formatDayHeaderDate(day.date)}
+                      </div>
+                    </div>
+
+                    <div class="flex shrink-0 items-center gap-1">
+                      {#if isToday}
+                        <span
+                          class="rounded-full bg-emerald-700 px-2 py-0.5 text-[11px] font-semibold text-white"
+                        >
+                          Today
                         </span>
                       {/if}
-                    </div>
-                    <div
-                      class="text-[11px] {day.isDayOff
-                        ? 'text-slate-600'
-                        : isToday
-                          ? 'font-medium text-emerald-700'
-                          : 'text-slate-600'}"
-                    >
-                      {formatDayHeaderDate(day.date)}
+                      {#if !day.isDayOff && dayPrep && dayPrep.totalAssets > 0}
+                        {#if dayPrep.remainingPrintCount > 0}
+                          <button
+                            type="button"
+                            data-testid="print-day-btn"
+                            data-print-state="active"
+                            aria-label="Print {dayPrep.dayName} ({dayPrep.remainingPrintCount} to print)"
+                            title="Print {dayPrep.dayName} ({dayPrep.remainingPrintCount} to print)"
+                            onclick={() =>
+                              shellModals?.openPrintBatch({
+                                kind: 'timetableDay',
+                                weekStartDate: week.weekStartDate,
+                                weekday: day.weekday,
+                              })}
+                            class="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-semibold tabular-nums text-slate-700 transition hover:bg-slate-200/70 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
+                          >
+                            <Printer class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>{dayPrep.remainingPrintCount}</span>
+                          </button>
+                        {:else}
+                          <button
+                            type="button"
+                            data-testid="print-day-btn"
+                            data-print-state="reprint"
+                            aria-label="Reprint {dayPrep.dayName}"
+                            title="Reprint {dayPrep.dayName} (all already printed)"
+                            onclick={() =>
+                              shellModals?.openPrintBatch({
+                                kind: 'timetableDay',
+                                weekStartDate: week.weekStartDate,
+                                weekday: day.weekday,
+                              })}
+                            class="flex h-6 w-6 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-200/60 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
+                          >
+                            <Printer class="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        {/if}
+                      {/if}
+                      <button
+                        type="button"
+                        aria-label="Day Off settings for {meta.longLabel}"
+                        aria-haspopup="dialog"
+                        aria-expanded={openDayOffWeekday === day.weekday}
+                        data-popover-trigger="day-off:{day.weekday}"
+                        title={day.isDayOff ? 'Edit Day Off' : 'Mark Day Off'}
+                        onclick={() => {
+                          const wasOpen = openDayOffWeekday === day.weekday;
+                          closeAllPopovers();
+                          openDayOffWeekday = wasOpen ? null : day.weekday;
+                        }}
+                        class="flex h-6 w-6 items-center justify-center rounded-md transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {day.isDayOff
+                          ? 'bg-amber-100 text-amber-800 hover:bg-amber-200/80'
+                          : 'text-slate-500 hover:bg-slate-200/60 hover:text-slate-700'}"
+                      >
+                        <CalendarOff class="h-3.5 w-3.5" />
+                      </button>
                     </div>
                   </div>
 
-                  <div class="flex shrink-0 items-center gap-1">
-                    {#if isToday}
-                      <span
-                        class="rounded-full bg-emerald-700 px-2 py-0.5 text-[11px] font-semibold text-white"
-                      >
-                        Today
-                      </span>
-                    {/if}
-                    {#if !day.isDayOff && dayPrep && dayPrep.totalAssets > 0}
-                      {#if dayPrep.remainingPrintCount > 0}
+                  {#if dayCalendarEvents.length > 0}
+                    <div data-testid="timetable-day-calendar-events" class="flex flex-col gap-1">
+                      {#each dayCalendarEvents as calEvent (calEvent.id)}
+                        {@const colorOption = getThemeColorOption(calEvent.color)}
                         <button
                           type="button"
-                          data-testid="print-day-btn"
-                          data-print-state="active"
-                          aria-label="Print {dayPrep.dayName} ({dayPrep.remainingPrintCount} to print)"
-                          title="Print {dayPrep.dayName} ({dayPrep.remainingPrintCount} to print)"
-                          onclick={() =>
-                            shellModals?.openPrintBatch({
-                              kind: 'timetableDay',
-                              weekStartDate: week.weekStartDate,
-                              weekday: day.weekday,
-                            })}
-                          class="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-semibold tabular-nums text-slate-700 transition hover:bg-slate-200/70 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
+                          data-testid="timetable-day-calendar-event"
+                          data-event-id={calEvent.id}
+                          title={formatCalendarEventTooltip(calEvent)}
+                          aria-label={formatCalendarEventAriaLabel(calEvent)}
+                          onclick={() => handleOpenCalendarEvent(calEvent.id)}
+                          class="inline-flex min-h-5 w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left text-[11px] font-medium transition hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {colorOption.badgeBgClass} {colorOption.badgeTextClass}"
                         >
-                          <Printer class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                          <span>{dayPrep.remainingPrintCount}</span>
+                          <span
+                            class="h-1.5 w-1.5 shrink-0 rounded-full {colorOption.swatchClass}"
+                            aria-hidden="true"
+                          ></span>
+                          {#if calEvent.startTime}
+                            <span class="shrink-0 font-semibold tabular-nums opacity-85">
+                              {calEvent.startTime}
+                            </span>
+                          {/if}
+                          <span class="truncate">{calEvent.title}</span>
                         </button>
-                      {:else}
-                        <button
-                          type="button"
-                          data-testid="print-day-btn"
-                          data-print-state="reprint"
-                          aria-label="Reprint {dayPrep.dayName}"
-                          title="Reprint {dayPrep.dayName} (all already printed)"
-                          onclick={() =>
-                            shellModals?.openPrintBatch({
-                              kind: 'timetableDay',
-                              weekStartDate: week.weekStartDate,
-                              weekday: day.weekday,
-                            })}
-                          class="flex h-6 w-6 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-200/60 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
-                        >
-                          <Printer class="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                      {/if}
-                    {/if}
-                    <button
-                      type="button"
-                      aria-label="Day Off settings for {meta.longLabel}"
-                      aria-haspopup="dialog"
-                      aria-expanded={openDayOffWeekday === day.weekday}
-                      data-popover-trigger="day-off:{day.weekday}"
-                      title={day.isDayOff ? 'Edit Day Off' : 'Mark Day Off'}
-                      onclick={() => {
-                        const wasOpen = openDayOffWeekday === day.weekday;
-                        closeAllPopovers();
-                        openDayOffWeekday = wasOpen ? null : day.weekday;
-                      }}
-                      class="flex h-6 w-6 items-center justify-center rounded-md transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {day.isDayOff
-                        ? 'bg-amber-100 text-amber-800 hover:bg-amber-200/80'
-                        : 'text-slate-500 hover:bg-slate-200/60 hover:text-slate-700'}"
-                    >
-                      <CalendarOff class="h-3.5 w-3.5" />
-                    </button>
-                  </div>
+                      {/each}
+                    </div>
+                  {/if}
                 </div>
 
                 {#if day.isDayOff}
