@@ -13,7 +13,7 @@ flowchart TB
   subgraph Frontend["Frontend (Svelte 5 + TypeScript)"]
     UI["UI Components<br/>AppShell, Canvases, LessonDetail,<br/>AssetInspectorDrawer, BundleDrawer, Modals"]
     Ctx["Svelte Context<br/>appContext.ts &amp; shellModals.ts"]
-    Store["4-Module Rune Store<br/>VaultStore + AssetInspector +<br/>BundleQueue + AssetImport"]
+    Store["VaultStore<br/>and feature stores"]
     Ports["Narrow Frontend Ports<br/>VaultClient (3 methods) &amp;<br/>DesktopShellAdapter (OS-only)"]
     Bindings["Generated Bindings<br/>src/lib/bindings.ts (tauri-specta)"]
   end
@@ -114,35 +114,41 @@ All protocol structs and enums in `src-tauri/src/session/protocol.rs` derive `se
 ## 3. Frontend Modules & Internals (`src/`)
 
 ### 3.1 Composition Root & Svelte Context
-- **`src/App.svelte`**: Accepts optional `{ vault, shell }` props (defaulting to `createTauriVaultClient()` and `createTauriDesktopShellAdapter()`). Instantiates `VaultStore`, registers `{ store, shell }` in Svelte context via `setAppContext(...)`, and calls `vaultStore.initialize()` on mount. Renders:
+- **`src/App.svelte`**: Accepts optional `{ vault, shell }` props (defaulting to `createTauriVaultClient()` and `createTauriDesktopShellAdapter()`). Instantiates `VaultStore`, registers `{ store, shell, pdf, officeThumbnails }` in Svelte context via `setAppContext(...)`, and calls `vaultStore.initialize()` on mount. Renders:
   - loading screen while `status === 'loading'`,
   - `<VaultPicker />` when `status === 'picker'`, or
   - `{#key vaultStore.activeVault.path}<AppShell />{/key}` when `status === 'ready'` (keying on the **Vault** path forces a clean remount of all local UI/modal state on **Vault** switch).
-- **`src/lib/context/appContext.ts`**: Provides narrow read hooks (`useVaultStore()`, `useBundleQueue()`, `useAssetInspector()`, `useAssetImport()`, `useDesktopShell()`) so components subscribe only to the slice they need.
+- `src/lib/context/appContext.ts` exposes the parent through `useVaultStore()` and individual feature stores through their own hooks. Components can access the same reactive objects without passing the parent down the UI tree.
 - **`src/lib/context/shellModals.ts`**: Context provided by `AppShell.svelte` (`setShellModals` / `useShellModals`) to open shell-owned modals (`ThemeModal` create/edit, `NewTextAssetModal`) from deeply nested components without prop drilling.
 
-### 3.2 The 4-Module Frontend Store (`src/lib/store/`)
-All frontend state uses Svelte 5 runes (`$state`, `$derived`, `$derived.by`) split into four cohesive classes:
+### 3.2 Frontend stores (`src/lib/store/`)
 
 #### 1. `VaultStore` (`vaultStore.svelte.ts`)
-Owns top-level **Vault** lifecycle, navigation/filter state, collections (`themes`, `tags`, `scopedAssetTags`, `lessons`, `assets`), active **Lesson** state (`activeLesson`, `lessonSaveError`, `isSavingLesson`), multi-asset selection (`selectedAssetIds`), global `errorMessage`, and instantiates `this.bundle`, `this.import`, and `this.inspector`.
 
-**Unified Snapshot & Concurrency Model**:
-`VaultStore` uses just two private counters (`vaultGeneration`, `syncSeq`) plus a private synchronous target `activeLessonId: string | null`:
-- **`syncSnapshot()`**:
-  1. Captures `generation = this.vaultGeneration`, `seq = ++this.syncSeq`, `requestedActiveLessonId = this.activeLessonId`, `requestedInspectedAssetId = this.inspector.asset?.id ?? null`, and `requestedBundleIds = this.bundle.getSnapshotInputIds()`.
-  2. Sends one `{ op: 'getVaultSnapshot', input }` query.
-  3. On resolve, if `generation !== this.vaultGeneration || seq !== this.syncSeq`, silently discards the stale reply (**Vault**-switch isolation + latest-wins suppression).
-  4. Applies normalized filters (`effectiveNavSelection`, `effectiveActiveTagId`, `effectiveAssetFilterTagIds`) and collections (`vault`, `themes`, `tags`, `scopedAssetTags`, `lessons`, `assets`).
-  5. Reconciles `activeLesson` only if `this.activeLessonId === requestedActiveLessonId` (clearing `activeLessonId = null` when `snapshot.activeLesson === null` for deleted/missing **Lessons**).
-  6. Delegates slice reconciliation to `this.inspector.applySnapshot(...)` and `this.bundle.applySnapshot(...)`.
-  7. On error, rethrows only if still the latest snapshot in the current **Vault** (`generation === this.vaultGeneration && seq === this.syncSeq`).
-- **`openLesson(id)`**: Sets `this.activeLessonId = id` and awaits `syncSnapshot()`. Missing **Lessons** resolve cleanly to `null` without setting `errorMessage`. Transport errors restore `this.activeLessonId = this.activeLesson?.id ?? null` and route to `this.errorMessage`.
-- **Optimistic reorders**: `reorderThemes` and `reorderProps` reorder locally first via `reorderByIds` (`storeUtils.ts`), then mutate + `syncSnapshot()`, rolling back to the saved snapshot on fault.
-- **Standalone point queries still retained**:
-  - `listAllLessons()` (for the `AddToLessonModal` bulk picker),
-  - `listAssetsForPicker()` & `listScopedAssetTagsForPicker()` (for `LinkExistingAssetModal`),
-  - `listAssetLessons()` (for the standalone `AssetsCanvas` delete-confirmation dialog).
+The parent owns Vault activation and switching, navigation, filters, library collections, watchers and shared errors. It creates the feature stores once and supplies dependencies and callbacks for workflows that span them. For example, the parent queues Dock drops while the Vault picker is open. After activation it passes those paths to the Inbox for intake.
+
+| Store | Svelte hook | Responsibility |
+| --- | --- | --- |
+| `store.inbox` | `useInboxStore()` | Intake, filters, selection by relative path, triage, file actions and warm Dock feedback |
+| `store.lessonEditor` | `useLessonEditor()` | Requested and displayed Lesson, creation, deletion, edits, links, Props, save errors and retry |
+| `store.assetSelection` | `useAssetSelection()` | Asset and Asset Group selection across filters, bulk actions and busy state |
+| `store.sharing` | `useSharing()` | Clipboard and Share Sheet actions, copied-item feedback and toast timers |
+| `store.inspector` | `useAssetInspector()` | Inspected Asset or Asset Group, linked Lessons and metadata edits |
+| `store.bundle` | `useBundleQueue()` | Queued Lessons, size estimates and Bundle export |
+| `store.import` | `useAssetImport()` | File import, progress and the prompt to trash verified originals |
+| `store.timetable` | `useTimetableStore()` | Timetable Week, Schedule Template, Prep Checklist and weekly Bundle export |
+| `store.calendar` | `useCalendarStore()` | Calendar Events, Todos and Calendar navigation |
+
+**Snapshot coordination (ADR-0005)**
+
+1. `syncSnapshot()` captures the Vault generation, request sequence, current filters, requested Lesson and Inspector targets, queued Bundle IDs and relevant Timetable Week.
+2. It issues one `getVaultSnapshot` query. A Vault switch or a newer request invalidates both stale results and stale errors.
+3. The parent reconciles normalized filters and library collections. It passes each relevant part of the snapshot to the Inbox, Lesson editor, Inspector, Bundle queue, Timetable and Calendar.
+4. The editor checks the requested Lesson ID again before applying the returned Lesson. Closing the editor during a refresh leaves it closed. A missing Lesson closes the editor, while a transport failure restores the previous target and reports a shared error.
+
+Inbox selection drops vanished paths. Asset selection survives filtering because a hidden item may still exist. When creating a Lesson from selection, the parent connects the editor's success callback to selection clearing before the single refresh. Sharing has no snapshot dependency.
+
+Theme and Prop reordering apply optimistically and roll back on failure. Picker and deletion dialogs can still request narrow reads through `queryAssetPicker()`, `listAllLessons()`, `listAllAssetGroups()`, `listAssetLessons()` and `listAssetGroupLessons()`.
 
 #### 2. `AssetInspector` (`assetInspector.svelte.ts`)
 Owns the slide-over **Asset** Inspector drawer state (`asset`, `lessons`, `isLoadingLessons`, `saveError`, `isSaving`).
