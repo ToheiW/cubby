@@ -1,137 +1,137 @@
-# Cubby — Lesson Asset & Prep Vault
+# Cubby
 
-A local-first desktop workspace for organizing reusable **Lessons**, **Props**, **Assets**, **Asset Groups**, **Themes**, **Tags**, and an **Inbox** into print-ready weekly prep **Bundles**.
+**A calm, offline-first macOS workspace for teachers to organize reusable lessons, plan weekly timetables, track physical prep, and print or export classroom-ready bundles.**
 
-## Development
+No cloud accounts, no subscriptions, and no lock-in — your entire teaching library lives in one portable **Vault** folder on your Mac (or iCloud Drive) that stays readable in Finder forever.
 
-```bash
-npm install
-npm test
-cargo test --workspace
-```
+![Cubby Weekly Timetable](docs/screenshots/timetable.png)
 
 ---
 
-## macOS Installation (`Cubby`, `Cubby Print`, and `lesson-vault-mcp`)
+## Why Cubby?
 
-`scripts/install-macos.sh` builds and installs:
+Weekly lesson prep usually means hunting through nested folders for last year's flashcards, remembering which worksheet needs laminating, checking when the school performance interrupts your week, and manually zipping files so they open cleanly on a school computer.
 
-- **Cubby** (`/Applications/Cubby.app`)
-- **MCP server** (`/Applications/Cubby.app/Contents/MacOS/lesson-vault-mcp` + symlink `~/.local/bin/lesson-vault-mcp`)
-- **Cubby Print** standalone GPUI batch printer (`/Applications/Cubby Print.app` + symlink `~/.local/bin/cubby-print`, supporting Spotlight/Dock launch, Finder **Open With** / Dock-icon drag-and-drop, and CLI file paths)
+Cubby brings those pieces together in one fast, local desktop app built for real classroom routines:
+
+- **Capture without friction:** Drop PDFs, PowerPoints, Word docs, images, or audio clips onto the Cubby Dock icon or into the **Inbox**, then file them when you have a minute.
+- **Organize once, reuse for years:** Group reusable **Assets**, **Asset Groups**, **Lessons**, and physical **Props** under **Themes** and **Tags** so everything carries cleanly from school year to school year.
+- **Plan real school weeks:** Build a steady **Schedule Template**, then adapt any **Timetable Week** for holidays, Days Off, extra days, and one-off tweaks without breaking your default schedule.
+- **Track physical prep & print in batches:** Track *Print*, *Laminate*, and *Cut* **Prep Steps** per week, mark durable laminated sets as **Already Made**, and batch-print straight to your school copier using reusable **Print Profiles**.
+- **Send clean Bundles over WeChat:** Export any week (or ad-hoc set of **Lessons**) into a Windows-safe, macOS-clutter-free `.zip` **Bundle** with a live WeChat size indicator, weekly schedule overview, and printable **Prop** checklist.
+
+---
+
+## Inside Cubby
+
+### Reusable Curriculum Library
+Keep worksheets, flashcards, craft templates, slides, audio tracks, and text-only activity notes organized by **Themes** and **Tags**. Bundle related files into **Asset Groups** (like a craft template + finished example photo), preview PDFs and Office documents instantly with native macOS Quick Look (`Space`), and link items into **Lessons** alongside stateless physical **Props**.
+
+![Cubby Curriculum Library](docs/screenshots/library.png)
+
+### Weekly Timetable, Prep Checklist & Bundles
+Drag **Lessons**, **Assets**, and **Asset Groups** onto your weekly grid, park flexible items in the **Unscheduled Tray**, and see school **Calendar Events** right in each day's header. Open the **Prep Checklist** to see everything left to print, laminate, or cut—or click **Export Week as Bundle** to generate a clean `.zip` ready to drop into WeChat for a Windows school PC.
+
+### School Calendar & Todos
+Keep big-picture school dates (*Spirit Week*, *Winter Lantern Walk*, *Staff Meetings*, *Christmas Performance*) and non-prep **Todos** (*Send permission slips*, *Order cardstock*) in one calm view without cluttering your reusable **Timetable** or **Lessons**.
+
+![Cubby School Calendar and Todos](docs/screenshots/calendar.png)
+
+### Instant Search & Keyboard Navigation (`⌘K`)
+Move around your **Vault** without touching the mouse using Cubby's two-mode Command Palette:
+
+| Shortcut | Action |
+| --- | --- |
+| `⌘K` or `/` | **Search Mode** — fuzzy-search **Lessons**, **Assets**, **Asset Groups**, **Themes**, **Tags**, **Calendar Events**, **Todos**, **Inbox** items, and **Timetable Weeks** (English & CJK) |
+| `⌘⇧P`, `:`, or type `>` | **Command Mode** — run any action and discover shortcuts via right-aligned keycaps |
+| `⌘1`–`⌘5` or `g i` / `g t` / `g c` / `g a` / `g n` | Jump straight to **Inbox**, **Timetable**, **Calendar**, **All**, or **No Theme** |
+| `⌘N` / `⌘⇧N` / `⌘⇧T` | New **Lesson** / New Text **Asset** / New **Todo** |
+| `⌘P` / `⌘,` | Context-aware Batch Print / Settings |
+| `[` `]` or `h` `l` | Previous / Next week (**Timetable**) or month (**Calendar**) |
+| `j` `k` & `Space` | Navigate **Inbox** queue & native macOS Quick Look |
+
+---
+
+## Your Files Stay Yours
+
+- **100% Offline & Private:** Zero cloud servers, accounts, analytics, or external dependencies.
+- **Human-Readable Vault Folder:** Every imported file lives in your chosen **Vault** folder with its original filename preserved alongside a local SQLite database (`vault.db`).
+- **Safe by Default:** Importing always copies files (never silently deleting originals), and deletions route through recoverable macOS Trash.
+- **Bilingual Ready:** Handles mixed English and Chinese (CJK) titles, filenames, search queries, and Windows-safe `.zip` **Bundles** cleanly.
+
+---
+
+## Installing on macOS
+
+Cubby is a native macOS app built with Tauri v2, Rust, and Svelte 5. To build and install **Cubby** (`/Applications/Cubby.app`), the companion **Cubby Print** standalone batch printer (`/Applications/Cubby Print.app`), and the optional **MCP server** (`lesson-vault-mcp`):
+
+### Prerequisites
+- macOS with Xcode Command Line Tools
+- [Rust](https://rustup.rs/) (stable) and [Node.js](https://nodejs.org/) (v20+)
+
+### Build & Install
 
 ```bash
-# Full install (Cubby + lesson-vault-mcp + Cubby Print)
+git clone https://github.com/ToheiW/cubby.git
+cd cubby
+npm install
 npm run install:mac
+```
 
-# Selective installs
+Selective installs are also available:
+
+```bash
 npm run install:cubby   # Cubby.app + lesson-vault-mcp only
 npm run install:print   # Cubby Print.app + ~/.local/bin/cubby-print only
 npm run install:mcp     # Refresh lesson-vault-mcp inside an existing Cubby.app
-
-# Pass --no-launch to skip opening the app after install
-bash scripts/install-macos.sh --no-launch
 ```
 
 ---
 
-## MCP Server (`lesson-vault-mcp`) Setup
+## Optional: AI Co-Planning via MCP (`lesson-vault-mcp`)
 
-Cubby ships a standalone, headless Rust `stdio` Model Context Protocol (MCP) server binary (`lesson-vault-mcp`) backed directly by the Rust **Vault** engine and `cubby-print`. AI assistants can search your **Vault**, inspect **Inbox** files, save new **Lessons**/**Assets**/**Asset Groups**, triage your **Inbox**, inspect or plan **Timetable Weeks** (including weekly **Prop** checklists), and safely check printer status or batch-print **Timetable** days and local files whether Cubby is open or closed — and when Cubby is open side-by-side, external MCP writes automatically trigger a live GUI refresh.
+Cubby ships a local, headless Rust MCP server (`lesson-vault-mcp`) so local AI assistants (Claude Desktop, Gemini CLI, Antigravity) can search your **Vault**, triage your **Inbox**, save new materials, co-plan **Timetable Weeks**, and safely batch-print — even while Cubby is closed (and triggering a live UI refresh when Cubby is open side-by-side).
 
-### 1. Build & Install the Binary
+<details>
+<summary>Setup instructions & available MCP tools</summary>
 
-Run `npm run install:mac` (or `npm run install:mcp` after Cubby is installed) to install `/Applications/Cubby.app/Contents/MacOS/lesson-vault-mcp` and symlink it to `~/.local/bin/lesson-vault-mcp`.
-
-To build just the MCP binary without installing:
-
-```bash
-cargo build --release -p lesson-vault --bin lesson-vault-mcp
-```
-
-Because `.cargo/config.toml` sets a shared `target-dir`, standalone `cargo build` places the binary at `/tmp/lesson-vault-cargo-target/release/lesson-vault-mcp` (unless `CARGO_TARGET_DIR` is overridden).
-
-### 2. Vault Resolution Order
-
-`lesson-vault-mcp` stays bound to a single **Vault** for the session and resolves the **Vault** path in this order:
-
-1. `--vault <path>` CLI flag
-2. `LESSON_VAULT_PATH` environment variable
-3. Cubby's saved `last_vault_path` (`~/Library/Application Support/com.lessonvault.app/config.json` on macOS)
-
-If you use a single **Vault** in Cubby, no path flag or environment variable is required.
-
-### 3. Generate Ready-to-Paste Config (`--print-config`)
-
-Run `--print-config` to print a ready-to-paste `mcpServers` JSON snippet with the exact binary path:
+### Quick Config
+Generate a ready-to-paste `mcpServers` JSON snippet pointing to your installed binary:
 
 ```bash
 # Auto-discover Cubby's last-opened Vault
 /Applications/Cubby.app/Contents/MacOS/lesson-vault-mcp --print-config
 
-# Or pin to a specific Vault path
+# Or pin to a specific Vault folder
 /Applications/Cubby.app/Contents/MacOS/lesson-vault-mcp --print-config --vault "/path/to/MyVault"
 ```
 
-Example output:
+Merge the printed JSON into your client's MCP config:
+- **Claude Desktop:** `~/Library/Application Support/Claude/claude_desktop_config.json`
+- **Gemini CLI:** `~/.gemini/settings.json`
+- **Antigravity:** `~/.gemini/antigravity/mcp_config.json`
 
-```json
-{
-  "mcpServers": {
-    "lesson-vault": {
-      "command": "/absolute/path/to/lesson-vault-mcp",
-      "args": []
-    }
-  }
-}
+`lesson-vault-mcp` resolves your **Vault** in order: `--vault <path>` → `LESSON_VAULT_PATH` env var → Cubby's last-opened **Vault**.
+
+### Safety & Capabilities
+- **Search & Library:** Search **Vault**, inspect **Inbox** items, create/update **Lessons**, **Props**, **Assets**, **Asset Groups**, **Themes**, and **Tags**, and triage **Inbox** items.
+- **Timetable & Prep:** Inspect the **Schedule Template** and **Timetable Weeks**, atomically schedule/move items, manage week overrides, and check weekly **Prop** & **Prep Checklists**.
+- **Calendar & Todos:** Read and manage **Calendar Events** and **Todos**.
+- **Safe Batch Printing:** Two-phase plan-then-confirm printing with live IPP printer telemetry (`printer_status`, `plan_timetable_day_print`, `plan_file_print_batch`, `submit_print_batch`).
+- **Built-in Prompts:** `triage-inbox`, `save-to-vault`, and `plan-week`.
+- **Non-destructive by default:** Permanent top-level deletes, **Vault** switching, global **Schedule Template** overwrites, and disk **Bundle** exports are intentionally omitted from MCP.
+
+</details>
+
+---
+
+## Development & Roadmap
+
+```bash
+npm test                 # Rust-backed Vitest frontend & integration suite
+npm run check            # Svelte & TypeScript type checking
+cargo test --workspace   # Rust Vault, MCP, and cubby-print test suites
 ```
 
-You can also pin a **Vault** via `env` instead of `--vault`:
-
-```json
-{
-  "mcpServers": {
-    "lesson-vault": {
-      "command": "/absolute/path/to/lesson-vault-mcp",
-      "args": [],
-      "env": {
-        "LESSON_VAULT_PATH": "/path/to/MyVault"
-      }
-    }
-  }
-}
-```
-
-### 4. Client Configuration
-
-Merge the `lesson-vault` entry under `"mcpServers"` in your MCP client's configuration file:
-
-- **Gemini CLI**: `~/.gemini/settings.json` (or `.gemini/settings.json` per workspace)
-- **Antigravity**: MCP Servers configuration JSON (e.g., `~/.gemini/antigravity/mcp_config.json` or via the MCP Servers config editor)
-- **Claude Desktop** (macOS): `~/Library/Application Support/Claude/claude_desktop_config.json`
-
-Restart or reload the client after saving the config.
-
-### 5. Built-in Resources, Timetable Tools, Prompts & Safety Guarantees
-
-- **Resources**:
-  - `vault://overview` (also exposed via `get_vault_overview`) — Returns your **Vault** name, item counts, **Themes**, **Tags**, and a lightweight **Timetable** summary (`currentWeekStartDate`, `plannedWeekCount`, `hasScheduleTemplate`).
-  - `vault://schedule-template` (also exposed via `get_schedule_template`) — Returns your read-only global **Schedule Template** (default active weekdays, shared daily time rows, per-weekday **Slot** labels, and soft `noPlanNeeded` planning hints).
-- **Timetable Tools** (all annotated `destructiveHint: false`):
-  - `get_schedule_template` (`readOnlyHint: true`) — Returns the read-only global **Schedule Template** (mirrors `vault://schedule-template`).
-  - `list_timetable_weeks` (`readOnlyHint: true`) — Lists materialized **Timetable Weeks** newest-first with scheduled/**Unscheduled Tray** counts, Days Off, week notes, optional `from_date`/`to_date` filters, optional `item_kind` + `item_id` lookup across **Slots** and **Unscheduled Trays**, and `limit` pagination.
-  - `get_timetable_week` (`readOnlyHint: true`) — Returns a **Timetable Week** grid (defaults to the current week; normalizes any `YYYY-MM-DD` date to Monday; projects untouched weeks read-only from the live **Schedule Template** without writing to `vault.db`). Pass `include_prep_summary: true` to include weekly **Prop** checklists (`propsByLesson` and `deduplicatedProps`), `missingAssets` warnings, `excludedInactiveItemCount` (excluding Days Off and hidden rows), and `bundleEstimate`.
-  - `schedule_timetable_items` — Atomically executes an ordered batch of `add`, `move`, and `remove` operations across **Slots** and the **Unscheduled Tray** in a single SQLite transaction. Never deletes underlying **Lessons**, **Assets**, or **Asset Groups**, and returns structured `warnings` for `noPlanNeeded` **Slots**, Days Off, hidden rows, or same-**Slot**/same-tray duplicates.
-  - `update_timetable_slot` — Atomically patches one or more **Slots** in a **Timetable Week** (`freeform_note`, `label_override`, `time_override`, `no_plan_needed_override`, or `clear_no_plan_needed_override`), returning soft `warnings` for Day Off or hidden-row targets.
-  - `manage_timetable_week` — Manages week-scoped overrides and workflows (`set_note`, `set_day_off`, `toggle_extra_day`, `upsert_row`, `hide_row`, `restore_row`, `reorder_rows`, `apply_schedule_template`, and `copy_week` with optional `source_week_date` defaulting to the previous week) without modifying the global **Schedule Template**.
-- **Printing Tools** (plan-then-confirm flow):
-  - `printer_status` (`readOnlyHint: true`) — Returns live unauthenticated IPP telemetry (printer state, alerts, input tray levels, toner/consumable levels, queued job count, and warning vs blocking status).
-  - `list_print_profiles` (`readOnlyHint: true`) — Lists all **Vault** **Print Profiles**.
-  - `plan_timetable_day_print` (`readOnlyHint: true`) — Resolves a **Timetable** day's deduplicated scheduled **Assets** with **Print Profiles**, prepares Office files, estimates total sheets, checks live IPP preflight, and mints a short-lived `plan_token`.
-  - `plan_file_print_batch` (`readOnlyHint: true`) — Plans a print batch for arbitrary absolute local file paths and/or **Vault** **Asset** IDs, minting a short-lived `plan_token`.
-  - `submit_print_batch` (`openWorldHint: true`) — Consumes a valid `plan_token`, enforces copy/sheet safety caps and IPP preflight gating (overrideable with `force: true`), submits sequentially, and returns a fresh `retry_plan_token` for unsent items if CUPS halts mid-batch.
-- **Built-in Prompts**:
-  - `triage-inbox` — Guides the assistant to check existing **Themes**/**Tags**, inspect ambiguous filenames with `inspect_item`, auto-file high-confidence items (grouping multi-part sets into an **Asset Group**), leave ambiguous/unmatched items in the **Inbox** without inventing duplicate **Themes**, and ask before moving suspected junk to macOS Trash.
-  - `save-to-vault` — Guides the assistant to inspect existing **Themes**/**Tags** first, choose the right save tool (local import, generated file **Asset**, text-only **Asset**, or **Lesson** with **Props**), and summarize what was saved.
-  - `plan-week` — Accepts optional `week_date` and `goal` arguments; guides the assistant to read `vault://overview`, `vault://schedule-template`, `get_timetable_week`, and recent weeks via `list_timetable_weeks`, respect Days Off, hidden rows, and `noPlanNeeded` soft hints, search existing **Lessons**, **Assets**, and **Asset Groups** before creating new ones, batch-schedule into **Slots** and the **Unscheduled Tray**, and finish with `get_timetable_week(include_prep_summary: true)` to report the weekly **Prop** checklist and any missing-file warnings.
-- **Safety**: Local imports (`import_files_to_vault`, `add_to_inbox`) are strictly copy-only. Permanent top-level deletes (`delete_asset`, `delete_asset_group`, `delete_lesson`, `delete_theme`, `trash_original_files`), multi-**Vault** switching (`switch_vault`, `create_vault`), global **Schedule Template** editing (`save_schedule_template`), and **Bundle** disk exports (`export_timetable_week_bundle_to_dir` / `export_bundle`) are intentionally omitted from MCP; only recoverable macOS Trash for validated `vault/inbox/` items (`trash_inbox_items`, flagged `destructiveHint: true`) is exposed.
+- See [ROADMAP.md](ROADMAP.md) for planned features.
+- See [GLOSSARY.md](GLOSSARY.md) and [docs/adr/](docs/adr/) for domain language and architecture decisions.

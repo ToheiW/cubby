@@ -18,7 +18,7 @@ Thumbs.db
 .idea/
 *.log
 
-screenshots/
+/screenshots/
 
 # Local notes
 vault_advice.md
