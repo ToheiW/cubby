@@ -133,6 +133,9 @@ impl VaultSession {
             VaultQuery::ListCalendarTodos { filter } => self
                 .with_vault(|vault| vault.list_calendar_todos_filtered(filter))
                 .map(|data| VaultQueryReply::ListCalendarTodos { data }),
+            VaultQuery::SearchCommandPalette { input } => self
+                .with_vault(|vault| vault.search_command_palette(input))
+                .map(|data| VaultQueryReply::SearchCommandPalette { data }),
         }
     }
 
@@ -2599,5 +2602,45 @@ mod tests {
                 id: todo_a.id.clone(),
             }))
             .expect("delete todo");
+    }
+
+    #[test]
+    fn search_command_palette_roundtrips_through_session() {
+        let dir = TempDir::new().expect("temp dir");
+        let (session, _trash) = test_session(&dir);
+        let vault_path = dir.path().join("SearchSessionVault");
+        session
+            .execute(VaultRequest::Session(VaultSessionCmd::CreateVault {
+                path: vault_path.to_string_lossy().into_owned(),
+            }))
+            .expect("create vault");
+
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateLesson {
+                input: CreateLessonInput {
+                    title: "Senses Flashcards Lesson".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("create lesson");
+
+        let reply = match session
+            .execute(VaultRequest::Query(VaultQuery::SearchCommandPalette {
+                input: crate::vault::CommandPaletteSearchInput {
+                    query: "snfl".to_string(),
+                    limit_per_group: Some(5),
+                    today: Some("2026-12-12".to_string()),
+                },
+            }))
+            .expect("search command palette")
+        {
+            VaultReply::Query(VaultQueryReply::SearchCommandPalette { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        assert!(!reply.is_empty_query);
+        assert_eq!(reply.lessons.len(), 1);
+        assert_eq!(reply.lessons[0].title, "Senses Flashcards Lesson");
+        assert!(!reply.lessons[0].title_match_indices.is_empty());
     }
 }

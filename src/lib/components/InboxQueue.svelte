@@ -9,6 +9,7 @@
     Folder,
     Image,
   } from 'lucide-svelte';
+  import { isTextInputElement } from '$lib/commands/shortcuts';
   import { useVaultStore } from '$lib/context/appContext';
   import type { AssetKind, InboxItem } from '$lib/types';
   import { formatBytes } from '$lib/utils/format';
@@ -65,21 +66,17 @@
     vaultStore.toggleInboxFolderSelected(items.map((item) => item.relativePath));
   }
 
-  function handleQueueKeydown(event: KeyboardEvent) {
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') {
-      return;
-    }
+  function stepInboxSelection(direction: 1 | -1) {
     if (visibleItems.length === 0) {
       return;
     }
-    event.preventDefault();
     const activePath = vaultStore.activeInboxItem?.relativePath ?? null;
     const currentIndex = activePath
       ? visibleItems.findIndex((item) => item.relativePath === activePath)
       : -1;
 
     let nextIndex: number;
-    if (event.key === 'ArrowDown') {
+    if (direction === 1) {
       nextIndex = currentIndex < 0 ? 0 : Math.min(visibleItems.length - 1, currentIndex + 1);
     } else {
       nextIndex = currentIndex <= 0 ? 0 : currentIndex - 1;
@@ -88,6 +85,54 @@
     if (target) {
       vaultStore.selectInboxItem(target.relativePath);
     }
+  }
+
+  function handleQueueKeydown(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) {
+      return;
+    }
+    if (event.key === 'ArrowDown' || (event.key === 'j' && !event.shiftKey)) {
+      if (visibleItems.length === 0) return;
+      event.preventDefault();
+      stepInboxSelection(1);
+    } else if (event.key === 'ArrowUp' || (event.key === 'k' && !event.shiftKey)) {
+      if (visibleItems.length === 0) return;
+      event.preventDefault();
+      stepInboxSelection(-1);
+    }
+  }
+
+  function handleWindowKeydown(event: KeyboardEvent) {
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.shiftKey
+    ) {
+      return;
+    }
+    if (event.key !== 'j' && event.key !== 'k') {
+      return;
+    }
+    if (
+      isTextInputElement(event.target) ||
+      isTextInputElement(typeof document !== 'undefined' ? document.activeElement : null)
+    ) {
+      return;
+    }
+    if (
+      typeof document !== 'undefined' &&
+      document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]') !== null
+    ) {
+      return;
+    }
+    if (visibleItems.length === 0) {
+      return;
+    }
+    event.preventDefault();
+    stepInboxSelection(event.key === 'j' ? 1 : -1);
   }
 
   function kindIconColor(kind: AssetKind): string {
@@ -105,6 +150,8 @@
     }
   }
 </script>
+
+<svelte:window onkeydown={handleWindowKeydown} />
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->

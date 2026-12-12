@@ -38,6 +38,7 @@ export interface ShellModals {
   openNewTextAsset(context: NewTextAssetContext): void;
   openSettings(initialTab?: 'printProfiles' | 'printers', options?: OpenSettingsOptions): void;
   openPrintBatch(input: ResolvePrintBatchInput): void;
+  openCommandPalette(mode?: 'search' | 'command'): void;
 }
 
 const SHELL_MODALS_KEY = Symbol('lesson-vault:shell-modals');

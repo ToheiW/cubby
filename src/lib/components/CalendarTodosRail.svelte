@@ -94,6 +94,16 @@
     }
   });
 
+  let lastHandledFocusToken = 0;
+  $effect(() => {
+    const token = calendar.todoComposerFocusToken;
+    if (token > lastHandledFocusToken && quickInputEl) {
+      lastHandledFocusToken = token;
+      quickInputEl.focus();
+      quickInputEl.select();
+    }
+  });
+
   function canDragUpcomingTodo(todo: CalendarTodo): boolean {
     return (
       !isSearchFiltered &&

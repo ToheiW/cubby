@@ -1022,10 +1022,10 @@
       return;
     }
 
-    if (event.key === '[' && !event.shiftKey) {
+    if ((event.key === '[' || event.key === 'h') && !event.shiftKey) {
       event.preventDefault();
       void timetable.goToPreviousWeek();
-    } else if (event.key === ']' && !event.shiftKey) {
+    } else if ((event.key === ']' || event.key === 'l') && !event.shiftKey) {
       event.preventDefault();
       void timetable.goToNextWeek();
     } else if (event.key === 't' || event.key === 'T') {

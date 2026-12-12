@@ -4,7 +4,8 @@ use specta::Type;
 use crate::vault::{
     AddTimetableSlotItemInput, AddTimetableUnscheduledItemInput, AddToInboxInput, Asset,
     AssetGroup, BulkUpdateAssetMetadataInput, BundleExportResult, CalendarEvent,
-    CalendarRangeFilter, CalendarTodo, CreateAssetGroupInput, CreateCalendarEventInput,
+    CalendarRangeFilter, CalendarTodo, CommandPaletteSearchInput, CommandPaletteSearchResult,
+    CreateAssetGroupInput, CreateCalendarEventInput,
     CreateCalendarTodoInput, CreateLessonFromAssetsInput, CreateLessonInput,
     CreatePrintProfileInput, CreateTextAssetInput, CreateThemeInput, DeleteCalendarEventInput,
     FileInboxItemsInput, FileInboxItemsResult, HideTimetableWeekRowInput, ImportAssetsResult,
@@ -160,6 +161,12 @@ pub enum VaultQuery {
         #[specta(optional)]
         filter: ListCalendarTodosFilter,
     },
+    #[serde(rename_all = "camelCase")]
+    SearchCommandPalette {
+        #[serde(default)]
+        #[specta(optional)]
+        input: CommandPaletteSearchInput,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -212,6 +219,10 @@ pub enum VaultQueryReply {
     #[serde(rename_all = "camelCase")]
     ListCalendarTodos {
         data: Vec<CalendarTodo>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SearchCommandPalette {
+        data: CommandPaletteSearchResult,
     },
 }
 

@@ -87,6 +87,7 @@ export class CalendarStore {
   errorMessage = $state<string | null>(null);
   isMutating = $state<boolean>(false);
   externalSyncCounter = $state(0);
+  todoComposerFocusToken = $state(0);
 
   private todoUndoTimer: ReturnType<typeof setTimeout> | null = null;
   private desktopTodosRailOpen = true;
@@ -268,6 +269,7 @@ export class CalendarStore {
     this.errorMessage = null;
     this.isMutating = false;
     this.externalSyncCounter = 0;
+    this.todoComposerFocusToken = 0;
   }
 
   announce(message: string): void {
@@ -455,6 +457,32 @@ export class CalendarStore {
     this.focusEvent(eventId);
     await this.deps.openCalendarNav();
     this.focusEvent(eventId);
+  }
+
+  async openTodo(todoId: string): Promise<void> {
+    this.draftEvent = null;
+    this.quickAddPopover = null;
+    this.dayOverflowPopover = null;
+    this.setTodosRailOpen(true);
+    const todo = this.todos.find((item) => item.id === todoId);
+    if (todo && this.normalizedSearchQuery) {
+      const visible = this.filteredTodos.some((item) => item.id === todoId);
+      if (!visible) {
+        this.searchQuery = '';
+      }
+    }
+    this.selectedItem = { kind: 'todo', id: todoId };
+    await this.deps.openCalendarNav();
+    this.setTodosRailOpen(true);
+    this.selectedItem = { kind: 'todo', id: todoId };
+  }
+
+  focusNewTodoComposer(): void {
+    this.draftEvent = null;
+    this.quickAddPopover = null;
+    this.dayOverflowPopover = null;
+    this.setTodosRailOpen(true);
+    this.todoComposerFocusToken += 1;
   }
 
   async openTimetableForDate(isoDate: string): Promise<void> {

@@ -66,16 +66,25 @@
   }
 
   function handleWindowKeydown(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing) {
+      return;
+    }
     if (event.metaKey || event.ctrlKey || event.altKey) {
+      return;
+    }
+    if (
+      typeof document !== 'undefined' &&
+      document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]') !== null
+    ) {
       return;
     }
     if (isTextInputElement(event.target)) {
       return;
     }
-    if (event.key === '[') {
+    if ((event.key === '[' || event.key === 'h') && !event.shiftKey) {
       event.preventDefault();
       calendar.goToPreviousMonth();
-    } else if (event.key === ']') {
+    } else if ((event.key === ']' || event.key === 'l') && !event.shiftKey) {
       event.preventDefault();
       calendar.goToNextMonth();
     } else if (event.key === 't' || event.key === 'T') {

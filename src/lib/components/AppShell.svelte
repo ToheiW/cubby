@@ -1,7 +1,15 @@
 <script lang="ts">
   import {
+    createGlobalShortcutController,
+    createSessionRecentsStore,
+    type CommandContext,
+    type PaletteMode,
+    type PendingChord,
+  } from '$lib/commands';
+  import {
     useAssetInspector,
     useBundleQueue,
+    useDesktopShell,
     useVaultStore,
   } from '$lib/context/appContext';
   import {
@@ -9,6 +17,7 @@
     type NewTextAssetContext,
     type OpenSettingsOptions,
     type PrintProfileDraftSeed,
+    type ShellModals,
   } from '$lib/context/shellModals';
   import type { ResolvePrintBatchInput, Theme } from '$lib/types';
   import AssetGroupInspectorDrawer from './AssetGroupInspectorDrawer.svelte';
@@ -16,6 +25,7 @@
   import AssetsCanvas from './AssetsCanvas.svelte';
   import BundleDrawer from './BundleDrawer.svelte';
   import CalendarWorkspace from './CalendarWorkspace.svelte';
+  import CommandPaletteModal from './CommandPaletteModal.svelte';
   import ImportFeedbackToasts from './ImportFeedbackToasts.svelte';
   import InboxWorkspace from './InboxWorkspace.svelte';
   import LessonDetail from './LessonDetail.svelte';
@@ -31,6 +41,61 @@
   const vaultStore = useVaultStore();
   const bundle = useBundleQueue();
   const inspector = useAssetInspector();
+  const shell = useDesktopShell();
+
+  const recents = createSessionRecentsStore();
+  let paletteOpen = $state(false);
+  let paletteMode = $state<PaletteMode>('search');
+  let pendingChord = $state<PendingChord>(null);
+
+  $effect(() => {
+    recents.bindVault(vaultStore.activeVault?.path ?? null);
+  });
+
+  // Track active Lesson / inspected Asset / inspected Asset Group in session recents
+  $effect(() => {
+    const lesson = vaultStore.activeLesson;
+    if (lesson) {
+      const themeNames = lesson.themeIds
+        .map((id) => vaultStore.themes.find((t) => t.id === id)?.name)
+        .filter((name): name is string => Boolean(name));
+      recents.record({
+        key: `lesson:${lesson.id}`,
+        kind: 'lesson',
+        id: lesson.id,
+        title: lesson.title,
+        subtitle: themeNames.length > 0 ? themeNames.join(' · ') : 'Lesson',
+      });
+    }
+  });
+
+  $effect(() => {
+    const asset = inspector.asset;
+    if (asset) {
+      recents.record({
+        key: `asset:${asset.id}`,
+        kind: 'asset',
+        id: asset.id,
+        title: asset.title,
+        subtitle: asset.filename ?? (asset.kind === 'text' ? 'Text Asset' : null),
+        assetKind: asset.kind,
+        hasFile: asset.kind !== 'text' && !asset.isMissing,
+      });
+    }
+  });
+
+  $effect(() => {
+    const group = inspector.group;
+    if (group && !inspector.asset) {
+      recents.record({
+        key: `assetGroup:${group.id}`,
+        kind: 'assetGroup',
+        id: group.id,
+        title: group.title,
+        subtitle: `${group.assets.length} ${group.assets.length === 1 ? 'Asset' : 'Assets'}`,
+      });
+    }
+  });
 
   const isTimetableView = $derived(
     !vaultStore.activeLesson && vaultStore.navSelection.kind === 'timetable'
@@ -89,12 +154,47 @@
     printBatchInput = input;
   }
 
-  setShellModals({
+  function openCommandPalette(mode: PaletteMode = 'search') {
+    paletteMode = mode;
+    paletteOpen = true;
+  }
+
+  function closeCommandPalette() {
+    paletteOpen = false;
+  }
+
+  const shellModals: ShellModals = setShellModals({
     openCreateTheme: openCreateThemeModal,
     openEditTheme: openEditThemeModal,
     openNewTextAsset: openNewTextAssetModal,
     openSettings: openSettingsModal,
     openPrintBatch: openPrintBatchModal,
+    openCommandPalette,
+  });
+
+  const commandContext: CommandContext = {
+    vaultStore,
+    shellModals,
+    shell,
+    openPalette: openCommandPalette,
+    closePalette: closeCommandPalette,
+  };
+
+  const shortcutController = createGlobalShortcutController({
+    getContext: () => commandContext,
+    isPaletteOpen: () => paletteOpen,
+    getPaletteMode: () => paletteMode,
+    onOpenPalette: openCommandPalette,
+    onClosePalette: closeCommandPalette,
+    onPendingChordChange: (chord) => {
+      pendingChord = chord;
+    },
+  });
+
+  $effect(() => {
+    return () => {
+      shortcutController.destroy();
+    };
   });
 
   async function handleThemeModalSubmit(values: { name: string; icon: string; color: string }) {
@@ -116,6 +216,8 @@
     }
   }
 </script>
+
+<svelte:window onkeydown={(event) => shortcutController.handleKeydown(event)} />
 
 <div class="flex h-full min-h-screen w-full overflow-hidden bg-[#f5f6f8] text-slate-900">
   <VaultSidebar />
@@ -225,6 +327,30 @@
       settingsCloseCount += 1;
     }}
   />
+{/if}
+
+{#if paletteOpen}
+  <CommandPaletteModal
+    mode={paletteMode}
+    {commandContext}
+    {recents}
+    onModeChange={(nextMode) => {
+      paletteMode = nextMode;
+    }}
+    onClose={closeCommandPalette}
+  />
+{/if}
+
+{#if pendingChord === 'g'}
+  <div
+    role="status"
+    aria-live="polite"
+    data-testid="vim-chord-indicator"
+    class="pointer-events-none fixed bottom-4 right-4 z-40 flex items-center gap-2 rounded-xl border border-slate-700/80 bg-[#1e232a]/95 px-3 py-1.5 text-xs text-slate-200 shadow-lg backdrop-blur-xs"
+  >
+    <kbd class="rounded border border-white/20 bg-white/10 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white">g</kbd>
+    <span class="text-slate-400">i Inbox · t Timetable · c Calendar · a All · n No Theme</span>
+  </div>
 {/if}
 
 <ImportFeedbackToasts />

@@ -25,6 +25,7 @@ export class AssetInspector {
   lessons = $state<LessonSummary[]>([]);
   isLoadingLessons = $state(false);
   group = $state<AssetGroup | null>(null);
+  private pendingGroupId = $state<string | null>(null);
   groupLessons = $state<LessonSummary[]>([]);
   isLoadingGroupLessons = $state(false);
   shouldFocusTitle = $state(false);
@@ -38,10 +39,15 @@ export class AssetInspector {
     return this.asset?.id ?? this.pendingAssetId;
   }
 
+  get requestedGroupId(): string | null {
+    return this.group?.id ?? this.pendingGroupId;
+  }
+
   async open(asset: Asset, options: { scrollTo?: AssetInspectorScrollSection } = {}): Promise<void> {
     this.saveError = null;
     this.lastFailedAction = null;
     this.group = null;
+    this.pendingGroupId = null;
     this.groupLessons = [];
     this.isLoadingGroupLessons = false;
     this.shouldFocusTitle = false;
@@ -68,6 +74,7 @@ export class AssetInspector {
     this.saveError = null;
     this.lastFailedAction = null;
     this.group = null;
+    this.pendingGroupId = null;
     this.groupLessons = [];
     this.isLoadingGroupLessons = false;
     this.shouldFocusTitle = false;
@@ -98,6 +105,7 @@ export class AssetInspector {
     this.lessons = [];
     this.isLoadingLessons = false;
     this.group = group;
+    this.pendingGroupId = null;
     this.groupLessons = [];
     this.isLoadingGroupLessons = true;
     this.shouldFocusTitle = options.focusTitle ?? false;
@@ -105,6 +113,31 @@ export class AssetInspector {
       await this.deps.syncSnapshot();
     } catch (err) {
       if (this.group?.id === group.id) {
+        this.groupLessons = [];
+        this.isLoadingGroupLessons = false;
+        this.saveError = formatError(err);
+      }
+    }
+  }
+
+  async openGroupById(groupId: string): Promise<void> {
+    this.saveError = null;
+    this.lastFailedAction = null;
+    this.asset = null;
+    this.pendingAssetId = null;
+    this.pendingScrollSection = null;
+    this.lessons = [];
+    this.isLoadingLessons = false;
+    this.shouldFocusTitle = false;
+    this.group = null;
+    this.pendingGroupId = groupId;
+    this.groupLessons = [];
+    this.isLoadingGroupLessons = true;
+    try {
+      await this.deps.syncSnapshot();
+    } catch (err) {
+      if (this.pendingGroupId === groupId) {
+        this.pendingGroupId = null;
         this.groupLessons = [];
         this.isLoadingGroupLessons = false;
         this.saveError = formatError(err);
@@ -417,14 +450,16 @@ export class AssetInspector {
       }
     }
 
-    if ((this.group?.id ?? null) === requestedGroupId) {
+    if ((this.group?.id ?? this.pendingGroupId) === requestedGroupId) {
       if (group) {
+        this.pendingGroupId = null;
         if (!structuralEqual(this.group, group)) {
           this.group = group;
         }
         this.groupLessons = reconcileListByKey(this.groupLessons, groupLessons, (l) => l.id);
         this.isLoadingGroupLessons = false;
       } else if (requestedGroupId !== null) {
+        this.pendingGroupId = null;
         this.group = null;
         this.groupLessons = [];
         this.isLoadingGroupLessons = false;
@@ -439,6 +474,7 @@ export class AssetInspector {
     this.lessons = [];
     this.isLoadingLessons = false;
     this.group = null;
+    this.pendingGroupId = null;
     this.groupLessons = [];
     this.isLoadingGroupLessons = false;
     this.shouldFocusTitle = false;

@@ -11,6 +11,7 @@ mod prep;
 mod print_batch;
 mod print_profiles;
 mod props;
+mod search;
 mod snapshot;
 mod tags;
 mod themes;
@@ -75,6 +76,13 @@ pub use print_profiles::{
     UpdateAssetPrintSettingsInput, UpdatePrintProfileInput,
 };
 pub use props::PropItem;
+pub use search::{
+    CommandPaletteAssetGroupHit, CommandPaletteAssetHit, CommandPaletteCalendarEventHit,
+    CommandPaletteInboxHit, CommandPaletteLessonHit, CommandPaletteSearchInput,
+    CommandPaletteSearchResult, CommandPaletteTagHit, CommandPaletteThemeHit,
+    CommandPaletteTimetableWeekHit, CommandPaletteTodoHit, DEFAULT_COMMAND_PALETTE_LIMIT_PER_GROUP,
+    MAX_COMMAND_PALETTE_LIMIT_PER_GROUP,
+};
 pub use snapshot::{AssetPickerInput, AssetPickerResult, VaultSnapshot, VaultSnapshotInput};
 pub use tags::Tag;
 pub use themes::{CreateThemeInput, Theme, UpdateThemeInput};

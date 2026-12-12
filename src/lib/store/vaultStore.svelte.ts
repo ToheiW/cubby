@@ -30,6 +30,8 @@ import type {
   AssetLibraryItem,
   AssetPickerInput,
   AssetPickerResult,
+  CommandPaletteSearchInput,
+  CommandPaletteSearchResult,
   CreateTextAssetInput,
   CreateThemeInput,
   CreatePrintProfileInput,
@@ -260,7 +262,7 @@ export class VaultStore {
     const seq = ++this.syncSeq;
     const requestedActiveLessonId = this.activeLessonId;
     const requestedInspectedAssetId = this.inspector.requestedAssetId;
-    const requestedInspectedAssetGroupId = this.inspector.group?.id ?? null;
+    const requestedInspectedAssetGroupId = this.inspector.requestedGroupId;
     const requestedBundleIds = this.bundle.getSnapshotInputIds();
 
     const input: VaultSnapshotInput = {
@@ -1967,6 +1969,33 @@ export class VaultStore {
     await this.safeSyncSnapshot();
   }
 
+  async openInboxItem(relativePath: string): Promise<void> {
+    this.inspector.close();
+    this.clearActiveLessonState();
+    this.navSelection = { kind: 'inbox' };
+    this.activeInboxPath = relativePath;
+    this.selectedInboxPaths = [];
+    await this.safeSyncSnapshot();
+    const stillVisible = this.filteredInboxItems.some((item) => item.relativePath === relativePath);
+    if (!stillVisible) {
+      this.clearInboxFilters();
+    }
+    this.activeInboxPath = relativePath;
+  }
+
+  async openTagFilter(tagId: string): Promise<void> {
+    this.inspector.close();
+    this.clearActiveLessonState();
+    this.navSelection = { kind: 'all' };
+    this.activeTab = 'assets';
+    this.activeTagId = tagId;
+    this.assetFilterTagIds = [tagId];
+    this.assetFilterKind = null;
+    this.assetUnusedOnly = false;
+    this.searchQuery = '';
+    await this.safeSyncSnapshot();
+  }
+
   setViewMode(mode: ViewMode): void {
     this.viewMode = mode;
   }
@@ -1996,6 +2025,15 @@ export class VaultStore {
   async resolvePrintBatch(input: ResolvePrintBatchInput): Promise<ResolvedVaultPrintBatch> {
     return await this.vault.query({
       op: 'resolvePrintBatch',
+      input,
+    });
+  }
+
+  async searchCommandPalette(
+    input: CommandPaletteSearchInput
+  ): Promise<CommandPaletteSearchResult> {
+    return await this.vault.query({
+      op: 'searchCommandPalette',
       input,
     });
   }

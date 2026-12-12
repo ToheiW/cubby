@@ -11,6 +11,7 @@
     Layers,
     Pencil,
     Plus,
+    Search,
     Settings,
     Trash2,
   } from 'lucide-svelte';
@@ -135,6 +136,27 @@
         </div>
       </div>
     {/if}
+  </div>
+
+  <!-- Subtle Command Palette trigger -->
+  <div class="border-b border-white/10 px-2.5 py-2">
+    <button
+      type="button"
+      data-testid="sidebar-command-palette-trigger"
+      aria-label="Search Vault or run command (⌘K)"
+      onclick={() => shellModals.openCommandPalette('search')}
+      class="flex w-full items-center justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-left text-xs text-slate-300 transition hover:border-white/20 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60"
+    >
+      <span class="flex min-w-0 items-center gap-2">
+        <Search class="h-3.5 w-3.5 shrink-0 text-slate-400" />
+        <span class="truncate text-slate-300">Search Vault…</span>
+      </span>
+      <kbd
+        class="shrink-0 rounded border border-white/15 bg-white/[0.06] px-1.5 py-0.5 font-sans text-[10px] font-medium leading-none text-slate-400"
+      >
+        ⌘K
+      </kbd>
+    </button>
   </div>
 
   <!-- Primary navigation -->
