@@ -292,6 +292,7 @@ fn setup_server_with_printers(
         .with_print_runtime(runtime)
         .with_printer_config_store(store)
         .with_office_pdf_cache(cache)
+        .with_plan_token_dir(dir.path().join("plan-tokens"))
 }
 
 fn make_two_page_pdf(path: &Path) {
@@ -1825,4 +1826,328 @@ fn plan_file_print_batch_with_week_date_syncs_print_prep_step_on_submit() {
     ));
     assert_eq!(checklist["isWeekReady"], true);
     assert_eq!(checklist["remainingPrintCount"], 0);
+}
+
+#[test]
+fn submit_print_batch_resolves_plan_token_across_separate_mcp_server_instances() {
+    let dir = TempDir::new().expect("tempdir");
+    let vault_path = dir.path().join("CrossProcessVault");
+    Vault::create(&vault_path).expect("create vault");
+    let pdf = dir.path().join("Feed_Santa_Cookies_Mat_A4.pdf");
+    make_two_page_pdf(&pdf);
+
+    let runtime = Arc::new(FakePrintRuntime::healthy());
+    runtime.set_default_ipp(Ok(stopped_ipp_response()));
+    let printers = [c458_with_auth()];
+
+    // Process / MCP server instance 1 plans the batch and exits.
+    let token = {
+        let mut planner = setup_server_with_printers(
+            Vault::open(&vault_path).expect("open vault"),
+            &dir,
+            runtime.clone(),
+            &printers,
+        );
+        let plan = parse_tool_ok(&send_request(
+            &mut planner,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "plan_file_print_batch",
+                    "arguments": {
+                        "items": [{
+                            "file_path": pdf.to_string_lossy(),
+                            "settings": { "paper_size": "a3", "color_mode": "color" }
+                        }]
+                    }
+                }
+            }),
+        ));
+        assert_eq!(plan["preflightBlocked"], true);
+        plan["planToken"]
+            .as_str()
+            .expect("plan_token")
+            .to_string()
+    };
+
+    // Process / MCP server instance 2 tries without force -> blocked, token remains unconsumed.
+    {
+        let mut blocked_submitter = setup_server_with_printers(
+            Vault::open(&vault_path).expect("open vault"),
+            &dir,
+            runtime.clone(),
+            &printers,
+        );
+        let blocked_resp = send_request(
+            &mut blocked_submitter,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "submit_print_batch",
+                    "arguments": { "plan_token": token }
+                }
+            }),
+        );
+        assert_eq!(blocked_resp["result"]["isError"], true);
+        assert!(blocked_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("preflight blocked"));
+        assert!(runtime.submitted_jobs().is_empty());
+    }
+
+    // Process / MCP server instance 3 submits the same token with force=true -> succeeds.
+    {
+        let mut submitter = setup_server_with_printers(
+            Vault::open(&vault_path).expect("open vault"),
+            &dir,
+            runtime.clone(),
+            &printers,
+        );
+        let submit_resp = send_request(
+            &mut submitter,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "submit_print_batch",
+                    "arguments": { "plan_token": token, "force": true }
+                }
+            }),
+        );
+        let submitted = parse_tool_ok(&submit_resp);
+        assert_eq!(submitted["submittedCount"], 1);
+        assert_eq!(runtime.submitted_jobs().len(), 1);
+    }
+
+    // Process / MCP server instance 4 replays the consumed token -> rejected as already consumed.
+    {
+        let mut replayer = setup_server_with_printers(
+            Vault::open(&vault_path).expect("open vault"),
+            &dir,
+            runtime.clone(),
+            &printers,
+        );
+        let replay_resp = send_request(
+            &mut replayer,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "submit_print_batch",
+                    "arguments": { "plan_token": token, "force": true }
+                }
+            }),
+        );
+        assert_eq!(replay_resp["result"]["isError"], true);
+        assert!(replay_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("already been consumed"));
+        assert_eq!(runtime.submitted_jobs().len(), 1);
+    }
+}
+
+#[test]
+fn retry_plan_token_and_vault_isolation_work_across_separate_mcp_server_instances() {
+    let dir = TempDir::new().expect("tempdir");
+    let vault_a_path = dir.path().join("VaultA");
+    let vault_b_path = dir.path().join("VaultB");
+    Vault::create(&vault_a_path).expect("create vault A");
+    Vault::create(&vault_b_path).expect("create vault B");
+
+    let f1 = dir.path().join("first.pdf");
+    let f2 = dir.path().join("second.pdf");
+    make_two_page_pdf(&f1);
+    make_two_page_pdf(&f2);
+
+    let runtime = Arc::new(FakePrintRuntime::healthy());
+    runtime.push_lp_ok("request id is KONICA_MINOLTA_bizhub_C458-201 (1 file(s))\n");
+    runtime.push_lp_err("lp: Transient copier error");
+    runtime.push_lp_ok("request id is KONICA_MINOLTA_bizhub_C458-202 (1 file(s))\n");
+    let printers = [c458_with_auth()];
+
+    // Instance 1 (Vault A) creates a 2-file plan.
+    let token = {
+        let mut planner = setup_server_with_printers(
+            Vault::open(&vault_a_path).unwrap(),
+            &dir,
+            runtime.clone(),
+            &printers,
+        );
+        let plan = parse_tool_ok(&send_request(
+            &mut planner,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "plan_file_print_batch",
+                    "arguments": {
+                        "items": [
+                            { "file_path": f1.to_string_lossy() },
+                            { "file_path": f2.to_string_lossy() }
+                        ]
+                    }
+                }
+            }),
+        ));
+        plan["planToken"].as_str().unwrap().to_string()
+    };
+
+    // Instance 2 (Vault B, sharing the same plan-tokens directory) must be rejected without consuming token.
+    {
+        let mut wrong_vault = setup_server_with_printers(
+            Vault::open(&vault_b_path).unwrap(),
+            &dir,
+            runtime.clone(),
+            &printers,
+        );
+        let mismatch = send_request(
+            &mut wrong_vault,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "submit_print_batch",
+                    "arguments": { "plan_token": token }
+                }
+            }),
+        );
+        assert_eq!(mismatch["result"]["isError"], true);
+        assert!(mismatch["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("different Vault"));
+        assert!(runtime.submitted_jobs().is_empty());
+
+        // Path traversal tokens must be rejected cleanly as unknown.
+        let traversal = send_request(
+            &mut wrong_vault,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "submit_print_batch",
+                    "arguments": { "plan_token": "../printers" }
+                }
+            }),
+        );
+        assert_eq!(traversal["result"]["isError"], true);
+        assert!(traversal["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Unknown plan_token"));
+    }
+
+    // Instance 3 (Vault A) submits -> item 1 succeeds, item 2 fails -> returns persisted retry_plan_token.
+    let retry_token = {
+        let mut submitter = setup_server_with_printers(
+            Vault::open(&vault_a_path).unwrap(),
+            &dir,
+            runtime.clone(),
+            &printers,
+        );
+        let first_submit = parse_tool_ok(&send_request(
+            &mut submitter,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "submit_print_batch",
+                    "arguments": { "plan_token": token }
+                }
+            }),
+        ));
+        assert_eq!(first_submit["haltedOnError"], true);
+        assert_eq!(first_submit["submittedCount"], 1);
+        assert_eq!(first_submit["failedCount"], 1);
+        first_submit["retryPlanToken"]
+            .as_str()
+            .expect("retry_plan_token")
+            .to_string()
+    };
+
+    // Instance 4 (Vault A) submits retry_plan_token -> only item 2 is submitted.
+    {
+        let mut retrier = setup_server_with_printers(
+            Vault::open(&vault_a_path).unwrap(),
+            &dir,
+            runtime.clone(),
+            &printers,
+        );
+        let retry_submit = parse_tool_ok(&send_request(
+            &mut retrier,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "submit_print_batch",
+                    "arguments": { "plan_token": retry_token }
+                }
+            }),
+        ));
+        assert_eq!(retry_submit["haltedOnError"], false);
+        assert_eq!(retry_submit["submittedCount"], 1);
+        assert!(retry_submit.get("retryPlanToken").is_none());
+    }
+}
+
+#[test]
+fn concurrent_plan_token_consumption_allows_only_one_winner() {
+    use cubby_print::BatchPlan;
+    use lesson_vault_lib::mcp::printing::{PlanTokenError, PlanTokenStore};
+    use std::sync::Barrier;
+
+    let dir = TempDir::new().expect("tempdir");
+    let token_dir = dir.path().join("concurrent-tokens");
+    let mut issuer = PlanTokenStore::new_in_dir(&token_dir, Duration::from_secs(600));
+    let plan = BatchPlan {
+        printer: PrinterConfig::default_c458(),
+        items: Vec::new(),
+        skipped_items: Vec::new(),
+        total_estimated_sheets: 0,
+        printer_status: None,
+        auth_inspection: None,
+        cups_queue_state: None,
+        preflight_blocked: false,
+    };
+    let (token, _) = issuer.issue(plan).expect("issue plan token");
+
+    let threads = 6;
+    let barrier = Arc::new(Barrier::new(threads));
+    let mut handles = Vec::new();
+    for _ in 0..threads {
+        let b = barrier.clone();
+        let td = token_dir.clone();
+        let tok = token.clone();
+        handles.push(std::thread::spawn(move || {
+            let mut store = PlanTokenStore::new_in_dir(td, Duration::from_secs(600));
+            b.wait();
+            store.consume(&tok, None)
+        }));
+    }
+
+    let mut ok_count = 0usize;
+    let mut already_consumed_count = 0usize;
+    for handle in handles {
+        match handle.join().expect("thread join") {
+            Ok(_) => ok_count += 1,
+            Err(PlanTokenError::AlreadyConsumed) => already_consumed_count += 1,
+            Err(other) => panic!("unexpected consume error: {other:?}"),
+        }
+    }
+
+    assert_eq!(ok_count, 1, "exactly one caller must win single-use token");
+    assert_eq!(already_consumed_count, threads - 1);
 }

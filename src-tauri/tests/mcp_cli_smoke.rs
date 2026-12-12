@@ -290,3 +290,104 @@ fn fails_cleanly_on_stderr_with_empty_stdout_for_missing_or_invalid_vault() {
         "expected actionable guidance on stderr, got: {err_none}"
     );
 }
+
+#[test]
+fn print_plan_token_persists_across_separate_lesson_vault_mcp_processes() {
+    use cubby_print::{DriverDialect, LocalPrinterConfigStore, PrinterConfig};
+
+    let temp = TempDir::new().expect("tempdir");
+    let home = TempDir::new().expect("temp home");
+    let vault_dir = temp.path().join("PrintProcessVault");
+    Vault::create(&vault_dir).expect("create vault");
+
+    let pdf_path = temp.path().join("handout.pdf");
+    fs::write(
+        &pdf_path,
+        b"%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n",
+    )
+    .expect("write pdf");
+
+    // Configure a local printer with no IPP URI, no macOS preset, and a 1-copy safety cap
+    // so process 2 validates the persisted plan without ever invoking CUPS `lp`.
+    let printer_store =
+        LocalPrinterConfigStore::new(app_config_dir_for_home(home.path()).join("printers.json"));
+    printer_store
+        .save(&[PrinterConfig {
+            id: "test-printer".to_string(),
+            name: "Test Copier".to_string(),
+            cups_queue: "Test_Copier_Queue".to_string(),
+            ipp_uri: None,
+            macos_preset_name: None,
+            driver_dialect: DriverDialect::GenericCups,
+            is_default: true,
+            max_copies_per_item: 1,
+            max_total_sheets_per_batch: 10,
+        }])
+        .expect("save printers.json");
+
+    // Process 1: plan_file_print_batch issues a plan_token and exits.
+    let mut plan_cmd = isolated_cmd(home.path());
+    plan_cmd.arg("--vault").arg(&vault_dir);
+    let (plan_responses, _) = send_stdio_exchange(
+        &mut plan_cmd,
+        &[json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "plan_file_print_batch",
+                "arguments": {
+                    "items": [{
+                        "file_path": pdf_path.to_string_lossy(),
+                        "settings": { "copies": 2 }
+                    }]
+                }
+            }
+        })],
+    );
+    assert_eq!(plan_responses.len(), 1);
+    assert_eq!(
+        plan_responses[0]["result"]["isError"],
+        false,
+        "plan failed: {}",
+        plan_responses[0]
+    );
+    let plan_payload: Value = serde_json::from_str(
+        plan_responses[0]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .expect("plan json");
+    assert_eq!(plan_payload["safetyCapExceeded"], true);
+    let token = plan_payload["planToken"]
+        .as_str()
+        .expect("planToken")
+        .to_string();
+
+    // Process 2 (fresh OS process): submit_print_batch loads the persisted token and enforces
+    // the plan's safety cap instead of returning "Unknown plan_token".
+    let mut submit_cmd = isolated_cmd(home.path());
+    submit_cmd.arg("--vault").arg(&vault_dir);
+    let (submit_responses, _) = send_stdio_exchange(
+        &mut submit_cmd,
+        &[json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "submit_print_batch",
+                "arguments": { "plan_token": token, "force": true }
+            }
+        })],
+    );
+    assert_eq!(submit_responses.len(), 1);
+    assert_eq!(submit_responses[0]["result"]["isError"], true);
+    let err_text = submit_responses[0]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        err_text.contains("Safety cap exceeded"),
+        "expected persisted plan to be loaded and hit safety cap, got: {err_text}"
+    );
+    assert!(!err_text.contains("Unknown plan_token"));
+}

@@ -17,6 +17,7 @@ pub mod timetable;
 pub mod tools;
 
 use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -74,6 +75,11 @@ impl McpServer {
 
     pub fn with_plan_token_ttl(mut self, ttl: Duration) -> Self {
         self.printing.plan_store.set_ttl(ttl);
+        self
+    }
+
+    pub fn with_plan_token_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.printing.plan_store.set_dir(dir);
         self
     }
 
