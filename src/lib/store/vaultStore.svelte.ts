@@ -11,6 +11,7 @@ import { AssetImport } from '$lib/store/assetImport.svelte';
 import { AssetInspector } from '$lib/store/assetInspector.svelte';
 import { BundleQueue } from '$lib/store/bundleQueue.svelte';
 import { CalendarStore } from '$lib/store/calendar.svelte';
+import { InboxStore } from '$lib/store/inbox.svelte';
 import { TimetableStore } from '$lib/store/timetable.svelte';
 import {
   formatError,
@@ -35,11 +36,6 @@ import type {
   CreateTextAssetInput,
   CreateThemeInput,
   CreatePrintProfileInput,
-  FileInboxItemsInput,
-  FileInboxItemsResult,
-  InboxFilterKind,
-  InboxIntakeResult,
-  InboxItem,
   LessonDetail,
   LessonSummary,
   NavSelection,
@@ -57,7 +53,6 @@ import type {
   VaultSnapshotInput,
   VaultTab,
   ViewMode,
-  WarmInboxToast,
 } from '$lib/types';
 
 export type VaultStatus = 'loading' | 'picker' | 'ready';
@@ -93,18 +88,8 @@ export class VaultStore {
   lessons = $state<LessonSummary[]>([]);
   assets = $state<Asset[]>([]);
   assetLibraryItems = $state<AssetLibraryItem[]>([]);
-  inboxItems = $state<InboxItem[]>([]);
-  inboxSearchQuery = $state('');
-  inboxFilterKind = $state<InboxFilterKind>('all');
-  activeInboxPath = $state<string | null>(null);
-  selectedInboxPaths = $state<string[]>([]);
-  isTriagingInbox = $state(false);
-  inboxKeepSelectionForNext = $state(false);
-  inboxStickyThemeIds = $state<string[]>([]);
-  inboxStickyTagNames = $state<string[]>([]);
-  isAddingToInbox = $state(false);
+  readonly inbox: InboxStore;
   pendingDockDropPaths = $state<string[]>([]);
-  warmInboxToast = $state<WarmInboxToast | null>(null);
   shareToast = $state<ShareToast | null>(null);
   copiedTargetKey = $state<string | null>(null);
   private shareToastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -150,51 +135,6 @@ export class VaultStore {
       this.assetUnusedOnly
   );
 
-  filteredInboxItems = $derived.by(() => {
-    const query = this.inboxSearchQuery.trim().toLowerCase();
-    const kind = this.inboxFilterKind;
-    return this.inboxItems.filter((item) => {
-      if (kind !== 'all' && item.kind !== kind) {
-        return false;
-      }
-      if (query.length > 0) {
-        const matchesFilename = item.filename.toLowerCase().includes(query);
-        const matchesSubfolder = (item.subfolder ?? '').toLowerCase().includes(query);
-        const matchesRelPath = item.relativePath.toLowerCase().includes(query);
-        if (!matchesFilename && !matchesSubfolder && !matchesRelPath) {
-          return false;
-        }
-      }
-      return true;
-    });
-  });
-
-  hasActiveInboxFilters = $derived(
-    this.inboxSearchQuery.trim().length > 0 || this.inboxFilterKind !== 'all'
-  );
-
-  activeInboxItem = $derived.by(() => {
-    const visible = this.filteredInboxItems;
-    if (visible.length === 0) {
-      return null;
-    }
-    if (this.activeInboxPath) {
-      const match = visible.find((item) => item.relativePath === this.activeInboxPath);
-      if (match) {
-        return match;
-      }
-    }
-    return visible[0];
-  });
-
-  selectedInboxItems = $derived.by(() => {
-    if (this.selectedInboxPaths.length === 0) {
-      return [];
-    }
-    const selectedSet = new Set(this.selectedInboxPaths);
-    return this.filteredInboxItems.filter((item) => selectedSet.has(item.relativePath));
-  });
-
   constructor(
     private readonly vault: VaultClient,
     private readonly shell: DesktopShellAdapter
@@ -217,6 +157,24 @@ export class VaultStore {
       syncSnapshot: () => this.syncSnapshot(),
       setError: (message) => {
         this.errorMessage = message;
+      },
+    });
+    this.inbox = new InboxStore({
+      vault: this.vault,
+      shell: this.shell,
+      getVaultPath: () => this.activeVault?.path ?? null,
+      getVaultGeneration: () => this.vaultGeneration,
+      syncSnapshot: () => this.syncSnapshot(),
+      setError: (message) => {
+        this.errorMessage = message;
+      },
+      closeQuickLook: () => this.closeAssetQuickLook(),
+      onColdDrop: () => {
+        this.clearActiveLessonState();
+        this.navSelection = { kind: 'inbox' };
+      },
+      onVerifiedOriginals: (originalPaths, importedCount) => {
+        this.import.setPendingTrashOriginals({ lessonId: null, importedCount, originalPaths });
       },
     });
     this.inspector = new AssetInspector({
@@ -320,32 +278,7 @@ export class VaultStore {
         (item) => (item.itemKind === 'asset' ? `asset:${item.asset.id}` : `group:${item.group.id}`)
       );
 
-      const prevActivePath = this.activeInboxPath ?? this.activeInboxItem?.relativePath ?? null;
-      const prevVisible = this.filteredInboxItems;
-      this.inboxItems = reconcileListByKey(
-        this.inboxItems,
-        snapshot.inboxItems,
-        (item) => item.relativePath
-      );
-
-      if (this.selectedInboxPaths.length > 0) {
-        const existingPaths = new Set(snapshot.inboxItems.map((item) => item.relativePath));
-        const pruned = this.selectedInboxPaths.filter((p) => existingPaths.has(p));
-        if (pruned.length !== this.selectedInboxPaths.length) {
-          this.selectedInboxPaths = pruned;
-        }
-      }
-
-      if (prevActivePath !== null) {
-        const nextVisible = this.filteredInboxItems;
-        if (!nextVisible.some((item) => item.relativePath === prevActivePath)) {
-          this.activeInboxPath = this.resolveNextInboxSelection(
-            prevActivePath,
-            prevVisible,
-            nextVisible
-          );
-        }
-      }
+      this.inbox.applySnapshot(snapshot.inboxItems);
 
       if (this.activeLessonId === requestedActiveLessonId) {
         this.activeLesson = snapshot.activeLesson;
@@ -452,34 +385,6 @@ export class VaultStore {
     };
   }
 
-  private resolveNextInboxSelection(
-    removedPath: string,
-    prevVisible: InboxItem[],
-    nextVisible: InboxItem[]
-  ): string | null {
-    if (nextVisible.length === 0) {
-      return null;
-    }
-    const prevIndex = prevVisible.findIndex((item) => item.relativePath === removedPath);
-    if (prevIndex < 0) {
-      return nextVisible[0].relativePath;
-    }
-    const remaining = new Set(nextVisible.map((item) => item.relativePath));
-    for (let i = prevIndex + 1; i < prevVisible.length; i += 1) {
-      const candidate = prevVisible[i].relativePath;
-      if (remaining.has(candidate)) {
-        return candidate;
-      }
-    }
-    for (let i = prevIndex - 1; i >= 0; i -= 1) {
-      const candidate = prevVisible[i].relativePath;
-      if (remaining.has(candidate)) {
-        return candidate;
-      }
-    }
-    return nextVisible[0].relativePath;
-  }
-
   private clearActiveLessonState(): void {
     this.activeLesson = null;
     this.activeLessonId = null;
@@ -536,17 +441,7 @@ export class VaultStore {
     this.lessons = [];
     this.assets = [];
     this.assetLibraryItems = [];
-    this.inboxItems = [];
-    this.inboxSearchQuery = '';
-    this.inboxFilterKind = 'all';
-    this.activeInboxPath = null;
-    this.selectedInboxPaths = [];
-    this.isTriagingInbox = false;
-    this.inboxKeepSelectionForNext = false;
-    this.inboxStickyThemeIds = [];
-    this.inboxStickyTagNames = [];
-    this.isAddingToInbox = false;
-    this.warmInboxToast = null;
+    this.inbox.reset();
     this.clearShareFeedback();
     this.activeLesson = null;
     this.lessonSaveError = null;
@@ -621,7 +516,7 @@ export class VaultStore {
 
     if (this.status === 'ready' && this.activeVault) {
       this.pendingDockDropPaths = [];
-      await this.addToInbox(combined, { source: 'cold-dock' });
+      await this.inbox.addFiles(combined, { source: 'cold-dock' });
     } else {
       this.pendingDockDropPaths = combined;
     }
@@ -637,7 +532,7 @@ export class VaultStore {
       if (this.pendingDockDropPaths.length > 0) {
         const queued = [...this.pendingDockDropPaths];
         this.pendingDockDropPaths = [];
-        await this.addToInbox(queued, { source: 'queued-dock' });
+        await this.inbox.addFiles(queued, { source: 'queued-dock' });
       }
     }
   }
@@ -1670,275 +1565,6 @@ export class VaultStore {
     }
   }
 
-  resolveInboxItemUrl(relativePath: string): string {
-    if (!relativePath) {
-      return '';
-    }
-    return this.resolveAssetUrl(`inbox/${relativePath}`);
-  }
-
-  setInboxSearchQuery(query: string): void {
-    this.inboxSearchQuery = query;
-  }
-
-  clearInboxSearch(): void {
-    this.inboxSearchQuery = '';
-  }
-
-  setInboxFilterKind(kind: InboxFilterKind): void {
-    this.inboxFilterKind = kind;
-  }
-
-  clearInboxFilters(): void {
-    this.inboxSearchQuery = '';
-    this.inboxFilterKind = 'all';
-  }
-
-  selectInboxItem(relativePath: string | null): void {
-    this.activeInboxPath = relativePath;
-  }
-
-  isInboxItemSelected(relativePath: string): boolean {
-    return this.selectedInboxPaths.includes(relativePath);
-  }
-
-  toggleInboxItemSelected(relativePath: string): void {
-    if (this.selectedInboxPaths.includes(relativePath)) {
-      this.selectedInboxPaths = this.selectedInboxPaths.filter((p) => p !== relativePath);
-    } else {
-      this.selectedInboxPaths = [...this.selectedInboxPaths, relativePath];
-    }
-  }
-
-  toggleInboxFolderSelected(relativePaths: string[]): void {
-    if (relativePaths.length === 0) {
-      return;
-    }
-    const selectedSet = new Set(this.selectedInboxPaths);
-    const allSelected = relativePaths.every((p) => selectedSet.has(p));
-    if (allSelected) {
-      const toRemove = new Set(relativePaths);
-      this.selectedInboxPaths = this.selectedInboxPaths.filter((p) => !toRemove.has(p));
-    } else {
-      const next = [...this.selectedInboxPaths];
-      for (const path of relativePaths) {
-        if (!selectedSet.has(path)) {
-          selectedSet.add(path);
-          next.push(path);
-        }
-      }
-      this.selectedInboxPaths = next;
-    }
-  }
-
-  clearInboxSelection(): void {
-    this.selectedInboxPaths = [];
-  }
-
-  setInboxKeepSelectionForNext(enabled: boolean): void {
-    this.inboxKeepSelectionForNext = enabled;
-    if (!enabled) {
-      this.inboxStickyThemeIds = [];
-      this.inboxStickyTagNames = [];
-    }
-  }
-
-  saveInboxStickySelection(themeIds: string[], tagNames: string[]): void {
-    if (!this.inboxKeepSelectionForNext) {
-      this.inboxStickyThemeIds = [];
-      this.inboxStickyTagNames = [];
-      return;
-    }
-    this.inboxStickyThemeIds = [...themeIds];
-    this.inboxStickyTagNames = [...tagNames];
-  }
-
-  private computeNextInboxPath(removedPaths: string[]): string | null {
-    const removedSet = new Set(removedPaths);
-    const visible = this.filteredInboxItems;
-    if (visible.length === 0) {
-      return null;
-    }
-    const anchorPath = this.activeInboxItem?.relativePath ?? removedPaths[0] ?? null;
-    const anchorIndex = anchorPath
-      ? visible.findIndex((item) => item.relativePath === anchorPath)
-      : 0;
-    const remaining = visible.filter((item) => !removedSet.has(item.relativePath));
-    if (remaining.length === 0) {
-      return null;
-    }
-    const clampedIndex = Math.min(Math.max(0, anchorIndex), remaining.length - 1);
-    return remaining[clampedIndex]?.relativePath ?? null;
-  }
-
-  async fileInboxItems(input: FileInboxItemsInput): Promise<FileInboxItemsResult | null> {
-    if (input.relativePaths.length === 0) {
-      return null;
-    }
-    this.errorMessage = null;
-    this.isTriagingInbox = true;
-    const nextPath = this.computeNextInboxPath(input.relativePaths);
-    try {
-      const result = await this.vault.mutate({ op: 'fileInboxItems', input });
-      this.activeInboxPath = nextPath;
-      if (this.selectedInboxPaths.length > 0) {
-        this.selectedInboxPaths = [];
-      }
-      await this.syncSnapshot();
-      if (this.filteredInboxItems.length === 0) {
-        void this.closeAssetQuickLook();
-      }
-      return result;
-    } catch (err) {
-      this.errorMessage = formatError(err);
-      return null;
-    } finally {
-      this.isTriagingInbox = false;
-    }
-  }
-
-  async trashInboxItems(relativePaths: string[]): Promise<number | null> {
-    if (relativePaths.length === 0) {
-      return 0;
-    }
-    this.errorMessage = null;
-    this.isTriagingInbox = true;
-    const nextPath = this.computeNextInboxPath(relativePaths);
-    try {
-      const count = await this.vault.mutate({ op: 'trashInboxItems', relativePaths });
-      this.activeInboxPath = nextPath;
-      if (this.selectedInboxPaths.length > 0) {
-        this.selectedInboxPaths = [];
-      }
-      await this.syncSnapshot();
-      if (this.filteredInboxItems.length === 0) {
-        void this.closeAssetQuickLook();
-      }
-      return count;
-    } catch (err) {
-      this.errorMessage = formatError(err);
-      return null;
-    } finally {
-      this.isTriagingInbox = false;
-    }
-  }
-
-  async openInboxFolderInFinder(): Promise<void> {
-    this.errorMessage = null;
-    try {
-      await this.shell.openInboxFolderInFinder();
-    } catch (err) {
-      this.errorMessage = formatError(err);
-    }
-  }
-
-  async openInboxFileInDefaultApp(relativePath: string): Promise<void> {
-    this.errorMessage = null;
-    try {
-      await this.shell.openInboxFileInDefaultApp(relativePath);
-    } catch (err) {
-      this.errorMessage = formatError(err);
-    }
-  }
-
-  async revealInboxFileInFinder(relativePath: string): Promise<void> {
-    this.errorMessage = null;
-    try {
-      await this.shell.revealInboxFileInFinder(relativePath);
-    } catch (err) {
-      this.errorMessage = formatError(err);
-    }
-  }
-
-  async openInboxQuickLook(relativePath: string, mode: QuickLookMode = 'open'): Promise<boolean> {
-    this.errorMessage = null;
-    try {
-      await this.shell.openInboxQuickLook(relativePath, mode);
-      return true;
-    } catch (err) {
-      this.errorMessage = formatError(err);
-      return false;
-    }
-  }
-
-  async addToInbox(
-    sourcePaths: string[],
-    options: { source?: 'in-app' | 'warm-dock' | 'cold-dock' | 'queued-dock' } = {}
-  ): Promise<InboxIntakeResult | null> {
-    const filtered = sourcePaths.filter((path) => path.trim().length > 0);
-    if (filtered.length === 0 || !this.activeVault) {
-      return null;
-    }
-
-    const source = options.source ?? 'in-app';
-    const generation = this.vaultGeneration;
-    this.errorMessage = null;
-    this.isAddingToInbox = true;
-    try {
-      const result = await this.vault.mutate({
-        op: 'addToInbox',
-        input: { sourcePaths: filtered },
-      });
-
-      if (generation !== this.vaultGeneration) {
-        return result;
-      }
-
-      if (source === 'cold-dock' || source === 'queued-dock') {
-        this.clearActiveLessonState();
-        this.navSelection = { kind: 'inbox' };
-      }
-
-      await this.syncSnapshot();
-
-      if (generation !== this.vaultGeneration) {
-        return result;
-      }
-
-      if (result.verifiedOriginalPaths.length > 0) {
-        this.import.setPendingTrashOriginals({
-          lessonId: null,
-          importedCount: result.addedCount,
-          originalPaths: result.verifiedOriginalPaths,
-        });
-      }
-
-      if (source === 'warm-dock' && (result.addedCount > 0 || result.skippedCount > 0)) {
-        this.warmInboxToast = {
-          addedCount: result.addedCount,
-          skippedCount: result.skippedCount,
-        };
-      }
-
-      return result;
-    } catch (err) {
-      if (generation === this.vaultGeneration) {
-        this.errorMessage = formatError(err);
-      }
-      return null;
-    } finally {
-      if (generation === this.vaultGeneration) {
-        this.isAddingToInbox = false;
-      }
-    }
-  }
-
-  async pickAndAddFilesToInbox(): Promise<InboxIntakeResult | null> {
-    this.errorMessage = null;
-    try {
-      const selectedPaths = await this.shell.pickFiles({
-        title: 'Choose files to add to Inbox',
-      });
-      if (selectedPaths.length === 0) {
-        return null;
-      }
-      return await this.addToInbox(selectedPaths, { source: 'in-app' });
-    } catch (err) {
-      this.errorMessage = formatError(err);
-      return null;
-    }
-  }
-
   async handleDockFilesDropped(paths: string[], coldLaunch: boolean): Promise<void> {
     const filtered = paths.filter((path) => path.trim().length > 0);
     if (filtered.length === 0) {
@@ -1946,20 +1572,17 @@ export class VaultStore {
     }
 
     if (this.status === 'ready' && this.activeVault) {
-      await this.addToInbox(filtered, { source: coldLaunch ? 'cold-dock' : 'warm-dock' });
+      await this.inbox.addFiles(filtered, { source: coldLaunch ? 'cold-dock' : 'warm-dock' });
     } else {
       this.pendingDockDropPaths = [...this.pendingDockDropPaths, ...filtered];
     }
   }
 
-  dismissWarmInboxToast(): void {
-    this.warmInboxToast = null;
-  }
-
   async openInboxFromWarmToast(): Promise<void> {
-    this.warmInboxToast = null;
+    this.inbox.dismissWarmToast();
     await this.selectNav({ kind: 'inbox' });
   }
+
   async selectNav(selection: NavSelection): Promise<void> {
     this.navSelection = selection;
     if (selection.kind === 'all' || selection.kind === 'theme') {
@@ -1973,14 +1596,14 @@ export class VaultStore {
     this.inspector.close();
     this.clearActiveLessonState();
     this.navSelection = { kind: 'inbox' };
-    this.activeInboxPath = relativePath;
-    this.selectedInboxPaths = [];
+    this.inbox.selectItem(relativePath);
+    this.inbox.clearSelection();
     await this.safeSyncSnapshot();
-    const stillVisible = this.filteredInboxItems.some((item) => item.relativePath === relativePath);
+    const stillVisible = this.inbox.filteredItems.some((item) => item.relativePath === relativePath);
     if (!stillVisible) {
-      this.clearInboxFilters();
+      this.inbox.clearFilters();
     }
-    this.activeInboxPath = relativePath;
+    this.inbox.selectItem(relativePath);
   }
 
   async openTagFilter(tagId: string): Promise<void> {

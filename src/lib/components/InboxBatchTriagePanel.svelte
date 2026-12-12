@@ -1,6 +1,6 @@
 <script lang="ts">
   import { CheckSquare, FolderInput, Send, Trash2, X } from 'lucide-svelte';
-  import { useVaultStore } from '$lib/context/appContext';
+  import { useInboxStore, useVaultStore } from '$lib/context/appContext';
   import type { InboxItem } from '$lib/types';
   import InboxClassificationFields, {
     NEW_GROUP_SENTINEL,
@@ -13,6 +13,7 @@
   let { items }: Props = $props();
 
   const vaultStore = useVaultStore();
+  const inbox = useInboxStore();
 
   let selectedThemeIds = $state<string[]>([]);
   let selectedTagNames = $state<string[]>([]);
@@ -30,7 +31,7 @@
   const trimmedNewGroupTitle = $derived(isCreatingNewGroup ? newGroupTitle.trim() : '');
 
   const canFile = $derived.by(() => {
-    if (vaultStore.isTriagingInbox || items.length === 0) {
+    if (inbox.isTriaging || items.length === 0) {
       return false;
     }
     if (isCreatingNewGroup) {
@@ -64,7 +65,7 @@
     if (!canFile) {
       return;
     }
-    await vaultStore.fileInboxItems({
+    await inbox.fileItems({
       relativePaths: items.map((item) => item.relativePath),
       themeIds: isAddingToExistingGroup ? [] : selectedThemeIds,
       tagNames: isAddingToExistingGroup ? [] : selectedTagNames,
@@ -76,10 +77,10 @@
   }
 
   async function handleBatchMoveToUnassigned() {
-    if (vaultStore.isTriagingInbox || items.length === 0) {
+    if (inbox.isTriaging || items.length === 0) {
       return;
     }
-    await vaultStore.fileInboxItems({
+    await inbox.fileItems({
       relativePaths: items.map((item) => item.relativePath),
       themeIds: [],
       tagNames: [],
@@ -88,10 +89,10 @@
   }
 
   async function handleBatchTrash() {
-    if (vaultStore.isTriagingInbox || items.length === 0) {
+    if (inbox.isTriaging || items.length === 0) {
       return;
     }
-    await vaultStore.trashInboxItems(items.map((item) => item.relativePath));
+    await inbox.trashItems(items.map((item) => item.relativePath));
   }
 
   function handleWindowKeydown(event: KeyboardEvent) {
@@ -132,7 +133,7 @@
 
     <button
       type="button"
-      onclick={() => vaultStore.clearInboxSelection()}
+      onclick={() => inbox.clearSelection()}
       class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
     >
       <X class="h-3.5 w-3.5 text-slate-400" />
@@ -160,7 +161,7 @@
               <button
                 type="button"
                 aria-label="Remove {item.filename} from selection"
-                onclick={() => vaultStore.toggleInboxItemSelected(item.relativePath)}
+                onclick={() => inbox.toggleItemSelected(item.relativePath)}
                 class="rounded p-0.5 text-slate-400 transition hover:bg-slate-200 hover:text-slate-700"
               >
                 <X class="h-3 w-3" />
@@ -191,7 +192,7 @@
     <div class="mx-auto flex max-w-3xl flex-wrap items-center justify-end gap-2">
       <button
         type="button"
-        disabled={vaultStore.isTriagingInbox || items.length === 0}
+        disabled={inbox.isTriaging || items.length === 0}
         onclick={() => void handleBatchTrash()}
         class="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 transition hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-50"
       >
@@ -201,7 +202,7 @@
 
       <button
         type="button"
-        disabled={vaultStore.isTriagingInbox || items.length === 0}
+        disabled={inbox.isTriaging || items.length === 0}
         onclick={() => void handleBatchMoveToUnassigned()}
         class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
       >

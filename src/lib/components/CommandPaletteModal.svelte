@@ -32,7 +32,7 @@
     type RecentPaletteItem,
     type SessionRecentsStore,
   } from '$lib/commands';
-  import { useVaultStore } from '$lib/context/appContext';
+  import { useInboxStore, useVaultStore } from '$lib/context/appContext';
   import type {
     AssetKind,
     CommandPaletteAssetGroupHit,
@@ -61,6 +61,7 @@
   let { mode, commandContext, recents, onModeChange, onClose }: Props = $props();
 
   const vaultStore = useVaultStore();
+  const inbox = useInboxStore();
 
   let rawInput = $state(untrack(() => (mode === 'command' ? '>' : '')));
   let inputEl = $state<HTMLInputElement | null>(null);
@@ -484,7 +485,7 @@
     }
     if (row.rowType === 'inboxItem') {
       onClose();
-      await vaultStore.openInboxQuickLook(row.hit.relativePath, 'open');
+      await inbox.openQuickLook(row.hit.relativePath, 'open');
       return true;
     }
     if (row.rowType === 'recent' && row.item.kind === 'asset' && row.item.hasFile) {

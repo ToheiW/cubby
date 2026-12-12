@@ -75,6 +75,71 @@ function wrapVaultSnapshotControl(client: VaultClient) {
 }
 
 describe('VaultStore', () => {
+  it('reveals a filtered-out Inbox hit from the Command Palette and closes the Lesson and Inspector', async () => {
+    const ctx = await createTestVault({
+      seed: {
+        lessons: [{ key: 'fall', title: 'Autumn' }],
+        textAssets: [{ key: 'notes', title: 'Teacher notes' }],
+      },
+    });
+    const folder = path.join(ctx.vaultInfo!.path, 'inbox');
+    fs.writeFileSync(path.join(folder, 'leaf.pdf'), '%PDF-1.4 leaf');
+    fs.writeFileSync(path.join(folder, 'acorn.png'), 'png');
+    const control = wrapVaultSnapshotControl(ctx.vault);
+    const store = createVaultStore({ vault: control.vault, shell: ctx.shell });
+    await store.initialize();
+    await store.openLesson(ctx.lessons.fall.id);
+    await store.inspector.open(store.assets[0]);
+    store.inbox.setSearchQuery('acorn');
+    store.inbox.setFilterKind('image');
+    store.inbox.toggleItemSelected('acorn.png');
+    expect(store.inbox.activeItem?.relativePath).toBe('acorn.png');
+
+    control.queryOps.length = 0;
+    await store.openInboxItem('leaf.pdf');
+
+    expect(control.queryOps).toEqual(['getVaultSnapshot']);
+    expect(store.navSelection.kind).toBe('inbox');
+    expect(store.activeLesson).toBeNull();
+    expect(store.inspector.asset).toBeNull();
+    expect(store.inbox.hasActiveFilters).toBe(false);
+    expect(store.inbox.selectedPaths).toEqual([]);
+    expect(store.inbox.activeItem?.relativePath).toBe('leaf.pdf');
+  });
+
+  it('clears Inbox filters, sticky choices, selection and warm Dock feedback on Vault switch', async () => {
+    const ctx = await createTestVault({
+      seed: { themes: [{ key: 'fall', name: 'Autumn', icon: 'leaf', color: 'amber' }] },
+    });
+    const other = await createSecondaryVault(ctx, 'Spring');
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
+    await store.initialize();
+    const file = await ctx.createFixtureFile('leaf.pdf', { content: '%PDF-1.4 leaf' });
+    await store.handleDockFilesDropped([file], false);
+    const inbox = store.inbox;
+    inbox.selectItem('leaf.pdf');
+    inbox.toggleItemSelected('leaf.pdf');
+    inbox.setSearchQuery('leaf');
+    inbox.setKeepSelectionForNext(true);
+    inbox.saveStickySelection([ctx.themes.fall.id], ['craft']);
+    expect(inbox.warmToast?.addedCount).toBe(1);
+    expect(inbox.selectedItems).toHaveLength(1);
+    expect(inbox.stickyTagNames).toEqual(['craft']);
+
+    ctx.shell.queueFolderResponse(other.path);
+    expect(await store.openExistingVault()).toBe(true);
+
+    expect(inbox.items).toEqual([]);
+    expect(inbox.activePath).toBeNull();
+    expect(inbox.selectedPaths).toEqual([]);
+    expect(inbox.hasActiveFilters).toBe(false);
+    expect(inbox.keepSelectionForNext).toBe(false);
+    expect(inbox.stickyThemeIds).toEqual([]);
+    expect(inbox.stickyTagNames).toEqual([]);
+    expect(inbox.warmToast).toBeNull();
+    expect(store.import.pendingTrashOriginals).toBeNull();
+  });
+
   it('shows the vault picker on first launch when no vault is saved', async () => {
     const ctx = await createTestVault({ createVault: false });
     const resolveSpy = vi.spyOn(ctx.shell, 'resolveAssetUrl');

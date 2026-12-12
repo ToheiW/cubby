@@ -13,6 +13,7 @@
   import {
     useOfficeThumbnailCache,
     usePdfRenderer,
+    useInboxStore,
     useVaultStore,
   } from '$lib/context/appContext';
   import { createInboxOfficeThumbnailLoader } from '$lib/office/officeThumbnailLoader.svelte';
@@ -30,6 +31,7 @@
   let { item }: Props = $props();
 
   const vaultStore = useVaultStore();
+  const inbox = useInboxStore();
   const pdfRenderer = usePdfRenderer();
   const officeThumbnails = useOfficeThumbnailCache();
   const officePreview = createInboxOfficeThumbnailLoader(
@@ -48,7 +50,7 @@
   let syncedQuickLookPath: string | null = null;
 
   const itemKind = $derived(item.kind);
-  const fileUrl = $derived(vaultStore.resolveInboxItemUrl(item.relativePath));
+  const fileUrl = $derived(inbox.resolveItemUrl(item.relativePath));
   const officeMeta = $derived(
     getOfficeFormatMeta({
       kind: item.kind,
@@ -79,7 +81,7 @@
 
     syncedQuickLookPath = currentPath;
     if (quickLookActive) {
-      void vaultStore.openInboxQuickLook(currentPath, 'sync').then((opened) => {
+      void inbox.openQuickLook(currentPath, 'sync').then((opened) => {
         if (!opened) {
           quickLookActive = false;
         }
@@ -93,12 +95,12 @@
   });
 
   async function handleOpenQuickLook() {
-    const opened = await vaultStore.openInboxQuickLook(item.relativePath, 'open');
+    const opened = await inbox.openQuickLook(item.relativePath, 'open');
     quickLookActive = opened;
   }
 
   async function handleToggleQuickLook() {
-    const opened = await vaultStore.openInboxQuickLook(item.relativePath, 'toggle');
+    const opened = await inbox.openQuickLook(item.relativePath, 'toggle');
     quickLookActive = opened;
   }
 
@@ -285,7 +287,7 @@
       </button>
       <button
         type="button"
-        onclick={() => void vaultStore.openInboxFileInDefaultApp(item.relativePath)}
+        onclick={() => void inbox.openFileInDefaultApp(item.relativePath)}
         class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
       >
         <ExternalLink class="h-3.5 w-3.5 text-slate-400" />
@@ -293,7 +295,7 @@
       </button>
       <button
         type="button"
-        onclick={() => void vaultStore.revealInboxFileInFinder(item.relativePath)}
+        onclick={() => void inbox.revealFileInFinder(item.relativePath)}
         class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
       >
         <FolderOpen class="h-3.5 w-3.5 text-slate-400" />
