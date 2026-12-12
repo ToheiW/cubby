@@ -48,7 +48,9 @@ describe('Asset & Asset Group Copy / Share', () => {
     await screen.findByText('Craft Kit');
 
     // Copy file-backed Asset from Grid card -> does not open Inspector, shows toast
-    await user.click(screen.getByRole('button', { name: /^copy weather sheet$/i }));
+    const copySheet = screen.getByRole('button', { name: /^copy weather sheet$/i });
+    await user.click(copySheet);
+    expect(copySheet).toHaveAttribute('title', 'Copied to clipboard');
     expect(ctx.shell.getCopiedAssetIds()).toEqual([sheetId]);
     expect(screen.queryByTestId('asset-inspector-drawer')).not.toBeInTheDocument();
     const toast = await screen.findByTestId('share-feedback-toast');
@@ -72,7 +74,10 @@ describe('Asset & Asset Group Copy / Share', () => {
       skippedTextCount: 1,
       skippedMissingCount: 0,
     });
-    await user.click(screen.getByRole('button', { name: /^copy craft kit$/i }));
+    const copyKit = screen.getByRole('button', { name: /^copy craft kit$/i });
+    await user.click(copyKit);
+    expect(copyKit).toHaveAttribute('title', 'Copied to clipboard');
+    expect(copySheet).not.toHaveAttribute('title', 'Copied to clipboard');
     expect(ctx.shell.getCopiedAssetGroupIds()).toEqual([kitId]);
     expect(await screen.findByTestId('share-feedback-toast')).toHaveTextContent(
       /copied 2 files to clipboard.*1 text asset skipped/i
@@ -82,6 +87,10 @@ describe('Asset & Asset Group Copy / Share', () => {
     await user.click(screen.getByRole('button', { name: /list view/i }));
     await user.click(screen.getByRole('button', { name: /^share craft kit$/i }));
     expect(ctx.shell.getSharedAssetGroupCalls().map((c) => c.groupId)).toEqual([kitId]);
+    const skippedToast = await screen.findByTestId('share-feedback-toast');
+    expect(skippedToast).toHaveTextContent(/sharing 2 files.*1 text asset skipped/i);
+    await user.click(within(skippedToast).getByRole('button', { name: /dismiss notification/i }));
+    expect(screen.queryByTestId('share-feedback-toast')).not.toBeInTheDocument();
     expect(screen.queryByTestId('asset-group-inspector-drawer')).not.toBeInTheDocument();
   });
 
@@ -154,6 +163,13 @@ describe('Asset & Asset Group Copy / Share', () => {
     const groupDrawer = await screen.findByTestId('asset-group-inspector-drawer');
     await user.click(within(groupDrawer).getByRole('button', { name: /^share$/i }));
     expect(ctx.shell.getSharedAssetGroupCalls().map((c) => c.groupId)).toEqual([packId]);
+
+    ctx.shell.setShareError(packId, 'Clipboard unavailable');
+    await user.click(within(groupDrawer).getByRole('button', { name: /^copy$/i }));
+    expect(await screen.findByTestId('share-feedback-toast')).toHaveTextContent(
+      /could not copy asset group.*clipboard unavailable/i
+    );
+    expect(within(groupDrawer).getByRole('button', { name: /^copy$/i })).toBeEnabled();
   });
 
   it('copies and shares linked Assets and Asset Groups from Lesson Detail rows', async () => {

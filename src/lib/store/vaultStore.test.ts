@@ -2424,6 +2424,41 @@ describe('VaultStore', () => {
     expect(store.lessonSaveError).toBeNull();
   });
 
+  it('clears copy feedback and its timers on Vault switch without extra snapshots', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'ShareVaultA',
+      seed: { fileAssets: [{ key: 'sheet', filename: 'sheet.pdf' }] },
+    });
+    const vaultB = await createSecondaryVault(ctx, 'ShareVaultB');
+    const ctrl = wrapVaultSnapshotControl(ctx.vault);
+    const store = createVaultStore({ vault: ctrl.vault, shell: ctx.shell });
+    await store.initialize();
+    ctrl.queryOps.length = 0;
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const id = ctx.assets.sheet.id;
+      const anchor = { x: 10, y: 20, width: 24, height: 24 };
+      expect(await store.sharing.shareAsset(id, anchor)).toBe(true);
+      expect(store.sharing.toast).toBeNull();
+
+      expect(await store.sharing.copyAssetToClipboard(id)).toBe(true);
+      expect(store.sharing.isCopiedTarget(`asset:${id}`)).toBe(true);
+      expect(store.sharing.toast?.title).toBe('Copied file to clipboard.');
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      expect(ctrl.queryOps).toEqual([]);
+
+      ctx.shell.queueFolderResponse(vaultB.path);
+      expect(await store.openExistingVault()).toBe(true);
+      expect(store.sharing.isCopiedTarget(`asset:${id}`)).toBe(false);
+      expect(store.sharing.toast).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(ctrl.queryOps).toEqual(['getVaultSnapshot']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps store.import.pendingTrashOriginals Vault-scoped across navigation, tabs, search, and Lesson close/delete, clearing only on Vault switch, dismiss, trash, or subsequent import', async () => {
     const ctx = await createTestVault({
       vaultName: 'TrashToastVaultA',

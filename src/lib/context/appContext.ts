@@ -6,6 +6,7 @@ import type { AssetImport } from '$lib/store/assetImport.svelte';
 import type { AssetInspector } from '$lib/store/assetInspector.svelte';
 import type { BundleQueue } from '$lib/store/bundleQueue.svelte';
 import type { CalendarStore } from '$lib/store/calendar.svelte';
+import type { Sharing } from '$lib/store/sharing.svelte';
 import type { TimetableStore } from '$lib/store/timetable.svelte';
 import type { VaultStore } from '$lib/store/vaultStore.svelte';
 
@@ -44,6 +45,10 @@ export function useAssetInspector(): AssetInspector {
 
 export function useAssetImport(): AssetImport {
   return requireAppContext('useAssetImport').store.import;
+}
+
+export function useSharing(): Sharing {
+  return requireAppContext('useSharing').store.sharing;
 }
 
 export function useTimetableStore(): TimetableStore {
