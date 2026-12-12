@@ -1,9 +1,4 @@
-import type {
-  DesktopShellAdapter,
-  QuickLookMode,
-  ShareAnchorRect,
-  ShareOutcome,
-} from '$lib/adapter/desktopShell';
+import type { DesktopShellAdapter, QuickLookMode } from '$lib/adapter/desktopShell';
 import { createTauriDesktopShellAdapter } from '$lib/adapter/tauriDesktopShell';
 import { createTauriVaultClient } from '$lib/adapter/tauriVaultClient';
 import type { VaultClient } from '$lib/adapter/vaultClient';
@@ -14,6 +9,7 @@ import { BundleQueue } from '$lib/store/bundleQueue.svelte';
 import { CalendarStore } from '$lib/store/calendar.svelte';
 import { InboxStore } from '$lib/store/inbox.svelte';
 import { LessonEditor } from '$lib/store/lessonEditor.svelte';
+import { Sharing } from '$lib/store/sharing.svelte';
 import { TimetableStore } from '$lib/store/timetable.svelte';
 import {
   formatError,
@@ -21,11 +17,6 @@ import {
   reorderByIds,
   structuralEqual,
 } from '$lib/store/storeUtils';
-import {
-  formatCopySuccessToast,
-  formatShareSkippedToast,
-  shareTargetKey,
-} from '$lib/utils/shareFeedback';
 import type {
   Asset,
   AssetFilterKind,
@@ -56,13 +47,6 @@ import type {
 
 export type VaultStatus = 'loading' | 'picker' | 'ready';
 
-export interface ShareToast {
-  id: number;
-  tone: 'success' | 'error';
-  title: string;
-  detail: string | null;
-}
-
 export class VaultStore {
   status = $state<VaultStatus>('loading');
   activeVault = $state<VaultInfo | null>(null);
@@ -86,16 +70,11 @@ export class VaultStore {
   assetLibraryItems = $state<AssetLibraryItem[]>([]);
   readonly inbox: InboxStore;
   pendingDockDropPaths = $state<string[]>([]);
-  shareToast = $state<ShareToast | null>(null);
-  copiedTargetKey = $state<string | null>(null);
-  private shareToastTimer: ReturnType<typeof setTimeout> | null = null;
-  private copiedTargetTimer: ReturnType<typeof setTimeout> | null = null;
-  private shareToastSeq = 0;
   readonly assetSelection: AssetSelection;
   readonly lessonEditor: LessonEditor;
   readonly bundle: BundleQueue;
   readonly import: AssetImport;
-
+  readonly sharing: Sharing;
   readonly inspector: AssetInspector;
   readonly timetable: TimetableStore;
   readonly calendar: CalendarStore;
@@ -198,6 +177,7 @@ export class VaultStore {
         this.import.setPendingTrashOriginals({ lessonId: null, importedCount, originalPaths });
       },
     });
+    this.sharing = new Sharing(this.shell);
     this.inspector = new AssetInspector({
       vault: this.vault,
       syncSnapshot: () => this.syncSnapshot(),
@@ -422,9 +402,9 @@ export class VaultStore {
     this.assets = [];
     this.assetLibraryItems = [];
     this.inbox.reset();
-    this.clearShareFeedback();
     this.lessonEditor.close();
     this.import.reset();
+    this.sharing.reset();
     this.inspector.reset();
     this.bundle.reset();
     this.timetable.reset();
@@ -980,118 +960,6 @@ export class VaultStore {
       await this.shell.revealAssetInFinder(assetId);
     } catch (err) {
       this.errorMessage = formatError(err);
-    }
-  }
-
-  private clearShareFeedback(): void {
-    if (this.shareToastTimer !== null) {
-      clearTimeout(this.shareToastTimer);
-      this.shareToastTimer = null;
-    }
-    if (this.copiedTargetTimer !== null) {
-      clearTimeout(this.copiedTargetTimer);
-      this.copiedTargetTimer = null;
-    }
-    this.shareToast = null;
-    this.copiedTargetKey = null;
-  }
-
-  private showShareToast(tone: 'success' | 'error', title: string, detail: string | null): void {
-    if (this.shareToastTimer !== null) {
-      clearTimeout(this.shareToastTimer);
-      this.shareToastTimer = null;
-    }
-    const id = ++this.shareToastSeq;
-    this.shareToast = { id, tone, title, detail };
-    const durationMs = tone === 'success' ? 3500 : 5000;
-    this.shareToastTimer = setTimeout(() => {
-      if (this.shareToast?.id === id) {
-        this.shareToast = null;
-      }
-      this.shareToastTimer = null;
-    }, durationMs);
-  }
-
-  private markCopiedTarget(key: string): void {
-    if (this.copiedTargetTimer !== null) {
-      clearTimeout(this.copiedTargetTimer);
-      this.copiedTargetTimer = null;
-    }
-    this.copiedTargetKey = key;
-    this.copiedTargetTimer = setTimeout(() => {
-      if (this.copiedTargetKey === key) {
-        this.copiedTargetKey = null;
-      }
-      this.copiedTargetTimer = null;
-    }, 1800);
-  }
-
-  dismissShareToast(): void {
-    if (this.shareToastTimer !== null) {
-      clearTimeout(this.shareToastTimer);
-      this.shareToastTimer = null;
-    }
-    this.shareToast = null;
-  }
-
-  isCopiedTarget(key: string): boolean {
-    return this.copiedTargetKey === key;
-  }
-
-  private handleCopyOutcome(targetKey: string, outcome: ShareOutcome): void {
-    this.markCopiedTarget(targetKey);
-    const toast = formatCopySuccessToast(outcome);
-    this.showShareToast('success', toast.title, toast.detail);
-  }
-
-  private handleShareOutcome(outcome: ShareOutcome): void {
-    const skippedToast = formatShareSkippedToast(outcome);
-    if (skippedToast) {
-      this.showShareToast('success', skippedToast.title, skippedToast.detail);
-    }
-  }
-
-  async copyAssetToClipboard(assetId: string): Promise<boolean> {
-    try {
-      const outcome = await this.shell.copyAssetToClipboard(assetId);
-      this.handleCopyOutcome(shareTargetKey('asset', assetId), outcome);
-      return true;
-    } catch (err) {
-      this.showShareToast('error', 'Could not copy Asset.', formatError(err));
-      return false;
-    }
-  }
-
-  async shareAsset(assetId: string, anchor: ShareAnchorRect): Promise<boolean> {
-    try {
-      const outcome = await this.shell.shareAsset(assetId, anchor);
-      this.handleShareOutcome(outcome);
-      return true;
-    } catch (err) {
-      this.showShareToast('error', 'Could not open Share Sheet.', formatError(err));
-      return false;
-    }
-  }
-
-  async copyAssetGroupToClipboard(groupId: string): Promise<boolean> {
-    try {
-      const outcome = await this.shell.copyAssetGroupToClipboard(groupId);
-      this.handleCopyOutcome(shareTargetKey('group', groupId), outcome);
-      return true;
-    } catch (err) {
-      this.showShareToast('error', 'Could not copy Asset Group.', formatError(err));
-      return false;
-    }
-  }
-
-  async shareAssetGroup(groupId: string, anchor: ShareAnchorRect): Promise<boolean> {
-    try {
-      const outcome = await this.shell.shareAssetGroup(groupId, anchor);
-      this.handleShareOutcome(outcome);
-      return true;
-    } catch (err) {
-      this.showShareToast('error', 'Could not open Share Sheet.', formatError(err));
-      return false;
     }
   }
 

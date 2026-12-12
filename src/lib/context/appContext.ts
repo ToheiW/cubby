@@ -9,6 +9,7 @@ import type { BundleQueue } from '$lib/store/bundleQueue.svelte';
 import type { CalendarStore } from '$lib/store/calendar.svelte';
 import type { InboxStore } from '$lib/store/inbox.svelte';
 import type { LessonEditor } from '$lib/store/lessonEditor.svelte';
+import type { Sharing } from '$lib/store/sharing.svelte';
 import type { TimetableStore } from '$lib/store/timetable.svelte';
 import type { VaultStore } from '$lib/store/vaultStore.svelte';
 
@@ -59,6 +60,10 @@ export function useInboxStore(): InboxStore {
 
 export function useLessonEditor(): LessonEditor {
   return requireAppContext('useLessonEditor').store.lessonEditor;
+}
+
+export function useSharing(): Sharing {
+  return requireAppContext('useSharing').store.sharing;
 }
 
 export function useTimetableStore(): TimetableStore {

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Check, Copy, Share } from 'lucide-svelte';
-  import { useVaultStore } from '$lib/context/appContext';
+  import { useSharing } from '$lib/context/appContext';
   import type { Asset, AssetGroup } from '$lib/types';
   import {
     canShareAsset,
@@ -21,7 +21,7 @@
 
   let { target, variant, iconSize = 'sm' }: Props = $props();
 
-  const vaultStore = useVaultStore();
+  const sharing = useSharing();
 
   const targetKey = $derived(
     target.kind === 'asset'
@@ -36,7 +36,7 @@
   const canShare = $derived(
     target.kind === 'asset' ? canShareAsset(target.asset) : canShareAssetGroup(target.group)
   );
-  const isCopied = $derived(vaultStore.isCopiedTarget(targetKey));
+  const isCopied = $derived(sharing.isCopiedTarget(targetKey));
 
   const disabledReason = $derived.by(() => {
     if (canShare) {
@@ -70,9 +70,9 @@
       return;
     }
     if (target.kind === 'asset') {
-      void vaultStore.copyAssetToClipboard(target.asset.id);
+      void sharing.copyAssetToClipboard(target.asset.id);
     } else {
-      void vaultStore.copyAssetGroupToClipboard(target.group.id);
+      void sharing.copyAssetGroupToClipboard(target.group.id);
     }
   }
 
@@ -83,9 +83,9 @@
     }
     const anchor = getShareAnchorFromEvent(event);
     if (target.kind === 'asset') {
-      void vaultStore.shareAsset(target.asset.id, anchor);
+      void sharing.shareAsset(target.asset.id, anchor);
     } else {
-      void vaultStore.shareAssetGroup(target.group.id, anchor);
+      void sharing.shareAssetGroup(target.group.id, anchor);
     }
   }
 </script>
