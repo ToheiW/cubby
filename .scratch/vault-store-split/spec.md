@@ -1,6 +1,6 @@
 # Split VaultStore
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
@@ -90,6 +90,12 @@ Each extraction should pass `npm run check` and `npm test` on its own. Update te
 
 Keep the Rust contract, schema, picker caches, mixed-link transaction semantics and existing user-visible behaviour unchanged. Leave unrelated stores and test reorganization outside this work.
 
+## Verification
+
+The integrated changes passed the Svelte check, the production build and all 360 tests across 43 files with two Vitest workers. The suite includes a regression test for a failed Lesson save while opening another Lesson also fails.
+
 ## Further Notes
 
 A pending copy or share can finish after a Vault switch and show feedback in the newly opened Vault. Reproduce by delaying a desktop shell response, switching Vaults, then releasing the response. In a separate fix, ignore stale feedback on both success and failure and check other asynchronous actions for the same risk.
+
+Mixed linking runs two Rust mutations. If linking Assets succeeds and linking Asset Groups fails, the first mutation persists while the shared error path skips reconciliation. The Lesson, Inspector and Bundle can remain stale until the next refresh. Address this in the separate mixed-linking work and cover partial failure with the Rust-backed test harness.

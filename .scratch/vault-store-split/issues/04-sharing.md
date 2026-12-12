@@ -4,8 +4,8 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Preserve copied-target state, skipped-item feedback, dismissal and errors.
-- [ ] Verify timer cleanup and visible feedback reset on Vault switch without adding a snapshot refresh.
-- [ ] Migrate callers and tests directly, remove replaced flat members and pass type checks and the Rust-backed frontend suite.
+- [x] Preserve copied-target state, skipped-item feedback, dismissal and errors.
+- [x] Verify timer cleanup and visible feedback reset on Vault switch without adding a snapshot refresh.
+- [x] Migrate callers and tests directly, remove replaced flat members and pass type checks and the Rust-backed frontend suite.

@@ -4,8 +4,8 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Inbox owns its scoped state and snapshot reconciliation. VaultStore retains Dock queuing, navigation and watchers.
-- [ ] Verify cold, warm and queued intake, sticky choices, external changes, Quick Look and palette navigation.
-- [ ] Migrate callers and tests directly, remove replaced flat members and pass type checks and the Rust-backed frontend suite.
+- [x] Inbox owns its scoped state and snapshot reconciliation. VaultStore retains Dock queuing, navigation and watchers.
+- [x] Verify cold, warm and queued intake, sticky choices, external changes, Quick Look and palette navigation.
+- [x] Migrate callers and tests directly, remove replaced flat members and pass type checks and the Rust-backed frontend suite.

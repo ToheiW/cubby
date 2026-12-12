@@ -4,8 +4,8 @@
 
 **Blocked by:** 02 Extract Lesson editing
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Grouping and deletion remove affected IDs. Metadata edits retain selection.
-- [ ] Verify drag grouping, mixed selection, linking, creation with inherited Themes and one refresh, and reset on Vault switch.
-- [ ] Migrate callers and tests directly, remove replaced flat members and pass type checks and the Rust-backed frontend suite.
+- [x] Grouping and deletion remove affected IDs. Metadata edits retain selection.
+- [x] Verify drag grouping, mixed selection, linking, creation with inherited Themes and one refresh, and reset on Vault switch.
+- [x] Migrate callers and tests directly, remove replaced flat members and pass type checks and the Rust-backed frontend suite.
