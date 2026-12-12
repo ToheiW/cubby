@@ -7,6 +7,7 @@ import type { AssetInspector } from '$lib/store/assetInspector.svelte';
 import type { BundleQueue } from '$lib/store/bundleQueue.svelte';
 import type { CalendarStore } from '$lib/store/calendar.svelte';
 import type { InboxStore } from '$lib/store/inbox.svelte';
+import type { LessonEditor } from '$lib/store/lessonEditor.svelte';
 import type { TimetableStore } from '$lib/store/timetable.svelte';
 import type { VaultStore } from '$lib/store/vaultStore.svelte';
 
@@ -49,6 +50,10 @@ export function useAssetImport(): AssetImport {
 
 export function useInboxStore(): InboxStore {
   return requireAppContext('useInboxStore').store.inbox;
+}
+
+export function useLessonEditor(): LessonEditor {
+  return requireAppContext('useLessonEditor').store.lessonEditor;
 }
 
 export function useTimetableStore(): TimetableStore {

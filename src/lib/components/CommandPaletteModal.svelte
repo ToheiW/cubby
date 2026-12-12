@@ -32,7 +32,7 @@
     type RecentPaletteItem,
     type SessionRecentsStore,
   } from '$lib/commands';
-  import { useInboxStore, useVaultStore } from '$lib/context/appContext';
+  import { useInboxStore, useLessonEditor, useVaultStore } from '$lib/context/appContext';
   import type {
     AssetKind,
     CommandPaletteAssetGroupHit,
@@ -62,6 +62,7 @@
 
   const vaultStore = useVaultStore();
   const inbox = useInboxStore();
+  const lessonEditor = useLessonEditor();
 
   let rawInput = $state(untrack(() => (mode === 'command' ? '>' : '')));
   let inputEl = $state<HTMLInputElement | null>(null);
@@ -524,7 +525,7 @@
       switch (item.kind) {
         case 'lesson':
           vaultStore.inspector.close();
-          await vaultStore.openLesson(item.id);
+          await lessonEditor.open(item.id);
           return;
         case 'asset':
           await vaultStore.inspector.openById(item.id);
@@ -570,7 +571,7 @@
           subtitle: hit.themeNames.length > 0 ? hit.themeNames.join(' · ') : 'Lesson',
         });
         vaultStore.inspector.close();
-        await vaultStore.openLesson(hit.id);
+        await lessonEditor.open(hit.id);
         return;
       }
       case 'asset': {

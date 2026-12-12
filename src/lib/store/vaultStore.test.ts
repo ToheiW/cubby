@@ -88,7 +88,7 @@ describe('VaultStore', () => {
     const control = wrapVaultSnapshotControl(ctx.vault);
     const store = createVaultStore({ vault: control.vault, shell: ctx.shell });
     await store.initialize();
-    await store.openLesson(ctx.lessons.fall.id);
+    await store.lessonEditor.open(ctx.lessons.fall.id);
     await store.inspector.open(store.assets[0]);
     store.inbox.setSearchQuery('acorn');
     store.inbox.setFilterKind('image');
@@ -100,7 +100,7 @@ describe('VaultStore', () => {
 
     expect(control.queryOps).toEqual(['getVaultSnapshot']);
     expect(store.navSelection.kind).toBe('inbox');
-    expect(store.activeLesson).toBeNull();
+    expect(store.lessonEditor.activeLesson).toBeNull();
     expect(store.inspector.asset).toBeNull();
     expect(store.inbox.hasActiveFilters).toBe(false);
     expect(store.inbox.selectedPaths).toEqual([]);
@@ -454,19 +454,19 @@ describe('VaultStore', () => {
     expect(store.viewMode).toBe('list');
 
     // Create in All Lessons -> unassigned and opened
-    const unassignedLesson = await store.createNewLesson();
+    const unassignedLesson = await store.lessonEditor.create();
     expect(unassignedLesson).not.toBeNull();
     expect(unassignedLesson?.themeIds).toEqual([]);
-    expect(store.activeLesson?.id).toBe(unassignedLesson?.id);
+    expect(store.lessonEditor.activeLesson?.id).toBe(unassignedLesson?.id);
 
     // Switch to The Senses -> closes activeLesson, create pre-links to The Senses
     await store.selectNav({ kind: 'theme', themeId: ctx.themes.senses.id });
-    expect(store.activeLesson).toBeNull();
+    expect(store.lessonEditor.activeLesson).toBeNull();
     expect(store.lessons).toEqual([]);
 
-    const sensesLesson = await store.createNewLesson();
+    const sensesLesson = await store.lessonEditor.create();
     expect(sensesLesson?.themeIds).toEqual([ctx.themes.senses.id]);
-    expect(store.activeLesson?.id).toBe(sensesLesson?.id);
+    expect(store.lessonEditor.activeLesson?.id).toBe(sensesLesson?.id);
     expect(store.lessons.map((l) => l.id)).toEqual([sensesLesson!.id]);
 
     // Filter Unassigned -> only unassignedLesson
@@ -477,6 +477,47 @@ describe('VaultStore', () => {
     await store.selectNav({ kind: 'all' });
     expect(store.lessons.length).toBe(2);
     expect(store.activeVault?.lessonCount).toBe(2);
+  });
+
+  it('retries a failed save only while its Lesson is open', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'RetryVault',
+      seed: {
+        lessons: [
+          { key: 'first', title: 'First' },
+          { key: 'second', title: 'Second' },
+        ],
+      },
+    });
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
+    await store.initialize();
+    const editor = store.lessonEditor;
+    const id = ctx.lessons.first.id;
+    await editor.open(id);
+
+    ctx.vault.setFault('updateLesson', 'Disk is read-only');
+    await editor.update({ id, title: 'Saved on retry' });
+    expect(editor.saveError).toBe('Disk is read-only');
+    ctx.vault.clearFaults();
+    await editor.retryLastSave();
+    expect(editor.saveError).toBeNull();
+    expect(editor.activeLesson?.title).toBe('Saved on retry');
+
+    ctx.vault.setFault('updateLesson', 'Disk is read-only');
+    await editor.update({ id, title: 'Abandoned edit' });
+    ctx.vault.clearFaults();
+    await editor.open(ctx.lessons.second.id);
+    expect(editor.saveError).toBeNull();
+    await editor.retryLastSave();
+    expect(editor.activeLesson?.title).toBe('Second');
+
+    // Autosave may flush the previous Lesson's draft after navigation.
+    ctx.vault.setFault('updateLesson', 'Disk is read-only');
+    await editor.update({ id, title: 'Late draft' });
+    ctx.vault.clearFaults();
+    expect(editor.saveError).toBeNull();
+    await editor.retryLastSave();
+    expect((await editor.open(id))?.title).toBe('Saved on retry');
   });
 
   it('updates Lesson title, manages M:N Themes, surfaces save errors via fault injection, preserves Lessons on Theme delete, and preserves linked Assets on Lesson delete', async () => {
@@ -492,21 +533,21 @@ describe('VaultStore', () => {
     const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
-    const created = await store.createNewLesson();
+    const created = await store.lessonEditor.create();
     expect(created).not.toBeNull();
 
     // Update title
-    const updated = await store.updateLesson({ id: created!.id, title: 'Listening Walk' });
+    const updated = await store.lessonEditor.update({ id: created!.id, title: 'Listening Walk' });
     expect(updated?.title).toBe('Listening Walk');
-    expect(store.activeLesson?.title).toBe('Listening Walk');
-    expect(store.lessonSaveError).toBeNull();
+    expect(store.lessonEditor.activeLesson?.title).toBe('Listening Walk');
+    expect(store.lessonEditor.saveError).toBeNull();
 
     // Surface save error via withVaultFaults without wiping activeLesson or altering real SQLite
     ctx.vault.setFault('updateLesson', 'Disk is read-only');
-    const failed = await store.updateLesson({ id: created!.id, title: 'Will Fail' });
+    const failed = await store.lessonEditor.update({ id: created!.id, title: 'Will Fail' });
     expect(failed).toBeNull();
-    expect(store.lessonSaveError).toBe('Disk is read-only');
-    expect(store.activeLesson?.title).toBe('Listening Walk');
+    expect(store.lessonEditor.saveError).toBe('Disk is read-only');
+    expect(store.lessonEditor.activeLesson?.title).toBe('Listening Walk');
     const { activeLesson: persistedAfterFault } = await ctx.vault.query({
       op: 'getVaultSnapshot',
       input: { activeLessonId: created!.id },
@@ -515,16 +556,16 @@ describe('VaultStore', () => {
     ctx.vault.setFault('updateLesson', null);
 
     // Assign to two Themes (M:N)
-    const assigned = await store.setLessonThemes(created!.id, [
+    const assigned = await store.lessonEditor.setThemes(created!.id, [
       ctx.themes.senses.id,
       ctx.themes.music.id,
     ]);
     expect(assigned?.themeIds).toEqual([ctx.themes.senses.id, ctx.themes.music.id]);
 
     // Narrow to only senses, then delete senses -> Lesson remains in All & Unassigned
-    await store.setLessonThemes(created!.id, [ctx.themes.senses.id]);
+    await store.lessonEditor.setThemes(created!.id, [ctx.themes.senses.id]);
     await store.deleteTheme(ctx.themes.senses.id);
-    expect(store.activeLesson?.themeIds).toEqual([]);
+    expect(store.lessonEditor.activeLesson?.themeIds).toEqual([]);
 
     await store.selectNav({ kind: 'unassigned' });
     expect(store.lessons.map((l) => l.id)).toEqual([created!.id]);
@@ -543,10 +584,10 @@ describe('VaultStore', () => {
     expect(fs.existsSync(vaultAssetPath)).toBe(true);
 
     // ADR-0003: Deleting Lesson removes only the Lesson; linked Asset stays intact & zero paths trashed
-    await store.openLesson(created!.id);
-    const deleted = await store.deleteLesson(created!.id);
+    await store.lessonEditor.open(created!.id);
+    const deleted = await store.lessonEditor.delete(created!.id);
     expect(deleted).toBe(true);
-    expect(store.activeLesson).toBeNull();
+    expect(store.lessonEditor.activeLesson).toBeNull();
     expect(store.lessons).toEqual([]);
     expect(store.activeVault?.lessonCount).toBe(0);
     expect(await ctx.trashedPaths()).toEqual([]);
@@ -569,20 +610,20 @@ describe('VaultStore', () => {
 
     // Create one Lesson in The Senses and one Unassigned Lesson
     await store.selectNav({ kind: 'theme', themeId: ctx.themes.senses.id });
-    const sensesLesson = await store.createNewLesson();
+    const sensesLesson = await store.lessonEditor.create();
     await store.selectNav({ kind: 'all' });
-    const unassignedLesson = await store.createNewLesson();
+    const unassignedLesson = await store.lessonEditor.create();
 
     // Attach Tags with case-variant deduplication
-    const afterFirst = await store.attachTagToLesson(sensesLesson!.id, 'Songs/Tambourins');
+    const afterFirst = await store.lessonEditor.attachTag(sensesLesson!.id, 'Songs/Tambourins');
     expect(afterFirst?.tags.map((t) => t.name)).toEqual(['Songs/Tambourins']);
     const songsTagId = afterFirst!.tags[0].id;
 
-    const afterSecond = await store.attachTagToLesson(unassignedLesson!.id, 'songs/tambourins');
+    const afterSecond = await store.lessonEditor.attachTag(unassignedLesson!.id, 'songs/tambourins');
     expect(afterSecond?.tags.map((t) => t.id)).toEqual([songsTagId]);
     expect(store.tags.map((t) => t.name)).toEqual(['Songs/Tambourins']);
 
-    const afterCraft = await store.attachTagToLesson(sensesLesson!.id, 'Craft');
+    const afterCraft = await store.lessonEditor.attachTag(sensesLesson!.id, 'Craft');
     const craftTagId = afterCraft!.tags.find((t) => t.name === 'Craft')!.id;
     expect(store.tags.map((t) => t.name)).toEqual(['Craft', 'Songs/Tambourins']);
 
@@ -610,7 +651,7 @@ describe('VaultStore', () => {
     await store.selectTagFilter(craftTagId);
     expect(store.lessons.map((l) => l.id)).toEqual([sensesLesson!.id]);
 
-    await store.detachTagFromLesson(sensesLesson!.id, craftTagId);
+    await store.lessonEditor.detachTag(sensesLesson!.id, craftTagId);
     expect(store.tags.map((t) => t.name)).toEqual(['Songs/Tambourins']);
     expect(store.activeTag).toBeNull();
     expect(store.lessons.length).toBe(2);
@@ -621,41 +662,41 @@ describe('VaultStore', () => {
     const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
-    const lesson = await store.createNewLesson();
+    const lesson = await store.lessonEditor.create();
     expect(lesson).not.toBeNull();
-    expect(store.activeLesson?.props).toEqual([]);
+    expect(store.lessonEditor.activeLesson?.props).toEqual([]);
 
     // Add 3 Props in order
-    const p1 = await store.addProp(lesson!.id, '  Tambourine  ');
-    const p2 = await store.addProp(lesson!.id, 'Bongo Drums');
-    const p3 = await store.addProp(lesson!.id, 'Blindfolds');
+    const p1 = await store.lessonEditor.addProp(lesson!.id, '  Tambourine  ');
+    const p2 = await store.lessonEditor.addProp(lesson!.id, 'Bongo Drums');
+    const p3 = await store.lessonEditor.addProp(lesson!.id, 'Blindfolds');
     expect(p1?.label).toBe('Tambourine');
-    expect(store.activeLesson?.props.map((p) => p.label)).toEqual([
+    expect(store.lessonEditor.activeLesson?.props.map((p) => p.label)).toEqual([
       'Tambourine',
       'Bongo Drums',
       'Blindfolds',
     ]);
-    expect(store.activeLesson?.props.map((p) => p.sortOrder)).toEqual([0, 1, 2]);
+    expect(store.lessonEditor.activeLesson?.props.map((p) => p.sortOrder)).toEqual([0, 1, 2]);
 
     // Reject blank Prop label and surface error
-    const blank = await store.addProp(lesson!.id, '   ');
+    const blank = await store.lessonEditor.addProp(lesson!.id, '   ');
     expect(blank).toBeNull();
-    expect(store.lessonSaveError).toMatch(/empty/i);
+    expect(store.lessonEditor.saveError).toMatch(/empty/i);
 
     // Edit Prop inline
-    const updated = await store.updateProp(p2!.id, 'Hand Bongo Drums');
+    const updated = await store.lessonEditor.updateProp(p2!.id, 'Hand Bongo Drums');
     expect(updated?.label).toBe('Hand Bongo Drums');
-    expect(store.activeLesson?.props.map((p) => p.label)).toEqual([
+    expect(store.lessonEditor.activeLesson?.props.map((p) => p.label)).toEqual([
       'Tambourine',
       'Hand Bongo Drums',
       'Blindfolds',
     ]);
-    expect(store.lessonSaveError).toBeNull();
+    expect(store.lessonEditor.saveError).toBeNull();
 
     // Reorder Props and verify persistence across real SQLite reload
-    const reordered = await store.reorderProps(lesson!.id, [p3!.id, p1!.id, p2!.id]);
+    const reordered = await store.lessonEditor.reorderProps(lesson!.id, [p3!.id, p1!.id, p2!.id]);
     expect(reordered).toBe(true);
-    expect(store.activeLesson?.props.map((p) => p.label)).toEqual([
+    expect(store.lessonEditor.activeLesson?.props.map((p) => p.label)).toEqual([
       'Blindfolds',
       'Tambourine',
       'Hand Bongo Drums',
@@ -663,23 +704,23 @@ describe('VaultStore', () => {
 
     const reloadedStore = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await reloadedStore.initialize();
-    await reloadedStore.openLesson(lesson!.id);
-    expect(reloadedStore.activeLesson?.props.map((p) => p.label)).toEqual([
+    await reloadedStore.lessonEditor.open(lesson!.id);
+    expect(reloadedStore.lessonEditor.activeLesson?.props.map((p) => p.label)).toEqual([
       'Blindfolds',
       'Tambourine',
       'Hand Bongo Drums',
     ]);
 
     // Delete a single Prop
-    const deletedProp = await store.deleteProp(p1!.id);
+    const deletedProp = await store.lessonEditor.deleteProp(p1!.id);
     expect(deletedProp).toBe(true);
-    expect(store.activeLesson?.props.map((p) => p.label)).toEqual([
+    expect(store.lessonEditor.activeLesson?.props.map((p) => p.label)).toEqual([
       'Blindfolds',
       'Hand Bongo Drums',
     ]);
 
     // Deleting the Lesson cascades and removes its Props
-    const deletedLesson = await store.deleteLesson(lesson!.id);
+    const deletedLesson = await store.lessonEditor.delete(lesson!.id);
     expect(deletedLesson).toBe(true);
     const snapAfterDelete = await ctx.vault.query({
       op: 'getVaultSnapshot',
@@ -702,7 +743,7 @@ describe('VaultStore', () => {
     const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
-    const lesson = await store.createNewLesson();
+    const lesson = await store.lessonEditor.create();
     expect(lesson).not.toBeNull();
 
     // Simulated disk error during import via withVaultFaults leaves real Vault state untouched
@@ -714,7 +755,7 @@ describe('VaultStore', () => {
     });
     expect(failedImport).toBeNull();
     expect(store.errorMessage).toBe('Disk full while copying files');
-    expect(store.activeLesson?.assets).toEqual([]);
+    expect(store.lessonEditor.activeLesson?.assets).toEqual([]);
     expect(store.activeVault?.assetCount).toBe(0);
     expect(store.import.pendingTrashOriginals).toBeNull();
     expect(await ctx.trashedPaths()).toEqual([]);
@@ -724,7 +765,7 @@ describe('VaultStore', () => {
     const result = await store.import.pickAndImport({ lessonId: lesson!.id });
     expect(result?.assets.map((a) => a.filename)).toEqual(['worksheet.pdf', 'song.mp3']);
     expect(result?.assets.map((a) => a.sizeBytes)).toEqual([125_000, 3_400_000]);
-    expect(store.activeLesson?.assets.length).toBe(2);
+    expect(store.lessonEditor.activeLesson?.assets.length).toBe(2);
     expect(store.activeVault?.assetCount).toBe(2);
 
     // Trash toast is staged with verified original paths, and nothing has been trashed yet
@@ -751,13 +792,13 @@ describe('VaultStore', () => {
       lessonId: lesson!.id,
       sourcePaths: [duplicateWorksheetSrc],
     });
-    expect(store.activeLesson?.assets.map((a) => a.filename)).toEqual([
+    expect(store.lessonEditor.activeLesson?.assets.map((a) => a.filename)).toEqual([
       'worksheet.pdf',
       'song.mp3',
       'worksheet.pdf',
     ]);
-    const firstWorksheet = store.activeLesson!.assets[0];
-    const secondWorksheet = store.activeLesson!.assets[2];
+    const firstWorksheet = store.lessonEditor.activeLesson!.assets[0];
+    const secondWorksheet = store.lessonEditor.activeLesson!.assets[2];
     expect(firstWorksheet.id).not.toBe(secondWorksheet.id);
     expect(firstWorksheet.relativePath).toBe(`assets/${firstWorksheet.id}/worksheet.pdf`);
     expect(secondWorksheet.relativePath).toBe(`assets/${secondWorksheet.id}/worksheet.pdf`);
@@ -783,11 +824,11 @@ describe('VaultStore', () => {
     expect(deleted).toBe(true);
     expect(await ctx.trashedPaths()).toEqual([worksheetSrc, songSrc, firstVaultFilePath]);
     expect(fs.existsSync(firstVaultFilePath)).toBe(false);
-    expect(store.activeLesson?.assets.map((a) => a.filename)).toEqual([
+    expect(store.lessonEditor.activeLesson?.assets.map((a) => a.filename)).toEqual([
       'song.mp3',
       'worksheet.pdf',
     ]);
-    expect(store.activeLesson?.assets[1].id).toBe(secondWorksheet.id);
+    expect(store.lessonEditor.activeLesson?.assets[1].id).toBe(secondWorksheet.id);
     expect(store.activeVault?.assetCount).toBe(2);
   });
 
@@ -894,13 +935,13 @@ describe('VaultStore', () => {
     const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
-    const lesson = await store.createNewLesson();
+    const lesson = await store.lessonEditor.create();
     expect(lesson).not.toBeNull();
-    expect(store.activeLesson?.coverAsset).toBeNull();
+    expect(store.lessonEditor.activeLesson?.coverAsset).toBeNull();
 
     // Import audio first -> still no visual cover
     await store.import.importFiles({ lessonId: lesson!.id, sourcePaths: [songSrc] });
-    expect(store.activeLesson?.coverAsset).toBeNull();
+    expect(store.lessonEditor.activeLesson?.coverAsset).toBeNull();
     expect(store.lessons[0]?.coverAsset).toBeNull();
 
     // Import PDF then PNG -> earliest visual (PDF) auto-selected as cover
@@ -908,11 +949,11 @@ describe('VaultStore', () => {
       lessonId: lesson!.id,
       sourcePaths: [worksheetSrc, flashcardSrc],
     });
-    const pdfAsset = store.activeLesson!.assets.find((a) => a.kind === 'pdf')!;
-    const imgAsset = store.activeLesson!.assets.find((a) => a.kind === 'image')!;
-    const audioAsset = store.activeLesson!.assets.find((a) => a.kind === 'audio')!;
+    const pdfAsset = store.lessonEditor.activeLesson!.assets.find((a) => a.kind === 'pdf')!;
+    const imgAsset = store.lessonEditor.activeLesson!.assets.find((a) => a.kind === 'image')!;
+    const audioAsset = store.lessonEditor.activeLesson!.assets.find((a) => a.kind === 'audio')!;
 
-    expect(store.activeLesson?.coverAsset?.id).toBe(pdfAsset.id);
+    expect(store.lessonEditor.activeLesson?.coverAsset?.id).toBe(pdfAsset.id);
     expect(store.lessons[0]?.coverAsset?.id).toBe(pdfAsset.id);
 
     // resolveAssetUrl builds an asset URL for relativePath under active Vault
@@ -923,21 +964,21 @@ describe('VaultStore', () => {
     );
 
     // Explicitly Set as Cover to image -> updates activeLesson and lessons list immediately
-    const updated = await store.setLessonCoverAsset(lesson!.id, imgAsset.id);
+    const updated = await store.lessonEditor.setCoverAsset(lesson!.id, imgAsset.id);
     expect(updated?.coverAssetId).toBe(imgAsset.id);
-    expect(store.activeLesson?.coverAsset?.id).toBe(imgAsset.id);
+    expect(store.lessonEditor.activeLesson?.coverAsset?.id).toBe(imgAsset.id);
     expect(store.lessons[0]?.coverAsset?.id).toBe(imgAsset.id);
 
     // Rejects setting non-visual audio asset as cover
-    const rejected = await store.setLessonCoverAsset(lesson!.id, audioAsset.id);
+    const rejected = await store.lessonEditor.setCoverAsset(lesson!.id, audioAsset.id);
     expect(rejected).toBeNull();
     expect(store.errorMessage).toMatch(/image, pdf, and office/i);
     store.clearError();
 
     // Deleting current cover image falls back to PDF immediately in both detail & grid summary
     await store.deleteAsset(imgAsset.id);
-    expect(store.activeLesson?.coverAssetId).toBeNull();
-    expect(store.activeLesson?.coverAsset?.id).toBe(pdfAsset.id);
+    expect(store.lessonEditor.activeLesson?.coverAssetId).toBeNull();
+    expect(store.lessonEditor.activeLesson?.coverAsset?.id).toBe(pdfAsset.id);
     expect(store.lessons[0]?.coverAsset?.id).toBe(pdfAsset.id);
   });
 
@@ -1148,7 +1189,7 @@ describe('VaultStore', () => {
     await store.bundle.toggleLesson(store.lessons[0]);
     expect(store.bundle.items[0].coverAsset?.id).toBe(ctx.assets.leaf1.id);
 
-    await store.setLessonCoverAsset(ctx.lessons.autumn.id, ctx.assets.leaf2.id);
+    await store.lessonEditor.setCoverAsset(ctx.lessons.autumn.id, ctx.assets.leaf2.id);
 
     expect(store.bundle.items[0].coverAssetId).toBe(ctx.assets.leaf2.id);
     expect(store.bundle.items[0].coverAsset?.id).toBe(ctx.assets.leaf2.id);
@@ -1254,7 +1295,7 @@ describe('VaultStore', () => {
 
     // Create a Lesson inside Christmas and import two visual files
     await store.selectNav({ kind: 'theme', themeId: ctx.themes.christmas.id });
-    const lesson = await store.createNewLesson();
+    const lesson = await store.lessonEditor.create();
     expect(lesson).not.toBeNull();
 
     const imported = await store.import.importFiles({
@@ -1269,17 +1310,17 @@ describe('VaultStore', () => {
     expect(imgAsset.themeIds).toEqual([ctx.themes.christmas.id]);
 
     // Editing Lesson Themes later does NOT alter already-snapshotted Asset Themes
-    await store.setLessonThemes(lesson!.id, [ctx.themes.music.id]);
+    await store.lessonEditor.setThemes(lesson!.id, [ctx.themes.music.id]);
 
     // Explicitly set star.png as cover, then unlink it -> falls back to tree.pdf without trashing
-    await store.setLessonCoverAsset(lesson!.id, imgAsset.id);
-    expect(store.activeLesson?.coverAsset?.id).toBe(imgAsset.id);
+    await store.lessonEditor.setCoverAsset(lesson!.id, imgAsset.id);
+    expect(store.lessonEditor.activeLesson?.coverAsset?.id).toBe(imgAsset.id);
 
-    const unlinked = await store.unlinkAssetFromLesson(lesson!.id, imgAsset.id);
+    const unlinked = await store.lessonEditor.unlinkAsset(lesson!.id, imgAsset.id);
     expect(unlinked).toBe(true);
-    expect(store.activeLesson?.assets.map((a) => a.id)).toEqual([pdfAsset.id]);
-    expect(store.activeLesson?.coverAssetId).toBeNull();
-    expect(store.activeLesson?.coverAsset?.id).toBe(pdfAsset.id);
+    expect(store.lessonEditor.activeLesson?.assets.map((a) => a.id)).toEqual([pdfAsset.id]);
+    expect(store.lessonEditor.activeLesson?.coverAssetId).toBeNull();
+    expect(store.lessonEditor.activeLesson?.coverAsset?.id).toBe(pdfAsset.id);
     expect(await ctx.trashedPaths()).toEqual([]);
 
     // Switch to Assets tab under Christmas -> both snapshotted Assets are present
@@ -1292,7 +1333,7 @@ describe('VaultStore', () => {
     expect(christmasTheme?.assetCount).toBe(2);
 
     // ADR-0003: Deleting the Lesson keeps pdfAsset intact in the Vault (0 linked Lessons, 0 trashed paths)
-    await store.deleteLesson(lesson!.id);
+    await store.lessonEditor.delete(lesson!.id);
     expect(await ctx.trashedPaths()).toEqual([]);
     await store.setActiveTab('assets');
     expect(store.assets.length).toBe(2);
@@ -1536,22 +1577,22 @@ describe('VaultStore', () => {
     const bytesBefore = store.bundle.estimate.totalBytes;
     expect(store.bundle.estimate.assetCount).toBe(0);
 
-    await store.openLesson(ctx.lessons.holiday.id);
-    expect(store.activeLesson?.assets).toEqual([]);
-    expect(store.activeLesson?.coverAsset).toBeNull();
+    await store.lessonEditor.open(ctx.lessons.holiday.id);
+    expect(store.lessonEditor.activeLesson?.assets).toEqual([]);
+    expect(store.lessonEditor.activeLesson?.coverAsset).toBeNull();
 
     // Link both existing Assets (passing a duplicate ID to verify deduplication)
-    const updated = await store.linkAssetsToLesson(ctx.lessons.holiday.id, [
+    const updated = await store.lessonEditor.linkItems(ctx.lessons.holiday.id, [
       ctx.assets.treePdf.id,
       ctx.assets.freezeGame.id,
       ctx.assets.treePdf.id,
     ]);
     expect(updated).not.toBeNull();
-    expect(store.activeLesson?.assets.map((a) => a.id)).toEqual([
+    expect(store.lessonEditor.activeLesson?.assets.map((a) => a.id)).toEqual([
       ctx.assets.treePdf.id,
       ctx.assets.freezeGame.id,
     ]);
-    expect(store.activeLesson?.coverAsset?.id).toBe(ctx.assets.treePdf.id);
+    expect(store.lessonEditor.activeLesson?.coverAsset?.id).toBe(ctx.assets.treePdf.id);
     expect(store.lessons[0]?.coverAsset?.id).toBe(ctx.assets.treePdf.id);
     expect(store.bundle.items[0]?.coverAsset?.id).toBe(ctx.assets.treePdf.id);
 
@@ -1662,7 +1703,7 @@ describe('VaultStore', () => {
     expect(store.tags.map((t) => t.name)).toEqual(['Game', 'Movement']);
 
     // 2. Open Lesson and create a text Asset inside it -> snapshots Lesson's Themes when omitted
-    await store.openLesson(ctx.lessons.holiday.id);
+    await store.lessonEditor.open(ctx.lessons.holiday.id);
     const inLessonText = await store.createTextAsset({
       title: 'Sleigh Bell Echo',
       notesMarkdown: 'Shake bells in rhythm.',
@@ -1672,11 +1713,11 @@ describe('VaultStore', () => {
     expect(inLessonText).not.toBeNull();
     expect(inLessonText?.themeIds).toEqual([ctx.themes.christmas.id]);
     expect(inLessonText?.lessonIds).toEqual([ctx.lessons.holiday.id]);
-    expect(store.activeLesson?.assets.some((a) => a.id === inLessonText!.id)).toBe(true);
+    expect(store.lessonEditor.activeLesson?.assets.some((a) => a.id === inLessonText!.id)).toBe(true);
 
     // 3. Inspect pdf while holiday is open -> edit title, notes, Themes, Tags -> live sync everywhere
     const pdfId = ctx.assets.pdf.id;
-    const pdfAsset = store.activeLesson!.assets.find((a) => a.id === pdfId)!;
+    const pdfAsset = store.lessonEditor.activeLesson!.assets.find((a) => a.id === pdfId)!;
     await store.inspector.open(pdfAsset);
     expect(store.inspector.asset?.id).toBe(pdfId);
     expect(store.inspector.lessons.map((l) => l.id)).toEqual([ctx.lessons.holiday.id]);
@@ -1688,17 +1729,17 @@ describe('VaultStore', () => {
     });
     expect(store.inspector.asset?.title).toBe('Paper Tree Template');
     expect(store.inspector.asset?.filename).toBe('scan_04.pdf');
-    expect(store.activeLesson?.assets.find((a) => a.id === pdfId)?.title).toBe(
+    expect(store.lessonEditor.activeLesson?.assets.find((a) => a.id === pdfId)?.title).toBe(
       'Paper Tree Template'
     );
-    expect(store.activeLesson?.assets.find((a) => a.id === pdfId)?.notesMarkdown).toBe(
+    expect(store.lessonEditor.activeLesson?.assets.find((a) => a.id === pdfId)?.notesMarkdown).toBe(
       'Fold along **dotted** lines.'
     );
     expect(store.assets.find((a) => a.id === pdfId)?.title).toBe('Paper Tree Template');
 
     await store.inspector.setThemes(pdfId, [ctx.themes.christmas.id, ctx.themes.music.id]);
     expect(store.inspector.asset?.themeIds).toEqual([ctx.themes.christmas.id, ctx.themes.music.id]);
-    expect(store.activeLesson?.assets.find((a) => a.id === pdfId)?.themeIds).toEqual([
+    expect(store.lessonEditor.activeLesson?.assets.find((a) => a.id === pdfId)?.themeIds).toEqual([
       ctx.themes.christmas.id,
       ctx.themes.music.id,
     ]);
@@ -1713,7 +1754,7 @@ describe('VaultStore', () => {
     await store.inspector.jumpToLesson(ctx.lessons.holiday.id);
     expect(store.inspector.asset).toBeNull();
     expect(store.activeTab).toBe('lessons');
-    expect(store.activeLesson?.id).toBe(ctx.lessons.holiday.id);
+    expect(store.lessonEditor.activeLesson?.id).toBe(ctx.lessons.holiday.id);
 
     // 5. Deleting pdf closes Inspector, unlinks from Lesson, prunes orphaned Craft tag, and trashes real file
     const pdfVaultPath = path.join(ctx.vaultInfo!.path, ctx.assets.pdf.relativePath!);
@@ -1722,7 +1763,7 @@ describe('VaultStore', () => {
     const deleted = await store.deleteAsset(pdfId);
     expect(deleted).toBe(true);
     expect(store.inspector.asset).toBeNull();
-    expect(store.activeLesson?.assets.some((a) => a.id === pdfId)).toBe(false);
+    expect(store.lessonEditor.activeLesson?.assets.some((a) => a.id === pdfId)).toBe(false);
     expect(store.tags.some((t) => t.name === 'Craft')).toBe(false);
     expect(await ctx.trashedPaths()).toEqual([pdfVaultPath]);
     expect(fs.existsSync(pdfVaultPath)).toBe(false);
@@ -1854,11 +1895,11 @@ describe('VaultStore', () => {
     expect(created?.coverAsset?.id).toBe(sheetId);
     expect(created?.tags.map((t) => t.name)).toEqual(['Craft', 'Game', 'Preschool', 'Worksheet']);
     expect(store.selectedAssetIds).toEqual([]);
-    expect(store.activeLesson?.id).toBe(created?.id);
+    expect(store.lessonEditor.activeLesson?.id).toBe(created?.id);
     expect(store.activeVault?.lessonCount).toBe(2);
 
     // Create Lesson from All scope (shared Themes intersection across selected Assets)
-    store.closeLesson();
+    store.lessonEditor.close();
     await store.selectNav({ kind: 'all' });
     await store.setActiveTab('assets');
     store.toggleAssetSelection(gameId);
@@ -1868,7 +1909,7 @@ describe('VaultStore', () => {
     expect(store.selectedAssetIds).toEqual([]);
 
     // Link selected Assets idempotently to existing (already has sheet, adds craft 80KB)
-    store.closeLesson();
+    store.lessonEditor.close();
     await store.setActiveTab('assets');
     store.toggleAssetSelection(sheetId);
     store.toggleAssetSelection(craftId);
@@ -1929,7 +1970,7 @@ describe('VaultStore', () => {
     expect(store.scopedAssetTags.map((t) => t.name)).toEqual([]);
 
     // Add holiday to Bundle and edit song's notesMarkdown -> bundle.estimate refreshes immediately
-    await store.linkAssetsToLesson(ctx.lessons.holiday.id, [ctx.assets.song.id]);
+    await store.lessonEditor.linkItems(ctx.lessons.holiday.id, [ctx.assets.song.id]);
     await store.selectNav({ kind: 'all' });
     await store.bundle.toggleLesson(store.lessons[0]);
     const beforeBytes = store.bundle.estimate.totalBytes;
@@ -1962,16 +2003,16 @@ describe('VaultStore', () => {
     expect(store.bundle.items[0].tags).toEqual([]);
 
     // setLessonThemes updates queued Bundle item
-    await store.setLessonThemes(ctx.lessons.leaves.id, [ctx.themes.autumn.id, ctx.themes.music.id]);
+    await store.lessonEditor.setThemes(ctx.lessons.leaves.id, [ctx.themes.autumn.id, ctx.themes.music.id]);
     expect(store.bundle.items[0].themeIds).toEqual([ctx.themes.autumn.id, ctx.themes.music.id]);
 
     // attachTagToLesson updates queued Bundle item
-    await store.attachTagToLesson(ctx.lessons.leaves.id, 'Outdoor');
+    await store.lessonEditor.attachTag(ctx.lessons.leaves.id, 'Outdoor');
     expect(store.bundle.items[0].tags.map((t) => t.name)).toEqual(['Outdoor']);
     const outdoorTagId = store.bundle.items[0].tags[0].id;
 
     // detachTagFromLesson updates queued Bundle item
-    await store.detachTagFromLesson(ctx.lessons.leaves.id, outdoorTagId);
+    await store.lessonEditor.detachTag(ctx.lessons.leaves.id, outdoorTagId);
     expect(store.bundle.items[0].tags).toEqual([]);
 
     // deleteTheme removes deleted Theme ID from queued Bundle item
@@ -2007,7 +2048,7 @@ describe('VaultStore', () => {
 
     // Queue Lesson in Bundle WITHOUT opening it as activeLesson
     await store.bundle.toggleLesson(store.lessons[0]);
-    expect(store.activeLesson).toBeNull();
+    expect(store.lessonEditor.activeLesson).toBeNull();
     expect(store.bundle.items[0].coverAsset?.id).toBe(ctx.assets.cover1.id);
     const bytesBefore = store.bundle.estimate.totalBytes;
 
@@ -2048,7 +2089,7 @@ describe('VaultStore', () => {
 
     const querySpy = vi.spyOn(ctx.vault, 'query');
 
-    const created = await store.createNewLesson();
+    const created = await store.lessonEditor.create();
     expect(created).not.toBeNull();
     expect(store.activeVault?.lessonCount).toBe(1);
 
@@ -2058,7 +2099,7 @@ describe('VaultStore', () => {
     expect(fromAssets).not.toBeNull();
     expect(store.activeVault?.lessonCount).toBe(2);
 
-    const deleted = await store.deleteLesson(created!.id);
+    const deleted = await store.lessonEditor.delete(created!.id);
     expect(deleted).toBe(true);
     expect(store.activeVault?.lessonCount).toBe(1);
 
@@ -2102,13 +2143,13 @@ describe('VaultStore', () => {
     expect(store.assets.some((a) => a.id === ctx.assets.guide.id)).toBe(false);
 
     // 1. linkAssetsToLesson refreshes inspector lessons even while filtered out
-    await store.linkAssetsToLesson(ctx.lessons.l2.id, [ctx.assets.guide.id]);
+    await store.lessonEditor.linkItems(ctx.lessons.l2.id, [ctx.assets.guide.id]);
     expect(store.inspector.lessons.map((l) => l.id).sort()).toEqual(
       [ctx.lessons.l1.id, ctx.lessons.l2.id].sort()
     );
 
     // 2. unlinkAssetFromLesson refreshes inspector lessons even while filtered out
-    await store.unlinkAssetFromLesson(ctx.lessons.l1.id, ctx.assets.guide.id);
+    await store.lessonEditor.unlinkAsset(ctx.lessons.l1.id, ctx.assets.guide.id);
     expect(store.inspector.lessons.map((l) => l.id)).toEqual([ctx.lessons.l2.id]);
 
     // 3. bulkAddAssetMetadata refreshes inspector asset metadata even while filtered out
@@ -2117,7 +2158,7 @@ describe('VaultStore', () => {
     expect(store.inspector.asset?.tags.map((t) => t.name)).toContain('FieldTrip');
 
     // 4. deleteLesson refreshes inspector lessons even while filtered out
-    await store.deleteLesson(ctx.lessons.l2.id);
+    await store.lessonEditor.delete(ctx.lessons.l2.id);
     expect(store.inspector.lessons).toEqual([]);
     expect(store.inspector.asset?.lessonIds).toEqual([]);
   });
@@ -2150,7 +2191,7 @@ describe('VaultStore', () => {
 
     // Detach last STEM Tag from Lesson -> activeTagId clears in 1 snapshot
     const querySpy = vi.spyOn(ctx.vault, 'query');
-    await store.detachTagFromLesson(ctx.lessons.planets.id, stemTag.id);
+    await store.lessonEditor.detachTag(ctx.lessons.planets.id, stemTag.id);
     expect(store.activeTagId).toBeNull();
     expect(querySpy).toHaveBeenCalledTimes(1);
     expect(querySpy).toHaveBeenCalledWith(expect.objectContaining({ op: 'getVaultSnapshot' }));
@@ -2385,7 +2426,7 @@ describe('VaultStore', () => {
     const inFlightOpen = store.setAssetFilterKind('text');
 
     // Concurrently open Lesson, open Inspector, and queue + reorder Bundle
-    await store.openLesson(ctx.lessons.l1.id);
+    await store.lessonEditor.open(ctx.lessons.l1.id);
     await store.inspector.open(a1);
     await store.bundle.toggleLesson(l1Summary);
     await store.bundle.toggleLesson(l2Summary);
@@ -2396,14 +2437,14 @@ describe('VaultStore', () => {
     gates.shift()!();
     await inFlightOpen;
 
-    expect(store.activeLesson?.id).toBe(ctx.lessons.l1.id);
+    expect(store.lessonEditor.activeLesson?.id).toBe(ctx.lessons.l1.id);
     expect(store.inspector.asset?.id).toBe(a1.id);
     expect(store.bundle.items.map((l) => l.id)).toEqual([l2Summary.id, l1Summary.id]);
 
     // Inverse: start a snapshot while Lesson + Inspector are open, then close both while in flight
     holdNextSnapshot = true;
     const inFlightClose = store.setAssetFilterKind(null);
-    store.closeLesson();
+    store.lessonEditor.close();
     store.inspector.close();
     store.bundle.clear();
 
@@ -2411,7 +2452,7 @@ describe('VaultStore', () => {
     gates.shift()!();
     await inFlightClose;
 
-    expect(store.activeLesson).toBeNull();
+    expect(store.lessonEditor.activeLesson).toBeNull();
     expect(store.inspector.asset).toBeNull();
     expect(store.bundle.items).toEqual([]);
   });
@@ -2449,10 +2490,10 @@ describe('VaultStore', () => {
 
     const store = createVaultStore({ vault: gatedFaultVault, shell: ctx.shell });
     await store.initialize();
-    await store.openLesson(ctx.lessons.l1.id);
+    await store.lessonEditor.open(ctx.lessons.l1.id);
 
     const [t1Id, t2Id] = store.themes.map((t) => t.id);
-    const [p1Id, p2Id] = store.activeLesson!.props.map((p) => p.id);
+    const [p1Id, p2Id] = store.lessonEditor.activeLesson!.props.map((p) => p.id);
 
     // 1. reorderThemes: optimistic update visible before mutation settles, rolls back on fault
     faultVault.setFault('reorderThemes', 'disk write failed');
@@ -2474,19 +2515,19 @@ describe('VaultStore', () => {
     // 2. reorderProps: optimistic update visible before mutation settles, rolls back on fault
     faultVault.setFault('reorderProps', 'prop reorder failed');
     holdNextMutate = true;
-    const propFailPromise = store.reorderProps(ctx.lessons.l1.id, [p2Id, p1Id]);
-    expect(store.activeLesson?.props.map((p) => p.id)).toEqual([p2Id, p1Id]);
+    const propFailPromise = store.lessonEditor.reorderProps(ctx.lessons.l1.id, [p2Id, p1Id]);
+    expect(store.lessonEditor.activeLesson?.props.map((p) => p.id)).toEqual([p2Id, p1Id]);
 
     mutateGates.shift()!();
     expect(await propFailPromise).toBe(false);
-    expect(store.activeLesson?.props.map((p) => p.id)).toEqual([p1Id, p2Id]);
-    expect(store.lessonSaveError).toContain('prop reorder failed');
+    expect(store.lessonEditor.activeLesson?.props.map((p) => p.id)).toEqual([p1Id, p2Id]);
+    expect(store.lessonEditor.saveError).toContain('prop reorder failed');
 
     // Clear fault -> succeeds and confirms via syncSnapshot
     faultVault.clearFaults();
-    expect(await store.reorderProps(ctx.lessons.l1.id, [p2Id, p1Id])).toBe(true);
-    expect(store.activeLesson?.props.map((p) => p.id)).toEqual([p2Id, p1Id]);
-    expect(store.lessonSaveError).toBeNull();
+    expect(await store.lessonEditor.reorderProps(ctx.lessons.l1.id, [p2Id, p1Id])).toBe(true);
+    expect(store.lessonEditor.activeLesson?.props.map((p) => p.id)).toEqual([p2Id, p1Id]);
+    expect(store.lessonEditor.saveError).toBeNull();
   });
 
   it('keeps store.import.pendingTrashOriginals Vault-scoped across navigation, tabs, search, and Lesson close/delete, clearing only on Vault switch, dismiss, trash, or subsequent import', async () => {
@@ -2515,7 +2556,7 @@ describe('VaultStore', () => {
     expect('isCommandKeyPressed' in store).toBe(false);
 
     // Import into l1 in Copy mode -> stages pendingTrashOriginals
-    await store.openLesson(ctx.lessons.l1.id);
+    await store.lessonEditor.open(ctx.lessons.l1.id);
     await store.import.importFiles({
       lessonId: ctx.lessons.l1.id,
       sourcePaths: [file1],
@@ -2529,7 +2570,7 @@ describe('VaultStore', () => {
     expect(store.import.pendingTrashOriginals).toEqual(expectedPending);
 
     // Survives closeLesson
-    store.closeLesson();
+    store.lessonEditor.close();
     expect(store.import.pendingTrashOriginals).toEqual(expectedPending);
 
     // Survives selectNav
@@ -2537,12 +2578,12 @@ describe('VaultStore', () => {
     expect(store.import.pendingTrashOriginals).toEqual(expectedPending);
 
     // Survives setActiveTab (including closing an open Lesson when switching to Assets)
-    await store.openLesson(ctx.lessons.l1.id);
+    await store.lessonEditor.open(ctx.lessons.l1.id);
     await store.setActiveTab('assets');
     expect(store.import.pendingTrashOriginals).toEqual(expectedPending);
 
     // Survives setSearchQuery, searchAllLessons, and searchAllAssets
-    await store.openLesson(ctx.lessons.l1.id);
+    await store.lessonEditor.open(ctx.lessons.l1.id);
     await store.setSearchQuery('Rhythm');
     expect(store.import.pendingTrashOriginals).toEqual(expectedPending);
     await store.searchAllLessons();
@@ -2551,7 +2592,7 @@ describe('VaultStore', () => {
     expect(store.import.pendingTrashOriginals).toEqual(expectedPending);
 
     // Survives deleting the Lesson it was imported into (ADR-0003: Asset & original stay independent)
-    const deleted = await store.deleteLesson(ctx.lessons.l1.id);
+    const deleted = await store.lessonEditor.delete(ctx.lessons.l1.id);
     expect(deleted).toBe(true);
     expect(store.import.pendingTrashOriginals).toEqual(expectedPending);
 
@@ -2798,7 +2839,7 @@ describe('VaultStore', () => {
 
     // Link a 2 MB asset to l1; hold its post-mutation snapshot in flight
     holdNextSnapshot = true;
-    const linkPromise = store.linkAssetsToLesson(l1.id, [ctx.assets.bigPdf.id]);
+    const linkPromise = store.lessonEditor.linkItems(l1.id, [ctx.assets.bigPdf.id]);
     await snapshotStarted;
 
     // Reorder the Bundle queue synchronously while the snapshot is in flight
@@ -2833,36 +2874,36 @@ describe('VaultStore', () => {
     ctrl.queryOps.length = 0;
 
     // 1. openLesson issues getVaultSnapshot exclusively (zero getLesson calls)
-    const opened = await store.openLesson(ctx.lessons.l1.id);
+    const opened = await store.lessonEditor.open(ctx.lessons.l1.id);
     expect(opened?.id).toBe(ctx.lessons.l1.id);
     expect(opened?.props.map((p) => p.label)).toEqual(['Drums']);
-    expect(store.activeLesson?.id).toBe(ctx.lessons.l1.id);
+    expect(store.lessonEditor.activeLesson?.id).toBe(ctx.lessons.l1.id);
     expect(ctrl.queryOps).toEqual(['getVaultSnapshot']);
 
     // 2. Opening an externally deleted Lesson resolves to null, refreshes store.lessons, and leaves errorMessage null
     await ctx.bridge.mutate({ op: 'deleteLesson', id: ctx.lessons.l2.id });
     ctrl.queryOps.length = 0;
-    const missing = await store.openLesson(ctx.lessons.l2.id);
+    const missing = await store.lessonEditor.open(ctx.lessons.l2.id);
     expect(missing).toBeNull();
-    expect(store.activeLesson).toBeNull();
+    expect(store.lessonEditor.activeLesson).toBeNull();
     expect(store.errorMessage).toBeNull();
     expect(store.lessons.map((l) => l.id)).toEqual([ctx.lessons.l1.id]);
     expect(ctrl.queryOps).toEqual(['getVaultSnapshot']);
 
     // 3. Re-open l1, then trigger a snapshot transport fault on openLesson('unknown-id'):
     // routes to errorMessage and restores activeLessonId so subsequent snapshots keep l1 open
-    await store.openLesson(ctx.lessons.l1.id);
-    expect(store.activeLesson?.id).toBe(ctx.lessons.l1.id);
+    await store.lessonEditor.open(ctx.lessons.l1.id);
+    expect(store.lessonEditor.activeLesson?.id).toBe(ctx.lessons.l1.id);
 
     ctrl.failNext('Snapshot transport failed');
-    const failed = await store.openLesson('nonexistent-lesson-id');
+    const failed = await store.lessonEditor.open('nonexistent-lesson-id');
     expect(failed).toBeNull();
     expect(store.errorMessage).toContain('Snapshot transport failed');
-    expect(store.activeLesson?.id).toBe(ctx.lessons.l1.id);
+    expect(store.lessonEditor.activeLesson?.id).toBe(ctx.lessons.l1.id);
 
     // Subsequent snapshot should keep l1 open (proving activeLessonId was restored)
     await store.setAssetFilterKind('text');
-    expect(store.activeLesson?.id).toBe(ctx.lessons.l1.id);
+    expect(store.lessonEditor.activeLesson?.id).toBe(ctx.lessons.l1.id);
   });
 
   it('converges BundleQueue membership edits onto getVaultSnapshot, empties synchronously with zero IPC, routes faults to exportError, and handles overlapping toggles', async () => {

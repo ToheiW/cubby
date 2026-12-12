@@ -10,7 +10,7 @@
     Printer,
     Trash2,
   } from 'lucide-svelte';
-  import { useBundleQueue, useVaultStore } from '$lib/context/appContext';
+  import { useBundleQueue, useLessonEditor, useVaultStore } from '$lib/context/appContext';
   import { tryUseShellModals } from '$lib/context/shellModals';
   import type { LessonDetail } from '$lib/types';
   import { getSectionHeading } from '$lib/utils/vaultScope';
@@ -30,6 +30,7 @@
   let { lesson }: Props = $props();
 
   const vaultStore = useVaultStore();
+  const lessonEditor = useLessonEditor();
   const bundle = useBundleQueue();
   const shellModals = tryUseShellModals();
 
@@ -41,29 +42,29 @@
   const isInBundle = $derived(bundle.lessonIds.includes(lesson.id));
   const saveFeedback = createSaveFeedback({
     getEntityId: () => lesson.id,
-    getIsSaving: () => vaultStore.isSavingLesson,
-    getError: () => vaultStore.lessonSaveError,
+    getIsSaving: () => lessonEditor.isSaving,
+    getError: () => lessonEditor.saveError,
   });
 
   async function handleSaveTitle(lessonId: string, nextTitle: string): Promise<string | null> {
-    const updated = await vaultStore.updateLesson({ id: lessonId, title: nextTitle });
+    const updated = await lessonEditor.update({ id: lessonId, title: nextTitle });
     return updated?.title ?? null;
   }
 
   async function handleSaveNotes(lessonId: string, aimsMarkdown: string) {
-    await vaultStore.updateLesson({ id: lessonId, aimsMarkdown });
+    await lessonEditor.update({ id: lessonId, aimsMarkdown });
   }
 
   function handleBack() {
     titleInputRef?.flush();
     notesEditorRef?.flush();
-    vaultStore.closeLesson();
+    lessonEditor.close();
   }
 
   async function handleConfirmDelete() {
     titleInputRef?.cancelPending();
     notesEditorRef?.cancelPending();
-    const deleted = await vaultStore.deleteLesson(lesson.id);
+    const deleted = await lessonEditor.delete(lesson.id);
     if (deleted) {
       deleteDialogOpen = false;
     }
@@ -84,7 +85,7 @@
 
     <div class="flex items-center gap-2.5">
       <span role="status" aria-live="polite" class="inline-flex items-center gap-1 text-xs">
-        {#if vaultStore.isSavingLesson}
+        {#if lessonEditor.isSaving}
           <span class="text-slate-600">Saving…</span>
         {:else if saveFeedback.showSaved}
           <Check class="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
@@ -131,26 +132,26 @@
     </div>
   </div>
 
-  {#if vaultStore.lessonSaveError}
+  {#if lessonEditor.saveError}
     <div
       role="alert"
       class="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800"
     >
       <div class="flex items-center gap-2">
         <AlertCircle class="h-4 w-4 shrink-0 text-amber-600" />
-        <span>Save failed: {vaultStore.lessonSaveError}</span>
+        <span>Save failed: {lessonEditor.saveError}</span>
       </div>
       <div class="flex shrink-0 items-center gap-2">
         <button
           type="button"
-          onclick={() => void vaultStore.retryLastLessonSave()}
+          onclick={() => void lessonEditor.retryLastSave()}
           class="rounded-md border border-amber-300 bg-white px-2 py-0.5 font-semibold text-amber-800 transition hover:bg-amber-100"
         >
           Retry
         </button>
         <button
           type="button"
-          onclick={() => vaultStore.clearLessonSaveError()}
+          onclick={() => lessonEditor.clearSaveError()}
           class="font-medium text-amber-700 hover:text-amber-900"
         >
           Dismiss
@@ -181,7 +182,7 @@
         selectedThemeIds={lesson.themeIds}
         resetKey={lesson.id}
         onChange={async (nextThemeIds) => {
-          await vaultStore.setLessonThemes(lesson.id, nextThemeIds);
+          await lessonEditor.setThemes(lesson.id, nextThemeIds);
         }}
       />
 
@@ -189,10 +190,10 @@
         selectedTags={lesson.tags}
         allTags={vaultStore.tags}
         onAddTag={async (name) => {
-          await vaultStore.attachTagToLesson(lesson.id, name);
+          await lessonEditor.attachTag(lesson.id, name);
         }}
         onRemoveTag={async (tagId) => {
-          await vaultStore.detachTagFromLesson(lesson.id, tagId);
+          await lessonEditor.detachTag(lesson.id, tagId);
         }}
       />
     </div>
@@ -229,10 +230,10 @@
         <LessonPropsList
           lessonId={lesson.id}
           propsList={lesson.props}
-          onAddProp={(lessonId, label) => vaultStore.addProp(lessonId, label)}
-          onUpdateProp={(id, label) => vaultStore.updateProp(id, label)}
-          onReorderProps={(lessonId, orderedIds) => vaultStore.reorderProps(lessonId, orderedIds)}
-          onDeleteProp={(id) => vaultStore.deleteProp(id)}
+          onAddProp={(lessonId, label) => lessonEditor.addProp(lessonId, label)}
+          onUpdateProp={(id, label) => lessonEditor.updateProp(id, label)}
+          onReorderProps={(lessonId, orderedIds) => lessonEditor.reorderProps(lessonId, orderedIds)}
+          onDeleteProp={(id) => lessonEditor.deleteProp(id)}
         />
       </section>
 

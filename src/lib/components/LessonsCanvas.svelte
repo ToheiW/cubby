@@ -1,6 +1,6 @@
 <script lang="ts">
   import { BookOpen, Layers, Plus, Search, X } from 'lucide-svelte';
-  import { useBundleQueue, useVaultStore } from '$lib/context/appContext';
+  import { useBundleQueue, useLessonEditor, useVaultStore } from '$lib/context/appContext';
   import { useShellModals } from '$lib/context/shellModals';
   import {
     getActiveScopeLabel,
@@ -11,6 +11,7 @@
   import LessonList from './LessonList.svelte';
 
   const vaultStore = useVaultStore();
+  const lessonEditor = useLessonEditor();
   const bundle = useBundleQueue();
   const shellModals = useShellModals();
 
@@ -33,7 +34,7 @@
       resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
       bundleLessonIds={bundle.lessonIds}
       activeTagId={vaultStore.activeTag?.id ?? null}
-      onOpenLesson={(id) => void vaultStore.openLesson(id)}
+      onOpenLesson={(id) => void lessonEditor.open(id)}
       onSelectTag={(tagId) => void vaultStore.selectTagFilter(tagId)}
       onToggleLessonInBundle={(lesson) => bundle.toggleLesson(lesson)}
     />
@@ -44,7 +45,7 @@
       resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
       bundleLessonIds={bundle.lessonIds}
       activeTagId={vaultStore.activeTag?.id ?? null}
-      onOpenLesson={(id) => void vaultStore.openLesson(id)}
+      onOpenLesson={(id) => void lessonEditor.open(id)}
       onSelectTag={(tagId) => void vaultStore.selectTagFilter(tagId)}
       onToggleLessonInBundle={(lesson) => bundle.toggleLesson(lesson)}
     />
@@ -145,7 +146,7 @@
           {/if}
           <button
             type="button"
-            onclick={() => void vaultStore.createNewLesson()}
+            onclick={() => void lessonEditor.create()}
             class="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-slate-800"
           >
             <Plus class="h-3.5 w-3.5" />

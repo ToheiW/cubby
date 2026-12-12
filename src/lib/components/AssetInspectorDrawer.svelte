@@ -24,6 +24,7 @@
     useAssetInspector,
     useOfficeThumbnailCache,
     usePdfRenderer,
+    useLessonEditor,
     useVaultStore,
   } from '$lib/context/appContext';
   import { tryUseShellModals } from '$lib/context/shellModals';
@@ -57,6 +58,7 @@
 
   const inspector = useAssetInspector();
   const vaultStore = useVaultStore();
+  const lessonEditor = useLessonEditor();
   const pdfRenderer = usePdfRenderer();
   const officeThumbnails = useOfficeThumbnailCache();
   const shellModals = tryUseShellModals();
@@ -81,7 +83,7 @@
   let syncedQuickLookAssetId: string | null = null;
   let syncedQuickLookMissing: boolean | null = null;
 
-  const activeLesson = $derived(vaultStore.activeLesson);
+  const activeLesson = $derived(lessonEditor.activeLesson);
   const saveFeedback = createSaveFeedback({
     getEntityId: () => asset.id,
     getIsSaving: () => inspector.isSaving,
@@ -274,7 +276,7 @@
     }
     isSettingCover = true;
     try {
-      await vaultStore.setLessonCoverAsset(activeLesson.id, asset.id);
+      await lessonEditor.setCoverAsset(activeLesson.id, asset.id);
     } finally {
       isSettingCover = false;
     }
