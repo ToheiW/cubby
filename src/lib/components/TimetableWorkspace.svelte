@@ -31,6 +31,7 @@
     useAssetInspector,
     useCalendarStore,
     useTimetableStore,
+    useLessonEditor,
     useVaultStore,
   } from '$lib/context/appContext';
   import { tryUseShellModals } from '$lib/context/shellModals';
@@ -73,6 +74,7 @@
   import TimetableWeekRowPopover from './TimetableWeekRowPopover.svelte';
 
   const vaultStore = useVaultStore();
+  const lessonEditor = useLessonEditor();
   const inspector = useAssetInspector();
   const timetable = useTimetableStore();
   const calendar = useCalendarStore();
@@ -668,7 +670,7 @@
     closeAllPopovers();
     switch (target.itemKind) {
       case 'lesson':
-        void vaultStore.openLesson(target.lesson.id);
+        void lessonEditor.open(target.lesson.id);
         break;
       case 'asset':
         void inspector.open(target.asset);

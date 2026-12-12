@@ -19,6 +19,7 @@
   import {
     useAssetImport,
     useAssetInspector,
+    useLessonEditor,
     useVaultStore,
   } from '$lib/context/appContext';
   import { useShellModals } from '$lib/context/shellModals';
@@ -38,6 +39,7 @@
   let { lesson }: Props = $props();
 
   const vaultStore = useVaultStore();
+  const lessonEditor = useLessonEditor();
   const assetImport = useAssetImport();
   const inspector = useAssetInspector();
   const shellModals = useShellModals();
@@ -110,7 +112,7 @@
   async function handleSetCover(assetId: string) {
     settingCoverAssetId = assetId;
     try {
-      await vaultStore.setLessonCoverAsset(lesson.id, assetId);
+      await lessonEditor.setCoverAsset(lesson.id, assetId);
     } finally {
       settingCoverAssetId = null;
     }
@@ -120,7 +122,7 @@
     const originLessonId = lesson.id;
     unlinkingAssetId = asset.id;
     try {
-      const ok = await vaultStore.unlinkAssetFromLesson(originLessonId, asset.id);
+      const ok = await lessonEditor.unlinkAsset(originLessonId, asset.id);
       if (ok && lesson.id === originLessonId) {
         showUndoUnlink({
           lessonId: originLessonId,
@@ -138,7 +140,7 @@
     const originLessonId = lesson.id;
     unlinkingGroupId = group.id;
     try {
-      const ok = await vaultStore.unlinkAssetGroupFromLesson(originLessonId, group.id);
+      const ok = await lessonEditor.unlinkAssetGroup(originLessonId, group.id);
       if (ok && lesson.id === originLessonId) {
         showUndoUnlink({
           lessonId: originLessonId,
@@ -165,8 +167,8 @@
     try {
       const updated =
         pending.kind === 'asset'
-          ? await vaultStore.linkAssetsToLesson(pending.lessonId, [pending.id])
-          : await vaultStore.linkLibraryItemsToLesson(pending.lessonId, [], [pending.id]);
+          ? await lessonEditor.linkItems(pending.lessonId, [pending.id])
+          : await lessonEditor.linkItems(pending.lessonId, [], [pending.id]);
       if (updated) {
         clearUndoUnlink();
       }
@@ -700,7 +702,7 @@
     resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
     onQueryPicker={(input) => vaultStore.queryAssetPicker(input)}
     onConfirm={async (assetIds, groupIds) => {
-      const updated = await vaultStore.linkLibraryItemsToLesson(lesson.id, assetIds, groupIds);
+      const updated = await lessonEditor.linkItems(lesson.id, assetIds, groupIds);
       return updated !== null;
     }}
     onClose={() => (linkModalOpen = false)}

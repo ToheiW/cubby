@@ -88,7 +88,7 @@ function isPrintableAssetKind(kind: string): boolean {
 function isLibraryView(ctx: CommandContext): boolean {
   const { vaultStore } = ctx;
   return (
-    !vaultStore.activeLesson &&
+    !vaultStore.lessonEditor.activeLesson &&
     (vaultStore.navSelection.kind === 'all' ||
       vaultStore.navSelection.kind === 'unassigned' ||
       vaultStore.navSelection.kind === 'theme')
@@ -96,16 +96,16 @@ function isLibraryView(ctx: CommandContext): boolean {
 }
 
 function isTimetableView(ctx: CommandContext): boolean {
-  return !ctx.vaultStore.activeLesson && ctx.vaultStore.navSelection.kind === 'timetable';
+  return !ctx.vaultStore.lessonEditor.activeLesson && ctx.vaultStore.navSelection.kind === 'timetable';
 }
 
 function isCalendarView(ctx: CommandContext): boolean {
-  return !ctx.vaultStore.activeLesson && ctx.vaultStore.navSelection.kind === 'calendar';
+  return !ctx.vaultStore.lessonEditor.activeLesson && ctx.vaultStore.navSelection.kind === 'calendar';
 }
 
 function buildNewTextAssetContext(ctx: CommandContext) {
   const { vaultStore } = ctx;
-  const activeLesson = vaultStore.activeLesson;
+  const activeLesson = vaultStore.lessonEditor.activeLesson;
   const activeGroup = vaultStore.inspector.group;
 
   if (activeLesson) {
@@ -227,12 +227,12 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     title: 'Print Active Lesson',
     category: 'context',
     aliases: ['printer', 'batch print', 'lesson'],
-    subtitle: (ctx) => ctx.vaultStore.activeLesson?.title ?? null,
+    subtitle: (ctx) => ctx.vaultStore.lessonEditor.activeLesson?.title ?? null,
     shortcut: { key: 'p', mod: true, display: ['⌘', 'P'] },
-    isVisible: (ctx) => Boolean(ctx.vaultStore.activeLesson && !ctx.vaultStore.inspector.asset && !ctx.vaultStore.inspector.group),
+    isVisible: (ctx) => Boolean(ctx.vaultStore.lessonEditor.activeLesson && !ctx.vaultStore.inspector.asset && !ctx.vaultStore.inspector.group),
     isContextBoosted: () => true,
     execute: (ctx) => {
-      const lesson = ctx.vaultStore.activeLesson;
+      const lesson = ctx.vaultStore.lessonEditor.activeLesson;
       if (lesson) {
         ctx.shellModals.openPrintBatch({ kind: 'lesson', lessonId: lesson.id });
       }
@@ -244,15 +244,15 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     category: 'context',
     aliases: ['bundle', 'queue', 'export', 'zip'],
     subtitle: (ctx) => {
-      const lesson = ctx.vaultStore.activeLesson;
+      const lesson = ctx.vaultStore.lessonEditor.activeLesson;
       if (!lesson) return null;
       const inBundle = ctx.vaultStore.bundle.items.some((item) => item.id === lesson.id);
       return inBundle ? `Remove “${lesson.title}” from Bundle` : `Add “${lesson.title}” to Bundle`;
     },
-    isVisible: (ctx) => Boolean(ctx.vaultStore.activeLesson),
+    isVisible: (ctx) => Boolean(ctx.vaultStore.lessonEditor.activeLesson),
     isContextBoosted: () => true,
     execute: async (ctx) => {
-      const lesson = ctx.vaultStore.activeLesson;
+      const lesson = ctx.vaultStore.lessonEditor.activeLesson;
       if (!lesson) return;
       await ctx.vaultStore.bundle.toggleLesson({
         id: lesson.id,
@@ -272,10 +272,10 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     title: 'Back to Library',
     category: 'context',
     aliases: ['close lesson', 'return', 'exit lesson'],
-    isVisible: (ctx) => Boolean(ctx.vaultStore.activeLesson),
+    isVisible: (ctx) => Boolean(ctx.vaultStore.lessonEditor.activeLesson),
     isContextBoosted: () => true,
     execute: (ctx) => {
-      ctx.vaultStore.closeLesson();
+      ctx.vaultStore.lessonEditor.close();
     },
   },
   {
@@ -340,7 +340,7 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     isContextBoosted: (ctx) => isTimetableView(ctx),
     execute: async (ctx) => {
       ctx.vaultStore.inspector.close();
-      if (ctx.vaultStore.navSelection.kind !== 'timetable' || ctx.vaultStore.activeLesson) {
+      if (ctx.vaultStore.navSelection.kind !== 'timetable' || ctx.vaultStore.lessonEditor.activeLesson) {
         await ctx.vaultStore.selectNav({ kind: 'timetable' });
       }
       await ctx.vaultStore.timetable.goToToday();
@@ -356,7 +356,7 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     isContextBoosted: (ctx) => isTimetableView(ctx),
     execute: async (ctx) => {
       ctx.vaultStore.inspector.close();
-      if (ctx.vaultStore.navSelection.kind !== 'timetable' || ctx.vaultStore.activeLesson) {
+      if (ctx.vaultStore.navSelection.kind !== 'timetable' || ctx.vaultStore.lessonEditor.activeLesson) {
         const nextWeek = shiftWeekStartDate(getCurrentWeekStartDate(), 1);
         await ctx.vaultStore.openTimetableForDate(nextWeek);
       } else {
@@ -374,7 +374,7 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     isContextBoosted: (ctx) => isTimetableView(ctx),
     execute: async (ctx) => {
       ctx.vaultStore.inspector.close();
-      if (ctx.vaultStore.navSelection.kind !== 'timetable' || ctx.vaultStore.activeLesson) {
+      if (ctx.vaultStore.navSelection.kind !== 'timetable' || ctx.vaultStore.lessonEditor.activeLesson) {
         const prevWeek = shiftWeekStartDate(getCurrentWeekStartDate(), -1);
         await ctx.vaultStore.openTimetableForDate(prevWeek);
       } else {
@@ -513,7 +513,7 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     shortcut: { key: 'n', mod: true, display: ['⌘', 'N'] },
     execute: async (ctx) => {
       ctx.vaultStore.inspector.close();
-      await ctx.vaultStore.createNewLesson();
+      await ctx.vaultStore.lessonEditor.create();
     },
   },
   {
@@ -533,7 +533,7 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     aliases: ['add files', 'upload', 'copy files', 'pdf', 'worksheets'],
     shortcut: { key: 'i', mod: true, shift: true, display: ['⌘', '⇧', 'I'] },
     execute: async (ctx) => {
-      const lessonId = ctx.vaultStore.activeLesson?.id ?? null;
+      const lessonId = ctx.vaultStore.lessonEditor.activeLesson?.id ?? null;
       const groupId = !lessonId ? (ctx.vaultStore.inspector.group?.id ?? null) : null;
       await ctx.vaultStore.import.pickAndImport({ lessonId, groupId });
     },
@@ -630,7 +630,7 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     hintShortcutDisplay: ['P'],
     execute: async (ctx) => {
       ctx.vaultStore.inspector.close();
-      if (ctx.vaultStore.navSelection.kind !== 'timetable' || ctx.vaultStore.activeLesson) {
+      if (ctx.vaultStore.navSelection.kind !== 'timetable' || ctx.vaultStore.lessonEditor.activeLesson) {
         await ctx.vaultStore.selectNav({ kind: 'timetable' });
       }
       ctx.vaultStore.timetable.openPrepDrawer();
@@ -656,7 +656,7 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
       ),
     execute: async (ctx) => {
       ctx.vaultStore.inspector.close();
-      if (ctx.vaultStore.navSelection.kind !== 'timetable' || ctx.vaultStore.activeLesson) {
+      if (ctx.vaultStore.navSelection.kind !== 'timetable' || ctx.vaultStore.lessonEditor.activeLesson) {
         await ctx.vaultStore.selectNav({ kind: 'timetable' });
       }
       await ctx.vaultStore.timetable.exportWeekBundle();
@@ -691,7 +691,7 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     aliases: ['template', 'default schedule', 'time rows', 'slots'],
     execute: async (ctx) => {
       ctx.vaultStore.inspector.close();
-      if (ctx.vaultStore.navSelection.kind !== 'timetable' || ctx.vaultStore.activeLesson) {
+      if (ctx.vaultStore.navSelection.kind !== 'timetable' || ctx.vaultStore.lessonEditor.activeLesson) {
         await ctx.vaultStore.selectNav({ kind: 'timetable' });
       }
       ctx.vaultStore.timetable.openScheduleModal();

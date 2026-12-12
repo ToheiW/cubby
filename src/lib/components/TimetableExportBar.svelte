@@ -13,6 +13,7 @@
   import {
     useAssetInspector,
     useTimetableStore,
+    useLessonEditor,
     useVaultStore,
   } from '$lib/context/appContext';
   import type { Asset, AssetGroup, MissingAssetWarning } from '$lib/types';
@@ -30,6 +31,7 @@
   let { section, propsPopoverOpen = $bindable(false) }: Props = $props();
 
   const vaultStore = useVaultStore();
+  const lessonEditor = useLessonEditor();
   const inspector = useAssetInspector();
   const timetable = useTimetableStore();
 
@@ -76,7 +78,7 @@
 
   function handleOpenMissingWarning(warning: MissingAssetWarning) {
     if (warning.lessonId && !DIRECT_ASSET_OWNER_IDS.has(warning.lessonId)) {
-      void vaultStore.openLesson(warning.lessonId);
+      void lessonEditor.open(warning.lessonId);
       return;
     }
     const found = findPlacedAssetOrGroup(warning.assetId, warning.assetGroupId);

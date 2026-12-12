@@ -10,6 +10,7 @@
     useAssetInspector,
     useBundleQueue,
     useDesktopShell,
+    useLessonEditor,
     useVaultStore,
   } from '$lib/context/appContext';
   import {
@@ -39,6 +40,7 @@
   import VaultTopBar from './VaultTopBar.svelte';
 
   const vaultStore = useVaultStore();
+  const lessonEditor = useLessonEditor();
   const bundle = useBundleQueue();
   const inspector = useAssetInspector();
   const shell = useDesktopShell();
@@ -54,7 +56,7 @@
 
   // Track active Lesson / inspected Asset / inspected Asset Group in session recents
   $effect(() => {
-    const lesson = vaultStore.activeLesson;
+    const lesson = lessonEditor.activeLesson;
     if (lesson) {
       const themeNames = lesson.themeIds
         .map((id) => vaultStore.themes.find((t) => t.id === id)?.name)
@@ -98,10 +100,10 @@
   });
 
   const isTimetableView = $derived(
-    !vaultStore.activeLesson && vaultStore.navSelection.kind === 'timetable'
+    !lessonEditor.activeLesson && vaultStore.navSelection.kind === 'timetable'
   );
   const isCalendarView = $derived(
-    !vaultStore.activeLesson && vaultStore.navSelection.kind === 'calendar'
+    !lessonEditor.activeLesson && vaultStore.navSelection.kind === 'calendar'
   );
 
   let themeModalMode = $state<'create' | 'edit' | null>(null);
@@ -244,7 +246,7 @@
 
     <!-- Main scrollable canvas + collapsible right-side Bundle drawer -->
     <div class="flex min-h-0 flex-1 overflow-hidden">
-      {#if !vaultStore.activeLesson && vaultStore.navSelection.kind === 'inbox'}
+      {#if !lessonEditor.activeLesson && vaultStore.navSelection.kind === 'inbox'}
         <main class="flex min-h-0 min-w-0 flex-1 overflow-hidden">
           <InboxWorkspace />
         </main>
@@ -258,8 +260,8 @@
         </main>
       {:else}
         <main class="@container min-w-0 flex-1 overflow-y-auto p-6">
-          {#if vaultStore.activeLesson}
-            <LessonDetail lesson={vaultStore.activeLesson} />
+          {#if lessonEditor.activeLesson}
+            <LessonDetail lesson={lessonEditor.activeLesson} />
           {:else if vaultStore.activeTab === 'assets'}
             <AssetsCanvas />
           {:else}

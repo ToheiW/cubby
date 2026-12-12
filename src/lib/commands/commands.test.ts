@@ -118,7 +118,11 @@ function makeMockCommandContext(overrides: {
       activeTab: 'assets',
       activeTag: null,
       viewMode: overrides.viewMode ?? 'grid',
-      activeLesson,
+      lessonEditor: {
+        activeLesson,
+        create: spies.createNewLesson,
+        close: spies.closeLesson,
+      },
       inspector: {
         asset: inspectedAsset,
         group: inspectedGroup,
@@ -158,8 +162,6 @@ function makeMockCommandContext(overrides: {
       selectNav: spies.selectNav,
       setActiveTab: spies.setActiveTab,
       setViewMode: spies.setViewMode,
-      createNewLesson: spies.createNewLesson,
-      closeLesson: spies.closeLesson,
       openExistingVault: spies.openExistingVault,
       createNewVault: spies.createNewVault,
       openInboxFolderInFinder: spies.openInboxFolderInFinder,

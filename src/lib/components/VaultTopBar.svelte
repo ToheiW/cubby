@@ -15,6 +15,7 @@
     useAssetImport,
     useBundleQueue,
     useTimetableStore,
+    useLessonEditor,
     useVaultStore,
   } from '$lib/context/appContext';
   import { useShellModals } from '$lib/context/shellModals';
@@ -33,6 +34,7 @@
   import ThemeIcon from './ThemeIcon.svelte';
 
   const vaultStore = useVaultStore();
+  const lessonEditor = useLessonEditor();
   const bundle = useBundleQueue();
   const assetImport = useAssetImport();
   const timetable = useTimetableStore();
@@ -41,13 +43,13 @@
   let lessonsTabEl: HTMLButtonElement | null = $state(null);
   let assetsTabEl: HTMLButtonElement | null = $state(null);
 
-  const isInboxView = $derived(!vaultStore.activeLesson && vaultStore.navSelection.kind === 'inbox');
+  const isInboxView = $derived(!lessonEditor.activeLesson && vaultStore.navSelection.kind === 'inbox');
   const isTimetableContext = $derived(vaultStore.navSelection.kind === 'timetable');
-  const isTimetableView = $derived(!vaultStore.activeLesson && isTimetableContext);
+  const isTimetableView = $derived(!lessonEditor.activeLesson && isTimetableContext);
   const isCalendarView = $derived(
-    !vaultStore.activeLesson && vaultStore.navSelection.kind === 'calendar'
+    !lessonEditor.activeLesson && vaultStore.navSelection.kind === 'calendar'
   );
-  const isTimetableLessonDetail = $derived(Boolean(vaultStore.activeLesson) && isTimetableContext);
+  const isTimetableLessonDetail = $derived(Boolean(lessonEditor.activeLesson) && isTimetableContext);
   const INBOX_FILTER_OPTIONS: ReadonlyArray<{ value: InboxFilterKind; label: string }> = [
     { value: 'all', label: 'All' },
     { value: 'pdf', label: 'PDF' },
@@ -256,7 +258,7 @@
     class="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-6"
   >
     <div class="flex min-w-0 items-center gap-2">
-      {#if isTimetableLessonDetail && vaultStore.activeLesson}
+      {#if isTimetableLessonDetail && lessonEditor.activeLesson}
         <span
           class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600"
         >
@@ -265,16 +267,16 @@
         <button
           type="button"
           data-testid="timetable-lesson-detail-context"
-          onclick={() => vaultStore.closeLesson()}
+          onclick={() => lessonEditor.close()}
           class="max-w-[220px] shrink-0 truncate rounded-md px-1.5 py-1 text-sm font-semibold tracking-tight text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
         >
           Timetable · {timetable.weekDateRangeLabel}
         </button>
         <span aria-hidden="true" class="shrink-0 text-sm text-slate-300">/</span>
         <h1 class="min-w-0 truncate text-sm font-semibold tracking-tight text-slate-900">
-          {vaultStore.activeLesson.title || 'Untitled Lesson'}
+          {lessonEditor.activeLesson.title || 'Untitled Lesson'}
         </h1>
-      {:else if vaultStore.activeLesson}
+      {:else if lessonEditor.activeLesson}
         {#if vaultStore.activeTheme}
           {@const activeColor = getThemeColorOption(vaultStore.activeTheme.color)}
           <span
@@ -285,14 +287,14 @@
         {/if}
         <button
           type="button"
-          onclick={() => vaultStore.closeLesson()}
+          onclick={() => lessonEditor.close()}
           class="max-w-[180px] shrink-0 truncate rounded-md px-1.5 py-1 text-sm font-semibold tracking-tight text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
         >
           {sectionHeading}
         </button>
         <span aria-hidden="true" class="shrink-0 text-sm text-slate-300">/</span>
         <h1 class="min-w-0 truncate text-sm font-semibold tracking-tight text-slate-900">
-          {vaultStore.activeLesson.title || 'Untitled Lesson'}
+          {lessonEditor.activeLesson.title || 'Untitled Lesson'}
         </h1>
       {:else}
         {#if vaultStore.activeTheme}
@@ -356,7 +358,7 @@
     </div>
 
     <div class="flex shrink-0 items-center gap-2">
-      {#if !vaultStore.activeLesson}
+      {#if !lessonEditor.activeLesson}
         {#if vaultStore.activeTab === 'assets'}
           <AddFilesSplitButton
             variant="primary"
@@ -381,7 +383,7 @@
         {:else}
           <button
             type="button"
-            onclick={() => void vaultStore.createNewLesson()}
+            onclick={() => void lessonEditor.create()}
             class="lv-press inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-slate-800"
           >
             <Plus class="h-3.5 w-3.5" />
@@ -419,7 +421,7 @@
   </header>
 
   <!-- Row 2: Browse, Filter & View toolbar (consistent across Lessons & Assets) -->
-  {#if !vaultStore.activeLesson}
+  {#if !lessonEditor.activeLesson}
     <div
       data-testid="vault-toolbar"
       class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-6 py-2"
@@ -532,7 +534,7 @@
   {/if}
 
   <!-- Row 3 (conditional): Scoped search banner -->
-  {#if !vaultStore.activeLesson && hasActiveSearch && isScopedFilter}
+  {#if !lessonEditor.activeLesson && hasActiveSearch && isScopedFilter}
     <div
       data-testid="search-scope-banner"
       class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/90 px-6 py-2 text-xs text-slate-600"
