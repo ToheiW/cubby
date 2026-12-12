@@ -162,8 +162,10 @@ function makeMockCommandContext(overrides: {
       closeLesson: spies.closeLesson,
       openExistingVault: spies.openExistingVault,
       createNewVault: spies.createNewVault,
-      openInboxFolderInFinder: spies.openInboxFolderInFinder,
-      pickAndAddFilesToInbox: spies.pickAndAddFilesToInbox,
+      inbox: {
+        openFolderInFinder: spies.openInboxFolderInFinder,
+        pickAndAddFiles: spies.pickAndAddFilesToInbox,
+      },
       openAssetQuickLook: spies.openAssetQuickLook,
       revealAssetInFinder: spies.revealAssetInFinder,
       openTimetableForDate: spies.openTimetableForDate,

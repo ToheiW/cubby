@@ -1,6 +1,6 @@
 <script lang="ts">
   import { FolderInput, Send, Trash2 } from 'lucide-svelte';
-  import { useVaultStore } from '$lib/context/appContext';
+  import { useInboxStore, useVaultStore } from '$lib/context/appContext';
   import type { InboxItem } from '$lib/types';
   import InboxClassificationFields, {
     NEW_GROUP_SENTINEL,
@@ -13,6 +13,7 @@
   let { item }: Props = $props();
 
   const vaultStore = useVaultStore();
+  const inbox = useInboxStore();
 
   let title = $state('');
   let notesMarkdown = $state('');
@@ -33,7 +34,7 @@
   const trimmedNewGroupTitle = $derived(isCreatingNewGroup ? newGroupTitle.trim() : '');
 
   const canFile = $derived.by(() => {
-    if (vaultStore.isTriagingInbox) {
+    if (inbox.isTriaging) {
       return false;
     }
     if (isCreatingNewGroup) {
@@ -66,10 +67,10 @@
     selectedGroupChoice = '';
     newGroupTitle = '';
 
-    if (vaultStore.inboxKeepSelectionForNext) {
+    if (inbox.keepSelectionForNext) {
       const validThemeIds = new Set(vaultStore.themes.map((t) => t.id));
-      selectedThemeIds = vaultStore.inboxStickyThemeIds.filter((id) => validThemeIds.has(id));
-      selectedTagNames = [...vaultStore.inboxStickyTagNames];
+      selectedThemeIds = inbox.stickyThemeIds.filter((id) => validThemeIds.has(id));
+      selectedTagNames = [...inbox.stickyTagNames];
     } else {
       selectedThemeIds = [];
       selectedTagNames = [];
@@ -77,16 +78,16 @@
   });
 
   function handleSelectionChange(themeIds: string[], tagNames: string[]) {
-    if (vaultStore.inboxKeepSelectionForNext) {
-      vaultStore.saveInboxStickySelection(themeIds, tagNames);
+    if (inbox.keepSelectionForNext) {
+      inbox.saveStickySelection(themeIds, tagNames);
     }
   }
 
   function handleKeepSelectionToggle(event: Event) {
     const checked = (event.currentTarget as HTMLInputElement).checked;
-    vaultStore.setInboxKeepSelectionForNext(checked);
+    inbox.setKeepSelectionForNext(checked);
     if (checked) {
-      vaultStore.saveInboxStickySelection(selectedThemeIds, selectedTagNames);
+      inbox.saveStickySelection(selectedThemeIds, selectedTagNames);
     }
   }
 
@@ -94,12 +95,12 @@
     if (!canFile) {
       return;
     }
-    if (vaultStore.inboxKeepSelectionForNext && !isAddingToExistingGroup) {
-      vaultStore.saveInboxStickySelection(selectedThemeIds, selectedTagNames);
+    if (inbox.keepSelectionForNext && !isAddingToExistingGroup) {
+      inbox.saveStickySelection(selectedThemeIds, selectedTagNames);
     }
 
     const trimmedTitle = title.trim();
-    await vaultStore.fileInboxItems({
+    await inbox.fileItems({
       relativePaths: [item.relativePath],
       title: trimmedTitle.length > 0 ? trimmedTitle : undefined,
       notesMarkdown: notesMarkdown.length > 0 ? notesMarkdown : undefined,
@@ -113,11 +114,11 @@
   }
 
   async function handleMoveToUnassigned() {
-    if (vaultStore.isTriagingInbox) {
+    if (inbox.isTriaging) {
       return;
     }
     const trimmedTitle = title.trim();
-    await vaultStore.fileInboxItems({
+    await inbox.fileItems({
       relativePaths: [item.relativePath],
       title: trimmedTitle.length > 0 ? trimmedTitle : undefined,
       notesMarkdown: notesMarkdown.length > 0 ? notesMarkdown : undefined,
@@ -128,10 +129,10 @@
   }
 
   async function handleTrash() {
-    if (vaultStore.isTriagingInbox) {
+    if (inbox.isTriaging) {
       return;
     }
-    await vaultStore.trashInboxItems([item.relativePath]);
+    await inbox.trashItems([item.relativePath]);
   }
 
   function handleWindowKeydown(event: KeyboardEvent) {
@@ -184,7 +185,7 @@
       <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600">
         <input
           type="checkbox"
-          checked={vaultStore.inboxKeepSelectionForNext}
+          checked={inbox.keepSelectionForNext}
           onchange={handleKeepSelectionToggle}
           class="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
         />
@@ -194,7 +195,7 @@
       <div class="flex flex-wrap items-center gap-2">
         <button
           type="button"
-          disabled={vaultStore.isTriagingInbox}
+          disabled={inbox.isTriaging}
           onclick={() => void handleTrash()}
           class="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 transition hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-50"
         >
@@ -204,7 +205,7 @@
 
         <button
           type="button"
-          disabled={vaultStore.isTriagingInbox}
+          disabled={inbox.isTriaging}
           onclick={() => void handleMoveToUnassigned()}
           class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
         >

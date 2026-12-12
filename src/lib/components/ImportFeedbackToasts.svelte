@@ -1,13 +1,14 @@
 <script lang="ts">
   import { AlertCircle, CheckCircle2, Inbox, X } from 'lucide-svelte';
-  import { useAssetImport, useVaultStore } from '$lib/context/appContext';
+  import { useAssetImport, useInboxStore, useVaultStore } from '$lib/context/appContext';
   import TrashOriginalsToast from './TrashOriginalsToast.svelte';
 
   const assetImport = useAssetImport();
   const vaultStore = useVaultStore();
+  const inbox = useInboxStore();
 </script>
 
-{#if vaultStore.shareToast || vaultStore.warmInboxToast || assetImport.pendingTrashOriginals || assetImport.moveNotice}
+{#if vaultStore.shareToast || inbox.warmToast || assetImport.pendingTrashOriginals || assetImport.moveNotice}
   <div class="fixed bottom-5 right-5 z-50 flex flex-col items-end gap-2.5">
     {#if vaultStore.shareToast}
       {@const toast = vaultStore.shareToast}
@@ -42,8 +43,8 @@
         </button>
       </div>
     {/if}
-    {#if vaultStore.warmInboxToast}
-      {@const toast = vaultStore.warmInboxToast}
+    {#if inbox.warmToast}
+      {@const toast = inbox.warmToast}
       <div
         role="status"
         aria-live="polite"
@@ -74,7 +75,7 @@
           type="button"
           aria-label="Dismiss Inbox toast"
           title="Dismiss"
-          onclick={() => vaultStore.dismissWarmInboxToast()}
+          onclick={() => inbox.dismissWarmToast()}
           class="rounded-lg p-1 text-slate-400 transition hover:bg-white/10 hover:text-white"
         >
           <X class="h-4 w-4" />

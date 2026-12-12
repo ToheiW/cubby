@@ -500,7 +500,7 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     category: 'navigate',
     aliases: ['reveal inbox', 'disk folder'],
     execute: async (ctx) => {
-      await ctx.vaultStore.openInboxFolderInFinder();
+      await ctx.vaultStore.inbox.openFolderInFinder();
     },
   },
 
@@ -544,7 +544,7 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     category: 'create',
     aliases: ['stage files', 'inbox intake', 'drop files'],
     execute: async (ctx) => {
-      await ctx.vaultStore.pickAndAddFilesToInbox();
+      await ctx.vaultStore.inbox.pickAndAddFiles();
     },
   },
   {

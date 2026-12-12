@@ -1,21 +1,21 @@
 <script lang="ts">
   import { FolderOpen, Inbox, SearchX } from 'lucide-svelte';
-  import { useVaultStore } from '$lib/context/appContext';
+  import { useInboxStore } from '$lib/context/appContext';
   import FileDropOverlay from './FileDropOverlay.svelte';
   import InboxBatchTriagePanel from './InboxBatchTriagePanel.svelte';
   import InboxPreviewPane from './InboxPreviewPane.svelte';
   import InboxQueue from './InboxQueue.svelte';
 
-  const vaultStore = useVaultStore();
+  const inbox = useInboxStore();
 </script>
 
 <FileDropOverlay
   scopeLabel="Inbox"
   allowCommandMove={false}
-  onDropFiles={(paths) => vaultStore.addToInbox(paths, { source: 'in-app' })}
+  onDropFiles={(paths) => inbox.addFiles(paths, { source: 'in-app' })}
 />
 
-{#if vaultStore.inboxItems.length === 0}
+{#if inbox.items.length === 0}
   <div class="flex h-full flex-1 flex-col items-center justify-center p-8 text-center">
     <div
       class="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600"
@@ -28,14 +28,14 @@
     </p>
     <button
       type="button"
-      onclick={() => void vaultStore.openInboxFolderInFinder()}
+      onclick={() => void inbox.openFolderInFinder()}
       class="mt-5 inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
     >
       <FolderOpen class="h-4 w-4 text-slate-400" />
       <span>Open Folder in Finder</span>
     </button>
   </div>
-{:else if vaultStore.filteredInboxItems.length === 0}
+{:else if inbox.filteredItems.length === 0}
   <div class="flex h-full flex-1 flex-col items-center justify-center p-8 text-center">
     <div class="flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">
       <SearchX class="h-6 w-6" />
@@ -48,7 +48,7 @@
     </p>
     <button
       type="button"
-      onclick={() => vaultStore.clearInboxFilters()}
+      onclick={() => inbox.clearFilters()}
       class="mt-4 inline-flex items-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:bg-slate-50"
     >
       Clear filters
@@ -57,10 +57,10 @@
 {:else}
   <div class="flex h-full min-h-0 w-full flex-1 overflow-hidden">
     <InboxQueue />
-    {#if vaultStore.selectedInboxItems.length > 0}
-      <InboxBatchTriagePanel items={vaultStore.selectedInboxItems} />
-    {:else if vaultStore.activeInboxItem}
-      <InboxPreviewPane item={vaultStore.activeInboxItem} />
+    {#if inbox.selectedItems.length > 0}
+      <InboxBatchTriagePanel items={inbox.selectedItems} />
+    {:else if inbox.activeItem}
+      <InboxPreviewPane item={inbox.activeItem} />
     {/if}
   </div>
 {/if}

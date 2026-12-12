@@ -15,6 +15,7 @@
     useAssetImport,
     useBundleQueue,
     useTimetableStore,
+    useInboxStore,
     useVaultStore,
   } from '$lib/context/appContext';
   import { useShellModals } from '$lib/context/shellModals';
@@ -33,6 +34,7 @@
   import ThemeIcon from './ThemeIcon.svelte';
 
   const vaultStore = useVaultStore();
+  const inbox = useInboxStore();
   const bundle = useBundleQueue();
   const assetImport = useAssetImport();
   const timetable = useTimetableStore();
@@ -88,13 +90,13 @@
 
   function handleInboxSearchInput(event: Event) {
     const value = (event.currentTarget as HTMLInputElement).value;
-    vaultStore.setInboxSearchQuery(value);
+    inbox.setSearchQuery(value);
   }
 
   function handleInboxSearchKeydown(event: KeyboardEvent) {
-    if (event.key === 'Escape' && vaultStore.inboxSearchQuery.length > 0) {
+    if (event.key === 'Escape' && inbox.searchQuery.length > 0) {
       event.preventDefault();
-      vaultStore.clearInboxSearch();
+      inbox.clearSearch();
     }
   }
 
@@ -165,10 +167,10 @@
         {sectionHeading}
       </h1>
       <span class="hidden text-xs tabular-nums text-slate-600 sm:inline">
-        {#if vaultStore.hasActiveInboxFilters}
-          ({vaultStore.filteredInboxItems.length} of {vaultStore.inboxItems.length})
+        {#if inbox.hasActiveFilters}
+          ({inbox.filteredItems.length} of {inbox.items.length})
         {:else}
-          ({vaultStore.inboxItems.length} {vaultStore.inboxItems.length === 1 ? 'file' : 'files'})
+          ({inbox.items.length} {inbox.items.length === 1 ? 'file' : 'files'})
         {/if}
       </span>
     </div>
@@ -176,7 +178,7 @@
     <div class="flex shrink-0 items-center gap-2">
       <button
         type="button"
-        onclick={() => void vaultStore.openInboxFolderInFinder()}
+        onclick={() => void inbox.openFolderInFinder()}
         class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
       >
         <FolderOpen class="h-3.5 w-3.5 text-slate-400" />
@@ -185,8 +187,8 @@
 
       <button
         type="button"
-        disabled={vaultStore.isAddingToInbox}
-        onclick={() => void vaultStore.pickAndAddFilesToInbox()}
+        disabled={inbox.isAdding}
+        onclick={() => void inbox.pickAndAddFiles()}
         class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800 disabled:opacity-60"
       >
         <Plus class="h-3.5 w-3.5" />
@@ -210,17 +212,17 @@
           type="search"
           aria-label="Search Inbox"
           placeholder="Search filenames or folders…"
-          value={vaultStore.inboxSearchQuery}
+          value={inbox.searchQuery}
           oninput={handleInboxSearchInput}
           onkeydown={handleInboxSearchKeydown}
           class="w-full rounded-lg border border-slate-200 bg-white py-1 pl-8 pr-7 text-xs text-slate-900 placeholder:text-slate-500 transition focus:border-slate-500 focus:outline-none focus:ring-2 focus:ring-slate-900/10"
         />
-        {#if vaultStore.inboxSearchQuery.length > 0}
+        {#if inbox.searchQuery.length > 0}
           <button
             type="button"
             aria-label="Clear Inbox search"
             title="Clear search"
-            onclick={() => vaultStore.clearInboxSearch()}
+            onclick={() => inbox.clearSearch()}
             class="absolute right-1.5 rounded p-0.5 text-slate-400 transition hover:bg-slate-200/70 hover:text-slate-700"
           >
             <X class="h-3.5 w-3.5" />
@@ -232,16 +234,16 @@
 
       <KindFilterDropdown
         options={INBOX_FILTER_OPTIONS}
-        selectedValue={vaultStore.inboxFilterKind}
+        selectedValue={inbox.filterKind}
         allValue="all"
         menuLabel="Filter Inbox by file type"
-        onSelect={(kind) => vaultStore.setInboxFilterKind(kind)}
+        onSelect={(kind) => inbox.setFilterKind(kind)}
       />
 
-      {#if vaultStore.hasActiveInboxFilters}
+      {#if inbox.hasActiveFilters}
         <button
           type="button"
-          onclick={() => vaultStore.clearInboxFilters()}
+          onclick={() => inbox.clearFilters()}
           class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-500 transition hover:bg-slate-200/60 hover:text-slate-800"
         >
           <X class="h-3 w-3" />

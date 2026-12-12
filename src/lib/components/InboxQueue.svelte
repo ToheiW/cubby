@@ -10,11 +10,11 @@
     Image,
   } from 'lucide-svelte';
   import { isTextInputElement } from '$lib/commands/shortcuts';
-  import { useVaultStore } from '$lib/context/appContext';
+  import { useInboxStore } from '$lib/context/appContext';
   import type { AssetKind, InboxItem } from '$lib/types';
   import { formatBytes } from '$lib/utils/format';
 
-  const vaultStore = useVaultStore();
+  const inbox = useInboxStore();
 
   let collapsedFolders = $state<Record<string, boolean>>({});
 
@@ -26,7 +26,7 @@
 
   const groups = $derived.by((): InboxFolderGroup[] => {
     const map = new Map<string, InboxFolderGroup>();
-    for (const item of vaultStore.filteredInboxItems) {
+    for (const item of inbox.filteredItems) {
       const key = item.subfolder ?? '__root__';
       let group = map.get(key);
       if (!group) {
@@ -58,19 +58,19 @@
 
   function areAllGroupItemsSelected(items: InboxItem[]): boolean {
     return (
-      items.length > 0 && items.every((item) => vaultStore.isInboxItemSelected(item.relativePath))
+      items.length > 0 && items.every((item) => inbox.isItemSelected(item.relativePath))
     );
   }
 
   function toggleGroupSelection(items: InboxItem[]) {
-    vaultStore.toggleInboxFolderSelected(items.map((item) => item.relativePath));
+    inbox.toggleFolderSelected(items.map((item) => item.relativePath));
   }
 
   function stepInboxSelection(direction: 1 | -1) {
     if (visibleItems.length === 0) {
       return;
     }
-    const activePath = vaultStore.activeInboxItem?.relativePath ?? null;
+    const activePath = inbox.activeItem?.relativePath ?? null;
     const currentIndex = activePath
       ? visibleItems.findIndex((item) => item.relativePath === activePath)
       : -1;
@@ -83,7 +83,7 @@
     }
     const target = visibleItems[nextIndex];
     if (target) {
-      vaultStore.selectInboxItem(target.relativePath);
+      inbox.selectItem(target.relativePath);
     }
   }
 
@@ -227,9 +227,9 @@
           <ul class="space-y-0.5 px-1.5 py-0.5">
             {#each group.items as item (item.relativePath)}
               {@const isActive =
-                vaultStore.selectedInboxItems.length === 0 &&
-                vaultStore.activeInboxItem?.relativePath === item.relativePath}
-              {@const isSelected = vaultStore.isInboxItemSelected(item.relativePath)}
+                inbox.selectedItems.length === 0 &&
+                inbox.activeItem?.relativePath === item.relativePath}
+              {@const isSelected = inbox.isItemSelected(item.relativePath)}
               <li
                 class="flex items-center gap-1 rounded-lg pl-2 {isSelected
                   ? 'bg-emerald-50/80 ring-1 ring-emerald-200'
@@ -241,13 +241,13 @@
                   type="checkbox"
                   aria-label="Select {item.filename}"
                   checked={isSelected}
-                  onchange={() => vaultStore.toggleInboxItemSelected(item.relativePath)}
+                  onchange={() => inbox.toggleItemSelected(item.relativePath)}
                   class="h-3.5 w-3.5 shrink-0 cursor-pointer rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
                 />
                 <button
                   type="button"
                   aria-current={isActive ? 'true' : undefined}
-                  onclick={() => vaultStore.selectInboxItem(item.relativePath)}
+                  onclick={() => inbox.selectItem(item.relativePath)}
                   class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-2 text-left text-xs {isActive || isSelected
                     ? 'font-semibold text-emerald-950'
                     : 'text-slate-700 hover:text-slate-900'}"
