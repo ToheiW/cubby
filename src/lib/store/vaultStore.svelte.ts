@@ -9,6 +9,7 @@ import { createTauriVaultClient } from '$lib/adapter/tauriVaultClient';
 import type { VaultClient } from '$lib/adapter/vaultClient';
 import { AssetImport } from '$lib/store/assetImport.svelte';
 import { AssetInspector } from '$lib/store/assetInspector.svelte';
+import { AssetSelection } from '$lib/store/assetSelection.svelte';
 import { BundleQueue } from '$lib/store/bundleQueue.svelte';
 import { CalendarStore } from '$lib/store/calendar.svelte';
 import { InboxStore } from '$lib/store/inbox.svelte';
@@ -37,7 +38,6 @@ import type {
   CreateTextAssetInput,
   CreateThemeInput,
   CreatePrintProfileInput,
-  LessonDetail,
   LessonSummary,
   NavSelection,
   PrintProfile,
@@ -80,9 +80,6 @@ export class VaultStore {
   assetFilterTagIds = $state<string[]>([]);
   assetFilterKind = $state<AssetFilterKind | null>(null);
   assetUnusedOnly = $state(false);
-  selectedAssetIds = $state<string[]>([]);
-  selectedAssetGroupIds = $state<string[]>([]);
-  isRunningBulkAction = $state(false);
   searchQuery = $state('');
   lessons = $state<LessonSummary[]>([]);
   assets = $state<Asset[]>([]);
@@ -94,6 +91,7 @@ export class VaultStore {
   private shareToastTimer: ReturnType<typeof setTimeout> | null = null;
   private copiedTargetTimer: ReturnType<typeof setTimeout> | null = null;
   private shareToastSeq = 0;
+  readonly assetSelection: AssetSelection;
   readonly lessonEditor: LessonEditor;
   readonly bundle: BundleQueue;
   readonly import: AssetImport;
@@ -148,6 +146,19 @@ export class VaultStore {
       setError: (message) => {
         this.errorMessage = message;
       },
+    });
+    this.assetSelection = new AssetSelection({
+      vault: this.vault,
+      syncSnapshot: () => this.syncSnapshot(),
+      setError: (message) => {
+        this.errorMessage = message;
+      },
+      createLesson: (assetIds, assetGroupIds) =>
+        this.lessonEditor.create({ assetIds, assetGroupIds }, () => this.assetSelection.clear()),
+      linkToLesson: (lessonId, assetIds, groupIds) =>
+        this.lessonEditor.linkItems(lessonId, assetIds, groupIds, () => this.assetSelection.clear()),
+      createGroup: (assetIds) => this.createAssetGroupFromAssets(assetIds),
+      addToGroup: (groupId, assetIds) => this.addAssetsToGroup(groupId, assetIds),
     });
     this.bundle = new BundleQueue({
       vault: this.vault,
@@ -405,9 +416,7 @@ export class VaultStore {
     this.assetFilterTagIds = [];
     this.assetFilterKind = null;
     this.assetUnusedOnly = false;
-    this.selectedAssetIds = [];
-    this.selectedAssetGroupIds = [];
-    this.isRunningBulkAction = false;
+    this.assetSelection.reset();
     this.searchQuery = '';
     this.lessons = [];
     this.assets = [];
@@ -598,27 +607,6 @@ export class VaultStore {
     await this.safeSyncSnapshot();
   }
 
-  toggleAssetSelection(assetId: string): void {
-    if (this.selectedAssetIds.includes(assetId)) {
-      this.selectedAssetIds = this.selectedAssetIds.filter((id) => id !== assetId);
-    } else {
-      this.selectedAssetIds = [...this.selectedAssetIds, assetId];
-    }
-  }
-
-  toggleAssetGroupSelection(groupId: string): void {
-    if (this.selectedAssetGroupIds.includes(groupId)) {
-      this.selectedAssetGroupIds = this.selectedAssetGroupIds.filter((id) => id !== groupId);
-    } else {
-      this.selectedAssetGroupIds = [...this.selectedAssetGroupIds, groupId];
-    }
-  }
-
-  clearSelectedAssets(): void {
-    this.selectedAssetIds = [];
-    this.selectedAssetGroupIds = [];
-  }
-
   async createAssetGroupFromAssets(assetIds: string[]): Promise<AssetGroup | null> {
     const uniqueIds = Array.from(new Set(assetIds));
     if (uniqueIds.length < 2) {
@@ -636,27 +624,12 @@ export class VaultStore {
       if (generation !== this.vaultGeneration) {
         return created;
       }
-      const groupedSet = new Set(uniqueIds);
-      if (this.selectedAssetIds.some((id) => groupedSet.has(id))) {
-        this.selectedAssetIds = this.selectedAssetIds.filter((id) => !groupedSet.has(id));
-      }
+      this.assetSelection.removeAssets(uniqueIds);
       await this.inspector.openGroup(created, { focusTitle: true });
       return created;
     } catch (err) {
       this.errorMessage = formatError(err);
       return null;
-    }
-  }
-
-  async createAssetGroupFromSelected(): Promise<AssetGroup | null> {
-    if (this.selectedAssetIds.length < 2 || this.selectedAssetGroupIds.length > 0) {
-      return null;
-    }
-    this.isRunningBulkAction = true;
-    try {
-      return await this.createAssetGroupFromAssets([...this.selectedAssetIds]);
-    } finally {
-      this.isRunningBulkAction = false;
     }
   }
 
@@ -704,18 +677,6 @@ export class VaultStore {
     }
   }
 
-  async addSelectedAssetsToGroup(groupId: string): Promise<AssetGroup | null> {
-    if (this.selectedAssetIds.length === 0 || this.selectedAssetGroupIds.length > 0) {
-      return null;
-    }
-    this.isRunningBulkAction = true;
-    try {
-      return await this.addAssetsToGroup(groupId, [...this.selectedAssetIds]);
-    } finally {
-      this.isRunningBulkAction = false;
-    }
-  }
-
   async addAssetsToGroup(groupId: string, assetIds: string[]): Promise<AssetGroup | null> {
     if (assetIds.length === 0) {
       return null;
@@ -731,10 +692,7 @@ export class VaultStore {
       if (generation !== this.vaultGeneration) {
         return updated;
       }
-      const addedSet = new Set(assetIds);
-      if (this.selectedAssetIds.some((id) => addedSet.has(id))) {
-        this.selectedAssetIds = this.selectedAssetIds.filter((id) => !addedSet.has(id));
-      }
+      this.assetSelection.removeAssets(assetIds);
       await this.syncSnapshot();
       return updated;
     } catch (err) {
@@ -755,72 +713,6 @@ export class VaultStore {
     } catch (err) {
       this.errorMessage = formatError(err);
       return [];
-    }
-  }
-
-  async createLessonFromSelectedAssets(): Promise<LessonDetail | null> {
-    if (this.selectedAssetIds.length === 0 && this.selectedAssetGroupIds.length === 0) {
-      return null;
-    }
-    this.isRunningBulkAction = true;
-    try {
-      return await this.lessonEditor.create(
-        { assetIds: this.selectedAssetIds, assetGroupIds: this.selectedAssetGroupIds },
-        () => this.clearSelectedAssets()
-      );
-    } finally {
-      this.isRunningBulkAction = false;
-    }
-  }
-
-  async linkSelectedAssetsToLesson(lessonId: string): Promise<LessonDetail | null> {
-    if (this.selectedAssetIds.length === 0 && this.selectedAssetGroupIds.length === 0) {
-      return null;
-    }
-    this.isRunningBulkAction = true;
-    try {
-      return await this.lessonEditor.linkItems(
-        lessonId,
-        this.selectedAssetIds,
-        this.selectedAssetGroupIds,
-        () => this.clearSelectedAssets()
-      );
-    } finally {
-      this.isRunningBulkAction = false;
-    }
-  }
-
-  async bulkAddAssetMetadata(tagNames: string[], themeIds: string[]): Promise<boolean> {
-    if (this.selectedAssetIds.length === 0 && this.selectedAssetGroupIds.length === 0) {
-      return false;
-    }
-    const cleanTags = tagNames.map((t) => t.trim()).filter((t) => t.length > 0);
-    const cleanThemes = Array.from(new Set(themeIds.filter((id) => id.trim().length > 0)));
-    if (cleanTags.length === 0 && cleanThemes.length === 0) {
-      return false;
-    }
-
-    this.errorMessage = null;
-    this.isRunningBulkAction = true;
-    try {
-      await this.vault.mutate({
-        op: 'bulkUpdateAssetMetadata',
-        input: {
-          assetIds: this.selectedAssetIds,
-          ...(this.selectedAssetGroupIds.length > 0
-            ? { assetGroupIds: this.selectedAssetGroupIds }
-            : {}),
-          tagNames: cleanTags,
-          themeIds: cleanThemes,
-        },
-      });
-      await this.syncSnapshot();
-      return true;
-    } catch (err) {
-      this.errorMessage = formatError(err);
-      return false;
-    } finally {
-      this.isRunningBulkAction = false;
     }
   }
 
@@ -1019,9 +911,7 @@ export class VaultStore {
     this.errorMessage = null;
     try {
       await this.vault.mutate({ op: 'deleteAsset', assetId });
-      if (this.selectedAssetIds.includes(assetId)) {
-        this.selectedAssetIds = this.selectedAssetIds.filter((id) => id !== assetId);
-      }
+      this.assetSelection.removeAssets([assetId]);
       await this.syncSnapshot();
       return true;
     } catch (err) {
@@ -1034,9 +924,7 @@ export class VaultStore {
     this.errorMessage = null;
     try {
       await this.vault.mutate({ op: 'ungroupAssetGroup', groupId });
-      if (this.selectedAssetGroupIds.includes(groupId)) {
-        this.selectedAssetGroupIds = this.selectedAssetGroupIds.filter((id) => id !== groupId);
-      }
+      this.assetSelection.removeGroup(groupId);
       await this.syncSnapshot();
       return true;
     } catch (err) {
@@ -1049,9 +937,7 @@ export class VaultStore {
     this.errorMessage = null;
     try {
       await this.vault.mutate({ op: 'deleteAssetGroup', groupId, deleteAssets });
-      if (this.selectedAssetGroupIds.includes(groupId)) {
-        this.selectedAssetGroupIds = this.selectedAssetGroupIds.filter((id) => id !== groupId);
-      }
+      this.assetSelection.removeGroup(groupId);
       await this.syncSnapshot();
       return true;
     } catch (err) {
