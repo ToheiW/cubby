@@ -1,17 +1,13 @@
 import type { VaultClient } from '$lib/adapter/vaultClient';
 import { formatError } from '$lib/store/storeUtils';
-import type { AssetGroup, LessonDetail } from '$lib/types';
+import type { AssetGroup, AssetLibraryItemIds, LessonDetail } from '$lib/types';
 
 interface AssetSelectionDeps {
   vault: VaultClient;
   syncSnapshot: () => Promise<void>;
   setError: (message: string | null) => void;
-  createLesson: (assetIds: string[], groupIds: string[]) => Promise<LessonDetail | null>;
-  linkToLesson: (
-    lessonId: string,
-    assetIds: string[],
-    groupIds: string[]
-  ) => Promise<LessonDetail | null>;
+  createLesson: (items: AssetLibraryItemIds) => Promise<LessonDetail | null>;
+  linkToLesson: (lessonId: string, items: AssetLibraryItemIds) => Promise<LessonDetail | null>;
   createGroup: (assetIds: string[]) => Promise<AssetGroup | null>;
   addToGroup: (groupId: string, assetIds: string[]) => Promise<AssetGroup | null>;
 }
@@ -93,18 +89,22 @@ export class AssetSelection {
     });
   }
 
+  private get selectedItems(): AssetLibraryItemIds {
+    return { assetIds: this.assetIds, assetGroupIds: this.groupIds };
+  }
+
   async createLesson(): Promise<LessonDetail | null> {
     if (!this.count) {
       return null;
     }
-    return this.runBulkAction(() => this.deps.createLesson(this.assetIds, this.groupIds));
+    return this.runBulkAction(() => this.deps.createLesson(this.selectedItems));
   }
 
   async linkToLesson(lessonId: string): Promise<LessonDetail | null> {
     if (!this.count) {
       return null;
     }
-    return this.runBulkAction(() => this.deps.linkToLesson(lessonId, this.assetIds, this.groupIds));
+    return this.runBulkAction(() => this.deps.linkToLesson(lessonId, this.selectedItems));
   }
 
   async createGroup(): Promise<AssetGroup | null> {

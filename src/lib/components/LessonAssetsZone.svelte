@@ -165,10 +165,12 @@
     }
     isUndoingUnlink = true;
     try {
-      const updated =
+      const updated = await lessonEditor.linkItems(
+        pending.lessonId,
         pending.kind === 'asset'
-          ? await lessonEditor.linkItems(pending.lessonId, [pending.id])
-          : await lessonEditor.linkItems(pending.lessonId, [], [pending.id]);
+          ? { assetIds: [pending.id], assetGroupIds: [] }
+          : { assetIds: [], assetGroupIds: [pending.id] }
+      );
       if (updated) {
         clearUndoUnlink();
       }
@@ -701,8 +703,8 @@
     includeGroups={true}
     resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
     onQueryPicker={(input) => vaultStore.queryAssetPicker(input)}
-    onConfirm={async (assetIds, groupIds) => {
-      const updated = await lessonEditor.linkItems(lesson.id, assetIds, groupIds);
+    onConfirm={async (items) => {
+      const updated = await lessonEditor.linkItems(lesson.id, items);
       return updated !== null;
     }}
     onClose={() => (linkModalOpen = false)}

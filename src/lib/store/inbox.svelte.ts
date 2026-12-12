@@ -260,11 +260,26 @@ export class InboxStore {
     if (input.relativePaths.length === 0) {
       return null;
     }
+    return this.triage(input.relativePaths, () =>
+      this.deps.vault.mutate({ op: 'fileInboxItems', input })
+    );
+  }
+
+  async trashItems(relativePaths: string[]): Promise<number | null> {
+    if (relativePaths.length === 0) {
+      return 0;
+    }
+    return this.triage(relativePaths, () =>
+      this.deps.vault.mutate({ op: 'trashInboxItems', relativePaths })
+    );
+  }
+
+  private async triage<T>(relativePaths: string[], action: () => Promise<T>): Promise<T | null> {
     this.deps.setError(null);
     this.isTriaging = true;
-    const nextPath = this.computeNextPath(input.relativePaths);
+    const nextPath = this.computeNextPath(relativePaths);
     try {
-      const result = await this.deps.vault.mutate({ op: 'fileInboxItems', input });
+      const result = await action();
       this.activePath = nextPath;
       if (this.selectedPaths.length > 0) {
         this.clearSelection();
@@ -274,32 +289,6 @@ export class InboxStore {
         void this.deps.closeQuickLook();
       }
       return result;
-    } catch (err) {
-      this.deps.setError(formatError(err));
-      return null;
-    } finally {
-      this.isTriaging = false;
-    }
-  }
-
-  async trashItems(relativePaths: string[]): Promise<number | null> {
-    if (relativePaths.length === 0) {
-      return 0;
-    }
-    this.deps.setError(null);
-    this.isTriaging = true;
-    const nextPath = this.computeNextPath(relativePaths);
-    try {
-      const count = await this.deps.vault.mutate({ op: 'trashInboxItems', relativePaths });
-      this.activePath = nextPath;
-      if (this.selectedPaths.length > 0) {
-        this.clearSelection();
-      }
-      await this.deps.syncSnapshot();
-      if (this.filteredItems.length === 0) {
-        void this.deps.closeQuickLook();
-      }
-      return count;
     } catch (err) {
       this.deps.setError(formatError(err));
       return null;

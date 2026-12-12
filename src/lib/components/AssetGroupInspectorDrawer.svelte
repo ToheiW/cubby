@@ -630,7 +630,7 @@
     selectionHint="Select one or more standalone Assets to add to this Asset Group"
     resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
     onQueryPicker={(input) => vaultStore.queryAssetPicker(input)}
-    onConfirm={async (assetIds) => {
+    onConfirm={async ({ assetIds }) => {
       const updated = await vaultStore.addAssetsToGroup(group.id, assetIds);
       return updated !== null;
     }}

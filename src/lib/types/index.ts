@@ -155,6 +155,11 @@ export type ViewMode = 'grid' | 'list';
 
 export type VaultTab = 'lessons' | 'assets';
 
+export interface AssetLibraryItemIds {
+  assetIds: string[];
+  assetGroupIds: string[];
+}
+
 export interface PendingTrashOriginals {
   lessonId: string | null;
   importedCount: number;

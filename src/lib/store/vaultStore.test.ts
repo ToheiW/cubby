@@ -35,7 +35,7 @@ async function createSecondaryVault(
 
 function wrapVaultSnapshotControl(client: VaultClient) {
   const queryOps: string[] = [];
-  const snapshotGates: Array<() => void> = [];
+  const snapshotGates: Array<(error?: Error) => void> = [];
   let holdNextSnapshots = 0;
   let failNextSnapshot: string | null = null;
 
@@ -51,8 +51,8 @@ function wrapVaultSnapshotControl(client: VaultClient) {
       }
       if (q.op === 'getVaultSnapshot' && holdNextSnapshots > 0) {
         holdNextSnapshots -= 1;
-        const gate = new Promise<void>((resolve) => {
-          snapshotGates.push(resolve);
+        const gate = new Promise<void>((resolve, reject) => {
+          snapshotGates.push((error) => (error ? reject(error) : resolve()));
         });
         const [result] = await Promise.all([client.query(q), gate]);
         return result;
@@ -518,6 +518,43 @@ describe('VaultStore', () => {
     expect(editor.saveError).toBeNull();
     await editor.retryLastSave();
     expect((await editor.open(id))?.title).toBe('Saved on retry');
+  });
+
+  it('keeps a failed save retryable on the displayed Lesson when opening another Lesson fails', async () => {
+    const ctx = await createTestVault({
+      seed: {
+        lessons: [
+          { key: 'first', title: 'First' },
+          { key: 'second', title: 'Second' },
+        ],
+      },
+    });
+    const control = wrapVaultSnapshotControl(ctx.vault);
+    const store = createVaultStore({ vault: control.vault, shell: ctx.shell });
+    await store.initialize();
+    const editor = store.lessonEditor;
+    const id = ctx.lessons.first.id;
+    await editor.open(id);
+
+    ctx.vault.setFault('updateLesson', 'Disk is read-only');
+    const saving = editor.update({ id, title: 'Saved on retry' });
+    control.holdSnapshots(1);
+    const opening = editor.open(ctx.lessons.second.id);
+    expect(editor.activeLesson?.id).toBe(id);
+    expect(editor.isSaving).toBe(true);
+
+    await saving;
+    expect(editor.isSaving).toBe(false);
+    expect(editor.saveError).toBe('Disk is read-only');
+    control.snapshotGates.shift()!(new Error('Could not open second Lesson'));
+    expect(await opening).toBeNull();
+    expect(editor.activeLesson?.id).toBe(id);
+    expect(editor.saveError).toBe('Disk is read-only');
+
+    ctx.vault.clearFaults();
+    await editor.retryLastSave();
+    expect(editor.saveError).toBeNull();
+    expect(editor.activeLesson?.title).toBe('Saved on retry');
   });
 
   it('updates Lesson title, manages M:N Themes, surfaces save errors via fault injection, preserves Lessons on Theme delete, and preserves linked Assets on Lesson delete', async () => {
@@ -1582,11 +1619,10 @@ describe('VaultStore', () => {
     expect(store.lessonEditor.activeLesson?.coverAsset).toBeNull();
 
     // Link both existing Assets (passing a duplicate ID to verify deduplication)
-    const updated = await store.lessonEditor.linkItems(ctx.lessons.holiday.id, [
-      ctx.assets.treePdf.id,
-      ctx.assets.freezeGame.id,
-      ctx.assets.treePdf.id,
-    ]);
+    const updated = await store.lessonEditor.linkItems(ctx.lessons.holiday.id, {
+      assetIds: [ctx.assets.treePdf.id, ctx.assets.freezeGame.id, ctx.assets.treePdf.id],
+      assetGroupIds: [],
+    });
     expect(updated).not.toBeNull();
     expect(store.lessonEditor.activeLesson?.assets.map((a) => a.id)).toEqual([
       ctx.assets.treePdf.id,
@@ -2043,7 +2079,10 @@ describe('VaultStore', () => {
     expect(store.scopedAssetTags.map((t) => t.name)).toEqual([]);
 
     // Add holiday to Bundle and edit song's notesMarkdown -> bundle.estimate refreshes immediately
-    await store.lessonEditor.linkItems(ctx.lessons.holiday.id, [ctx.assets.song.id]);
+    await store.lessonEditor.linkItems(ctx.lessons.holiday.id, {
+      assetIds: [ctx.assets.song.id],
+      assetGroupIds: [],
+    });
     await store.selectNav({ kind: 'all' });
     await store.bundle.toggleLesson(store.lessons[0]);
     const beforeBytes = store.bundle.estimate.totalBytes;
@@ -2216,7 +2255,10 @@ describe('VaultStore', () => {
     expect(store.assets.some((a) => a.id === ctx.assets.guide.id)).toBe(false);
 
     // 1. linkAssetsToLesson refreshes inspector lessons even while filtered out
-    await store.lessonEditor.linkItems(ctx.lessons.l2.id, [ctx.assets.guide.id]);
+    await store.lessonEditor.linkItems(ctx.lessons.l2.id, {
+      assetIds: [ctx.assets.guide.id],
+      assetGroupIds: [],
+    });
     expect(store.inspector.lessons.map((l) => l.id).sort()).toEqual(
       [ctx.lessons.l1.id, ctx.lessons.l2.id].sort()
     );
@@ -2377,6 +2419,36 @@ describe('VaultStore', () => {
     await store.selectNav({ kind: 'all' });
     expect(store.navSelection).toEqual({ kind: 'all' });
     expect(store.activeTab).toBe('assets');
+  });
+
+  it('preserves direct Lesson refreshes and shared errors without activating a late creation after a Vault switch', async () => {
+    const ctx = await createTestVault({
+      seed: { lessons: [{ key: 'first', title: 'First' }] },
+    });
+    const other = await createSecondaryVault(ctx, 'Other');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const control = wrapVaultSnapshotControl({
+      ...ctx.vault,
+      mutate: (mutation) => ctx.vault.mutate(mutation).finally(() => gate),
+    });
+    const store = createVaultStore({ vault: control.vault, shell: ctx.shell });
+    await store.initialize();
+    ctx.vault.setFault('setLessonCoverAsset', 'Cover unavailable');
+    const cover = store.lessonEditor.setCoverAsset(ctx.lessons.first.id, null);
+    const created = store.lessonEditor.create();
+    const deleted = store.lessonEditor.delete(ctx.lessons.first.id);
+
+    ctx.shell.queueFolderResponse(other.path);
+    await store.openExistingVault();
+    control.queryOps.length = 0;
+    release();
+    expect(await created).not.toBeNull();
+    expect(await deleted).toBe(true);
+    expect(await cover).toBeNull();
+    expect(store.errorMessage).toBe('Cover unavailable');
+    expect(store.lessonEditor.activeLesson).toBeNull();
+    expect(control.queryOps).toEqual(['getVaultSnapshot']);
   });
 
   it('discards in-flight snapshots from a previous Vault on Vault switch and resolves overlapping snapshots latest-wins', async () => {
@@ -2947,7 +3019,10 @@ describe('VaultStore', () => {
 
     // Link a 2 MB asset to l1; hold its post-mutation snapshot in flight
     holdNextSnapshot = true;
-    const linkPromise = store.lessonEditor.linkItems(l1.id, [ctx.assets.bigPdf.id]);
+    const linkPromise = store.lessonEditor.linkItems(l1.id, {
+      assetIds: [ctx.assets.bigPdf.id],
+      assetGroupIds: [],
+    });
     await snapshotStarted;
 
     // Reorder the Bundle queue synchronously while the snapshot is in flight

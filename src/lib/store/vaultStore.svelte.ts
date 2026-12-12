@@ -132,10 +132,9 @@ export class VaultStore {
       setError: (message) => {
         this.errorMessage = message;
       },
-      createLesson: (assetIds, assetGroupIds) =>
-        this.lessonEditor.create({ assetIds, assetGroupIds }, () => this.assetSelection.clear()),
-      linkToLesson: (lessonId, assetIds, groupIds) =>
-        this.lessonEditor.linkItems(lessonId, assetIds, groupIds, () => this.assetSelection.clear()),
+      createLesson: (items) => this.lessonEditor.create(items, () => this.assetSelection.clear()),
+      linkToLesson: (lessonId, items) =>
+        this.lessonEditor.linkItems(lessonId, items, () => this.assetSelection.clear()),
       createGroup: (assetIds) => this.createAssetGroupFromAssets(assetIds),
       addToGroup: (groupId, assetIds) => this.addAssetsToGroup(groupId, assetIds),
     });

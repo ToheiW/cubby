@@ -3,6 +3,7 @@
   import type {
     AssetFilterKind,
     AssetLibraryItem,
+    AssetLibraryItemIds,
     AssetPickerInput,
     AssetPickerResult,
     NavSelection,
@@ -27,7 +28,7 @@
     selectionHint?: string;
     resolveAssetUrl: (relativePath: string) => string;
     onQueryPicker: (input: AssetPickerInput) => Promise<AssetPickerResult>;
-    onConfirm: (assetIds: string[], groupIds: string[]) => Promise<boolean>;
+    onConfirm: (items: AssetLibraryItemIds) => Promise<boolean>;
     onClose: () => void;
   }
 
@@ -190,7 +191,10 @@
     }
     isSubmitting = true;
     try {
-      const ok = await onConfirm([...selectedAssetIds], [...selectedGroupIds]);
+      const ok = await onConfirm({
+        assetIds: [...selectedAssetIds],
+        assetGroupIds: [...selectedGroupIds],
+      });
       if (ok) {
         onClose();
       }

@@ -340,7 +340,7 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     isContextBoosted: (ctx) => isTimetableView(ctx),
     execute: async (ctx) => {
       ctx.vaultStore.inspector.close();
-      if (ctx.vaultStore.navSelection.kind !== 'timetable' || ctx.vaultStore.lessonEditor.activeLesson) {
+      if (!isTimetableView(ctx)) {
         await ctx.vaultStore.selectNav({ kind: 'timetable' });
       }
       await ctx.vaultStore.timetable.goToToday();
@@ -356,7 +356,7 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     isContextBoosted: (ctx) => isTimetableView(ctx),
     execute: async (ctx) => {
       ctx.vaultStore.inspector.close();
-      if (ctx.vaultStore.navSelection.kind !== 'timetable' || ctx.vaultStore.lessonEditor.activeLesson) {
+      if (!isTimetableView(ctx)) {
         const nextWeek = shiftWeekStartDate(getCurrentWeekStartDate(), 1);
         await ctx.vaultStore.openTimetableForDate(nextWeek);
       } else {
@@ -374,7 +374,7 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     isContextBoosted: (ctx) => isTimetableView(ctx),
     execute: async (ctx) => {
       ctx.vaultStore.inspector.close();
-      if (ctx.vaultStore.navSelection.kind !== 'timetable' || ctx.vaultStore.lessonEditor.activeLesson) {
+      if (!isTimetableView(ctx)) {
         const prevWeek = shiftWeekStartDate(getCurrentWeekStartDate(), -1);
         await ctx.vaultStore.openTimetableForDate(prevWeek);
       } else {
@@ -630,7 +630,7 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     hintShortcutDisplay: ['P'],
     execute: async (ctx) => {
       ctx.vaultStore.inspector.close();
-      if (ctx.vaultStore.navSelection.kind !== 'timetable' || ctx.vaultStore.lessonEditor.activeLesson) {
+      if (!isTimetableView(ctx)) {
         await ctx.vaultStore.selectNav({ kind: 'timetable' });
       }
       ctx.vaultStore.timetable.openPrepDrawer();
@@ -656,7 +656,7 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
       ),
     execute: async (ctx) => {
       ctx.vaultStore.inspector.close();
-      if (ctx.vaultStore.navSelection.kind !== 'timetable' || ctx.vaultStore.lessonEditor.activeLesson) {
+      if (!isTimetableView(ctx)) {
         await ctx.vaultStore.selectNav({ kind: 'timetable' });
       }
       await ctx.vaultStore.timetable.exportWeekBundle();
@@ -691,7 +691,7 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     aliases: ['template', 'default schedule', 'time rows', 'slots'],
     execute: async (ctx) => {
       ctx.vaultStore.inspector.close();
-      if (ctx.vaultStore.navSelection.kind !== 'timetable' || ctx.vaultStore.lessonEditor.activeLesson) {
+      if (!isTimetableView(ctx)) {
         await ctx.vaultStore.selectNav({ kind: 'timetable' });
       }
       ctx.vaultStore.timetable.openScheduleModal();

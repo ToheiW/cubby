@@ -1,6 +1,6 @@
 import type { VaultClient } from '$lib/adapter/vaultClient';
 import { formatError, reorderByIds } from '$lib/store/storeUtils';
-import type { LessonDetail, PropItem, UpdateLessonInput } from '$lib/types';
+import type { AssetLibraryItemIds, LessonDetail, PropItem, UpdateLessonInput } from '$lib/types';
 
 interface LessonEditorDeps {
   vault: VaultClient;
@@ -32,19 +32,19 @@ export class LessonEditor {
       this.close();
       return;
     }
+    if (lesson.id !== this.activeLesson?.id) {
+      this.clearSaveError();
+      this.isSaving = false;
+    }
     this.activeLesson = lesson;
   }
 
   async open(id: string): Promise<LessonDetail | null> {
     this.deps.setError(null);
-    this.clearSaveError();
     if (!this.deps.hasActiveVault()) {
       return null;
     }
     const generation = this.deps.getVaultGeneration();
-    if (this.requestedId !== id) {
-      this.isSaving = false;
-    }
     this.requestedId = id;
     try {
       await this.deps.syncSnapshot();
@@ -97,7 +97,9 @@ export class LessonEditor {
     const generation = this.deps.getVaultGeneration();
     // A debounced edit can flush after navigation. Its feedback belongs to the edited Lesson.
     const isCurrent = () =>
-      this.requestedId === lessonId && this.deps.getVaultGeneration() === generation;
+      lessonId !== undefined &&
+      this.activeLesson?.id === lessonId &&
+      this.deps.getVaultGeneration() === generation;
     if (isCurrent()) {
       this.clearSaveError();
       this.isSaving = true;
@@ -232,27 +234,27 @@ export class LessonEditor {
   private async runMutation<T, F>(
     action: () => Promise<T>,
     fallback: F,
-    onSuccess?: (result: T) => void
+    onCurrentVaultSuccess?: (result: T) => void
   ): Promise<T | F> {
     const generation = this.deps.getVaultGeneration();
     this.deps.setError(null);
     try {
       const result = await action();
-      if (generation === this.deps.getVaultGeneration()) {
-        onSuccess?.(result);
-        await this.deps.syncSnapshot();
+      // Only creation and selection actions commit local state tied to the original Vault.
+      if (onCurrentVaultSuccess && generation !== this.deps.getVaultGeneration()) {
+        return result;
       }
+      onCurrentVaultSuccess?.(result);
+      await this.deps.syncSnapshot();
       return result;
     } catch (err) {
-      if (generation === this.deps.getVaultGeneration()) {
-        this.deps.setError(formatError(err));
-      }
+      this.deps.setError(formatError(err));
       return fallback;
     }
   }
 
   create(
-    items?: { assetIds: string[]; assetGroupIds: string[] },
+    items?: AssetLibraryItemIds,
     onCreated?: () => void
   ): Promise<LessonDetail | null> {
     this.clearSaveError();
@@ -296,11 +298,10 @@ export class LessonEditor {
 
   async linkItems(
     lessonId: string,
-    assetIds: string[],
-    groupIds: string[] = [],
+    { assetIds, assetGroupIds }: AssetLibraryItemIds,
     onLinked?: () => void
   ): Promise<LessonDetail | null> {
-    if (assetIds.length === 0 && groupIds.length === 0) {
+    if (assetIds.length === 0 && assetGroupIds.length === 0) {
       return this.activeLesson?.id === lessonId ? this.activeLesson : null;
     }
     return this.runMutation(
@@ -309,8 +310,12 @@ export class LessonEditor {
         if (assetIds.length > 0) {
           updated = await this.deps.vault.mutate({ op: 'linkAssetsToLesson', lessonId, assetIds });
         }
-        if (groupIds.length > 0) {
-          updated = await this.deps.vault.mutate({ op: 'linkAssetGroupsToLesson', lessonId, groupIds });
+        if (assetGroupIds.length > 0) {
+          updated = await this.deps.vault.mutate({
+            op: 'linkAssetGroupsToLesson',
+            lessonId,
+            groupIds: assetGroupIds,
+          });
         }
         return updated;
       },
