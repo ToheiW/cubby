@@ -1769,6 +1769,72 @@ describe('VaultStore', () => {
     expect(fs.existsSync(pdfVaultPath)).toBe(false);
   });
 
+  it('retains hidden Assets and Groups across filters and clears both on Vault switch', async () => {
+    const ctx = await createTestVault({
+      seed: { textAssets: [{ key: 'notes', title: 'Teacher notes' }] },
+    });
+    const other = await createSecondaryVault(ctx, 'OtherVault');
+    const group = await ctx.vault.mutate({ op: 'createAssetGroup', input: { title: 'Songs' } });
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
+    await store.initialize();
+
+    const selection = store.assetSelection;
+    selection.toggleAsset(ctx.assets.notes.id);
+    expect(selection.canAddToGroup).toBe(true);
+    await store.setSearchQuery('Songs');
+    selection.toggleGroup(group.id);
+    await store.setSearchQuery('No matches');
+    expect(store.assetLibraryItems).toEqual([]);
+    expect(selection.assetIds).toEqual([ctx.assets.notes.id]);
+    expect(selection.groupIds).toEqual([group.id]);
+    expect(selection.canAddToGroup).toBe(false);
+    expect(selection.count).toBe(2);
+
+    ctx.shell.queueFolderResponse(other.path);
+    await store.openExistingVault();
+    expect(selection.count).toBe(0);
+  });
+
+  it('removes only the affected selections when grouping, ungrouping and deleting', async () => {
+    const ctx = await createTestVault({
+      seed: {
+        textAssets: [
+          { key: 'song', title: 'Song' },
+          { key: 'game', title: 'Game' },
+          { key: 'notes', title: 'Notes' },
+        ],
+      },
+    });
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
+    await store.initialize();
+    const selection = store.assetSelection;
+    const { song, game, notes } = ctx.assets;
+
+    selection.toggleAsset(song.id);
+    selection.toggleAsset(game.id);
+    expect(selection.canGroup).toBe(true);
+    const created = await selection.createGroup();
+    expect(store.inspector.group?.id).toBe(created!.id);
+    expect(selection.count).toBe(0);
+
+    selection.toggleGroup(created!.id);
+    selection.toggleAsset(notes.id);
+    expect(selection.canGroup).toBe(false);
+    await store.ungroupAssetGroup(created!.id);
+    expect(selection.groupIds).toEqual([]);
+    expect(selection.assetIds).toEqual([notes.id]);
+
+    selection.toggleAsset(song.id);
+    const dragged = await store.createAssetGroupFromAssets([song.id, game.id]);
+    expect(selection.assetIds).toEqual([notes.id]);
+    selection.toggleGroup(dragged!.id);
+    await store.deleteAsset(notes.id);
+    expect(selection.assetIds).toEqual([]);
+    expect(selection.groupIds).toEqual([dragged!.id]);
+    await store.deleteAssetGroup(dragged!.id, false);
+    expect(selection.count).toBe(0);
+  });
+
   it('persists Asset selection across filters, creates Lessons with inherited Themes & Tag union, links idempotently with Bundle refresh, and runs atomic bulk Tag/Theme updates', async () => {
     const ctx = await createTestVault({
       vaultName: 'BulkVault',
@@ -1812,7 +1878,8 @@ describe('VaultStore', () => {
     });
     const otherVaultInfo = await createSecondaryVault(ctx, 'OtherVault');
 
-    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
+    const control = wrapVaultSnapshotControl(ctx.vault);
+    const store = createVaultStore({ vault: control.vault, shell: ctx.shell });
     await store.initialize();
 
     const sheetId = ctx.assets.sheet.id;
@@ -1820,7 +1887,7 @@ describe('VaultStore', () => {
     const craftId = ctx.assets.craft.id;
     const existingLessonId = ctx.lessons.existing.id;
 
-    // Queue existing Lesson into Bundle so we can verify Bundle estimate refresh on linkSelectedAssetsToLesson
+    // Queue existing Lesson into Bundle so we can verify Bundle estimate refresh on linking
     const existingSummary = store.lessons.find((l) => l.id === existingLessonId)!;
     await store.bundle.toggleLesson(existingSummary);
     const initialBundleBytes = store.bundle.estimate.totalBytes;
@@ -1833,16 +1900,16 @@ describe('VaultStore', () => {
     const gameTagId = store.scopedAssetTags.find((t) => t.name === 'Game')!.id;
 
     await store.toggleAssetFilterTag(worksheetTagId);
-    store.toggleAssetSelection(sheetId);
-    expect(store.selectedAssetIds).toEqual([sheetId]);
+    store.assetSelection.toggleAsset(sheetId);
+    expect(store.assetSelection.assetIds).toEqual([sheetId]);
 
     // Switch Tag filter to #Game -> sheet disappears from view, but remains selected
     await store.toggleAssetFilterTag(worksheetTagId);
     await store.toggleAssetFilterTag(gameTagId);
     expect(store.assets.map((a) => a.id)).toEqual([gameId]);
-    expect(store.selectedAssetIds).toEqual([sheetId]);
-    store.toggleAssetSelection(gameId);
-    expect(store.selectedAssetIds).toEqual([sheetId, gameId]);
+    expect(store.assetSelection.assetIds).toEqual([sheetId]);
+    store.assetSelection.toggleAsset(gameId);
+    expect(store.assetSelection.assetIds).toEqual([sheetId, gameId]);
 
     // Switch kind & Unused & search filters -> selection still persists
     await store.clearAssetFilters();
@@ -1850,13 +1917,15 @@ describe('VaultStore', () => {
     await store.toggleAssetUnusedOnly();
     await store.setSearchQuery('star');
     expect(store.assets.map((a) => a.id)).toEqual([craftId]);
-    store.toggleAssetSelection(craftId);
-    expect(store.selectedAssetIds).toEqual([sheetId, gameId, craftId]);
+    store.assetSelection.toggleAsset(craftId);
+    expect(store.assetSelection.assetIds).toEqual([sheetId, gameId, craftId]);
 
     // Atomic bulk Tag + Theme update fires ONE single bulkUpdateAssetMetadata mutation in real SQLite
     const mutateSpy = vi.spyOn(ctx.vault, 'mutate');
-    const bulkOk = await store.bulkAddAssetMetadata(['Preschool'], [ctx.themes.winter.id]);
-    expect(bulkOk).toBe(true);
+    const metadata = store.assetSelection.addMetadata(['Preschool'], [ctx.themes.winter.id]);
+    expect(store.assetSelection.isBusy).toBe(true);
+    expect(await metadata).toBe(true);
+    expect(store.assetSelection.isBusy).toBe(false);
     expect(mutateSpy).toHaveBeenCalledTimes(1);
     expect(mutateSpy).toHaveBeenCalledWith({
       op: 'bulkUpdateAssetMetadata',
@@ -1866,7 +1935,7 @@ describe('VaultStore', () => {
         themeIds: [ctx.themes.winter.id],
       },
     });
-    expect(store.selectedAssetIds).toEqual([sheetId, gameId, craftId]);
+    expect(store.assetSelection.assetIds).toEqual([sheetId, gameId, craftId]);
     await store.clearSearch();
     await store.clearAssetFilters();
     for (const asset of store.assets) {
@@ -1876,7 +1945,7 @@ describe('VaultStore', () => {
 
     // Atomic rollback in real SQLite: invalid Theme ID fails whole transaction with zero partial Tags persisted
     mutateSpy.mockClear();
-    const bulkRollback = await store.bulkAddAssetMetadata(
+    const bulkRollback = await store.assetSelection.addMetadata(
       ['RollbackOnlyTag'],
       ['nonexistent-theme-id']
     );
@@ -1888,13 +1957,15 @@ describe('VaultStore', () => {
     store.clearError();
 
     // Create Lesson from selected Assets inside Christmas Theme
-    const created = await store.createLessonFromSelectedAssets();
+    control.queryOps.length = 0;
+    const created = await store.assetSelection.createLesson();
+    expect(control.queryOps).toEqual(['getVaultSnapshot']);
     expect(created).not.toBeNull();
     expect(created?.themeIds).toEqual([ctx.themes.christmas.id]);
     expect(created?.assets.map((a) => a.id)).toEqual([sheetId, gameId, craftId]);
     expect(created?.coverAsset?.id).toBe(sheetId);
     expect(created?.tags.map((t) => t.name)).toEqual(['Craft', 'Game', 'Preschool', 'Worksheet']);
-    expect(store.selectedAssetIds).toEqual([]);
+    expect(store.assetSelection.assetIds).toEqual([]);
     expect(store.lessonEditor.activeLesson?.id).toBe(created?.id);
     expect(store.activeVault?.lessonCount).toBe(2);
 
@@ -1902,33 +1973,35 @@ describe('VaultStore', () => {
     store.lessonEditor.close();
     await store.selectNav({ kind: 'all' });
     await store.setActiveTab('assets');
-    store.toggleAssetSelection(gameId);
-    store.toggleAssetSelection(craftId);
-    const sharedLesson = await store.createLessonFromSelectedAssets();
+    store.assetSelection.toggleAsset(gameId);
+    store.assetSelection.toggleAsset(craftId);
+    const sharedLesson = await store.assetSelection.createLesson();
     expect(sharedLesson?.themeIds).toEqual([ctx.themes.christmas.id, ctx.themes.winter.id]);
-    expect(store.selectedAssetIds).toEqual([]);
+    expect(store.assetSelection.assetIds).toEqual([]);
 
     // Link selected Assets idempotently to existing (already has sheet, adds craft 80KB)
     store.lessonEditor.close();
     await store.setActiveTab('assets');
-    store.toggleAssetSelection(sheetId);
-    store.toggleAssetSelection(craftId);
-    const linked = await store.linkSelectedAssetsToLesson(existingLessonId);
+    store.assetSelection.toggleAsset(sheetId);
+    store.assetSelection.toggleAsset(craftId);
+    control.queryOps.length = 0;
+    const linked = await store.assetSelection.linkToLesson(existingLessonId);
+    expect(control.queryOps).toEqual(['getVaultSnapshot']);
     expect(linked).not.toBeNull();
     expect(linked?.assets.map((a) => a.id)).toEqual([sheetId, craftId]);
-    expect(store.selectedAssetIds).toEqual([]);
+    expect(store.assetSelection.assetIds).toEqual([]);
     expect(store.bundle.estimate.totalBytes).toBeGreaterThan(initialBundleBytes);
 
     // Explicit clear & Vault switch clear selection
-    store.toggleAssetSelection(gameId);
-    expect(store.selectedAssetIds).toEqual([gameId]);
-    store.clearSelectedAssets();
-    expect(store.selectedAssetIds).toEqual([]);
+    store.assetSelection.toggleAsset(gameId);
+    expect(store.assetSelection.assetIds).toEqual([gameId]);
+    store.assetSelection.clear();
+    expect(store.assetSelection.assetIds).toEqual([]);
 
-    store.toggleAssetSelection(gameId);
+    store.assetSelection.toggleAsset(gameId);
     ctx.shell.queueFolderResponse(otherVaultInfo.path);
     await store.openExistingVault();
-    expect(store.selectedAssetIds).toEqual([]);
+    expect(store.assetSelection.assetIds).toEqual([]);
   });
 
   it('refreshes scopedAssetTags on setAssetThemes and refreshes bundleEstimate on updateAsset', async () => {
@@ -2094,8 +2167,8 @@ describe('VaultStore', () => {
     expect(store.activeVault?.lessonCount).toBe(1);
 
     await store.setActiveTab('assets');
-    store.toggleAssetSelection(ctx.assets.abacus.id);
-    const fromAssets = await store.createLessonFromSelectedAssets();
+    store.assetSelection.toggleAsset(ctx.assets.abacus.id);
+    const fromAssets = await store.assetSelection.createLesson();
     expect(fromAssets).not.toBeNull();
     expect(store.activeVault?.lessonCount).toBe(2);
 
@@ -2152,9 +2225,9 @@ describe('VaultStore', () => {
     await store.lessonEditor.unlinkAsset(ctx.lessons.l1.id, ctx.assets.guide.id);
     expect(store.inspector.lessons.map((l) => l.id)).toEqual([ctx.lessons.l2.id]);
 
-    // 3. bulkAddAssetMetadata refreshes inspector asset metadata even while filtered out
-    store.toggleAssetSelection(ctx.assets.guide.id);
-    await store.bulkAddAssetMetadata(['FieldTrip'], []);
+    // 3. Bulk metadata updates refresh inspector asset metadata even while filtered out
+    store.assetSelection.toggleAsset(ctx.assets.guide.id);
+    await store.assetSelection.addMetadata(['FieldTrip'], []);
     expect(store.inspector.asset?.tags.map((t) => t.name)).toContain('FieldTrip');
 
     // 4. deleteLesson refreshes inspector lessons even while filtered out
@@ -2239,7 +2312,7 @@ describe('VaultStore', () => {
     await store.setActiveTab('lessons');
     await store.setAssetFilterKind('text');
     await store.setSearchQuery('Beat');
-    store.toggleAssetSelection(ctx.assets.a1.id);
+    store.assetSelection.toggleAsset(ctx.assets.a1.id);
     await store.inspector.open(store.assets[0]);
     await store.bundle.toggleLesson(store.lessons[0]);
     expect(store.bundle.items).toHaveLength(1);
@@ -2256,7 +2329,7 @@ describe('VaultStore', () => {
     expect(store.activeTab).toBe('assets');
     expect(store.searchQuery).toBe('');
     expect(store.assetFilterKind).toBeNull();
-    expect(store.selectedAssetIds).toEqual([]);
+    expect(store.assetSelection.assetIds).toEqual([]);
     expect(store.inspector.asset).toBeNull();
     expect(store.bundle.items).toEqual([]);
 

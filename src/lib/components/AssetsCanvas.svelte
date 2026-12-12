@@ -3,6 +3,7 @@
   import {
     useAssetImport,
     useAssetInspector,
+    useAssetSelection,
     useVaultStore,
   } from '$lib/context/appContext';
   import { useShellModals } from '$lib/context/shellModals';
@@ -24,6 +25,7 @@
 
   const vaultStore = useVaultStore();
   const assetImport = useAssetImport();
+  const selection = useAssetSelection();
   const inspector = useAssetInspector();
   const shellModals = useShellModals();
 
@@ -48,9 +50,6 @@
     isAssetScopedFilter(vaultStore.navSelection, vaultStore.hasActiveAssetFilters)
   );
   const activeScopeLabel = $derived(getActiveScopeLabel(vaultStore, 'assets'));
-  const totalSelectedCount = $derived(
-    vaultStore.selectedAssetIds.length + vaultStore.selectedAssetGroupIds.length
-  );
 
   function openNewTextAsset() {
     const initialThemeIds =
@@ -73,7 +72,7 @@
   }
 
   async function handleAddToExistingGroup(groupId: string) {
-    const updated = await vaultStore.addSelectedAssetsToGroup(groupId);
+    const updated = await selection.addToGroup(groupId);
     if (updated) {
       addToGroupModalOpen = false;
     }
@@ -85,14 +84,14 @@
   }
 
   async function handleLinkToExistingLesson(lessonId: string) {
-    const updated = await vaultStore.linkSelectedAssetsToLesson(lessonId);
+    const updated = await selection.linkToLesson(lessonId);
     if (updated) {
       addToLessonModalOpen = false;
     }
   }
 
   async function handleBulkAddMetadata(tagNames: string[], themeIds: string[]) {
-    const ok = await vaultStore.bulkAddAssetMetadata(tagNames, themeIds);
+    const ok = await selection.addMetadata(tagNames, themeIds);
     if (ok) {
       bulkMetaModalOpen = false;
     }
@@ -157,10 +156,10 @@
       items={vaultStore.assetLibraryItems}
       themes={vaultStore.themes}
       activeTagIds={vaultStore.assetFilterTagIds}
-      selectedAssetIds={vaultStore.selectedAssetIds}
-      selectedGroupIds={vaultStore.selectedAssetGroupIds}
-      onToggleAssetSelection={(assetId) => vaultStore.toggleAssetSelection(assetId)}
-      onToggleGroupSelection={(groupId) => vaultStore.toggleAssetGroupSelection(groupId)}
+      selectedAssetIds={selection.assetIds}
+      selectedGroupIds={selection.groupIds}
+      onToggleAssetSelection={(assetId) => selection.toggleAsset(assetId)}
+      onToggleGroupSelection={(groupId) => selection.toggleGroup(groupId)}
       onSelectTag={(tagId) => void vaultStore.toggleAssetFilterTag(tagId)}
       resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
       onInspectAsset={(asset) => void inspector.open(asset)}
@@ -176,10 +175,10 @@
       items={vaultStore.assetLibraryItems}
       themes={vaultStore.themes}
       activeTagIds={vaultStore.assetFilterTagIds}
-      selectedAssetIds={vaultStore.selectedAssetIds}
-      selectedGroupIds={vaultStore.selectedAssetGroupIds}
-      onToggleAssetSelection={(assetId) => vaultStore.toggleAssetSelection(assetId)}
-      onToggleGroupSelection={(groupId) => vaultStore.toggleAssetGroupSelection(groupId)}
+      selectedAssetIds={selection.assetIds}
+      selectedGroupIds={selection.groupIds}
+      onToggleAssetSelection={(assetId) => selection.toggleAsset(assetId)}
+      onToggleGroupSelection={(groupId) => selection.toggleGroup(groupId)}
       onSelectTag={(tagId) => void vaultStore.toggleAssetFilterTag(tagId)}
       resolveAssetUrl={(relativePath) => vaultStore.resolveAssetUrl(relativePath)}
       onInspectAsset={(asset) => void inspector.open(asset)}
@@ -298,49 +297,48 @@
 {/if}
 
 <AssetSelectionBar
-  selectedCount={totalSelectedCount}
-  selectedGroupCount={vaultStore.selectedAssetGroupIds.length}
-  canGroup={vaultStore.selectedAssetIds.length >= 2 && vaultStore.selectedAssetGroupIds.length === 0}
-  canAddToGroup={vaultStore.selectedAssetIds.length >= 1 &&
-    vaultStore.selectedAssetGroupIds.length === 0}
-  isBusy={vaultStore.isRunningBulkAction}
-  onCreateGroup={() => void vaultStore.createAssetGroupFromSelected()}
+  selectedCount={selection.count}
+  selectedGroupCount={selection.groupIds.length}
+  canGroup={selection.canGroup}
+  canAddToGroup={selection.canAddToGroup}
+  isBusy={selection.isBusy}
+  onCreateGroup={() => void selection.createGroup()}
   onOpenAddToGroup={() => void openAddToGroupModal()}
-  onCreateLesson={() => void vaultStore.createLessonFromSelectedAssets()}
+  onCreateLesson={() => void selection.createLesson()}
   onOpenAddToLesson={() => void openAddToLessonModal()}
   onOpenBulkMeta={() => (bulkMetaModalOpen = true)}
-  onClearSelection={() => vaultStore.clearSelectedAssets()}
+  onClearSelection={() => selection.clear()}
 />
 
-{#if addToGroupModalOpen && vaultStore.selectedAssetIds.length > 0}
+{#if addToGroupModalOpen && selection.assetIds.length > 0}
   <AddToGroupModal
-    selectedCount={vaultStore.selectedAssetIds.length}
+    selectedCount={selection.assetIds.length}
     groups={pickerGroups}
     themes={vaultStore.themes}
-    isSubmitting={vaultStore.isRunningBulkAction}
+    isSubmitting={selection.isBusy}
     onSelectGroup={handleAddToExistingGroup}
     onClose={() => (addToGroupModalOpen = false)}
   />
 {/if}
 
-{#if addToLessonModalOpen && vaultStore.selectedAssetIds.length + vaultStore.selectedAssetGroupIds.length > 0}
+{#if addToLessonModalOpen && selection.count > 0}
   <AddToLessonModal
-    selectedCount={vaultStore.selectedAssetIds.length + vaultStore.selectedAssetGroupIds.length}
+    selectedCount={selection.count}
     lessons={pickerLessons}
     themes={vaultStore.themes}
-    isSubmitting={vaultStore.isRunningBulkAction}
+    isSubmitting={selection.isBusy}
     onSelectLesson={handleLinkToExistingLesson}
     onClose={() => (addToLessonModalOpen = false)}
   />
 {/if}
 
-{#if bulkMetaModalOpen && totalSelectedCount > 0}
+{#if bulkMetaModalOpen && selection.count > 0}
   <BulkAssetMetaModal
-    selectedCount={totalSelectedCount}
-    selectedGroupCount={vaultStore.selectedAssetGroupIds.length}
+    selectedCount={selection.count}
+    selectedGroupCount={selection.groupIds.length}
     allTags={vaultStore.tags}
     themes={vaultStore.themes}
-    isSubmitting={vaultStore.isRunningBulkAction}
+    isSubmitting={selection.isBusy}
     onApply={handleBulkAddMetadata}
     onClose={() => (bulkMetaModalOpen = false)}
   />
