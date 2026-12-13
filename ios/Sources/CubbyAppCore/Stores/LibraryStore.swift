@@ -41,6 +41,7 @@ public final class LibraryStore {
     private var client: CubbyClient
     private let defaultTodayOverride: String?
     private var loadGeneration: UInt64 = 0
+    private(set) var previewRevision: UInt64 = 0
     private var searchGeneration: UInt64 = 0
 
     public init(
@@ -147,6 +148,7 @@ public final class LibraryStore {
             let (loadedLibrary, loadedInbox) = try await (libraryFetch, inboxFetch)
             guard generation == loadGeneration else { return }
             libraryView = loadedLibrary
+            previewRevision &+= 1
             inboxView = loadedInbox
             if let selectedThemeId,
                !loadedLibrary.themes.contains(where: { $0.id == selectedThemeId })

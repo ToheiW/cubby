@@ -31,6 +31,7 @@ public struct LibraryTabView: View {
         #if os(iOS)
         .listStyle(.insetGrouped)
         #endif
+        .coordinateSpace(name: FileThumbnail.viewport)
         .navigationTitle("Library")
         .searchable(
             text: $store.searchQuery,
@@ -203,20 +204,40 @@ public struct LibraryTabView: View {
 
     private func libraryAssetRow(_ asset: MobileAssetSummary) -> some View {
         HStack(spacing: 10) {
+            if let path = asset.localFilePath, !asset.isMissing, asset.kind != .audio {
+                Button {
+                    environment.openAssetQuickAction(asset)
+                } label: {
+                    FileThumbnail(
+                        environment: environment, path: path,
+                        symbol: CubbyTheme.symbolName(for: asset.kind),
+                        size: CGSize(width: 56, height: 72)
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Preview \(asset.title)")
+            } else {
+                Image(systemName: asset.isMissing ? "exclamationmark.triangle" : CubbyTheme.symbolName(for: asset.kind))
+                    .foregroundStyle(CubbyTheme.emerald)
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
+            }
+
             Button {
                 environment.presentedAssetId = asset.id
             } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: CubbyTheme.symbolName(for: asset.kind))
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(CubbyTheme.emerald)
-                        .frame(width: 24)
-
                     VStack(alignment: .leading, spacing: 2) {
                         Text(asset.title)
                             .font(.body.weight(.medium))
                             .foregroundStyle(.primary)
                             .lineLimit(2)
+
+                        if asset.isMissing {
+                            Text("Missing file")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
 
                         HStack(spacing: 6) {
                             Text(CubbyTheme.kindLabel(for: asset.kind))
@@ -243,8 +264,10 @@ public struct LibraryTabView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Open details for \(asset.title)")
+            .accessibilityValue(asset.isMissing ? "Missing file" : CubbyTheme.kindLabel(for: asset.kind))
 
-            if asset.kind == .audio {
+            if asset.kind == .audio, !asset.isMissing, asset.localFilePath != nil {
                 let isPlaying = environment.audioPlayerStore.isPlaying(assetId: asset.id)
                 Button {
                     CubbyTheme.triggerLightImpactHaptic()
@@ -257,16 +280,6 @@ public struct LibraryTabView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(isPlaying ? "Pause \(asset.title)" : "Play \(asset.title)")
-            } else if asset.localFilePath != nil && !asset.isMissing {
-                Button {
-                    environment.openAssetQuickAction(asset)
-                } label: {
-                    Image(systemName: "eye")
-                        .foregroundStyle(CubbyTheme.emerald)
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Preview \(asset.title)")
             }
         }
     }

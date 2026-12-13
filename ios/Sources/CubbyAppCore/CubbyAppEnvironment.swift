@@ -43,6 +43,7 @@ public final class CubbyAppEnvironment {
     // Always-available media & preview coordinators
     public let audioPlayerStore: AudioPlayerStore
     public let quickLookStore: QuickLookPreviewStore
+    let thumbnailService: ThumbnailService
     public let printersSettingsStore: PrintersSettingsStore
 
     // Root navigation & sheet state
@@ -86,6 +87,7 @@ public final class CubbyAppEnvironment {
         geminiTransport: any GeminiTransport = URLSessionGeminiTransport(),
         pdfRenderer: any PdfRendererPort = WebKitA4PdfRenderer(),
         audioPlayback: any AudioPlaybackPort = AVAudioPlaybackAdapter(),
+        thumbnailRenderer: any ThumbnailRendererPort = NativeThumbnailRenderer(),
         printPort: (any MobilePrintPort)? = nil,
         todayOverride: String? = nil
     ) {
@@ -108,6 +110,7 @@ public final class CubbyAppEnvironment {
         self.officePdfCacheStore = OfficePdfCacheStore(storage: vaultStorage)
         self.audioPlayerStore = AudioPlayerStore(adapter: audioPlayback)
         self.quickLookStore = QuickLookPreviewStore()
+        self.thumbnailService = ThumbnailService(renderer: thumbnailRenderer)
         self.printersSettingsStore = PrintersSettingsStore(port: initialPort)
         self.todayOverride = todayOverride
     }
