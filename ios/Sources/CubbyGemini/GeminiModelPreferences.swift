@@ -5,7 +5,6 @@ nonisolated struct GeminiModelPreferences: Codable, Sendable {
     var byThread: [String: String] = [:]
     var nicknames: [String: String] = [:]
     var catalog: [String]?
-    var rejected: Set<String> = []
     var keyFingerprint: Data?
 
     func title(for id: String) -> String {

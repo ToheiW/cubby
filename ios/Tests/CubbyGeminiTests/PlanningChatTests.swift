@@ -98,6 +98,7 @@ extension PlanningChatTests {
         let workspace = try await GeminiTestWorkspace.create(prefix: "replacement")
         defer { workspace.cleanup() }
         let transport = ScriptedGeminiTransport(turns: [
+            .fail(.httpStatus(404, "Gateway not found")),
             .fail(.httpStatus(404, "Model not found")), .events([.textDelta("OK")])
         ])
         let store = GeminiStore(
@@ -110,16 +111,79 @@ extension PlanningChatTests {
         #expect(!store.modelUnavailable)
         store.draftText = "Keep me"
         await store.sendDraft()
+        #expect(!store.modelUnavailable)
+        await store.retryLastTurn()
         #expect(store.modelUnavailable)
         transport.models = ["gemini-4-neon"]
         await store.refreshModels()
         await store.sendDraft()
         #expect(store.draftText == "Keep me")
-        #expect(transport.recordedRequests.count == 1)
+        #expect(transport.recordedRequests.count == 2)
         await store.selectModel("gemini-4-neon")
         #expect(!store.modelUnavailable)
         await store.sendDraft()
         #expect(transport.recordedRequests.last?.model == "gemini-4-neon")
         #expect(store.messages.first?.text == "Keep me")
+        transport.models = ["gemini-4-hydrogen", "gemini-4-neon"]
+        await store.refreshModels()
+        #expect(store.availableModels.contains("gemini-4-hydrogen"))
+    }
+}
+
+extension PlanningChatTests {
+    @Test func updatingKeyKeepsRetrySeparateFromIdenticalNewText() async throws {
+        let workspace = try await GeminiTestWorkspace.create(prefix: "key-change")
+        defer { workspace.cleanup() }
+        let (stream, reply) = AsyncThrowingStream<GeminiStreamEvent, Error>.makeStream()
+        let transport = ScriptedGeminiTransport(turns: [.controlled(stream), .events([.textDelta("OK")])])
+        let store = GeminiStore(
+            client: workspace.client, transport: transport,
+            keychain: InMemoryGeminiKeychainStore(initialAPIKey: "old"),
+            pdfRenderer: StubA4PdfRenderer(), chatDatabase: workspace.chatDatabase
+        )
+        await store.load()
+        store.draftText = "Again"
+        let send = Task { await store.sendDraft() }
+        for _ in 0..<200 where transport.recordedRequests.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        store.draftText = "Again"
+        reply.finish(throwing: GeminiTransportError.unauthorized("Expired"))
+        await send.value
+        try store.saveAPIKey("new")
+        guard case .failed(let failure) = store.turnState, failure.isRetryable else {
+            Issue.record("The failed message needs a retry button after replacing the key.")
+            return
+        }
+        await store.retryLastTurn()
+        #expect(store.draftText == "Again")
+        #expect(transport.recordedRequests.last?.apiKey == "new")
+    }
+}
+
+extension PlanningChatTests {
+    @Test func stopBeforeFirstEventRestoresDraftAndRemovesProvisionalChat() async throws {
+        let workspace = try await GeminiTestWorkspace.create(prefix: "early-stop")
+        defer { workspace.cleanup() }
+        let (stream, reply) = AsyncThrowingStream<GeminiStreamEvent, Error>.makeStream()
+        let transport = ScriptedGeminiTransport(turns: [.controlled(stream)])
+        let store = GeminiStore(
+            client: workspace.client, transport: transport,
+            keychain: InMemoryGeminiKeychainStore(initialAPIKey: "test"),
+            pdfRenderer: StubA4PdfRenderer(), chatDatabase: workspace.chatDatabase
+        )
+        await store.load()
+        store.draftText = "Still needed"
+        let send = Task { await store.sendDraft() }
+        for _ in 0..<200 where transport.recordedRequests.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        store.cancelCurrentTurn()
+        reply.finish()
+        await send.value
+        #expect(store.draftText == "Still needed")
+        #expect(store.activeThreadId == nil)
+        #expect(store.messages.isEmpty)
+        #expect(try await workspace.chatDatabase.listThreads().isEmpty)
     }
 }

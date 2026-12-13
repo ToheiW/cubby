@@ -52,8 +52,14 @@ public final class GeminiStore {
     public private(set) var isLoaded: Bool = false
     public private(set) var lastRetryablePrompt: String?
 
-    public var draftText: String = ""
-    public var pendingAttachments: [ComposerImageAttachment] = []
+    private var provisionalTurn: (user: String, assistant: String, newThread: String?)?
+    private var restoredDraft = false
+    public var draftText: String = "" {
+        didSet { restoredDraft = false }
+    }
+    public var pendingAttachments: [ComposerImageAttachment] = [] {
+        didSet { restoredDraft = false }
+    }
     private let initialModel: String
     private var preferences = GeminiModelPreferences()
     public private(set) var refreshingModels = false
@@ -64,7 +70,7 @@ public final class GeminiStore {
     }
     public private(set) var modelKeyRevision = 0
     public var availableModels: [String] {
-        (preferences.catalog ?? [modelName]).filter { !preferences.rejected.contains($0) }
+        preferences.catalog ?? [modelName]
     }
     public var modelUnavailable: Bool { !availableModels.contains(modelName) }
     public var modelTitle: String { preferences.title(for: modelName) }
@@ -205,7 +211,7 @@ public final class GeminiStore {
         validateCatalogKey()
         hasConfiguredAPIKey = true
         if case .failed(let failure) = turnState, failure.isUnauthorized {
-            turnState = .idle
+            offerPendingRetry()
         }
     }
 
@@ -223,7 +229,6 @@ public final class GeminiStore {
         if preferences.keyFingerprint != fingerprint {
             refreshingModels = false
             modelKeyRevision += 1
-            preferences.rejected = []
             preferences.catalog = nil
             preferences.keyFingerprint = fingerprint
         }
@@ -238,7 +243,7 @@ public final class GeminiStore {
     }
 
     public func refreshModels() async {
-        guard let key = try? keychain.readGeminiAPIKey(), !key.isEmpty else { return }
+        guard !refreshingModels, let key = try? keychain.readGeminiAPIKey(), !key.isEmpty else { return }
         let revision = modelKeyRevision
         refreshingModels = true
         modelNotice = nil
@@ -249,7 +254,9 @@ public final class GeminiStore {
             preferences.catalog = ids
             await savePreferences()
         } catch {
-            if revision == modelKeyRevision && !Task.isCancelled { modelNotice = "Couldn’t refresh models. Check your connection and API key." }
+            if revision == modelKeyRevision && !Task.isCancelled {
+                modelNotice = "Couldn’t refresh models. Check your connection and API key."
+            }
         }
     }
 
@@ -262,14 +269,17 @@ public final class GeminiStore {
         await savePreferences()
     }
 
+    private func offerPendingRetry() {
+        if lastRetryablePrompt != nil {
+            turnState = .failed(GeminiFailure(message: "Ready to retry your previous message."))
+        } else {
+            turnState = .idle
+        }
+    }
+
     public func selectModel(_ id: String) async {
         guard canChangeModel, availableModels.contains(id) else { return }
-        if modelUnavailable, case .failed = turnState, lastRetryablePrompt != nil {
-            turnState = .failed(GeminiFailure(
-                message: "Ready to retry your previous message.", isOffline: false,
-                isRetryable: true, isUnauthorized: false
-            ))
-        }
+        if modelUnavailable, case .failed = turnState { offerPendingRetry() }
         preferences.lastSelected = id
         if let activeThreadId { preferences.byThread[activeThreadId] = id }
         await savePreferences()
@@ -378,7 +388,7 @@ public final class GeminiStore {
     public func sendDraft() async {
         let prompt = draftText
         let attachments = pendingAttachments
-        await sendPrompt(prompt, attachments: attachments)
+        await submit(prompt, attachments: attachments, clearComposer: true)
     }
 
     public func retryLastTurn() async {
@@ -414,12 +424,18 @@ public final class GeminiStore {
         }
 
         guard let prompt = lastRetryablePrompt else { return }
-        await sendPrompt(prompt, attachments: lastRetryAttachments)
+        await submit(prompt, attachments: lastRetryAttachments, clearComposer: restoredDraft)
     }
 
     public func sendPrompt(
         _ rawPrompt: String,
         attachments: [ComposerImageAttachment] = []
+    ) async {
+        await submit(rawPrompt, attachments: attachments, clearComposer: false)
+    }
+
+    private func submit(
+        _ rawPrompt: String, attachments: [ComposerImageAttachment], clearComposer: Bool
     ) async {
         let trimmedPrompt = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPrompt.isEmpty || !attachments.isEmpty else {
@@ -454,7 +470,7 @@ public final class GeminiStore {
         retryableLoopContext = nil
         lastRetryablePrompt = rawPrompt
         lastRetryAttachments = attachments
-        if draftText == rawPrompt && pendingAttachments == attachments {
+        if clearComposer {
             draftText = ""
             pendingAttachments = []
         }
@@ -475,6 +491,15 @@ public final class GeminiStore {
 
     /// Cooperatively cancels any in-flight Gemini stream or tool loop and restores idle state.
     public func cancelCurrentTurn() {
+        let stoppedBeforeReply = isBusy && lastRetryablePrompt != nil
+        if stoppedBeforeReply {
+            restorePendingDraft()
+            if let turn = provisionalTurn {
+                messages.removeAll { $0.id == turn.user || $0.id == turn.assistant }
+                if activeThreadId == turn.newThread { activeThreadId = nil }
+                provisionalTurn = nil
+            }
+        }
         turnGeneration &+= 1
         activeTask?.cancel()
         activeTask = nil
@@ -484,6 +509,14 @@ public final class GeminiStore {
             return
         }
         turnState = .idle
+        if stoppedBeforeReply && !restoredDraft { offerPendingRetry() }
+    }
+
+    private func restorePendingDraft() {
+        guard let prompt = lastRetryablePrompt, draftText.isEmpty, pendingAttachments.isEmpty else { return }
+        draftText = prompt
+        pendingAttachments = lastRetryAttachments
+        restoredDraft = true
     }
 
     /// Explicitly confirms a paused `destructiveHint == true` MCP tool call and resumes the turn.
@@ -561,12 +594,8 @@ public final class GeminiStore {
         defer {
             if isCurrentTurn(generation) {
                 activeTask = nil
-                if case .failed = turnState, let prompt = lastRetryablePrompt,
-                    draftText.isEmpty, pendingAttachments.isEmpty
-                {
-                    draftText = prompt
-                    pendingAttachments = lastRetryAttachments
-                }
+                provisionalTurn = nil
+                if case .failed = turnState { restorePendingDraft() }
             }
         }
 
@@ -659,6 +688,7 @@ public final class GeminiStore {
             createdAt: Date().addingTimeInterval(0.001)
         )
 
+        provisionalTurn = (userMessage.id, assistantMessage.id, createdNewThread ? threadId : nil)
         messages.append(userMessage)
         messages.append(assistantMessage)
 
@@ -725,6 +755,14 @@ public final class GeminiStore {
         )
     }
 
+    private func commitUserMessage(_ message: GeminiChatMessage, createdNewThread: Bool) async {
+        provisionalTurn = nil
+        lastRetryablePrompt = nil
+        lastRetryAttachments = []
+        if createdNewThread { await savePreferences() }
+        try? await chatDatabase.upsertMessage(message)
+    }
+
     private func runToolLoop(
         generation: UInt64,
         threadId: String,
@@ -777,13 +815,9 @@ public final class GeminiStore {
                     receivedAnyEvent = true
 
                     if !hasPersistedUserMessage, let userMessage {
-                        // First successful event arrived: commit the user message.
-                        if createdNewThread { await savePreferences() }
-                        try? await chatDatabase.upsertMessage(userMessage)
-                        guard isCurrentTurn(generation) else { throw CancellationError() }
                         hasPersistedUserMessage = true
-                        lastRetryablePrompt = nil
-                        lastRetryAttachments = []
+                        await commitUserMessage(userMessage, createdNewThread: createdNewThread)
+                        guard isCurrentTurn(generation) else { return }
                     }
 
                     switch event {
@@ -796,6 +830,7 @@ public final class GeminiStore {
                         break
                     }
                 }
+                try Task.checkCancellation()
             } catch is CancellationError {
                 await finalizeCancelledTurn(
                     generation: generation,
@@ -817,9 +852,11 @@ public final class GeminiStore {
             } catch {
                 guard isCurrentTurn(generation) else { return }
                 if case GeminiTransportError.httpStatus(let code, let message) = error,
-                    code == 404 || (code == 400 && message.localizedCaseInsensitiveContains("function calling is not supported"))
+                    (code == 404 && (message.localizedCaseInsensitiveContains(request.model)
+                        || message.localizedCaseInsensitiveContains("model not found")))
+                    || (code == 400 && message.localizedCaseInsensitiveContains("function calling is not supported"))
                 {
-                    preferences.rejected.insert(request.model)
+                    preferences.catalog = availableModels.filter { $0 != request.model }
                     await savePreferences()
                     guard isCurrentTurn(generation) else { return }
                 }
@@ -873,6 +910,10 @@ public final class GeminiStore {
                 }
 
                 guard isCurrentTurn(generation) else { return }
+                if lastRetryablePrompt != nil && !failure.isUnauthorized && !failure.isRetryable {
+                    failure = GeminiFailure(message: failure.message, isOffline: failure.isOffline,
+                                            isRetryable: true, isUnauthorized: false)
+                }
                 turnState = .failed(failure)
                 return
             }
@@ -880,12 +921,9 @@ public final class GeminiStore {
             guard isCurrentTurn(generation) else { return }
 
             if !hasPersistedUserMessage, let userMessage {
-                if createdNewThread { await savePreferences() }
-                try? await chatDatabase.upsertMessage(userMessage)
-                guard isCurrentTurn(generation) else { return }
                 hasPersistedUserMessage = true
-                lastRetryablePrompt = nil
-                lastRetryAttachments = []
+                await commitUserMessage(userMessage, createdNewThread: createdNewThread)
+                guard isCurrentTurn(generation) else { return }
             }
 
             // If no function calls were requested, the assistant turn is complete!
