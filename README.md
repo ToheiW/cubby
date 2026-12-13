@@ -1,31 +1,26 @@
 # Cubby
 
-**A calm, offline-first macOS workspace for teachers to organize reusable lessons, plan weekly timetables, track physical prep, and print or export classroom-ready bundles.**
+**Plan your teaching week on Mac and take it into class on iPhone.**
 
-No cloud accounts, no subscriptions, and no lock-in — your entire teaching library lives in one portable **Vault** folder on your Mac (or iCloud Drive) that stays readable in Finder forever.
+Cubby keeps lessons, files, and classroom prep together in a local **Vault**. Build a week from reusable materials, print the worksheets, then open the day's plan on your phone. Once synced, your materials are available offline without a Cubby account.
+
+[Install on Mac](#installing-on-macos) · [Set up iPhone](#setting-up-iphone) · [Explore the iPhone app](#cubby-on-iphone)
 
 ![Cubby Weekly Timetable](docs/screenshots/timetable.png)
 
 ---
 
-## Why Cubby?
+## From Inbox to classroom
 
-Weekly lesson prep usually means hunting through nested folders for last year's flashcards, remembering which worksheet needs laminating, checking when the school performance interrupts your week, and manually zipping files so they open cleanly on a school computer.
+1. **Collect materials.** Drop a worksheet, slide deck, image, or audio clip onto the Mac Dock icon. File it from the Inbox when you have time.
+2. **Plan the week.** Start with your Schedule Template. Move a lesson around a school event or add a day off without changing future weeks.
+3. **Prepare the room.** Batch-print worksheets with saved Print Profiles. Track what needs cutting or laminating and mark reusable sets as **Already Made**.
+4. **Take the plan with you.** Sync to iPhone or export a Windows-friendly ZIP with a weekly overview and a printable checklist of physical Props. Check the bundle size before sending it over WeChat.
 
-Cubby brings those pieces together in one fast, local desktop app built for real classroom routines:
-
-- **Capture without friction:** Drop PDFs, PowerPoints, Word docs, images, or audio clips onto the Cubby Dock icon or into the **Inbox**, then file them when you have a minute.
-- **Organize once, reuse for years:** Group reusable **Assets**, **Asset Groups**, **Lessons**, and physical **Props** under **Themes** and **Tags** so everything carries cleanly from school year to school year.
-- **Plan real school weeks:** Build a steady **Schedule Template**, then adapt any **Timetable Week** for holidays, Days Off, extra days, and one-off tweaks without breaking your default schedule.
-- **Track physical prep & print in batches:** Track *Print*, *Laminate*, and *Cut* **Prep Steps** per week, mark durable laminated sets as **Already Made**, and batch-print straight to your school copier using reusable **Print Profiles**.
-- **Send clean Bundles over WeChat:** Export any week (or ad-hoc set of **Lessons**) into a Windows-safe, macOS-clutter-free `.zip` **Bundle** with a live WeChat size indicator, weekly schedule overview, and printable **Prop** checklist.
-
----
-
-## Inside Cubby
+## Cubby on Mac
 
 ### Reusable Curriculum Library
-Keep worksheets, flashcards, craft templates, slides, audio tracks, and text-only activity notes organized by **Themes** and **Tags**. Bundle related files into **Asset Groups** (like a craft template + finished example photo), preview PDFs and Office documents instantly with native macOS Quick Look (`Space`), and link items into **Lessons** alongside stateless physical **Props**.
+Keep worksheets, flashcards, craft templates, slides, audio tracks, and text-only activity notes organized by **Themes** and **Tags**. Bundle related files into **Asset Groups** (like a craft template + finished example photo), preview PDFs and Office documents instantly with native macOS Quick Look (`Space`), and link items into **Lessons** alongside physical **Props** like puppets or counting blocks.
 
 ![Cubby Curriculum Library](docs/screenshots/library.png)
 
@@ -52,12 +47,23 @@ Move around your **Vault** without touching the mouse using Cubby's two-mode Com
 
 ---
 
-## Your Files Stay Yours
+## Cubby on iPhone
 
-- **100% Offline & Private:** Zero cloud servers, accounts, analytics, or external dependencies.
-- **Human-Readable Vault Folder:** Every imported file lives in your chosen **Vault** folder with its original filename preserved alongside a local SQLite database (`vault.db`).
-- **Safe by Default:** Importing always copies files (never silently deleting originals), and deletions route through recoverable macOS Trash.
-- **Bilingual Ready:** Handles mixed English and Chinese (CJK) titles, filenames, search queries, and Windows-safe `.zip` **Bundles** cleanly.
+Check the next lesson, find a classroom activity, or look ahead to a school event without opening your laptop.
+
+| Timetable | Library | Calendar |
+| :---: | :---: | :---: |
+| ![Wednesday’s lessons and school events on iPhone](docs/screenshots/iphone-timetable.png) | ![iPhone Library with searchable winter activity notes](docs/screenshots/iphone-library.png) | ![December school calendar and event list on iPhone](docs/screenshots/iphone-calendar.png) |
+
+- **During class**, open the Prep Checklist, preview a PDF or slide deck, or play a saved audio track. You can also print directly to a compatible printer configured through your Mac.
+- **Between classes**, file items from the Inbox and check upcoming Todos. With the Share Extension installed, send files to Cubby from other iPhone apps.
+- **For optional AI planning**, enter your own API key in the Gemini tab and choose a model for each chat. The key stays in iOS Keychain between requests. Gemini requires internet access and receives your prompts and any Vault content included in the conversation.
+
+## Where your files live
+
+On Mac, your Vault is a folder you choose. It contains your imported files and a SQLite database (`vault.db`). Imports copy the original files, so you can still open the originals in Finder.
+
+The iPhone keeps its own private copy. Pairing connects the two devices over an encrypted local connection. You can sync manually or enable automatic sync when your Mac is nearby. Cubby does not require a hosted sync service.
 
 ---
 
@@ -88,7 +94,27 @@ npm run install:mcp     # Refresh lesson-vault-mcp inside an existing Cubby.app
 
 ---
 
-## Optional: AI Co-Planning via MCP (`lesson-vault-mcp`)
+## Setting up iPhone
+
+Install full Xcode on your Mac, sign in with your Apple ID, and connect an unlocked iPhone running iOS 17 or later over USB. From the repository root, install the Rust targets and build the app.
+
+```bash
+rustup target add aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
+npm run install:ios
+```
+
+The default build works with a free Apple ID. For the Share Extension, use a paid Apple Developer account with App Groups enabled and run `npm run install:ios -- --with-share-extension` instead.
+
+### Pair your devices
+
+1. Connect both devices to the same Wi-Fi network and open the Vault you want to sync on Mac.
+2. In Cubby on Mac, open **Settings → iPhone Sync** and enable **Local Sync**.
+3. On iPhone, tap **Pair Mac** and scan the QR code displayed on your Mac. Allow local network and camera access when prompted.
+4. Tap **Sync Now** and check that your lessons appear in the Library before going offline.
+
+---
+
+## Optional AI co-planning on Mac (`lesson-vault-mcp`)
 
 Cubby ships a local, headless Rust MCP server (`lesson-vault-mcp`) so local AI assistants (Claude Desktop, Gemini CLI, Antigravity) can search your **Vault**, triage your **Inbox**, save new materials, co-plan **Timetable Weeks**, and safely batch-print — even while Cubby is closed (and triggering a live UI refresh when Cubby is open side-by-side).
 
