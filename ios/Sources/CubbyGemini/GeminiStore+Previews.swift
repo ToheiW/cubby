@@ -453,46 +453,15 @@ extension GeminiStore {
         assetId: String,
         lessonId: String
     ) async throws -> MobileAssetSummary {
-        let lessonDetail = try await client.lessonDetail(lessonId: lessonId)
-        let assetDetail = try await client.assetDetail(assetId: assetId)
-
-        let linkArgs: [String: Any] = [
-            "lesson_id": lessonId,
-            "link_asset_ids": [assetId],
-        ]
-        let linkData = try JSONSerialization.data(withJSONObject: linkArgs, options: [.sortedKeys])
-        let linkRaw = try await client.mcpCallToolJSON(
-            name: "update_lesson",
-            argumentsJSON: String(decoding: linkData, as: UTF8.self)
-        )
-        if let data = linkRaw.data(using: .utf8),
-            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            (root["isError"] as? Bool) == true
-        {
-            throw GeminiPreviewError.saveFailed("Failed to attach saved Asset to Lesson.")
+        do {
+            return try await client.linkAssetToLesson(
+                assetId: assetId,
+                lessonId: lessonId,
+                inheritLessonThemes: true
+            )
+        } catch {
+            throw GeminiPreviewError.saveFailed(error.localizedDescription)
         }
-
-        if assetDetail.asset.groupId == nil && !lessonDetail.themes.isEmpty {
-            var themeIds = assetDetail.asset.themeIds
-            var didAddTheme = false
-            for theme in lessonDetail.themes where !themeIds.contains(theme.id) {
-                themeIds.append(theme.id)
-                didAddTheme = true
-            }
-            if didAddTheme {
-                let themeArgs: [String: Any] = [
-                    "asset_id": assetId,
-                    "theme_ids": themeIds,
-                ]
-                let themeData = try JSONSerialization.data(withJSONObject: themeArgs, options: [.sortedKeys])
-                _ = try await client.mcpCallToolJSON(
-                    name: "update_asset",
-                    argumentsJSON: String(decoding: themeData, as: UTF8.self)
-                )
-            }
-        }
-
-        return try await client.assetDetail(assetId: assetId).asset
     }
 }
 
