@@ -81,6 +81,37 @@ impl Vault {
             .map_err(VaultError::from)
     }
 
+    /// Resolves candidate tag names case-insensitively against existing Vault Tags only.
+    ///
+    /// Unknown tag names are dropped rather than created. Returned names preserve their
+    /// canonical stored casing in the Vault and are deduplicated in first-seen order.
+    pub fn resolve_existing_tag_names(&self, tag_names: &[String]) -> Result<Vec<String>, VaultError> {
+        if tag_names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let existing = self.list_tags()?;
+        let mut canonical_by_lower = std::collections::HashMap::with_capacity(existing.len());
+        for tag in existing {
+            canonical_by_lower.insert(tag.name.to_lowercase(), tag.name);
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        let mut resolved = Vec::new();
+        for raw in tag_names {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let lower = trimmed.to_lowercase();
+            if let Some(canonical) = canonical_by_lower.get(&lower) {
+                if seen.insert(lower) {
+                    resolved.push(canonical.clone());
+                }
+            }
+        }
+        Ok(resolved)
+    }
+
     pub fn attach_tag_to_lesson(
         &mut self,
         lesson_id: &str,
@@ -645,5 +676,44 @@ mod tests {
         assert_eq!(tags[0].name, "Circle Songs");
         assert_eq!(tags[1].id, craft_id);
         assert_eq!(tags[1].name, "Craft");
+    }
+
+    #[test]
+    fn resolve_existing_tag_names_matches_case_insensitively_and_drops_unknowns() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("ResolveTagsVault");
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Weather Circle".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson");
+        vault
+            .attach_tag_to_lesson(&lesson.summary.id, "Worksheet")
+            .expect("attach Worksheet");
+        vault
+            .attach_tag_to_lesson(&lesson.summary.id, "Fine Motor")
+            .expect("attach Fine Motor");
+
+        let resolved = vault
+            .resolve_existing_tag_names(&[
+                "  worksheet  ".to_string(),
+                "BrandNewTag".to_string(),
+                "FINE MOTOR".to_string(),
+                "WORKSHEET".to_string(),
+                "   ".to_string(),
+            ])
+            .expect("resolve tags");
+
+        assert_eq!(resolved, vec!["Worksheet", "Fine Motor"]);
+        // Must not have created BrandNewTag.
+        let all_tags: Vec<String> = vault
+            .list_tags()
+            .expect("list tags")
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert_eq!(all_tags, vec!["Fine Motor", "Worksheet"]);
     }
 }

@@ -56,9 +56,9 @@ const DESKTOP_SERVER_INSTRUCTIONS: &str = "Connected to a single Lesson Asset & 
 #[cfg(not(feature = "printing"))]
 const DESKTOP_SERVER_INSTRUCTIONS: &str = "Connected to a single Lesson Asset & Prep Vault. Read vault://overview (or call get_vault_overview) first to see existing Themes, Tags, counts, a lightweight Timetable summary, and a Calendar summary (upcoming Calendar Events in the next 30 days plus open/overdue/due-today non-prep Todo counts) before searching, organizing, saving Lessons, Assets, Asset Groups, or Inbox items, or inspecting and planning Timetable Weeks (via vault://schedule-template, get_schedule_template, list_timetable_weeks, get_timetable_week, schedule_timetable_items, update_timetable_slot, and manage_timetable_week). For school-wide Calendar Events and non-prep Todos (separate from Timetable Days Off and Asset Prep Checklists), use list_calendar_events, create_calendar_event, update_calendar_event, delete_calendar_event (unlinks Todos by default unless deleteLinkedTodos=true), list_calendar_todos, create_calendar_todo, update_calendar_todo, set_calendar_todo_completed, and delete_calendar_todo. For weekly preparation readiness, use get_weekly_prep_checklist to inspect remaining Prep Steps (Print, Laminate, Cut, or custom steps) and Already Made status across active days and the Unscheduled Tray, set_weekly_prep_step to check off steps for a Timetable Week, update_weekly_prep_steps for week-only step adjustments, and update_asset_prep_config to configure an Asset's reusable default Prep Steps, no_prep_needed opt-out, or explicit Already Made flag. Inspect Vault Print Profiles with list_print_profiles.";
 
-const EMBEDDED_MOBILE_SERVER_INSTRUCTIONS: &str = "Connected in-process to the teacher's local Lesson Asset & Prep Vault on iPhone. Call get_vault_overview first to see existing Themes, Tags, counts, a lightweight Timetable summary, and a Calendar summary (upcoming Calendar Events in the next 30 days plus open/overdue/due-today non-prep Todo counts) before searching (search_vault, get_lesson, get_asset, list_inbox, inspect_item), managing taxonomy (create_theme, update_theme, rename_tag), creating or updating Lessons (create_lesson, update_lesson), saving generated or text Assets and Asset Groups (save_generated_file_asset, create_text_asset, update_asset, manage_asset_group), triaging Inbox items (file_inbox_items, trash_inbox_items), or inspecting and planning Timetable Weeks (get_schedule_template, list_timetable_weeks, get_timetable_week, schedule_timetable_items, update_timetable_slot, manage_timetable_week). For school-wide Calendar Events and non-prep Todos (separate from Timetable Days Off and Asset Prep Checklists), use list_calendar_events, create_calendar_event, update_calendar_event, delete_calendar_event (unlinks Todos by default unless deleteLinkedTodos=true), list_calendar_todos, create_calendar_todo, update_calendar_todo, set_calendar_todo_completed, and delete_calendar_todo. For weekly preparation readiness, use get_weekly_prep_checklist, set_weekly_prep_step, update_weekly_prep_steps, and update_asset_prep_config, and inspect Vault Print Profiles with list_print_profiles. Desktop-only local filesystem imports and direct CUPS printing are unavailable in mobile mode; destructive tools (trash_inbox_items, delete_calendar_event, delete_calendar_todo) require explicit user confirmation before execution.";
+const EMBEDDED_MOBILE_SERVER_INSTRUCTIONS: &str = "Connected in-process to the teacher's local Lesson Asset & Prep Vault on iPhone. Call get_vault_overview first to see existing Themes, Tags, counts, a lightweight Timetable summary, and a Calendar summary (upcoming Calendar Events in the next 30 days plus open/overdue/due-today non-prep Todo counts) before searching (search_vault, get_lesson, get_asset, list_inbox, inspect_item), managing taxonomy (create_theme, update_theme, rename_tag), creating or updating Lessons (create_lesson, update_lesson), saving generated or text Assets and Asset Groups (save_generated_file_asset, create_text_asset, update_asset, manage_asset_group), triaging Inbox items (file_inbox_items, trash_inbox_items), or inspecting and planning Timetable Weeks (get_schedule_template, list_timetable_weeks, get_timetable_week, schedule_timetable_items, update_timetable_slot, manage_timetable_week). Generated materials default to Temporary Previews on iPhone: call save_generated_file_asset ONLY when the teacher explicitly asks to save or attach a generated file to the Vault, and only pass allow_new_tags=true when explicitly asked to create new Tags. For school-wide Calendar Events and non-prep Todos (separate from Timetable Days Off and Asset Prep Checklists), use list_calendar_events, create_calendar_event, update_calendar_event, delete_calendar_event (unlinks Todos by default unless deleteLinkedTodos=true), list_calendar_todos, create_calendar_todo, update_calendar_todo, set_calendar_todo_completed, and delete_calendar_todo. For weekly preparation readiness, use get_weekly_prep_checklist, set_weekly_prep_step, update_weekly_prep_steps, and update_asset_prep_config, and inspect Vault Print Profiles with list_print_profiles. Desktop-only local filesystem imports and direct CUPS printing are unavailable in mobile mode; destructive tools (trash_inbox_items, delete_calendar_event, delete_calendar_todo) require explicit user confirmation before execution.";
 
-const EMBEDDED_MOBILE_DIRECT_PRINTING_SERVER_INSTRUCTIONS: &str = "Connected in-process to the teacher's local Lesson Asset & Prep Vault on iPhone with direct network printing enabled. Call get_vault_overview first to see existing Themes, Tags, counts, a lightweight Timetable summary, and a Calendar summary before searching, organizing, or planning. For direct printing, inspect printer health with printer_status and Vault Print Profiles with list_print_profiles, save default Asset Print Profiles or overrides with update_asset, and always plan first with plan_timetable_day_print, plan_timetable_week_print, or plan_asset_print_batch (Vault asset_ids only; never arbitrary disk paths). Present the planned Assets, settings, sheet count, excluded prepped items, skipped items, and any printer warnings to the user, and only call submit_print_batch with the single-use plan_token after explicit user confirmation. Destructive tools (trash_inbox_items, delete_calendar_event, delete_calendar_todo) and submit_print_batch require explicit user confirmation before execution.";
+const EMBEDDED_MOBILE_DIRECT_PRINTING_SERVER_INSTRUCTIONS: &str = "Connected in-process to the teacher's local Lesson Asset & Prep Vault on iPhone with direct network printing enabled. Call get_vault_overview first to see existing Themes, Tags, counts, a lightweight Timetable summary, and a Calendar summary before searching, organizing, or planning. Generated materials default to Temporary Previews on iPhone: call save_generated_file_asset ONLY when the teacher explicitly asks to save or attach a generated file to the Vault, and only pass allow_new_tags=true when explicitly asked to create new Tags. For direct printing, inspect printer health with printer_status and Vault Print Profiles with list_print_profiles, save default Asset Print Profiles or overrides with update_asset, and always plan first with plan_timetable_day_print, plan_timetable_week_print, or plan_asset_print_batch (Vault asset_ids only; never arbitrary disk paths). Present the planned Assets, settings, sheet count, excluded prepped items, skipped items, and any printer warnings to the user, and only call submit_print_batch with the single-use plan_token after explicit user confirmation. Destructive tools (trash_inbox_items, delete_calendar_event, delete_calendar_todo) and submit_print_batch require explicit user confirmation before execution.";
 
 /// Returns the system instructions matching the requested [`McpMode`].
 pub fn instructions_for_mode(mode: McpMode) -> &'static str {
@@ -964,5 +964,71 @@ mod tests {
             fs::read(soft_trash.trash_dir().join("scratch.txt")).expect("read soft-trashed file"),
             b"junk-1"
         );
+    }
+
+    #[test]
+    fn embedded_mobile_save_generated_file_asset_restricts_unknown_tags_unless_explicit() {
+        let temp = TempDir::new().expect("tempdir");
+        let vault_root = temp.path().join("MobileTagPolicyVault");
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+        let lesson = vault
+            .create_lesson(crate::vault::CreateLessonInput {
+                title: "Pattern Play".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson");
+        vault
+            .attach_tag_to_lesson(&lesson.summary.id, "Worksheet")
+            .expect("seed existing tag");
+
+        let mut mobile_server = McpServer::new_with_mode(vault, McpMode::EmbeddedMobile);
+
+        // Instructions and tool schema document preview-by-default & allow_new_tags.
+        assert!(mobile_server.instructions().contains("Temporary Previews"));
+        let save_tool = mobile_server
+            .list_tools()
+            .into_iter()
+            .find(|t| t.name == "save_generated_file_asset")
+            .expect("save_generated_file_asset present");
+        assert!(save_tool.description.contains("Temporary Previews"));
+        assert!(save_tool.input_schema["properties"]["allow_new_tags"].is_object());
+
+        // 1. Default in EmbeddedMobile drops unknown tags and reuses existing canonical casing.
+        let saved_default = extract_tool_json(&mobile_server.call_tool(
+            "save_generated_file_asset",
+            json!({
+                "filename": "pattern-sheet.txt",
+                "title": "Pattern Sheet",
+                "text_content": "ABAB pattern",
+                "tag_names": ["worksheet", "InventedTag"]
+            }),
+        ));
+        let default_tags: Vec<&str> = saved_default["tags"]
+            .as_array()
+            .expect("tags array")
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(default_tags, vec!["Worksheet"]);
+
+        // 2. Explicit allow_new_tags=true creates new tags on request.
+        let saved_explicit = extract_tool_json(&mobile_server.call_tool(
+            "save_generated_file_asset",
+            json!({
+                "filename": "pattern-sheet-2.txt",
+                "title": "Pattern Sheet 2",
+                "text_content": "AABB pattern",
+                "tag_names": ["worksheet", "CustomTeacherTag"],
+                "allow_new_tags": true
+            }),
+        ));
+        let explicit_tags: Vec<&str> = saved_explicit["tags"]
+            .as_array()
+            .expect("tags array")
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(explicit_tags.contains(&"Worksheet"));
+        assert!(explicit_tags.contains(&"CustomTeacherTag"));
     }
 }
