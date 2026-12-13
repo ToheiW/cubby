@@ -15,6 +15,7 @@ When an item is ready to be scoped and built, expand it into a full spec under `
   - One-click *"Note for next time"* action on any scheduled **Lesson**, **Asset**, or **Asset Group** chip inside a **Timetable Week** **Slot**.
   - Appends a dated tip directly to the underlying **Lesson** or **Asset** notes (without altering the **Timetable Week** layout or creating a separate reflection system).
   - Surfaces recent "next time" tips clearly when inspecting or rescheduling that item in future weeks or school years.
+  - On iPhone, let the teacher type or dictate a quick note from the finished **Slot** and sync it back to the MacBook with the next **Vault** sync.
 
 ### 2. Printable 1-Page Daily / Weekly Plan & Sub Sheet
 - **Status:** Planned (`needs-triage`)
@@ -32,6 +33,7 @@ When an item is ready to be scoped and built, expand it into a full spec under `
   - Displays today's **Calendar Events**, chronological **Slots** with expanded **Lesson** notes, and **Todos** due today.
   - Includes a morning **Props** grab-list scoped to today's active **Slots**.
   - Quick-action access to scheduled **Assets**: one-click audio playback (songs/chants) and native Quick Look / open for slides, PDFs, and flashcards.
+  - On iPhone, build on the existing daily **Timetable**, Morning Props and resource shortcuts with **Now & Next** and a **Lesson** reading mode. See [iPhone classroom priorities](#iphone-classroom-priorities).
 
 ### 4. Duplicate File Detection on Intake & Import
 - **Status:** Planned (`needs-triage`)
@@ -57,8 +59,36 @@ When an item is ready to be scoped and built, expand it into a full spec under `
 
 ---
 
+## iPhone classroom priorities
+
+Use the MacBook for most planning and the iPhone for teaching, last-minute preparation and occasional sharing with colleagues. All items below are planned (`needs-triage`), in suggested delivery order.
+
+### High priority
+
+1. **Now & Next** — Open today's **Timetable** at the current **Slot**, highlight what's on now, show the next **Slot** and keep the rest of the day visible. Dim finished **Slots**. Keep notes, audio, previews and printing within easy reach.
+2. **Lesson reading mode** — Render Markdown with clear headings, numbered steps and adjustable text size. Keep linked resources close to the instructions, offer an optional keep-awake setting and use a separate **Edit** action.
+3. **Ask Gemini from a Lesson** — Start from a scheduled **Lesson** with its aims, linked resource context and audience settings ready. Offer shortcuts for worksheets, flashcards, differentiated versions, five-minute activities, homework and backup activities. Add **Regenerate**, **Attach to Lesson** and **Share** alongside existing PDF preview and print actions.
+4. **Quick file sharing** — Open the iOS share sheet from generated worksheets, **Asset** details, **Timetable** resources, **Asset Groups** and **Lesson** attachments. Let teachers send one file or a selection to colleagues through apps such as WeChat without assembling a weekly **Bundle**.
+
+### Medium priority
+
+5. **Recently generated materials** — Find, preview, reprint or share recent Gemini creations without searching through chat history.
+6. **Quick reflection** — Bring the “Note for next time” workflow in item 1 of Planned Features to the iPhone **Timetable** immediately after teaching.
+7. **Todo editing and deletion** — Edit titles, notes, due dates and linked **Calendar Events**, or delete an existing **Todo** from the iPhone Calendar.
+8. **Home Screen widget** — Show the next **Lesson** and its start time at a glance. Tap to open the relevant **Slot**.
+
+### Low priority
+
+9. **Tomorrow preview** — Jump directly to tomorrow's **Slots**, required **Props** and outstanding **Prep Steps** from today's view.
+
+### Keep on the MacBook for now
+
+Defer full **Timetable** and template editors, full **Lesson** creation forms, **Asset Group**, **Theme** and **Tag** administration, bulk metadata editing, advanced library filters, **Print Profile** administration, weekly **Bundle** creation and multiple **Vault** management. Gemini already handles occasional requests to place **Lessons**, **Assets** and **Asset Groups** in **Slots** on iPhone.
+
+---
+
 ## Explicit Scope Boundaries
 
 - **No photo management:** Classroom photo organization stays in a separate photos app.
 - **No student/child records:** Individual student notes, rosters, attendance, and observations stay in a separate notes app.
-- **Offline & local-first:** All roadmap features store data strictly inside the local **Vault** folder (or machine-local caches/settings where appropriate) with zero cloud dependencies.
+- **Offline & local-first:** Keep the **Vault**, saved materials and classroom reference features available offline. Store data in the local **Vault** or device-local storage as appropriate. Optional Gemini requests require network access. Teachers can still open saved worksheets and **Lesson** notes without Gemini.
