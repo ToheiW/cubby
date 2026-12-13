@@ -9,6 +9,7 @@ nonisolated struct ThumbnailRequest: Hashable, Sendable {
 
 actor ThumbnailService {
     private let renderer: any ThumbnailRendererPort
+    private let cache: ThumbnailCache
     private struct Job {
         let id = UUID()
         var consumers: [UUID: CheckedContinuation<CGImage?, Error>] = [:]
@@ -18,8 +19,9 @@ actor ThumbnailService {
     private var pending: [ThumbnailRequest] = []
     private var active = 0
 
-    init(renderer: any ThumbnailRendererPort) {
+    init(renderer: any ThumbnailRendererPort, cache: ThumbnailCache = .shared) {
         self.renderer = renderer
+        self.cache = cache
     }
 
     func thumbnail(for request: ThumbnailRequest) async throws -> CGImage? {
@@ -75,6 +77,16 @@ actor ThumbnailService {
             localFilePath: request.path, vaultURL: request.vaultURL
         )
         try Task.checkCancellation()
-        return try await renderer.render(url: url, pixelSize: request.pixelSize)
+        let key = try ThumbnailCache.key(for: url, pixelSize: request.pixelSize)
+        switch await cache.lookup(key) {
+        case .content(let image): return image
+        case .unavailable: return nil
+        case nil: break
+        }
+        try Task.checkCancellation()
+        let image = try await renderer.render(url: url, pixelSize: request.pixelSize)
+        try Task.checkCancellation()
+        try? await cache.store(image, for: key)
+        return image
     }
 }
