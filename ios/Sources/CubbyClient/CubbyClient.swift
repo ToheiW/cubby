@@ -293,6 +293,18 @@ public struct CubbyClient: Sendable {
         try await engine.saveGeneratedPdfAsset(input: input)
     }
 
+    public func linkAssetToLesson(
+        assetId: String,
+        lessonId: String,
+        inheritLessonThemes: Bool = true
+    ) async throws -> MobileAssetSummary {
+        try await engine.linkAssetToLesson(
+            assetId: assetId,
+            lessonId: lessonId,
+            inheritLessonThemes: inheritLessonThemes
+        )
+    }
+
     public func refreshInboxManifest() async throws -> InboxView {
         try await engine.refreshInboxManifest()
     }
