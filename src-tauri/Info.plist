@@ -18,5 +18,11 @@
 			</array>
 		</dict>
 	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Cubby uses your local Wi-Fi network for direct, zero-cloud Vault sync with your paired iPhone.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_cubby-sync._tcp</string>
+	</array>
 </dict>
 </plist>

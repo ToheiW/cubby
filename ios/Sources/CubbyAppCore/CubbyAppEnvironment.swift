@@ -1,0 +1,586 @@
+import CubbyClient
+import CubbyGemini
+import CubbySync
+import Foundation
+import Observation
+import os
+
+public nonisolated enum VaultBootState: Equatable, Sendable {
+    case loading
+    case ready(vaultPath: String)
+    case failed(String)
+}
+
+/// `@MainActor` root application container shared across `CubbyApp`'s 4 tabs and flows
+/// (`ADR-0016`, Tickets 07–10).
+///
+/// Coordinates:
+/// - Private `Application Support` **Vault** boot & clean Vault reset
+/// - Serialized, coalesced Share Extension staging ingestion into the local **Inbox**
+/// - `SyncStore` (`didBecomeActive`-gated Bonjour discovery, Emerald Sync pill, QR pairing)
+/// - `GeminiStore` (embedded MCP co-planner, typed result-card navigation across tabs)
+/// - Feature stores (`TimetableStore`, `LibraryStore`, `CalendarStore`)
+/// - Classroom `AudioPlayerStore` (`AVAudioPlaybackAdapter` / `AudioPlaybackPort`)
+/// - Offline `QuickLookPreviewStore`
+@Observable
+public final class CubbyAppEnvironment {
+    public let vaultStorage: PrivateVaultStorage
+    public let keychainStore: any KeychainStore
+    public let shareStagingStore: ShareStagingStore?
+
+    public private(set) var bootState: VaultBootState = .loading
+    public private(set) var client: CubbyClient?
+    public private(set) var lastShareIngestionReport: ShareStagingIngestionReport?
+    public private(set) var lastInboxIngestionDate: Date?
+
+    // Coordinated feature stores (initialized when Vault boots)
+    public private(set) var syncStore: SyncStore?
+    public private(set) var geminiStore: GeminiStore?
+    public private(set) var timetableStore: TimetableStore?
+    public private(set) var libraryStore: LibraryStore?
+    public private(set) var calendarStore: CalendarStore?
+
+    // Always-available media & preview coordinators
+    public let audioPlayerStore: AudioPlayerStore
+    public let quickLookStore: QuickLookPreviewStore
+    public let printersSettingsStore: PrintersSettingsStore
+
+    // Root navigation & sheet state
+    public var selectedTab: CubbyTab = .timetable
+    public var presentedLessonId: String?
+    public var presentedAssetId: String?
+    public var presentedPrintTarget: MobilePrintBatchTarget?
+    public var isSettingsSheetPresented = false
+    public var activeQRPairingMode: QRPairingSheetMode?
+    private var pendingPrintTargetAfterModalDismiss: MobilePrintBatchTarget?
+
+    // Injected OS/external seams (live defaults in production, thin stubs in tests)
+    public private(set) var printPort: any MobilePrintPort
+    private let injectedPrintPort: (any MobilePrintPort)?
+    public let provisionedPrinterStore: ProvisionedPrinterStore
+    public let officePdfCacheStore: OfficePdfCacheStore
+    private let peerDiscovery: any PeerDiscoveryPort
+    private let backgroundTaskRunner: any BackgroundSyncTaskRunner
+    private let peerGateway: any SyncPeerGateway
+    private let syncPreferences: SyncPreferencesStore
+    private let geminiTransport: any GeminiTransport
+    private let pdfRenderer: any PdfRendererPort
+    private let todayOverride: String?
+
+    private var darwinObserver: DarwinNotificationObserver?
+    private var bootTask: Task<Void, Never>?
+    private var ingestionTask: Task<ShareStagingIngestionReport?, Never>?
+    private var refreshTask: Task<Void, Never>?
+    private var needsAnotherIngestionPass = false
+    private var needsAnotherRefreshPass = false
+    private var isResettingVault = false
+
+    public init(
+        vaultStorage: PrivateVaultStorage = .live(),
+        keychainStore: any KeychainStore = SecurityKeychainStore(),
+        shareStagingStore: ShareStagingStore? = try? ShareStagingStore.appGroup(),
+        peerDiscovery: any PeerDiscoveryPort = NWPeerDiscoveryAdapter(),
+        backgroundTaskRunner: any BackgroundSyncTaskRunner = UIKitBackgroundSyncTaskRunner(),
+        peerGateway: any SyncPeerGateway = LiveSyncPeerGateway(),
+        syncPreferences: SyncPreferencesStore = SyncPreferencesStore(),
+        geminiTransport: any GeminiTransport = URLSessionGeminiTransport(),
+        pdfRenderer: any PdfRendererPort = WebKitA4PdfRenderer(),
+        audioPlayback: any AudioPlaybackPort = AVAudioPlaybackAdapter(),
+        printPort: (any MobilePrintPort)? = nil,
+        todayOverride: String? = nil
+    ) {
+        self.vaultStorage = vaultStorage
+        self.keychainStore = keychainStore
+        self.shareStagingStore = shareStagingStore
+        self.peerDiscovery = peerDiscovery
+        self.backgroundTaskRunner = backgroundTaskRunner
+        self.peerGateway = peerGateway
+        self.syncPreferences = syncPreferences
+        self.geminiTransport = geminiTransport
+        self.pdfRenderer = pdfRenderer
+        self.injectedPrintPort = printPort
+        let initialPort: any MobilePrintPort = printPort ?? UnavailableMobilePrintPort()
+        self.printPort = initialPort
+        self.provisionedPrinterStore = ProvisionedPrinterStore(
+            storage: vaultStorage,
+            keychainStore: keychainStore
+        )
+        self.officePdfCacheStore = OfficePdfCacheStore(storage: vaultStorage)
+        self.audioPlayerStore = AudioPlayerStore(adapter: audioPlayback)
+        self.quickLookStore = QuickLookPreviewStore()
+        self.printersSettingsStore = PrintersSettingsStore(port: initialPort)
+        self.todayOverride = todayOverride
+    }
+
+    public func stopObservingShareStaging() {
+        darwinObserver?.invalidate()
+        darwinObserver = nil
+        syncStore?.stopBrowsing()
+        audioPlayerStore.stopObserving()
+    }
+
+    // MARK: - Vault Boot & Lifecycle
+
+    /// Deduplicates concurrent launch + foreground boot calls so `openPrivateVault()` never runs
+    /// twice simultaneously across actor reentrancy boundaries.
+    public func bootstrapIfNeeded() async {
+        if client != nil {
+            return
+        }
+        if let existingBootTask = bootTask {
+            await existingBootTask.value
+            return
+        }
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            self.bootState = .loading
+            do {
+                let openedClient = try await CubbyClient.openPrivateVault(storage: self.vaultStorage)
+                self.client = openedClient
+                await self.attachLivePrintPortIfNeeded(for: openedClient)
+                self.configureFeatureStores(with: openedClient)
+                self.bootState = .ready(vaultPath: openedClient.vaultPath)
+                self.installShareStagingObserverIfNeeded()
+                _ = await self.ingestPendingSharedFiles()
+                await self.refreshAllOpenStores()
+                CubbyLog.ui.info("CubbyAppEnvironment ready with private Vault and 4-tab stores")
+            } catch {
+                CubbyLog.ui.error(
+                    "CubbyAppEnvironment failed to open Vault: \(error.localizedDescription, privacy: .public)"
+                )
+                self.bootState = .failed(error.localizedDescription)
+            }
+            self.bootTask = nil
+        }
+        bootTask = task
+        await task.value
+    }
+
+    /// Invoked strictly when `scenePhase == .active` (`didBecomeActive`):
+    /// boots/ingests staged Share Extension files, starts `NWBrowser` peer discovery, and refreshes
+    /// Keychain/Sync status.
+    public func handleDidBecomeActive() async {
+        await handleForegroundReturn()
+        syncStore?.startBrowsingAfterBecomeActive()
+        await syncStore?.refreshLocalState()
+        geminiStore?.refreshAPIKeyStatus()
+    }
+
+    /// Invoked when `scenePhase` transitions to `.background`: stops `NWBrowser` discovery while
+    /// allowing any active `BackgroundSyncTaskRunner` transfer to finish or expire cleanly.
+    public func handleDidEnterBackground() {
+        syncStore?.stopBrowsing()
+    }
+
+    /// Invoked whenever `scenePhase` returns to `.active` to ingest any files staged by
+    /// `CubbyShareExtension` while `CubbyApp` was backgrounded or suspended.
+    public func handleForegroundReturn() async {
+        if client == nil {
+            await bootstrapIfNeeded()
+            return
+        }
+        _ = await ingestPendingSharedFiles()
+    }
+
+    /// Serializes and coalesces concurrent ingestion triggers (launch, `scenePhase == .active`,
+    /// Darwin notifications) so two `ingestPendingItems` scans never race on `ShareStaging/`.
+    @discardableResult
+    public func ingestPendingSharedFiles() async -> ShareStagingIngestionReport? {
+        guard !isResettingVault, client != nil, shareStagingStore != nil else {
+            return nil
+        }
+
+        if let activeTask = ingestionTask {
+            needsAnotherIngestionPass = true
+            return await activeTask.value
+        }
+
+        let task = Task<ShareStagingIngestionReport?, Never> { [weak self] in
+            guard let self else { return nil }
+            defer { self.ingestionTask = nil }
+
+            var totalIngested: [MobileInboxItem] = []
+            var totalQuarantined: [String] = []
+            var totalFailed: [UUID] = []
+
+            repeat {
+                self.needsAnotherIngestionPass = false
+                guard !self.isResettingVault,
+                      let activeClient = self.client,
+                      let activeStore = self.shareStagingStore
+                else {
+                    break
+                }
+                let passReport = await activeStore.ingestPendingItems(into: activeClient)
+                totalIngested.append(contentsOf: passReport.ingestedItems)
+                totalQuarantined.append(contentsOf: passReport.quarantinedEntryNames)
+                totalFailed.append(contentsOf: passReport.failedItemIds)
+            } while self.needsAnotherIngestionPass && !self.isResettingVault && !Task.isCancelled
+
+            let combined = ShareStagingIngestionReport(
+                ingestedItems: totalIngested,
+                quarantinedEntryNames: totalQuarantined.sorted(),
+                failedItemIds: totalFailed
+            )
+            self.lastShareIngestionReport = combined
+            if !combined.ingestedItems.isEmpty, !self.isResettingVault {
+                self.lastInboxIngestionDate = Date()
+                CubbyLog.ui.info(
+                    "Ingested \(combined.ingestedItems.count, privacy: .public) staged Share Extension file(s)"
+                )
+                await self.refreshAllOpenStores()
+            }
+            return combined
+        }
+
+        ingestionTask = task
+        return await task.value
+    }
+
+    /// Resets the private Vault directory cleanly and opens a fresh local Vault (used by
+    /// *"Unpair & Switch Vault"*).
+    @discardableResult
+    public func resetVaultForSwitch() async throws -> CubbyClient {
+        isResettingVault = true
+        defer { isResettingVault = false }
+
+        if let activeBoot = bootTask {
+            await activeBoot.value
+        }
+        if let activeIngestion = ingestionTask {
+            needsAnotherIngestionPass = false
+            _ = await activeIngestion.value
+        }
+        if let activeRefresh = refreshTask {
+            needsAnotherRefreshPass = false
+            activeRefresh.cancel()
+            await activeRefresh.value
+        }
+
+        audioPlayerStore.stop()
+        quickLookStore.dismiss()
+        presentedLessonId = nil
+        presentedAssetId = nil
+        presentedPrintTarget = nil
+        pendingPrintTargetAfterModalDismiss = nil
+        geminiStore?.cancelCurrentTurn()
+
+        client = nil
+        bootState = .loading
+        let freshVaultURL = try await vaultStorage.resetVaultDirectory()
+        let reopened = try await CubbyClient.openOrCreate(at: freshVaultURL)
+        client = reopened
+        await attachLivePrintPortIfNeeded(for: reopened)
+        bootState = .ready(vaultPath: reopened.vaultPath)
+        rebindStoresAfterVaultReset(with: reopened)
+        isResettingVault = false
+        await refreshAllOpenStores()
+        CubbyLog.ui.notice("Reset local private Vault directory for Vault switch")
+        return reopened
+    }
+
+    // MARK: - Cross-Tab Coordination & Live Refresh
+
+    /// Live-refreshes all open feature stores and pending unsynced edit counts after a Sync,
+    /// embedded **Gemini** MCP write, Share Staging ingestion, or local UI edit.
+    public func refreshAllOpenStores() async {
+        guard let task = ensureRefreshTaskStarted() else { return }
+        await task.value
+    }
+
+    /// Triggers a coalesced, synchronously tracked live-refresh after any synchronous callback
+    /// (`onVaultDidSync`, `onVaultDidMutate`, etc.) so `resetVaultForSwitch()` can always cancel
+    /// and drain it deterministically before touching `vault.db`.
+    public func scheduleLiveRefresh() {
+        _ = ensureRefreshTaskStarted()
+    }
+
+    private func ensureRefreshTaskStarted() -> Task<Void, Never>? {
+        guard !isResettingVault, client != nil else {
+            return nil
+        }
+        if let activeRefresh = refreshTask {
+            needsAnotherRefreshPass = true
+            return activeRefresh
+        }
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer { self.refreshTask = nil }
+
+            repeat {
+                self.needsAnotherRefreshPass = false
+                if self.isResettingVault || self.client == nil || Task.isCancelled { break }
+                if let timetable = self.timetableStore {
+                    await timetable.refresh()
+                }
+                if self.isResettingVault || self.client == nil || Task.isCancelled { break }
+                if let library = self.libraryStore {
+                    await library.refresh()
+                }
+                if self.isResettingVault || self.client == nil || Task.isCancelled { break }
+                if let calendar = self.calendarStore {
+                    await calendar.refresh()
+                }
+                if self.isResettingVault || self.client == nil || Task.isCancelled { break }
+                if let sync = self.syncStore {
+                    await sync.refreshLocalState()
+                }
+                if self.isResettingVault || self.client == nil || Task.isCancelled { break }
+                await self.printersSettingsStore.load()
+                if self.isResettingVault || self.client == nil || Task.isCancelled { break }
+                if let gemini = self.geminiStore {
+                    if !gemini.isLoaded {
+                        await gemini.load()
+                    } else {
+                        gemini.refreshAPIKeyStatus()
+                    }
+                }
+            } while self.needsAnotherRefreshPass && !self.isResettingVault && self.client != nil && !Task.isCancelled
+        }
+
+        refreshTask = task
+        return task
+    }
+
+    /// Handles Ticket 09's typed **Gemini** inline result-card navigation destinations across tabs.
+    public func handleGeminiNavigation(_ destination: GeminiResultDestination) async {
+        switch destination {
+        case .openAssetQuickLook(let assetId):
+            guard let client else { return }
+            CubbyLog.ui.info(
+                "Routing Gemini result card to offline Quick Look assetId=\(assetId, privacy: .public)"
+            )
+            await quickLookStore.presentAsset(assetId: assetId, client: client)
+
+        case .openLesson(let lessonId):
+            CubbyLog.ui.info(
+                "Routing Gemini result card to Lesson Detail lessonId=\(lessonId, privacy: .public)"
+            )
+            presentedAssetId = nil
+            presentedLessonId = lessonId
+
+        case .openTimetableDay(let isoDate):
+            CubbyLog.ui.info(
+                "Routing Gemini result card to Timetable day date=\(isoDate, privacy: .public)"
+            )
+            presentedLessonId = nil
+            presentedAssetId = nil
+            selectedTab = .timetable
+            await timetableStore?.selectDate(isoDate)
+        }
+    }
+
+    /// Opens an **Asset** in the most natural classroom mode: 1-tap audio playback for `.audio`,
+    /// instant offline Quick Look for file-backed documents/images, or **Asset Detail** for text notes.
+    public func openAssetQuickAction(_ asset: MobileAssetSummary) {
+        guard let client else { return }
+        if asset.kind == .audio {
+            audioPlayerStore.playAsset(asset, vaultURL: client.vaultURL)
+        } else if asset.localFilePath != nil && !asset.isMissing {
+            quickLookStore.present(
+                localFilePath: asset.localFilePath,
+                title: asset.title,
+                vaultURL: client.vaultURL,
+                expectedFilename: asset.filename
+            )
+        } else {
+            presentedAssetId = asset.id
+        }
+    }
+
+    public func previewFileInQuickLook(
+        localFilePath: String?,
+        title: String,
+        expectedFilename: String? = nil
+    ) {
+        guard let client else { return }
+        quickLookStore.present(
+            localFilePath: localFilePath,
+            title: title,
+            vaultURL: client.vaultURL,
+            expectedFilename: expectedFilename
+        )
+    }
+
+    public func playAudioFile(assetId: String, title: String, localFilePath: String?) {
+        guard let client else { return }
+        audioPlayerStore.play(
+            assetId: assetId,
+            title: title,
+            localFilePath: localFilePath,
+            vaultURL: client.vaultURL
+        )
+    }
+
+    public func presentPrintBatch(for target: MobilePrintBatchTarget) {
+        let hasConflictingRootModal = presentedLessonId != nil
+            || presentedAssetId != nil
+            || isSettingsSheetPresented
+            || activeQRPairingMode != nil
+
+        if hasConflictingRootModal {
+            pendingPrintTargetAfterModalDismiss = target
+            presentedLessonId = nil
+            presentedAssetId = nil
+            isSettingsSheetPresented = false
+            activeQRPairingMode = nil
+        } else {
+            pendingPrintTargetAfterModalDismiss = nil
+            presentedPrintTarget = target
+        }
+    }
+
+    public func flushPendingPrintTargetAfterModalDismiss() {
+        guard let pending = pendingPrintTargetAfterModalDismiss,
+              presentedLessonId == nil,
+              presentedAssetId == nil,
+              !isSettingsSheetPresented,
+              activeQRPairingMode == nil
+        else {
+            return
+        }
+        pendingPrintTargetAfterModalDismiss = nil
+        presentedPrintTarget = pending
+    }
+
+    public func makePrintBatchStore(for target: MobilePrintBatchTarget) -> PrintBatchStore {
+        PrintBatchStore(
+            target: target,
+            port: printPort,
+            backgroundTaskRunner: backgroundTaskRunner,
+            onVaultDidMutate: { [weak self] in
+                self?.scheduleLiveRefresh()
+            }
+        )
+    }
+
+    /// Syncs API key configuration status between `SyncSettingsSheetView` and `GeminiStore`
+    /// whenever the Settings sheet closes.
+    public func syncKeychainStatusAcrossStores() async {
+        geminiStore?.refreshAPIKeyStatus()
+        await syncStore?.refreshLocalState()
+    }
+
+    // MARK: - Store Construction & Rebinding
+
+    private func attachLivePrintPortIfNeeded(for activeClient: CubbyClient) async {
+        let livePort = RustMobilePrintPort(
+            client: activeClient,
+            printerStore: provisionedPrinterStore,
+            officePdfCache: officePdfCacheStore
+        )
+        if injectedPrintPort == nil {
+            printPort = livePort
+            printersSettingsStore.attachPort(livePort)
+        }
+        do {
+            try await activeClient.attachMobilePrintHost(livePort)
+            CubbyLog.printing.info("Attached RustMobilePrintPort host to embedded MCP server")
+        } catch {
+            CubbyLog.printing.error(
+                "Failed attaching mobile print host to embedded MCP server: \(error.localizedDescription, privacy: .public)"
+            )
+        }
+    }
+
+    private func configureFeatureStores(with activeClient: CubbyClient) {
+        let sync = SyncStore(
+            client: activeClient,
+            keychainStore: keychainStore,
+            peerDiscovery: peerDiscovery,
+            backgroundTaskRunner: backgroundTaskRunner,
+            peerGateway: peerGateway,
+            preferences: syncPreferences,
+            provisionedPrinterStore: provisionedPrinterStore,
+            officePdfCacheStore: officePdfCacheStore,
+            resetLocalVault: { [weak self] in
+                guard let self else {
+                    throw CubbyFfiError.Validation(message: "CubbyAppEnvironment was deallocated.")
+                }
+                return try await self.resetVaultForSwitch()
+            }
+        )
+        sync.onVaultDidSync = { [weak self] in
+            self?.scheduleLiveRefresh()
+        }
+        sync.onVaultDidReset = { [weak self] in
+            self?.scheduleLiveRefresh()
+        }
+        syncStore = sync
+
+        let timetable = TimetableStore(
+            client: activeClient,
+            defaultTodayOverride: todayOverride
+        ) { [weak self] in
+            self?.scheduleLiveRefresh()
+        }
+        timetableStore = timetable
+
+        let library = LibraryStore(
+            client: activeClient,
+            defaultTodayOverride: todayOverride
+        ) { [weak self] in
+            self?.scheduleLiveRefresh()
+        }
+        libraryStore = library
+
+        let calendar = CalendarStore(
+            client: activeClient,
+            todayOverride: todayOverride
+        ) { [weak self] in
+            self?.scheduleLiveRefresh()
+        }
+        calendarStore = calendar
+
+        geminiStore = makeGeminiStore(with: activeClient)
+    }
+
+    private func rebindStoresAfterVaultReset(with freshClient: CubbyClient) {
+        syncStore?.attachClient(freshClient)
+        timetableStore?.attachClient(freshClient)
+        libraryStore?.attachClient(freshClient)
+        calendarStore?.attachClient(freshClient)
+        geminiStore = makeGeminiStore(with: freshClient)
+    }
+
+    private func makeGeminiStore(with activeClient: CubbyClient) -> GeminiStore? {
+        do {
+            let store = try GeminiStore(
+                client: activeClient,
+                transport: geminiTransport,
+                keychain: keychainStore,
+                pdfRenderer: pdfRenderer,
+                storage: vaultStorage,
+                onVaultDidMutate: { [weak self] in
+                    self?.scheduleLiveRefresh()
+                },
+                onNavigate: { [weak self] destination in
+                    Task { [weak self] in
+                        await self?.handleGeminiNavigation(destination)
+                    }
+                }
+            )
+            return store
+        } catch {
+            CubbyLog.gemini.error(
+                "Failed initializing GeminiStore: \(error.localizedDescription, privacy: .public)"
+            )
+            return nil
+        }
+    }
+
+    private func installShareStagingObserverIfNeeded() {
+        guard darwinObserver == nil, let shareStagingStore else {
+            return
+        }
+        darwinObserver = DarwinNotificationObserver(
+            notificationName: shareStagingStore.darwinNotificationName
+        ) { [weak self] in
+            Task { @MainActor [weak self] in
+                await self?.ingestPendingSharedFiles()
+            }
+        }
+    }
+}

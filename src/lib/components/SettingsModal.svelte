@@ -1,7 +1,7 @@
 <script module lang="ts">
   import { getContext } from 'svelte';
 
-  export type SettingsTab = 'printProfiles' | 'printers';
+  export type SettingsTab = 'printProfiles' | 'printers' | 'iphoneSync';
 
   export interface SettingsTabGuard {
     /**
@@ -29,10 +29,12 @@
 </script>
 
 <script lang="ts">
-  import { AlertTriangle, Printer, SlidersHorizontal, X } from 'lucide-svelte';
+  import { AlertTriangle, Printer, SlidersHorizontal, Smartphone, X } from 'lucide-svelte';
   import { setContext, tick, untrack } from 'svelte';
   import type { PrintProfileDraftSeed } from '$lib/context/shellModals';
+  import type { LocalSyncStatus } from '$lib/types';
   import { focusTrap } from '$lib/utils/focusTrap';
+  import IphoneSyncSettings from './IphoneSyncSettings.svelte';
   import PrintProfilesSettings from './PrintProfilesSettings.svelte';
   import PrintersSettings from './PrintersSettings.svelte';
 
@@ -40,21 +42,24 @@
     initialTab?: SettingsTab;
     initialProfileDraft?: PrintProfileDraftSeed | null;
     onConsumeInitialProfileDraft?: () => void;
+    onSyncStatusChange?: (status: LocalSyncStatus) => void;
     onClose: () => void;
   }
 
   type PendingNavigation = { type: 'close' } | { type: 'tab'; tab: SettingsTab };
 
-  const TAB_ORDER: SettingsTab[] = ['printProfiles', 'printers'];
+  const TAB_ORDER: SettingsTab[] = ['printProfiles', 'printers', 'iphoneSync'];
   const TAB_LABELS: Record<SettingsTab, string> = {
     printProfiles: 'Print Profiles',
     printers: 'Printers',
+    iphoneSync: 'iPhone Sync',
   };
 
   let {
     initialTab = 'printProfiles',
     initialProfileDraft = null,
     onConsumeInitialProfileDraft,
+    onSyncStatusChange,
     onClose,
   }: Props = $props();
 
@@ -65,6 +70,7 @@
 
   let printProfilesTabEl = $state<HTMLButtonElement | null>(null);
   let printersTabEl = $state<HTMLButtonElement | null>(null);
+  let iphoneSyncTabEl = $state<HTMLButtonElement | null>(null);
   let keepEditingBtnEl = $state<HTMLButtonElement | null>(null);
 
   function registerGuard(guard: SettingsTabGuard): () => void {
@@ -119,8 +125,10 @@
       void tick().then(() => {
         if (nextTab === 'printProfiles') {
           printProfilesTabEl?.focus();
-        } else {
+        } else if (nextTab === 'printers') {
           printersTabEl?.focus();
+        } else {
+          iphoneSyncTabEl?.focus();
         }
       });
     }
@@ -262,6 +270,24 @@
           <Printer class="h-3.5 w-3.5" />
           <span>Printers</span>
         </button>
+        <button
+          bind:this={iphoneSyncTabEl}
+          id="settings-tab-iphoneSync"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'iphoneSync'}
+          aria-controls="settings-panel-iphoneSync"
+          tabindex={activeTab === 'iphoneSync' ? 0 : -1}
+          data-autofocus={activeTab === 'iphoneSync' ? '' : undefined}
+          onclick={() => requestTabSwitch('iphoneSync')}
+          class="inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-slate-900 {activeTab ===
+          'iphoneSync'
+            ? 'border-slate-900 text-slate-900'
+            : 'border-transparent text-slate-500 hover:text-slate-800'}"
+        >
+          <Smartphone class="h-3.5 w-3.5" />
+          <span>iPhone Sync</span>
+        </button>
       </div>
     </div>
 
@@ -312,6 +338,8 @@
         <PrintProfilesSettings {initialProfileDraft} {onConsumeInitialProfileDraft} />
       {:else if activeTab === 'printers'}
         <PrintersSettings />
+      {:else if activeTab === 'iphoneSync'}
+        <IphoneSyncSettings onStatusChange={onSyncStatusChange} />
       {/if}
     </div>
   </div>

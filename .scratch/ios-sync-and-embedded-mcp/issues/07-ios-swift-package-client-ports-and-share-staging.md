@@ -1,0 +1,17 @@
+# 07: Scaffold Swift 6 iOS package, `CubbyClient`, OS ports, private Vault storage, and pure-Swift Share Extension staging
+
+**What to build:** Establish the Swift 6 native iOS module architecture (`CubbyCoreFFI`, `CubbyClient`, `CubbyApp`, `CubbyShareExtension`) over the real three-slice `CubbyCore.xcframework` (`ADR-0016`, `ADR-0004`), storing the live iPhone **Vault** strictly in private `Application Support`, defining thin `Sendable` OS/external port protocols, implementing unshared Keychain storage and structured `os.Logger` logging, and delivering the pure-Swift iOS **Share Extension** staging pipeline into the **Inbox**.
+
+**Blocked by:** 06
+
+**Status:** resolved
+
+- [x] All Swift targets compile in Swift 6 language mode with Approachable Concurrency enabled: `CubbyCoreFFI` (raw UniFFI bindings) and `CubbyClient` (thin Rust wrapper) are strictly `nonisolated`, while `CubbyApp` and `CubbyShareExtension` set `DefaultActorIsolation = MainActor`.
+- [x] `CubbyClient` never invokes synchronous blocking Rust FFI on `MainActor` or directly inside Swift `async` tasks (including `Task.detached`): it calls UniFFI `async fn` backed by Tokio or dispatches synchronous FFI onto a dedicated GCD queue via continuation, batched at feature granularity.
+- [x] Live iPhone **Vault** files (`vault.db`, `assets/`, `inbox/`) are stored exclusively inside `CubbyApp`'s private `Application Support` directory with `NSFileProtectionCompleteUntilFirstUserAuthentication` (never in the App Group container, preventing `0xDEAD10CC` lock kills and Quick Look App Group sandbox errors).
+- [x] Thin `Sendable` OS/external port protocols are defined without re-implementing **Vault** or domain logic in Swift: `KeychainStore`, `PeerDiscoveryPort`, `GeminiTransport`, `PdfRendererPort`, and `AudioPlaybackPort`.
+- [x] Live `KeychainStore` adapter stores the Gemini API key and paired MacBook TLS certificate fingerprint / Bearer token with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, unshared with `CubbyShareExtension` (never persisted in `vault.db` or `UserDefaults`).
+- [x] `CubbyShareExtension` is 100% pure Swift with zero `CubbyCore.xcframework` linkage: it accepts PDFs, Office documents, images, and audio clips from WeChat, Safari, Files, and Mail, streams incoming URLs via `loadFileRepresentation` + `FileManager.copyItem` inside `autoreleasepool` (never loading payloads into `Data`) into `<AppGroup>/ShareStaging/<uuid>/` with a minimal JSON manifest, and posts a Darwin notification.
+- [x] `ShareStagingStore` inside `CubbyApp` ingests staged items on launch and foreground return via `CubbyClient.ingestStagedInboxFile` into the local **Inbox**, removes staged copies idempotently, and recovers cleanly from corrupt or partial staging manifests.
+- [x] Structured logging uses `os.Logger` with appropriate privacy annotations across all Swift modules (zero `print()` statements).
+- [x] Parallel **Swift Testing** suites (`@Test`, `#expect`, `try #require`, `struct` suites, isolated per-test temp directories) backed by the real `CubbyCore.xcframework` (`aarch64-apple-darwin` slice) verify `CubbyClient` read models/mutations, `KeychainStore` stub lifecycle, `ShareStagingStore` URL-only copy + idempotent ingestion + corrupt/partial manifest recovery, and a cooperative-thread-pool stress test firing `> 2 × activeProcessorCount` concurrent FFI calls while asserting a `@MainActor` tick stays responsive.

@@ -13,6 +13,7 @@
     Plus,
     Search,
     Settings,
+    Smartphone,
     Trash2,
   } from 'lucide-svelte';
   import { useVaultStore } from '$lib/context/appContext';
@@ -23,6 +24,12 @@
   import { popoverDismiss } from '$lib/utils/popoverDismiss';
   import DeleteThemeDialog from './DeleteThemeDialog.svelte';
   import ThemeIcon from './ThemeIcon.svelte';
+
+  interface Props {
+    localSyncRunning?: boolean;
+  }
+
+  let { localSyncRunning = false }: Props = $props();
 
   const vaultStore = useVaultStore();
   const shellModals = useShellModals();
@@ -329,8 +336,26 @@
     </div>
   </nav>
 
-  <!-- Sidebar footer: Settings -->
-  <div class="border-t border-white/10 p-2.5">
+  <!-- Sidebar footer: iPhone Sync & Settings -->
+  <div class="space-y-0.5 border-t border-white/10 p-2.5">
+    <button
+      type="button"
+      data-testid="sidebar-iphone-sync-button"
+      onclick={() => shellModals.openSettings('iphoneSync')}
+      class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-sm font-medium text-slate-300 transition hover:bg-white/5 hover:text-white"
+    >
+      <span class="flex min-w-0 items-center gap-2.5">
+        <Smartphone class="h-4 w-4 shrink-0 text-slate-400" />
+        <span class="truncate">iPhone Sync</span>
+      </span>
+      {#if localSyncRunning}
+        <span
+          data-testid="sidebar-iphone-sync-active-dot"
+          title="Local Sync is running"
+          class="h-2 w-2 shrink-0 rounded-full bg-emerald-400"
+        ></span>
+      {/if}
+    </button>
     <button
       type="button"
       data-testid="sidebar-settings-button"

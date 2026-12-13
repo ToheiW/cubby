@@ -1,17 +1,19 @@
 use crate::cups::{parse_lpstat_queue_state, validate_cups_queue};
+use crate::direct_pjl::{
+    parse_ipp_endpoint, send_ipp_over_tcp, KM_FILTER_PATH, MAX_DIRECT_IPP_RESPONSE_BYTES,
+};
 use crate::error::PrintError;
 use crate::preset::{is_sensitive_key, REDACTED_OPTION_KEYS};
 use crate::runtime::PrintRuntime;
 use crate::types::{CupsQueueState, OfficeConvertRequest, OfficeConverterTool};
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 /// Maximum IPP HTTP response size (1 MiB) to guard against unbounded reads.
-pub const MAX_IPP_RESPONSE_BYTES: usize = 1024 * 1024;
+pub const MAX_IPP_RESPONSE_BYTES: usize = MAX_DIRECT_IPP_RESPONSE_BYTES;
 
 /// Production macOS implementation of [`PrintRuntime`] using CUPS (`lp`/`lpstat`),
 /// raw HTTP/1.1 IPP over TCP, macOS custom print preset plists, and LibreOffice/iWork converters.
@@ -147,49 +149,7 @@ impl PrintRuntime for MacOsPrintRuntime {
         body: &[u8],
         timeout: Duration,
     ) -> Result<Vec<u8>, PrintError> {
-        let endpoint = parse_ipp_endpoint(ipp_uri)?;
-        let addrs: Vec<_> = format!("{}:{}", endpoint.host, endpoint.port)
-            .to_socket_addrs()
-            .map_err(|e| PrintError::Ipp(format!("DNS/address lookup failed: {e}")))?
-            .collect();
-
-        let Some(first_addr) = addrs.first().copied() else {
-            return Err(PrintError::Ipp(format!(
-                "no socket addresses resolved for {}",
-                endpoint.host
-            )));
-        };
-
-        let mut stream = TcpStream::connect_timeout(&first_addr, timeout)
-            .map_err(|e| PrintError::Ipp(format!("connect failed: {e}")))?;
-        let _ = stream.set_read_timeout(Some(timeout));
-        let _ = stream.set_write_timeout(Some(timeout));
-
-        let request_head = format!(
-            "POST {} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/ipp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            endpoint.path,
-            endpoint.host,
-            endpoint.port,
-            body.len()
-        );
-        stream
-            .write_all(request_head.as_bytes())
-            .and_then(|_| stream.write_all(body))
-            .and_then(|_| stream.flush())
-            .map_err(|e| PrintError::Ipp(format!("write failed: {e}")))?;
-
-        let mut raw_response = Vec::new();
-        stream
-            .take((MAX_IPP_RESPONSE_BYTES as u64) + 1)
-            .read_to_end(&mut raw_response)
-            .map_err(|e| PrintError::Ipp(format!("read failed: {e}")))?;
-        if raw_response.len() > MAX_IPP_RESPONSE_BYTES {
-            return Err(PrintError::Ipp(format!(
-                "IPP response exceeded maximum size of {MAX_IPP_RESPONSE_BYTES} bytes"
-            )));
-        }
-
-        extract_http_response_body(&raw_response)
+        send_ipp_over_tcp(ipp_uri, body, timeout)
     }
 
     fn read_preset_plist(&self, cups_queue: &str) -> Result<Option<Vec<u8>>, PrintError> {
@@ -384,13 +344,91 @@ end run"#
             }
         }
     }
+
+    fn run_km_pjl_filter(
+        &self,
+        cups_queue: &str,
+        options: &[(String, String)],
+        login_name: Option<&str>,
+    ) -> Result<Vec<u8>, PrintError> {
+        validate_cups_queue(cups_queue)?;
+        let filter_path = Path::new(KM_FILTER_PATH);
+        if !filter_path.is_file() {
+            return Err(PrintError::Cups(format!(
+                "Konica Minolta filter not found at {KM_FILTER_PATH}"
+            )));
+        }
+        let ppd_path = PathBuf::from(format!("/etc/cups/ppd/{cups_queue}.ppd"));
+        if !ppd_path.is_file() {
+            return Err(PrintError::Cups(format!(
+                "CUPS PPD file not found at {}",
+                ppd_path.display()
+            )));
+        }
+
+        let options_str = format_cups_filter_options(options);
+        let user = login_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("cubby");
+
+        let mut child = Command::new(filter_path)
+            .env("PPD", &ppd_path)
+            .arg("1")
+            .arg(user)
+            .arg("CubbyAuthProbe")
+            .arg("1")
+            .arg(&options_str)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| PrintError::Cups(format!("failed to invoke psToKMC759PS: {e}")))?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(b"%!PS-Adobe-3.0\n%%EOF\n");
+        }
+
+        let output = child
+            .wait_with_output()
+            .map_err(|e| PrintError::Cups(format!("failed waiting for psToKMC759PS: {e}")))?;
+
+        if !output.status.success() {
+            let raw_args: Vec<String> = options
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let detail = if stderr.is_empty() {
+                format!("psToKMC759PS exited with status {}", output.status)
+            } else {
+                scrub_lp_stderr(&stderr, &raw_args)
+            };
+            return Err(PrintError::Cups(detail));
+        }
+
+        Ok(output.stdout)
+    }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct IppEndpoint {
-    host: String,
-    port: u16,
-    path: String,
+fn format_cups_filter_options(options: &[(String, String)]) -> String {
+    options
+        .iter()
+        .map(|(k, v)| {
+            if v.is_empty()
+                || v.contains(char::is_whitespace)
+                || v.contains('\'')
+                || v.contains('"')
+                || v.contains('\\')
+            {
+                let escaped = v.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("{k}=\"{escaped}\"")
+            } else {
+                format!("{k}={v}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Validates an IPP/HTTP endpoint URI against header injection, userinfo, fragments, and malformed hosts.
@@ -441,132 +479,10 @@ pub(crate) fn scrub_lp_stderr(stderr: &str, args: &[String]) -> String {
     scrubbed
 }
 
-fn parse_ipp_endpoint(uri: &str) -> Result<IppEndpoint, PrintError> {
-    if uri.bytes().any(|b| b <= 0x20 || b == 0x7F) {
-        return Err(PrintError::Ipp(
-            "IPP URI must not contain whitespace or control characters".to_string(),
-        ));
-    }
-    if uri.contains('@') || uri.contains('#') {
-        return Err(PrintError::Ipp(
-            "IPP URI must not contain '@' userinfo or '#' fragments".to_string(),
-        ));
-    }
-
-    let without_scheme = uri
-        .strip_prefix("http://")
-        .or_else(|| uri.strip_prefix("ipp://"))
-        .ok_or_else(|| {
-            PrintError::Ipp(format!(
-                "unsupported IPP URI scheme (expected http:// or ipp://): {uri}"
-            ))
-        })?;
-
-    let (authority, path) = match without_scheme.find('/') {
-        Some(idx) => (&without_scheme[..idx], &without_scheme[idx..]),
-        None => (without_scheme, "/ipp"),
-    };
-
-    if authority.is_empty() {
-        return Err(PrintError::Ipp(format!("missing host in IPP URI: {uri}")));
-    }
-
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) => {
-            if h.is_empty() {
-                return Err(PrintError::Ipp(format!("missing host in IPP URI: {uri}")));
-            }
-            let parsed_port: u16 = p
-                .parse()
-                .map_err(|_| PrintError::Ipp(format!("invalid port in IPP URI: {uri}")))?;
-            if parsed_port == 0 {
-                return Err(PrintError::Ipp(format!("invalid port 0 in IPP URI: {uri}")));
-            }
-            (h.to_string(), parsed_port)
-        }
-        None => (authority.to_string(), 631),
-    };
-
-    if host.is_empty() {
-        return Err(PrintError::Ipp(format!("missing host in IPP URI: {uri}")));
-    }
-
-    Ok(IppEndpoint {
-        host,
-        port,
-        path: path.to_string(),
-    })
-}
-
-fn extract_http_response_body(raw: &[u8]) -> Result<Vec<u8>, PrintError> {
-    let header_end = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| PrintError::Ipp("malformed HTTP response (missing header separator)".into()))?;
-
-    let header_text = String::from_utf8_lossy(&raw[..header_end]);
-    let mut lines = header_text.lines();
-    let status_line = lines
-        .next()
-        .ok_or_else(|| PrintError::Ipp("empty HTTP response".into()))?;
-    let status_code: u16 = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| PrintError::Ipp(format!("invalid HTTP status line: {status_line}")))?;
-
-    if !(200..300).contains(&status_code) {
-        return Err(PrintError::Ipp(format!(
-            "HTTP {status_code} returned from IPP endpoint"
-        )));
-    }
-
-    let is_chunked = lines.any(|line| {
-        line.to_ascii_lowercase().starts_with("transfer-encoding:")
-            && line.to_ascii_lowercase().contains("chunked")
-    });
-
-    let body = &raw[header_end + 4..];
-    if is_chunked {
-        decode_chunked_body(body)
-    } else {
-        Ok(body.to_vec())
-    }
-}
-
-fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>, PrintError> {
-    let mut out = Vec::new();
-    loop {
-        let Some(crlf) = data.windows(2).position(|w| w == b"\r\n") else {
-            break;
-        };
-        let size_str = std::str::from_utf8(&data[..crlf])
-            .map_err(|_| PrintError::Ipp("invalid chunked size header".into()))?
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim();
-        let chunk_size = usize::from_str_radix(size_str, 16)
-            .map_err(|_| PrintError::Ipp(format!("invalid chunk size '{size_str}'")))?;
-        data = &data[crlf + 2..];
-        if chunk_size == 0 {
-            break;
-        }
-        if data.len() < chunk_size {
-            return Err(PrintError::Ipp("truncated chunked HTTP body".into()));
-        }
-        out.extend_from_slice(&data[..chunk_size]);
-        data = &data[chunk_size..];
-        if data.starts_with(b"\r\n") {
-            data = &data[2..];
-        }
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::direct_pjl::{extract_http_response_body, IppEndpoint};
 
     #[test]
     fn parses_http_and_ipp_endpoints() {

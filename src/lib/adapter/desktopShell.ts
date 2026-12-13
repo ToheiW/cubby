@@ -1,11 +1,14 @@
 import type {
   BatchPlan,
   BatchSubmitReport,
+  LocalSyncStatus,
   MacOsPresetInfo,
+  PairedDeviceInfo,
   PreparePrintBatchInput,
   PrinterConfig,
   PrinterPreflightDiagnostics,
   PrinterStatus,
+  QrPairingPayload,
   QuickLookMode,
   ShareAnchorRect,
   ShareOutcome,
@@ -18,11 +21,14 @@ import type { DockFilesDroppedEvent, FileDropEvent } from '$lib/types';
 export type {
   BatchPlan,
   BatchSubmitReport,
+  LocalSyncStatus,
   MacOsPresetInfo,
+  PairedDeviceInfo,
   PreparePrintBatchInput,
   PrinterConfig,
   PrinterPreflightDiagnostics,
   PrinterStatus,
+  QrPairingPayload,
   QuickLookMode,
   ShareAnchorRect,
   ShareOutcome,
@@ -80,6 +86,11 @@ export interface DesktopShellAdapter {
   getPrinterStatus(printer: PrinterConfig): Promise<PrinterStatus>;
   preparePrintBatch(input: PreparePrintBatchInput): Promise<BatchPlan>;
   submitPrintBatch(input: SubmitPrintBatchInput): Promise<BatchSubmitReport>;
+  getLocalSyncStatus(): Promise<LocalSyncStatus>;
+  setLocalSyncEnabled(enabled: boolean): Promise<LocalSyncStatus>;
+  regenerateSyncPairingCode(preferredHost?: string | null): Promise<QrPairingPayload>;
+  listPairedDevices(): Promise<PairedDeviceInfo[]>;
+  revokePairedDevice(deviceId: string): Promise<boolean>;
 }
 
 export function joinVaultPath(vaultRoot: string, relativePath: string): string {

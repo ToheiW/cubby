@@ -3,6 +3,7 @@
 pub mod batch;
 pub mod config;
 pub mod cups;
+pub mod direct_pjl;
 pub mod error;
 pub mod ipp;
 pub mod office;
@@ -23,6 +24,17 @@ pub use cups::{
     build_lp_args, build_lp_args_with_job_info, count_selected_pages, normalize_page_range,
     parse_cups_job_id, parse_lpstat_queue_state, sanitize_pjl_value, validate_cups_queue,
     validate_page_range, LpJobInfo, PageRangeSegment, DEFAULT_JOB_NAME,
+};
+#[cfg(target_os = "macos")]
+pub use direct_pjl::extract_km_pjl_auth_from_macos_preset;
+pub use direct_pjl::{
+    build_pjl_pdf_job_stream, evaluate_direct_preflight, extract_host_from_ipp_uri,
+    inspect_km_pjl_auth, is_allowed_km_pjl_key, is_sensitive_pjl_key,
+    parse_km_pjl_auth_from_filter_output, query_direct_printer_status, submit_raw_tcp_job,
+    DirectJobSubmission, DirectPreflightResult, DirectPrintTransport, DirectPrinterConfig,
+    KmPjlAuthBlock, KmPjlAuthInspection, KmPjlAuthStatus, ProvisionedMobilePrinter,
+    TcpDirectPrintTransport, DEFAULT_DIRECT_TCP_TIMEOUT, DEFAULT_RAW_TCP_PORT, KM_FILTER_PATH,
+    KM_PJL_AUTH_ALLOWED_KEYS, KM_PJL_REDACTED_KEYS, MAX_DIRECT_IPP_RESPONSE_BYTES, PJL_UEL,
 };
 pub use error::PrintError;
 pub use ipp::{

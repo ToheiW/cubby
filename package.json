@@ -12,6 +12,7 @@
     "test:watch": "vitest",
     "tauri": "tauri",
     "install:mac": "bash scripts/install-macos.sh",
+    "install:ios": "bash scripts/install-ios.sh",
     "install:cubby": "bash scripts/install-macos.sh --cubby-only",
     "install:print": "bash scripts/install-macos.sh --print-app-only",
     "install:mcp": "bash scripts/install-macos.sh --mcp-only"

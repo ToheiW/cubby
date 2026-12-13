@@ -6,6 +6,7 @@ pub mod opener;
 pub mod printing;
 pub mod quicklook;
 pub mod share;
+pub mod sync;
 pub mod thumbnails;
 pub mod vault_db_watcher;
 
@@ -18,6 +19,7 @@ use tauri_specta::{collect_commands, Builder};
 use crate::session::{
     StartupVaultState, VaultMutation, VaultReply, VaultRequest, VaultSession, VaultSessionReply,
 };
+use crate::sync_server::SyncServerManager;
 
 pub use dock_drop::{
     handle_opened_urls, take_pending_dock_drops, DockFilesDroppedPayload, PendingDockDrops,
@@ -41,6 +43,12 @@ pub use quicklook::{
 pub use share::{
     copy_asset_group_to_clipboard, copy_asset_to_clipboard, share_asset, share_asset_group,
     ShareAnchorRect, ShareOutcome, SharePayloadKind,
+};
+pub use sync::{
+    get_local_sync_status, get_local_sync_status_for_session, list_paired_devices,
+    list_paired_devices_for_session, regenerate_sync_pairing_code,
+    regenerate_sync_pairing_code_for_session, revoke_paired_device,
+    revoke_paired_device_for_session, set_local_sync_enabled, set_local_sync_enabled_for_session,
 };
 pub use thumbnails::{
     get_inbox_office_thumbnail, get_office_thumbnail, get_pdf_thumbnail, ThumbnailBucket,
@@ -138,6 +146,18 @@ pub fn sync_vault_db_watcher_for_reply(watcher: &VaultDbWatcher, reply: &VaultRe
     }
 }
 
+pub fn sync_server_for_reply(manager: &SyncServerManager, reply: &VaultReply) {
+    match vault_root_transition(reply) {
+        VaultRootTransition::Activated(vault_root) => {
+            manager.on_vault_changed(Some(vault_root));
+        }
+        VaultRootTransition::Deactivated => {
+            manager.on_vault_changed(None);
+        }
+        VaultRootTransition::Unchanged => {}
+    }
+}
+
 pub async fn run_vault_blocking<T, F>(task: F) -> Result<T, String>
 where
     T: Send + 'static,
@@ -157,9 +177,11 @@ pub async fn vault_execute(app: AppHandle, request: VaultRequest) -> Result<Vaul
         let cache = app_for_task.state::<ThumbnailCache>();
         let inbox_watcher = app_for_task.state::<InboxWatcher>();
         let db_watcher = app_for_task.state::<VaultDbWatcher>();
+        let sync_server = app_for_task.state::<SyncServerManager>();
         let reply = execute_vault_request(&session, &cache, request)?;
         sync_inbox_watcher_for_reply(&inbox_watcher, &reply);
         sync_vault_db_watcher_for_reply(&db_watcher, &reply);
+        sync_server_for_reply(&sync_server, &reply);
         Ok(reply)
     })
     .await?;
@@ -207,6 +229,11 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             printing::get_printer_status,
             printing::prepare_print_batch,
             printing::submit_print_batch,
+            sync::get_local_sync_status,
+            sync::set_local_sync_enabled,
+            sync::regenerate_sync_pairing_code,
+            sync::list_paired_devices,
+            sync::revoke_paired_device,
         ])
         .typ::<dock_drop::DockFilesDroppedPayload>()
 }

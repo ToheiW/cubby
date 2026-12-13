@@ -1,0 +1,208 @@
+import CubbyClient
+import Foundation
+import Observation
+import os
+
+/// Explicit section ordering for **Lesson Detail** (`ADR-0016`, Ticket 10):
+/// **Props** and linked 1-tap **Assets** always render at the top above editable aims/notes so
+/// classroom materials are reachable immediately without scrolling past paragraphs.
+public nonisolated enum LessonDetailSection: Equatable, Hashable, Sendable {
+    case props
+    case assets
+    case notes
+}
+
+/// `@Observable` `@MainActor` store for **Lesson Detail** (`LessonDetailView`).
+@Observable
+public final class LessonDetailStore {
+    public static let sectionOrder: [LessonDetailSection] = [.props, .assets, .notes]
+
+    public let lessonId: String
+    public private(set) var detail: MobileLessonDetail?
+    public private(set) var isLoading = false
+    public private(set) var isSaving = false
+    public private(set) var errorMessage: String?
+    public private(set) var saveConfirmationMessage: String?
+
+    public var draftTitle = ""
+    public var draftAimsMarkdown = ""
+
+    public var onVaultDidMutate: (@MainActor () -> Void)?
+
+    private let client: CubbyClient
+
+    public init(
+        lessonId: String,
+        client: CubbyClient,
+        onVaultDidMutate: (@MainActor () -> Void)? = nil
+    ) {
+        self.lessonId = lessonId
+        self.client = client
+        self.onVaultDidMutate = onVaultDidMutate
+    }
+
+    public var hasUnsavedChanges: Bool {
+        guard let detail else { return false }
+        return draftTitle != detail.summary.title || draftAimsMarkdown != detail.summary.aimsMarkdown
+    }
+
+    public var allLinkedAssets: [MobileAssetSummary] {
+        guard let detail else { return [] }
+        var seen = Set<String>()
+        var combined: [MobileAssetSummary] = []
+        for asset in detail.assets where seen.insert(asset.id).inserted {
+            combined.append(asset)
+        }
+        for group in detail.assetGroups {
+            for asset in group.assets where seen.insert(asset.id).inserted {
+                combined.append(asset)
+            }
+        }
+        return combined
+    }
+
+    public func load() async {
+        isLoading = true
+        errorMessage = nil
+        do {
+            let loaded = try await client.lessonDetail(lessonId: lessonId)
+            detail = loaded
+            draftTitle = loaded.summary.title
+            draftAimsMarkdown = loaded.summary.aimsMarkdown
+            isLoading = false
+        } catch {
+            CubbyLog.ui.error(
+                "LessonDetailStore failed loading lessonId=\(self.lessonId, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+            errorMessage = error.localizedDescription
+            isLoading = false
+        }
+    }
+
+    public func saveEdits() async throws {
+        let trimmedTitle = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty else {
+            throw CubbyFfiError.Validation(message: "Lesson title cannot be empty.")
+        }
+        isSaving = true
+        errorMessage = nil
+        saveConfirmationMessage = nil
+        defer { isSaving = false }
+
+        do {
+            let updated = try await client.updateLesson(
+                lessonId: lessonId,
+                title: trimmedTitle,
+                aimsMarkdown: draftAimsMarkdown
+            )
+            detail = updated
+            draftTitle = updated.summary.title
+            draftAimsMarkdown = updated.summary.aimsMarkdown
+            saveConfirmationMessage = "Saved"
+            onVaultDidMutate?()
+        } catch {
+            CubbyLog.ui.error(
+                "LessonDetailStore failed saving lessonId=\(self.lessonId, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+            errorMessage = error.localizedDescription
+            throw error
+        }
+    }
+}
+
+/// `@Observable` `@MainActor` store for **Asset Detail** (`AssetDetailView`).
+@Observable
+public final class AssetDetailStore {
+    public let assetId: String
+    public private(set) var detail: MobileAssetDetail?
+    public private(set) var isLoading = false
+    public private(set) var isSaving = false
+    public private(set) var errorMessage: String?
+    public private(set) var saveConfirmationMessage: String?
+
+    public var draftTitle = ""
+    public var draftNotesMarkdown = ""
+
+    public var onVaultDidMutate: (@MainActor () -> Void)?
+
+    private let client: CubbyClient
+
+    public init(
+        assetId: String,
+        client: CubbyClient,
+        onVaultDidMutate: (@MainActor () -> Void)? = nil
+    ) {
+        self.assetId = assetId
+        self.client = client
+        self.onVaultDidMutate = onVaultDidMutate
+    }
+
+    public var hasUnsavedChanges: Bool {
+        guard let detail else { return false }
+        return draftTitle != detail.asset.title || draftNotesMarkdown != detail.asset.notesMarkdown
+    }
+
+    public func load() async {
+        isLoading = true
+        errorMessage = nil
+        do {
+            let loaded = try await client.assetDetail(assetId: assetId)
+            detail = loaded
+            draftTitle = loaded.asset.title
+            draftNotesMarkdown = loaded.asset.notesMarkdown
+            isLoading = false
+        } catch {
+            CubbyLog.ui.error(
+                "AssetDetailStore failed loading assetId=\(self.assetId, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+            errorMessage = error.localizedDescription
+            isLoading = false
+        }
+    }
+
+    public func saveEdits() async throws {
+        let trimmedTitle = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty else {
+            throw CubbyFfiError.Validation(message: "Asset title cannot be empty.")
+        }
+        isSaving = true
+        errorMessage = nil
+        saveConfirmationMessage = nil
+        defer { isSaving = false }
+
+        do {
+            let updated = try await client.updateAsset(
+                assetId: assetId,
+                title: trimmedTitle,
+                notesMarkdown: draftNotesMarkdown
+            )
+            detail = updated
+            draftTitle = updated.asset.title
+            draftNotesMarkdown = updated.asset.notesMarkdown
+            saveConfirmationMessage = "Saved"
+            onVaultDidMutate?()
+        } catch {
+            CubbyLog.ui.error(
+                "AssetDetailStore failed saving assetId=\(self.assetId, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+            errorMessage = error.localizedDescription
+            throw error
+        }
+    }
+
+    public func setAlreadyMade(_ alreadyMade: Bool) async {
+        do {
+            let updated = try await client.setAssetAlreadyMade(
+                assetId: assetId,
+                alreadyMade: alreadyMade
+            )
+            detail = updated
+            onVaultDidMutate?()
+        } catch {
+            CubbyLog.ui.error(
+                "AssetDetailStore failed toggling Already Made assetId=\(self.assetId, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+            errorMessage = error.localizedDescription
+        }
+    }
+}

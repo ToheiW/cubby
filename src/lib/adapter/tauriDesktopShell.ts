@@ -10,13 +10,16 @@ import {
   type BatchPlan,
   type BatchSubmitReport,
   type DesktopShellAdapter,
+  type LocalSyncStatus,
   type MacOsPresetInfo,
+  type PairedDeviceInfo,
   type PickFilesOptions,
   type PickFolderOptions,
   type PreparePrintBatchInput,
   type PrinterConfig,
   type PrinterPreflightDiagnostics,
   type PrinterStatus,
+  type QrPairingPayload,
   type QuickLookMode,
   type ShareAnchorRect,
   type ShareOutcome,
@@ -79,6 +82,13 @@ export interface TauriDesktopShellDeps {
   getPrinterStatus?: (printer: PrinterConfig) => Promise<Result<PrinterStatus, string>>;
   preparePrintBatch?: (input: PreparePrintBatchInput) => Promise<Result<BatchPlan, string>>;
   submitPrintBatch?: (input: SubmitPrintBatchInput) => Promise<Result<BatchSubmitReport, string>>;
+  getLocalSyncStatus?: () => Promise<Result<LocalSyncStatus, string>>;
+  setLocalSyncEnabled?: (enabled: boolean) => Promise<Result<LocalSyncStatus, string>>;
+  regenerateSyncPairingCode?: (
+    preferredHost: string | null
+  ) => Promise<Result<QrPairingPayload, string>>;
+  listPairedDevices?: () => Promise<Result<PairedDeviceInfo[], string>>;
+  revokePairedDevice?: (deviceId: string) => Promise<Result<boolean, string>>;
 }
 
 export function createTauriDesktopShellAdapter(
@@ -132,6 +142,12 @@ export function createTauriDesktopShellAdapter(
   const getPrinterStatusCmd = deps.getPrinterStatus ?? commands.getPrinterStatus;
   const preparePrintBatchCmd = deps.preparePrintBatch ?? commands.preparePrintBatch;
   const submitPrintBatchCmd = deps.submitPrintBatch ?? commands.submitPrintBatch;
+  const getLocalSyncStatusCmd = deps.getLocalSyncStatus ?? commands.getLocalSyncStatus;
+  const setLocalSyncEnabledCmd = deps.setLocalSyncEnabled ?? commands.setLocalSyncEnabled;
+  const regenerateSyncPairingCodeCmd =
+    deps.regenerateSyncPairingCode ?? commands.regenerateSyncPairingCode;
+  const listPairedDevicesCmd = deps.listPairedDevices ?? commands.listPairedDevices;
+  const revokePairedDeviceCmd = deps.revokePairedDevice ?? commands.revokePairedDevice;
 
   return {
     async pickFolder(options?: PickFolderOptions): Promise<string | null> {
@@ -314,6 +330,26 @@ export function createTauriDesktopShellAdapter(
 
     async submitPrintBatch(input: SubmitPrintBatchInput): Promise<BatchSubmitReport> {
       return unwrapSpectaResult(await submitPrintBatchCmd(input));
+    },
+
+    async getLocalSyncStatus(): Promise<LocalSyncStatus> {
+      return unwrapSpectaResult(await getLocalSyncStatusCmd());
+    },
+
+    async setLocalSyncEnabled(enabled: boolean): Promise<LocalSyncStatus> {
+      return unwrapSpectaResult(await setLocalSyncEnabledCmd(enabled));
+    },
+
+    async regenerateSyncPairingCode(preferredHost: string | null = null): Promise<QrPairingPayload> {
+      return unwrapSpectaResult(await regenerateSyncPairingCodeCmd(preferredHost));
+    },
+
+    async listPairedDevices(): Promise<PairedDeviceInfo[]> {
+      return unwrapSpectaResult(await listPairedDevicesCmd());
+    },
+
+    async revokePairedDevice(deviceId: string): Promise<boolean> {
+      return unwrapSpectaResult(await revokePairedDeviceCmd(deviceId));
     },
   };
 }

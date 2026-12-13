@@ -1,0 +1,1055 @@
+use std::collections::{BTreeSet, HashSet};
+use std::fs;
+
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+use tempfile::TempDir;
+use uuid::{Uuid, Version};
+
+use super::*;
+use crate::mcp::McpServer;
+use crate::vault::{
+    deterministic_timetable_week_row_id, AddTimetableSlotItemInput, CreateFileAssetFromBytesInput,
+    CreateLessonInput, CreateTextAssetInput, CreateThemeInput, FileInboxItemsInput,
+    ImportFileAssetsInput, SaveScheduleTemplateInput, ScheduleTemplateRowInput,
+    ScheduleTemplateSlotInput, TimetableItemKind, UpsertTimetableWeekRowInput, Vault,
+    VAULT_ASSETS_DIRNAME, VAULT_DB_FILENAME, VAULT_INBOX_DIRNAME,
+};
+
+fn build_v8_database(db_path: &Path) -> Connection {
+    let conn = Connection::open(db_path).expect("open raw v8 db");
+    conn.pragma_update(None, "foreign_keys", "OFF")
+        .expect("fk off");
+    conn.execute_batch(
+        "CREATE TABLE schema_migrations (
+            version INTEGER PRIMARY KEY,
+            applied_at TEXT NOT NULL
+        );",
+    )
+    .expect("create schema_migrations");
+
+    let migrations: &[(i64, &str)] = &[
+        (1, include_str!("../migrations/0001_initial.sql")),
+        (2, include_str!("../migrations/0002_reusable_assets.sql")),
+        (3, include_str!("../migrations/0003_asset_groups.sql")),
+        (4, include_str!("../migrations/0004_office_asset_kind.sql")),
+        (5, include_str!("../migrations/0005_weekly_timetable.sql")),
+        (6, include_str!("../migrations/0006_print_profiles.sql")),
+        (7, include_str!("../migrations/0007_prep_checklist.sql")),
+        (8, include_str!("../migrations/0008_school_calendar.sql")),
+    ];
+
+    for &(version, sql) in migrations {
+        conn.execute_batch(sql)
+            .unwrap_or_else(|e| panic!("apply v{version}: {e}"));
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, '2026-01-01T00:00:00Z')",
+            params![version],
+        )
+        .expect("record migration");
+    }
+
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .expect("fk on");
+    conn
+}
+
+#[test]
+fn migration_9_upgrades_v8_vault_lazily_backfills_asset_sha256_and_persists_new_asset_digests() {
+    let dir = TempDir::new().expect("temp dir");
+    let vault_root = dir.path().join("LegacyV8Vault");
+    let present_dir = vault_root.join(VAULT_ASSETS_DIRNAME).join("a-present");
+    fs::create_dir_all(&present_dir).expect("mkdir a-present");
+    fs::create_dir_all(vault_root.join(VAULT_INBOX_DIRNAME)).expect("mkdir inbox");
+
+    let present_bytes = b"%PDF-1.4 legacy worksheet bytes";
+    fs::write(present_dir.join("sheet.pdf"), present_bytes).expect("write present pdf");
+
+    let db_path = vault_root.join(VAULT_DB_FILENAME);
+    {
+        let conn = build_v8_database(&db_path);
+        conn.execute(
+            "INSERT INTO assets (id, title, notes_markdown, filename, relative_path, mime_type, kind, size_bytes, created_at, updated_at)
+             VALUES
+                ('a-present', 'Legacy Sheet', '', 'sheet.pdf', 'assets/a-present/sheet.pdf', 'application/pdf', 'pdf', ?1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+                ('a-missing', 'Missing Sheet', '', 'gone.pdf', 'assets/a-missing/gone.pdf', 'application/pdf', 'pdf', 100, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+                ('a-text', 'Text Chant', 'Clap clap', NULL, NULL, 'text/markdown', 'text', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            params![present_bytes.len() as i64],
+        )
+        .expect("seed v8 assets");
+    }
+
+    // Open upgrades v8 -> v9 and lazily backfills content_sha256 without emitting outbox noise.
+    let mut vault = Vault::open(&vault_root).expect("open and migrate v8 -> v9");
+    assert_eq!(vault.migration_version().expect("version"), 9);
+
+    let meta = vault.sync_meta().expect("sync_meta");
+    assert_eq!(
+        Uuid::parse_str(&meta.device_id).expect("device_id uuid").get_version(),
+        Some(Version::Random)
+    );
+    assert_eq!(
+        Uuid::parse_str(&meta.vault_id).expect("vault_id uuid").get_version(),
+        Some(Version::Random)
+    );
+    assert_ne!(meta.device_id, meta.vault_id);
+    assert_eq!(
+        HlcTimestamp::parse(&meta.last_hlc).expect("canonical last_hlc").device_id,
+        meta.device_id
+    );
+
+    let expected_legacy_sha = compute_bytes_sha256(present_bytes);
+    assert_eq!(
+        vault.asset_content_sha256("a-present").expect("sha present"),
+        Some(expected_legacy_sha.clone())
+    );
+    assert_eq!(
+        vault.asset_content_sha256("a-missing").expect("sha missing"),
+        None
+    );
+    assert_eq!(
+        vault.asset_content_sha256("a-text").expect("sha text"),
+        None
+    );
+    assert!(
+        vault.list_sync_outbox_since(0).expect("outbox").is_empty(),
+        "lazy v8->v9 backfill must not emit spurious sync_outbox entries"
+    );
+
+    // Second backfill / reopen is a strict no-op.
+    assert_eq!(vault.backfill_missing_asset_sha256().expect("second backfill"), 0);
+    drop(vault);
+
+    let mut reopened = Vault::open(&vault_root).expect("reopen v9");
+    assert_eq!(reopened.sync_meta().expect("meta preserved"), meta);
+
+    // Verify all 3 file-backed Asset creation paths persist content_sha256 immediately,
+    // and create_text_asset keeps content_sha256 = NULL.
+    let src_file = dir.path().join("imported.png");
+    let import_bytes = b"\x89PNG\r\n\x1a\nimport-payload";
+    fs::write(&src_file, import_bytes).expect("write import fixture");
+    let imported = reopened
+        .import_file_assets(ImportFileAssetsInput {
+            source_paths: vec![src_file.to_string_lossy().into_owned()],
+            ..Default::default()
+        })
+        .expect("import_file_assets");
+    assert_eq!(
+        reopened
+            .asset_content_sha256(&imported.assets[0].id)
+            .expect("imported sha"),
+        Some(compute_bytes_sha256(import_bytes))
+    );
+
+    let generated_bytes = b"generated-worksheet-content".to_vec();
+    let generated = reopened
+        .create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+            filename: "gen.txt".to_string(),
+            bytes: generated_bytes.clone(),
+            ..Default::default()
+        })
+        .expect("create_file_asset_from_bytes");
+    assert_eq!(
+        reopened
+            .asset_content_sha256(&generated.id)
+            .expect("generated sha"),
+        Some(compute_bytes_sha256(&generated_bytes))
+    );
+
+    let inbox_bytes = b"inbox-triage-bytes";
+    fs::write(reopened.inbox_dir().join("drop.txt"), inbox_bytes).expect("write inbox file");
+    let filed = reopened
+        .file_inbox_items(FileInboxItemsInput {
+            relative_paths: vec!["drop.txt".to_string()],
+            allow_unassigned: true,
+            ..Default::default()
+        })
+        .expect("file_inbox_items");
+    assert_eq!(
+        reopened
+            .asset_content_sha256(&filed.assets[0].id)
+            .expect("filed sha"),
+        Some(compute_bytes_sha256(inbox_bytes))
+    );
+
+    let text_asset = reopened
+        .create_text_asset(CreateTextAssetInput {
+            title: "Text Only".to_string(),
+            ..Default::default()
+        })
+        .expect("create_text_asset");
+    assert_eq!(
+        reopened
+            .asset_content_sha256(&text_asset.id)
+            .expect("text sha"),
+        None
+    );
+
+    // Verify sync_peers and sync_inbox_manifest tables accept expected columns.
+    reopened
+        .conn()
+        .execute(
+            "INSERT INTO sync_peers (peer_device_id, peer_name, last_pulled_seq, last_pushed_seq, last_synced_at, paired_at)
+             VALUES ('peer-1', 'iPhone', 0, 0, NULL, '2026-03-01T00:00:00Z')",
+            [],
+        )
+        .expect("insert sync_peers");
+    reopened
+        .conn()
+        .execute(
+            "INSERT INTO sync_inbox_manifest (relative_path, sha256, size_bytes, mtime_ms, deleted, hlc)
+             VALUES ('sub/note.pdf', ?1, 42, 1700000000000, 0, ?2)",
+            params![expected_legacy_sha, meta.last_hlc],
+        )
+        .expect("insert sync_inbox_manifest");
+}
+
+#[test]
+fn sync_triggers_cover_every_domain_table_in_sqlite_master_with_all_columns_and_monotonic_hlcs() {
+    let dir = TempDir::new().expect("temp dir");
+    let vault = Vault::create(&dir.path().join("AllTablesVault")).expect("create vault");
+    let conn = vault.conn();
+
+    // 1. Cross-check sqlite_master: every non-internal, non-migration, non-sync table MUST be in SYNC_DOMAIN_TABLES.
+    let actual_domain_tables: BTreeSet<String> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT name FROM sqlite_master
+                 WHERE type = 'table'
+                   AND name NOT LIKE 'sqlite_%'
+                   AND name != 'schema_migrations'
+                   AND name NOT LIKE 'sync_%'",
+            )
+            .expect("query tables");
+        stmt.query_map([], |row| row.get::<_, String>(0))
+            .expect("map tables")
+            .collect::<Result<_, _>>()
+            .expect("collect tables")
+    };
+    let expected_domain_tables: BTreeSet<String> = SYNC_DOMAIN_TABLES
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    assert_eq!(
+        actual_domain_tables, expected_domain_tables,
+        "SYNC_DOMAIN_TABLES must match every domain table in sqlite_master"
+    );
+
+    // 2. Verify all 3 triggers exist for every domain table.
+    let existing_triggers: HashSet<String> = {
+        let mut stmt = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+            .expect("query triggers");
+        stmt.query_map([], |row| row.get::<_, String>(0))
+            .expect("map triggers")
+            .collect::<Result<_, _>>()
+            .expect("collect triggers")
+    };
+    for &table in SYNC_DOMAIN_TABLES {
+        for suffix in ["ai", "au", "ad"] {
+            let trg = format!("trg_sync_{table}_{suffix}");
+            assert!(
+                existing_triggers.contains(&trg),
+                "missing sync trigger {trg}"
+            );
+        }
+    }
+
+    // 3. Exercise INSERT, UPDATE, and DELETE on EVERY single domain table (all 27) in valid FK order.
+    let t = "2026-03-01T00:00:00Z";
+    let t2 = "2026-03-01T00:01:00Z";
+
+    struct TableExercise {
+        table: &'static str,
+        pk_json: &'static str,
+        insert_sql: &'static str,
+        update_sql: &'static str,
+        delete_sql: &'static str,
+    }
+
+    let exercises = [
+        TableExercise {
+            table: "themes",
+            pk_json: r#"{"id":"th1"}"#,
+            insert_sql: "INSERT INTO themes (id, name, icon, color, sort_order, created_at, updated_at) VALUES ('th1', 'Weather', 'cloud', 'sky', 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE themes SET name = 'Weather 2', updated_at = '2026-03-01T00:01:00Z' WHERE id = 'th1'",
+            delete_sql: "DELETE FROM themes WHERE id = 'th1'",
+        },
+        TableExercise {
+            table: "tags",
+            pk_json: r#"{"id":"tg1"}"#,
+            insert_sql: "INSERT INTO tags (id, name, created_at) VALUES ('tg1', 'Worksheet', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE tags SET name = 'Worksheets' WHERE id = 'tg1'",
+            delete_sql: "DELETE FROM tags WHERE id = 'tg1'",
+        },
+        TableExercise {
+            table: "print_profiles",
+            pk_json: r#"{"id":"pp1"}"#,
+            insert_sql: "INSERT INTO print_profiles (id, name, paper_size, paper_source, copies, color_mode, duplex_mode, scaling_mode, created_at, updated_at) VALUES ('pp1', 'A4 Color', 'a4', 'auto', 1, 'color', 'oneSided', 'actualSize', '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE print_profiles SET copies = 2, updated_at = '2026-03-01T00:01:00Z' WHERE id = 'pp1'",
+            delete_sql: "DELETE FROM print_profiles WHERE id = 'pp1'",
+        },
+        TableExercise {
+            table: "asset_groups",
+            pk_json: r#"{"id":"ag1"}"#,
+            insert_sql: "INSERT INTO asset_groups (id, title, notes_markdown, cover_asset_id, created_at, updated_at) VALUES ('ag1', 'Pack 1', '', NULL, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE asset_groups SET title = 'Pack 2', updated_at = '2026-03-01T00:01:00Z' WHERE id = 'ag1'",
+            delete_sql: "DELETE FROM asset_groups WHERE id = 'ag1'",
+        },
+        TableExercise {
+            table: "lessons",
+            pk_json: r#"{"id":"ls1"}"#,
+            insert_sql: "INSERT INTO lessons (id, title, aims_markdown, cover_asset_id, created_at, updated_at) VALUES ('ls1', 'Rain', 'Sing', NULL, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE lessons SET title = 'Rain 2', updated_at = '2026-03-01T00:01:00Z' WHERE id = 'ls1'",
+            delete_sql: "DELETE FROM lessons WHERE id = 'ls1'",
+        },
+        TableExercise {
+            table: "assets",
+            pk_json: r#"{"id":"as1"}"#,
+            insert_sql: "INSERT INTO assets (id, title, notes_markdown, filename, relative_path, mime_type, kind, size_bytes, created_at, updated_at, group_id, group_sort_order, print_profile_id, print_overrides_json, prep_steps_json, prep_no_prep_needed, already_made, content_sha256) VALUES ('as1', 'Chant', 'Notes', NULL, NULL, 'text/markdown', 'text', 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z', 'ag1', 0, 'pp1', NULL, NULL, 0, 0, NULL)",
+            update_sql: "UPDATE assets SET title = 'Chant 2', already_made = 1, updated_at = '2026-03-01T00:01:00Z' WHERE id = 'as1'",
+            delete_sql: "DELETE FROM assets WHERE id = 'as1'",
+        },
+        TableExercise {
+            table: "props",
+            pk_json: r#"{"id":"pr1"}"#,
+            insert_sql: "INSERT INTO props (id, lesson_id, label, sort_order, created_at) VALUES ('pr1', 'ls1', 'Shaker', 0, '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE props SET label = 'Drum' WHERE id = 'pr1'",
+            delete_sql: "DELETE FROM props WHERE id = 'pr1'",
+        },
+        TableExercise {
+            table: "lesson_themes",
+            pk_json: r#"{"lesson_id":"ls1","theme_id":"th1"}"#,
+            insert_sql: "INSERT INTO lesson_themes (lesson_id, theme_id) VALUES ('ls1', 'th1')",
+            update_sql: "UPDATE lesson_themes SET theme_id = 'th1' WHERE lesson_id = 'ls1' AND theme_id = 'th1'",
+            delete_sql: "DELETE FROM lesson_themes WHERE lesson_id = 'ls1' AND theme_id = 'th1'",
+        },
+        TableExercise {
+            table: "lesson_tags",
+            pk_json: r#"{"lesson_id":"ls1","tag_id":"tg1"}"#,
+            insert_sql: "INSERT INTO lesson_tags (lesson_id, tag_id) VALUES ('ls1', 'tg1')",
+            update_sql: "UPDATE lesson_tags SET tag_id = 'tg1' WHERE lesson_id = 'ls1' AND tag_id = 'tg1'",
+            delete_sql: "DELETE FROM lesson_tags WHERE lesson_id = 'ls1' AND tag_id = 'tg1'",
+        },
+        TableExercise {
+            table: "lesson_assets",
+            pk_json: r#"{"asset_id":"as1","lesson_id":"ls1"}"#,
+            insert_sql: "INSERT INTO lesson_assets (lesson_id, asset_id, sort_order, created_at) VALUES ('ls1', 'as1', 0, '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE lesson_assets SET sort_order = 1 WHERE lesson_id = 'ls1' AND asset_id = 'as1'",
+            delete_sql: "DELETE FROM lesson_assets WHERE lesson_id = 'ls1' AND asset_id = 'as1'",
+        },
+        TableExercise {
+            table: "asset_themes",
+            pk_json: r#"{"asset_id":"as1","theme_id":"th1"}"#,
+            insert_sql: "INSERT INTO asset_themes (asset_id, theme_id) VALUES ('as1', 'th1')",
+            update_sql: "UPDATE asset_themes SET theme_id = 'th1' WHERE asset_id = 'as1' AND theme_id = 'th1'",
+            delete_sql: "DELETE FROM asset_themes WHERE asset_id = 'as1' AND theme_id = 'th1'",
+        },
+        TableExercise {
+            table: "asset_tags",
+            pk_json: r#"{"asset_id":"as1","tag_id":"tg1"}"#,
+            insert_sql: "INSERT INTO asset_tags (asset_id, tag_id) VALUES ('as1', 'tg1')",
+            update_sql: "UPDATE asset_tags SET tag_id = 'tg1' WHERE asset_id = 'as1' AND tag_id = 'tg1'",
+            delete_sql: "DELETE FROM asset_tags WHERE asset_id = 'as1' AND tag_id = 'tg1'",
+        },
+        TableExercise {
+            table: "asset_group_themes",
+            pk_json: r#"{"group_id":"ag1","theme_id":"th1"}"#,
+            insert_sql: "INSERT INTO asset_group_themes (group_id, theme_id) VALUES ('ag1', 'th1')",
+            update_sql: "UPDATE asset_group_themes SET theme_id = 'th1' WHERE group_id = 'ag1' AND theme_id = 'th1'",
+            delete_sql: "DELETE FROM asset_group_themes WHERE group_id = 'ag1' AND theme_id = 'th1'",
+        },
+        TableExercise {
+            table: "asset_group_tags",
+            pk_json: r#"{"group_id":"ag1","tag_id":"tg1"}"#,
+            insert_sql: "INSERT INTO asset_group_tags (group_id, tag_id) VALUES ('ag1', 'tg1')",
+            update_sql: "UPDATE asset_group_tags SET tag_id = 'tg1' WHERE group_id = 'ag1' AND tag_id = 'tg1'",
+            delete_sql: "DELETE FROM asset_group_tags WHERE group_id = 'ag1' AND tag_id = 'tg1'",
+        },
+        TableExercise {
+            table: "lesson_asset_groups",
+            pk_json: r#"{"group_id":"ag1","lesson_id":"ls1"}"#,
+            insert_sql: "INSERT INTO lesson_asset_groups (lesson_id, group_id, sort_order, created_at) VALUES ('ls1', 'ag1', 0, '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE lesson_asset_groups SET sort_order = 1 WHERE lesson_id = 'ls1' AND group_id = 'ag1'",
+            delete_sql: "DELETE FROM lesson_asset_groups WHERE lesson_id = 'ls1' AND group_id = 'ag1'",
+        },
+        TableExercise {
+            table: "schedule_template_config",
+            pk_json: r#"{"id":1}"#,
+            insert_sql: "INSERT INTO schedule_template_config (id, active_weekdays, updated_at) VALUES (1, '[1,2,3,4,5]', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE schedule_template_config SET active_weekdays = '[1,2,3,4,5,6]', updated_at = '2026-03-01T00:01:00Z' WHERE id = 1",
+            delete_sql: "DELETE FROM schedule_template_config WHERE id = 1",
+        },
+        TableExercise {
+            table: "schedule_template_rows",
+            pk_json: r#"{"id":"tr1"}"#,
+            insert_sql: "INSERT INTO schedule_template_rows (id, start_time, end_time, default_label, sort_order, created_at, updated_at) VALUES ('tr1', '08:30', '09:00', 'Circle', 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE schedule_template_rows SET default_label = 'Morning Circle', updated_at = '2026-03-01T00:01:00Z' WHERE id = 'tr1'",
+            delete_sql: "DELETE FROM schedule_template_rows WHERE id = 'tr1'",
+        },
+        TableExercise {
+            table: "schedule_template_slots",
+            pk_json: r#"{"template_row_id":"tr1","weekday":1}"#,
+            insert_sql: "INSERT INTO schedule_template_slots (template_row_id, weekday, label_override, no_plan_needed) VALUES ('tr1', 1, 'Assembly', 0)",
+            update_sql: "UPDATE schedule_template_slots SET no_plan_needed = 1 WHERE template_row_id = 'tr1' AND weekday = 1",
+            delete_sql: "DELETE FROM schedule_template_slots WHERE template_row_id = 'tr1' AND weekday = 1",
+        },
+        TableExercise {
+            table: "timetable_weeks",
+            pk_json: r#"{"week_start_date":"2026-03-09"}"#,
+            insert_sql: "INSERT INTO timetable_weeks (week_start_date, note, template_fingerprint, created_at, updated_at) VALUES ('2026-03-09', 'Note 1', 'fp1', '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE timetable_weeks SET note = 'Note 2', updated_at = '2026-03-01T00:01:00Z' WHERE week_start_date = '2026-03-09'",
+            delete_sql: "DELETE FROM timetable_weeks WHERE week_start_date = '2026-03-09'",
+        },
+        TableExercise {
+            table: "timetable_week_days",
+            pk_json: r#"{"week_start_date":"2026-03-09","weekday":1}"#,
+            insert_sql: "INSERT INTO timetable_week_days (week_start_date, weekday, is_extra_day, is_day_off, day_off_reason) VALUES ('2026-03-09', 1, 0, 0, NULL)",
+            update_sql: "UPDATE timetable_week_days SET is_day_off = 1, day_off_reason = 'Holiday' WHERE week_start_date = '2026-03-09' AND weekday = 1",
+            delete_sql: "DELETE FROM timetable_week_days WHERE week_start_date = '2026-03-09' AND weekday = 1",
+        },
+        TableExercise {
+            table: "timetable_week_rows",
+            pk_json: r#"{"id":"wr1"}"#,
+            insert_sql: "INSERT INTO timetable_week_rows (id, week_start_date, source_template_row_id, start_time, end_time, default_label, sort_order, is_hidden, created_at, updated_at) VALUES ('wr1', '2026-03-09', 'tr1', '08:30', '09:00', 'Circle', 0, 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE timetable_week_rows SET is_hidden = 1, updated_at = '2026-03-01T00:01:00Z' WHERE id = 'wr1'",
+            delete_sql: "DELETE FROM timetable_week_rows WHERE id = 'wr1'",
+        },
+        TableExercise {
+            table: "timetable_week_slots",
+            pk_json: r#"{"week_row_id":"wr1","weekday":1}"#,
+            insert_sql: "INSERT INTO timetable_week_slots (week_row_id, weekday, base_label, label_override, time_override, base_no_plan_needed, no_plan_needed_override, freeform_note) VALUES ('wr1', 1, 'Circle', NULL, NULL, 0, NULL, 'Bring drum')",
+            update_sql: "UPDATE timetable_week_slots SET freeform_note = 'Bring bells' WHERE week_row_id = 'wr1' AND weekday = 1",
+            delete_sql: "DELETE FROM timetable_week_slots WHERE week_row_id = 'wr1' AND weekday = 1",
+        },
+        TableExercise {
+            table: "timetable_slot_items",
+            pk_json: r#"{"id":"si1"}"#,
+            insert_sql: "INSERT INTO timetable_slot_items (id, week_start_date, week_row_id, weekday, item_kind, lesson_id, asset_id, asset_group_id, sort_order, created_at) VALUES ('si1', '2026-03-09', 'wr1', 1, 'lesson', 'ls1', NULL, NULL, 0, '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE timetable_slot_items SET sort_order = 1 WHERE id = 'si1'",
+            delete_sql: "DELETE FROM timetable_slot_items WHERE id = 'si1'",
+        },
+        TableExercise {
+            table: "timetable_unscheduled_items",
+            pk_json: r#"{"id":"ui1"}"#,
+            insert_sql: "INSERT INTO timetable_unscheduled_items (id, week_start_date, item_kind, lesson_id, asset_id, asset_group_id, sort_order, created_at) VALUES ('ui1', '2026-03-09', 'asset', NULL, 'as1', NULL, 0, '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE timetable_unscheduled_items SET sort_order = 1 WHERE id = 'ui1'",
+            delete_sql: "DELETE FROM timetable_unscheduled_items WHERE id = 'ui1'",
+        },
+        TableExercise {
+            table: "timetable_week_asset_prep",
+            pk_json: r#"{"asset_id":"as1","week_start_date":"2026-03-09"}"#,
+            insert_sql: "INSERT INTO timetable_week_asset_prep (week_start_date, asset_id, completed_steps_json, extra_steps_json, removed_steps_json, updated_at) VALUES ('2026-03-09', 'as1', '[\"print\"]', '[]', '[]', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE timetable_week_asset_prep SET completed_steps_json = '[\"print\",\"cut\"]', updated_at = '2026-03-01T00:01:00Z' WHERE week_start_date = '2026-03-09' AND asset_id = 'as1'",
+            delete_sql: "DELETE FROM timetable_week_asset_prep WHERE week_start_date = '2026-03-09' AND asset_id = 'as1'",
+        },
+        TableExercise {
+            table: "calendar_events",
+            pk_json: r#"{"id":"ce1"}"#,
+            insert_sql: "INSERT INTO calendar_events (id, title, start_date, end_date, start_time, end_time, color, notes, created_at, updated_at) VALUES ('ce1', 'Sports Day', '2026-03-10', '2026-03-10', '09:00', '12:00', 'emerald', 'Outdoors', '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE calendar_events SET notes = 'Gym if rain', updated_at = '2026-03-01T00:01:00Z' WHERE id = 'ce1'",
+            delete_sql: "DELETE FROM calendar_events WHERE id = 'ce1'",
+        },
+        TableExercise {
+            table: "calendar_todos",
+            pk_json: r#"{"id":"ct1"}"#,
+            insert_sql: "INSERT INTO calendar_todos (id, title, notes, due_date, event_id, completed_at, sort_order, created_at, updated_at) VALUES ('ct1', 'Bring whistle', NULL, '2026-03-09', 'ce1', NULL, 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE calendar_todos SET completed_at = '2026-03-01T00:01:00Z', updated_at = '2026-03-01T00:01:00Z' WHERE id = 'ct1'",
+            delete_sql: "DELETE FROM calendar_todos WHERE id = 'ct1'",
+        },
+    ];
+    let _ = (t, t2);
+    assert_eq!(exercises.len(), SYNC_DOMAIN_TABLES.len());
+
+    // Insert + update all 27 tables in parent-first order.
+    for ex in &exercises {
+        conn.execute(ex.insert_sql, [])
+            .unwrap_or_else(|e| panic!("insert {} failed: {e}", ex.table));
+        conn.execute(ex.update_sql, [])
+            .unwrap_or_else(|e| panic!("update {} failed: {e}", ex.table));
+    }
+
+    // Delete all 27 tables in reverse (child-first) order so every DELETE trigger fires explicitly.
+    for ex in exercises.iter().rev() {
+        conn.execute(ex.delete_sql, [])
+            .unwrap_or_else(|e| panic!("delete {} failed: {e}", ex.table));
+    }
+
+    let outbox = vault.list_sync_outbox_since(0).expect("outbox");
+    assert_eq!(
+        outbox.len(),
+        exercises.len() * 3,
+        "expected exactly 3 outbox ops (insert, update, delete) per table across all 27 tables"
+    );
+
+    // Every outbox entry must have a strictly monotonically increasing canonical HLC.
+    for win in outbox.windows(2) {
+        let a = HlcTimestamp::parse(&win[0].hlc).expect("parse hlc a");
+        let b = HlcTimestamp::parse(&win[1].hlc).expect("parse hlc b");
+        assert!(
+            win[0].hlc < win[1].hlc && a < b,
+            "HLC must be strictly monotonic: {} vs {}",
+            win[0].hlc,
+            win[1].hlc
+        );
+        assert!(win[0].seq < win[1].seq);
+    }
+
+    // Verify each table's insert, update, and delete outbox entries + full PRAGMA table_info columns + row clock.
+    for ex in &exercises {
+        let expected_cols: BTreeSet<String> = {
+            let mut stmt = conn
+                .prepare(&format!("PRAGMA table_info({})", ex.table))
+                .expect("table_info");
+            stmt.query_map([], |row| row.get::<_, String>(1))
+                .expect("map cols")
+                .collect::<Result<_, _>>()
+                .expect("collect cols")
+        };
+
+        let table_ops: Vec<&SyncOutboxEntry> = outbox
+            .iter()
+            .filter(|e| e.table_name == ex.table)
+            .collect();
+        assert_eq!(table_ops.len(), 3, "expected 3 ops for {}", ex.table);
+        assert_eq!(table_ops[0].op, "insert");
+        assert_eq!(table_ops[1].op, "update");
+        assert_eq!(table_ops[2].op, "delete");
+
+        for op in &table_ops {
+            assert_eq!(op.pk_json, ex.pk_json, "pk_json mismatch for {}", ex.table);
+        }
+
+        for op in [&table_ops[0], &table_ops[1]] {
+            let raw_row = op
+                .row_json
+                .as_deref()
+                .unwrap_or_else(|| panic!("missing row_json for {} {}", ex.table, op.op));
+            let parsed: Value = serde_json::from_str(raw_row).expect("valid row_json");
+            let actual_cols: BTreeSet<String> = parsed
+                .as_object()
+                .expect("row_json object")
+                .keys()
+                .cloned()
+                .collect();
+            assert_eq!(
+                actual_cols, expected_cols,
+                "row_json columns mismatch for {} {}",
+                ex.table, op.op
+            );
+        }
+        assert!(
+            table_ops[2].row_json.is_none(),
+            "delete op row_json must be NULL for {}",
+            ex.table
+        );
+
+        let clock_row = vault
+            .get_sync_row_clock(ex.table, ex.pk_json)
+            .expect("get_sync_row_clock")
+            .unwrap_or_else(|| panic!("missing sync_row_clock for {}", ex.table));
+        assert!(clock_row.deleted, "expected deleted=1 for {}", ex.table);
+        assert_eq!(clock_row.hlc, table_ops[2].hlc);
+    }
+}
+
+#[test]
+fn raw_sqlite_and_standalone_mcp_writes_fire_triggers_and_handle_future_hlc_and_counter_overflow() {
+    let dir = TempDir::new().expect("temp dir");
+    let vault_root = dir.path().join("ExternalMcpVault");
+    let mut vault = Vault::create(&vault_root).expect("create vault");
+
+    // 1. Absorb a remote HLC far in the future with a lexicographically greater device_id ("zzzz").
+    let future_remote = HlcTimestamp::new(9_000_000_000_000, 0xfffe, "zzzz").expect("remote");
+    let absorbed = vault
+        .absorb_remote_hlc_at(&future_remote, 1_700_000_000_000)
+        .expect("absorb");
+    assert_eq!(absorbed.wall_ms, 9_000_000_000_000);
+    assert_eq!(absorbed.counter, 0xffff);
+    assert!(absorbed > future_remote);
+
+    // 2. Drop Vault (simulating desktop Cubby closed) and write via a raw rusqlite Connection
+    // with ZERO custom SQLite functions registered.
+    drop(vault);
+    {
+        let raw_conn = Connection::open(vault_root.join(VAULT_DB_FILENAME)).expect("raw open");
+        raw_conn
+            .execute(
+                "INSERT INTO themes (id, name, icon, color, sort_order, created_at, updated_at)
+                 VALUES ('raw-t1', 'Raw SQLite Theme', 'star', 'amber', 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+                [],
+            )
+            .expect("raw insert must fire pure-SQLite trigger (and roll over 0xffff counter)");
+    }
+
+    // 3. Also run standalone McpServer writes against the Vault.
+    let vault_for_mcp = Vault::open(&vault_root).expect("reopen for mcp");
+    let mut mcp = McpServer::new(vault_for_mcp);
+    let mcp_res = mcp.call_tool(
+        "create_theme",
+        json!({ "name": "MCP Theme", "icon": "sun", "color": "emerald" }),
+    );
+    assert!(!mcp_res.is_error, "mcp create_theme failed: {mcp_res:?}");
+
+    let outbox = mcp.vault().list_sync_outbox_since(0).expect("outbox");
+    assert_eq!(outbox.len(), 2);
+    assert_eq!(outbox[0].table_name, "themes");
+    assert_eq!(outbox[0].pk_json, r#"{"id":"raw-t1"}"#);
+
+    let first_hlc = HlcTimestamp::parse(&outbox[0].hlc).expect("parse first hlc");
+    let second_hlc = HlcTimestamp::parse(&outbox[1].hlc).expect("parse second hlc");
+    // Counter was at 0xffff -> trigger rolled wall_ms forward by +1 and reset counter to 0x0000.
+    assert_eq!(first_hlc.wall_ms, 9_000_000_000_001);
+    assert_eq!(first_hlc.counter, 0);
+    assert!(first_hlc > absorbed);
+    assert!(second_hlc > first_hlc);
+    assert!(outbox[0].hlc < outbox[1].hlc);
+}
+
+#[test]
+fn suppress_triggers_prevents_outbox_echo_and_restores_on_commit_and_rollback() {
+    let dir = TempDir::new().expect("temp dir");
+    let mut vault = Vault::create(&dir.path().join("SuppressVault")).expect("create vault");
+
+    let meta_before = vault.sync_meta().expect("meta before");
+
+    // 1. Writes inside with_sync_triggers_suppressed emit ZERO outbox/row_clock entries.
+    vault
+        .with_sync_triggers_suppressed(|tx| {
+            tx.execute(
+                "INSERT INTO themes (id, name, icon, color, sort_order, created_at, updated_at)
+                 VALUES ('remote-t1', 'Synced Theme', 'cloud', 'blue', 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+                [],
+            )?;
+            tx.execute(
+                "UPDATE themes SET name = 'Synced Theme v2' WHERE id = 'remote-t1'",
+                [],
+            )?;
+            tx.execute("DELETE FROM themes WHERE id = 'remote-t1'", [])?;
+            Ok(())
+        })
+        .expect("suppressed writes");
+
+    assert!(vault.list_sync_outbox_since(0).expect("outbox").is_empty());
+    assert!(vault
+        .get_sync_row_clock("themes", r#"{"id":"remote-t1"}"#)
+        .expect("clock")
+        .is_none());
+    assert_eq!(vault.sync_meta().expect("meta unchanged"), meta_before);
+
+    // 2. Failing suppressed transaction rolls back suppress_triggers back to 0.
+    let err: Result<(), VaultError> = vault.with_sync_triggers_suppressed(|_tx| {
+        Err(VaultError::Validation("simulated apply failure".to_string()))
+    });
+    assert!(err.is_err());
+
+    let flag: i64 = vault
+        .conn()
+        .query_row(
+            "SELECT suppress_triggers FROM sync_control WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("suppress_triggers flag");
+    assert_eq!(flag, 0);
+
+    // 3. Subsequent normal writes are captured again.
+    let theme = vault
+        .create_theme(CreateThemeInput {
+            name: "Local Theme".to_string(),
+            icon: "folder".to_string(),
+            color: "emerald".to_string(),
+        })
+        .expect("create_theme");
+    let outbox = vault.list_sync_outbox_since(0).expect("outbox after local write");
+    assert_eq!(outbox.len(), 1);
+    assert_eq!(outbox[0].table_name, "themes");
+    assert_eq!(outbox[0].pk_json, format!(r#"{{"id":"{}"}}"#, theme.id));
+}
+
+#[test]
+fn deterministic_uuidv5_timetable_week_rows_match_across_devices_and_preserve_adr0009_isolation() {
+    let dir = TempDir::new().expect("temp dir");
+    let mut mac_vault = Vault::create(&dir.path().join("MacVault")).expect("mac vault");
+    let mut ios_vault = Vault::create(&dir.path().join("IosVault")).expect("ios vault");
+
+    // Create the Schedule Template on Mac, then replicate the exact same schedule_template_* rows
+    // onto iOS (as happens via initial pairing/bootstrap or template sync).
+    let mac_template = mac_vault
+        .save_schedule_template(SaveScheduleTemplateInput {
+            active_weekdays: vec![1, 2, 3, 4, 5],
+            rows: vec![
+                ScheduleTemplateRowInput {
+                    id: None,
+                    start_time: "08:30".to_string(),
+                    end_time: Some("09:00".to_string()),
+                    default_label: Some("Circle Time".to_string()),
+                    slots: vec![],
+                },
+                ScheduleTemplateRowInput {
+                    id: None,
+                    start_time: "10:00".to_string(),
+                    end_time: Some("10:45".to_string()),
+                    default_label: Some("Phonics".to_string()),
+                    slots: vec![ScheduleTemplateSlotInput {
+                        weekday: 2,
+                        label_override: Some("P.E.".to_string()),
+                        no_plan_needed: true,
+                    }],
+                },
+            ],
+        })
+        .expect("mac template");
+    let shared_row_1 = mac_template.rows[0].id.clone();
+    let shared_row_2 = mac_template.rows[1].id.clone();
+
+    ios_vault
+        .with_sync_triggers_suppressed(|tx| {
+            tx.execute(
+                "INSERT INTO schedule_template_config (id, active_weekdays, updated_at)
+                 VALUES (1, '[1,2,3,4,5]', '2026-03-01T00:00:00Z')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO schedule_template_rows (id, start_time, end_time, default_label, sort_order, created_at, updated_at)
+                 VALUES
+                    (?1, '08:30', '09:00', 'Circle Time', 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z'),
+                    (?2, '10:00', '10:45', 'Phonics', 1, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+                params![shared_row_1, shared_row_2],
+            )?;
+            tx.execute(
+                "INSERT INTO schedule_template_slots (template_row_id, weekday, label_override, no_plan_needed)
+                 VALUES (?1, 2, 'P.E.', 1)",
+                params![shared_row_2],
+            )?;
+            Ok(())
+        })
+        .expect("seed ios with synced template");
+
+    let mac_lesson = mac_vault
+        .create_lesson(CreateLessonInput {
+            title: "Monday Song".to_string(),
+            theme_ids: vec![],
+        })
+        .expect("mac lesson");
+    let ios_lesson = ios_vault
+        .create_lesson(CreateLessonInput {
+            title: "Tuesday Phonics".to_string(),
+            theme_ids: vec![],
+        })
+        .expect("ios lesson");
+
+    // Both devices independently materialize 2026-04-06 offline.
+    let mac_week = mac_vault
+        .add_timetable_slot_item(AddTimetableSlotItemInput {
+            week_start_date: "2026-04-06".to_string(),
+            week_row_id: shared_row_1.clone(),
+            weekday: 1,
+            item_kind: TimetableItemKind::Lesson,
+            item_id: mac_lesson.summary.id.clone(),
+            target_index: None,
+        })
+        .expect("mac materialize week");
+    let ios_week = ios_vault
+        .add_timetable_slot_item(AddTimetableSlotItemInput {
+            week_start_date: "2026-04-06".to_string(),
+            week_row_id: shared_row_2.clone(),
+            weekday: 2,
+            item_kind: TimetableItemKind::Lesson,
+            item_id: ios_lesson.summary.id.clone(),
+            target_index: None,
+        })
+        .expect("ios materialize week");
+
+    assert!(mac_week.is_materialized && ios_week.is_materialized);
+    assert_eq!(mac_week.rows.len(), 2);
+    assert_eq!(ios_week.rows.len(), 2);
+
+    let expected_row_1 = deterministic_timetable_week_row_id("2026-04-06", &shared_row_1);
+    let expected_row_2 = deterministic_timetable_week_row_id("2026-04-06", &shared_row_2);
+    assert_eq!(
+        Uuid::parse_str(&expected_row_1).expect("uuid").get_version(),
+        Some(Version::Sha1)
+    );
+    assert_eq!(
+        Uuid::parse_str(&expected_row_2).expect("uuid").get_version(),
+        Some(Version::Sha1)
+    );
+    assert_eq!(mac_week.rows[0].id, expected_row_1);
+    assert_eq!(ios_week.rows[0].id, expected_row_1);
+    assert_eq!(mac_week.rows[1].id, expected_row_2);
+    assert_eq!(ios_week.rows[1].id, expected_row_2);
+
+    // Different weeks derive distinct deterministic UUIDv5 row IDs.
+    let next_week_expected = deterministic_timetable_week_row_id("2026-04-13", &shared_row_1);
+    assert_ne!(expected_row_1, next_week_expected);
+
+    // Week-only rows (source_template_row_id = None) continue using UUIDv4.
+    let week_with_custom = mac_vault
+        .upsert_timetable_week_row(UpsertTimetableWeekRowInput {
+            week_start_date: "2026-04-06".to_string(),
+            row_id: None,
+            start_time: "15:00".to_string(),
+            end_time: None,
+            default_label: Some("Assembly".to_string()),
+        })
+        .expect("add week-only row");
+    let custom_row = week_with_custom
+        .rows
+        .iter()
+        .find(|r| r.source_template_row_id.is_none())
+        .expect("custom row");
+    assert_eq!(
+        Uuid::parse_str(&custom_row.id).expect("custom uuid").get_version(),
+        Some(Version::Random)
+    );
+
+    // ADR-0009 snapshot isolation: updating the Schedule Template updates untouched future weeks
+    // read-only while leaving already-materialized week 2026-04-06 isolated.
+    let updated_template = mac_vault
+        .save_schedule_template(SaveScheduleTemplateInput {
+            active_weekdays: vec![1, 2, 3, 4, 5],
+            rows: vec![
+                ScheduleTemplateRowInput {
+                    id: Some(shared_row_1.clone()),
+                    start_time: "08:45".to_string(),
+                    end_time: Some("09:15".to_string()),
+                    default_label: Some("Updated Circle".to_string()),
+                    slots: vec![],
+                },
+                ScheduleTemplateRowInput {
+                    id: Some(shared_row_2.clone()),
+                    start_time: "10:00".to_string(),
+                    end_time: Some("10:45".to_string()),
+                    default_label: Some("Phonics".to_string()),
+                    slots: vec![],
+                },
+                ScheduleTemplateRowInput {
+                    id: None,
+                    start_time: "13:30".to_string(),
+                    end_time: Some("14:00".to_string()),
+                    default_label: Some("Story Time".to_string()),
+                    slots: vec![],
+                },
+            ],
+        })
+        .expect("update template");
+    let new_template_row_id = updated_template.rows[2].id.clone();
+
+    // Untouched future week inherits the updated template read-only.
+    let (untouched_week, untouched_differs) = mac_vault
+        .get_timetable_week_with_template_differs(Some("2026-04-20"))
+        .expect("untouched week");
+    assert!(!untouched_week.is_materialized);
+    assert!(!untouched_differs);
+    assert_eq!(untouched_week.rows.len(), 3);
+    assert_eq!(untouched_week.rows[0].default_label.as_deref(), Some("Updated Circle"));
+    assert_eq!(untouched_week.rows[2].default_label.as_deref(), Some("Story Time"));
+
+    // Materialized week 2026-04-06 preserves its snapshot and flags template_differs = true.
+    let (edited_week, edited_differs) = mac_vault
+        .get_timetable_week_with_template_differs(Some("2026-04-06"))
+        .expect("edited week");
+    assert!(edited_week.is_materialized);
+    assert!(edited_differs);
+    assert_eq!(edited_week.rows[0].default_label.as_deref(), Some("Circle Time"));
+    assert_eq!(edited_week.rows[0].start_time, "08:30");
+
+    // Applying the updated Schedule Template to 2026-04-06 gives the newly added template row
+    // its deterministic UUIDv5 ID as well.
+    let synced_week = mac_vault
+        .apply_schedule_template_to_week("2026-04-06")
+        .expect("apply template");
+    let added_row = synced_week
+        .rows
+        .iter()
+        .find(|r| r.source_template_row_id.as_deref() == Some(new_template_row_id.as_str()))
+        .expect("added row");
+    assert_eq!(
+        added_row.id,
+        deterministic_timetable_week_row_id("2026-04-06", &new_template_row_id)
+    );
+}
+
+#[test]
+fn hlc_trigger_rollover_stays_strictly_monotonic_across_32bit_and_48bit_boundaries() {
+    let dir = TempDir::new().expect("temp dir");
+    let vault = Vault::create(&dir.path().join("BoundaryRolloverVault")).expect("create vault");
+    let dev = vault.sync_meta().expect("meta").device_id;
+    let conn = vault.conn();
+
+    // 1. Cross 48-bit boundary: 0x0000ffffffffffff-ffff -> 0x0001000000000000-0000
+    let pre_48 = format!("0000ffffffffffff-ffff-{dev}");
+    conn.execute("UPDATE sync_meta SET last_hlc = ?1 WHERE id = 1", params![pre_48])
+        .expect("seed pre-48bit");
+    conn.execute(
+        "INSERT INTO tags (id, name, created_at) VALUES ('t48a', 'Roll48A', '2026-03-01T00:00:00Z')",
+        [],
+    )
+    .expect("insert t48a");
+    let after_48 = vault.sync_meta().expect("meta after 48").last_hlc;
+    assert_eq!(after_48, format!("0001000000000000-0000-{dev}"));
+    assert!(after_48 > pre_48);
+
+    // 2. Roll over while high 16 bits are non-zero: 0x0001000000000000-ffff -> 0x0001000000000001-0000
+    let post_48 = format!("0001000000000000-ffff-{dev}");
+    conn.execute("UPDATE sync_meta SET last_hlc = ?1 WHERE id = 1", params![post_48])
+        .expect("seed post-48bit");
+    conn.execute(
+        "INSERT INTO tags (id, name, created_at) VALUES ('t48b', 'Roll48B', '2026-03-01T00:00:00Z')",
+        [],
+    )
+    .expect("insert t48b");
+    let after_post_48 = vault.sync_meta().expect("meta after post 48").last_hlc;
+    assert_eq!(after_post_48, format!("0001000000000001-0000-{dev}"));
+    assert!(after_post_48 > post_48);
+
+    // 3. Cross 32-bit low-word carry while upper word > 2^63 (unsigned u64 safety):
+    // 0x80000000ffffffff-ffff -> 0x8000000100000000-0000
+    let high_bit = format!("80000000ffffffff-ffff-{dev}");
+    conn.execute("UPDATE sync_meta SET last_hlc = ?1 WHERE id = 1", params![high_bit])
+        .expect("seed high-bit");
+    conn.execute(
+        "INSERT INTO tags (id, name, created_at) VALUES ('t64', 'Roll64', '2026-03-01T00:00:00Z')",
+        [],
+    )
+    .expect("insert t64");
+    let after_high = vault.sync_meta().expect("meta after high").last_hlc;
+    assert_eq!(after_high, format!("8000000100000000-0000-{dev}"));
+    assert!(after_high > high_bit);
+}
+
+#[test]
+fn fk_cascade_and_set_null_deletes_record_consistent_sync_outbox_and_row_clocks() {
+    use crate::vault::{
+        CreateCalendarEventInput, CreateCalendarTodoInput, DeleteCalendarEventInput,
+    };
+
+    let dir = TempDir::new().expect("temp dir");
+    let mut vault = Vault::create(&dir.path().join("FkCascadeSyncVault")).expect("create vault");
+
+    let theme = vault
+        .create_theme(CreateThemeInput {
+            name: "Music".to_string(),
+            icon: "music".to_string(),
+            color: "violet".to_string(),
+        })
+        .expect("create theme");
+    let lesson = vault
+        .create_lesson(CreateLessonInput {
+            title: "Rhythm Circle".to_string(),
+            theme_ids: vec![theme.id.clone()],
+        })
+        .expect("create lesson");
+    let prop = vault
+        .add_prop(&lesson.summary.id, "Tambourine")
+        .expect("add prop");
+
+    let event = vault
+        .create_calendar_event(CreateCalendarEventInput {
+            title: "Concert".to_string(),
+            start_date: "2026-04-10".to_string(),
+            end_date: Some("2026-04-10".to_string()),
+            color: Some("emerald".to_string()),
+            ..Default::default()
+        })
+        .expect("create event");
+    let todo = vault
+        .create_calendar_todo(CreateCalendarTodoInput {
+            title: "Tune guitar".to_string(),
+            event_id: Some(event.id.clone()),
+            ..Default::default()
+        })
+        .expect("create todo");
+
+    let seq_before_deletes = vault
+        .list_sync_outbox_since(0)
+        .expect("outbox before")
+        .last()
+        .expect("non-empty outbox")
+        .seq;
+
+    // 1. Delete Lesson (cascades props and lesson_themes via ON DELETE CASCADE).
+    vault
+        .delete_lesson(&lesson.summary.id)
+        .expect("delete lesson");
+
+    // 2. Delete Calendar Event (unlinks linked Todo via ON DELETE SET NULL).
+    vault
+        .delete_calendar_event(DeleteCalendarEventInput {
+            id: event.id.clone(),
+            delete_linked_todos: false,
+        })
+        .expect("delete calendar event");
+
+    let ops = vault
+        .list_sync_outbox_since(seq_before_deletes)
+        .expect("outbox after deletes");
+
+    let lesson_pk = format!(r#"{{"id":"{}"}}"#, lesson.summary.id);
+    let prop_pk = format!(r#"{{"id":"{}"}}"#, prop.id);
+    let lt_pk = format!(
+        r#"{{"lesson_id":"{}","theme_id":"{}"}}"#,
+        lesson.summary.id, theme.id
+    );
+    let event_pk = format!(r#"{{"id":"{}"}}"#, event.id);
+    let todo_pk = format!(r#"{{"id":"{}"}}"#, todo.id);
+
+    // Parent deletes must be recorded in sync_outbox and tombstoned in sync_row_clock.
+    assert!(ops
+        .iter()
+        .any(|o| o.table_name == "lessons" && o.pk_json == lesson_pk && o.op == "delete"));
+    assert!(ops
+        .iter()
+        .any(|o| o.table_name == "calendar_events" && o.pk_json == event_pk && o.op == "delete"));
+    assert!(
+        vault
+            .get_sync_row_clock("lessons", &lesson_pk)
+            .expect("lesson clock")
+            .expect("lesson clock present")
+            .deleted
+    );
+    assert!(
+        vault
+            .get_sync_row_clock("calendar_events", &event_pk)
+            .expect("event clock")
+            .expect("event clock present")
+            .deleted
+    );
+
+    // Verify cascaded child deletes (props, lesson_themes) and ON DELETE SET NULL (calendar_todos)
+    // are also captured cleanly in sync_outbox and sync_row_clock.
+    assert!(
+        ops.iter()
+            .any(|o| o.table_name == "props" && o.pk_json == prop_pk && o.op == "delete"),
+        "expected cascaded prop delete in outbox; got ops: {ops:?}"
+    );
+    assert!(
+        ops.iter()
+            .any(|o| o.table_name == "lesson_themes" && o.pk_json == lt_pk && o.op == "delete"),
+        "expected cascaded lesson_themes delete in outbox; got ops: {ops:?}"
+    );
+    assert!(
+        vault
+            .get_sync_row_clock("props", &prop_pk)
+            .expect("prop clock")
+            .expect("prop clock present")
+            .deleted
+    );
+    assert!(
+        vault
+            .get_sync_row_clock("lesson_themes", &lt_pk)
+            .expect("lt clock")
+            .expect("lt clock present")
+            .deleted
+    );
+
+    let todo_update = ops
+        .iter()
+        .find(|o| o.table_name == "calendar_todos" && o.pk_json == todo_pk && o.op == "update")
+        .unwrap_or_else(|| panic!("expected ON DELETE SET NULL update on calendar_todos in outbox; got ops: {ops:?}"));
+    let todo_row: Value =
+        serde_json::from_str(todo_update.row_json.as_deref().expect("todo row_json"))
+            .expect("valid json");
+    assert_eq!(todo_row["event_id"], Value::Null);
+}

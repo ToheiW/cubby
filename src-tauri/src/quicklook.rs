@@ -1,49 +1,6 @@
-use std::io;
 use std::path::Path;
 
-use thiserror::Error;
-
-#[derive(Debug, Error)]
-pub enum ThumbnailError {
-    #[error("Content thumbnail unavailable: {0}")]
-    Unavailable(String),
-
-    #[error("Thumbnail generation failed: {0}")]
-    GenerationFailed(String),
-
-    #[error("Thumbnail cache I/O error: {0}")]
-    Io(#[from] io::Error),
-}
-
-pub trait QuickLookThumbnailer: Send + Sync {
-    fn generate_png(&self, path: &Path, max_pixel_size: u32) -> Result<Vec<u8>, ThumbnailError>;
-
-    /// Generate a thumbnail for the single active Inbox preview pane. Implementations backed by
-    /// macOS `QLThumbnailGenerator` can track and cancel superseded Inbox requests so browsing past
-    /// large documents does not stall subsequent previews.
-    fn generate_inbox_png(
-        &self,
-        path: &Path,
-        max_pixel_size: u32,
-    ) -> Result<Vec<u8>, ThumbnailError> {
-        self.generate_png(path, max_pixel_size)
-    }
-
-    /// Cancel any in-flight Inbox thumbnail generation superseded by a newer selection.
-    fn cancel_inbox_generation(&self) {}
-
-    /// Generate a page-1 JPEG thumbnail for a PDF file. Defaults to unavailable so test fakes
-    /// that only exercise Office thumbnails continue working unchanged.
-    fn generate_pdf_jpeg(
-        &self,
-        _path: &Path,
-        _max_pixel_size: u32,
-    ) -> Result<Vec<u8>, ThumbnailError> {
-        Err(ThumbnailError::Unavailable(
-            "Native PDF thumbnails are unavailable".to_string(),
-        ))
-    }
-}
+pub use cubby_core::quicklook::{NoopQuickLookThumbnailer, QuickLookThumbnailer, ThumbnailError};
 
 /// Production `QuickLookThumbnailer` backed by macOS `QLThumbnailGenerator`.
 /// Non-macOS targets compile a clean unavailable stub so tests and cross-platform checks remain portable.
@@ -327,6 +284,14 @@ impl QuickLookThumbnailer for MacOsQuickLookThumbnailer {
                 "Native PDF thumbnails are only available on macOS".to_string(),
             ))
         }
+    }
+
+    fn extract_pdf_text(&self, path: &Path, max_chars: usize) -> Option<String> {
+        extract_pdf_text_native(path, max_chars)
+    }
+
+    fn downscale_image_jpeg(&self, path: &Path, max_pixel_size: u32) -> Option<Vec<u8>> {
+        downscale_image_jpeg_native(path, max_pixel_size)
     }
 }
 

@@ -4,11 +4,14 @@ use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use std::sync::Arc;
+
 use lesson_vault_lib::mcp::cli::{
     default_app_config_dir, help_text, parse_args, render_mcp_config_json, resolve_vault_path,
     version_text, CliAction, LESSON_VAULT_ENV_VAR,
 };
 use lesson_vault_lib::mcp::McpServer;
+use lesson_vault_lib::quicklook::MacOsQuickLookThumbnailer;
 use lesson_vault_lib::vault::Vault;
 
 fn run() -> Result<(), String> {
@@ -46,7 +49,8 @@ fn run() -> Result<(), String> {
                 )
             })?;
 
-            let mut server = McpServer::new(vault);
+            let mut server =
+                McpServer::new(vault).with_thumbnailer(Arc::new(MacOsQuickLookThumbnailer));
             let stdin = io::stdin();
             let stdout = io::stdout();
             server

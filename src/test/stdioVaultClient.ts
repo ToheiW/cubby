@@ -2,6 +2,9 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import fs from 'node:fs';
 import readline from 'node:readline';
 import type {
+  LocalSyncStatus,
+  PairedDeviceInfo,
+  QrPairingPayload,
   VaultMutation,
   VaultQuery,
   VaultReply,
@@ -32,6 +35,31 @@ export interface SparseFileResult {
 
 export type CorruptVaultMode = 'corruptDb' | 'missingDb';
 
+export interface ExternalWriteInfo {
+  lessonId: string;
+  dataVersionBefore: number | null;
+  dataVersionAfter: number | null;
+}
+
+type SyncBridgeCommand =
+  | { op: 'getLocalSyncStatus' }
+  | { op: 'setLocalSyncEnabled'; enabled: boolean }
+  | { op: 'regenerateSyncPairingCode'; preferredHost?: string | null }
+  | { op: 'listPairedDevices' }
+  | { op: 'revokePairedDevice'; deviceId: string };
+
+interface SyncBridgeReplyMap {
+  getLocalSyncStatus: LocalSyncStatus;
+  setLocalSyncEnabled: LocalSyncStatus;
+  regenerateSyncPairingCode: QrPairingPayload;
+  listPairedDevices: PairedDeviceInfo[];
+  revokePairedDevice: boolean;
+}
+
+type SyncBridgeReply = {
+  [K in keyof SyncBridgeReplyMap]: { op: K; data: SyncBridgeReplyMap[K] };
+}[keyof SyncBridgeReplyMap];
+
 type HarnessCommand =
   | { op: 'resetSession'; exportDate?: string | null }
   | { op: 'trashedPaths' }
@@ -39,7 +67,10 @@ type HarnessCommand =
   | { op: 'createSparseFile'; path: string; sizeBytes: number; content?: string }
   | { op: 'unlinkVaultFile'; path: string }
   | { op: 'setLastVaultPath'; path: string }
-  | { op: 'writeCorruptVault'; path: string; mode?: CorruptVaultMode };
+  | { op: 'writeCorruptVault'; path: string; mode?: CorruptVaultMode }
+  | { op: 'setSyncHostsOverride'; primaryHost: string; fallbackHosts: string[] }
+  | { op: 'pairTestDevice'; deviceId: string; deviceName: string; markSynced?: boolean }
+  | { op: 'applyExternalVaultWrite'; lessonTitle: string };
 
 interface HarnessReplyMap {
   resetSession: BridgeSessionPaths;
@@ -49,6 +80,9 @@ interface HarnessReplyMap {
   unlinkVaultFile: null;
   setLastVaultPath: string;
   writeCorruptVault: string;
+  setSyncHostsOverride: null;
+  pairTestDevice: PairedDeviceInfo;
+  applyExternalVaultWrite: ExternalWriteInfo;
 }
 
 type HarnessReply = {
@@ -56,7 +90,7 @@ type HarnessReply = {
 }[keyof HarnessReplyMap];
 
 type BridgeResponse =
-  | { id: number; status: 'ok'; data: VaultReply | HarnessReply }
+  | { id: number; status: 'ok'; data: VaultReply | SyncBridgeReply | HarnessReply }
   | { id: number; status: 'error'; error: string };
 
 interface PendingRequest {
@@ -152,6 +186,57 @@ export class StdioVaultClient implements VaultClient {
       op: 'writeCorruptVault',
       path: vaultPath,
       mode,
+    });
+  }
+
+  async getLocalSyncStatus(): Promise<LocalSyncStatus> {
+    return this.sendSync<'getLocalSyncStatus'>({ op: 'getLocalSyncStatus' });
+  }
+
+  async setLocalSyncEnabled(enabled: boolean): Promise<LocalSyncStatus> {
+    return this.sendSync<'setLocalSyncEnabled'>({ op: 'setLocalSyncEnabled', enabled });
+  }
+
+  async regenerateSyncPairingCode(preferredHost: string | null = null): Promise<QrPairingPayload> {
+    return this.sendSync<'regenerateSyncPairingCode'>({
+      op: 'regenerateSyncPairingCode',
+      preferredHost,
+    });
+  }
+
+  async listPairedDevices(): Promise<PairedDeviceInfo[]> {
+    return this.sendSync<'listPairedDevices'>({ op: 'listPairedDevices' });
+  }
+
+  async revokePairedDevice(deviceId: string): Promise<boolean> {
+    return this.sendSync<'revokePairedDevice'>({ op: 'revokePairedDevice', deviceId });
+  }
+
+  async setSyncHostsOverride(primaryHost: string, fallbackHosts: string[] = []): Promise<void> {
+    await this.sendHarness<'setSyncHostsOverride'>({
+      op: 'setSyncHostsOverride',
+      primaryHost,
+      fallbackHosts,
+    });
+  }
+
+  async pairTestDevice(options: {
+    deviceId: string;
+    deviceName: string;
+    markSynced?: boolean;
+  }): Promise<PairedDeviceInfo> {
+    return this.sendHarness<'pairTestDevice'>({
+      op: 'pairTestDevice',
+      deviceId: options.deviceId,
+      deviceName: options.deviceName,
+      markSynced: options.markSynced ?? false,
+    });
+  }
+
+  async applyExternalVaultWrite(lessonTitle: string): Promise<ExternalWriteInfo> {
+    return this.sendHarness<'applyExternalVaultWrite'>({
+      op: 'applyExternalVaultWrite',
+      lessonTitle,
     });
   }
 
@@ -314,6 +399,21 @@ export class StdioVaultClient implements VaultClient {
       kind: 'vault',
       payload: request,
     });
+  }
+
+  private async sendSync<Op extends keyof SyncBridgeReplyMap>(
+    command: Extract<SyncBridgeCommand, { op: Op }>
+  ): Promise<SyncBridgeReplyMap[Op]> {
+    const reply = await this.sendFrame<SyncBridgeReply>({
+      kind: 'sync',
+      payload: command,
+    });
+    if (reply.op !== command.op) {
+      throw new Error(
+        `vault_test_bridge sync op mismatch: expected "${command.op}", received "${reply.op}"`
+      );
+    }
+    return reply.data as SyncBridgeReplyMap[Op];
   }
 
   private async sendHarness<Op extends keyof HarnessReplyMap>(

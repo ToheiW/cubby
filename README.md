@@ -63,7 +63,7 @@ Move around your **Vault** without touching the mouse using Cubby's two-mode Com
 
 ## Installing on macOS
 
-Cubby is a native macOS app built with Tauri v2, Rust, and Svelte 5. To build and install **Cubby** (`/Applications/Cubby.app`), the companion **Cubby Print** standalone batch printer (`/Applications/Cubby Print.app`), and the optional **MCP server** (`lesson-vault-mcp`):
+Cubby is a native macOS app built with Tauri v2, Rust, and Svelte 5. To build and install **Cubby** (`/Applications/Cubby.app`, including the embedded local iPhone Sync server), the companion **Cubby Print** standalone batch printer (`/Applications/Cubby Print.app`), and the optional **MCP server** (`lesson-vault-mcp`):
 
 ### Prerequisites
 - macOS with Xcode Command Line Tools

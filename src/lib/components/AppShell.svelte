@@ -113,6 +113,34 @@
   let settingsInitialProfileDraft = $state<PrintProfileDraftSeed | null>(null);
   let settingsCloseCount = $state(0);
   let printBatchInput = $state<ResolvePrintBatchInput | null>(null);
+  let localSyncRunning = $state(false);
+
+  $effect(() => {
+    const vaultPath = vaultStore.activeVault?.path ?? null;
+    if (!vaultPath) {
+      localSyncRunning = false;
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void shell
+        .getLocalSyncStatus()
+        .then((status) => {
+          if (!cancelled) {
+            localSyncRunning = status.running;
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            localSyncRunning = false;
+          }
+        });
+    }, 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  });
 
   function openCreateThemeModal() {
     editingTheme = null;
@@ -222,7 +250,7 @@
 <svelte:window onkeydown={(event) => shortcutController.handleKeydown(event)} />
 
 <div class="flex h-full min-h-screen w-full overflow-hidden bg-[#f5f6f8] text-slate-900">
-  <VaultSidebar />
+  <VaultSidebar {localSyncRunning} />
 
   <!-- Main light content area -->
   <div class="flex min-w-0 flex-1 flex-col">
@@ -322,6 +350,9 @@
     initialProfileDraft={settingsInitialProfileDraft}
     onConsumeInitialProfileDraft={() => {
       settingsInitialProfileDraft = null;
+    }}
+    onSyncStatusChange={(status) => {
+      localSyncRunning = status.running;
     }}
     onClose={() => {
       settingsTab = null;

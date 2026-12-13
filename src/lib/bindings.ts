@@ -215,6 +215,46 @@ async submitPrintBatch(input: SubmitPrintBatchInput) : Promise<Result<BatchSubmi
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+async getLocalSyncStatus() : Promise<Result<LocalSyncStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_local_sync_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async setLocalSyncEnabled(enabled: boolean) : Promise<Result<LocalSyncStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_local_sync_enabled", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async regenerateSyncPairingCode(preferredHost: string | null) : Promise<Result<QrPairingPayload, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("regenerate_sync_pairing_code", { preferredHost }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async listPairedDevices() : Promise<Result<PairedDeviceInfo[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_paired_devices") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async revokePairedDevice(deviceId: string) : Promise<Result<boolean, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("revoke_paired_device", { deviceId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -350,6 +390,10 @@ export type ListAssetsInput = { filter?: NavSelection; tagIds?: string[]; kind?:
 export type ListCalendarTodosFilter = { includeCompleted?: boolean; eventId?: string | null; dueBefore?: string | null; dueAfter?: string | null; undatedOnly?: boolean; query?: string | null }
 export type ListLessonsInput = { filter?: NavSelection; tagId?: string | null; searchQuery?: string | null }
 /**
+ * Live status of MacBook's local sync server exposed to desktop settings UI (Ticket 05).
+ */
+export type LocalSyncStatus = { enabled: boolean; running: boolean; vaultId: string | null; host: string | null; fallbackHosts?: string[]; port: number | null; certFingerprint: string | null; qrPayload: QrPairingPayload | null; pairedDevices?: PairedDeviceInfo[] }
+/**
  * A saved macOS Print Preset paired with its Konica Minolta authentication inspection.
  */
 export type MacOsPresetInfo = { name: string; auth: PresetAuthInspection }
@@ -364,6 +408,10 @@ export type MarkerSupplyStatus = { name: string; markerType?: string | null; col
 export type MissingAssetWarning = { lessonId: string; lessonTitle: string; assetGroupId?: string | null; assetGroupTitle?: string | null; assetId: string; filename: string }
 export type MoveTimetableItemInput = { placementId: string; destination: TimetablePlacementDestination; targetIndex?: number | null }
 export type NavSelection = { kind: "all" } | { kind: "inbox" } | { kind: "timetable" } | { kind: "calendar" } | { kind: "unassigned" } | { kind: "theme"; themeId: string }
+/**
+ * Non-secret Paired Device summary exposed to desktop settings UI (Ticket 05).
+ */
+export type PairedDeviceInfo = { deviceId: string; deviceName: string; lastSyncedAt: string | null; pairedAt: string; lastPulledSeq: number; lastPushedSeq: number }
 /**
  * Supported paper sizes.
  */
@@ -469,6 +517,10 @@ export type PrinterState = "idle" | "processing" | "stopped" | "unknown"
  */
 export type PrinterStatus = { printerName: string; ippUri?: string | null; reachable: boolean; state: PrinterState; stateReasons: string[]; alertDescriptions: string[]; acceptingJobs: boolean; queuedJobCount: number; inputTrays: InputTrayStatus[]; markers: MarkerSupplyStatus[]; blockingErrors: string[]; warnings: string[] }
 export type PropItem = { id: string; lessonId: string; label: string; sortOrder: number; createdAt: string }
+/**
+ * JSON payload encoded into the live MacBook **Pair / Connect QR Code** (`ADR-0015`).
+ */
+export type QrPairingPayload = { version: number; host: string; port: number; vaultId: string; certFingerprint: string; pairingCode: string; fallbackHosts?: string[]; expiresAt: string }
 export type QuickLookMode = "open" | "toggle" | "sync"
 export type ReorderCalendarTodosInput = { orderedIds: string[] }
 export type ReorderTimetableWeekRowsInput = { weekStartDate: string; orderedRowIds: string[] }

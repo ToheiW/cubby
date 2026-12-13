@@ -1,0 +1,523 @@
+import CubbyClient
+import Dispatch
+import Foundation
+import os
+import SQLite3
+
+public nonisolated enum GeminiChatDatabaseError: Error, Equatable, Sendable, LocalizedError {
+    case invalidDatabasePath(String)
+    case openFailed(String)
+    case executionFailed(String)
+    case encodingFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidDatabasePath(let path):
+            return "Gemini chat database must stay outside the synced Vault: \(path)"
+        case .openFailed(let message):
+            return "Failed to open local Gemini chat database: \(message)"
+        case .executionFailed(let message):
+            return "Local Gemini chat database error: \(message)"
+        case .encodingFailed(let message):
+            return "Failed to encode Gemini chat record: \(message)"
+        }
+    }
+}
+
+/// Dedicated iPhone-local SQLite persistence for multi-day Gemini chat threads, messages,
+/// tool-activity pills, and inline Cubby result cards (`ADR-0016`).
+///
+/// Stored strictly inside `<Application Support>/CubbyLocal/gemini-chat.sqlite` (never inside
+/// `CubbyVault/vault.db` and never synced to MacBook). Every SQLite call runs serialized on a
+/// dedicated GCD queue off `MainActor` and off Swift's cooperative thread pool, closing the handle
+/// after each batched operation to avoid holding background SQLite locks (`0xDEAD10CC` hygiene).
+public nonisolated struct GeminiChatDatabase: Sendable {
+    public let databaseURL: URL
+    private let queue: DispatchQueue
+
+    public init(databaseURL: URL) throws {
+        try Self.validateDatabasePath(databaseURL)
+        self.databaseURL = databaseURL
+        self.queue = DispatchQueue(
+            label: "com.cubby.lessonvault.gemini-chat-db.\(UUID().uuidString)",
+            qos: .userInitiated
+        )
+    }
+
+    public init(storage: PrivateVaultStorage) throws {
+        try self.init(databaseURL: storage.geminiChatDatabaseURL)
+    }
+
+    private static func validateDatabasePath(_ url: URL) throws {
+        let normalized = url.standardizedFileURL.path
+        let filename = url.lastPathComponent.lowercased()
+        if filename == PrivateVaultStorage.vaultDatabaseFilename.lowercased()
+            || normalized.contains("/\(PrivateVaultStorage.vaultFolderName)/")
+            || normalized.contains("/Shared/AppGroup/")
+            || normalized.contains("/Group Containers/")
+        {
+            throw GeminiChatDatabaseError.invalidDatabasePath(normalized)
+        }
+    }
+
+    private func runSerialized<T: Sendable>(
+        _ operation: @escaping @Sendable () throws -> T
+    ) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                do {
+                    continuation.resume(returning: try operation())
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    /// Creates parent directories, applies iOS data protection, and initializes schema tables.
+    public func initialize() async throws {
+        let dbURL = databaseURL
+        try await runSerialized {
+            try Self.withDatabase(at: dbURL) { db in
+                try Self.migrateSchema(db)
+            }
+            CubbyLog.gemini.info("Initialized local Gemini chat database")
+        }
+    }
+
+    public func listThreads() async throws -> [GeminiChatThread] {
+        let dbURL = databaseURL
+        return try await runSerialized {
+            try Self.withDatabase(at: dbURL) { db in
+                try Self.migrateSchema(db)
+                let sql = """
+                    SELECT
+                        t.id,
+                        t.title,
+                        t.created_at,
+                        t.updated_at,
+                        COUNT(m.id) AS message_count
+                    FROM gemini_threads t
+                    LEFT JOIN gemini_messages m ON m.thread_id = t.id
+                    GROUP BY t.id
+                    ORDER BY t.updated_at DESC, t.created_at DESC;
+                    """
+                var statement: OpaquePointer?
+                guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+                defer { sqlite3_finalize(statement) }
+
+                var threads: [GeminiChatThread] = []
+                while true {
+                    let step = sqlite3_step(statement)
+                    if step == SQLITE_ROW {
+                        let id = Self.columnString(statement, index: 0)
+                        let title = Self.columnString(statement, index: 1)
+                        let createdAt = Date(timeIntervalSince1970: sqlite3_column_double(statement, 2))
+                        let updatedAt = Date(timeIntervalSince1970: sqlite3_column_double(statement, 3))
+                        let messageCount = Int(sqlite3_column_int64(statement, 4))
+                        threads.append(
+                            GeminiChatThread(
+                                id: id,
+                                title: title,
+                                createdAt: createdAt,
+                                updatedAt: updatedAt,
+                                messageCount: messageCount
+                            )
+                        )
+                    } else if step == SQLITE_DONE {
+                        break
+                    } else {
+                        throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                    }
+                }
+                return threads
+            }
+        }
+    }
+
+    @discardableResult
+    public func createThread(
+        id: String = UUID().uuidString,
+        title: String = GeminiDefaults.defaultThreadTitle,
+        now: Date = Date()
+    ) async throws -> GeminiChatThread {
+        let dbURL = databaseURL
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTitle = trimmed.isEmpty ? GeminiDefaults.defaultThreadTitle : trimmed
+        let thread = GeminiChatThread(
+            id: id,
+            title: resolvedTitle,
+            createdAt: now,
+            updatedAt: now,
+            messageCount: 0
+        )
+
+        try await runSerialized {
+            try Self.withDatabase(at: dbURL) { db in
+                try Self.migrateSchema(db)
+                let sql = """
+                    INSERT INTO gemini_threads (id, title, created_at, updated_at)
+                    VALUES (?1, ?2, ?3, ?4);
+                    """
+                var statement: OpaquePointer?
+                guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+                defer { sqlite3_finalize(statement) }
+
+                Self.bindText(statement, index: 1, value: thread.id)
+                Self.bindText(statement, index: 2, value: thread.title)
+                sqlite3_bind_double(statement, 3, thread.createdAt.timeIntervalSince1970)
+                sqlite3_bind_double(statement, 4, thread.updatedAt.timeIntervalSince1970)
+
+                guard sqlite3_step(statement) == SQLITE_DONE else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+            }
+        }
+        return thread
+    }
+
+    public func updateThreadTitle(
+        threadId: String,
+        title: String,
+        updatedAt: Date = Date()
+    ) async throws {
+        let dbURL = databaseURL
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTitle = trimmed.isEmpty ? GeminiDefaults.defaultThreadTitle : trimmed
+
+        try await runSerialized {
+            try Self.withDatabase(at: dbURL) { db in
+                try Self.migrateSchema(db)
+                let sql = """
+                    UPDATE gemini_threads
+                    SET title = ?1, updated_at = ?2
+                    WHERE id = ?3;
+                    """
+                var statement: OpaquePointer?
+                guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+                defer { sqlite3_finalize(statement) }
+
+                Self.bindText(statement, index: 1, value: resolvedTitle)
+                sqlite3_bind_double(statement, 2, updatedAt.timeIntervalSince1970)
+                Self.bindText(statement, index: 3, value: threadId)
+
+                guard sqlite3_step(statement) == SQLITE_DONE else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+            }
+        }
+    }
+
+    public func deleteThread(threadId: String) async throws {
+        let dbURL = databaseURL
+        try await runSerialized {
+            try Self.withDatabase(at: dbURL) { db in
+                try Self.migrateSchema(db)
+                let sql = "DELETE FROM gemini_threads WHERE id = ?1;"
+                var statement: OpaquePointer?
+                guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+                defer { sqlite3_finalize(statement) }
+
+                Self.bindText(statement, index: 1, value: threadId)
+                guard sqlite3_step(statement) == SQLITE_DONE else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+            }
+        }
+    }
+
+    public func loadMessages(threadId: String) async throws -> [GeminiChatMessage] {
+        let dbURL = databaseURL
+        return try await runSerialized {
+            try Self.withDatabase(at: dbURL) { db in
+                try Self.migrateSchema(db)
+                let sql = """
+                    SELECT
+                        id,
+                        thread_id,
+                        role,
+                        text,
+                        tool_activities_json,
+                        result_cards_json,
+                        attachments_json,
+                        created_at
+                    FROM gemini_messages
+                    WHERE thread_id = ?1
+                    ORDER BY created_at ASC, rowid ASC;
+                    """
+                var statement: OpaquePointer?
+                guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+                defer { sqlite3_finalize(statement) }
+
+                Self.bindText(statement, index: 1, value: threadId)
+
+                let decoder = JSONDecoder()
+                var messages: [GeminiChatMessage] = []
+
+                while true {
+                    let step = sqlite3_step(statement)
+                    if step == SQLITE_ROW {
+                        let id = Self.columnString(statement, index: 0)
+                        let rowThreadId = Self.columnString(statement, index: 1)
+                        let roleRaw = Self.columnString(statement, index: 2)
+                        let role = GeminiRole(rawValue: roleRaw) ?? .model
+                        let text = Self.columnString(statement, index: 3)
+                        let activitiesRaw = Self.columnString(statement, index: 4)
+                        let cardsRaw = Self.columnString(statement, index: 5)
+                        let attachmentsRaw = Self.columnString(statement, index: 6)
+                        let createdAt = Date(timeIntervalSince1970: sqlite3_column_double(statement, 7))
+
+                        let activities = (try? decoder.decode(
+                            [ToolActivitySummary].self,
+                            from: Data(activitiesRaw.utf8)
+                        )) ?? []
+                        let cards = (try? decoder.decode(
+                            [GeminiResultCard].self,
+                            from: Data(cardsRaw.utf8)
+                        )) ?? []
+                        let attachments = (try? decoder.decode(
+                            [GeminiMessageAttachmentMeta].self,
+                            from: Data(attachmentsRaw.utf8)
+                        )) ?? []
+
+                        messages.append(
+                            GeminiChatMessage(
+                                id: id,
+                                threadId: rowThreadId,
+                                role: role,
+                                text: text,
+                                createdAt: createdAt,
+                                toolActivities: activities,
+                                resultCards: cards,
+                                attachments: attachments
+                            )
+                        )
+                    } else if step == SQLITE_DONE {
+                        break
+                    } else {
+                        throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                    }
+                }
+                return messages
+            }
+        }
+    }
+
+    public func upsertMessage(_ message: GeminiChatMessage) async throws {
+        let dbURL = databaseURL
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+
+        let activitiesJSON: String
+        let cardsJSON: String
+        let attachmentsJSON: String
+        do {
+            activitiesJSON = String(decoding: try encoder.encode(message.toolActivities), as: UTF8.self)
+            cardsJSON = String(decoding: try encoder.encode(message.resultCards), as: UTF8.self)
+            attachmentsJSON = String(decoding: try encoder.encode(message.attachments), as: UTF8.self)
+        } catch {
+            throw GeminiChatDatabaseError.encodingFailed(error.localizedDescription)
+        }
+
+        try await runSerialized {
+            try Self.withDatabase(at: dbURL) { db in
+                try Self.migrateSchema(db)
+                try Self.exec(db, sql: "BEGIN IMMEDIATE TRANSACTION;")
+                var committed = false
+                defer {
+                    if !committed {
+                        _ = try? Self.exec(db, sql: "ROLLBACK;")
+                    }
+                }
+
+                let upsertSQL = """
+                    INSERT INTO gemini_messages (
+                        id,
+                        thread_id,
+                        role,
+                        text,
+                        tool_activities_json,
+                        result_cards_json,
+                        attachments_json,
+                        created_at
+                    )
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    ON CONFLICT(id) DO UPDATE SET
+                        text = excluded.text,
+                        tool_activities_json = excluded.tool_activities_json,
+                        result_cards_json = excluded.result_cards_json,
+                        attachments_json = excluded.attachments_json;
+                    """
+                var statement: OpaquePointer?
+                guard sqlite3_prepare_v2(db, upsertSQL, -1, &statement, nil) == SQLITE_OK else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+                defer { sqlite3_finalize(statement) }
+
+                Self.bindText(statement, index: 1, value: message.id)
+                Self.bindText(statement, index: 2, value: message.threadId)
+                Self.bindText(statement, index: 3, value: message.role.rawValue)
+                Self.bindText(statement, index: 4, value: message.text)
+                Self.bindText(statement, index: 5, value: activitiesJSON)
+                Self.bindText(statement, index: 6, value: cardsJSON)
+                Self.bindText(statement, index: 7, value: attachmentsJSON)
+                sqlite3_bind_double(statement, 8, message.createdAt.timeIntervalSince1970)
+
+                guard sqlite3_step(statement) == SQLITE_DONE else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+
+                let touchSQL = """
+                    UPDATE gemini_threads
+                    SET updated_at = MAX(updated_at, ?1)
+                    WHERE id = ?2;
+                    """
+                var touchStatement: OpaquePointer?
+                guard sqlite3_prepare_v2(db, touchSQL, -1, &touchStatement, nil) == SQLITE_OK else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+                defer { sqlite3_finalize(touchStatement) }
+
+                sqlite3_bind_double(touchStatement, 1, Date().timeIntervalSince1970)
+                Self.bindText(touchStatement, index: 2, value: message.threadId)
+
+                guard sqlite3_step(touchStatement) == SQLITE_DONE else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+
+                try Self.exec(db, sql: "COMMIT;")
+                committed = true
+            }
+        }
+    }
+
+    // MARK: - Private SQLite Helpers
+
+    private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    private static func withDatabase<T>(
+        at dbURL: URL,
+        body: (OpaquePointer) throws -> T
+    ) throws -> T {
+        let directoryURL = dbURL.deletingLastPathComponent()
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(
+            at: directoryURL,
+            withIntermediateDirectories: true,
+            attributes: privateProtectionAttributes
+        )
+
+        var db: OpaquePointer?
+        let flags = SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX
+        let openResult = sqlite3_open_v2(dbURL.path, &db, flags, nil)
+        guard openResult == SQLITE_OK, let handle = db else {
+            let message = db.map(lastErrorMessage) ?? "SQLite error code \(openResult)"
+            if let db {
+                sqlite3_close_v2(db)
+            }
+            throw GeminiChatDatabaseError.openFailed(message)
+        }
+        defer {
+            sqlite3_close_v2(handle)
+            applyDataProtectionIfSupported(at: dbURL, fileManager: fileManager)
+        }
+
+        try exec(handle, sql: "PRAGMA journal_mode = WAL;")
+        try exec(handle, sql: "PRAGMA foreign_keys = ON;")
+        try exec(handle, sql: "PRAGMA busy_timeout = 5000;")
+
+        return try body(handle)
+    }
+
+    private static func migrateSchema(_ db: OpaquePointer) throws {
+        let schemaSQL = """
+            CREATE TABLE IF NOT EXISTS gemini_threads (
+                id TEXT PRIMARY KEY NOT NULL,
+                title TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS gemini_messages (
+                id TEXT PRIMARY KEY NOT NULL,
+                thread_id TEXT NOT NULL REFERENCES gemini_threads(id) ON DELETE CASCADE,
+                role TEXT NOT NULL,
+                text TEXT NOT NULL,
+                tool_activities_json TEXT NOT NULL,
+                result_cards_json TEXT NOT NULL,
+                attachments_json TEXT NOT NULL,
+                created_at REAL NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_gemini_messages_thread_created
+                ON gemini_messages(thread_id, created_at ASC);
+            """
+        try exec(db, sql: schemaSQL)
+    }
+
+    private static func exec(_ db: OpaquePointer, sql: String) throws {
+        var errorMessage: UnsafeMutablePointer<CChar>?
+        let status = sqlite3_exec(db, sql, nil, nil, &errorMessage)
+        if status != SQLITE_OK {
+            let message = errorMessage.map { String(cString: $0) } ?? lastErrorMessage(db)
+            if let errorMessage {
+                sqlite3_free(errorMessage)
+            }
+            throw GeminiChatDatabaseError.executionFailed(message)
+        }
+    }
+
+    private static func bindText(_ statement: OpaquePointer?, index: Int32, value: String) {
+        sqlite3_bind_text(statement, index, value, -1, sqliteTransient)
+    }
+
+    private static func columnString(_ statement: OpaquePointer?, index: Int32) -> String {
+        guard let cString = sqlite3_column_text(statement, index) else {
+            return ""
+        }
+        return String(cString: cString)
+    }
+
+    private static func lastErrorMessage(_ db: OpaquePointer) -> String {
+        if let cString = sqlite3_errmsg(db) {
+            return String(cString: cString)
+        }
+        return "Unknown SQLite error"
+    }
+
+    private static var privateProtectionAttributes: [FileAttributeKey: Any]? {
+        #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
+        return [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        #else
+        return nil
+        #endif
+    }
+
+    private static func applyDataProtectionIfSupported(at dbURL: URL, fileManager: FileManager) {
+        #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
+        let candidates = [
+            dbURL,
+            URL(fileURLWithPath: "\(dbURL.path)-wal"),
+            URL(fileURLWithPath: "\(dbURL.path)-shm"),
+        ]
+        for candidate in candidates where fileManager.fileExists(atPath: candidate.path) {
+            try? fileManager.setAttributes(
+                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                ofItemAtPath: candidate.path
+            )
+        }
+        #else
+        _ = (dbURL, fileManager)
+        #endif
+    }
+}

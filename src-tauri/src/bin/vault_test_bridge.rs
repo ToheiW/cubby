@@ -1,12 +1,25 @@
 use std::fs::{self, File};
 use std::io::{self, BufRead, Write};
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use chrono::Duration;
 use lesson_vault_lib::session::{VaultReply, VaultRequest, VaultSession};
+use lesson_vault_lib::sync_server::discovery::NoopDiscoveryAdapter;
+use lesson_vault_lib::sync_server::network::DetectedHosts;
+use lesson_vault_lib::sync_server::SyncServerManager;
+use lesson_vault_lib::tauri_cmd::{
+    get_local_sync_status_for_session, list_paired_devices_for_session,
+    regenerate_sync_pairing_code_for_session, revoke_paired_device_for_session,
+    set_local_sync_enabled_for_session, sync_server_for_reply,
+};
 use lesson_vault_lib::vault::config::VaultConfigStore;
 use lesson_vault_lib::vault::trash::{FakeTrashAdapter, TrashAdapter};
-use lesson_vault_lib::vault::VAULT_DB_FILENAME;
+use lesson_vault_lib::vault::{
+    CreateLessonInput, LocalSyncStatus, PairedDeviceInfo, QrPairingPayload, Vault,
+    VAULT_DB_FILENAME,
+};
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
@@ -22,7 +35,35 @@ struct BridgeRequest {
 #[serde(tag = "kind", content = "payload", rename_all = "camelCase")]
 enum BridgeRequestBody {
     Vault(VaultRequest),
+    Sync(SyncBridgeCommand),
     Harness(HarnessCommand),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
+enum SyncBridgeCommand {
+    GetLocalSyncStatus,
+    SetLocalSyncEnabled {
+        enabled: bool,
+    },
+    RegenerateSyncPairingCode {
+        #[serde(default)]
+        preferred_host: Option<String>,
+    },
+    ListPairedDevices,
+    RevokePairedDevice {
+        device_id: String,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
+enum SyncBridgeReply {
+    GetLocalSyncStatus { data: LocalSyncStatus },
+    SetLocalSyncEnabled { data: LocalSyncStatus },
+    RegenerateSyncPairingCode { data: QrPairingPayload },
+    ListPairedDevices { data: Vec<PairedDeviceInfo> },
+    RevokePairedDevice { data: bool },
 }
 
 #[derive(Debug, Deserialize)]
@@ -56,6 +97,23 @@ enum HarnessCommand {
         path: String,
         #[serde(default)]
         mode: CorruptVaultMode,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetSyncHostsOverride {
+        primary_host: String,
+        #[serde(default)]
+        fallback_hosts: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    PairTestDevice {
+        device_id: String,
+        device_name: String,
+        #[serde(default)]
+        mark_synced: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    ApplyExternalVaultWrite {
+        lesson_title: String,
     },
 }
 
@@ -94,6 +152,17 @@ enum HarnessReply {
     UnlinkVaultFile { data: () },
     SetLastVaultPath { data: String },
     WriteCorruptVault { data: String },
+    SetSyncHostsOverride { data: () },
+    PairTestDevice { data: PairedDeviceInfo },
+    ApplyExternalVaultWrite { data: ExternalWriteInfo },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExternalWriteInfo {
+    lesson_id: String,
+    data_version_before: Option<i64>,
+    data_version_after: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -115,6 +184,7 @@ enum BridgeResult {
 #[serde(untagged)]
 enum BridgeReplyData {
     Vault(VaultReply),
+    Sync(SyncBridgeReply),
     Harness(HarnessReply),
 }
 
@@ -127,6 +197,7 @@ struct BridgeState {
     exports_dir: PathBuf,
     trash: Arc<FakeTrashAdapter>,
     session: VaultSession,
+    sync_server: SyncServerManager,
 }
 
 impl BridgeState {
@@ -152,6 +223,13 @@ impl BridgeState {
             Arc::clone(&trash) as Arc<dyn TrashAdapter>,
         )
         .with_export_date_override(export_date);
+        let sync_server = SyncServerManager::with_options(
+            config_dir.clone(),
+            Arc::clone(&trash) as Arc<dyn TrashAdapter>,
+            Arc::new(NoopDiscoveryAdapter),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            Duration::seconds(300),
+        );
 
         Ok(Self {
             _temp_dir: temp_dir,
@@ -162,6 +240,7 @@ impl BridgeState {
             exports_dir,
             trash,
             session,
+            sync_server,
         })
     }
 
@@ -325,12 +404,21 @@ fn handle_line(state: &mut BridgeState, line: &str) -> BridgeResponse {
     let id = req.id;
     let result = match req.body {
         BridgeRequestBody::Vault(vault_req) => match state.session.execute(vault_req) {
-            Ok(reply) => BridgeResult::Ok {
-                data: BridgeReplyData::Vault(reply),
-            },
+            Ok(reply) => {
+                sync_server_for_reply(&state.sync_server, &reply);
+                BridgeResult::Ok {
+                    data: BridgeReplyData::Vault(reply),
+                }
+            }
             Err(err) => BridgeResult::Error {
                 error: err.to_string(),
             },
+        },
+        BridgeRequestBody::Sync(cmd) => match execute_sync(state, cmd) {
+            Ok(reply) => BridgeResult::Ok {
+                data: BridgeReplyData::Sync(reply),
+            },
+            Err(error) => BridgeResult::Error { error },
         },
         BridgeRequestBody::Harness(cmd) => match execute_harness(state, cmd) {
             Ok(reply) => BridgeResult::Ok {
@@ -341,6 +429,43 @@ fn handle_line(state: &mut BridgeState, line: &str) -> BridgeResponse {
     };
 
     BridgeResponse { id, result }
+}
+
+fn execute_sync(state: &BridgeState, cmd: SyncBridgeCommand) -> Result<SyncBridgeReply, String> {
+    match cmd {
+        SyncBridgeCommand::GetLocalSyncStatus => Ok(SyncBridgeReply::GetLocalSyncStatus {
+            data: get_local_sync_status_for_session(&state.session, &state.sync_server)?,
+        }),
+        SyncBridgeCommand::SetLocalSyncEnabled { enabled } => {
+            Ok(SyncBridgeReply::SetLocalSyncEnabled {
+                data: set_local_sync_enabled_for_session(
+                    &state.session,
+                    &state.sync_server,
+                    enabled,
+                )?,
+            })
+        }
+        SyncBridgeCommand::RegenerateSyncPairingCode { preferred_host } => {
+            Ok(SyncBridgeReply::RegenerateSyncPairingCode {
+                data: regenerate_sync_pairing_code_for_session(
+                    &state.sync_server,
+                    preferred_host.as_deref(),
+                )?,
+            })
+        }
+        SyncBridgeCommand::ListPairedDevices => Ok(SyncBridgeReply::ListPairedDevices {
+            data: list_paired_devices_for_session(&state.session, &state.sync_server)?,
+        }),
+        SyncBridgeCommand::RevokePairedDevice { device_id } => {
+            Ok(SyncBridgeReply::RevokePairedDevice {
+                data: revoke_paired_device_for_session(
+                    &state.session,
+                    &state.sync_server,
+                    &device_id,
+                )?,
+            })
+        }
+    }
 }
 
 fn execute_harness(state: &mut BridgeState, cmd: HarnessCommand) -> Result<HarnessReply, String> {
@@ -376,6 +501,58 @@ fn execute_harness(state: &mut BridgeState, cmd: HarnessCommand) -> Result<Harne
         HarnessCommand::WriteCorruptVault { path, mode } => {
             let created = state.write_corrupt_vault(&path, mode)?;
             Ok(HarnessReply::WriteCorruptVault { data: created })
+        }
+        HarnessCommand::SetSyncHostsOverride {
+            primary_host,
+            fallback_hosts,
+        } => {
+            state.sync_server.set_hosts_override(Some(DetectedHosts {
+                primary_host,
+                fallback_hosts,
+            }));
+            Ok(HarnessReply::SetSyncHostsOverride { data: () })
+        }
+        HarnessCommand::PairTestDevice {
+            device_id,
+            device_name,
+            mark_synced,
+        } => {
+            let root = state
+                .session
+                .active_vault_root()
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "No active Vault is currently open".to_string())?;
+            let info = state.sync_server.pair_device_for_test(
+                &root,
+                &device_id,
+                &device_name,
+                mark_synced,
+            )?;
+            Ok(HarnessReply::PairTestDevice { data: info })
+        }
+        HarnessCommand::ApplyExternalVaultWrite { lesson_title } => {
+            let root = state
+                .session
+                .active_vault_root()
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "No active Vault is currently open".to_string())?;
+            let data_version_before = state.session.data_version().map_err(|e| e.to_string())?;
+            let mut external =
+                Vault::open(&root).map_err(|e| format!("Failed to open external Vault: {e}"))?;
+            let created = external
+                .create_lesson(CreateLessonInput {
+                    title: lesson_title,
+                    theme_ids: Vec::new(),
+                })
+                .map_err(|e| format!("Failed to create external lesson: {e}"))?;
+            let data_version_after = state.session.data_version().map_err(|e| e.to_string())?;
+            Ok(HarnessReply::ApplyExternalVaultWrite {
+                data: ExternalWriteInfo {
+                    lesson_id: created.summary.id,
+                    data_version_before,
+                    data_version_after,
+                },
+            })
         }
     }
 }

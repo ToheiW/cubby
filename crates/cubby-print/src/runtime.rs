@@ -57,4 +57,18 @@ pub trait PrintRuntime: Send + Sync {
                     .filter(|v| !v.trim().is_empty())
             })
     }
+
+    /// Runs the Konica Minolta `psToKMC759PS` CUPS filter offline against a minimal dummy
+    /// PostScript snippet (`%!PS-Adobe-3.0\n%%EOF\n`) with `PPD=/etc/cups/ppd/<cups_queue>.ppd`
+    /// and the supplied `(key, value)` CUPS options, returning raw stdout bytes without printing.
+    fn run_km_pjl_filter(
+        &self,
+        _cups_queue: &str,
+        _options: &[(String, String)],
+        _login_name: Option<&str>,
+    ) -> Result<Vec<u8>, PrintError> {
+        Err(PrintError::Cups(
+            "Konica Minolta offline PJL filter is not supported in this runtime".to_string(),
+        ))
+    }
 }

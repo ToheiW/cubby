@@ -1,0 +1,481 @@
+import CubbyCoreFFI
+import CubbyShareStaging
+import Foundation
+import os
+
+/// Cooperative cancellation token bridged to Rust Tokio so `UIApplication.beginBackgroundTask`'s
+/// `expirationHandler` or user cancellation can abort an in-flight peer sync immediately from any
+/// actor or thread.
+public struct CubbySyncCancellation: Sendable {
+    fileprivate let rawToken: SyncCancellationToken
+
+    public init() {
+        self.rawToken = SyncCancellationToken()
+    }
+
+    public func cancel() {
+        rawToken.cancel()
+    }
+
+    public var isCancelled: Bool {
+        rawToken.isCancelled()
+    }
+}
+
+private final class SyncProgressClosureAdapter: SyncProgressCallback {
+    private let handler: @Sendable (SyncProgress) -> Void
+
+    init(_ handler: @escaping @Sendable (SyncProgress) -> Void) {
+        self.handler = handler
+    }
+
+    func onProgress(progress: SyncProgress) {
+        handler(progress)
+    }
+}
+
+/// Strictly `nonisolated`, `Sendable` Swift wrapper over `CubbyCoreFFI` (`CubbyMobileEngine` +
+/// `PeerSyncClient`).
+///
+/// Every SQLite, filesystem, MCP, and network operation delegates to UniFFI `async fn` exports
+/// backed by Tokio's blocking/async thread pool, ensuring neither `MainActor` nor Swift's
+/// cooperative thread pool is ever blocked by synchronous Rust FFI.
+public struct CubbyClient: Sendable {
+    private let engine: CubbyMobileEngine
+    private let syncClient: PeerSyncClient
+
+    private init(engine: CubbyMobileEngine, syncClient: PeerSyncClient) {
+        self.engine = engine
+        self.syncClient = syncClient
+    }
+
+    /// Initializes process-level Rust hygiene (`SIGPIPE` ignore). Safe and idempotent to call at
+    /// app startup.
+    public static func initializeRuntimeHygiene() {
+        cubbyFfiInit()
+    }
+
+    /// Opens an existing local Vault or creates a new one at `vaultURL` on Tokio's blocking pool.
+    public static func openOrCreate(at vaultURL: URL) async throws -> CubbyClient {
+        initializeRuntimeHygiene()
+        CubbyLog.client.info(
+            "Opening or creating Vault at \(vaultURL.lastPathComponent, privacy: .private)"
+        )
+        let engine = try await openOrCreateMobileEngine(vaultPath: vaultURL.path)
+        return CubbyClient(engine: engine, syncClient: PeerSyncClient())
+    }
+
+    /// Opens an existing local Vault at `vaultURL` (failing if `vault.db` does not exist) on
+    /// Tokio's blocking pool.
+    public static func openExisting(at vaultURL: URL) async throws -> CubbyClient {
+        initializeRuntimeHygiene()
+        CubbyLog.client.info(
+            "Opening existing Vault at \(vaultURL.lastPathComponent, privacy: .private)"
+        )
+        let engine = try await openExistingMobileEngine(vaultPath: vaultURL.path)
+        return CubbyClient(engine: engine, syncClient: PeerSyncClient())
+    }
+
+    /// Prepares the private `Application Support` Vault directory with
+    /// `NSFileProtectionCompleteUntilFirstUserAuthentication` and opens/creates the local Vault.
+    public static func openPrivateVault(
+        storage: PrivateVaultStorage = .live()
+    ) async throws -> CubbyClient {
+        let vaultURL = try await storage.prepareVaultDirectory()
+        return try await openOrCreate(at: vaultURL)
+    }
+
+    /// Canonical filesystem path of the active private Vault (cached in memory; non-blocking).
+    public var vaultPath: String {
+        engine.vaultPath()
+    }
+
+    /// Canonical directory URL of the active private Vault (cached in memory; non-blocking).
+    public var vaultURL: URL {
+        URL(fileURLWithPath: engine.vaultPath(), isDirectory: true)
+    }
+
+    /// Static system instructions for `McpMode::EmbeddedMobile` (in-memory; non-blocking).
+    public var mcpInstructions: String {
+        engine.mcpInstructions()
+    }
+
+    /// Forces Rust to drop and reopen its SQLite handle (e.g. after bootstrap or Vault reset).
+    public func reloadVault() async throws {
+        CubbyLog.client.info("Reloading Vault SQLite handle")
+        try await engine.reloadVault()
+    }
+
+    // MARK: - Coarse Read Models
+
+    public func today(dateOverride: String? = nil) async throws -> TodayView {
+        try await engine.getToday(dateOverride: dateOverride)
+    }
+
+    public func timetableWeek(weekDate: String? = nil) async throws -> TimetableWeekView {
+        try await engine.getTimetableWeek(weekDate: weekDate)
+    }
+
+    public func prepChecklist(
+        weekDate: String? = nil,
+        todayOverride: String? = nil
+    ) async throws -> PrepChecklistView {
+        try await engine.getPrepChecklist(weekDate: weekDate, todayOverride: todayOverride)
+    }
+
+    public func calendarMonth(
+        year: Int32,
+        month: UInt32,
+        todayOverride: String? = nil
+    ) async throws -> CalendarMonthView {
+        try await engine.getCalendarMonth(year: year, month: month, todayOverride: todayOverride)
+    }
+
+    public func searchVault(
+        query: String,
+        limitPerGroup: UInt32? = nil,
+        todayOverride: String? = nil
+    ) async throws -> SearchView {
+        try await engine.searchVault(
+            query: query,
+            limitPerGroup: limitPerGroup,
+            todayOverride: todayOverride
+        )
+    }
+
+    public func library() async throws -> LibraryView {
+        try await engine.getLibrary()
+    }
+
+    public func lessonDetail(lessonId: String) async throws -> LessonDetailView {
+        try await engine.getLessonDetail(lessonId: lessonId)
+    }
+
+    public func assetDetail(assetId: String) async throws -> AssetDetailView {
+        try await engine.getAssetDetail(assetId: assetId)
+    }
+
+    public func inbox() async throws -> InboxView {
+        try await engine.getInbox()
+    }
+
+    public func syncStatus(peerDeviceId: String? = nil) async throws -> SyncStatusView {
+        try await engine.getSyncStatus(peerDeviceId: peerDeviceId)
+    }
+
+    // MARK: - Typed Domain Mutations
+
+    public func updateLesson(
+        lessonId: String,
+        title: String? = nil,
+        aimsMarkdown: String? = nil
+    ) async throws -> LessonDetailView {
+        try await engine.updateLesson(
+            lessonId: lessonId,
+            title: title,
+            aimsMarkdown: aimsMarkdown
+        )
+    }
+
+    public func updateAsset(
+        assetId: String,
+        title: String? = nil,
+        notesMarkdown: String? = nil
+    ) async throws -> AssetDetailView {
+        try await engine.updateAsset(
+            assetId: assetId,
+            title: title,
+            notesMarkdown: notesMarkdown
+        )
+    }
+
+    public func togglePrepStep(
+        weekStartDate: String,
+        assetId: String,
+        step: String
+    ) async throws -> PrepChecklistView {
+        try await engine.togglePrepStep(
+            weekStartDate: weekStartDate,
+            assetId: assetId,
+            step: step
+        )
+    }
+
+    public func setPrepStep(
+        weekStartDate: String,
+        assetId: String,
+        step: String,
+        completed: Bool
+    ) async throws -> PrepChecklistView {
+        try await engine.setPrepStep(
+            weekStartDate: weekStartDate,
+            assetId: assetId,
+            step: step,
+            completed: completed
+        )
+    }
+
+    public func setAssetAlreadyMade(
+        assetId: String,
+        alreadyMade: Bool
+    ) async throws -> AssetDetailView {
+        try await engine.setAssetAlreadyMade(assetId: assetId, alreadyMade: alreadyMade)
+    }
+
+    public func toggleCalendarTodo(
+        todoId: String,
+        completed: Bool
+    ) async throws -> MobileCalendarTodo {
+        try await engine.toggleCalendarTodo(todoId: todoId, completed: completed)
+    }
+
+    public func createCalendarTodo(
+        _ input: CreateMobileTodoInput
+    ) async throws -> MobileCalendarTodo {
+        try await engine.createCalendarTodo(input: input)
+    }
+
+    public func updateCalendarTodo(
+        _ input: UpdateMobileTodoInput
+    ) async throws -> MobileCalendarTodo {
+        try await engine.updateCalendarTodo(input: input)
+    }
+
+    public func deleteCalendarTodo(todoId: String) async throws {
+        try await engine.deleteCalendarTodo(todoId: todoId)
+    }
+
+    public func createCalendarEvent(
+        _ input: CreateMobileEventInput
+    ) async throws -> MobileCalendarEvent {
+        try await engine.createCalendarEvent(input: input)
+    }
+
+    public func updateCalendarEvent(
+        _ input: UpdateMobileEventInput
+    ) async throws -> MobileCalendarEvent {
+        try await engine.updateCalendarEvent(input: input)
+    }
+
+    public func deleteCalendarEvent(
+        eventId: String,
+        deleteLinkedTodos: Bool
+    ) async throws {
+        try await engine.deleteCalendarEvent(
+            eventId: eventId,
+            deleteLinkedTodos: deleteLinkedTodos
+        )
+    }
+
+    public func fileInboxItems(
+        _ input: MobileFileInboxInput
+    ) async throws -> [MobileAssetSummary] {
+        try await engine.fileInboxItems(input: input)
+    }
+
+    public func trashInboxItems(relativePaths: [String]) async throws -> UInt32 {
+        try await engine.trashInboxItems(relativePaths: relativePaths)
+    }
+
+    public func ingestStagedInboxFile(
+        stagedPath: String,
+        suggestedFilename: String? = nil
+    ) async throws -> MobileInboxItem {
+        try await engine.ingestStagedInboxFile(
+            stagedPath: stagedPath,
+            suggestedFilename: suggestedFilename
+        )
+    }
+
+    public func saveGeneratedPdfAsset(
+        _ input: SaveGeneratedPdfAssetInput
+    ) async throws -> MobileAssetSummary {
+        try await engine.saveGeneratedPdfAsset(input: input)
+    }
+
+    public func refreshInboxManifest() async throws -> InboxView {
+        try await engine.refreshInboxManifest()
+    }
+
+    // MARK: - Embedded MCP (`McpMode::EmbeddedMobile`)
+
+    public func mcpListToolsJSON() async throws -> String {
+        try await engine.mcpListToolsJson()
+    }
+
+    public func mcpCallToolJSON(name: String, argumentsJSON: String) async throws -> String {
+        try await engine.mcpCallToolJson(name: name, argumentsJson: argumentsJSON)
+    }
+
+    // MARK: - Direct School-Copier Printing (`ADR-0017`)
+
+    /// Attaches (or clears) the Swift host callback bridging Keychain-stored printers, out-of-Vault
+    /// Office PDF cache lookups, and `PDFKit` preparation into `McpMode::EmbeddedMobile`.
+    public func attachMobilePrintHost(_ host: (any MobilePrintHostCallback)?) async throws {
+        try await engine.attachMobilePrintHost(host: host)
+    }
+
+    public func listPrintProfiles() async throws -> [FfiPrintProfile] {
+        try await engine.listPrintProfiles()
+    }
+
+    public func resolvePrintBatch(
+        target: FfiPrintBatchTarget
+    ) async throws -> FfiResolvedPrintBatch {
+        try await engine.resolvePrintBatch(target: target)
+    }
+
+    public func updateAssetPrintDefaults(
+        assetId: String,
+        profileId: String?,
+        overrides: FfiPrintSettingsPatch
+    ) async throws -> AssetDetailView {
+        try await engine.updateAssetPrintDefaults(
+            assetId: assetId,
+            profileId: profileId,
+            overrides: overrides
+        )
+    }
+
+    public func markPrintPrepStepsComplete(
+        weekStartDate: String,
+        assetIds: [String]
+    ) async throws -> UInt32 {
+        try await engine.markPrintPrepStepsComplete(
+            weekStartDate: weekStartDate,
+            assetIds: assetIds
+        )
+    }
+
+    public func queryDirectPrinterStatus(
+        printer: FfiProvisionedPrinter,
+        timeoutMs: UInt32? = nil
+    ) async throws -> FfiPrinterStatus {
+        try await engine.queryDirectPrinterStatus(printer: printer, timeoutMs: timeoutMs)
+    }
+
+    public func submitDirectPjlPdfJob(
+        printer: FfiProvisionedPrinter,
+        jobName: String,
+        settings: FfiPrintSettings,
+        pdfBytes: Data,
+        timeoutMs: UInt32? = nil
+    ) async throws -> FfiDirectJobSubmission {
+        try await engine.submitDirectPjlPdfJob(
+            printer: printer,
+            jobName: jobName,
+            settings: settings,
+            pdfBytes: pdfBytes,
+            timeoutMs: timeoutMs
+        )
+    }
+
+    // MARK: - Pinned-TLS Peer Sync (`PeerSyncClient`)
+
+    public func fetchPrintProvisioning(
+        config: PeerSyncConfig,
+        cancellation: CubbySyncCancellation? = nil
+    ) async throws -> FfiPrintProvisioningPayload? {
+        try await syncClient.fetchPrintProvisioning(
+            config: config,
+            cancelToken: cancellation?.rawToken
+        )
+    }
+
+    public func syncOfficePrintPdfs(
+        config: PeerSyncConfig,
+        cacheDir: String,
+        todayIso: String? = nil,
+        cancellation: CubbySyncCancellation? = nil
+    ) async throws -> FfiOfficePdfSyncResult? {
+        try await syncClient.syncOfficePrintPdfs(
+            config: config,
+            cacheDir: cacheDir,
+            todayIso: todayIso,
+            cancelToken: cancellation?.rawToken
+        )
+    }
+
+    public static func pairWithMac(
+        host: String,
+        port: UInt16,
+        certFingerprint: String,
+        pairingCode: String,
+        deviceId: String,
+        deviceName: String
+    ) async throws -> MobilePairResult {
+        initializeRuntimeHygiene()
+        let syncClient = PeerSyncClient()
+        CubbyLog.sync.info(
+            "Starting pinned-TLS pairing host=\(host, privacy: .private) port=\(port, privacy: .public)"
+        )
+        return try await syncClient.pair(
+            host: host,
+            port: port,
+            certFingerprint: certFingerprint,
+            pairingCode: pairingCode,
+            deviceId: deviceId,
+            deviceName: deviceName
+        )
+    }
+
+    public func pairWithMac(
+        host: String,
+        port: UInt16,
+        certFingerprint: String,
+        pairingCode: String,
+        deviceId: String,
+        deviceName: String
+    ) async throws -> MobilePairResult {
+        CubbyLog.sync.info(
+            "Starting pinned-TLS pairing host=\(host, privacy: .private) port=\(port, privacy: .public)"
+        )
+        return try await syncClient.pair(
+            host: host,
+            port: port,
+            certFingerprint: certFingerprint,
+            pairingCode: pairingCode,
+            deviceId: deviceId,
+            deviceName: deviceName
+        )
+    }
+
+    public func syncWithPeer(
+        config: PeerSyncConfig,
+        cancellation: CubbySyncCancellation? = nil,
+        onProgress: (@Sendable (SyncProgress) -> Void)? = nil
+    ) async throws -> SyncSummary {
+        let adapter = onProgress.map { SyncProgressClosureAdapter($0) }
+        CubbyLog.sync.info(
+            "Starting peer sync host=\(config.host, privacy: .private) port=\(config.port, privacy: .public)"
+        )
+        let summary = try await syncClient.syncWithPeer(
+            vaultPath: engine.vaultPath(),
+            config: config,
+            progressCallback: adapter,
+            cancelToken: cancellation?.rawToken
+        )
+        if summary.didBootstrap {
+            try await engine.reloadVault()
+        }
+        return summary
+    }
+
+    /// Static variant for bootstrapping a freshly reset Vault directory before opening `CubbyClient`.
+    public static func syncWithPeer(
+        vaultPath: String,
+        config: PeerSyncConfig,
+        cancellation: CubbySyncCancellation? = nil,
+        onProgress: (@Sendable (SyncProgress) -> Void)? = nil
+    ) async throws -> SyncSummary {
+        initializeRuntimeHygiene()
+        let syncClient = PeerSyncClient()
+        let adapter = onProgress.map { SyncProgressClosureAdapter($0) }
+        return try await syncClient.syncWithPeer(
+            vaultPath: vaultPath,
+            config: config,
+            progressCallback: adapter,
+            cancelToken: cancellation?.rawToken
+        )
+    }
+}

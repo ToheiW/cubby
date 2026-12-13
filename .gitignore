@@ -26,3 +26,12 @@ vault_advice.md
 # Local agent / design tool state
 .gemini/
 .impeccable/
+
+# iOS / SwiftPM / Xcode
+ios/.build/
+ios/.swiftpm/
+ios/.CubbyInstall.xcodeproj/
+ios/Frameworks/CubbyCore.xcframework/
+ios/Packages/CubbyCoreFFI/Sources/CubbyCoreFFI/CubbyCoreFFI.swift
+ios/Cubby.xcodeproj/xcuserdata/
+ios/Cubby.xcodeproj/project.xcworkspace/xcuserdata/

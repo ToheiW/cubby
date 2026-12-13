@@ -1,0 +1,666 @@
+//! Thread-safe UniFFI `CubbyMobileEngine` handle over a private local Vault (`ADR-0016`).
+//!
+//! All SQLite and filesystem operations are dispatched on Tokio's blocking thread pool via
+//! `tokio::task::spawn_blocking` inside UniFFI `async fn` exports (`async_runtime = "tokio"`),
+//! guaranteeing Swift callers never block `MainActor` or Swift's cooperative thread pool.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use cubby_core::mcp::{McpMode, McpServer, MobilePrintBackend};
+use cubby_core::vault::VAULT_DB_FILENAME;
+use serde_json::{json, Value};
+
+use crate::error::CubbyFfiError;
+use crate::{create_mobile_vault, init_process_hygiene, open_mobile_vault};
+use crate::models::{
+    AssetDetailView, CalendarMonthView, CreateMobileEventInput, CreateMobileTodoInput, InboxView,
+    LessonDetailView, LibraryView, MobileAssetSummary, MobileCalendarEvent, MobileCalendarTodo,
+    MobileFileInboxInput, MobileInboxItem, PrepChecklistView, SaveGeneratedPdfAssetInput,
+    SearchView, SyncStatusView, TimetableWeekView, TodayView, UpdateMobileEventInput,
+    UpdateMobileTodoInput,
+};
+use crate::mutations;
+use crate::printing::{
+    self, FfiDirectJobSubmission, FfiMobilePrintBackend, FfiPrintBatchTarget, FfiPrintProfile,
+    FfiPrintSettings, FfiPrintSettingsPatch, FfiPrinterStatus, FfiProvisionedPrinter,
+    FfiResolvedPrintBatch, MobilePrintHostCallback,
+};
+use crate::read_models;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DbFileIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(not(unix))]
+    len: u64,
+}
+
+fn db_file_identity(vault_root: &Path) -> Option<DbFileIdentity> {
+    let meta = fs::metadata(vault_root.join(VAULT_DB_FILENAME)).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(DbFileIdentity {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Some(DbFileIdentity { len: meta.len() })
+    }
+}
+
+struct EngineState {
+    server: Option<McpServer>,
+    db_identity: Option<DbFileIdentity>,
+    print_backend: Option<Arc<dyn MobilePrintBackend>>,
+}
+
+impl EngineState {
+    fn build_server(
+        vault: cubby_core::vault::Vault,
+        print_backend: Option<Arc<dyn MobilePrintBackend>>,
+    ) -> McpServer {
+        let server = McpServer::new_with_mode(vault, McpMode::EmbeddedMobile);
+        match print_backend {
+            Some(backend) => server.with_mobile_print_backend(backend),
+            None => server,
+        }
+    }
+
+    fn ensure_server(&mut self, vault_path: &Path) -> Result<&mut McpServer, CubbyFfiError> {
+        let current_id = db_file_identity(vault_path);
+        let needs_reopen = self.server.is_none()
+            || current_id.is_none()
+            || self.db_identity != current_id;
+
+        if needs_reopen {
+            // Drop any previous handle before opening the replaced/fresh vault.db inode.
+            self.server = None;
+            let vault = if vault_path.join(VAULT_DB_FILENAME).is_file() {
+                open_mobile_vault(vault_path)?
+            } else {
+                create_mobile_vault(vault_path)?
+            };
+            self.db_identity = db_file_identity(vault_path);
+            self.server = Some(Self::build_server(vault, self.print_backend.clone()));
+        }
+
+        self.server.as_mut().ok_or_else(|| CubbyFfiError::Internal {
+            message: "Vault engine failed to initialize".to_string(),
+        })
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct CubbyMobileEngine {
+    vault_path: PathBuf,
+    state: Arc<Mutex<EngineState>>,
+}
+
+impl CubbyMobileEngine {
+    async fn run_blocking<T, F>(&self, f: F) -> Result<T, CubbyFfiError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut McpServer) -> Result<T, CubbyFfiError> + Send + 'static,
+    {
+        let vault_path = self.vault_path.clone();
+        let state = Arc::clone(&self.state);
+        tokio::task::spawn_blocking(move || {
+            let mut guard = state.lock().map_err(|_| CubbyFfiError::Internal {
+                message: "Mobile engine lock poisoned".to_string(),
+            })?;
+            let server = guard.ensure_server(&vault_path)?;
+            f(server)
+        })
+        .await
+        .map_err(|e| CubbyFfiError::Internal {
+            message: format!("Mobile engine worker task panicked: {e}"),
+        })?
+    }
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl CubbyMobileEngine {
+    /// Opens an existing local Vault at `vault_path`, or creates a new private Vault there if
+    /// `vault.db` does not exist yet. Safely ignores `SIGPIPE` on Unix.
+    #[uniffi::constructor]
+    pub fn open_or_create(vault_path: String) -> Result<Arc<Self>, CubbyFfiError> {
+        init_process_hygiene();
+        let trimmed = vault_path.trim();
+        if trimmed.is_empty() {
+            return Err(CubbyFfiError::Validation {
+                message: "Vault path cannot be empty".to_string(),
+            });
+        }
+        let path = PathBuf::from(trimmed);
+        let vault = if path.join(VAULT_DB_FILENAME).is_file() {
+            open_mobile_vault(&path)?
+        } else {
+            create_mobile_vault(&path)?
+        };
+        let canonical = vault.root().to_path_buf();
+        let db_identity = db_file_identity(&canonical);
+        let server = McpServer::new_with_mode(vault, McpMode::EmbeddedMobile);
+
+        Ok(Arc::new(Self {
+            vault_path: canonical,
+            state: Arc::new(Mutex::new(EngineState {
+                server: Some(server),
+                db_identity,
+                print_backend: None,
+            })),
+        }))
+    }
+
+    /// Opens an existing local Vault at `vault_path` (failing if `vault.db` is absent).
+    #[uniffi::constructor]
+    pub fn open_existing(vault_path: String) -> Result<Arc<Self>, CubbyFfiError> {
+        init_process_hygiene();
+        let trimmed = vault_path.trim();
+        if trimmed.is_empty() {
+            return Err(CubbyFfiError::Validation {
+                message: "Vault path cannot be empty".to_string(),
+            });
+        }
+        let path = PathBuf::from(trimmed);
+        let vault = open_mobile_vault(&path)?;
+        let canonical = vault.root().to_path_buf();
+        let db_identity = db_file_identity(&canonical);
+        let server = McpServer::new_with_mode(vault, McpMode::EmbeddedMobile);
+
+        Ok(Arc::new(Self {
+            vault_path: canonical,
+            state: Arc::new(Mutex::new(EngineState {
+                server: Some(server),
+                db_identity,
+                print_backend: None,
+            })),
+        }))
+    }
+
+    /// Returns the canonical root path of the local private Vault.
+    pub fn vault_path(&self) -> String {
+        self.vault_path.to_string_lossy().into_owned()
+    }
+
+    /// Forces the engine to drop and reopen its SQLite handle (e.g. after bootstrap or reset).
+    pub async fn reload_vault(&self) -> Result<(), CubbyFfiError> {
+        let vault_path = self.vault_path.clone();
+        let state = Arc::clone(&self.state);
+        tokio::task::spawn_blocking(move || {
+            let mut guard = state.lock().map_err(|_| CubbyFfiError::Internal {
+                message: "Mobile engine lock poisoned".to_string(),
+            })?;
+            guard.server = None;
+            guard.db_identity = None;
+            let _ = guard.ensure_server(&vault_path)?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| CubbyFfiError::Internal {
+            message: format!("Reload vault task panicked: {e}"),
+        })?
+    }
+
+    // -----------------------------------------------------------------------
+    // Coarse Read Models (ADR-0005)
+    // -----------------------------------------------------------------------
+
+    pub async fn get_today(&self, date_override: Option<String>) -> Result<TodayView, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            read_models::build_today_view(server.vault(), date_override.as_deref())
+        })
+        .await
+    }
+
+    pub async fn get_timetable_week(
+        &self,
+        week_date: Option<String>,
+    ) -> Result<TimetableWeekView, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            read_models::build_timetable_week_view(server.vault(), week_date.as_deref())
+        })
+        .await
+    }
+
+    pub async fn get_prep_checklist(
+        &self,
+        week_date: Option<String>,
+        today_override: Option<String>,
+    ) -> Result<PrepChecklistView, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            read_models::build_prep_checklist_view(
+                server.vault(),
+                week_date.as_deref(),
+                today_override.as_deref(),
+            )
+        })
+        .await
+    }
+
+    pub async fn get_calendar_month(
+        &self,
+        year: i32,
+        month: u32,
+        today_override: Option<String>,
+    ) -> Result<CalendarMonthView, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            read_models::build_calendar_month_view(
+                server.vault(),
+                year,
+                month,
+                today_override.as_deref(),
+            )
+        })
+        .await
+    }
+
+    pub async fn search_vault(
+        &self,
+        query: String,
+        limit_per_group: Option<u32>,
+        today_override: Option<String>,
+    ) -> Result<SearchView, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            read_models::build_search_view(
+                server.vault(),
+                &query,
+                limit_per_group,
+                today_override.as_deref(),
+            )
+        })
+        .await
+    }
+
+    pub async fn get_library(&self) -> Result<LibraryView, CubbyFfiError> {
+        self.run_blocking(|server| read_models::build_library_view(server.vault()))
+            .await
+    }
+
+    pub async fn get_lesson_detail(
+        &self,
+        lesson_id: String,
+    ) -> Result<LessonDetailView, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            read_models::build_lesson_detail_view(server.vault(), &lesson_id)
+        })
+        .await
+    }
+
+    pub async fn get_asset_detail(
+        &self,
+        asset_id: String,
+    ) -> Result<AssetDetailView, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            read_models::build_asset_detail_view(server.vault(), &asset_id)
+        })
+        .await
+    }
+
+    pub async fn get_inbox(&self) -> Result<InboxView, CubbyFfiError> {
+        self.run_blocking(|server| read_models::build_inbox_view(server.vault()))
+            .await
+    }
+
+    pub async fn get_sync_status(
+        &self,
+        peer_device_id: Option<String>,
+    ) -> Result<SyncStatusView, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            read_models::build_sync_status_view(server.vault(), peer_device_id.as_deref())
+        })
+        .await
+    }
+
+    // -----------------------------------------------------------------------
+    // Typed Domain Mutations
+    // -----------------------------------------------------------------------
+
+    pub async fn update_lesson(
+        &self,
+        lesson_id: String,
+        title: Option<String>,
+        aims_markdown: Option<String>,
+    ) -> Result<LessonDetailView, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            mutations::update_lesson(server.vault_mut(), lesson_id, title, aims_markdown)
+        })
+        .await
+    }
+
+    pub async fn update_asset(
+        &self,
+        asset_id: String,
+        title: Option<String>,
+        notes_markdown: Option<String>,
+    ) -> Result<AssetDetailView, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            mutations::update_asset(server.vault_mut(), asset_id, title, notes_markdown)
+        })
+        .await
+    }
+
+    pub async fn toggle_prep_step(
+        &self,
+        week_start_date: String,
+        asset_id: String,
+        step: String,
+    ) -> Result<PrepChecklistView, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            mutations::toggle_prep_step(server.vault_mut(), week_start_date, asset_id, step)
+        })
+        .await
+    }
+
+    pub async fn set_prep_step(
+        &self,
+        week_start_date: String,
+        asset_id: String,
+        step: String,
+        completed: bool,
+    ) -> Result<PrepChecklistView, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            mutations::set_prep_step(
+                server.vault_mut(),
+                week_start_date,
+                asset_id,
+                step,
+                completed,
+            )
+        })
+        .await
+    }
+
+    pub async fn set_asset_already_made(
+        &self,
+        asset_id: String,
+        already_made: bool,
+    ) -> Result<AssetDetailView, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            mutations::set_asset_already_made(server.vault_mut(), asset_id, already_made)
+        })
+        .await
+    }
+
+    pub async fn toggle_calendar_todo(
+        &self,
+        todo_id: String,
+        completed: bool,
+    ) -> Result<MobileCalendarTodo, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            mutations::toggle_calendar_todo(server.vault_mut(), todo_id, completed)
+        })
+        .await
+    }
+
+    pub async fn create_calendar_todo(
+        &self,
+        input: CreateMobileTodoInput,
+    ) -> Result<MobileCalendarTodo, CubbyFfiError> {
+        self.run_blocking(move |server| mutations::create_calendar_todo(server.vault_mut(), input))
+            .await
+    }
+
+    pub async fn update_calendar_todo(
+        &self,
+        input: UpdateMobileTodoInput,
+    ) -> Result<MobileCalendarTodo, CubbyFfiError> {
+        self.run_blocking(move |server| mutations::update_calendar_todo(server.vault_mut(), input))
+            .await
+    }
+
+    pub async fn delete_calendar_todo(&self, todo_id: String) -> Result<(), CubbyFfiError> {
+        self.run_blocking(move |server| mutations::delete_calendar_todo(server.vault_mut(), todo_id))
+            .await
+    }
+
+    pub async fn create_calendar_event(
+        &self,
+        input: CreateMobileEventInput,
+    ) -> Result<MobileCalendarEvent, CubbyFfiError> {
+        self.run_blocking(move |server| mutations::create_calendar_event(server.vault_mut(), input))
+            .await
+    }
+
+    pub async fn update_calendar_event(
+        &self,
+        input: UpdateMobileEventInput,
+    ) -> Result<MobileCalendarEvent, CubbyFfiError> {
+        self.run_blocking(move |server| mutations::update_calendar_event(server.vault_mut(), input))
+            .await
+    }
+
+    pub async fn delete_calendar_event(
+        &self,
+        event_id: String,
+        delete_linked_todos: bool,
+    ) -> Result<(), CubbyFfiError> {
+        self.run_blocking(move |server| {
+            mutations::delete_calendar_event(server.vault_mut(), event_id, delete_linked_todos)
+        })
+        .await
+    }
+
+    pub async fn file_inbox_items(
+        &self,
+        input: MobileFileInboxInput,
+    ) -> Result<Vec<MobileAssetSummary>, CubbyFfiError> {
+        self.run_blocking(move |server| mutations::file_inbox_items(server.vault_mut(), input))
+            .await
+    }
+
+    pub async fn trash_inbox_items(
+        &self,
+        relative_paths: Vec<String>,
+    ) -> Result<u32, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            mutations::trash_inbox_items(server.vault_mut(), relative_paths)
+        })
+        .await
+    }
+
+    pub async fn ingest_staged_inbox_file(
+        &self,
+        staged_path: String,
+        suggested_filename: Option<String>,
+    ) -> Result<MobileInboxItem, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            mutations::ingest_staged_inbox_file(
+                server.vault_mut(),
+                staged_path,
+                suggested_filename,
+            )
+        })
+        .await
+    }
+
+    pub async fn save_generated_pdf_asset(
+        &self,
+        input: SaveGeneratedPdfAssetInput,
+    ) -> Result<MobileAssetSummary, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            mutations::save_generated_pdf_asset(server.vault_mut(), input)
+        })
+        .await
+    }
+
+    pub async fn refresh_inbox_manifest(&self) -> Result<InboxView, CubbyFfiError> {
+        self.run_blocking(|server| {
+            server.vault_mut().refresh_local_inbox_manifest()?;
+            read_models::build_inbox_view(server.vault())
+        })
+        .await
+    }
+
+    // -----------------------------------------------------------------------
+    // Embedded MCP Bridge (`McpMode::EmbeddedMobile`)
+    // -----------------------------------------------------------------------
+
+    /// Returns the system instructions for `McpMode::EmbeddedMobile`.
+    pub fn mcp_instructions(&self) -> String {
+        McpServer::instructions_for_mode(McpMode::EmbeddedMobile).to_string()
+    }
+
+    /// Returns a JSON array of MCP `ToolDefinition` objects (with `inputSchema` and
+    /// `annotations.destructiveHint`) filtered for `McpMode::EmbeddedMobile`.
+    pub async fn mcp_list_tools_json(&self) -> Result<String, CubbyFfiError> {
+        self.run_blocking(|server| {
+            let tools = server.list_tools();
+            serde_json::to_string(&tools).map_err(|e| CubbyFfiError::Internal {
+                message: format!("Failed to serialize MCP tools: {e}"),
+            })
+        })
+        .await
+    }
+
+    /// Invokes a single MCP tool in-process using `McpMode::EmbeddedMobile` and returns the
+    /// serialized JSON `ToolCallResult` (`{ "content": [...], "isError": bool }`).
+    pub async fn mcp_call_tool_json(
+        &self,
+        name: String,
+        arguments_json: String,
+    ) -> Result<String, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            let trimmed = arguments_json.trim();
+            let parsed_args: Value = if trimmed.is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str(trimmed).map_err(|e| CubbyFfiError::Validation {
+                    message: format!("Invalid MCP tool arguments JSON: {e}"),
+                })?
+            };
+            let result = server.call_tool(&name, parsed_args);
+            serde_json::to_string(&result).map_err(|e| CubbyFfiError::Internal {
+                message: format!("Failed to serialize MCP tool result: {e}"),
+            })
+        })
+        .await
+    }
+
+    // -----------------------------------------------------------------------
+    // Direct School-Copier Printing & Embedded Mobile MCP Print Backend (`ADR-0017`)
+    // -----------------------------------------------------------------------
+
+    /// Attaches (or clears) the iOS host callback bridging Keychain-stored printers, out-of-Vault
+    /// Office PDF cache lookups, and on-device `PDFKit` preparation into `McpMode::EmbeddedMobile`.
+    pub async fn attach_mobile_print_host(
+        &self,
+        host: Option<Arc<dyn MobilePrintHostCallback>>,
+    ) -> Result<(), CubbyFfiError> {
+        let vault_path = self.vault_path.clone();
+        let state = Arc::clone(&self.state);
+        tokio::task::spawn_blocking(move || {
+            let mut guard = state.lock().map_err(|_| CubbyFfiError::Internal {
+                message: "Mobile engine lock poisoned".to_string(),
+            })?;
+            guard.print_backend = host
+                .map(|cb| Arc::new(FfiMobilePrintBackend::new(cb)) as Arc<dyn MobilePrintBackend>);
+            // Re-instantiate McpServer so the new backend takes effect immediately.
+            guard.server = None;
+            guard.db_identity = None;
+            let _ = guard.ensure_server(&vault_path)?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| CubbyFfiError::Internal {
+            message: format!("Attach mobile print host task panicked: {e}"),
+        })?
+    }
+
+    /// Lists all Vault Print Profiles (read-only on iPhone).
+    pub async fn list_print_profiles(&self) -> Result<Vec<FfiPrintProfile>, CubbyFfiError> {
+        self.run_blocking(|server| printing::list_print_profiles(server.vault()))
+            .await
+    }
+
+    /// Resolves a Timetable Day, Remaining Week, Lesson, Asset Group, or single Asset into a
+    /// deduplicated print batch with effective Print Profile + override settings.
+    pub async fn resolve_print_batch(
+        &self,
+        target: FfiPrintBatchTarget,
+    ) -> Result<FfiResolvedPrintBatch, CubbyFfiError> {
+        self.run_blocking(move |server| printing::resolve_print_batch(server.vault(), target))
+            .await
+    }
+
+    /// Persists an Asset's default Print Profile link and sparse overrides into the local Vault.
+    pub async fn update_asset_print_defaults(
+        &self,
+        asset_id: String,
+        profile_id: Option<String>,
+        overrides: FfiPrintSettingsPatch,
+    ) -> Result<AssetDetailView, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            printing::update_asset_print_defaults(
+                server.vault(),
+                asset_id.clone(),
+                profile_id,
+                overrides,
+            )?;
+            read_models::build_asset_detail_view(server.vault(), &asset_id)
+        })
+        .await
+    }
+
+    /// Marks the weekly `print` Prep Step complete for `asset_ids` in `week_start_date`, returning
+    /// the number of Assets whose Prep Step was marked.
+    pub async fn mark_print_prep_steps_complete(
+        &self,
+        week_start_date: String,
+        asset_ids: Vec<String>,
+    ) -> Result<u32, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            printing::mark_print_prep_steps_complete(server.vault_mut(), week_start_date, asset_ids)
+        })
+        .await
+    }
+
+    /// Queries live IPP `631` `Get-Printer-Attributes` telemetry for a provisioned printer off
+    /// the Vault mutex on Tokio's blocking pool. Never throws on unreachable printers.
+    pub async fn query_direct_printer_status(
+        &self,
+        printer: FfiProvisionedPrinter,
+        timeout_ms: Option<u32>,
+    ) -> Result<FfiPrinterStatus, CubbyFfiError> {
+        init_process_hygiene();
+        tokio::task::spawn_blocking(move || {
+            printing::query_direct_printer_status(&printer, timeout_ms)
+        })
+        .await
+        .map_err(|e| CubbyFfiError::Internal {
+            message: format!("Direct printer status task panicked: {e}"),
+        })
+    }
+
+    /// Frames `pdf_bytes` with a PJL + PDF envelope (including provisioned opaque Konica Minolta
+    /// auth lines) and streams it over raw TCP `9100` on Tokio's blocking pool.
+    pub async fn submit_direct_pjl_pdf_job(
+        &self,
+        printer: FfiProvisionedPrinter,
+        job_name: String,
+        settings: FfiPrintSettings,
+        pdf_bytes: Vec<u8>,
+        timeout_ms: Option<u32>,
+    ) -> Result<FfiDirectJobSubmission, CubbyFfiError> {
+        init_process_hygiene();
+        tokio::task::spawn_blocking(move || {
+            printing::submit_direct_pjl_pdf_job(
+                &printer,
+                &job_name,
+                &settings,
+                &pdf_bytes,
+                timeout_ms,
+            )
+        })
+        .await
+        .map_err(|e| CubbyFfiError::Internal {
+            message: format!("Direct PJL+PDF print job task panicked: {e}"),
+        })?
+    }
+}

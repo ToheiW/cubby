@@ -33,25 +33,38 @@ tauri-build = { version = "2", features = [] }
 cc = "1"
 
 [dependencies]
+cubby-core = { path = "../crates/cubby-core", features = ["specta", "desktop-trash", "printing"] }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.32", features = ["bundled"] }
-thiserror = "2"
-chrono = { version = "0.4", features = ["serde"] }
-uuid = { version = "1", features = ["v4"] }
-trash = "5"
-zip = { version = "2", default-features = false, features = ["deflate"] }
 sha2 = "0.10"
 notify = "8"
-nucleo-matcher = "0.3.1"
+uuid = { version = "1", features = ["v4"] }
 specta = { version = "=2.0.0-rc.22", features = ["derive", "function"] }
 specta-typescript = "=0.0.9"
 tauri-specta = { version = "=2.0.0-rc.21", features = ["derive", "typescript"] }
 tempfile = { version = "3", optional = true }
 cubby-print = { path = "../crates/cubby-print", features = ["specta"] }
+axum = "0.8"
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+futures-util = "0.3"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto", "service"] }
+libc = "0.2"
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+rustls-pki-types = "1"
+subtle = "2.6"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "fs", "sync", "time", "macros"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tower = { version = "0.5", features = ["util"] }
 
 [dev-dependencies]
+cubby-ffi = { path = "../crates/cubby-ffi" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots-no-provider", "json", "stream"] }
 tempfile = "3"

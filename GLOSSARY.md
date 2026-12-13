@@ -32,6 +32,10 @@ _Avoid_: Folder, pack, kit, stack, collection
 The single self-contained local folder on disk that holds the **Inbox**, **Schedule Template**, **Timetable Weeks**, **Prep Checklists**, **Print Profiles**, **Calendar Events**, and **Todos** along with all **Lessons**, **Themes**, **Tags**, **Props**, **Assets**, and **Asset Groups** for the application.
 _Avoid_: Workspace, library, repository
 
+**Paired Device**:
+A secondary device, such as an iPhone, linked to a **Vault** for direct local peer-to-peer sync while holding its own complete local copy.
+_Avoid_: Sync client, node, replica, remote
+
 **Inbox**:
 A staging area inside the **Vault** for newly captured files awaiting triage before they become organized **Assets**.
 _Avoid_: Drop folder, intake queue, staging area, unassigned

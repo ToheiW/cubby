@@ -719,6 +719,15 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     },
   },
   {
+    id: 'settings.iphone-sync',
+    title: 'Open Settings: iPhone Sync',
+    category: 'settings',
+    aliases: ['iphone', 'sync', 'qr', 'pair', 'companion', 'tailscale', 'lan'],
+    execute: (ctx) => {
+      ctx.shellModals.openSettings('iphoneSync');
+    },
+  },
+  {
     id: 'settings.toggle-view-mode',
     title: 'Toggle Grid / List View',
     category: 'settings',

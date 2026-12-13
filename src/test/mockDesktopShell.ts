@@ -3,13 +3,16 @@ import {
   type BatchPlan,
   type BatchSubmitReport,
   type DesktopShellAdapter,
+  type LocalSyncStatus,
   type MacOsPresetInfo,
+  type PairedDeviceInfo,
   type PickFilesOptions,
   type PickFolderOptions,
   type PreparePrintBatchInput,
   type PrinterConfig,
   type PrinterPreflightDiagnostics,
   type PrinterStatus,
+  type QrPairingPayload,
   type QuickLookMode,
   type ShareAnchorRect,
   type ShareOutcome,
@@ -85,6 +88,15 @@ export interface MockDesktopShellOptions {
   submitPrintBatchHandler?: (
     input: SubmitPrintBatchInput
   ) => BatchSubmitReport | Promise<BatchSubmitReport>;
+  syncBridge?: LocalSyncBridge;
+}
+
+export interface LocalSyncBridge {
+  getLocalSyncStatus(): Promise<LocalSyncStatus>;
+  setLocalSyncEnabled(enabled: boolean): Promise<LocalSyncStatus>;
+  regenerateSyncPairingCode(preferredHost?: string | null): Promise<QrPairingPayload>;
+  listPairedDevices(): Promise<PairedDeviceInfo[]>;
+  revokePairedDevice(deviceId: string): Promise<boolean>;
 }
 
 /**
@@ -146,6 +158,7 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     | null;
   private readonly preparePrintBatchCalls: PreparePrintBatchInput[] = [];
   private readonly submitPrintBatchCalls: SubmitPrintBatchInput[] = [];
+  private syncBridge: LocalSyncBridge | null;
 
   constructor(options: MockDesktopShellOptions = {}) {
     this.folderQueue = [...(options.folderResponses ?? [])];
@@ -173,6 +186,7 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     this.printerStatusProvider = options.printerStatus ?? null;
     this.preparePrintBatchHandler = options.preparePrintBatchHandler ?? null;
     this.submitPrintBatchHandler = options.submitPrintBatchHandler ?? null;
+    this.syncBridge = options.syncBridge ?? null;
 
     if (options.officeThumbnailUrls) {
       for (const [assetId, value] of Object.entries(options.officeThumbnailUrls)) {
@@ -943,5 +957,50 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
         error: null,
       })),
     };
+  }
+
+  async getLocalSyncStatus(): Promise<LocalSyncStatus> {
+    if (this.syncBridge) {
+      return await this.syncBridge.getLocalSyncStatus();
+    }
+    return {
+      enabled: false,
+      running: false,
+      vaultId: null,
+      host: null,
+      fallbackHosts: [],
+      port: null,
+      certFingerprint: null,
+      qrPayload: null,
+      pairedDevices: [],
+    };
+  }
+
+  async setLocalSyncEnabled(enabled: boolean): Promise<LocalSyncStatus> {
+    if (this.syncBridge) {
+      return await this.syncBridge.setLocalSyncEnabled(enabled);
+    }
+    throw new Error('No Rust syncBridge attached to MockDesktopShellAdapter');
+  }
+
+  async regenerateSyncPairingCode(preferredHost: string | null = null): Promise<QrPairingPayload> {
+    if (this.syncBridge) {
+      return await this.syncBridge.regenerateSyncPairingCode(preferredHost);
+    }
+    throw new Error('No Rust syncBridge attached to MockDesktopShellAdapter');
+  }
+
+  async listPairedDevices(): Promise<PairedDeviceInfo[]> {
+    if (this.syncBridge) {
+      return await this.syncBridge.listPairedDevices();
+    }
+    return [];
+  }
+
+  async revokePairedDevice(deviceId: string): Promise<boolean> {
+    if (this.syncBridge) {
+      return await this.syncBridge.revokePairedDevice(deviceId);
+    }
+    throw new Error('No Rust syncBridge attached to MockDesktopShellAdapter');
   }
 }

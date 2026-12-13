@@ -1,14 +1,16 @@
-pub mod mcp;
+pub use cubby_core::mcp;
 pub mod quicklook;
-pub mod session;
+pub use cubby_core::session;
+pub mod sync_server;
 pub mod tauri_cmd;
-pub mod vault;
+pub use cubby_core::vault;
 
 use std::sync::Arc;
 
 use tauri::Manager;
 
 use crate::session::VaultSession;
+use crate::sync_server::SyncServerManager;
 use crate::tauri_cmd::{
     InboxWatcher, MacOsQuickLookThumbnailer, PendingDockDrops, PrintService, ThumbnailCache,
     VaultDbWatcher,
@@ -43,6 +45,10 @@ pub fn run() {
                 .map_err(|e| format!("Failed to scope asset protocol for thumbnails: {e}"))?;
 
             app.manage(PrintService::for_macos(config_dir.clone(), app_cache_dir));
+            app.manage(SyncServerManager::for_macos(
+                config_dir.clone(),
+                Arc::new(SystemTrashAdapter),
+            ));
             app.manage(VaultSession::new(
                 config_dir,
                 export_dir,
@@ -61,11 +67,15 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Lesson Asset & Prep Vault")
         .run(|app_handle, event| {
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
-            if let tauri::RunEvent::Opened { urls } = event {
-                tauri_cmd::handle_opened_urls(app_handle, &urls);
+            match event {
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
+                tauri::RunEvent::Opened { urls } => {
+                    tauri_cmd::handle_opened_urls(app_handle, &urls);
+                }
+                tauri::RunEvent::Exit => {
+                    let _ = app_handle.state::<SyncServerManager>().stop_listener();
+                }
+                _ => {}
             }
-            #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-            let _ = (app_handle, event);
         });
 }

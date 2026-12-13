@@ -149,7 +149,10 @@ export async function createTestVault(
 ): Promise<TestVaultContext> {
   const bridge = options.client ?? getSharedStdioVaultClient();
   const paths = await bridge.resetSession({ exportDate: options.exportDate ?? null });
-  const shell = new MockDesktopShellAdapter(options.shellOptions);
+  const shell = new MockDesktopShellAdapter({
+    syncBridge: bridge,
+    ...options.shellOptions,
+  });
   const pdf = new MockPdfRenderer(options.pdfOptions);
   const shouldCreateVault = options.createVault ?? true;
 

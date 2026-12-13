@@ -1,11 +1,15 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/cubby-core",
+    "crates/cubby-ffi",
     "crates/cubby-print",
     "crates/cubby-print-app",
     "src-tauri",
 ]
 default-members = [
+    "crates/cubby-core",
+    "crates/cubby-ffi",
     "crates/cubby-print",
     "src-tauri",
 ]
@@ -17,4 +21,16 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.crc32fast]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.digest]
+opt-level = 3
+
+[profile.dev.package.block-buffer]
+opt-level = 3
+
+[profile.dev.package.cpufeatures]
 opt-level = 3

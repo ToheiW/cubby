@@ -1,0 +1,1877 @@
+//! Two-`TempDir` real `Vault` integration tests for Ticket 03 (`ADR-0015`):
+//! - Bidirectional offline divergence & exact state convergence with zero echo loops
+//! - `--- Sync Conflict (<Device>, <Date>) ---` concurrent Markdown note merging vs sequential LWW
+//! - **Prep Checklist** concurrent set-union merge & sequential uncheck
+//! - Deterministic UUIDv5 **Timetable Week** materialization & legacy UUIDv4 reconciliation
+//! - Offline **Schedule Template** sync preserving edited-week snapshots while updating untouched future weeks (`ADR-0009`)
+//! - Deterministic UNIQUE `tags` / `print_profiles` canonicalization & FK remapping
+//! - Delete-vs-edit LWW + orphan FK guard + `PRAGMA foreign_key_check`
+//! - Reversible remote deletions routing **Assets** & **Inbox** through `FakeTrashAdapter` (Mac) and `SoftDeleteTrashAdapter` (iOS)
+//! - Bidirectional **Inbox** intake/update/triage/trash, > 250 MB soft warning, and SHA-256 blob tamper rejection
+//! - Fast `VACUUM INTO` **bootstrap** snapshot & paired-device installation with distinct `sync_meta.device_id`
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use rusqlite::params;
+use tempfile::TempDir;
+
+use crate::vault::sync::{
+    compute_bytes_sha256, install_bootstrap_snapshot_with_trash, ApplySyncOpsResult,
+    RemoteApplyContext, OVERSIZED_INBOX_WARNING_BYTES,
+};
+use crate::vault::trash::{SoftDeleteTrashAdapter, TrashAdapter, TrashError};
+use crate::vault::{
+    AddTimetableSlotItemInput, CreateCalendarEventInput, CreateCalendarTodoInput,
+    CreateFileAssetFromBytesInput, CreateLessonInput, CreatePrintProfileInput,
+    CreateTextAssetInput, CreateThemeInput, FileInboxItemsInput, ListAssetsInput,
+    ListLessonsInput, SaveScheduleTemplateInput, ScheduleTemplateRowInput,
+    ScheduleTemplateSlotInput, SetTimetableWeekNoteInput, SetWeekAssetPrepStepInput,
+    TimetableItemKind, TimetableItemTarget, UpdateAssetInput, UpdateAssetPrintSettingsInput,
+    UpdateCalendarEventInput, UpdateCalendarTodoInput, UpdateLessonInput, UpdateTimetableSlotInput,
+    Vault,
+};
+
+#[derive(Default)]
+struct FakeTrashAdapter {
+    trashed: Mutex<Vec<PathBuf>>,
+}
+
+impl FakeTrashAdapter {
+    fn recorded_paths(&self) -> Vec<PathBuf> {
+        self.trashed.lock().expect("trash lock").clone()
+    }
+}
+
+impl TrashAdapter for FakeTrashAdapter {
+    fn trash_paths(&self, paths: &[PathBuf]) -> Result<(), TrashError> {
+        let mut guard = self.trashed.lock().expect("trash lock");
+        for path in paths {
+            guard.push(path.clone());
+            if path.is_file() {
+                fs::remove_file(path).map_err(|e| TrashError::Failed {
+                    path: path.clone(),
+                    message: e.to_string(),
+                })?;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct BidirectionalSyncStats {
+    mac_apply: ApplySyncOpsResult,
+    ios_apply: ApplySyncOpsResult,
+    mac_ops_sent: usize,
+    ios_ops_sent: usize,
+    blobs_copied_to_mac: usize,
+    blobs_copied_to_ios: usize,
+}
+
+/// Drives a complete bidirectional peer sync round between two independent `Vault` instances
+/// using only public `cubby-core` sync APIs (outbox, apply, inbox manifest, blobs, peer cursors).
+fn sync_pair(mac: &mut Vault, ios: &mut Vault) -> BidirectionalSyncStats {
+    let mac_meta = mac.sync_meta().expect("mac sync_meta");
+    let ios_meta = ios.sync_meta().expect("ios sync_meta");
+
+    mac.upsert_sync_peer(&ios_meta.device_id, "iPhone")
+        .expect("upsert ios on mac");
+    ios.upsert_sync_peer(&mac_meta.device_id, "MacBook")
+        .expect("upsert mac on ios");
+
+    // 1. Refresh local Inbox manifests on both devices before exchanging.
+    mac.refresh_local_inbox_manifest()
+        .expect("mac refresh inbox");
+    ios.refresh_local_inbox_manifest()
+        .expect("ios refresh inbox");
+
+    let mac_peer_on_ios = ios
+        .get_sync_peer(&mac_meta.device_id)
+        .expect("get mac peer")
+        .expect("mac peer exists");
+    let ios_peer_on_mac = mac
+        .get_sync_peer(&ios_meta.device_id)
+        .expect("get ios peer")
+        .expect("ios peer exists");
+
+    // 2. Capture pending outbox ops on both sides BEFORE either side applies (simulating
+    //    real concurrent pull/push before cursor advance).
+    let mac_ops = mac
+        .list_sync_outbox_since(mac_peer_on_ios.last_pulled_seq)
+        .expect("mac outbox");
+    let ios_ops = ios
+        .list_sync_outbox_since(ios_peer_on_mac.last_pulled_seq)
+        .expect("ios outbox");
+    let mac_ops_sent = mac_ops.len();
+    let ios_ops_sent = ios_ops.len();
+    let mac_max_seq = mac_ops.last().map(|o| o.seq);
+    let ios_max_seq = ios_ops.last().map(|o| o.seq);
+
+    // 3. Apply remote ops on both sides (preserving each side's pre-round `last_pushed_seq`
+    //    watermark so concurrent offline edits are accurately detected on BOTH peers!).
+    let ios_apply = ios
+        .apply_remote_ops(
+            &RemoteApplyContext {
+                peer_device_id: mac_meta.device_id.clone(),
+                peer_device_name: "MacBook".to_string(),
+                local_device_name: "iPhone".to_string(),
+                local_pushed_seq_watermark: None,
+            },
+            &mac_ops,
+        )
+        .expect("ios apply mac ops");
+
+    let mac_apply = mac
+        .apply_remote_ops(
+            &RemoteApplyContext {
+                peer_device_id: ios_meta.device_id.clone(),
+                peer_device_name: "iPhone".to_string(),
+                local_device_name: "MacBook".to_string(),
+                local_pushed_seq_watermark: None,
+            },
+            &ios_ops,
+        )
+        .expect("mac apply ios ops");
+
+    // 4. Advance peer cursors for ops exchanged so far.
+    if let Some(seq) = mac_max_seq {
+        ios.update_sync_peer_cursors(&mac_meta.device_id, Some(seq), None)
+            .expect("ios update pulled");
+        mac.update_sync_peer_cursors(&ios_meta.device_id, None, Some(seq))
+            .expect("mac update pushed");
+    }
+    if let Some(seq) = ios_max_seq {
+        mac.update_sync_peer_cursors(&ios_meta.device_id, Some(seq), None)
+            .expect("mac update pulled");
+        ios.update_sync_peer_cursors(&mac_meta.device_id, None, Some(seq))
+            .expect("ios update pushed");
+    }
+
+    // 5. If either side emitted converged merge/remap ops during apply, propagate them right away
+    //    so a single logical sync session settles converged state on both devices.
+    for _ in 0..2 {
+        let mac_p = ios
+            .get_sync_peer(&mac_meta.device_id)
+            .expect("get mac peer")
+            .expect("mac peer");
+        let ios_p = mac
+            .get_sync_peer(&ios_meta.device_id)
+            .expect("get ios peer")
+            .expect("ios peer");
+        let extra_mac = mac
+            .list_sync_outbox_since(mac_p.last_pulled_seq)
+            .expect("extra mac");
+        let extra_ios = ios
+            .list_sync_outbox_since(ios_p.last_pulled_seq)
+            .expect("extra ios");
+        if extra_mac.is_empty() && extra_ios.is_empty() {
+            break;
+        }
+        if !extra_mac.is_empty() {
+            let max_s = extra_mac.last().map(|o| o.seq);
+            ios.apply_remote_ops(
+                &RemoteApplyContext {
+                    peer_device_id: mac_meta.device_id.clone(),
+                    peer_device_name: "MacBook".to_string(),
+                    local_device_name: "iPhone".to_string(),
+                    local_pushed_seq_watermark: None,
+                },
+                &extra_mac,
+            )
+            .expect("ios apply converged");
+            if let Some(s) = max_s {
+                ios.update_sync_peer_cursors(&mac_meta.device_id, Some(s), None)
+                    .expect("ios cursor");
+                mac.update_sync_peer_cursors(&ios_meta.device_id, None, Some(s))
+                    .expect("mac cursor");
+            }
+        }
+        if !extra_ios.is_empty() {
+            let max_s = extra_ios.last().map(|o| o.seq);
+            mac.apply_remote_ops(
+                &RemoteApplyContext {
+                    peer_device_id: ios_meta.device_id.clone(),
+                    peer_device_name: "iPhone".to_string(),
+                    local_device_name: "MacBook".to_string(),
+                    local_pushed_seq_watermark: None,
+                },
+                &extra_ios,
+            )
+            .expect("mac apply converged");
+            if let Some(s) = max_s {
+                mac.update_sync_peer_cursors(&ios_meta.device_id, Some(s), None)
+                    .expect("mac cursor");
+                ios.update_sync_peer_cursors(&mac_meta.device_id, None, Some(s))
+                    .expect("ios cursor");
+            }
+        }
+    }
+
+    // 6. Exchange Inbox manifests bidirectionally.
+    let mac_inbox = mac
+        .list_inbox_manifest_entries()
+        .expect("mac inbox manifest");
+    let ios_inbox = ios
+        .list_inbox_manifest_entries()
+        .expect("ios inbox manifest");
+    ios.reconcile_remote_inbox_manifest(&mac_inbox)
+        .expect("ios reconcile inbox");
+    mac.reconcile_remote_inbox_manifest(&ios_inbox)
+        .expect("mac reconcile inbox");
+
+    // 7. Transfer any missing Asset and Inbox blobs with SHA-256 verification.
+    let mut blobs_copied_to_ios = 0usize;
+    for missing in ios.missing_blob_entries().expect("ios missing blobs") {
+        if let Some(src_path) = mac
+            .find_blob_path_by_sha256(&missing.sha256)
+            .expect("mac find blob")
+        {
+            let bytes = fs::read(&src_path).expect("read mac blob");
+            ios.install_verified_blob(&missing.relative_path, &missing.sha256, &bytes)
+                .expect("install blob on ios");
+            blobs_copied_to_ios += 1;
+        }
+    }
+    let mut blobs_copied_to_mac = 0usize;
+    for missing in mac.missing_blob_entries().expect("mac missing blobs") {
+        if let Some(src_path) = ios
+            .find_blob_path_by_sha256(&missing.sha256)
+            .expect("ios find blob")
+        {
+            let bytes = fs::read(&src_path).expect("read ios blob");
+            mac.install_verified_blob(&missing.relative_path, &missing.sha256, &bytes)
+                .expect("install blob on mac");
+            blobs_copied_to_mac += 1;
+        }
+    }
+
+    assert_foreign_keys_clean(mac);
+    assert_foreign_keys_clean(ios);
+
+    BidirectionalSyncStats {
+        mac_apply,
+        ios_apply,
+        mac_ops_sent,
+        ios_ops_sent,
+        blobs_copied_to_mac,
+        blobs_copied_to_ios,
+    }
+}
+
+fn bootstrap_ios_from_mac(
+    mac: &mut Vault,
+    ios_root: &Path,
+    snap_dir: &Path,
+) -> (Vault, crate::vault::sync::BootstrapSnapshotMetadata) {
+    let snap_path = snap_dir.join("bootstrap.db");
+    let meta = mac
+        .create_bootstrap_snapshot(&snap_path)
+        .expect("create bootstrap snapshot");
+
+    let ios_trash: Arc<dyn TrashAdapter> = Arc::new(SoftDeleteTrashAdapter::for_vault(ios_root));
+    let ios = install_bootstrap_snapshot_with_trash(
+        ios_root,
+        &snap_path,
+        &meta.source_device_id,
+        "MacBook",
+        meta.outbox_seq,
+        ios_trash,
+    )
+    .expect("install bootstrap snapshot");
+
+    for blob in &meta.blobs {
+        let src = mac
+            .find_blob_path_by_sha256(&blob.sha256)
+            .expect("find bootstrap blob")
+            .expect("bootstrap blob exists on mac");
+        let bytes = fs::read(&src).expect("read bootstrap blob");
+        ios.install_verified_blob(&blob.relative_path, &blob.sha256, &bytes)
+            .expect("install bootstrap blob");
+    }
+
+    // Register iPhone peer on MacBook at the bootstrap outbox watermark so MacBook won't
+    // redundantly re-push pre-bootstrap history to iPhone.
+    let ios_device_id = ios.sync_meta().expect("ios meta").device_id;
+    mac.upsert_sync_peer(&ios_device_id, "iPhone")
+        .expect("register ios peer on mac");
+    mac.update_sync_peer_cursors(&ios_device_id, Some(0), Some(meta.outbox_seq))
+        .expect("set mac pushed watermark");
+
+    (ios, meta)
+}
+
+fn seed_schedule_template(vault: &mut Vault) {
+    vault
+        .save_schedule_template(SaveScheduleTemplateInput {
+            active_weekdays: vec![1, 2, 3, 4, 5],
+            rows: vec![
+                ScheduleTemplateRowInput {
+                    id: None,
+                    start_time: "09:00".to_string(),
+                    end_time: Some("10:00".to_string()),
+                    default_label: Some("Morning Circle".to_string()),
+                    slots: (1..=5)
+                        .map(|weekday| ScheduleTemplateSlotInput {
+                            weekday,
+                            label_override: None,
+                            no_plan_needed: false,
+                        })
+                        .collect(),
+                },
+                ScheduleTemplateRowInput {
+                    id: None,
+                    start_time: "10:30".to_string(),
+                    end_time: Some("11:30".to_string()),
+                    default_label: Some("Literacy".to_string()),
+                    slots: (1..=5)
+                        .map(|weekday| ScheduleTemplateSlotInput {
+                            weekday,
+                            label_override: None,
+                            no_plan_needed: false,
+                        })
+                        .collect(),
+                },
+            ],
+        })
+        .expect("seed schedule template");
+}
+
+fn placed_item_id(target: &TimetableItemTarget) -> &str {
+    match target {
+        TimetableItemTarget::Lesson { lesson, .. } => &lesson.id,
+        TimetableItemTarget::Asset { asset } => &asset.id,
+        TimetableItemTarget::AssetGroup { group } => &group.id,
+    }
+}
+
+fn assert_foreign_keys_clean(vault: &Vault) {
+    let mut stmt = vault
+        .conn
+        .prepare("PRAGMA foreign_key_check")
+        .expect("prepare fk check");
+    let mut rows = stmt.query([]).expect("query fk check");
+    assert!(
+        rows.next().expect("fk row").is_none(),
+        "PRAGMA foreign_key_check must return zero violations"
+    );
+}
+
+#[test]
+fn bootstrap_seeds_distinct_device_id_and_bidirectional_sync_converges_cleanly_with_zero_echo() {
+    let dir = TempDir::new().expect("temp dir");
+    let mac_root = dir.path().join("MacVault");
+    let ios_root = dir.path().join("IosVault");
+    let mac_trash = Arc::new(FakeTrashAdapter::default());
+
+    let mut mac = Vault::create(&mac_root)
+        .expect("create mac vault")
+        .with_trash_adapter(mac_trash);
+    let theme = mac
+        .create_theme(CreateThemeInput {
+            name: "Autumn".to_string(),
+            icon: "leaf".to_string(),
+            color: "amber".to_string(),
+        })
+        .expect("theme");
+    let lesson = mac
+        .create_lesson(CreateLessonInput {
+            title: "Leaf Counting".to_string(),
+            theme_ids: vec![theme.id.clone()],
+        })
+        .expect("lesson");
+    let pdf_asset = mac
+        .create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+            filename: "leaves.pdf".to_string(),
+            bytes: b"%PDF-1.4 autumn leaves".to_vec(),
+            title: Some("Autumn Leaves PDF".to_string()),
+            theme_ids: vec![theme.id.clone()],
+            lesson_id: Some(lesson.summary.id.clone()),
+            ..Default::default()
+        })
+        .expect("pdf asset");
+    fs::write(mac.inbox_dir().join("drop.txt"), b"hello inbox").expect("inbox drop");
+
+    let (mut ios, boot_meta) = bootstrap_ios_from_mac(&mut mac, &ios_root, dir.path());
+
+    let mac_meta = mac.sync_meta().expect("mac meta");
+    let ios_meta = ios.sync_meta().expect("ios meta");
+    assert_eq!(mac_meta.vault_id, ios_meta.vault_id);
+    assert_ne!(
+        mac_meta.device_id, ios_meta.device_id,
+        "bootstrapped device MUST have a distinct local device_id"
+    );
+    assert!(
+        ios.list_sync_outbox_since(0).expect("ios outbox").is_empty(),
+        "bootstrapped vault must not echo inherited source outbox"
+    );
+    assert_eq!(
+        ios.get_sync_peer(&mac_meta.device_id)
+            .expect("peer")
+            .expect("peer exists")
+            .last_pulled_seq,
+        boot_meta.outbox_seq
+    );
+    assert!(ios.missing_blob_entries().expect("missing").is_empty());
+    assert!(ios_root.join(pdf_asset.relative_path.as_deref().unwrap()).is_file());
+    assert!(ios.inbox_dir().join("drop.txt").is_file());
+
+    // Diverge offline on both devices.
+    let mac_event = mac
+        .create_calendar_event(CreateCalendarEventInput {
+            title: "Parent Night".to_string(),
+            start_date: "2026-10-15".to_string(),
+            end_date: Some("2026-10-15".to_string()),
+            start_time: Some("18:00".to_string()),
+            end_time: Some("19:30".to_string()),
+            color: Some("emerald".to_string()),
+            notes: Some("Bring folders".to_string()),
+        })
+        .expect("mac event");
+    let ios_todo = ios
+        .create_calendar_todo(CreateCalendarTodoInput {
+            title: "Order glue sticks".to_string(),
+            due_date: Some("2026-10-14".to_string()),
+            event_id: None,
+            notes: Some("24 pack".to_string()),
+        })
+        .expect("ios todo");
+
+    assert!(mac.pending_unsynced_edit_count(Some(&ios_meta.device_id)).expect("pending") > 0);
+    assert!(ios.pending_unsynced_edit_count(Some(&mac_meta.device_id)).expect("pending") > 0);
+
+    // Sync round 1: both devices converge.
+    let round1 = sync_pair(&mut mac, &mut ios);
+    assert!(round1.mac_ops_sent > 0);
+    assert!(round1.ios_ops_sent > 0);
+
+    let ios_events = ios
+        .list_calendar_events()
+        .expect("ios events");
+    assert!(ios_events.iter().any(|e| e.id == mac_event.id && e.title == "Parent Night"));
+    let mac_todos = mac
+        .list_calendar_todos()
+        .expect("mac todos");
+    assert!(mac_todos.iter().any(|t| t.id == ios_todo.id && t.title == "Order glue sticks"));
+
+    // Sync round 2: zero ops in either direction (zero echo loops!).
+    let round2 = sync_pair(&mut mac, &mut ios);
+    assert_eq!(round2.mac_ops_sent, 0);
+    assert_eq!(round2.ios_ops_sent, 0);
+    assert_eq!(
+        mac.pending_unsynced_edit_count(Some(&ios_meta.device_id))
+            .expect("mac pending"),
+        0
+    );
+    assert_eq!(
+        ios.pending_unsynced_edit_count(Some(&mac_meta.device_id))
+            .expect("ios pending"),
+        0
+    );
+}
+
+#[test]
+fn markdown_note_conflicts_preserve_both_edits_while_sequential_edits_use_clean_lww() {
+    let dir = TempDir::new().expect("temp dir");
+    let mut mac = Vault::create(&dir.path().join("Mac")).expect("mac");
+
+    let theme = mac
+        .create_theme(CreateThemeInput {
+            name: "Space".to_string(),
+            icon: "rocket".to_string(),
+            color: "indigo".to_string(),
+        })
+        .expect("theme");
+    let lesson = mac
+        .create_lesson(CreateLessonInput {
+            title: "Planets".to_string(),
+            theme_ids: vec![theme.id.clone()],
+        })
+        .expect("lesson");
+    let asset = mac
+        .create_text_asset(CreateTextAssetInput {
+            title: "Planet Song".to_string(),
+            notes_markdown: "Initial verse".to_string(),
+            theme_ids: Some(vec![theme.id.clone()]),
+            ..Default::default()
+        })
+        .expect("asset");
+    let event = mac
+        .create_calendar_event(CreateCalendarEventInput {
+            title: "Science Fair".to_string(),
+            start_date: "2026-06-02".to_string(),
+            end_date: Some("2026-06-02".to_string()),
+            start_time: None,
+            end_time: None,
+            color: None,
+            notes: Some("Base plan".to_string()),
+        })
+        .expect("event");
+    let todo = mac
+        .create_calendar_todo(CreateCalendarTodoInput {
+            title: "Prep posters".to_string(),
+            due_date: Some("2026-06-01".to_string()),
+            event_id: Some(event.id.clone()),
+            notes: Some("Base todo".to_string()),
+        })
+        .expect("todo");
+    mac.set_timetable_week_note(SetTimetableWeekNoteInput {
+        week_start_date: "2026-06-01".to_string(),
+        note: Some("Base week note".to_string()),
+    })
+    .expect("week note");
+
+    let (mut ios, _) = bootstrap_ios_from_mac(&mut mac, &dir.path().join("Ios"), dir.path());
+
+    // Offline concurrent edits to all 4 note fields on MacBook & iPhone.
+    mac.update_lesson(UpdateLessonInput {
+        id: lesson.summary.id.clone(),
+        aims_markdown: Some("Mac aims: memorize planets".to_string()),
+        ..Default::default()
+    })
+    .expect("mac lesson edit");
+    ios.update_lesson(UpdateLessonInput {
+        id: lesson.summary.id.clone(),
+        aims_markdown: Some("iPhone aims: build solar mobile".to_string()),
+        ..Default::default()
+    })
+    .expect("ios lesson edit");
+
+    mac.update_asset(UpdateAssetInput {
+        id: asset.id.clone(),
+        notes_markdown: Some("Mac chorus rewrite".to_string()),
+        ..Default::default()
+    })
+    .expect("mac asset edit");
+    ios.update_asset(UpdateAssetInput {
+        id: asset.id.clone(),
+        notes_markdown: Some("iPhone bridge ideas".to_string()),
+        ..Default::default()
+    })
+    .expect("ios asset edit");
+
+    mac.set_timetable_week_note(SetTimetableWeekNoteInput {
+        week_start_date: "2026-06-01".to_string(),
+        note: Some("Mac week reminder".to_string()),
+    })
+    .expect("mac week note");
+    ios.set_timetable_week_note(SetTimetableWeekNoteInput {
+        week_start_date: "2026-06-01".to_string(),
+        note: Some("iPhone week reflection".to_string()),
+    })
+    .expect("ios week note");
+
+    mac.update_calendar_event(UpdateCalendarEventInput {
+        id: event.id.clone(),
+        notes: Some("Mac table layout".to_string()),
+        ..Default::default()
+    })
+    .expect("mac event edit");
+    ios.update_calendar_event(UpdateCalendarEventInput {
+        id: event.id.clone(),
+        notes: Some("iPhone projector checklist".to_string()),
+        ..Default::default()
+    })
+    .expect("ios event edit");
+
+    mac.update_calendar_todo(UpdateCalendarTodoInput {
+        id: todo.id.clone(),
+        notes: Some("Mac poster board sizes".to_string()),
+        ..Default::default()
+    })
+    .expect("mac todo edit");
+    ios.update_calendar_todo(UpdateCalendarTodoInput {
+        id: todo.id.clone(),
+        notes: Some("iPhone marker colors".to_string()),
+        ..Default::default()
+    })
+    .expect("ios todo edit");
+
+    sync_pair(&mut mac, &mut ios);
+
+    let mac_lesson = mac.get_lesson(&lesson.summary.id).expect("mac lesson");
+    let ios_lesson = ios.get_lesson(&lesson.summary.id).expect("ios lesson");
+    assert_eq!(mac_lesson.summary.aims_markdown, ios_lesson.summary.aims_markdown);
+    assert!(mac_lesson.summary.aims_markdown.contains("Mac aims: memorize planets"));
+    assert!(mac_lesson.summary.aims_markdown.contains("iPhone aims: build solar mobile"));
+    assert!(mac_lesson.summary.aims_markdown.contains("--- Sync Conflict ("));
+
+    let mac_asset = mac.get_asset(&asset.id).expect("mac asset");
+    let ios_asset = ios.get_asset(&asset.id).expect("ios asset");
+    assert_eq!(mac_asset.notes_markdown, ios_asset.notes_markdown);
+    assert!(mac_asset.notes_markdown.contains("Mac chorus rewrite"));
+    assert!(mac_asset.notes_markdown.contains("iPhone bridge ideas"));
+    assert!(mac_asset.notes_markdown.contains("--- Sync Conflict ("));
+
+    let mac_week = mac.get_timetable_week("2026-06-01").expect("mac week");
+    let ios_week = ios.get_timetable_week("2026-06-01").expect("ios week");
+    assert_eq!(mac_week.note, ios_week.note);
+    assert!(mac_week.note.as_deref().unwrap().contains("Mac week reminder"));
+    assert!(mac_week.note.as_deref().unwrap().contains("iPhone week reflection"));
+
+    let mac_ev = mac
+        .list_calendar_events()
+        .expect("mac evs")
+        .into_iter()
+        .find(|e| e.id == event.id)
+        .unwrap();
+    let ios_ev = ios
+        .list_calendar_events()
+        .expect("ios evs")
+        .into_iter()
+        .find(|e| e.id == event.id)
+        .unwrap();
+    assert_eq!(mac_ev.notes, ios_ev.notes);
+    assert!(mac_ev.notes.as_deref().unwrap().contains("--- Sync Conflict ("));
+
+    let mac_td = mac
+        .list_calendar_todos()
+        .expect("mac tds")
+        .into_iter()
+        .find(|t| t.id == todo.id)
+        .unwrap();
+    let ios_td = ios
+        .list_calendar_todos()
+        .expect("ios tds")
+        .into_iter()
+        .find(|t| t.id == todo.id)
+        .unwrap();
+    assert_eq!(mac_td.notes, ios_td.notes);
+    assert!(mac_td.notes.as_deref().unwrap().contains("--- Sync Conflict ("));
+
+    // Sequential edit after sync must overwrite cleanly via LWW with NO conflict block.
+    mac.update_lesson(UpdateLessonInput {
+        id: lesson.summary.id.clone(),
+        aims_markdown: Some("Final cleaned aims".to_string()),
+        ..Default::default()
+    })
+    .expect("sequential edit");
+    sync_pair(&mut mac, &mut ios);
+    assert_eq!(
+        ios.get_lesson(&lesson.summary.id)
+            .expect("ios after seq")
+            .summary
+            .aims_markdown,
+        "Final cleaned aims"
+    );
+}
+
+#[test]
+fn prep_checklist_concurrent_completions_merge_by_set_union_and_sequential_uncheck_works() {
+    let dir = TempDir::new().expect("temp dir");
+    let mut mac = Vault::create(&dir.path().join("Mac")).expect("mac");
+    seed_schedule_template(&mut mac);
+
+    let theme = mac
+        .create_theme(CreateThemeInput {
+            name: "Phonics".to_string(),
+            icon: "book".to_string(),
+            color: "sky".to_string(),
+        })
+        .expect("theme");
+    let asset = mac
+        .create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+            filename: "cards.pdf".to_string(),
+            bytes: b"%PDF-1.4 flashcards".to_vec(),
+            title: Some("Phonics Cards".to_string()),
+            theme_ids: vec![theme.id],
+            ..Default::default()
+        })
+        .expect("asset");
+
+    // Schedule the asset on Monday of 2026-04-06 so it appears in the Prep Checklist.
+    let week = mac.get_timetable_week("2026-04-06").expect("week");
+    let row_id = week.rows[0].id.clone();
+    mac.add_timetable_slot_item(AddTimetableSlotItemInput {
+        week_start_date: "2026-04-06".to_string(),
+        week_row_id: row_id,
+        weekday: 1,
+        item_kind: TimetableItemKind::Asset,
+        item_id: asset.id.clone(),
+        target_index: None,
+    })
+    .expect("schedule asset");
+
+    let (mut ios, _) = bootstrap_ios_from_mac(&mut mac, &dir.path().join("Ios"), dir.path());
+
+    // Offline concurrent checkoffs: Mac checks "print", iPhone checks "laminate".
+    mac.set_week_asset_prep_step(SetWeekAssetPrepStepInput {
+        week_start_date: "2026-04-06".to_string(),
+        asset_id: asset.id.clone(),
+        step: "print".to_string(),
+        completed: true,
+    })
+    .expect("mac print");
+    ios.set_week_asset_prep_step(SetWeekAssetPrepStepInput {
+        week_start_date: "2026-04-06".to_string(),
+        asset_id: asset.id.clone(),
+        step: "laminate".to_string(),
+        completed: true,
+    })
+    .expect("ios laminate");
+
+    sync_pair(&mut mac, &mut ios);
+
+    let mac_steps: String = mac
+        .conn
+        .query_row(
+            "SELECT completed_steps_json FROM timetable_week_asset_prep
+             WHERE week_start_date = '2026-04-06' AND asset_id = ?1",
+            params![asset.id],
+            |row| row.get(0),
+        )
+        .expect("mac prep");
+    let ios_steps: String = ios
+        .conn
+        .query_row(
+            "SELECT completed_steps_json FROM timetable_week_asset_prep
+             WHERE week_start_date = '2026-04-06' AND asset_id = ?1",
+            params![asset.id],
+            |row| row.get(0),
+        )
+        .expect("ios prep");
+    assert_eq!(mac_steps, r#"["laminate","print"]"#);
+    assert_eq!(ios_steps, r#"["laminate","print"]"#);
+
+    // Sequential uncheck on MacBook must propagate cleanly via LWW (not re-union!).
+    mac.set_week_asset_prep_step(SetWeekAssetPrepStepInput {
+        week_start_date: "2026-04-06".to_string(),
+        asset_id: asset.id.clone(),
+        step: "print".to_string(),
+        completed: false,
+    })
+    .expect("mac uncheck print");
+    sync_pair(&mut mac, &mut ios);
+
+    let ios_steps_after: String = ios
+        .conn
+        .query_row(
+            "SELECT completed_steps_json FROM timetable_week_asset_prep
+             WHERE week_start_date = '2026-04-06' AND asset_id = ?1",
+            params![asset.id],
+            |row| row.get(0),
+        )
+        .expect("ios prep after uncheck");
+    assert_eq!(ios_steps_after, r#"["laminate"]"#);
+}
+
+#[test]
+fn deterministic_uuidv5_timetable_week_and_legacy_v4_reconciliation_merge_without_duplicates() {
+    let dir = TempDir::new().expect("temp dir");
+    let mut mac = Vault::create(&dir.path().join("Mac")).expect("mac");
+    seed_schedule_template(&mut mac);
+
+    let theme = mac
+        .create_theme(CreateThemeInput {
+            name: "Circle Time".to_string(),
+            icon: "sun".to_string(),
+            color: "yellow".to_string(),
+        })
+        .expect("theme");
+    let lesson_a = mac
+        .create_lesson(CreateLessonInput {
+            title: "Monday Welcome".to_string(),
+            theme_ids: vec![theme.id.clone()],
+        })
+        .expect("lesson a");
+    let lesson_b = mac
+        .create_lesson(CreateLessonInput {
+            title: "Tuesday Music".to_string(),
+            theme_ids: vec![theme.id.clone()],
+        })
+        .expect("lesson b");
+
+    let template = mac.get_schedule_template().expect("template");
+    let template_row_count = template.rows.len();
+    let first_template_row_id = template.rows[0].id.clone();
+
+    let (mut ios, _) = bootstrap_ios_from_mac(&mut mac, &dir.path().join("Ios"), dir.path());
+
+    // Part A: Untouched week 2026-04-06 — concurrent offline scheduling on Monday (Mac) & Tuesday (iPhone).
+    mac.add_timetable_slot_item(AddTimetableSlotItemInput {
+        week_start_date: "2026-04-06".to_string(),
+        week_row_id: first_template_row_id.clone(),
+        weekday: 1,
+        item_kind: TimetableItemKind::Lesson,
+        item_id: lesson_a.summary.id.clone(),
+        target_index: None,
+    })
+    .expect("mac schedule mon");
+    ios.add_timetable_slot_item(AddTimetableSlotItemInput {
+        week_start_date: "2026-04-06".to_string(),
+        week_row_id: first_template_row_id.clone(),
+        weekday: 2,
+        item_kind: TimetableItemKind::Lesson,
+        item_id: lesson_b.summary.id.clone(),
+        target_index: None,
+    })
+    .expect("ios schedule tue");
+
+    sync_pair(&mut mac, &mut ios);
+
+    let mac_week = mac.get_timetable_week("2026-04-06").expect("mac week");
+    let ios_week = ios.get_timetable_week("2026-04-06").expect("ios week");
+    assert_eq!(mac_week.rows.len(), template_row_count);
+    assert_eq!(ios_week.rows.len(), template_row_count);
+    assert_eq!(mac_week.rows[0].id, ios_week.rows[0].id);
+
+    for week in [&mac_week, &ios_week] {
+        let mon_slot = week.rows[0].slots.iter().find(|s| s.weekday == 1).unwrap();
+        let tue_slot = week.rows[0].slots.iter().find(|s| s.weekday == 2).unwrap();
+        assert_eq!(mon_slot.items.len(), 1);
+        assert_eq!(placed_item_id(&mon_slot.items[0].target), lesson_a.summary.id);
+        assert_eq!(tue_slot.items.len(), 1);
+        assert_eq!(placed_item_id(&tue_slot.items[0].target), lesson_b.summary.id);
+    }
+
+    // Part B: Legacy UUIDv4 `timetable_week_rows` collision on week 2026-04-13 where Mac and iPhone
+    // have distinct non-UUIDv5 row IDs sharing `(week_start_date, source_template_row_id)`.
+    let week_iso = "2026-04-13";
+    let mac_legacy_id = "11111111-1111-4111-8111-111111111111";
+    let ios_legacy_id = "99999999-9999-4999-8999-999999999999";
+
+    for (vault, legacy_id) in [(&mut mac, mac_legacy_id), (&mut ios, ios_legacy_id)] {
+        vault
+            .conn
+            .execute(
+                "INSERT INTO timetable_weeks (week_start_date, note, template_fingerprint, created_at, updated_at)
+                 VALUES (?1, NULL, 'legacy-fp', '2026-04-01T00:00:00Z', '2026-04-01T00:00:00Z')",
+                params![week_iso],
+            )
+            .expect("insert week");
+        for weekday in 1..=5 {
+            vault
+                .conn
+                .execute(
+                    "INSERT INTO timetable_week_days (week_start_date, weekday, is_extra_day, is_day_off, day_off_reason)
+                     VALUES (?1, ?2, 0, 0, NULL)",
+                    params![week_iso, weekday],
+                )
+                .expect("insert day");
+        }
+        vault
+            .conn
+            .execute(
+                "INSERT INTO timetable_week_rows (
+                    id, week_start_date, source_template_row_id, start_time, end_time,
+                    default_label, sort_order, is_hidden, created_at, updated_at
+                 ) VALUES (
+                    ?1, ?2, ?3, '09:00', '10:00', 'Morning Circle', 0, 0,
+                    '2026-04-01T00:00:00Z', '2026-04-01T00:00:00Z'
+                 )",
+                params![legacy_id, week_iso, first_template_row_id],
+            )
+            .expect("insert legacy week row");
+        for weekday in 1..=5 {
+            vault
+                .conn
+                .execute(
+                    "INSERT INTO timetable_week_slots (
+                        week_row_id, weekday, base_label, label_override, time_override,
+                        base_no_plan_needed, no_plan_needed_override, freeform_note
+                     ) VALUES (?1, ?2, NULL, NULL, NULL, 0, NULL, NULL)",
+                    params![legacy_id, weekday],
+                )
+                .expect("insert legacy slot");
+        }
+    }
+
+    // Diverge on the legacy rows: both edit Monday's note, Mac schedules Mon, iPhone schedules Tue.
+    mac.update_timetable_slot(UpdateTimetableSlotInput {
+        week_start_date: week_iso.to_string(),
+        week_row_id: mac_legacy_id.to_string(),
+        weekday: 1,
+        label_override: None,
+        time_override: None,
+        no_plan_needed_override: None,
+        clear_no_plan_needed_override: false,
+        freeform_note: Some("Mac legacy Mon note".to_string()),
+    })
+    .expect("mac legacy note");
+    mac.add_timetable_slot_item(AddTimetableSlotItemInput {
+        week_start_date: week_iso.to_string(),
+        week_row_id: mac_legacy_id.to_string(),
+        weekday: 1,
+        item_kind: TimetableItemKind::Lesson,
+        item_id: lesson_a.summary.id.clone(),
+        target_index: None,
+    })
+    .expect("mac legacy item");
+
+    ios.update_timetable_slot(UpdateTimetableSlotInput {
+        week_start_date: week_iso.to_string(),
+        week_row_id: ios_legacy_id.to_string(),
+        weekday: 1,
+        label_override: None,
+        time_override: None,
+        no_plan_needed_override: None,
+        clear_no_plan_needed_override: false,
+        freeform_note: Some("iPhone legacy Mon note".to_string()),
+    })
+    .expect("ios legacy note");
+    ios.add_timetable_slot_item(AddTimetableSlotItemInput {
+        week_start_date: week_iso.to_string(),
+        week_row_id: ios_legacy_id.to_string(),
+        weekday: 2,
+        item_kind: TimetableItemKind::Lesson,
+        item_id: lesson_b.summary.id.clone(),
+        target_index: None,
+    })
+    .expect("ios legacy item");
+
+    sync_pair(&mut mac, &mut ios);
+
+    let mac_legacy_week = mac.get_timetable_week(week_iso).expect("mac legacy");
+    let ios_legacy_week = ios.get_timetable_week(week_iso).expect("ios legacy");
+    assert_eq!(
+        mac_legacy_week.rows.len(),
+        1,
+        "legacy v4 rows must reconcile into a single canonical row"
+    );
+    assert_eq!(ios_legacy_week.rows.len(), 1);
+    assert_eq!(mac_legacy_week.rows[0].id, mac_legacy_id);
+    assert_eq!(ios_legacy_week.rows[0].id, mac_legacy_id);
+
+    for week in [&mac_legacy_week, &ios_legacy_week] {
+        let mon = week.rows[0].slots.iter().find(|s| s.weekday == 1).unwrap();
+        let tue = week.rows[0].slots.iter().find(|s| s.weekday == 2).unwrap();
+        assert_eq!(mon.items.len(), 1);
+        assert_eq!(placed_item_id(&mon.items[0].target), lesson_a.summary.id);
+        assert_eq!(tue.items.len(), 1);
+        assert_eq!(placed_item_id(&tue.items[0].target), lesson_b.summary.id);
+        let note = mon.freeform_note.as_deref().unwrap_or("");
+        assert!(note.contains("Mac legacy Mon note"));
+        assert!(note.contains("iPhone legacy Mon note"));
+        assert!(note.contains("--- Sync Conflict ("));
+    }
+}
+
+#[test]
+fn offline_schedule_template_sync_updates_untouched_future_weeks_while_preserving_edited_week_snapshots() {
+    let dir = TempDir::new().expect("temp dir");
+    let mut mac = Vault::create(&dir.path().join("Mac")).expect("mac");
+    seed_schedule_template(&mut mac);
+
+    let theme = mac
+        .create_theme(CreateThemeInput {
+            name: "Music".to_string(),
+            icon: "music".to_string(),
+            color: "violet".to_string(),
+        })
+        .expect("theme");
+    let lesson = mac
+        .create_lesson(CreateLessonInput {
+            title: "Rhythm Clap".to_string(),
+            theme_ids: vec![theme.id],
+        })
+        .expect("lesson");
+
+    let (mut ios, _) = bootstrap_ios_from_mac(&mut mac, &dir.path().join("Ios"), dir.path());
+
+    // On iPhone, edit/materialize week 2026-05-04 (so it freezes its snapshot under old template).
+    let old_template = ios.get_schedule_template().expect("old template");
+    let old_row_count = old_template.rows.len();
+    ios.add_timetable_slot_item(AddTimetableSlotItemInput {
+        week_start_date: "2026-05-04".to_string(),
+        week_row_id: old_template.rows[0].id.clone(),
+        weekday: 1,
+        item_kind: TimetableItemKind::Lesson,
+        item_id: lesson.summary.id.clone(),
+        target_index: None,
+    })
+    .expect("ios materialize edited week");
+
+    // Offline on MacBook, update the Schedule Template with a renamed row + brand-new extra row.
+    let mut new_rows: Vec<ScheduleTemplateRowInput> = old_template
+        .rows
+        .iter()
+        .map(|r| ScheduleTemplateRowInput {
+            id: Some(r.id.clone()),
+            start_time: r.start_time.clone(),
+            end_time: r.end_time.clone(),
+            default_label: Some("Updated Morning Block".to_string()),
+            slots: r
+                .slots
+                .iter()
+                .map(|s| ScheduleTemplateSlotInput {
+                    weekday: s.weekday,
+                    label_override: s.label_override.clone(),
+                    no_plan_needed: s.no_plan_needed,
+                })
+                .collect(),
+        })
+        .collect();
+    new_rows.push(ScheduleTemplateRowInput {
+        id: None,
+        start_time: "15:30".to_string(),
+        end_time: Some("16:15".to_string()),
+        default_label: Some("After-School Club".to_string()),
+        slots: (1..=5)
+            .map(|weekday| ScheduleTemplateSlotInput {
+                weekday,
+                label_override: None,
+                no_plan_needed: false,
+            })
+            .collect(),
+    });
+
+    mac.save_schedule_template(SaveScheduleTemplateInput {
+        active_weekdays: old_template.active_weekdays.clone(),
+        rows: new_rows,
+    })
+    .expect("mac update schedule template");
+
+    sync_pair(&mut mac, &mut ios);
+
+    // Already-edited week (2026-05-04) preserves its historical snapshot (old row count & labels).
+    let ios_edited_week = ios.get_timetable_week("2026-05-04").expect("edited");
+    let mac_edited_week = mac.get_timetable_week("2026-05-04").expect("mac edited");
+    assert!(ios_edited_week.is_materialized);
+    assert_eq!(ios_edited_week.rows.len(), old_row_count);
+    assert_eq!(mac_edited_week.rows.len(), old_row_count);
+    assert_ne!(
+        ios_edited_week.rows[0].default_label.as_deref(),
+        Some("Updated Morning Block")
+    );
+
+    // Untouched future week (2026-05-11) dynamically inherits the synced Schedule Template!
+    let ios_future_week = ios.get_timetable_week("2026-05-11").expect("future");
+    let mac_future_week = mac.get_timetable_week("2026-05-11").expect("mac future");
+    assert!(!ios_future_week.is_materialized);
+    assert_eq!(ios_future_week.rows.len(), old_row_count + 1);
+    assert_eq!(mac_future_week.rows.len(), old_row_count + 1);
+    assert_eq!(
+        ios_future_week.rows[0].default_label.as_deref(),
+        Some("Updated Morning Block")
+    );
+    assert_eq!(
+        ios_future_week.rows.last().unwrap().default_label.as_deref(),
+        Some("After-School Club")
+    );
+}
+
+#[test]
+fn concurrent_duplicate_tags_and_print_profiles_canonicalize_and_remap_foreign_keys() {
+    let dir = TempDir::new().expect("temp dir");
+    let mut mac = Vault::create(&dir.path().join("Mac")).expect("mac");
+
+    let theme = mac
+        .create_theme(CreateThemeInput {
+            name: "Literacy".to_string(),
+            icon: "book".to_string(),
+            color: "blue".to_string(),
+        })
+        .expect("theme");
+    let lesson_1 = mac
+        .create_lesson(CreateLessonInput {
+            title: "Vowel Blending".to_string(),
+            theme_ids: vec![theme.id.clone()],
+        })
+        .expect("lesson 1");
+    let lesson_2 = mac
+        .create_lesson(CreateLessonInput {
+            title: "Sight Words".to_string(),
+            theme_ids: vec![theme.id.clone()],
+        })
+        .expect("lesson 2");
+    let asset_1 = mac
+        .create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+            filename: "vowels.pdf".to_string(),
+            bytes: b"%PDF-1.4 vowels".to_vec(),
+            theme_ids: vec![theme.id.clone()],
+            ..Default::default()
+        })
+        .expect("asset 1");
+    let asset_2 = mac
+        .create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+            filename: "sight.pdf".to_string(),
+            bytes: b"%PDF-1.4 sight".to_vec(),
+            theme_ids: vec![theme.id],
+            ..Default::default()
+        })
+        .expect("asset 2");
+
+    let (mut ios, _) = bootstrap_ios_from_mac(&mut mac, &dir.path().join("Ios"), dir.path());
+
+    // Offline on Mac: create tag "Phonics" + print profile "Laminate A4".
+    mac.attach_tag_to_lesson(&lesson_1.summary.id, "Phonics")
+        .expect("mac tag lesson 1");
+    mac.attach_tag_to_asset(&asset_1.id, "Phonics")
+        .expect("mac tag asset 1");
+    let mac_profile = mac
+        .create_print_profile(CreatePrintProfileInput {
+            name: "Laminate A4".to_string(),
+            copies: 1,
+            ..Default::default()
+        })
+        .expect("mac profile");
+    mac.update_asset_print_settings(UpdateAssetPrintSettingsInput {
+        asset_id: asset_1.id.clone(),
+        print_profile_id: Some(mac_profile.id.clone()),
+        print_overrides: None,
+    })
+    .expect("mac assign profile");
+
+    // Offline on iPhone: create colliding case-insensitive tag "phonics" + profile "laminate a4".
+    ios.attach_tag_to_lesson(&lesson_2.summary.id, "phonics")
+        .expect("ios tag lesson 2");
+    let ios_profile = ios
+        .create_print_profile(CreatePrintProfileInput {
+            name: "laminate a4".to_string(),
+            copies: 3,
+            ..Default::default()
+        })
+        .expect("ios profile");
+    ios.update_asset_print_settings(UpdateAssetPrintSettingsInput {
+        asset_id: asset_2.id.clone(),
+        print_profile_id: Some(ios_profile.id.clone()),
+        print_overrides: None,
+    })
+    .expect("ios assign profile");
+
+    let expected_tag_id = {
+        let mac_tag = mac.list_tags().expect("mac tags")[0].id.clone();
+        let ios_tag = ios.list_tags().expect("ios tags")[0].id.clone();
+        mac_tag.min(ios_tag)
+    };
+    let expected_profile_id = mac_profile.id.clone().min(ios_profile.id.clone());
+
+    sync_pair(&mut mac, &mut ios);
+
+    // Both Vaults must converge to ONE tag and ONE print profile with all links remapped cleanly.
+    let mac_tags = mac.list_tags().expect("mac tags after");
+    let ios_tags = ios.list_tags().expect("ios tags after");
+    assert_eq!(mac_tags.len(), 1);
+    assert_eq!(ios_tags.len(), 1);
+    assert_eq!(mac_tags[0].id, expected_tag_id);
+    assert_eq!(ios_tags[0].id, expected_tag_id);
+
+    for vault in [&mac, &ios] {
+        let l1 = vault.get_lesson(&lesson_1.summary.id).unwrap();
+        let l2 = vault.get_lesson(&lesson_2.summary.id).unwrap();
+        let a1 = vault.get_asset(&asset_1.id).unwrap();
+        let a2 = vault.get_asset(&asset_2.id).unwrap();
+        assert_eq!(l1.summary.tags.len(), 1);
+        assert_eq!(l1.summary.tags[0].id, expected_tag_id);
+        assert_eq!(l2.summary.tags.len(), 1);
+        assert_eq!(l2.summary.tags[0].id, expected_tag_id);
+        assert_eq!(a1.tags.len(), 1);
+        assert_eq!(a1.tags[0].id, expected_tag_id);
+
+        let profiles = vault.list_print_profiles().unwrap();
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].id, expected_profile_id);
+        assert_eq!(a1.print_profile_id.as_deref(), Some(expected_profile_id.as_str()));
+        assert_eq!(a2.print_profile_id.as_deref(), Some(expected_profile_id.as_str()));
+    }
+
+    // Second round emits zero ops (converged!).
+    let r2 = sync_pair(&mut mac, &mut ios);
+    assert_eq!(r2.mac_ops_sent, 0);
+    assert_eq!(r2.ios_ops_sent, 0);
+}
+
+#[test]
+fn delete_vs_edit_lww_and_orphan_fk_guard_prevent_violations() {
+    let dir = TempDir::new().expect("temp dir");
+    let mut mac = Vault::create(&dir.path().join("Mac")).expect("mac");
+
+    let theme = mac
+        .create_theme(CreateThemeInput {
+            name: "Crafts".to_string(),
+            icon: "scissors".to_string(),
+            color: "rose".to_string(),
+        })
+        .expect("theme");
+    let lesson_deleted_wins = mac
+        .create_lesson(CreateLessonInput {
+            title: "Old Craft".to_string(),
+            theme_ids: vec![theme.id.clone()],
+        })
+        .expect("lesson 1");
+    let lesson_edit_wins = mac
+        .create_lesson(CreateLessonInput {
+            title: "Saved Craft".to_string(),
+            theme_ids: vec![theme.id],
+        })
+        .expect("lesson 2");
+
+    let (mut ios, _) = bootstrap_ios_from_mac(&mut mac, &dir.path().join("Ios"), dir.path());
+
+    // Case 1: MacBook edits lesson_deleted_wins & attaches a child tag at an earlier HLC,
+    // while iPhone deletes lesson_deleted_wins at a strictly newer HLC.
+    mac.update_lesson(UpdateLessonInput {
+        id: lesson_deleted_wins.summary.id.clone(),
+        title: Some("Old Craft Edited".to_string()),
+        ..Default::default()
+    })
+    .expect("mac edit");
+    mac.attach_tag_to_lesson(&lesson_deleted_wins.summary.id, "OrphanTag")
+        .expect("mac attach tag");
+
+    // Advance iPhone HLC strictly past MacBook's edit HLC before deleting.
+    let future_ms = crate::vault::sync::current_wall_ms() + 60_000;
+    ios.tick_hlc_at(future_ms).expect("advance ios clock");
+    ios.delete_lesson(&lesson_deleted_wins.summary.id)
+        .expect("ios delete newer");
+
+    // Case 2: iPhone deletes lesson_edit_wins, then MacBook edits it at an even newer HLC.
+    ios.delete_lesson(&lesson_edit_wins.summary.id)
+        .expect("ios delete older");
+    mac.tick_hlc_at(future_ms + 60_000)
+        .expect("advance mac clock");
+    mac.update_lesson(UpdateLessonInput {
+        id: lesson_edit_wins.summary.id.clone(),
+        title: Some("Saved Craft Resurrected".to_string()),
+        ..Default::default()
+    })
+    .expect("mac edit newer");
+
+    let stats = sync_pair(&mut mac, &mut ios);
+    assert!(
+        stats.ios_apply.dropped_orphans >= 1,
+        "child lesson_tags op referencing tombstoned lesson must be dropped by orphan FK guard"
+    );
+
+    // Verify Case 1 (delete won) & Case 2 (newer edit won) converged on both devices.
+    for vault in [&mac, &ios] {
+        let lessons = vault.list_lessons(ListLessonsInput::default()).unwrap();
+        assert!(!lessons.iter().any(|l| l.id == lesson_deleted_wins.summary.id));
+        let surviving = lessons
+            .iter()
+            .find(|l| l.id == lesson_edit_wins.summary.id)
+            .expect("newer edit must survive");
+        assert_eq!(surviving.title, "Saved Craft Resurrected");
+    }
+}
+
+#[test]
+fn remote_deletions_route_assets_and_inbox_files_through_trash_adapter() {
+    let dir = TempDir::new().expect("temp dir");
+    let mac_root = dir.path().join("Mac");
+    let ios_root = dir.path().join("Ios");
+    let mac_trash = Arc::new(FakeTrashAdapter::default());
+
+    let mut mac = Vault::create(&mac_root)
+        .expect("mac")
+        .with_trash_adapter(mac_trash.clone());
+    let theme = mac
+        .create_theme(CreateThemeInput {
+            name: "Audio".to_string(),
+            icon: "music".to_string(),
+            color: "teal".to_string(),
+        })
+        .expect("theme");
+    let asset_to_delete_from_ios = mac
+        .create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+            filename: "song1.mp3".to_string(),
+            bytes: b"ID3-song-one".to_vec(),
+            theme_ids: vec![theme.id.clone()],
+            ..Default::default()
+        })
+        .expect("asset 1");
+    let asset_to_delete_from_mac = mac
+        .create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+            filename: "song2.mp3".to_string(),
+            bytes: b"ID3-song-two".to_vec(),
+            theme_ids: vec![theme.id],
+            ..Default::default()
+        })
+        .expect("asset 2");
+
+    fs::write(mac.inbox_dir().join("ios-deletes-me.txt"), b"inbox one").expect("inbox 1");
+    fs::write(mac.inbox_dir().join("mac-deletes-me.txt"), b"inbox two").expect("inbox 2");
+
+    let (mut ios, _) = bootstrap_ios_from_mac(&mut mac, &ios_root, dir.path());
+
+    // Delete asset 1 + inbox 1 on iPhone -> must route through MacBook's FakeTrashAdapter!
+    ios.delete_asset(&asset_to_delete_from_ios.id)
+        .expect("ios delete asset 1");
+    fs::remove_file(ios.inbox_dir().join("ios-deletes-me.txt")).expect("ios remove inbox 1");
+
+    // Delete asset 2 + inbox 2 on MacBook -> must route through iPhone's SoftDeleteTrashAdapter (.trash/)!
+    mac.delete_asset(&asset_to_delete_from_mac.id)
+        .expect("mac delete asset 2");
+    fs::remove_file(mac.inbox_dir().join("mac-deletes-me.txt")).expect("mac remove inbox 2");
+
+    let stats = sync_pair(&mut mac, &mut ios);
+    assert_eq!(stats.mac_apply.trashed_asset_files, 1);
+    assert_eq!(stats.ios_apply.trashed_asset_files, 1);
+
+    // MacBook FakeTrashAdapter must have received both the remotely deleted Asset AND Inbox file.
+    let mac_trashed = mac_trash.recorded_paths();
+    assert!(
+        mac_trashed.iter().any(|p| p.ends_with("song1.mp3")),
+        "MacBook FakeTrashAdapter must receive remotely deleted Asset file; got {mac_trashed:?}"
+    );
+    assert!(
+        mac_trashed.iter().any(|p| p.ends_with("ios-deletes-me.txt")),
+        "MacBook FakeTrashAdapter must receive remotely deleted Inbox file; got {mac_trashed:?}"
+    );
+    assert!(!mac_root
+        .join(asset_to_delete_from_ios.relative_path.as_deref().unwrap())
+        .exists());
+    assert!(!mac.inbox_dir().join("ios-deletes-me.txt").exists());
+
+    // iPhone SoftDeleteTrashAdapter must have moved both remotely deleted files into `<ios>/.trash/`.
+    let ios_trash_dir = ios_root.join(".trash");
+    let ios_trash_names: Vec<String> = fs::read_dir(&ios_trash_dir)
+        .expect("read ios .trash")
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        ios_trash_names.iter().any(|n| n.contains("song2")),
+        "iPhone .trash/ must contain remotely deleted Asset; got {ios_trash_names:?}"
+    );
+    assert!(
+        ios_trash_names.iter().any(|n| n.contains("mac-deletes-me")),
+        "iPhone .trash/ must contain remotely deleted Inbox file; got {ios_trash_names:?}"
+    );
+    assert!(!ios_root
+        .join(asset_to_delete_from_mac.relative_path.as_deref().unwrap())
+        .exists());
+    assert!(!ios.inbox_dir().join("mac-deletes-me.txt").exists());
+}
+
+#[test]
+fn bidirectional_inbox_intake_update_triage_oversized_warning_and_blob_tamper_rejection() {
+    let dir = TempDir::new().expect("temp dir");
+    let mut mac = Vault::create(&dir.path().join("Mac")).expect("mac");
+    let theme = mac
+        .create_theme(CreateThemeInput {
+            name: "Worksheets".to_string(),
+            icon: "file".to_string(),
+            color: "emerald".to_string(),
+        })
+        .expect("theme");
+
+    let (mut ios, _) = bootstrap_ios_from_mac(&mut mac, &dir.path().join("Ios"), dir.path());
+
+    // 1. Intake a nested Inbox file on iPhone -> sync to MacBook.
+    let ios_nested = ios.inbox_dir().join("Week1");
+    fs::create_dir_all(&ios_nested).expect("mkdir Week1");
+    fs::write(ios_nested.join("tracing.pdf"), b"%PDF-1.4 v1").expect("write v1");
+
+    let r1 = sync_pair(&mut mac, &mut ios);
+    assert_eq!(r1.blobs_copied_to_mac, 1);
+    assert_eq!(
+        fs::read(mac.inbox_dir().join("Week1/tracing.pdf")).expect("mac read v1"),
+        b"%PDF-1.4 v1"
+    );
+
+    // 2. Update the Inbox file on MacBook -> sync back to iPhone.
+    fs::write(mac.inbox_dir().join("Week1/tracing.pdf"), b"%PDF-1.4 v2 updated")
+        .expect("mac update v2");
+    let r2 = sync_pair(&mut mac, &mut ios);
+    assert_eq!(r2.blobs_copied_to_ios, 1);
+    assert_eq!(
+        fs::read(ios.inbox_dir().join("Week1/tracing.pdf")).expect("ios read v2"),
+        b"%PDF-1.4 v2 updated"
+    );
+
+    // 3. Triage the Inbox file into a Vault Asset on MacBook -> sync to iPhone!
+    let filed = mac
+        .file_inbox_items(FileInboxItemsInput {
+            relative_paths: vec!["Week1/tracing.pdf".to_string()],
+            title: Some("Tracing Worksheet".to_string()),
+            theme_ids: vec![theme.id],
+            ..Default::default()
+        })
+        .expect("file inbox item");
+    assert_eq!(filed.assets.len(), 1);
+
+    sync_pair(&mut mac, &mut ios);
+
+    assert!(
+        !ios.inbox_dir().join("Week1/tracing.pdf").exists(),
+        "triaged Inbox file must be removed from iPhone Inbox"
+    );
+    let ios_assets = ios.list_assets(ListAssetsInput::default()).expect("ios assets");
+    let synced_asset = ios_assets
+        .iter()
+        .find(|a| a.id == filed.assets[0].id)
+        .expect("triaged asset synced to ios");
+    assert_eq!(
+        fs::read(dir.path().join("Ios").join(synced_asset.relative_path.as_deref().unwrap()))
+            .expect("read synced asset blob"),
+        b"%PDF-1.4 v2 updated"
+    );
+
+    // 4. Oversized untriaged Inbox file (> 250 MB sparse file) reports a soft warning without failing.
+    let huge_path = mac.inbox_dir().join("huge-video.mp4");
+    let huge_file = fs::File::create(&huge_path).expect("create sparse file");
+    huge_file
+        .set_len(OVERSIZED_INBOX_WARNING_BYTES + 1024)
+        .expect("set_len 250MB+1KB");
+    drop(huge_file);
+
+    let refresh = mac
+        .refresh_local_inbox_manifest()
+        .expect("oversized inbox file must not fail refresh");
+    assert_eq!(refresh.oversized_warnings.len(), 1);
+    assert_eq!(refresh.oversized_warnings[0].relative_path, "huge-video.mp4");
+    assert!(refresh.oversized_warnings[0].size_bytes > OVERSIZED_INBOX_WARNING_BYTES);
+
+    // 5. Blob SHA-256 tamper rejection & path traversal rejection leave zero files behind.
+    let good_sha = compute_bytes_sha256(b"trusted-content");
+    let tamper_err = ios.install_verified_blob("inbox/tampered.txt", &good_sha, b"evil-bytes");
+    assert!(tamper_err.is_err(), "SHA-256 mismatch must be rejected");
+    assert!(!ios.inbox_dir().join("tampered.txt").exists());
+
+    let traversal_err = ios.install_verified_blob("../escape.txt", &good_sha, b"trusted-content");
+    assert!(traversal_err.is_err(), "path traversal must be rejected");
+    assert!(!dir.path().join("escape.txt").exists());
+}
+
+#[test]
+fn stale_tombstoned_or_outdated_ops_never_mutate_live_tags_or_print_profiles() {
+    let dir = TempDir::new().expect("temp dir");
+    let mut vault = Vault::create(&dir.path().join("Vault")).expect("vault");
+
+    let theme = vault
+        .create_theme(CreateThemeInput {
+            name: "Reading".to_string(),
+            icon: "book".to_string(),
+            color: "blue".to_string(),
+        })
+        .expect("theme");
+    let lesson = vault
+        .create_lesson(CreateLessonInput {
+            title: "Phonics Lesson".to_string(),
+            theme_ids: vec![theme.id.clone()],
+        })
+        .expect("lesson");
+    let asset = vault
+        .create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+            filename: "sheet.pdf".to_string(),
+            bytes: b"%PDF-1.4 sheet".to_vec(),
+            theme_ids: vec![theme.id],
+            ..Default::default()
+        })
+        .expect("asset");
+
+    // Repro A: local holds tombstone `tags("0000...")@hlc=200` + live `tags("ffff...", "Phonics")@hlc=10`
+    // linked to `lesson_tags`. A stale remote insert for `0000...` at hlc=50 must be skipped BEFORE
+    // canonicalization so `ffff...` and its `lesson_tags` link remain completely untouched.
+    let tomb_tag_id = "00000000-0000-4000-8000-000000000001";
+    let live_tag_id = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+    let hlc_10 = "0000000000000010-0000-local";
+    let hlc_50 = "0000000000000050-0000-peer";
+    let hlc_100 = "0000000000000100-0000-local";
+    let hlc_200 = "0000000000000200-0000-local";
+
+    vault
+        .with_sync_triggers_suppressed(|tx| {
+            tx.execute(
+                "INSERT INTO tags (id, name, created_at) VALUES (?1, 'Phonics', '2026-01-01T00:00:00Z')",
+                params![live_tag_id],
+            )?;
+            tx.execute(
+                "INSERT INTO lesson_tags (lesson_id, tag_id) VALUES (?1, ?2)",
+                params![lesson.summary.id, live_tag_id],
+            )?;
+            tx.execute(
+                "INSERT INTO sync_row_clock (table_name, pk_json, hlc, deleted)
+                 VALUES ('tags', ?1, ?2, 0), ('tags', ?3, ?4, 1)",
+                params![
+                    format!(r#"{{"id":"{live_tag_id}"}}"#),
+                    hlc_10,
+                    format!(r#"{{"id":"{tomb_tag_id}"}}"#),
+                    hlc_200,
+                ],
+            )?;
+
+            // Repro B: local holds `print_profiles("0000...", "Glossy")@hlc=200` and
+            // `print_profiles("ffff...", "Draft")@hlc=100` linked to `asset`.
+            let renamed_prof_id = "00000000-0000-4000-8000-000000000002";
+            let draft_prof_id = "ffffffff-ffff-4fff-8fff-fffffffffffe";
+            tx.execute(
+                "INSERT INTO print_profiles (
+                    id, name, paper_size, paper_source, copies, color_mode, duplex_mode, scaling_mode, created_at, updated_at
+                 ) VALUES
+                    (?1, 'Glossy', 'a4', 'auto', 1, 'color', 'oneSided', 'fitToPage', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+                    (?2, 'Draft', 'a4', 'auto', 1, 'color', 'oneSided', 'fitToPage', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                params![renamed_prof_id, draft_prof_id],
+            )?;
+            tx.execute(
+                "UPDATE assets SET print_profile_id = ?1 WHERE id = ?2",
+                params![draft_prof_id, asset.id],
+            )?;
+            tx.execute(
+                "INSERT INTO sync_row_clock (table_name, pk_json, hlc, deleted)
+                 VALUES ('print_profiles', ?1, ?2, 0), ('print_profiles', ?3, ?4, 0)",
+                params![
+                    format!(r#"{{"id":"{renamed_prof_id}"}}"#),
+                    hlc_200,
+                    format!(r#"{{"id":"{draft_prof_id}"}}"#),
+                    hlc_100,
+                ],
+            )?;
+            Ok(())
+        })
+        .expect("seed repro A & B");
+
+    let stale_ops = vec![
+        crate::vault::sync::SyncOutboxEntry {
+            seq: 1,
+            table_name: "tags".to_string(),
+            pk_json: format!(r#"{{"id":"{tomb_tag_id}"}}"#),
+            op: "insert".to_string(),
+            row_json: Some(format!(
+                r#"{{"id":"{tomb_tag_id}","name":"Phonics","created_at":"2026-01-01T00:00:00Z"}}"#
+            )),
+            hlc: hlc_50.to_string(),
+        },
+        crate::vault::sync::SyncOutboxEntry {
+            seq: 2,
+            table_name: "print_profiles".to_string(),
+            pk_json: r#"{"id":"00000000-0000-4000-8000-000000000002"}"#.to_string(),
+            op: "insert".to_string(),
+            row_json: Some(
+                r#"{"id":"00000000-0000-4000-8000-000000000002","name":"Draft","paper_size":"a4","paper_source":"auto","copies":1,"color_mode":"color","duplex_mode":"oneSided","scaling_mode":"fitToPage","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}"#
+                    .to_string(),
+            ),
+            hlc: hlc_50.to_string(),
+        },
+    ];
+
+    let apply_res = vault
+        .apply_remote_ops(
+            &RemoteApplyContext {
+                peer_device_id: "peer".to_string(),
+                peer_device_name: "iPhone".to_string(),
+                local_device_name: "MacBook".to_string(),
+                local_pushed_seq_watermark: Some(0),
+            },
+            &stale_ops,
+        )
+        .expect("stale ops must apply cleanly without FK violation");
+
+    assert_eq!(apply_res.skipped_stale, 2);
+    assert_eq!(apply_res.unique_names_remapped, 0);
+    assert_foreign_keys_clean(&vault);
+
+    // Live tag and its lesson link must remain completely intact.
+    let lesson_after = vault.get_lesson(&lesson.summary.id).expect("lesson");
+    assert_eq!(lesson_after.summary.tags.len(), 1);
+    assert_eq!(lesson_after.summary.tags[0].id, live_tag_id);
+
+    // Both print profiles and asset's Draft profile link must remain completely intact.
+    let asset_after = vault.get_asset(&asset.id).expect("asset");
+    assert_eq!(
+        asset_after.print_profile_id.as_deref(),
+        Some("ffffffff-ffff-4fff-8fff-fffffffffffe")
+    );
+    assert_eq!(vault.list_print_profiles().expect("profiles").len(), 2);
+}
+
+#[test]
+fn interrupted_sync_and_bootstrap_preserve_unhydrated_inbox_entries_without_false_delete_or_revert() {
+    let dir = TempDir::new().expect("temp dir");
+    let mut mac = Vault::create(&dir.path().join("Mac")).expect("mac");
+    fs::write(mac.inbox_dir().join("boot.txt"), b"bootstrap payload").expect("write boot");
+    mac.refresh_local_inbox_manifest().expect("mac refresh");
+
+    // 1. Bootstrap iPhone WITHOUT installing Inbox blobs yet (simulating Wi-Fi drop mid-bootstrap).
+    let snap_path = dir.path().join("bootstrap.db");
+    let snap_meta = mac
+        .create_bootstrap_snapshot(&snap_path)
+        .expect("bootstrap snap");
+    let ios_root = dir.path().join("Ios");
+    let ios_trash: Arc<dyn TrashAdapter> = Arc::new(SoftDeleteTrashAdapter::for_vault(&ios_root));
+    let mut ios = install_bootstrap_snapshot_with_trash(
+        &ios_root,
+        &snap_path,
+        &snap_meta.source_device_id,
+        "MacBook",
+        snap_meta.outbox_seq,
+        ios_trash,
+    )
+    .expect("install bootstrap");
+
+    // Running refresh_local_inbox_manifest() before blobs finish downloading MUST NOT tombstone `boot.txt`.
+    let refresh_before_download = ios
+        .refresh_local_inbox_manifest()
+        .expect("ios refresh before blob download");
+    assert_eq!(refresh_before_download.deleted, 0);
+    let boot_entry = ios
+        .list_inbox_manifest_entries()
+        .expect("ios manifest")
+        .into_iter()
+        .find(|e| e.relative_path == "boot.txt")
+        .expect("boot entry");
+    assert!(!boot_entry.deleted);
+    assert!(boot_entry.mtime_ms < 0, "un-hydrated bootstrap row must hold mtime_ms = -1");
+
+    // Hydrate `boot.txt` -> mtime_ms becomes >= 0.
+    let boot_sha = compute_bytes_sha256(b"bootstrap payload");
+    ios.install_verified_blob("inbox/boot.txt", &boot_sha, b"bootstrap payload")
+        .expect("hydrate boot.txt");
+    let hydrated_entry = ios
+        .list_inbox_manifest_entries()
+        .expect("ios manifest")
+        .into_iter()
+        .find(|e| e.relative_path == "boot.txt")
+        .expect("boot entry");
+    assert!(hydrated_entry.mtime_ms >= 0);
+
+    // 2. Remote update to `boot.txt` (`v2`) + new file `new.txt` reconciled on iPhone, then Wi-Fi
+    //    drops BEFORE `install_verified_blob` runs!
+    fs::write(mac.inbox_dir().join("boot.txt"), b"v2 updated payload").expect("mac write v2");
+    fs::write(mac.inbox_dir().join("new.txt"), b"brand new file").expect("mac write new");
+    mac.refresh_local_inbox_manifest().expect("mac refresh 2");
+
+    let mac_manifest = mac.list_inbox_manifest_entries().expect("mac manifest");
+    let reconcile = ios
+        .reconcile_remote_inbox_manifest(&mac_manifest)
+        .expect("ios reconcile");
+    assert_eq!(reconcile.needed_blobs.len(), 2);
+
+    // Refreshing local inbox on iPhone while disk still has `v1` and lacks `new.txt` MUST NOT:
+    // (a) tombstone `new.txt`, or (b) bump HLC to revert `boot.txt` from `v2` back to `v1`!
+    let v2_sha = compute_bytes_sha256(b"v2 updated payload");
+    let refresh_mid_drop = ios
+        .refresh_local_inbox_manifest()
+        .expect("ios refresh during interrupted sync");
+    assert_eq!(refresh_mid_drop.deleted, 0);
+    assert_eq!(refresh_mid_drop.updated, 0);
+
+    let ios_manifest_mid = ios.list_inbox_manifest_entries().expect("ios manifest mid");
+    let mid_boot = ios_manifest_mid
+        .iter()
+        .find(|e| e.relative_path == "boot.txt")
+        .expect("mid boot");
+    assert_eq!(mid_boot.sha256.as_deref(), Some(v2_sha.as_str()));
+    assert!(!mid_boot.deleted);
+    let mid_new = ios_manifest_mid
+        .iter()
+        .find(|e| e.relative_path == "new.txt")
+        .expect("mid new");
+    assert!(!mid_new.deleted);
+    assert!(mid_new.mtime_ms < 0);
+
+    // Resume sync: install both verified blobs and confirm subsequent local deletion works normally!
+    let new_sha = compute_bytes_sha256(b"brand new file");
+    ios.install_verified_blob("inbox/boot.txt", &v2_sha, b"v2 updated payload")
+        .expect("install v2");
+    ios.install_verified_blob("inbox/new.txt", &new_sha, b"brand new file")
+        .expect("install new");
+    fs::remove_file(ios.inbox_dir().join("new.txt")).expect("delete hydrated file locally");
+    let refresh_after_delete = ios
+        .refresh_local_inbox_manifest()
+        .expect("refresh after local delete of hydrated file");
+    assert_eq!(refresh_after_delete.deleted, 1);
+}
+
+#[test]
+fn path_containment_rejects_interior_dots_empty_segments_symlinks_and_preserves_assets_root() {
+    let dir = TempDir::new().expect("temp dir");
+    let vault_root = dir.path().join("Vault");
+    let fake_trash = Arc::new(FakeTrashAdapter::default());
+    let mut vault = Vault::create(&vault_root)
+        .expect("vault")
+        .with_trash_adapter(fake_trash.clone());
+
+    let good_sha = compute_bytes_sha256(b"safe");
+
+    // Reject interior `.` and empty `//` segments in blob install and Inbox reconcile.
+    for bad_blob in [
+        "inbox/Week1/./a.pdf",
+        "inbox//a.pdf",
+        "assets/./a.pdf",
+        "assets//a.pdf",
+    ] {
+        assert!(
+            vault
+                .install_verified_blob(bad_blob, &good_sha, b"safe")
+                .is_err(),
+            "blob install must reject '{bad_blob}'"
+        );
+    }
+    for bad_inbox in ["Week1/./a.pdf", "Week1//a.pdf", "./a.pdf", "/a.pdf"] {
+        let entry = crate::vault::sync::SyncInboxManifestEntry {
+            relative_path: bad_inbox.to_string(),
+            sha256: Some(good_sha.clone()),
+            size_bytes: 4,
+            mtime_ms: 1,
+            deleted: false,
+            hlc: "0000000000000100-0000-peer".to_string(),
+        };
+        assert!(
+            vault.reconcile_remote_inbox_manifest(&[entry]).is_err(),
+            "inbox reconcile must reject '{bad_inbox}'"
+        );
+    }
+
+    // Flat asset under `assets/flat.pdf`: deleting it remotely must trash the file WITHOUT
+    // removing `<vault_root>/assets/` itself!
+    let flat_asset_id = "flat-asset-id";
+    let flat_file = vault_root.join("assets/flat.pdf");
+    fs::write(&flat_file, b"%PDF-flat").expect("write flat");
+
+    // Internal symlink `assets/sym-a1/link.pdf -> assets/real-a2/real.pdf`: deleting `sym-a1`
+    // remotely must NEVER trash `real-a2/real.pdf`!
+    let real_dir = vault_root.join("assets/real-a2");
+    let sym_dir = vault_root.join("assets/sym-a1");
+    fs::create_dir_all(&real_dir).expect("mkdir real");
+    fs::create_dir_all(&sym_dir).expect("mkdir sym");
+    let real_file = real_dir.join("real.pdf");
+    fs::write(&real_file, b"%PDF-real-a2").expect("write real");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real_file, sym_dir.join("link.pdf")).expect("create internal symlink");
+
+    let real_sha = compute_bytes_sha256(b"%PDF-real-a2");
+    vault
+        .with_sync_triggers_suppressed(|tx| {
+            tx.execute(
+                "INSERT INTO assets (
+                    id, title, kind, mime_type, relative_path, filename, size_bytes,
+                    notes_markdown, content_sha256, created_at, updated_at
+                 ) VALUES
+                    (?1, 'Flat', 'pdf', 'application/pdf', 'assets/flat.pdf', 'flat.pdf', 9, '', ?2, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+                    ('sym-a1', 'Sym', 'pdf', 'application/pdf', 'assets/sym-a1/link.pdf', 'link.pdf', 12, '', ?3, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                params![flat_asset_id, compute_bytes_sha256(b"%PDF-flat"), real_sha],
+            )?;
+            Ok(())
+        })
+        .expect("seed flat & symlink assets");
+
+    // `find_blob_path_by_sha256` must NOT return the symlink path for `sym-a1`.
+    #[cfg(unix)]
+    assert!(
+        vault
+            .find_blob_path_by_sha256(&real_sha)
+            .expect("find blob")
+            .is_none(),
+        "find_blob_path_by_sha256 must skip symlinks"
+    );
+
+    let del_ops = vec![
+        crate::vault::sync::SyncOutboxEntry {
+            seq: 1,
+            table_name: "assets".to_string(),
+            pk_json: format!(r#"{{"id":"{flat_asset_id}"}}"#),
+            op: "delete".to_string(),
+            row_json: None,
+            hlc: "0000000000000500-0000-peer".to_string(),
+        },
+        crate::vault::sync::SyncOutboxEntry {
+            seq: 2,
+            table_name: "assets".to_string(),
+            pk_json: r#"{"id":"sym-a1"}"#.to_string(),
+            op: "delete".to_string(),
+            row_json: None,
+            hlc: "0000000000000501-0000-peer".to_string(),
+        },
+    ];
+    vault
+        .apply_remote_ops(
+            &RemoteApplyContext {
+                peer_device_id: "peer".to_string(),
+                peer_device_name: "iPhone".to_string(),
+                local_device_name: "MacBook".to_string(),
+                local_pushed_seq_watermark: Some(0),
+            },
+            &del_ops,
+        )
+        .expect("apply deletes");
+
+    // `assets/` root directory must still exist!
+    assert!(
+        vault_root.join("assets").is_dir(),
+        "<vault_root>/assets/ must NEVER be deleted when removing a flat asset"
+    );
+    assert!(!flat_file.exists());
+    // Real file referenced by internal symlink must NEVER be trashed!
+    assert!(
+        real_file.is_file(),
+        "internal asset symlink target must NEVER be trashed"
+    );
+    assert!(
+        !fake_trash
+            .recorded_paths()
+            .iter()
+            .any(|p| p.ends_with("real.pdf")),
+        "TrashAdapter must not receive symlink target"
+    );
+}
+
+#[test]
+fn non_canonical_pk_json_coalesces_and_matches_row_clock_cleanly() {
+    let dir = TempDir::new().expect("temp dir");
+    let mut vault = Vault::create(&dir.path().join("Vault")).expect("vault");
+
+    let theme = vault
+        .create_theme(CreateThemeInput {
+            name: "Science".to_string(),
+            icon: "flask".to_string(),
+            color: "green".to_string(),
+        })
+        .expect("theme");
+    let lesson = vault
+        .create_lesson(CreateLessonInput {
+            title: "Water Cycle".to_string(),
+            theme_ids: vec![theme.id],
+        })
+        .expect("lesson");
+    vault
+        .attach_tag_to_lesson(&lesson.summary.id, "Lab")
+        .expect("attach tag");
+    let tag_id = vault.list_tags().expect("tags")[0].id.clone();
+
+    // Send a batch with non-canonical whitespace & reversed composite key order on `lesson_tags`:
+    // an older insert + a newer delete must coalesce into a single delete matching canonical clock!
+    let ops = vec![
+        crate::vault::sync::SyncOutboxEntry {
+            seq: 1,
+            table_name: "lesson_tags".to_string(),
+            pk_json: format!(r#"{{ "tag_id" : "{tag_id}" , "lesson_id" : "{}" }}"#, lesson.summary.id),
+            op: "insert".to_string(),
+            row_json: Some(format!(
+                r#"{{"lesson_id":"{}","tag_id":"{tag_id}"}}"#,
+                lesson.summary.id
+            )),
+            hlc: "ffffffff00000001-0000-peer".to_string(),
+        },
+        crate::vault::sync::SyncOutboxEntry {
+            seq: 2,
+            table_name: "lesson_tags".to_string(),
+            pk_json: format!(r#"{{"lesson_id": "{}", "tag_id": "{tag_id}"}}"#, lesson.summary.id),
+            op: "delete".to_string(),
+            row_json: None,
+            hlc: "ffffffff00000002-0000-peer".to_string(),
+        },
+    ];
+
+    let res = vault
+        .apply_remote_ops(
+            &RemoteApplyContext {
+                peer_device_id: "peer".to_string(),
+                peer_device_name: "iPhone".to_string(),
+                local_device_name: "MacBook".to_string(),
+                local_pushed_seq_watermark: Some(0),
+            },
+            &ops,
+        )
+        .expect("apply non-canonical pk_json ops");
+
+    assert_eq!(res.applied_deletes, 1);
+    assert_eq!(res.applied_upserts, 0);
+    assert!(
+        vault
+            .get_lesson(&lesson.summary.id)
+            .expect("lesson")
+            .summary
+            .tags
+            .is_empty()
+    );
+
+    let canonical_pk = format!(r#"{{"lesson_id":"{}","tag_id":"{tag_id}"}}"#, lesson.summary.id);
+    let clock = vault
+        .get_sync_row_clock("lesson_tags", &canonical_pk)
+        .expect("clock")
+        .expect("canonical clock exists");
+    assert!(clock.deleted);
+    assert_eq!(clock.hlc, "ffffffff00000002-0000-peer");
+}
