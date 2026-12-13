@@ -93,3 +93,11 @@ public struct AudioMiniPlayerBar: View {
         return .secondary
     }
 }
+
+extension View {
+    func audioMiniPlayer(_ store: AudioPlayerStore) -> some View {
+        safeAreaInset(edge: .bottom, spacing: 0) {
+            AudioMiniPlayerBar(store: store)
+        }
+    }
+}

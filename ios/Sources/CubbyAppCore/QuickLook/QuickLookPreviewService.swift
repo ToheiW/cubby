@@ -150,6 +150,21 @@ public final class QuickLookPreviewStore {
 }
 
 #if canImport(UIKit) && canImport(QuickLook)
+/// Keep Quick Look's navigation and toolbars inside the space above the mini-player.
+private struct AudioFilePreview: UIViewControllerRepresentable {
+    let controller: QLPreviewController
+    let close: () -> Void
+
+    func makeUIViewController(context: Context) -> UINavigationController {
+        controller.navigationItem.leftBarButtonItem = UIBarButtonItem(
+            systemItem: .done, primaryAction: UIAction { [close] _ in close() }
+        )
+        return UINavigationController(rootViewController: controller)
+    }
+
+    func updateUIViewController(_ navigation: UINavigationController, context: Context) {}
+}
+
 /// Presents `QLPreviewController` and error alerts from the active foreground scene's topmost
 /// `UIViewController` so Quick Look works reliably both from root tabs AND from inside open
 /// modal sheets (`LessonDetailView`, `AssetDetailView`, `PrepChecklistSheetView`,
@@ -159,9 +174,10 @@ private final class TopmostQuickLookPresenter: NSObject, QLPreviewControllerData
 {
     private var currentURL: URL?
     private weak var presentedPreviewController: QLPreviewController?
+    private weak var presentedModal: UIViewController?
     private var onDismiss: (() -> Void)?
 
-    func syncPreview(url: URL?, onDismiss: @escaping () -> Void) {
+    func syncPreview(url: URL?, audio: AudioPlayerStore?, onDismiss: @escaping () -> Void) {
         self.onDismiss = onDismiss
 
         if let url {
@@ -170,7 +186,7 @@ private final class TopmostQuickLookPresenter: NSObject, QLPreviewControllerData
             }
             currentURL = url
 
-            if let existing = presentedPreviewController, existing.presentingViewController != nil {
+            if let existing = presentedPreviewController, presentedModal?.presentingViewController != nil {
                 existing.reloadData()
                 return
             }
@@ -184,12 +200,24 @@ private final class TopmostQuickLookPresenter: NSObject, QLPreviewControllerData
             controller.dataSource = self
             controller.delegate = self
             presentedPreviewController = controller
-            presenter.present(controller, animated: true)
+            let modal: UIViewController
+            if let audio, audio.isVisible {
+                let preview = AudioFilePreview(controller: controller, close: onDismiss)
+                modal = UIHostingController(rootView: VStack(spacing: 0) {
+                    preview
+                    AudioMiniPlayerBar(store: audio)
+                })
+                // Keep the presenting SwiftUI view observing the preview binding for Done.
+                modal.modalPresentationStyle = .overFullScreen
+            } else {
+                modal = controller
+            }
+            presentedModal = modal
+            presenter.present(modal, animated: true)
         } else {
             currentURL = nil
-            if let existing = presentedPreviewController, existing.presentingViewController != nil {
-                existing.dismiss(animated: true)
-            }
+            presentedModal?.dismiss(animated: true)
+            presentedModal = nil
             presentedPreviewController = nil
         }
     }
@@ -263,7 +291,10 @@ public struct CubbyQuickLookModifier: ViewModifier {
     @State private var iosPresenter = TopmostQuickLookPresenter()
     #endif
 
-    public init(store: QuickLookPreviewStore) {
+    private let audio: AudioPlayerStore?
+
+    public init(store: QuickLookPreviewStore, audio: AudioPlayerStore? = nil) {
+        self.audio = audio
         self.store = store
     }
 
@@ -271,7 +302,7 @@ public struct CubbyQuickLookModifier: ViewModifier {
         #if canImport(UIKit) && canImport(QuickLook)
         content
             .onChange(of: store.activePreviewURL) { _, newURL in
-                iosPresenter.syncPreview(url: newURL) {
+                iosPresenter.syncPreview(url: newURL, audio: audio) { [store] in
                     store.dismiss()
                 }
             }
@@ -308,7 +339,7 @@ public struct CubbyQuickLookModifier: ViewModifier {
 }
 
 public extension View {
-    func cubbyQuickLook(store: QuickLookPreviewStore) -> some View {
-        modifier(CubbyQuickLookModifier(store: store))
+    func cubbyQuickLook(store: QuickLookPreviewStore, audio: AudioPlayerStore? = nil) -> some View {
+        modifier(CubbyQuickLookModifier(store: store, audio: audio))
     }
 }

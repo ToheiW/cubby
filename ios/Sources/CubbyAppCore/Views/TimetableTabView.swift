@@ -88,6 +88,7 @@ public struct TimetableTabView: View {
                 }
             )
             .presentationDetents([.medium, .large])
+            .audioMiniPlayer(environment.audioPlayerStore)
             .presentationDragIndicator(.visible)
         }
         .task {

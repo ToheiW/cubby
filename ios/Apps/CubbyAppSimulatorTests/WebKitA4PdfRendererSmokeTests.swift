@@ -49,8 +49,9 @@ struct WebKitA4PdfRendererSmokeTests {
             #expect(abs(bounds.height - A4PaperMetrics.heightPoints) < 1.0)
         }
 
-        // Verify extractable text across both pages.
-        let extractedText = try #require(document.string)
+        // PDFKit preserves line breaks when a heading wraps.
+        let rawText = try #require(document.string)
+        let extractedText = rawText.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         #expect(extractedText.contains("Morning Phonics Worksheet"))
         #expect(extractedText.contains("Page One"))
         #expect(extractedText.contains("Classroom Matching Activity"))

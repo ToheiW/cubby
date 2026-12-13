@@ -46,7 +46,7 @@ public struct CubbyRootView: View {
             }
         }
         .tint(CubbyTheme.emerald)
-        .cubbyQuickLook(store: environment.quickLookStore)
+        .cubbyQuickLook(store: environment.quickLookStore, audio: environment.audioPlayerStore)
         .sheet(
             isPresented: $environment.isSettingsSheetPresented,
             onDismiss: {
@@ -97,6 +97,7 @@ public struct CubbyRootView: View {
                         showsDismissButton: true
                     )
                 }
+                .audioMiniPlayer(environment.audioPlayerStore)
                 .tint(CubbyTheme.emerald)
             }
         }
@@ -118,6 +119,7 @@ public struct CubbyRootView: View {
                         showsDismissButton: true
                     )
                 }
+                .audioMiniPlayer(environment.audioPlayerStore)
                 .tint(CubbyTheme.emerald)
             }
         }
@@ -183,10 +185,8 @@ public struct CubbyRootView: View {
             .toolbar {
                 trailingSyncAndSettingsToolbar
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                AudioMiniPlayerBar(store: environment.audioPlayerStore)
-            }
         }
+        .audioMiniPlayer(environment.audioPlayerStore)
     }
 
     private var geminiTab: some View {
@@ -211,10 +211,8 @@ public struct CubbyRootView: View {
             .toolbar {
                 leadingSyncAndSettingsToolbar
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                AudioMiniPlayerBar(store: environment.audioPlayerStore)
-            }
         }
+        .audioMiniPlayer(environment.audioPlayerStore)
     }
 
     private var libraryTab: some View {
@@ -229,10 +227,8 @@ public struct CubbyRootView: View {
             .toolbar {
                 trailingSyncAndSettingsToolbar
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                AudioMiniPlayerBar(store: environment.audioPlayerStore)
-            }
         }
+        .audioMiniPlayer(environment.audioPlayerStore)
     }
 
     private var calendarTab: some View {
@@ -247,10 +243,8 @@ public struct CubbyRootView: View {
             .toolbar {
                 trailingSyncAndSettingsToolbar
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                AudioMiniPlayerBar(store: environment.audioPlayerStore)
-            }
         }
+        .audioMiniPlayer(environment.audioPlayerStore)
     }
 
     // MARK: - Persistent Top-Bar Emerald Sync Pill & Settings Trigger

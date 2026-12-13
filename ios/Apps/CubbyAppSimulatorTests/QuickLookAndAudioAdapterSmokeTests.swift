@@ -42,6 +42,52 @@ private actor PreviewProbe: ThumbnailRendererPort {
 @Suite("Simulator Real Quick Look & AVAudioSession Smoke Tests", .serialized)
 struct QuickLookAndAudioAdapterSmokeTests {
     @MainActor
+    @Test func quickLookReservesPlayerSpaceUntilAudioIsDismissed() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vault = try PrivateVaultStorage(baseDirectoryURL: root).prepareVaultDirectorySync()
+        let song = vault.appending(path: "assets/song.wav")
+        let image = vault.appending(path: "assets/cards.png")
+        try Self.makeSineWaveWAV(durationSeconds: 3).write(to: song)
+        try Self.makeOnePixelPNG().write(to: image)
+
+        let audio = AudioPlayerStore()
+        let preview = QuickLookPreviewStore()
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let previous = scene.keyWindow
+        let host = UIHostingController(rootView: Color.white.cubbyQuickLook(store: preview, audio: audio))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            audio.stop()
+            audio.stopObserving()
+            window.isHidden = true
+            previous?.makeKey()
+        }
+        host.view.layoutIfNeeded()
+        audio.play(assetId: "song", title: "Song", localFilePath: song.path, vaultURL: vault)
+        try #require(audio.isPlaying)
+        audio.pause()
+        try #require(preview.present(localFilePath: image.path, title: "Cards", vaultURL: vault))
+        try #require(await Self.waitUntil {
+            guard let modal = host.presentedViewController else { return false }
+            return !modal.isBeingPresented && modal.view.window != nil
+        })
+        let modal = try #require(host.presentedViewController)
+        let navigation = try #require(modal.children.compactMap { $0 as? UINavigationController }.first)
+        let file = try #require(navigation.topViewController as? QLPreviewController)
+        #expect(file.navigationItem.leftBarButtonItem != nil)
+        let height = navigation.view.bounds.height
+        #expect(height > 0)
+        audio.stop()
+        #expect(await Self.waitUntil { navigation.view.bounds.height >= height + 44 })
+        #expect(preview.activePreviewURL != nil)
+        preview.dismiss()
+        #expect(await Self.waitUntil { host.presentedViewController == nil })
+    }
+
+    @MainActor
     @Test func inboxAndFiledAssetRequestVisiblePreviewsAtDisplayScale() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

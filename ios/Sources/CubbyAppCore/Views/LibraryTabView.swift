@@ -46,6 +46,7 @@ public struct LibraryTabView: View {
         }
         .sheet(isPresented: $isInboxSheetPresented) {
             InboxTriageSheetView(store: store, environment: environment)
+                .audioMiniPlayer(environment.audioPlayerStore)
         }
         .task {
             if store.libraryView == nil {
@@ -894,6 +895,7 @@ public struct InboxTriageSheetView: View {
                 )
             ) { wrapper in
                 triageEditorSheet(for: wrapper.item)
+                    .audioMiniPlayer(environment.audioPlayerStore)
             }
         }
         .tint(CubbyTheme.emerald)
