@@ -696,8 +696,8 @@ public nonisolated enum GeminiMCPHost: Sendable {
         let groupId = normalizeOptionalString(
             (args["group_id"] as? String) ?? (args["groupId"] as? String)
         )
+        // Strictly honor teacher instruction from policy; never allow the model to self-authorize new Tags.
         let allowNewTags = policy.allowNewTags
-            || ((args["allow_new_tags"] as? Bool) ?? false)
 
         let pdfData: Data
         do {
@@ -780,7 +780,8 @@ public nonisolated enum GeminiMCPHost: Sendable {
             themeIds: mergedThemeIds,
             tagNames: resolvedTags,
             lessonId: targetLessonId,
-            groupId: groupId
+            groupId: groupId,
+            allowNewTags: allowNewTags
         )
 
         do {
@@ -844,7 +845,8 @@ public nonisolated enum GeminiMCPHost: Sendable {
         let filename = sanitizePDFFilename(explicitFilename: explicitFilename, fallbackTitle: rawTitle)
         let notes = (args["notes_markdown"] as? String) ?? (args["notesMarkdown"] as? String) ?? ""
         let rawTags = (args["tag_names"] as? [String]) ?? (args["tagNames"] as? [String]) ?? []
-        let allowNewTags = policy.allowNewTags || ((args["allow_new_tags"] as? Bool) ?? false)
+        // Strictly honor teacher instruction from policy; never allow the model to self-authorize new Tags.
+        let allowNewTags = policy.allowNewTags
         let resolvedTags = await resolveTagNames(rawTags, client: client, allowNewTags: allowNewTags)
         let argLessonId = normalizeOptionalString((args["lesson_id"] as? String) ?? (args["lessonId"] as? String))
 

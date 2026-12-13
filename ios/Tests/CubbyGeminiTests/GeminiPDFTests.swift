@@ -264,4 +264,93 @@ extension GeminiPDFTests {
         #expect(!FileManager.default.fileExists(atPath: v1FilePath))
         #expect(try await workspace.client.library().assets.count == 2)
     }
+
+    @Test func htmlRenderPreviewByDefaultExplicitSaveNewTagsNegationAndFailedSaveRetry() async throws {
+        let workspace = try await GeminiTestWorkspace.create(prefix: "cubby-html-and-explicit")
+        defer { workspace.cleanup() }
+
+        _ = try await workspace.client.mcpCallToolJSON(
+            name: "create_theme",
+            argumentsJSON: #"{"name":"Shapes","icon":"square","color":"blue"}"#
+        )
+        let theme = try #require(try await workspace.client.library().themes.first)
+        _ = try await workspace.client.mcpCallToolJSON(
+            name: "create_lesson",
+            argumentsJSON: """
+                {
+                  "title": "Triangle Hunt",
+                  "aims_markdown": "Find triangles in the classroom.",
+                  "theme_ids": ["\(theme.id)"],
+                  "tag_names": ["Geometry"]
+                }
+                """
+        )
+        let lesson = try #require(try await workspace.client.library().lessons.first)
+
+        let renderer = StubA4PdfRenderer()
+        renderer.stubPDFData = try worksheet()
+
+        // 1. HTML->PDF with negated save ("print without saving to the vault") -> preview-by-default (zero Assets!)
+        // Even if model passes allow_new_tags: true without teacher instruction, unknown tags are NOT created.
+        let htmlCall = GeminiFunctionCall(
+            id: "html-1",
+            name: GeminiMCPHost.renderHTMLToPDFAssetToolName,
+            argumentsJSON: #"{"title":"Triangle Hunt HTML","html":"<h1>Triangles</h1>","filename":"triangles.pdf","tag_names":["geometry","SneakyTag"],"allow_new_tags":true}"#
+        )
+        // 2. Explicit attach + explicit new tag instruction -> saves directly, attaches to source Lesson, creates new tag!
+        let explicitCall = GeminiFunctionCall(
+            id: "direct-save-1",
+            name: GeminiMCPHost.generatePDFToolName,
+            argumentsJSON: #"{"title":"Triangle Homework","brief":"Draw 3 triangles.","filename":"triangle-hw.pdf","tag_names":["geometry","TakeHome"],"lesson_id":"\#(lesson.id)"}"#
+        )
+
+        let transport = ScriptedGeminiTransport(turns: [
+            .events([.functionCall(htmlCall), .completed(finishReason: "STOP")]),
+            .events([.textDelta("Preview ready for printing."), .completed(finishReason: "STOP")]),
+            .events([.functionCall(explicitCall), .completed(finishReason: "STOP")]),
+            .events([.textDelta("Saved and attached Triangle Homework."), .completed(finishReason: "STOP")]),
+        ])
+        transport.pdfResponse = try worksheet()
+
+        let store = GeminiStore(
+            client: workspace.client,
+            transport: transport,
+            keychain: InMemoryGeminiKeychainStore(initialAPIKey: "test"),
+            pdfRenderer: renderer,
+            chatDatabase: workspace.chatDatabase
+        )
+        await store.load()
+        #expect(await store.openContextualDraft(lessonId: lesson.id, slot: nil))
+        store.draftText = "Render an HTML worksheet to print without saving to the vault"
+        await store.sendDraft()
+
+        #expect(renderer.renderedHTMLDocuments.count == 1)
+        #expect(try await workspace.client.library().assets.isEmpty)
+        let firstReply = try #require(store.messages.last(where: { $0.role == .model }))
+        let htmlMaterialId = try #require(firstReply.previewMaterialIds.first)
+
+        // Failed attach (bad lesson ID) leaves preview intact for retry!
+        await #expect(throws: GeminiPreviewError.self) {
+            _ = try await store.attachPreviewToLesson(materialId: htmlMaterialId, lessonId: "nonexistent-lesson-id")
+        }
+        let stillIntact = try #require(store.previewMaterial(id: htmlMaterialId))
+        #expect(stillIntact.displayedVersion?.savedAssetId == nil)
+        #expect(try await workspace.client.library().assets.isEmpty)
+
+        // Retry save succeeds cleanly with exact rendered bytes and drops SneakyTag!
+        let retriedSave = try await store.savePreviewToVault(materialId: htmlMaterialId)
+        #expect(retriedSave.tags.map(\.name) == ["Geometry"])
+        let retriedPath = try #require(retriedSave.localFilePath)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: retriedPath)) == renderer.stubPDFData)
+
+        // Explicit attach + explicit new tag instruction creates Asset directly with TakeHome tag & inherited Theme!
+        store.draftText = "Make Triangle Homework, attach it to this lesson, and create a new tag TakeHome"
+        await store.sendDraft()
+        let library = try await workspace.client.library()
+        let hw = try #require(library.assets.first(where: { $0.title == "Triangle Homework" }))
+        #expect(hw.lessonIds.contains(lesson.id))
+        #expect(hw.themeIds.contains(theme.id))
+        #expect(hw.tags.map(\.name).contains("TakeHome"))
+        #expect(hw.tags.map(\.name).contains("Geometry"))
+    }
 }

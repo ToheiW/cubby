@@ -590,4 +590,92 @@ struct ContextAwarePlanningTests {
         // Still zero Assets after cancelled/unresolved destination!
         #expect(try await workspace.client.library().assets.isEmpty)
     }
+
+    @Test func `late response from cancelled first request never clobbers newer draft or thread, and newly missing Lesson at Send preserves draft`() async throws {
+        let workspace = try await GeminiTestWorkspace.create(prefix: "cubby-late-response")
+        defer { workspace.cleanup() }
+
+        let (firstStream, firstReply) = AsyncThrowingStream<GeminiStreamEvent, Error>.makeStream()
+        let transport = ScriptedGeminiTransport(turns: [
+            .controlled(firstStream),
+            .events([.textDelta("Second reply wins"), .completed(finishReason: "STOP")]),
+        ])
+
+        let store = GeminiStore(
+            client: workspace.client,
+            transport: transport,
+            keychain: InMemoryGeminiKeychainStore(initialAPIKey: "AIza-test"),
+            pdfRenderer: StubA4PdfRenderer(),
+            chatDatabase: workspace.chatDatabase
+        )
+        await store.load()
+        store.setPresentationMode(.hidden)
+
+        // Start delayed first request
+        store.draftText = "First delayed request"
+        let firstTask = Task { @MainActor in
+            await store.sendDraft()
+        }
+        for _ in 0..<200 where transport.recordedRequests.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        // Cancel first request, start a new chat, type & send a second request, then type a newer draft
+        store.cancelCurrentTurn()
+        #expect(await store.openGeneralDraft())
+        store.draftText = "Second fresh request"
+        await store.sendDraft()
+        let secondThreadId = try #require(store.activeThreadId)
+        store.draftText = "Newer follow-up draft"
+
+        // Now let the late first response arrive!
+        firstReply.yield(.textDelta("Late stale response"))
+        firstReply.yield(.completed(finishReason: "STOP"))
+        firstReply.finish()
+        await firstTask.value
+
+        // Newer draft, thread, and messages MUST remain untouched!
+        #expect(store.activeThreadId == secondThreadId)
+        #expect(store.draftText == "Newer follow-up draft")
+        #expect(store.messages.last?.text == "Second reply wins")
+        #expect(store.activeBanner?.identity.threadId == secondThreadId)
+
+        // Verify newly unavailable selected file at Send time pauses, restores draft, and does not send!
+        _ = try await workspace.client.mcpCallToolJSON(
+            name: "create_lesson",
+            argumentsJSON: #"{"title":"Water Play","aims_markdown":"Pour and measure."}"#
+        )
+        let lesson = try #require(try await workspace.client.library().lessons.first)
+        let pdfBytes = try makeA4PDF(marker: "ephemeral")
+        let asset = try await workspace.client.saveGeneratedPdfAsset(
+            SaveGeneratedPdfAssetInput(
+                filename: "water-sheet.pdf",
+                pdfBytes: pdfBytes,
+                title: "Water Sheet",
+                notesMarkdown: "",
+                themeIds: [],
+                tagNames: [],
+                lessonId: lesson.id,
+                groupId: nil
+            )
+        )
+
+        #expect(await store.openContextualDraft(lessonId: lesson.id, slot: nil))
+        store.toggleContextAssetSelection(asset.id)
+        store.draftText = "Adapt this water sheet"
+        #expect(store.unavailableSourceNotice == nil)
+
+        // Delete the file on disk right before Send
+        if let localPath = asset.localFilePath {
+            try FileManager.default.removeItem(atPath: localPath)
+        }
+        let requestsBefore = transport.recordedRequests.count
+        await store.sendDraft()
+
+        // Must pause without sending, preserve typed draft, and explain what became unavailable!
+        #expect(transport.recordedRequests.count == requestsBefore)
+        #expect(store.draftText == "Adapt this water sheet")
+        #expect(store.unavailableSourceNotice?.contains("Water Sheet") == true)
+        #expect(store.turnState == .idle)
+    }
 }

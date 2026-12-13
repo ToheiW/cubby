@@ -12,7 +12,20 @@ public nonisolated enum GeminiPromptPolicy: Sendable {
     ) -> GeminiToolExecutionPolicy {
         let lower = prompt.lowercased()
 
-        let explicitAttach = matchesAny(
+        let negatedAttach = matchesAny(
+            lower,
+            patterns: [
+                #"\b(?:don't|do\s+not|without|never|not|no\s+need\s+to)\s+(?:automatically\s+)?(?:attach|attaching|link|linking)\b"#,
+            ]
+        )
+        let negatedSave = matchesAny(
+            lower,
+            patterns: [
+                #"\b(?:don't|do\s+not|without|never|not|no\s+need\s+to)\s+(?:automatically\s+)?(?:save|saving)\b"#,
+            ]
+        )
+
+        let explicitAttach = !negatedAttach && matchesAny(
             lower,
             patterns: [
                 #"\battach\b"#,
@@ -20,21 +33,27 @@ public nonisolated enum GeminiPromptPolicy: Sendable {
             ]
         )
 
-        let explicitSave = explicitAttach || matchesAny(
+        let explicitSave = explicitAttach || (!negatedSave && matchesAny(
             lower,
             patterns: [
-                #"\bsave\b[^.!?\n]{0,60}\bto\s+(?:my\s+|the\s+)?(?:vault|library)\b"#,
+                #"\bsave\b[^.!?\n]{0,60}\bto\s+(?:my\s+|the\s+)?(?:vault|library|cubby)\b"#,
                 #"\bsave\b[^.!?\n]{0,60}\bas\s+an?\s+asset\b"#,
+                #"\bsave\s+(?:this|the|my)\s+(?:worksheet|flashcards|homework|handout|sheet|pdf|file|material)\b"#,
                 #"\bsave\s+directly\b"#,
             ]
-        )
+        ))
 
-        let allowNewTags = matchesAny(
+        let negatedNewTags = matchesAny(
             lower,
             patterns: [
-                #"\bcreate\s+(?:a\s+|the\s+)?new\s+tags?\b"#,
-                #"\badd\s+(?:a\s+|the\s+)?new\s+tags?\b"#,
-                #"\bmake\s+(?:a\s+|the\s+)?new\s+tags?\b"#,
+                #"\b(?:don't|do\s+not|without|never|not)\s+(?:create|creating|add|adding|make|making)\s+(?:a\s+|any\s+)?new\s+tags?\b"#,
+            ]
+        )
+        let allowNewTags = !negatedNewTags && matchesAny(
+            lower,
+            patterns: [
+                #"\b(?:create|add|make)\s+(?:a\s+|the\s+)?(?:new\s+)?tags?\b"#,
+                #"\bwith\s+(?:a\s+|the\s+)?new\s+tags?\b"#,
             ]
         )
 

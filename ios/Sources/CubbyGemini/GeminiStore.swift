@@ -63,6 +63,9 @@ public final class GeminiStore {
         didSet {
             restoredDraft = false
             if !isRestoringScopedDraft {
+                if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    activeShortcut = nil
+                }
                 scheduleScopedDraftSave()
             }
         }
@@ -117,6 +120,13 @@ public final class GeminiStore {
 
     public func setPresentationMode(_ mode: GeminiPresentationMode) {
         presentationMode = mode
+        if mode != .hidden,
+            let banner = activeBanner,
+            case .resultReady = banner.kind,
+            banner.identity.threadId == activeThreadId
+        {
+            activeBanner = nil
+        }
     }
 
     var audience: GeminiAudience {
@@ -192,14 +202,14 @@ public final class GeminiStore {
     private let maxToolRounds: Int
 
     private var cachedCatalog: GeminiMCPCatalog?
-    private var activeTask: Task<Void, Never>?
+    var activeTask: Task<Void, Never>?
     var pausedContext: PausedToolBatchContext?
     var retryableLoopContext: RetryableLoopContext?
     private var lastRetryAttachments: [ComposerImageAttachment] = []
 
     /// Monotonic generation counters guarding async turn teardown and thread loads against
     /// out-of-order completion or cancelled-task clobbering.
-    private var turnGeneration: UInt64 = 0
+    var turnGeneration: UInt64 = 0
     var threadSelectionGeneration: UInt64 = 0
 
     public init(
@@ -741,12 +751,12 @@ public final class GeminiStore {
 
     // MARK: - Turn Generation Helpers
 
-    private func advanceTurnGeneration() -> UInt64 {
+    func advanceTurnGeneration() -> UInt64 {
         turnGeneration &+= 1
         return turnGeneration
     }
 
-    private func isCurrentTurn(_ generation: UInt64) -> Bool {
+    func isCurrentTurn(_ generation: UInt64) -> Bool {
         generation == turnGeneration
     }
 
@@ -804,6 +814,7 @@ public final class GeminiStore {
             case .lesson(let lessonId, let slotOrigin) = currentScope,
             !isContextRemoved
         {
+            let previousUnavailableNotice = unavailableSourceNotice
             let assembly = await PlanningContextAssembler.assemble(
                 client: client,
                 vaultId: resolvedVaultId,
@@ -833,6 +844,16 @@ public final class GeminiStore {
                 }
             } else {
                 planningContext = nil
+            }
+
+            // If a Lesson, Slot, or selected file became newly unavailable right at Send time,
+            // pause before sending so the teacher sees what can no longer be included with their
+            // draft preserved intact (never substituting another Slot or file).
+            if let newNotice = unavailableSourceNotice, newNotice != previousUnavailableNotice {
+                restorePendingDraft()
+                activeRequestId = nil
+                turnState = .idle
+                return
             }
         }
 
