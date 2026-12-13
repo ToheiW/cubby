@@ -5,6 +5,10 @@ import UniformTypeIdentifiers
 
 actor ThumbnailCache {
     static let shared = ThumbnailCache(directory: URL.cachesDirectory.appending(path: "CubbyThumbnails"))
+    // Keep filesystem calls and ImageIO encoding/decoding on a dedicated GCD queue.
+    private nonisolated let queue = DispatchSerialQueue(label: "com.cubby.lessonvault.thumbnails", qos: .userInitiated)
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
     private let directory: URL
     private let budget = 100_000_000
 
@@ -25,13 +29,19 @@ actor ThumbnailCache {
         self.directory = directory
     }
 
-    nonisolated static func key(for url: URL, pixelSize: CGSize) throws -> String {
+    func source(for request: ThumbnailRequest) throws -> (url: URL, key: String) {
+        try Task.checkCancellation()
+        let url = try QuickLookPreviewService.validateAndResolveFileURL(
+            localFilePath: request.path, vaultURL: request.vaultURL
+        )
+        let pixelSize = request.pixelSize
         let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
         guard let bytes = values.fileSize, let modified = values.contentModificationDate else {
             throw CocoaError(.fileReadUnknown)
         }
         let version = "\(modified.timeIntervalSinceReferenceDate.bitPattern)-\(bytes)-\(pixelSize.width)x\(pixelSize.height)"
-        return SHA256.hash(data: Data("\(version):\(url.path)".utf8)).map { String(format: "%02x", $0) }.joined()
+        let key = SHA256.hash(data: Data("\(version):\(url.path)".utf8)).map { String(format: "%02x", $0) }.joined()
+        return (url, key)
     }
 
     enum Hit {

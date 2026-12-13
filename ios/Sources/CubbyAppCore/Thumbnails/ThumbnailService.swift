@@ -19,7 +19,7 @@ actor ThumbnailService {
     private var pending: [ThumbnailRequest] = []
     private var active = 0
 
-    init(renderer: any ThumbnailRendererPort, cache: ThumbnailCache = .shared) {
+    init(renderer: any ThumbnailRendererPort, cache: ThumbnailCache) {
         self.renderer = renderer
         self.cache = cache
     }
@@ -70,23 +70,23 @@ actor ThumbnailService {
         }
     }
 
-    @concurrent
     private func load(_ request: ThumbnailRequest) async throws -> CGImage? {
-        try Task.checkCancellation()
-        let url = try QuickLookPreviewService.validateAndResolveFileURL(
-            localFilePath: request.path, vaultURL: request.vaultURL
-        )
-        try Task.checkCancellation()
-        let key = try ThumbnailCache.key(for: url, pixelSize: request.pixelSize)
-        switch await cache.lookup(key) {
-        case .content(let image): return image
-        case .unavailable: return nil
-        case nil: break
+        // A sync can replace or remove the file during an OS render or disk read.
+        // Retry a changed version once, then leave a continuously changing file uncached.
+        for _ in 0..<2 {
+            let source = try await cache.source(for: request)
+            let image: CGImage?
+            switch await cache.lookup(source.key) {
+            case .content(let cached): image = cached
+            case .unavailable: image = nil
+            case nil:
+                try Task.checkCancellation()
+                image = try await renderer.renderWithOfficeFallback(url: source.url, pixelSize: request.pixelSize)
+                guard try await cache.source(for: request).key == source.key else { continue }
+                try? await cache.store(image, for: source.key)
+            }
+            if try await cache.source(for: request).key == source.key { return image }
         }
-        try Task.checkCancellation()
-        let image = try await renderer.renderWithOfficeFallback(url: url, pixelSize: request.pixelSize)
-        try Task.checkCancellation()
-        try? await cache.store(image, for: key)
-        return image
+        return nil
     }
 }

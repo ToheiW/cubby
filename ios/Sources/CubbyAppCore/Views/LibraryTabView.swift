@@ -240,8 +240,14 @@ public struct LibraryTabView: View {
     }
 
     private func libraryAssetRow(_ asset: MobileAssetSummary) -> some View {
-        HStack(spacing: 10) {
-            if let path = asset.localFilePath, !asset.isMissing, asset.kind != .audio {
+        let themeName = asset.themeIds.first.flatMap { store.themeName(for: $0) }
+        let kind = CubbyTheme.kindLabel(for: asset.kind)
+        let metadata = [
+            asset.isMissing ? "Missing file" : nil, kind,
+            asset.alreadyMade ? "Already Made" : nil, themeName
+        ].compactMap { $0 }.joined(separator: ", ")
+        return HStack(spacing: 10) {
+            if let path = asset.thumbnailPath {
                 Button {
                     environment.openAssetQuickAction(asset)
                 } label: {
@@ -277,7 +283,7 @@ public struct LibraryTabView: View {
                         }
 
                         HStack(spacing: 6) {
-                            Text(CubbyTheme.kindLabel(for: asset.kind))
+                            Text(kind)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             if asset.alreadyMade {
@@ -285,9 +291,7 @@ public struct LibraryTabView: View {
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(CubbyTheme.emerald)
                             }
-                            if let themeId = asset.themeIds.first,
-                               let themeName = store.themeName(for: themeId)
-                            {
+                            if let themeName {
                                 Text("· \(themeName)")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -302,7 +306,7 @@ public struct LibraryTabView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Open details for \(asset.title)")
-            .accessibilityValue(asset.isMissing ? "Missing file" : CubbyTheme.kindLabel(for: asset.kind))
+            .accessibilityValue(metadata)
 
             if asset.kind == .audio, !asset.isMissing, asset.localFilePath != nil {
                 let isPlaying = environment.audioPlayerStore.isPlaying(assetId: asset.id)

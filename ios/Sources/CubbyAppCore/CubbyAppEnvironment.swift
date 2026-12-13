@@ -88,6 +88,7 @@ public final class CubbyAppEnvironment {
         pdfRenderer: any PdfRendererPort = WebKitA4PdfRenderer(),
         audioPlayback: any AudioPlaybackPort = AVAudioPlaybackAdapter(),
         thumbnailRenderer: any ThumbnailRendererPort = NativeThumbnailRenderer(),
+        thumbnailCacheDirectory: URL? = nil,
         printPort: (any MobilePrintPort)? = nil,
         todayOverride: String? = nil
     ) {
@@ -110,7 +111,9 @@ public final class CubbyAppEnvironment {
         self.officePdfCacheStore = OfficePdfCacheStore(storage: vaultStorage)
         self.audioPlayerStore = AudioPlayerStore(adapter: audioPlayback)
         self.quickLookStore = QuickLookPreviewStore()
-        self.thumbnailService = ThumbnailService(renderer: thumbnailRenderer)
+        self.thumbnailService = ThumbnailService(
+            renderer: thumbnailRenderer, cache: thumbnailCacheDirectory.map { ThumbnailCache(directory: $0) } ?? .shared
+        )
         self.printersSettingsStore = PrintersSettingsStore(port: initialPort)
         self.todayOverride = todayOverride
     }

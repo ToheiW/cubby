@@ -1,5 +1,12 @@
+import CubbyClient
 import SwiftUI
 import UniformTypeIdentifiers
+
+extension MobileAssetSummary {
+    var thumbnailPath: String? {
+        isMissing || kind == .audio ? nil : localFilePath
+    }
+}
 
 @Observable
 final class ThumbnailPresentation {
@@ -109,7 +116,7 @@ struct FileThumbnail: View {
         .overlay(shape.strokeBorder(.secondary.opacity(0.35), lineWidth: 0.75))
         .contentShape(Rectangle())
         .accessibilityHidden(true)
-        .onGeometryChange(for: Bool.self) { proxy in
+        .onGeometryChange(for: Bool.self) { [bounds] proxy in
             Self.isVisible(frame: proxy.frame(in: .global), viewport: bounds)
         } action: { visible = $0 }
         .task(id: load) {

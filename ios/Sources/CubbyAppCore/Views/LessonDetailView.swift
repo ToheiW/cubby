@@ -179,7 +179,7 @@ public struct LessonDetailView: View {
     }
 
     private func assetActionRow(asset: MobileAssetSummary) -> some View {
-        let previewPath = asset.isMissing || asset.kind == .audio ? nil : asset.localFilePath
+        let previewPath = asset.thumbnailPath
         return HStack(spacing: 10) {
             Button {
                 environment.openAssetQuickAction(asset)

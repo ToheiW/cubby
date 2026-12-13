@@ -27,7 +27,7 @@ struct CoverTests {
             vaultStorage: PrivateVaultStorage(baseDirectoryURL: directory.url),
             keychainStore: StubOperateKeychainStore(apiKey: nil),
             shareStagingStore: nil, peerDiscovery: StubOperatePeerDiscovery(),
-            thumbnailRenderer: renderer
+            thumbnailRenderer: renderer, thumbnailCacheDirectory: directory.url.appending(path: "cache")
         )
         defer { environment.stopObservingShareStaging() }
         await environment.bootstrapIfNeeded()

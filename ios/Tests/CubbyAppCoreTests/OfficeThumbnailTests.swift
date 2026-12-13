@@ -28,6 +28,12 @@ private actor OfficeRenderer: ThumbnailRendererPort {
     }
 }
 
+private extension OperateTestTempDir {
+    func thumbnailService(_ renderer: any ThumbnailRendererPort) -> ThumbnailService {
+        ThumbnailService(renderer: renderer, cache: ThumbnailCache(directory: url.appending(path: "cache")))
+    }
+}
+
 struct OfficeThumbnailTests {
     // Python zipfile, DEFLATE, one docProps/thumbnail.png (32 × 16 grayscale).
     private let package = Data(base64Encoded: """
@@ -45,7 +51,7 @@ struct OfficeThumbnailTests {
         try package.write(to: file)
         let renderer = OfficeRenderer()
         let request = ThumbnailRequest(path: file.path, vaultURL: directory.url, pixelSize: CGSize(width: 16, height: 16))
-        let image = try await ThumbnailService(renderer: renderer).thumbnail(for: request)
+        let image = try await directory.thumbnailService(renderer).thumbnail(for: request)
         #expect(await renderer.files == [file.resolvingSymlinksInPath()])
         #expect(image?.width == 16)
         #expect(image?.height == 8)
@@ -55,7 +61,7 @@ struct OfficeThumbnailTests {
         let directory = try OperateTestTempDir()
         defer { directory.cleanup() }
         let renderer = OfficeRenderer()
-        let service = ThumbnailService(renderer: renderer)
+        let service = directory.thumbnailService(renderer)
         let preview = QuickLookPreviewStore()
         var encrypted = package
         let central = try #require(package.range(of: Data([0x50, 0x4b, 0x01, 0x02]))).lowerBound
@@ -96,7 +102,7 @@ struct OfficeThumbnailTests {
             """, options: .ignoreUnknownCharacters))
         try stored.write(to: file)
         let request = ThumbnailRequest(path: file.path, vaultURL: directory.url, pixelSize: CGSize(width: 32, height: 32))
-        let image = try await ThumbnailService(renderer: OfficeRenderer()).thumbnail(for: request)
+        let image = try await directory.thumbnailService(OfficeRenderer()).thumbnail(for: request)
         #expect(image?.width == 32)
     }
 
@@ -106,14 +112,14 @@ struct OfficeThumbnailTests {
         let file = directory.url.appendingPathComponent("worksheet.docx")
         try package.write(to: file)
         let request = ThumbnailRequest(path: file.path, vaultURL: directory.url, pixelSize: CGSize(width: 32, height: 32))
-        let cancelled = ThumbnailService(renderer: OfficeRenderer(.cancellation))
+        let cancelled = directory.thumbnailService(OfficeRenderer(.cancellation))
         await #expect(throws: CancellationError.self) { try await cancelled.thumbnail(for: request) }
-        let failed = ThumbnailService(renderer: OfficeRenderer(.error))
+        let failed = directory.thumbnailService(OfficeRenderer(.error))
         #expect(try await failed.thumbnail(for: request)?.width == 32)
         let nativeFile = directory.url.appendingPathComponent("native.docx")
         try package.write(to: nativeFile)
         let nativeRequest = ThumbnailRequest(path: nativeFile.path, vaultURL: directory.url, pixelSize: request.pixelSize)
-        let native = ThumbnailService(renderer: OfficeRenderer(.content))
+        let native = directory.thumbnailService(OfficeRenderer(.content))
         #expect(try await native.thumbnail(for: nativeRequest)?.width == 4)
     }
 
@@ -128,6 +134,8 @@ struct OfficeThumbnailTests {
         try package.write(to: outside)
         let renderer = OfficeRenderer(.replaceWithLink(outside))
         let request = ThumbnailRequest(path: file.path, vaultURL: root, pixelSize: CGSize(width: 32, height: 32))
-        #expect(try await ThumbnailService(renderer: renderer).thumbnail(for: request) == nil)
+        await #expect(throws: QuickLookPreviewError.self) {
+            try await directory.thumbnailService(renderer).thumbnail(for: request)
+        }
     }
 }

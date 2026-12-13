@@ -23,13 +23,14 @@ private actor DelayedRenderer: ThumbnailRendererPort {
     func render(url: URL, pixelSize: CGSize) async throws -> CGImage? {
         files.append(url)
         if url.lastPathComponent.hasPrefix("slow") {
+            let rendition = files.count
             if !finished {
                 await withCheckedContinuation { continuation in
                     pending.append(continuation)
                     peak = max(peak, pending.count)
                 }
             }
-            return CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
+            return CGContext(data: nil, width: rendition, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
                              space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)?.makeImage()
         }
         return nil
@@ -57,6 +58,30 @@ private func worksheet(_ name: String, in directory: OperateTestTempDir) throws 
 }
 
 struct ThumbnailTests {
+    @Test(arguments: [true, false])
+    func changedSourceDuringRenderingNeverDeliversStaleContent(removed: Bool) async throws {
+        let directory = try OperateTestTempDir()
+        defer { directory.cleanup() }
+        let renderer = DelayedRenderer()
+        let service = ThumbnailService(renderer: renderer, cache: ThumbnailCache(directory: directory.url.appending(path: "cache")))
+        let request = try worksheet("slow.pdf", in: directory)
+        let pending = Task { try await service.thumbnail(for: request) }
+        try await renderer.waitForStarts(1)
+        let url = URL(fileURLWithPath: request.path)
+        if removed {
+            try FileManager.default.removeItem(at: url)
+        } else {
+            try Data([2, 3]).write(to: url, options: .atomic)
+        }
+        await renderer.finish()
+        if removed {
+            await #expect(throws: QuickLookPreviewError.self) { try await pending.value }
+        } else {
+            #expect(try await pending.value?.width == 2)
+            #expect(await renderer.files.count == 2)
+        }
+    }
+
     @Test func lateThumbnailCannotReplaceRecycledRowsBadge() async throws {
         let directory = try OperateTestTempDir()
         defer { directory.cleanup() }
@@ -82,7 +107,7 @@ struct ThumbnailTests {
             keychainStore: StubOperateKeychainStore(apiKey: nil),
             shareStagingStore: nil,
             peerDiscovery: StubOperatePeerDiscovery(),
-            thumbnailRenderer: renderer
+            thumbnailRenderer: renderer, thumbnailCacheDirectory: directory.url.appending(path: "cache")
         )
         defer { environment.stopObservingShareStaging() }
         await environment.bootstrapIfNeeded()

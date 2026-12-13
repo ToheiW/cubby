@@ -11,8 +11,26 @@ private actor PreviewProbe: ThumbnailRendererPort {
     private(set) var requested = Set<String>()
     private(set) var sizes: [String: CGSize] = [:]
     private(set) var rendered = false
+    private var active = 0
+
+    func settledRequests(including path: String) async throws -> Set<String> {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while ContinuousClock.now < deadline {
+            if active == 0 && requested.contains(path) {
+                let snapshot = requested
+                try await Task.sleep(for: .milliseconds(500))
+                if active == 0 && requested == snapshot { return requested }
+            } else {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        try #require(active == 0 && requested.contains(path))
+        return requested
+    }
 
     func render(url: URL, pixelSize: CGSize) async throws -> CGImage? {
+        active += 1
+        defer { active -= 1 }
         sizes[url.lastPathComponent] = pixelSize
         requested.insert(url.path)
         let image = try await NativeThumbnailRenderer().render(url: url, pixelSize: pixelSize)
@@ -21,7 +39,7 @@ private actor PreviewProbe: ThumbnailRendererPort {
     }
 }
 
-@Suite("Simulator Real Quick Look & AVAudioSession Smoke Tests")
+@Suite("Simulator Real Quick Look & AVAudioSession Smoke Tests", .serialized)
 struct QuickLookAndAudioAdapterSmokeTests {
     @MainActor
     @Test func inboxAndFiledAssetRequestVisiblePreviewsAtDisplayScale() async throws {
@@ -30,7 +48,7 @@ struct QuickLookAndAudioAdapterSmokeTests {
         let probe = PreviewProbe()
         let environment = CubbyAppEnvironment(
             vaultStorage: PrivateVaultStorage(baseDirectoryURL: root),
-            shareStagingStore: nil, thumbnailRenderer: probe
+            shareStagingStore: nil, thumbnailRenderer: probe, thumbnailCacheDirectory: root.appending(path: "cache")
         )
         defer { environment.stopObservingShareStaging() }
         await environment.bootstrapIfNeeded()
@@ -83,7 +101,7 @@ struct QuickLookAndAudioAdapterSmokeTests {
         let probe = PreviewProbe()
         let environment = CubbyAppEnvironment(
             vaultStorage: PrivateVaultStorage(baseDirectoryURL: root),
-            shareStagingStore: nil, thumbnailRenderer: probe
+            shareStagingStore: nil, thumbnailRenderer: probe, thumbnailCacheDirectory: root.appending(path: "cache")
         )
         defer { environment.stopObservingShareStaging() }
         await environment.bootstrapIfNeeded()
@@ -108,22 +126,34 @@ struct QuickLookAndAudioAdapterSmokeTests {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         let previous = scene.keyWindow
+        var scroll: ScrollViewProxy?
         window.rootViewController = UIHostingController(rootView: NavigationStack {
-            LibraryTabView(store: library, environment: environment)
+            ScrollViewReader { proxy in
+                LibraryTabView(store: library, environment: environment)
+                    .onAppear { scroll = proxy }
+            }
         })
         window.makeKeyAndVisible()
         defer {
             window.isHidden = true
             previous?.makeKey()
         }
-        let deadline = ContinuousClock.now + .seconds(10)
-        while await !probe.rendered && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(100))
+        let rows = library.standaloneAssets
+        let paths = try rows.map { asset in
+            URL(fileURLWithPath: try #require(asset.localFilePath)).resolvingSymlinksInPath().path
         }
+        let first = try await probe.settledRequests(including: paths[0])
         #expect(await probe.rendered)
-        let requested = await probe.requested
-        #expect(!requested.isEmpty)
-        #expect(requested.count < library.standaloneAssets.count)
+        #expect(first == Set(paths.prefix(first.count)))
+        #expect(first.count <= Int(ceil(window.bounds.height / 72)) + 1)
+
+        let proxy = try #require(scroll)
+        proxy.scrollTo(rows[23].id, anchor: .bottom)
+        let afterScroll = try await probe.settledRequests(including: paths[23])
+        let additional = afterScroll.subtracting(first)
+        #expect(!additional.isEmpty)
+        #expect(additional == Set(paths.suffix(additional.count)))
+        #expect(afterScroll.count < rows.count)
     }
 
     @Test func `real Quick Look URL staging from private Application Support preserves all file extensions and rejects escapes`() throws {
