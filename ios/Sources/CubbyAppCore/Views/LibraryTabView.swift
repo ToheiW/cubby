@@ -31,7 +31,7 @@ public struct LibraryTabView: View {
         #if os(iOS)
         .listStyle(.insetGrouped)
         #endif
-        .coordinateSpace(name: FileThumbnail.viewport)
+        .thumbnailViewport()
         .navigationTitle("Library")
         .searchable(
             text: $store.searchQuery,

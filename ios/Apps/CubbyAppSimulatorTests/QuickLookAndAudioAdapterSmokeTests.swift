@@ -3,11 +3,74 @@ import CubbyAppCore
 import CubbyClient
 import Foundation
 import QuickLook
+import SwiftUI
 import Testing
 import UIKit
 
+private actor PreviewProbe: ThumbnailRendererPort {
+    private(set) var requested = Set<String>()
+    private(set) var rendered = false
+
+    func render(url: URL, pixelSize: CGSize) async throws -> CGImage? {
+        requested.insert(url.path)
+        let image = try await NativeThumbnailRenderer().render(url: url, pixelSize: pixelSize)
+        if image != nil { rendered = true }
+        return image
+    }
+}
+
 @Suite("Simulator Real Quick Look & AVAudioSession Smoke Tests")
 struct QuickLookAndAudioAdapterSmokeTests {
+    @MainActor
+    @Test func visibleLibraryRowsRenderNativePDFsWithoutLoadingTheEntireList() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let probe = PreviewProbe()
+        let environment = CubbyAppEnvironment(
+            vaultStorage: PrivateVaultStorage(baseDirectoryURL: root),
+            shareStagingStore: nil, thumbnailRenderer: probe
+        )
+        defer { environment.stopObservingShareStaging() }
+        await environment.bootstrapIfNeeded()
+        let client = try #require(environment.client)
+        let library = try #require(environment.libraryStore)
+        for index in 0..<24 {
+            let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 200, height: 300))
+            let title = "Worksheet \(index)"
+            let data = renderer.pdfData { context in
+                context.beginPage()
+                (title as NSString).draw(at: CGPoint(x: 10, y: 20), withAttributes: nil)
+            }
+            try #require(!data.isEmpty)
+            _ = try await client.saveGeneratedPdfAsset(SaveGeneratedPdfAssetInput(
+                filename: "sheet-\(index).pdf", pdfBytes: data, title: title,
+                notesMarkdown: "", themeIds: [], tagNames: [], lessonId: nil, groupId: nil
+            ))
+        }
+        await library.load()
+        try #require(library.standaloneAssets.count == 24)
+        #expect(await probe.requested.isEmpty)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let previous = scene.keyWindow
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            LibraryTabView(store: library, environment: environment)
+        })
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            previous?.makeKey()
+        }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await !probe.rendered && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(await probe.rendered)
+        let requested = await probe.requested
+        #expect(!requested.isEmpty)
+        #expect(requested.count < library.standaloneAssets.count)
+    }
+
     @Test func `real Quick Look URL staging from private Application Support preserves all file extensions and rejects escapes`() throws {
         let tempBase = FileManager.default.temporaryDirectory
             .appendingPathComponent("cubby-sim-ql-\(UUID().uuidString)", isDirectory: true)
