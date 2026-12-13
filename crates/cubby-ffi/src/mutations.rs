@@ -445,15 +445,53 @@ pub fn save_generated_pdf_asset(
         });
     }
 
+    let resolved_tag_names = if input.allow_new_tags {
+        input.tag_names
+    } else {
+        vault.resolve_existing_tag_names(&input.tag_names)?
+    };
+
     let asset = vault.create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
         filename: pdf_filename,
         bytes: input.pdf_bytes,
         title: input.title,
         notes_markdown: input.notes_markdown,
         theme_ids: input.theme_ids,
-        tag_names: input.tag_names,
+        tag_names: resolved_tag_names,
         lesson_id: input.lesson_id,
         group_id: input.group_id,
     })?;
     Ok(map_asset(vault, asset))
+}
+
+/// Links an existing Vault **Asset** to a **Lesson** without creating a duplicate, optionally
+/// unioning the **Lesson**'s **Themes** onto the **Asset** (when ungrouped per `ADR-0006`) while
+/// preserving all existing metadata (title, notes, Tags, existing Themes, print defaults, prep
+/// config, and other Lesson links).
+pub fn link_asset_to_lesson(
+    vault: &mut Vault,
+    asset_id: String,
+    lesson_id: String,
+    inherit_lesson_themes: bool,
+) -> Result<MobileAssetSummary, CubbyFfiError> {
+    let trimmed_asset = asset_id.trim();
+    if trimmed_asset.is_empty() {
+        return Err(CubbyFfiError::Validation {
+            message: "Asset ID cannot be empty".to_string(),
+        });
+    }
+    let trimmed_lesson = lesson_id.trim();
+    if trimmed_lesson.is_empty() {
+        return Err(CubbyFfiError::Validation {
+            message: "Lesson ID cannot be empty".to_string(),
+        });
+    }
+
+    let _ = vault.link_assets_to_lesson_with_theme_inheritance(
+        trimmed_lesson,
+        &[trimmed_asset.to_string()],
+        inherit_lesson_themes,
+    )?;
+    let updated = vault.get_asset(trimmed_asset)?;
+    Ok(map_asset(vault, updated))
 }

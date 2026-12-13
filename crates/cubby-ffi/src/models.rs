@@ -619,6 +619,8 @@ pub struct SaveGeneratedPdfAssetInput {
     pub tag_names: Vec<String>,
     pub lesson_id: Option<String>,
     pub group_id: Option<String>,
+    #[uniffi(default = false)]
+    pub allow_new_tags: bool,
 }
 
 // ---------------------------------------------------------------------------

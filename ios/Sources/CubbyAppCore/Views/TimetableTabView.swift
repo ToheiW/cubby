@@ -375,11 +375,21 @@ public struct TimetableTabView: View {
         VStack(alignment: .leading, spacing: 16) {
             if live {
                 ForEach(day.current) { period in
-                    CurrentSlotCard(period: period, minute: minute, environment: environment,
-                                    open: handlePlacedItemPrimaryTap)
+                    CurrentSlotCard(
+                        period: period,
+                        minute: minute,
+                        environment: environment,
+                        open: { item in
+                            handlePlacedItemPrimaryTap(item, slot: period.slot, today: today)
+                        }
+                    )
                 }
                 if let next = day.next {
-                    nextSlot(next.slot, startsIn: day.current.isEmpty ? next.start - minute : nil)
+                    nextSlot(
+                        next.slot,
+                        today: today,
+                        startsIn: day.current.isEmpty ? next.start - minute : nil
+                    )
                 } else if day.current.isEmpty {
                     Label("Teaching finished for today", systemImage: "checkmark.circle.fill")
                         .font(.headline)
@@ -393,16 +403,16 @@ public struct TimetableTabView: View {
                 morningPropsSection(props: today.morningProps, expanded: store.morningPropsExpanded)
             }
             if live {
-                compactSlots("Later today", slots: day.later)
-                compactSlots("Earlier", slots: day.earlier, past: true)
-                compactSlots("Other slots", slots: day.other)
+                compactSlots("Later today", slots: day.later, today: today)
+                compactSlots("Earlier", slots: day.earlier, today: today, past: true)
+                compactSlots("Other slots", slots: day.other, today: today)
             } else {
                 slotsSection(today: today)
             }
         }
     }
 
-    private func nextSlot(_ slot: MobileTodaySlot, startsIn: Int?) -> some View {
+    private func nextSlot(_ slot: MobileTodaySlot, today: TodayView, startsIn: Int?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("UP NEXT").accessibilityAddTraits(.isHeader)
@@ -417,13 +427,14 @@ public struct TimetableTabView: View {
             }
             if let note = slot.freeformNote, !note.isEmpty { Text(note) }
             ForEach(slot.items, id: \.id) { item in
-                Button { handlePlacedItemPrimaryTap(item) } label: {
+                Button { handlePlacedItemPrimaryTap(item, slot: slot, today: today) } label: {
                     HStack {
                         Text(item.title).font(.headline).multilineTextAlignment(.leading)
                         Spacer()
                         Image(systemName: "chevron.right").foregroundStyle(.secondary)
                     }
                     .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 if let subtitle = placedItemSubtitle(item) {
@@ -442,7 +453,12 @@ public struct TimetableTabView: View {
     }
 
     @ViewBuilder
-    private func compactSlots(_ title: String, slots: [MobileTodaySlot], past: Bool = false) -> some View {
+    private func compactSlots(
+        _ title: String,
+        slots: [MobileTodaySlot],
+        today: TodayView,
+        past: Bool = false
+    ) -> some View {
         if !slots.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Text(title.uppercased())
@@ -453,7 +469,7 @@ public struct TimetableTabView: View {
                     ForEach(slots, id: \.weekRowId) { slot in
                         if slot.weekRowId != slots.first?.weekRowId { Divider() }
                         DisclosureGroup {
-                            slotRow(slot: slot)
+                            slotRow(slot: slot, today: today)
                         } label: {
                             HStack(alignment: .firstTextBaseline, spacing: 12) {
                                 Text(slot.displayTime.prefix(5)).monospacedDigit().foregroundStyle(.secondary)
@@ -578,13 +594,13 @@ public struct TimetableTabView: View {
                 )
             } else {
                 ForEach(today.slots, id: \.weekRowId) { slot in
-                    slotRow(slot: slot)
+                    slotRow(slot: slot, today: today)
                 }
             }
         }
     }
 
-    private func slotRow(slot: MobileTodaySlot) -> some View {
+    private func slotRow(slot: MobileTodaySlot, today: TodayView) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(slot.displayTime)
@@ -618,7 +634,7 @@ public struct TimetableTabView: View {
             if !slot.items.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(Array(slot.items.enumerated()), id: \.element.id) { index, item in
-                        placedItemRow(item: item)
+                        placedItemRow(item: item, slot: slot, today: today)
                         if index < slot.items.count - 1 {
                             Divider()
                         }
@@ -638,11 +654,15 @@ public struct TimetableTabView: View {
     }
 
     @ViewBuilder
-    private func placedItemRow(item: MobileTimetablePlacedItem) -> some View {
+    private func placedItemRow(
+        item: MobileTimetablePlacedItem,
+        slot: MobileTodaySlot,
+        today: TodayView
+    ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 10) {
                 Button {
-                    handlePlacedItemPrimaryTap(item)
+                    handlePlacedItemPrimaryTap(item, slot: slot, today: today)
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: iconName(for: item))
@@ -795,10 +815,17 @@ public struct TimetableTabView: View {
         }
     }
 
-    private func handlePlacedItemPrimaryTap(_ item: MobileTimetablePlacedItem) {
+    private func handlePlacedItemPrimaryTap(
+        _ item: MobileTimetablePlacedItem,
+        slot: MobileTodaySlot,
+        today: TodayView
+    ) {
         switch item.itemKind {
         case .lesson:
-            environment.presentedLessonId = item.targetId
+            environment.presentLesson(
+                lessonId: item.targetId,
+                slotContext: LessonSlotContext(today: today, slot: slot)
+            )
         case .asset:
             if let asset = item.asset {
                 environment.openAssetQuickAction(asset)

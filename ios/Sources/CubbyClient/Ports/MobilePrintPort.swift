@@ -441,6 +441,7 @@ public enum MobilePrintBatchTarget: Codable, Equatable, Hashable, Identifiable, 
     case lesson(lessonId: String)
     case assetGroup(groupId: String)
     case asset(assetId: String)
+    case localPdf(filePath: String, title: String)
 
     public var id: String {
         switch self {
@@ -449,6 +450,7 @@ public enum MobilePrintBatchTarget: Codable, Equatable, Hashable, Identifiable, 
         case .lesson(let lessonId): "lesson:\(lessonId)"
         case .assetGroup(let groupId): "group:\(groupId)"
         case .asset(let assetId): "asset:\(assetId)"
+        case .localPdf(let filePath, _): "local-pdf:\(filePath)"
         }
     }
 }
@@ -470,6 +472,8 @@ public struct MobilePrintBatchItem: Codable, Equatable, Hashable, Identifiable, 
     public let settings: MobilePrintSettings
     /// Non-nil when the Asset is *Already Made* or its `print` Prep Step is already complete.
     public let alreadyReadyReason: String?
+    /// `true` when printing an unsaved local preview PDF (ADR-0018) that is not a Vault Asset.
+    public let isUnsavedLocalFile: Bool
 
     public init(
         assetId: String,
@@ -481,7 +485,8 @@ public struct MobilePrintBatchItem: Codable, Equatable, Hashable, Identifiable, 
         profileId: String? = nil,
         profileName: String? = nil,
         settings: MobilePrintSettings = .default,
-        alreadyReadyReason: String? = nil
+        alreadyReadyReason: String? = nil,
+        isUnsavedLocalFile: Bool = false
     ) {
         self.assetId = assetId
         self.title = title
@@ -493,6 +498,7 @@ public struct MobilePrintBatchItem: Codable, Equatable, Hashable, Identifiable, 
         self.profileName = profileName
         self.settings = settings
         self.alreadyReadyReason = alreadyReadyReason
+        self.isUnsavedLocalFile = isUnsavedLocalFile
     }
 }
 

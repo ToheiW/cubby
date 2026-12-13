@@ -1210,6 +1210,21 @@ impl Vault {
         lesson_id: &str,
         asset_ids: &[String],
     ) -> Result<LessonDetail, VaultError> {
+        self.link_assets_to_lesson_with_theme_inheritance(lesson_id, asset_ids, false)
+    }
+
+    /// Links existing Assets to `lesson_id` idempotently (never duplicating existing links).
+    ///
+    /// When `inherit_lesson_themes` is `true`, ungrouped Assets (`group_id.is_none()`, per
+    /// `ADR-0006`) also union the Lesson's Themes into `asset_themes` while preserving all
+    /// existing Asset metadata (title, notes, Tags, existing Themes, print defaults, prep
+    /// config, and other Lesson links).
+    pub fn link_assets_to_lesson_with_theme_inheritance(
+        &mut self,
+        lesson_id: &str,
+        asset_ids: &[String],
+        inherit_lesson_themes: bool,
+    ) -> Result<LessonDetail, VaultError> {
         let existing_lesson = self.get_lesson(lesson_id)?;
         let unique_asset_ids = dedup_ids(asset_ids);
         if unique_asset_ids.is_empty() {
@@ -1239,6 +1254,7 @@ impl Vault {
             None
         };
 
+        let lesson_theme_ids = &existing_lesson.summary.theme_ids;
         let now = Utc::now().to_rfc3339();
         let tx = self
             .conn
@@ -1250,6 +1266,7 @@ impl Vault {
         )?;
 
         let mut linked_any = false;
+        let mut touched_asset_ids: Vec<String> = Vec::new();
         for asset in &selected_assets {
             let inserted = tx.execute(
                 "INSERT OR IGNORE INTO lesson_assets (lesson_id, asset_id, sort_order, created_at)
@@ -1260,6 +1277,27 @@ impl Vault {
                 next_sort += 1;
                 linked_any = true;
             }
+
+            if inherit_lesson_themes && asset.group_id.is_none() && !lesson_theme_ids.is_empty() {
+                let mut added_theme = false;
+                for theme_id in lesson_theme_ids {
+                    let theme_inserted = tx.execute(
+                        "INSERT OR IGNORE INTO asset_themes (asset_id, theme_id) VALUES (?1, ?2)",
+                        params![asset.id, theme_id],
+                    )?;
+                    if theme_inserted > 0 {
+                        added_theme = true;
+                    }
+                }
+                if added_theme {
+                    touched_asset_ids.push(asset.id.clone());
+                }
+            }
+        }
+
+        if !touched_asset_ids.is_empty() {
+            let refs: Vec<&str> = touched_asset_ids.iter().map(String::as_str).collect();
+            touch_assets(&tx, &refs, &now)?;
         }
 
         if let Some(ref cover_id) = new_cover_asset_id {

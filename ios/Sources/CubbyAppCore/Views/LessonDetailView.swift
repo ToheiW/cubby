@@ -25,6 +25,7 @@ public struct LessonDetailView: View {
 
     public init(
         lessonId: String,
+        slotContext: LessonSlotContext? = nil,
         client: CubbyClient,
         environment: CubbyAppEnvironment,
         showsDismissButton: Bool = false
@@ -32,6 +33,7 @@ public struct LessonDetailView: View {
         self._store = State(
             initialValue: LessonDetailStore(
                 lessonId: lessonId,
+                slotContext: slotContext,
                 client: client,
                 onVaultDidMutate: {
                     environment.scheduleLiveRefresh()
@@ -81,7 +83,7 @@ public struct LessonDetailView: View {
             }
             if let detail = store.detail {
                 #if os(iOS)
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
                         CubbyTheme.triggerLightImpactHaptic()
                         environment.presentPrintBatch(for: .lesson(lessonId: detail.summary.id))
@@ -91,39 +93,62 @@ public struct LessonDetailView: View {
                     }
                     .accessibilityLabel("Print \(detail.summary.title)")
                     .accessibilityIdentifier("cubby.lessonDetail.print")
+
+                    moreMenu(detail: detail)
                 }
                 #else
-                ToolbarItem(placement: .automatic) {
+                ToolbarItemGroup(placement: .automatic) {
                     Button {
                         environment.presentPrintBatch(for: .lesson(lessonId: detail.summary.id))
                     } label: {
                         Image(systemName: "printer")
                     }
                     .accessibilityLabel("Print \(detail.summary.title)")
+
+                    moreMenu(detail: detail)
                 }
                 #endif
-            }
-            if store.detail != nil {
-                ToolbarItem(placement: .automatic) {
-                    Menu {
-                        Picker("Text Size", selection: $readingSize) {
-                            ForEach(LessonReadingSize.allCases, id: \.self) { size in
-                                Text(size.rawValue).tag(size)
-                            }
-                        }
-                        .pickerStyle(.inline)
-                        #if os(iOS)
-                        Toggle("Keep Screen Awake", isOn: $keepAwake)
-                        #endif
-                    } label: {
-                        Label("Reading Options", systemImage: "textformat.size")
-                    }
-                }
             }
         }
         .sheet(isPresented: $editing, onDismiss: store.discardEdits) {
             LessonNotesEditor(store: store)
         }
+        .sheet(
+            isPresented: Binding(
+                get: { environment.isLessonGeminiSheetPresented },
+                set: { environment.isLessonGeminiSheetPresented = $0 }
+            ),
+            onDismiss: {
+                environment.syncGeminiPresentationMode()
+            }
+        ) {
+            LessonGeminiSheetHost(
+                environment: environment,
+                lessonId: store.lessonId,
+                slotContext: store.slotContext
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .overlay(alignment: .top) {
+            if let geminiStore = environment.geminiStore,
+               let banner = geminiStore.activeBanner,
+               !environment.isLessonGeminiSheetPresented,
+               (environment.presentedLesson != nil || environment.presentedAssetId != nil)
+            {
+                GeminiGlobalBannerView(
+                    banner: banner,
+                    onAction: {
+                        environment.handleOpenGeminiBanner(banner)
+                    },
+                    onDismiss: {
+                        geminiStore.dismissBanner()
+                    }
+                )
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .modifier(LessonGeminiConflictAttachment(environment: environment))
         .task {
             if store.detail == nil { await store.load() }
         }
@@ -137,6 +162,44 @@ public struct LessonDetailView: View {
         #endif
     }
 
+    private func moreMenu(detail: MobileLessonDetail) -> some View {
+        Menu {
+            if environment.geminiStore?.hasConfiguredAPIKey == true {
+                Section {
+                    Button {
+                        CubbyTheme.triggerLightImpactHaptic()
+                        environment.requestAskGeminiFromLesson(
+                            lessonId: detail.summary.id,
+                            slotContext: store.slotContext
+                        )
+                    } label: {
+                        Label("Ask Gemini", systemImage: "sparkles")
+                    }
+                    .accessibilityIdentifier("cubby.lessonDetail.askGemini")
+                }
+            }
+
+            Section("Text size") {
+                Picker("Text Size", selection: $readingSize) {
+                    ForEach(LessonReadingSize.allCases, id: \.self) { size in
+                        Text(size.rawValue).tag(size)
+                    }
+                }
+                .pickerStyle(.inline)
+            }
+
+            #if os(iOS)
+            Section {
+                Toggle("Keep Screen Awake", isOn: $keepAwake)
+            }
+            #endif
+        } label: {
+            Label("More", systemImage: "ellipsis")
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel("More")
+        .accessibilityIdentifier("cubby.lessonDetail.more")
+    }
     #if os(iOS)
     private func setScreenAwake(_ active: Bool) {
         if active, previousIdleSetting == nil {
@@ -316,6 +379,84 @@ public struct LessonDetailView: View {
     }
 }
 
+private struct LessonGeminiSheetHost: View {
+    let environment: CubbyAppEnvironment
+    let lessonId: String
+    let slotContext: LessonSlotContext?
+    @State private var nestedPrintTarget: MobilePrintBatchTarget?
+
+    var body: some View {
+        NavigationStack {
+            if let geminiStore = environment.geminiStore {
+                GeminiTabView(
+                    store: geminiStore,
+                    isSheetPresentation: true,
+                    onDismissSheet: {
+                        environment.isLessonGeminiSheetPresented = false
+                    },
+                    onPrintAsset: { assetId in
+                        nestedPrintTarget = .asset(assetId: assetId)
+                    },
+                    onPrintLocalPdf: { filePath, title in
+                        nestedPrintTarget = .localPdf(filePath: filePath, title: title)
+                    },
+                    onPreviewLocalPdf: { filePath, title, filename in
+                        environment.previewLocalFileInQuickLook(
+                            localFilePath: filePath,
+                            title: title,
+                            expectedFilename: filename
+                        )
+                    }
+                )
+                .id(ObjectIdentifier(geminiStore))
+            } else {
+                ContentUnavailableView(
+                    "Gemini Unavailable",
+                    systemImage: "sparkles",
+                    description: Text("Local chat storage could not be initialized.")
+                )
+            }
+        }
+        .tint(CubbyTheme.emerald)
+        .sheet(item: $nestedPrintTarget) { target in
+            PrintBatchSheetHost(target: target, environment: environment)
+                .id(target.id)
+        }
+        .onAppear {
+            environment.geminiStore?.setPresentationMode(
+                .lessonSheet(lessonId: lessonId, slot: slotContext?.asPlanningSlotOrigin)
+            )
+        }
+    }
+}
+
+private struct LessonGeminiConflictAttachment: ViewModifier {
+    let environment: CubbyAppEnvironment
+
+    func body(content: Content) -> some View {
+        if let geminiStore = environment.geminiStore {
+            content.geminiActiveRequestConflict(
+                store: geminiStore,
+                handlesConflict: { conflict in
+                    if case .contextualNewChat = conflict.pendingDestination {
+                        return true
+                    }
+                    return false
+                },
+                onReturnToActive: {
+                    environment.isLessonGeminiSheetPresented = true
+                },
+                onContinueAfterCancel: { destination in
+                    if case .contextualNewChat = destination {
+                        environment.isLessonGeminiSheetPresented = true
+                    }
+                }
+            )
+        } else {
+            content
+        }
+    }
+}
 enum LessonReadingSize: String, CaseIterable {
     case standard = "Standard"
     case large = "Large"

@@ -352,7 +352,7 @@ struct AudioQuickLookAndCrossTabTests {
 
         env.selectedTab = .gemini
         await geminiStore.load()
-        await geminiStore.sendPrompt("Make a Rainbow Color Hunt lesson and printable PDF.")
+        await geminiStore.sendPrompt("Make a Rainbow Color Hunt lesson and save a printable PDF to the Vault.")
 
         // Verify LibraryStore & SyncStore live-refreshed automatically after Gemini MCP writes!
         let libraryRefreshedAfterGemini = await waitUntil {

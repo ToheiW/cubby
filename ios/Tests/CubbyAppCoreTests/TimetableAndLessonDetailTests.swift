@@ -350,4 +350,136 @@ struct TimetableAndLessonDetailTests {
         #expect(reloaded.summary.aimsMarkdown == notes)
         #expect(detailStore.detail?.summary.aimsMarkdown == notes)
     }
+
+    @Test func `Lesson navigation carries explicit Timetable Week and Slot and never infers a Slot outside Timetable`() async throws {
+        let tempDir = try OperateTestTempDir(prefix: "cubby-lesson-slot-origin")
+        defer { tempDir.cleanup() }
+
+        let client = try await CubbyClient.openOrCreate(at: tempDir.url)
+
+        // Create two distinct Slots (Monday 30 min, Thursday 15 min) for the same Lesson.
+        try await callRealMCPTool(
+            client: client,
+            name: "manage_timetable_week",
+            argumentsJSON: """
+                {
+                  "week_date": "2026-04-20",
+                  "action": "upsert_row",
+                  "start_time": "09:00",
+                  "end_time": "09:30",
+                  "default_label": "Morning Patterns"
+                }
+                """
+        )
+        try await callRealMCPTool(
+            client: client,
+            name: "manage_timetable_week",
+            argumentsJSON: """
+                {
+                  "week_date": "2026-04-20",
+                  "action": "upsert_row",
+                  "start_time": "11:00",
+                  "end_time": "11:15",
+                  "default_label": "Quick Review"
+                }
+                """
+        )
+        try await callRealMCPTool(
+            client: client,
+            name: "create_lesson",
+            argumentsJSON: """
+                {
+                  "title": "Colour Patterns",
+                  "aims_markdown": "Recognise and extend repeating patterns.",
+                  "props": ["Red cubes", "Blue cubes"]
+                }
+                """
+        )
+
+        let library = try await client.library()
+        let lesson = try #require(library.lessons.first(where: { $0.title == "Colour Patterns" }))
+        let week = try await client.timetableWeek(weekDate: "2026-04-20")
+        let mondayRow = try #require(week.rows.first(where: { $0.startTime == "09:00" }))
+        let thursdayRow = try #require(week.rows.first(where: { $0.startTime == "11:00" }))
+
+        try await callRealMCPTool(
+            client: client,
+            name: "schedule_timetable_items",
+            argumentsJSON: """
+                {
+                  "week_date": "2026-04-20",
+                  "operations": [
+                    {
+                      "action": "add",
+                      "destination": "slot",
+                      "week_row_id": "\(mondayRow.id)",
+                      "weekday": "monday",
+                      "item_kind": "lesson",
+                      "item_id": "\(lesson.id)"
+                    },
+                    {
+                      "action": "add",
+                      "destination": "slot",
+                      "week_row_id": "\(thursdayRow.id)",
+                      "weekday": "thursday",
+                      "item_kind": "lesson",
+                      "item_id": "\(lesson.id)"
+                    }
+                  ]
+                }
+                """
+        )
+
+        let mondayToday = try await client.today(dateOverride: "2026-04-20")
+        let mondaySlot = try #require(mondayToday.slots.first(where: { $0.weekRowId == mondayRow.id }))
+        let mondayContext = LessonSlotContext(today: mondayToday, slot: mondaySlot)
+
+        let thursdayToday = try await client.today(dateOverride: "2026-04-23")
+        let thursdaySlot = try #require(thursdayToday.slots.first(where: { $0.weekRowId == thursdayRow.id }))
+        let thursdayContext = LessonSlotContext(today: thursdayToday, slot: thursdaySlot)
+
+        #expect(mondayContext.weekStartDate == "2026-04-20")
+        #expect(mondayContext.date == "2026-04-20")
+        #expect(mondayContext.durationMinutes == 30)
+        #expect(mondayContext.label == "Morning Patterns")
+
+        #expect(thursdayContext.weekStartDate == "2026-04-20")
+        #expect(thursdayContext.date == "2026-04-23")
+        #expect(thursdayContext.durationMinutes == 15)
+        #expect(thursdayContext.label == "Quick Review")
+
+        let env = CubbyAppEnvironment(
+            vaultStorage: PrivateVaultStorage(baseDirectoryURL: tempDir.url),
+            shareStagingStore: nil
+        )
+
+        // 1. Opening from Monday Slot preserves Monday's 30-min Slot context.
+        env.presentLesson(lessonId: lesson.id, slotContext: mondayContext)
+        #expect(env.presentedLesson?.lessonId == lesson.id)
+        #expect(env.presentedLesson?.slotContext == mondayContext)
+        let mondayTargetId = env.presentedLesson?.id
+
+        // 2. Opening from Thursday Slot preserves Thursday's 15-min Slot context.
+        env.presentLesson(lessonId: lesson.id, slotContext: thursdayContext)
+        #expect(env.presentedLesson?.lessonId == lesson.id)
+        #expect(env.presentedLesson?.slotContext == thursdayContext)
+        let thursdayTargetId = env.presentedLesson?.id
+        #expect(mondayTargetId != thursdayTargetId)
+
+        // 3. Opening from Library / direct ID NEVER infers a Slot even though two Slots exist.
+        env.presentedLessonId = lesson.id
+        #expect(env.presentedLesson?.lessonId == lesson.id)
+        #expect(env.presentedLesson?.slotContext == nil)
+        #expect(env.presentedLesson?.id != mondayTargetId)
+        #expect(env.presentedLesson?.id != thursdayTargetId)
+
+        // Verify PlanningSlotOrigin conversion preserves timing and identity.
+        let planningOrigin = thursdayContext.asPlanningSlotOrigin
+        #expect(planningOrigin.weekStartDate == "2026-04-20")
+        #expect(planningOrigin.weekRowId == thursdayRow.id)
+        #expect(planningOrigin.date == "2026-04-23")
+        #expect(planningOrigin.startTime == "11:00")
+        #expect(planningOrigin.endTime == "11:15")
+        #expect(planningOrigin.effectiveLabel == "Quick Review")
+    }
 }

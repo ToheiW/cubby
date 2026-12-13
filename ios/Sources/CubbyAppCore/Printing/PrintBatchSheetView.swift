@@ -830,8 +830,8 @@ public struct PrintBatchSheetView: View {
                 }
             }
 
-            // Calm "Save as Default" button (only visible when modified)
-            if row.isModifiedFromBaseline {
+            // Calm "Save as Default" button (only visible when modified for Vault Assets)
+            if row.isModifiedFromBaseline && !row.item.isUnsavedLocalFile {
                 Button {
                     CubbyTheme.triggerLightImpactHaptic()
                     Task { await store.saveRowAsDefault(rowId: row.id) }

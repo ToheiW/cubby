@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 
 use crate::mcp::base64;
 use crate::mcp::protocol::{ToolAnnotations, ToolCallResult, ToolDefinition};
+use crate::mcp::McpMode;
 use crate::vault::print_types::{
     ColorMode, DuplexMode, PaperSize, PaperSource, PrintSettingsPatch, ScalingMode,
 };
@@ -31,6 +32,8 @@ struct SaveGeneratedFileAssetArgs {
     theme_ids: Vec<String>,
     #[serde(default)]
     tag_names: Vec<String>,
+    #[serde(default)]
+    allow_new_tags: Option<bool>,
     #[serde(default)]
     lesson_id: Option<String>,
     #[serde(default)]
@@ -164,13 +167,32 @@ struct ManageAssetGroupArgs {
 }
 
 pub fn tool_definitions() -> Vec<ToolDefinition> {
+    tool_definitions_for_mode(McpMode::LocalDesktop)
+}
+
+pub fn tool_definitions_for_mode(mode: McpMode) -> Vec<ToolDefinition> {
+    let save_generated_description = match mode {
+        McpMode::EmbeddedMobile => format!(
+            "Save AI-generated content directly as a new file-backed Asset inside assets/<asset_id>/<filename>. On iPhone, generated materials default to Temporary Previews; call this tool ONLY when the teacher explicitly asks to save or attach a generated file to the Vault. Supply 'filename' and exactly one of 'text_content' (UTF-8) or 'base64_content' (base64 bytes, max {} bytes). Rejects unknown Theme IDs; resolves 'tag_names' against existing Vault Tags case-insensitively and ignores unknown names unless 'allow_new_tags' is explicitly set to true on explicit teacher instruction.",
+            MAX_GENERATED_ASSET_BYTES
+        ),
+        McpMode::LocalDesktop => format!(
+            "Save AI-generated content directly as a new file-backed Asset inside assets/<asset_id>/<filename>. Supply 'filename' and exactly one of 'text_content' (UTF-8) or 'base64_content' (base64 bytes, max {} bytes). Rejects unknown Theme IDs; reuses existing Tags case-insensitively and creates new Tags when needed (set 'allow_new_tags' to false to restrict to existing Tags only).",
+            MAX_GENERATED_ASSET_BYTES
+        ),
+    };
+    let tag_names_description = match mode {
+        McpMode::EmbeddedMobile => {
+            "Optional Tag names (resolved case-insensitively against existing Vault Tags only; unknown names are ignored unless allow_new_tags is true)."
+        }
+        McpMode::LocalDesktop => {
+            "Optional Tag names (reused case-insensitively or created if new unless allow_new_tags is false)."
+        }
+    };
     vec![
         ToolDefinition {
             name: "save_generated_file_asset".to_string(),
-            description: format!(
-                "Save AI-generated content directly as a new file-backed Asset inside assets/<asset_id>/<filename>. Supply 'filename' and exactly one of 'text_content' (UTF-8) or 'base64_content' (base64 bytes, max {} bytes). Rejects unknown Theme IDs; reuses existing Tags case-insensitively and creates new Tags when needed.",
-                MAX_GENERATED_ASSET_BYTES
-            ),
+            description: save_generated_description,
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -202,7 +224,11 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                     "tag_names": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Optional Tag names (reused case-insensitively or created if new)."
+                        "description": tag_names_description
+                    },
+                    "allow_new_tags": {
+                        "type": "boolean",
+                        "description": "Optional flag allowing creation of unknown Tag names (defaults to false on iPhone; set true ONLY on explicit teacher instruction)."
                     },
                     "lesson_id": {
                         "type": "string",
@@ -443,8 +469,19 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
 }
 
 pub fn call_tool(vault: &mut Vault, name: &str, arguments: Value) -> Option<ToolCallResult> {
+    call_tool_for_mode(vault, McpMode::LocalDesktop, name, arguments)
+}
+
+pub fn call_tool_for_mode(
+    vault: &mut Vault,
+    mode: McpMode,
+    name: &str,
+    arguments: Value,
+) -> Option<ToolCallResult> {
     match name {
-        "save_generated_file_asset" => Some(handle_save_generated_file_asset(vault, arguments)),
+        "save_generated_file_asset" => {
+            Some(handle_save_generated_file_asset(vault, mode, arguments))
+        }
         "import_files_to_vault" => Some(handle_import_files_to_vault(vault, arguments)),
         "add_to_inbox" => Some(handle_add_to_inbox(vault, arguments)),
         "create_text_asset" => Some(handle_create_text_asset(vault, arguments)),
@@ -482,7 +519,11 @@ fn normalize_optional_id(raw: Option<String>) -> Option<String> {
     })
 }
 
-fn handle_save_generated_file_asset(vault: &mut Vault, arguments: Value) -> ToolCallResult {
+fn handle_save_generated_file_asset(
+    vault: &mut Vault,
+    mode: McpMode,
+    arguments: Value,
+) -> ToolCallResult {
     let args: SaveGeneratedFileAssetArgs = match serde_json::from_value(arguments) {
         Ok(args) => args,
         Err(err) => {
@@ -508,13 +549,25 @@ fn handle_save_generated_file_asset(vault: &mut Vault, arguments: Value) -> Tool
         }
     };
 
+    let allow_new_tags = args
+        .allow_new_tags
+        .unwrap_or(mode == McpMode::LocalDesktop);
+    let resolved_tag_names = if allow_new_tags {
+        args.tag_names
+    } else {
+        match vault.resolve_existing_tag_names(&args.tag_names) {
+            Ok(tags) => tags,
+            Err(err) => return ToolCallResult::error(err.to_string()),
+        }
+    };
+
     let input = CreateFileAssetFromBytesInput {
         filename: args.filename,
         bytes,
         title: args.title,
         notes_markdown: args.notes_markdown.unwrap_or_default(),
         theme_ids: args.theme_ids,
-        tag_names: args.tag_names,
+        tag_names: resolved_tag_names,
         lesson_id: normalize_optional_id(args.lesson_id),
         group_id: normalize_optional_id(args.group_id),
     };

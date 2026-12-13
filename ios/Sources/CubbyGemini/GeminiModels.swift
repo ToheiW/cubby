@@ -225,6 +225,10 @@ public nonisolated struct GeminiChatMessage: Identifiable, Codable, Equatable, H
     public var toolActivities: [ToolActivitySummary]
     public var resultCards: [GeminiResultCard]
     public var attachments: [GeminiMessageAttachmentMeta]
+    /// Exact Planning Context snapshot sent with this message (preserved immutable in history).
+    public var sentContext: PlanningContextSnapshot?
+    /// IDs of Temporary Preview materials (`ADR-0018`) rendered inline on this assistant reply.
+    public var previewMaterialIds: [String]
 
     public init(
         id: String = UUID().uuidString,
@@ -234,7 +238,9 @@ public nonisolated struct GeminiChatMessage: Identifiable, Codable, Equatable, H
         createdAt: Date = Date(),
         toolActivities: [ToolActivitySummary] = [],
         resultCards: [GeminiResultCard] = [],
-        attachments: [GeminiMessageAttachmentMeta] = []
+        attachments: [GeminiMessageAttachmentMeta] = [],
+        sentContext: PlanningContextSnapshot? = nil,
+        previewMaterialIds: [String] = []
     ) {
         self.id = id
         self.threadId = threadId
@@ -244,6 +250,126 @@ public nonisolated struct GeminiChatMessage: Identifiable, Codable, Equatable, H
         self.toolActivities = toolActivities
         self.resultCards = resultCards
         self.attachments = attachments
+        self.sentContext = sentContext
+        self.previewMaterialIds = previewMaterialIds
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case threadId
+        case role
+        case text
+        case createdAt
+        case toolActivities
+        case resultCards
+        case attachments
+        case sentContext
+        case previewMaterialIds
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        threadId = try container.decode(String.self, forKey: .threadId)
+        role = try container.decode(GeminiRole.self, forKey: .role)
+        text = try container.decode(String.self, forKey: .text)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        toolActivities = try container.decodeIfPresent([ToolActivitySummary].self, forKey: .toolActivities) ?? []
+        resultCards = try container.decodeIfPresent([GeminiResultCard].self, forKey: .resultCards) ?? []
+        attachments = try container.decodeIfPresent([GeminiMessageAttachmentMeta].self, forKey: .attachments) ?? []
+        sentContext = try container.decodeIfPresent(PlanningContextSnapshot.self, forKey: .sentContext)
+        previewMaterialIds = try container.decodeIfPresent([String].self, forKey: .previewMaterialIds) ?? []
+    }
+}
+
+/// Active presentation surface of the shared Gemini composer (used to decide when global banners appear).
+public nonisolated enum GeminiPresentationMode: Equatable, Hashable, Sendable {
+    case hidden
+    case lessonSheet(lessonId: String, slot: PlanningSlotOrigin?)
+    case geminiTab
+}
+
+/// Destination requested by the teacher when switching or starting a Gemini chat.
+public nonisolated enum GeminiSessionRequest: Equatable, Hashable, Sendable {
+    case generalNewChat
+    case contextualNewChat(lessonId: String, slot: PlanningSlotOrigin?)
+    case selectThread(threadId: String)
+}
+
+/// Conflict prompt presented BEFORE switching/cancelling when a request or paused confirmation is active.
+public nonisolated struct ActiveRequestConflict: Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let activeThreadId: String?
+    public let activeThreadTitle: String
+    public let isAwaitingConfirmation: Bool
+    public let pendingDestination: GeminiSessionRequest
+
+    public init(
+        id: String = UUID().uuidString,
+        activeThreadId: String?,
+        activeThreadTitle: String,
+        isAwaitingConfirmation: Bool,
+        pendingDestination: GeminiSessionRequest
+    ) {
+        self.id = id
+        self.activeThreadId = activeThreadId
+        self.activeThreadTitle = activeThreadTitle
+        self.isAwaitingConfirmation = isAwaitingConfirmation
+        self.pendingDestination = pendingDestination
+    }
+}
+
+/// Guard identity ensuring a cancelled or superseded turn cannot route or overwrite UI state.
+public nonisolated struct GeminiBannerIdentity: Equatable, Hashable, Sendable {
+    public let vaultId: String
+    public let threadId: String
+    public let requestId: String
+
+    public init(vaultId: String, threadId: String, requestId: String) {
+        self.vaultId = vaultId
+        self.threadId = threadId
+        self.requestId = requestId
+    }
+}
+
+/// Kind of discreet global banner shown when the Gemini sheet/tab is closed.
+public nonisolated enum GeminiBannerKind: Equatable, Hashable, Sendable {
+    case resultReady(title: String, previewMaterialId: String?)
+    case confirmationNeeded(toolName: String, actionTitle: String)
+}
+
+/// Global completion or paused-confirmation banner routed back to the originating conversation.
+public nonisolated struct GeminiGlobalBanner: Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let identity: GeminiBannerIdentity
+    public let kind: GeminiBannerKind
+
+    public init(
+        id: String = UUID().uuidString,
+        identity: GeminiBannerIdentity,
+        kind: GeminiBannerKind
+    ) {
+        self.id = id
+        self.identity = identity
+        self.kind = kind
+    }
+
+    public var message: String {
+        switch kind {
+        case .resultReady(let title, _):
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let subject = trimmed.isEmpty ? "Reply" : trimmed
+            return "\(subject) ready · View"
+        case .confirmationNeeded:
+            return "Gemini needs your confirmation · Review"
+        }
+    }
+
+    public var actionLabel: String {
+        switch kind {
+        case .resultReady: "View"
+        case .confirmationNeeded: "Review"
+        }
     }
 }
 

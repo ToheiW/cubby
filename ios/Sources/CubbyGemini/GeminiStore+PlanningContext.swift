@@ -1,0 +1,418 @@
+import CubbyClient
+import Foundation
+import os
+
+extension GeminiStore {
+    // MARK: - Vault Identity & Scoped Draft Persistence
+
+    func ensureVaultIdLoaded() async {
+        if !resolvedVaultId.isEmpty { return }
+        if let status = try? await client.syncStatus(), !status.vaultId.isEmpty {
+            resolvedVaultId = status.vaultId
+        } else {
+            resolvedVaultId = client.vaultPath
+        }
+    }
+
+    func scheduleScopedDraftSave() {
+        guard activeThreadId == nil, !isRestoringScopedDraft else { return }
+        let scope = currentScope
+        let draft = currentDraftSnapshot(for: scope)
+        let db = chatDatabase
+        draftSaveTask?.cancel()
+        draftSaveTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.ensureVaultIdLoaded()
+            guard !Task.isCancelled else { return }
+            let vaultId = self.resolvedVaultId
+            if draft.isMeaningfullyEmpty {
+                try? await db.deleteDraft(vaultId: vaultId, scopeKey: scope.storageKey)
+            } else {
+                try? await db.saveDraft(vaultId: vaultId, scopeKey: scope.storageKey, draft: draft)
+            }
+        }
+    }
+
+    func persistCurrentDraftIfNeeded() async {
+        guard activeThreadId == nil else { return }
+        draftSaveTask?.cancel()
+        await ensureVaultIdLoaded()
+        let scope = currentScope
+        let draft = currentDraftSnapshot(for: scope)
+        if draft.isMeaningfullyEmpty {
+            try? await chatDatabase.deleteDraft(vaultId: resolvedVaultId, scopeKey: scope.storageKey)
+        } else {
+            try? await chatDatabase.saveDraft(
+                vaultId: resolvedVaultId,
+                scopeKey: scope.storageKey,
+                draft: draft
+            )
+        }
+    }
+
+    private func currentDraftSnapshot(for scope: PlanningDraftScope) -> PlanningDraftState {
+        PlanningDraftState(
+            scope: scope,
+            text: draftText,
+            audienceRawValue: draftAudience.rawValue,
+            selectedAssetIds: selectedContextAssetIds,
+            isContextRemoved: isContextRemoved,
+            activeShortcut: activeShortcut,
+            lastSnapshotFingerprint: lastDraftFingerprint,
+            updatedAt: Date()
+        )
+    }
+
+    // MARK: - Conflict-Checked Session Entry
+
+    /// Opens a contextual draft for a Lesson (and optional explicit Timetable Slot).
+    ///
+    /// Returns `false` and populates `activeRequestConflict` if another request or paused
+    /// confirmation is active, without mutating or cancelling anything.
+    @discardableResult
+    public func openContextualDraft(
+        lessonId: String,
+        slot: PlanningSlotOrigin? = nil
+    ) async -> Bool {
+        let targetScope = PlanningDraftScope.lesson(lessonId: lessonId, slot: slot)
+        if hasActiveRequest {
+            if activeThreadId == nil && currentScope == targetScope {
+                return true
+            }
+            activeRequestConflict = makeConflict(
+                for: .contextualNewChat(lessonId: lessonId, slot: slot)
+            )
+            return false
+        }
+        await transitionToDraftScope(targetScope)
+        return true
+    }
+
+    /// Opens a general (non-contextual) draft in the Gemini tab.
+    ///
+    /// Returns `false` and populates `activeRequestConflict` if another request or paused
+    /// confirmation is active.
+    @discardableResult
+    public func openGeneralDraft() async -> Bool {
+        if hasActiveRequest {
+            if activeThreadId == nil && currentScope == .general {
+                return true
+            }
+            activeRequestConflict = makeConflict(for: .generalNewChat)
+            return false
+        }
+        await transitionToDraftScope(.general)
+        return true
+    }
+
+    /// Selects an existing thread only after resolving any active request or paused confirmation.
+    @discardableResult
+    public func requestSelectThread(_ threadId: String) async -> Bool {
+        if hasActiveRequest && activeThreadId != threadId {
+            activeRequestConflict = makeConflict(for: .selectThread(threadId: threadId))
+            return false
+        }
+        await persistCurrentDraftIfNeeded()
+        await selectThread(threadId)
+        return true
+    }
+
+    private func makeConflict(for destination: GeminiSessionRequest) -> ActiveRequestConflict {
+        let activeTitle: String
+        if let activeThreadId,
+            let thread = threads.first(where: { $0.id == activeThreadId })
+        {
+            activeTitle = thread.title
+        } else if let ctx = planningContext {
+            activeTitle = ctx.lessonTitle
+        } else {
+            activeTitle = GeminiDefaults.defaultThreadTitle
+        }
+        return ActiveRequestConflict(
+            activeThreadId: activeThreadId,
+            activeThreadTitle: activeTitle,
+            isAwaitingConfirmation: isAwaitingConfirmation,
+            pendingDestination: destination
+        )
+    }
+
+    /// Teacher chose to return to the active request or paused confirmation.
+    public func resolveConflictReturnToActive() {
+        activeRequestConflict = nil
+    }
+
+    /// Teacher chose to explicitly cancel the active request/confirmation and proceed to the
+    /// requested destination.
+    public func resolveConflictCancelAndContinue() async {
+        guard let conflict = activeRequestConflict else { return }
+        activeRequestConflict = nil
+        if isAwaitingConfirmation {
+            await cancelPendingToolCall()
+        } else {
+            cancelCurrentTurn()
+        }
+        switch conflict.pendingDestination {
+        case .generalNewChat:
+            await transitionToDraftScope(.general)
+        case .contextualNewChat(let lessonId, let slot):
+            await transitionToDraftScope(.lesson(lessonId: lessonId, slot: slot))
+        case .selectThread(let threadId):
+            await selectThread(threadId)
+        }
+    }
+
+    /// Dismissing the conflict prompt changes nothing.
+    public func dismissConflict() {
+        activeRequestConflict = nil
+    }
+
+    private func transitionToDraftScope(_ targetScope: PlanningDraftScope) async {
+        await persistCurrentDraftIfNeeded()
+        await ensureVaultIdLoaded()
+        try? await chatDatabase.initialize()
+
+        threadSelectionGeneration &+= 1
+        activeThreadId = nil
+        messages = []
+        previewsByMaterialId = [:]
+        turnState = .idle
+        lastRetryablePrompt = nil
+        retryableLoopContext = nil
+        currentScope = targetScope
+        contextUpdateNotice = nil
+        unavailableSourceNotice = nil
+
+        let savedDraft = try? await chatDatabase.loadDraft(
+            vaultId: resolvedVaultId,
+            scopeKey: targetScope.storageKey
+        )
+
+        isRestoringScopedDraft = true
+        if let savedDraft {
+            draftText = savedDraft.text
+            draftAudience = GeminiAudience(rawValue: savedDraft.audienceRawValue) ?? .auto
+            selectedContextAssetIds = savedDraft.selectedAssetIds
+            isContextRemoved = savedDraft.isContextRemoved
+            activeShortcut = savedDraft.activeShortcut
+            lastDraftFingerprint = savedDraft.lastSnapshotFingerprint
+        } else {
+            draftText = ""
+            draftAudience = .auto
+            selectedContextAssetIds = []
+            isContextRemoved = false
+            activeShortcut = nil
+            lastDraftFingerprint = nil
+        }
+        pendingAttachments = []
+        isRestoringScopedDraft = false
+
+        switch targetScope {
+        case .general:
+            planningContext = nil
+        case .lesson:
+            if isContextRemoved {
+                planningContext = nil
+            } else {
+                await refreshPlanningContext()
+            }
+        }
+    }
+
+    // MARK: - Planning Context Card Controls (Local Only, Zero Network Traffic)
+
+    public func toggleContextAssetSelection(_ assetId: String) {
+        guard !isContextRemoved else { return }
+        if selectedContextAssetIds.contains(assetId) {
+            selectedContextAssetIds.remove(assetId)
+        } else {
+            selectedContextAssetIds.insert(assetId)
+        }
+        if let current = planningContext {
+            planningContext = current.withSelectedAssetIds(selectedContextAssetIds)
+        }
+        scheduleScopedDraftSave()
+    }
+
+    public func removePlanningContext() {
+        isContextRemoved = true
+        planningContext = nil
+        selectedContextAssetIds = []
+        contextUpdateNotice = nil
+        unavailableSourceNotice = nil
+        scheduleScopedDraftSave()
+    }
+
+    /// Refreshes attached Planning Context from the local Vault with zero network traffic.
+    /// Preserves typed instructions, never reattaches removed context, and never substitutes
+    /// missing Slots or files.
+    public func refreshPlanningContext() async {
+        guard activeThreadId == nil,
+            case .lesson(let lessonId, let slotOrigin) = currentScope,
+            !isContextRemoved
+        else {
+            return
+        }
+        await ensureVaultIdLoaded()
+
+        let result = await PlanningContextAssembler.assemble(
+            client: client,
+            vaultId: resolvedVaultId,
+            lessonId: lessonId,
+            slotOrigin: slotOrigin,
+            selectedAssetIds: selectedContextAssetIds,
+            previousFingerprint: lastDraftFingerprint
+        )
+
+        selectedContextAssetIds = result.validSelectedAssetIds
+        unavailableSourceNotice = result.unavailableNotice
+        if result.didUpdateSinceDraft {
+            contextUpdateNotice = PlanningContextAssembler.updatedDraftNotice
+        }
+
+        if let snapshot = result.snapshot?.withSelectedAssetIds(result.validSelectedAssetIds) {
+            planningContext = snapshot
+            if lastDraftFingerprint == nil || result.didUpdateSinceDraft {
+                lastDraftFingerprint = snapshot.contentFingerprint
+            }
+        } else {
+            planningContext = nil
+        }
+        scheduleScopedDraftSave()
+    }
+
+    // MARK: - Editable Shortcuts & Create PDF from Formatted Reply
+
+    /// Populates the editable composer with the shortcut's starter prompt without auto-sending.
+    public func applyShortcut(_ shortcut: PlanningShortcut) {
+        activeShortcut = shortcut
+        draftText = shortcut.defaultPrompt
+        scheduleScopedDraftSave()
+    }
+
+    /// Requests a printable A4 PDF from an existing formatted assistant reply.
+    public func createPDFFromMessage(messageId: String) async {
+        guard !isOffline, !isBusy, !isAwaitingConfirmation else { return }
+        guard let message = messages.first(where: { $0.id == messageId && $0.role == .model }) else {
+            return
+        }
+        let excerpt = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !excerpt.isEmpty else { return }
+        await sendPrompt(
+            "Create a printable A4 PDF based on your previous response above. Keep it clean, classroom-ready, and well formatted for A4 printing."
+        )
+    }
+
+    // MARK: - Global Banners (Vault + Conversation + Request Guarded)
+
+    func emitCompletionBannerIfHidden(threadId: String, requestId: String) {
+        guard presentationMode == .hidden,
+            !cancelledRequestIds.contains(requestId),
+            !resolvedVaultId.isEmpty
+        else {
+            return
+        }
+        let title: String
+        if let previewTitle = activeTurnCreatedPreviewTitle, !previewTitle.isEmpty {
+            title = previewTitle
+        } else if let thread = threads.first(where: { $0.id == threadId }) {
+            title = thread.title
+        } else {
+            title = "Reply"
+        }
+        activeBanner = GeminiGlobalBanner(
+            identity: GeminiBannerIdentity(
+                vaultId: resolvedVaultId,
+                threadId: threadId,
+                requestId: requestId
+            ),
+            kind: .resultReady(
+                title: title,
+                previewMaterialId: activeTurnCreatedPreviewMaterialId
+            )
+        )
+    }
+
+    func emitConfirmationBannerIfHidden(
+        threadId: String,
+        requestId: String,
+        pending: PendingToolCall
+    ) {
+        guard presentationMode == .hidden,
+            !cancelledRequestIds.contains(requestId),
+            !resolvedVaultId.isEmpty
+        else {
+            return
+        }
+        activeBanner = GeminiGlobalBanner(
+            identity: GeminiBannerIdentity(
+                vaultId: resolvedVaultId,
+                threadId: threadId,
+                requestId: requestId
+            ),
+            kind: .confirmationNeeded(
+                toolName: pending.toolName,
+                actionTitle: pending.actionTitle
+            )
+        )
+    }
+
+    /// Routes the teacher to the banner's originating conversation after verifying Vault,
+    /// conversation, and request identity. Never cancels a paused confirmation or active turn.
+    @discardableResult
+    public func openBanner(_ banner: GeminiGlobalBanner) async -> Bool {
+        await ensureVaultIdLoaded()
+        guard banner.identity.vaultId == resolvedVaultId,
+            !cancelledRequestIds.contains(banner.identity.requestId),
+            threads.contains(where: { $0.id == banner.identity.threadId })
+        else {
+            if activeBanner?.id == banner.id {
+                activeBanner = nil
+            }
+            return false
+        }
+
+        if case .confirmationNeeded = banner.kind {
+            guard isAwaitingConfirmation,
+                let paused = pausedContext,
+                paused.threadId == banner.identity.threadId,
+                paused.requestId == banner.identity.requestId
+            else {
+                if activeBanner?.id == banner.id {
+                    activeBanner = nil
+                }
+                return false
+            }
+        }
+
+        if activeBanner?.id == banner.id {
+            activeBanner = nil
+        }
+
+        // Focus the originating thread WITHOUT cancelling any active/paused turn!
+        if activeThreadId != banner.identity.threadId {
+            threadSelectionGeneration &+= 1
+            let selectionGen = threadSelectionGeneration
+            activeThreadId = banner.identity.threadId
+            do {
+                let loadedMessages = try await chatDatabase.loadMessages(threadId: banner.identity.threadId)
+                let loadedPreviews = try await chatDatabase.loadPreviewMaterials(threadId: banner.identity.threadId)
+                guard selectionGen == threadSelectionGeneration,
+                    activeThreadId == banner.identity.threadId
+                else {
+                    return false
+                }
+                messages = loadedMessages
+                installLoadedPreviews(loadedPreviews)
+            } catch {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Dismisses the visible banner. For a paused confirmation banner, this leaves the action
+    /// paused and NEVER treats dismissal as consent.
+    public func dismissBanner() {
+        activeBanner = nil
+    }
+}

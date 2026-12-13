@@ -268,7 +268,9 @@ public nonisolated struct GeminiChatDatabase: Sendable {
                         tool_activities_json,
                         result_cards_json,
                         attachments_json,
-                        created_at
+                        created_at,
+                        sent_context_json,
+                        preview_material_ids_json
                     FROM gemini_messages
                     WHERE thread_id = ?1
                     ORDER BY created_at ASC, rowid ASC;
@@ -296,6 +298,8 @@ public nonisolated struct GeminiChatDatabase: Sendable {
                         let cardsRaw = Self.columnString(statement, index: 5)
                         let attachmentsRaw = Self.columnString(statement, index: 6)
                         let createdAt = Date(timeIntervalSince1970: sqlite3_column_double(statement, 7))
+                        let sentContextRaw = Self.columnOptionalString(statement, index: 8)
+                        let previewIdsRaw = Self.columnOptionalString(statement, index: 9)
 
                         let activities = (try? decoder.decode(
                             [ToolActivitySummary].self,
@@ -309,6 +313,12 @@ public nonisolated struct GeminiChatDatabase: Sendable {
                             [GeminiMessageAttachmentMeta].self,
                             from: Data(attachmentsRaw.utf8)
                         )) ?? []
+                        let sentContext: PlanningContextSnapshot? = sentContextRaw.flatMap { raw in
+                            try? decoder.decode(PlanningContextSnapshot.self, from: Data(raw.utf8))
+                        }
+                        let previewIds: [String] = previewIdsRaw.flatMap { raw in
+                            try? decoder.decode([String].self, from: Data(raw.utf8))
+                        } ?? []
 
                         messages.append(
                             GeminiChatMessage(
@@ -319,7 +329,9 @@ public nonisolated struct GeminiChatDatabase: Sendable {
                                 createdAt: createdAt,
                                 toolActivities: activities,
                                 resultCards: cards,
-                                attachments: attachments
+                                attachments: attachments,
+                                sentContext: sentContext,
+                                previewMaterialIds: previewIds
                             )
                         )
                     } else if step == SQLITE_DONE {
@@ -341,10 +353,16 @@ public nonisolated struct GeminiChatDatabase: Sendable {
         let activitiesJSON: String
         let cardsJSON: String
         let attachmentsJSON: String
+        let sentContextJSON: String?
+        let previewIdsJSON: String
         do {
             activitiesJSON = String(decoding: try encoder.encode(message.toolActivities), as: UTF8.self)
             cardsJSON = String(decoding: try encoder.encode(message.resultCards), as: UTF8.self)
             attachmentsJSON = String(decoding: try encoder.encode(message.attachments), as: UTF8.self)
+            sentContextJSON = try message.sentContext.map {
+                String(decoding: try encoder.encode($0), as: UTF8.self)
+            }
+            previewIdsJSON = String(decoding: try encoder.encode(message.previewMaterialIds), as: UTF8.self)
         } catch {
             throw GeminiChatDatabaseError.encodingFailed(error.localizedDescription)
         }
@@ -369,14 +387,18 @@ public nonisolated struct GeminiChatDatabase: Sendable {
                         tool_activities_json,
                         result_cards_json,
                         attachments_json,
-                        created_at
+                        created_at,
+                        sent_context_json,
+                        preview_material_ids_json
                     )
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                     ON CONFLICT(id) DO UPDATE SET
                         text = excluded.text,
                         tool_activities_json = excluded.tool_activities_json,
                         result_cards_json = excluded.result_cards_json,
-                        attachments_json = excluded.attachments_json;
+                        attachments_json = excluded.attachments_json,
+                        sent_context_json = COALESCE(excluded.sent_context_json, gemini_messages.sent_context_json),
+                        preview_material_ids_json = excluded.preview_material_ids_json;
                     """
                 var statement: OpaquePointer?
                 guard sqlite3_prepare_v2(db, upsertSQL, -1, &statement, nil) == SQLITE_OK else {
@@ -392,6 +414,12 @@ public nonisolated struct GeminiChatDatabase: Sendable {
                 Self.bindText(statement, index: 6, value: cardsJSON)
                 Self.bindText(statement, index: 7, value: attachmentsJSON)
                 sqlite3_bind_double(statement, 8, message.createdAt.timeIntervalSince1970)
+                if let sentContextJSON {
+                    Self.bindText(statement, index: 9, value: sentContextJSON)
+                } else {
+                    sqlite3_bind_null(statement, 9)
+                }
+                Self.bindText(statement, index: 10, value: previewIdsJSON)
 
                 guard sqlite3_step(statement) == SQLITE_DONE else {
                     throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
@@ -417,6 +445,183 @@ public nonisolated struct GeminiChatDatabase: Sendable {
 
                 try Self.exec(db, sql: "COMMIT;")
                 committed = true
+            }
+        }
+    }
+
+    // MARK: - Scoped Drafts & Temporary Previews (`ADR-0018`)
+
+    public func loadDraft(vaultId: String, scopeKey: String) async throws -> PlanningDraftState? {
+        let dbURL = databaseURL
+        return try await runSerialized {
+            try Self.withDatabase(at: dbURL) { db in
+                try Self.migrateSchema(db)
+                let sql = """
+                    SELECT draft_json
+                    FROM gemini_drafts
+                    WHERE vault_id = ?1 AND scope_key = ?2;
+                    """
+                var statement: OpaquePointer?
+                guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+                defer { sqlite3_finalize(statement) }
+
+                Self.bindText(statement, index: 1, value: vaultId)
+                Self.bindText(statement, index: 2, value: scopeKey)
+
+                let step = sqlite3_step(statement)
+                if step == SQLITE_ROW {
+                    let raw = Self.columnString(statement, index: 0)
+                    return try? JSONDecoder().decode(PlanningDraftState.self, from: Data(raw.utf8))
+                } else if step == SQLITE_DONE {
+                    return nil
+                } else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+            }
+        }
+    }
+
+    public func saveDraft(vaultId: String, scopeKey: String, draft: PlanningDraftState) async throws {
+        let dbURL = databaseURL
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let draftJSON: String
+        do {
+            draftJSON = String(decoding: try encoder.encode(draft), as: UTF8.self)
+        } catch {
+            throw GeminiChatDatabaseError.encodingFailed(error.localizedDescription)
+        }
+
+        try await runSerialized {
+            try Self.withDatabase(at: dbURL) { db in
+                try Self.migrateSchema(db)
+                let sql = """
+                    INSERT INTO gemini_drafts (vault_id, scope_key, draft_json, updated_at)
+                    VALUES (?1, ?2, ?3, ?4)
+                    ON CONFLICT(vault_id, scope_key) DO UPDATE SET
+                        draft_json = excluded.draft_json,
+                        updated_at = excluded.updated_at;
+                    """
+                var statement: OpaquePointer?
+                guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+                defer { sqlite3_finalize(statement) }
+
+                Self.bindText(statement, index: 1, value: vaultId)
+                Self.bindText(statement, index: 2, value: scopeKey)
+                Self.bindText(statement, index: 3, value: draftJSON)
+                sqlite3_bind_double(statement, 4, draft.updatedAt.timeIntervalSince1970)
+
+                guard sqlite3_step(statement) == SQLITE_DONE else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+            }
+        }
+    }
+
+    public func deleteDraft(vaultId: String, scopeKey: String) async throws {
+        let dbURL = databaseURL
+        try await runSerialized {
+            try Self.withDatabase(at: dbURL) { db in
+                try Self.migrateSchema(db)
+                let sql = "DELETE FROM gemini_drafts WHERE vault_id = ?1 AND scope_key = ?2;"
+                var statement: OpaquePointer?
+                guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+                defer { sqlite3_finalize(statement) }
+
+                Self.bindText(statement, index: 1, value: vaultId)
+                Self.bindText(statement, index: 2, value: scopeKey)
+
+                guard sqlite3_step(statement) == SQLITE_DONE else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+            }
+        }
+    }
+
+    public func loadPreviewMaterials(threadId: String) async throws -> [TemporaryPreviewMaterial] {
+        let dbURL = databaseURL
+        return try await runSerialized {
+            try Self.withDatabase(at: dbURL) { db in
+                try Self.migrateSchema(db)
+                let sql = """
+                    SELECT material_json
+                    FROM gemini_preview_materials
+                    WHERE thread_id = ?1
+                    ORDER BY updated_at ASC, rowid ASC;
+                    """
+                var statement: OpaquePointer?
+                guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+                defer { sqlite3_finalize(statement) }
+
+                Self.bindText(statement, index: 1, value: threadId)
+                let decoder = JSONDecoder()
+                var materials: [TemporaryPreviewMaterial] = []
+
+                while true {
+                    let step = sqlite3_step(statement)
+                    if step == SQLITE_ROW {
+                        let raw = Self.columnString(statement, index: 0)
+                        if let material = try? decoder.decode(
+                            TemporaryPreviewMaterial.self,
+                            from: Data(raw.utf8)
+                        ) {
+                            materials.append(material)
+                        }
+                    } else if step == SQLITE_DONE {
+                        break
+                    } else {
+                        throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                    }
+                }
+                return materials
+            }
+        }
+    }
+
+    public func upsertPreviewMaterial(_ material: TemporaryPreviewMaterial) async throws {
+        let dbURL = databaseURL
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let materialJSON: String
+        do {
+            materialJSON = String(decoding: try encoder.encode(material), as: UTF8.self)
+        } catch {
+            throw GeminiChatDatabaseError.encodingFailed(error.localizedDescription)
+        }
+
+        try await runSerialized {
+            try Self.withDatabase(at: dbURL) { db in
+                try Self.migrateSchema(db)
+                let sql = """
+                    INSERT INTO gemini_preview_materials (id, thread_id, message_id, material_json, updated_at)
+                    VALUES (?1, ?2, ?3, ?4, ?5)
+                    ON CONFLICT(id) DO UPDATE SET
+                        material_json = excluded.material_json,
+                        updated_at = excluded.updated_at;
+                    """
+                var statement: OpaquePointer?
+                guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+                defer { sqlite3_finalize(statement) }
+
+                Self.bindText(statement, index: 1, value: material.id)
+                Self.bindText(statement, index: 2, value: material.threadId)
+                Self.bindText(statement, index: 3, value: material.messageId)
+                Self.bindText(statement, index: 4, value: materialJSON)
+                sqlite3_bind_double(statement, 5, Date().timeIntervalSince1970)
+
+                guard sqlite3_step(statement) == SQLITE_DONE else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
             }
         }
     }
@@ -481,8 +686,50 @@ public nonisolated struct GeminiChatDatabase: Sendable {
 
             CREATE INDEX IF NOT EXISTS idx_gemini_messages_thread_created
                 ON gemini_messages(thread_id, created_at ASC);
+
+            CREATE TABLE IF NOT EXISTS gemini_drafts (
+                vault_id TEXT NOT NULL,
+                scope_key TEXT NOT NULL,
+                draft_json TEXT NOT NULL,
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (vault_id, scope_key)
+            );
+
+            CREATE TABLE IF NOT EXISTS gemini_preview_materials (
+                id TEXT PRIMARY KEY NOT NULL,
+                thread_id TEXT NOT NULL REFERENCES gemini_threads(id) ON DELETE CASCADE,
+                message_id TEXT NOT NULL,
+                material_json TEXT NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_gemini_preview_materials_thread
+                ON gemini_preview_materials(thread_id, updated_at ASC);
             """
         try exec(db, sql: schemaSQL)
+        try ensureColumnExists(db, table: "gemini_messages", column: "sent_context_json", definition: "TEXT")
+        try ensureColumnExists(db, table: "gemini_messages", column: "preview_material_ids_json", definition: "TEXT")
+    }
+
+    private static func ensureColumnExists(
+        _ db: OpaquePointer,
+        table: String,
+        column: String,
+        definition: String
+    ) throws {
+        var statement: OpaquePointer?
+        let sql = "PRAGMA table_info(\(table));"
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw GeminiChatDatabaseError.executionFailed(lastErrorMessage(db))
+        }
+        defer { sqlite3_finalize(statement) }
+
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if columnString(statement, index: 1) == column {
+                return
+            }
+        }
+        try exec(db, sql: "ALTER TABLE \(table) ADD COLUMN \(column) \(definition);")
     }
 
     private static func exec(_ db: OpaquePointer, sql: String) throws {
@@ -504,6 +751,15 @@ public nonisolated struct GeminiChatDatabase: Sendable {
     private static func columnString(_ statement: OpaquePointer?, index: Int32) -> String {
         guard let cString = sqlite3_column_text(statement, index) else {
             return ""
+        }
+        return String(cString: cString)
+    }
+
+    private static func columnOptionalString(_ statement: OpaquePointer?, index: Int32) -> String? {
+        guard sqlite3_column_type(statement, index) != SQLITE_NULL,
+            let cString = sqlite3_column_text(statement, index)
+        else {
+            return nil
         }
         return String(cString: cString)
     }
