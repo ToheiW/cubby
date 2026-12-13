@@ -61,7 +61,7 @@ struct ThumbnailTests {
         let directory = try OperateTestTempDir()
         defer { directory.cleanup() }
         let renderer = DelayedRenderer()
-        let service = ThumbnailService(renderer: renderer)
+        let service = ThumbnailService(renderer: renderer, cache: ThumbnailCache(directory: directory.url.appending(path: "cache")))
         let row = ThumbnailPresentation()
         let slow = try worksheet("slow.pdf", in: directory)
         let next = try worksheet("unreadable.doc", in: directory)
@@ -124,7 +124,7 @@ extension ThumbnailTests {
         let directory = try OperateTestTempDir()
         defer { directory.cleanup() }
         let renderer = DelayedRenderer()
-        let service = ThumbnailService(renderer: renderer)
+        let service = ThumbnailService(renderer: renderer, cache: ThumbnailCache(directory: directory.url.appending(path: "cache")))
         let shared = try worksheet("slow-shared.pdf", in: directory)
         let other = try worksheet("slow-other.pdf", in: directory)
         let skipped = try worksheet("skipped.pdf", in: directory)
@@ -151,7 +151,7 @@ extension ThumbnailTests {
         let directory = try OperateTestTempDir()
         defer { directory.cleanup() }
         let renderer = RecordingRenderer()
-        let service = ThumbnailService(renderer: renderer)
+        let service = ThumbnailService(renderer: renderer, cache: ThumbnailCache(directory: directory.url.appending(path: "cache")))
         let root = directory.url.appendingPathComponent("Vault")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let folder = root.appendingPathComponent("Folder")
@@ -167,5 +167,99 @@ extension ThumbnailTests {
             }
         }
         #expect(await renderer.files.isEmpty)
+    }
+}
+
+extension ThumbnailTests {
+    @Test func relaunchReusesOnlyValidatedUnchangedRenditions() async throws {
+        let directory = try OperateTestTempDir()
+        defer { directory.cleanup() }
+        let renderer = DelayedRenderer()
+        await renderer.finish()
+        let request = try worksheet("slow-image.pdf", in: directory)
+        let cacheDirectory = directory.url.appending(path: "cache")
+        let first = ThumbnailService(renderer: renderer, cache: ThumbnailCache(directory: cacheDirectory))
+        #expect(try await first.thumbnail(for: request)?.width == 1)
+        let reopened = ThumbnailService(renderer: renderer, cache: ThumbnailCache(directory: cacheDirectory))
+        #expect(try await reopened.thumbnail(for: request)?.width == 1)
+        #expect(await renderer.files.count == 1)
+        let larger = ThumbnailRequest(path: request.path, vaultURL: directory.url,
+                                      pixelSize: CGSize(width: 500, height: 500))
+        _ = try await reopened.thumbnail(for: larger)
+        #expect(await renderer.files.count == 2)
+        let url = URL(fileURLWithPath: request.path)
+        try Data([2, 3]).write(to: url)
+        _ = try await reopened.thumbnail(for: request)
+        #expect(await renderer.files.count == 3)
+        try FileManager.default.removeItem(at: url)
+        await #expect(throws: QuickLookPreviewError.self) {
+            try await reopened.thumbnail(for: request)
+        }
+    }
+}
+
+extension ThumbnailTests {
+    @Test func failedPreviewsRetryOnlyAfterChangeAndCancelledRendersCanRetry() async throws {
+        let directory = try OperateTestTempDir()
+        defer { directory.cleanup() }
+        let renderer = DelayedRenderer()
+        let cacheDirectory = directory.url.appending(path: "cache")
+        let service = ThumbnailService(renderer: renderer, cache: ThumbnailCache(directory: cacheDirectory))
+        let failed = try worksheet("failed.pdf", in: directory)
+        #expect(try await service.thumbnail(for: failed) == nil)
+        let reopened = ThumbnailService(renderer: renderer, cache: ThumbnailCache(directory: cacheDirectory))
+        #expect(try await reopened.thumbnail(for: failed) == nil)
+        #expect(await renderer.files.count == 1)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1000)], ofItemAtPath: failed.path)
+        _ = try await reopened.thumbnail(for: failed)
+        #expect(await renderer.files.count == 2)
+        let slow = try worksheet("slow.pdf", in: directory)
+        let task = Task { try await reopened.thumbnail(for: slow) }
+        try await renderer.waitForStarts(3)
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        await renderer.finish()
+        #expect(try await reopened.thumbnail(for: slow) != nil)
+        #expect(await renderer.files.count == 4)
+    }
+}
+
+private actor LargePreviewRenderer: ThumbnailRendererPort {
+    private(set) var files: [String] = []
+    private let image: CGImage
+
+    init() throws {
+        // Incompressible grayscale pixels keep each PNG near 9.61 MB. Ten fit, eleven exceed 100 MB.
+        let context = try #require(CGContext(data: nil, width: 3100, height: 3100, bitsPerComponent: 8,
+                                            bytesPerRow: 3100, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+        arc4random_buf(try #require(context.data), 3100 * 3100)
+        image = try #require(context.makeImage())
+    }
+
+    func render(url: URL, pixelSize: CGSize) async throws -> CGImage? {
+        files.append(url.lastPathComponent)
+        return image
+    }
+}
+
+extension ThumbnailTests {
+    @Test func hundredMegabyteBudgetEvictsLeastRecentlyUsedPreview() async throws {
+        let directory = try OperateTestTempDir()
+        defer { directory.cleanup() }
+        let renderer = try LargePreviewRenderer()
+        let cacheDirectory = directory.url.appending(path: "cache")
+        let service = ThumbnailService(renderer: renderer, cache: ThumbnailCache(directory: cacheDirectory))
+        let requests = try (0...10).map { try worksheet("sheet-\($0).pdf", in: directory) }
+        for request in requests.prefix(10) {
+            _ = try await service.thumbnail(for: request)
+        }
+        _ = try await service.thumbnail(for: requests[0])
+        let reopened = ThumbnailService(renderer: renderer, cache: ThumbnailCache(directory: cacheDirectory))
+        _ = try await reopened.thumbnail(for: requests[10])
+        _ = try await reopened.thumbnail(for: requests[0])
+        #expect(await renderer.files.count == 11)
+        _ = try await reopened.thumbnail(for: requests[1])
+        #expect(await renderer.files.count == 12)
+        #expect(await renderer.files.last == "sheet-1.pdf")
     }
 }
