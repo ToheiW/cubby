@@ -749,9 +749,28 @@ public struct InboxTriageSheetView: View {
                         ForEach(items, id: \.relativePath) { item in
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack(spacing: 10) {
-                                    Image(systemName: CubbyTheme.symbolName(for: item.kind))
-                                        .font(.title3)
-                                        .foregroundStyle(CubbyTheme.emerald)
+                                    if item.kind == .audio {
+                                        Image(systemName: CubbyTheme.symbolName(for: item.kind))
+                                            .font(.title3)
+                                            .foregroundStyle(CubbyTheme.emerald)
+                                            .accessibilityHidden(true)
+                                    } else {
+                                        Button {
+                                            environment.previewFileInQuickLook(
+                                                localFilePath: item.localFilePath,
+                                                title: item.titleSuggestion,
+                                                expectedFilename: item.filename
+                                            )
+                                        } label: {
+                                            FileThumbnail(
+                                                environment: environment, path: item.localFilePath,
+                                                symbol: CubbyTheme.symbolName(for: item.kind),
+                                                size: CGSize(width: 80, height: 100)
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel("Preview \(item.titleSuggestion)")
+                                    }
 
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(item.titleSuggestion)
@@ -761,30 +780,23 @@ public struct InboxTriageSheetView: View {
                                             .foregroundStyle(.secondary)
                                     }
 
-                                    Spacer()
-
-                                    Button {
-                                        if item.kind == .audio {
+                                    if item.kind == .audio {
+                                        Spacer()
+                                        Button {
                                             environment.playAudioFile(
                                                 assetId: "inbox:\(item.relativePath)",
                                                 title: item.titleSuggestion,
                                                 localFilePath: item.localFilePath
                                             )
-                                        } else {
-                                            environment.previewFileInQuickLook(
-                                                localFilePath: item.localFilePath,
-                                                title: item.titleSuggestion,
-                                                expectedFilename: item.filename
-                                            )
+                                        } label: {
+                                            Image(systemName: "play.circle.fill")
+                                                .font(.title3)
+                                                .foregroundStyle(CubbyTheme.emerald)
+                                                .frame(minWidth: 44, minHeight: 44)
                                         }
-                                    } label: {
-                                        Image(systemName: item.kind == .audio ? "play.circle.fill" : "eye")
-                                            .font(.title3)
-                                            .foregroundStyle(CubbyTheme.emerald)
-                                            .frame(minWidth: 44, minHeight: 44)
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel("Play \(item.titleSuggestion)")
                                     }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("Preview \(item.filename)")
                                 }
 
                                 HStack(spacing: 10) {
@@ -822,6 +834,7 @@ public struct InboxTriageSheetView: View {
                             .padding(.vertical, 4)
                         }
                     }
+                    .thumbnailViewport()
                 }
             }
             .navigationTitle("Inbox (\(store.inboxCount))")

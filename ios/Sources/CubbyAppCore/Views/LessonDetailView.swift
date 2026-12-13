@@ -331,7 +331,9 @@ public struct AssetDetailView: View {
     public var body: some View {
         Group {
             if let detail = store.detail {
-                assetDetailForm(detail: detail)
+                GeometryReader { viewport in
+                    assetDetailForm(detail: detail, previewHeight: max(44, viewport.size.height * 0.4))
+                }
             } else if store.isLoading {
                 ProgressView("Loading Asset…")
             } else {
@@ -358,33 +360,45 @@ public struct AssetDetailView: View {
         }
     }
 
-    private func assetDetailForm(detail: MobileAssetDetail) -> some View {
-        Form {
-            if detail.asset.kind == .audio
-                || (detail.asset.localFilePath != nil && !detail.asset.isMissing)
-            {
+    private func assetDetailForm(detail: MobileAssetDetail, previewHeight: CGFloat) -> some View {
+        let asset = detail.asset
+        return Form {
+            if asset.isMissing {
+                Label("Missing File", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.secondary)
+            } else if let path = asset.localFilePath {
                 Section {
-                    Button {
-                        CubbyTheme.triggerLightImpactHaptic()
-                        environment.openAssetQuickAction(detail.asset)
-                    } label: {
-                        Label(
-                            detail.asset.kind == .audio
-                                ? (environment.audioPlayerStore.isPlaying(assetId: detail.asset.id)
-                                    ? "Pause Audio" : "Play Audio")
-                                : "Open in Quick Look",
-                            systemImage: detail.asset.kind == .audio
-                                ? (environment.audioPlayerStore.isPlaying(assetId: detail.asset.id)
-                                    ? "pause.fill" : "play.fill")
-                                : "eye"
-                        )
-                        .font(.headline)
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                    if asset.kind == .audio {
+                        let playing = environment.audioPlayerStore.isPlaying(assetId: asset.id)
+                        Button {
+                            CubbyTheme.triggerLightImpactHaptic()
+                            environment.openAssetQuickAction(asset)
+                        } label: {
+                            Label(playing ? "Pause Audio" : "Play Audio", systemImage: playing ? "pause.fill" : "play.fill")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(CubbyTheme.emerald)
+                    } else {
+                        GeometryReader { row in
+                            Button {
+                                CubbyTheme.triggerLightImpactHaptic()
+                                environment.openAssetQuickAction(asset)
+                            } label: {
+                                FileThumbnail(
+                                    environment: environment, path: path,
+                                    symbol: CubbyTheme.symbolName(for: asset.kind),
+                                    size: row.size, alwaysFit: true
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Preview \(asset.title)")
+                        }
+                        .frame(height: previewHeight)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(CubbyTheme.emerald)
 
-                    if isPrintableAsset(detail.asset) {
+                    if isPrintableAsset(asset) {
                         Button {
                             CubbyTheme.triggerLightImpactHaptic()
                             environment.presentPrintBatch(for: .asset(assetId: detail.asset.id))
@@ -479,6 +493,7 @@ public struct AssetDetailView: View {
                 }
             }
         }
+        .thumbnailViewport()
     }
 
     private func isPrintableAsset(_ asset: MobileAssetSummary) -> Bool {

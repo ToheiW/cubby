@@ -9,9 +9,11 @@ import UIKit
 
 private actor PreviewProbe: ThumbnailRendererPort {
     private(set) var requested = Set<String>()
+    private(set) var sizes: [String: CGSize] = [:]
     private(set) var rendered = false
 
     func render(url: URL, pixelSize: CGSize) async throws -> CGImage? {
+        sizes[url.lastPathComponent] = pixelSize
         requested.insert(url.path)
         let image = try await NativeThumbnailRenderer().render(url: url, pixelSize: pixelSize)
         if image != nil { rendered = true }
@@ -21,6 +23,59 @@ private actor PreviewProbe: ThumbnailRendererPort {
 
 @Suite("Simulator Real Quick Look & AVAudioSession Smoke Tests")
 struct QuickLookAndAudioAdapterSmokeTests {
+    @MainActor
+    @Test func inboxAndFiledAssetRequestVisiblePreviewsAtDisplayScale() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let probe = PreviewProbe()
+        let environment = CubbyAppEnvironment(
+            vaultStorage: PrivateVaultStorage(baseDirectoryURL: root),
+            shareStagingStore: nil, thumbnailRenderer: probe
+        )
+        defer { environment.stopObservingShareStaging() }
+        await environment.bootstrapIfNeeded()
+        let client = try #require(environment.client)
+        let library = try #require(environment.libraryStore)
+        let source = root.appendingPathComponent("cards.png")
+        try Self.makeOnePixelPNG().write(to: source)
+        let item = try await client.ingestStagedInboxFile(stagedPath: source.path, suggestedFilename: "cards.png")
+        let song = root.appendingPathComponent("song.wav")
+        try Self.makeSineWaveWAV(durationSeconds: 0.1).write(to: song)
+        _ = try await client.ingestStagedInboxFile(stagedPath: song.path, suggestedFilename: "song.wav")
+        await library.load()
+        #expect(await probe.requested.isEmpty)
+
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let previous = scene.keyWindow
+        window.rootViewController = UIHostingController(rootView: InboxTriageSheetView(store: library, environment: environment))
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            previous?.makeKey()
+        }
+        let scale = window.screen.scale
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await !probe.rendered && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(await probe.sizes == [item.filename: CGSize(width: 80 * scale, height: 100 * scale)])
+
+        let assets = try await library.fileInboxItem(relativePath: item.relativePath, title: "Flashcards")
+        let asset = try #require(assets.first)
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            AssetDetailView(assetId: asset.id, client: client, environment: environment)
+        })
+        let detailDeadline = ContinuousClock.now + .seconds(5)
+        while await probe.requested.count < 2 && ContinuousClock.now < detailDeadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let size = try #require(await probe.sizes.values.first { $0.width > 80 * scale })
+        #expect(size.width > window.bounds.width * scale / 2)
+        #expect(size.height <= ceil(window.bounds.height * scale * 0.4))
+        #expect(await probe.sizes["song.wav"] == nil)
+    }
+
     @MainActor
     @Test func visibleLibraryRowsRenderNativePDFsWithoutLoadingTheEntireList() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
