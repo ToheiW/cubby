@@ -20,10 +20,33 @@ final class ThumbnailPresentation {
     }
 }
 
-/// Place the viewport coordinate space on the containing List or ScrollView.
-/// A List can prepare cells ahead of time, including a tall cell with many group members.
+private extension EnvironmentValues {
+    @Entry var thumbnailBounds: CGRect = .zero
+}
+
+// List hosts rows separately on iOS. Named coordinate spaces can be unavailable
+// inside those hosts, so compare both frames in global coordinates.
+private struct ThumbnailViewport: ViewModifier {
+    @State private var bounds = CGRect.zero
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.thumbnailBounds, bounds)
+            .onGeometryChange(for: CGRect.self) { proxy in
+                let frame = proxy.frame(in: .global)
+                let insets = proxy.safeAreaInsets
+                return CGRect(x: frame.minX, y: frame.minY + insets.top, width: frame.width,
+                              height: max(0, frame.height - insets.top - insets.bottom))
+            } action: { bounds = $0 }
+    }
+}
+
+extension View {
+    func thumbnailViewport() -> some View { modifier(ThumbnailViewport()) }
+}
+
 struct FileThumbnail: View {
-    nonisolated static let viewport = "cubby.thumbnail.viewport"
+    @Environment(\.thumbnailBounds) private var bounds
 
     let environment: CubbyAppEnvironment
     let path: String
@@ -87,9 +110,7 @@ struct FileThumbnail: View {
         .contentShape(Rectangle())
         .accessibilityHidden(true)
         .onGeometryChange(for: Bool.self) { proxy in
-            guard let bounds = proxy.bounds(of: .named(Self.viewport)) ?? proxy.bounds(of: .scrollView)
-            else { return false }
-            return Self.isVisible(frame: CGRect(origin: .zero, size: proxy.size), viewport: bounds)
+            Self.isVisible(frame: proxy.frame(in: .global), viewport: bounds)
         } action: { visible = $0 }
         .task(id: load) {
             guard let request else { return }
