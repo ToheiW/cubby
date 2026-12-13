@@ -60,6 +60,56 @@ public nonisolated struct URLSessionGeminiTransport: GeminiTransport, Sendable {
         self.session = session
     }
 
+    public func listModels(apiKey: String) async throws -> [String] {
+        var token: String?
+        var seenTokens = Set<String>()
+        var models = Set<String>()
+        repeat {
+            var url = baseURL.appending(path: "v1beta/models")
+            if let token {
+                guard seenTokens.insert(token).inserted else {
+                    throw GeminiTransportError.decodingError("Repeated model page.")
+                }
+                url.append(queryItems: [URLQueryItem(name: "pageToken", value: token)])
+            }
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+            request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw GeminiTransportError.decodingError("Invalid model list response.")
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                throw Self.mapHTTPError(statusCode: http.statusCode, body: "")
+            }
+            let page = try Self.decodeModelPage(data)
+            models.formUnion(page.ids)
+            token = page.nextPageToken
+        } while token?.isEmpty == false
+        return models.sorted()
+    }
+
+    public static func decodeModelPage(_ data: Data) throws -> (ids: [String], nextPageToken: String?) {
+        struct Model: Decodable {
+            let name: String
+            let supportedGenerationMethods: [String]?
+        }
+        struct Page: Decodable {
+            let models: [Model]
+            let nextPageToken: String?
+        }
+        let page = try JSONDecoder().decode(Page.self, from: data)
+        // ListModels advertises generation methods but no function-calling capability.
+        // Limit discovery to general-purpose families with a compatible tool interface.
+        let ids = page.models.compactMap { model -> String? in
+            guard model.supportedGenerationMethods?.contains("generateContent") == true,
+                model.name.hasPrefix("models/gemini-") else { return nil }
+            let id = String(model.name.dropFirst("models/".count))
+            let pattern = #"^gemini-([0-9]+(\.[0-9]+)?-)?(hydrogen|neon|carbon|argon|pro|flash(-lite)?)(-(latest|preview|exp|[0-9]+))*$"#
+            return id.range(of: pattern, options: .regularExpression) == nil ? nil : id
+        }
+        return (ids, page.nextPageToken)
+    }
+
     public func streamGenerateContent(
         _ request: GeminiStreamRequest
     ) -> AsyncThrowingStream<GeminiStreamEvent, Error> {

@@ -85,6 +85,26 @@ public nonisolated struct GeminiChatDatabase: Sendable {
         }
     }
 
+    private var preferencesURL: URL {
+        databaseURL.deletingPathExtension().appendingPathExtension("models.json")
+    }
+
+    func loadModelPreferences() async throws -> GeminiModelPreferences {
+        try await runSerialized {
+            guard FileManager.default.fileExists(atPath: preferencesURL.path) else {
+                return GeminiModelPreferences()
+            }
+            return try JSONDecoder().decode(GeminiModelPreferences.self, from: Data(contentsOf: preferencesURL))
+        }
+    }
+
+    func saveModelPreferences(_ preferences: GeminiModelPreferences) async throws {
+        try await runSerialized {
+            let data = try JSONEncoder().encode(preferences)
+            try data.write(to: preferencesURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
+
     public func listThreads() async throws -> [GeminiChatThread] {
         let dbURL = databaseURL
         return try await runSerialized {

@@ -31,6 +31,7 @@ public struct GeminiTabView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focusedField: FocusedField?
 
+    @State private var showModels = false
     @State private var showThreadsSheet = false
     @State private var showAPIKeySheet = false
     @State private var apiKeyDraft = ""
@@ -52,7 +53,16 @@ public struct GeminiTabView: View {
             } else {
                 conversationBody
                 Divider()
-                if case .failed(let failure) = store.turnState {
+                if store.modelUnavailable {
+                    Button {
+                        showModels = true
+                    } label: {
+                        Label("Model unavailable · Choose another", systemImage: "exclamationmark.triangle")
+                            .font(.callout.weight(.semibold))
+                            .frame(minHeight: 44)
+                    }
+                    .disabled(!store.canChangeModel)
+                } else if case .failed(let failure) = store.turnState {
                     failureBanner(failure)
                 }
                 composerBar
@@ -61,7 +71,26 @@ public struct GeminiTabView: View {
         .background(platformBackgroundColor)
         .tint(CubbyEmeraldTheme.tint)
         .navigationTitle("Gemini")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
         .toolbar {
+            if store.hasConfiguredAPIKey {
+                ToolbarItem(placement: .principal) {
+                    Button {
+                        dismissKeyboard()
+                        showModels = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(store.modelTitle).font(.headline).lineLimit(1)
+                            Image(systemName: "chevron.down").font(.caption.bold())
+                        }
+                        .frame(minHeight: 44)
+                    }
+                    .accessibilityLabel("Choose model, currently \(store.modelTitle)")
+                    .disabled(!store.canChangeModel)
+                }
+            }
             ToolbarItemGroup(placement: .automatic) {
                 Button {
                     dismissKeyboard()
@@ -105,6 +134,9 @@ public struct GeminiTabView: View {
             }
             #endif
         }
+        .sheet(isPresented: $showModels) {
+            GeminiModelPicker(store: store)
+        }
         .sheet(isPresented: $showThreadsSheet) {
             threadHistorySheet
         }
@@ -112,9 +144,10 @@ public struct GeminiTabView: View {
             apiKeyManagementSheet
         }
         .task {
-            if !store.isLoaded {
-                await store.load()
-            }
+            if !store.isLoaded { await store.load() }
+        }
+        .task(id: store.isLoaded ? store.modelKeyRevision : nil) {
+            if store.isLoaded, store.hasConfiguredAPIKey { await store.refreshModels() }
         }
         #if canImport(PhotosUI)
         .onChange(of: selectedPhotoItem) { _, newItem in
@@ -576,7 +609,7 @@ public struct GeminiTabView: View {
     }
 
     private var canSendDraft: Bool {
-        guard !store.isBusy, !isAwaitingConfirmation else { return false }
+        guard !store.isBusy, !isAwaitingConfirmation, !store.modelUnavailable else { return false }
         return !store.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !store.pendingAttachments.isEmpty
     }

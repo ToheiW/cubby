@@ -73,6 +73,7 @@ nonisolated final class InMemoryGeminiKeychainStore: KeychainStore {
 
 /// Scripted action for a single `GeminiTransport.streamGenerateContent` call.
 nonisolated enum ScriptedGeminiTurn: Sendable {
+    case controlled(AsyncThrowingStream<GeminiStreamEvent, Error>)
     case events([GeminiStreamEvent])
     case fail(GeminiTransportError)
     case hangAfterFirstEvent(GeminiStreamEvent)
@@ -80,7 +81,18 @@ nonisolated enum ScriptedGeminiTurn: Sendable {
 
 /// Thread-safe scripted `GeminiTransport` test double recording every outgoing request.
 nonisolated final class ScriptedGeminiTransport: GeminiTransport {
+    var models: [String]? {
+        get { state.withLock { $0.models } }
+        set { state.withLock { $0.models = newValue } }
+    }
+
+    func listModels(apiKey: String) async throws -> [String] {
+        guard let models else { throw GeminiTransportError.offline("Offline") }
+        return models
+    }
+
     private struct State: Sendable {
+        var models: [String]?
         var turns: [ScriptedGeminiTurn]
         var recordedRequests: [GeminiStreamRequest] = []
         var didObserveCancellation = false
@@ -113,6 +125,7 @@ nonisolated final class ScriptedGeminiTransport: GeminiTransport {
             return state.turns.removeFirst()
         }
 
+        if case .controlled(let stream) = nextTurn { return stream }
         return AsyncThrowingStream { continuation in
             guard let turn = nextTurn else {
                 continuation.finish(
@@ -122,6 +135,7 @@ nonisolated final class ScriptedGeminiTransport: GeminiTransport {
             }
 
             switch turn {
+            case .controlled: break
             case .events(let events):
                 for event in events {
                     continuation.yield(event)

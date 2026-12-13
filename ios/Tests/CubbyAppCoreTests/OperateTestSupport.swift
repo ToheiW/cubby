@@ -288,6 +288,10 @@ nonisolated final class StubOperateSyncGateway: SyncPeerGateway, Sendable {
 
 /// Thin `GeminiTransport` stub returning scripted SSE events.
 nonisolated final class StubOperateGeminiTransport: GeminiTransport {
+    func listModels(apiKey: String) async throws -> [String] {
+        throw GeminiTransportError.offline("Offline")
+    }
+
     private let turnsLock: OSAllocatedUnfairLock<[[GeminiStreamEvent]]>
 
     init(turns: [[GeminiStreamEvent]] = []) {

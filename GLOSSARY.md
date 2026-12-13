@@ -91,3 +91,7 @@ _Avoid_: Appointment, occasion, milestone, school event
 **Todo**:
 A checkable action item in the **Vault** for work outside weekly **Asset** **Prep Steps** (such as sending permission slips or ordering costumes), with an optional due date and an optional link to a **Calendar Event**.
 _Avoid_: Task, reminder, chore, prep step
+
+**Planning Chat**:
+A teacher’s conversation with Cubby about lesson planning and preparation. Each **Planning Chat** has a selected model and keeps its history when the teacher switches models.
+_Avoid_: Thread, session
