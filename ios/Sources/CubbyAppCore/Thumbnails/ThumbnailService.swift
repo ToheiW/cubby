@@ -75,6 +75,6 @@ actor ThumbnailService {
             localFilePath: request.path, vaultURL: request.vaultURL
         )
         try Task.checkCancellation()
-        return try await renderer.render(url: url, pixelSize: request.pixelSize)
+        return try await renderer.renderWithOfficeFallback(url: url, pixelSize: request.pixelSize)
     }
 }
