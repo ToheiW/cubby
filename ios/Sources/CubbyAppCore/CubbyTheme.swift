@@ -4,6 +4,8 @@ import SwiftUI
 
 #if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
 #endif
 
 /// Primary navigation tabs for the 4-tab Cubby iOS Operate UI (`ADR-0016`, Ticket 10).
@@ -34,11 +36,60 @@ public nonisolated enum CubbyTab: String, CaseIterable, Identifiable, Hashable, 
     }
 }
 
-/// Centralized semantic tokens, single Cubby Emerald tint, SF Symbol helpers, and haptic utilities
+/// Centralized semantic tokens, adaptive Mist Steel accent tint, SF Symbol helpers, and haptic utilities
 /// supporting Light Mode, Dark Mode, Dynamic Type, and Reduce Motion (`ADR-0016`).
 public enum CubbyTheme {
-    /// Single Cubby Emerald accent tint (`#10B981`).
-    public static let emerald = Color(red: 0.063, green: 0.725, blue: 0.506)
+    /// Adaptive Mist Steel accent tint (`#4B728A` light / `#85AFC8` dark).
+    public static var accent: Color {
+        adaptiveColor(
+            light: (0.294, 0.447, 0.541),
+            dark: (0.522, 0.686, 0.784)
+        )
+    }
+
+    /// Deeper Mist Steel emphasis tint (`#385A70` light / `#9BC0D6` dark) for high-contrast section headers.
+    public static var accentEmphasis: Color {
+        adaptiveColor(
+            light: (0.220, 0.353, 0.439),
+            dark: (0.608, 0.753, 0.839)
+        )
+    }
+
+    /// Deep slate card surface (`#2B4657`) and icy mist foreground (`#B8D4E6`) for the active live-slot card.
+    public static let accentDeepCard = Color(red: 0.169, green: 0.275, blue: 0.341)
+    public static let accentSoftHighlight = Color(red: 0.722, green: 0.831, blue: 0.902)
+
+    /// Primary app accent alias (now Mist Steel; kept so existing view references stay uniform).
+    public static var emerald: Color { accent }
+
+    /// Literal emerald swatch used only for user-selected `"emerald"` / `"green"` / `"mint"` themes & events.
+    private static let literalEmerald = Color(red: 0.063, green: 0.725, blue: 0.506)
+
+    /// Marked `nonisolated` so the dynamic `UIColor`/`NSColor` provider closure does not inherit
+    /// `@MainActor` isolation and trap when SwiftUI's `AsyncRenderer` resolves colors off-main.
+    private nonisolated static func adaptiveColor(
+        light: (Double, Double, Double),
+        dark: (Double, Double, Double)
+    ) -> Color {
+        #if canImport(UIKit)
+        Color(uiColor: UIColor { traits in
+            if traits.userInterfaceStyle == .dark {
+                return UIColor(red: dark.0, green: dark.1, blue: dark.2, alpha: 1.0)
+            }
+            return UIColor(red: light.0, green: light.1, blue: light.2, alpha: 1.0)
+        })
+        #elseif canImport(AppKit)
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            if isDark {
+                return NSColor(srgbRed: dark.0, green: dark.1, blue: dark.2, alpha: 1.0)
+            }
+            return NSColor(srgbRed: light.0, green: light.1, blue: light.2, alpha: 1.0)
+        })
+        #else
+        Color(red: light.0, green: light.1, blue: light.2)
+        #endif
+    }
 
     public static var primaryBackground: Color {
         #if canImport(UIKit)
@@ -86,7 +137,7 @@ public enum CubbyTheme {
         let normalized = token.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch normalized {
         case "emerald", "green", "mint":
-            return emerald
+            return literalEmerald
         case "sky", "blue", "cerulean":
             return .blue
         case "teal", "cyan":

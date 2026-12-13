@@ -7,8 +7,8 @@ struct CurrentSlotCard: View {
     let environment: CubbyAppEnvironment
     let open: (MobileTimetablePlacedItem) -> Void
 
-    private let evergreen = Color(red: 0.027, green: 0.34, blue: 0.26)
-    private let mint = Color(red: 0.69, green: 0.97, blue: 0.85)
+    private let cardSurface = CubbyTheme.accentDeepCard
+    private let highlight = CubbyTheme.accentSoftHighlight
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -24,10 +24,10 @@ struct CurrentSlotCard: View {
             }
             .font(.subheadline.weight(.semibold))
             .monospacedDigit()
-            .foregroundStyle(mint)
+            .foregroundStyle(highlight)
             if let end = period.end {
                 ProgressView(value: Double(minute - period.start), total: Double(end - period.start))
-                    .tint(mint)
+                    .tint(highlight)
                     .accessibilityLabel("Slot progress")
             }
             if period.slot.items.isEmpty, let label = period.slot.effectiveLabel {
@@ -49,7 +49,7 @@ struct CurrentSlotCard: View {
                     Text((try? AttributedString(markdown: aims)) ?? AttributedString(aims))
                         .lineLimit(3)
                         .lineSpacing(2)
-                        .tint(mint)
+                        .tint(highlight)
                 }
                 if item.isMissing { Text("File missing locally").font(.subheadline) }
                 if item.remainingPrepCount > 0 {
@@ -61,7 +61,7 @@ struct CurrentSlotCard: View {
         .buttonStyle(.plain)
         .foregroundStyle(.white)
         .padding(18)
-        .background(evergreen, in: RoundedRectangle(cornerRadius: 21))
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: 21))
     }
 
     private func shortcuts(_ item: MobileTimetablePlacedItem) -> some View {
@@ -70,7 +70,7 @@ struct CurrentSlotCard: View {
                 if item.itemKind == .lesson {
                     Button { open(item) } label: {
                         Label("Notes", systemImage: "book.fill")
-                            .foregroundStyle(evergreen)
+                            .foregroundStyle(cardSurface)
                             .padding(.horizontal, 14)
                             .frame(minHeight: 44)
                             .background(.white, in: Capsule())

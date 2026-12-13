@@ -2,7 +2,7 @@ import CubbyClient
 import SwiftUI
 
 private enum PreviewCardTheme {
-    static let emerald = Color(red: 0.063, green: 0.725, blue: 0.506)
+    static var emerald: Color { CubbyGeminiTheme.accent }
 }
 
 /// Interactive Temporary Preview card (`ADR-0018`) for one generated material inside a

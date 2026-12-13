@@ -41,7 +41,16 @@ public struct CubbyShareSheetView: View {
     public let model: ShareSheetModel
     public let onDone: () -> Void
 
-    private let cubbyEmerald = Color(red: 0.063, green: 0.725, blue: 0.506)
+    /// Marked `nonisolated` so the dynamic `UIColor` provider closure does not inherit
+    /// `@MainActor` isolation and trap when SwiftUI's `AsyncRenderer` resolves colors off-main.
+    private nonisolated var cubbyEmerald: Color {
+        Color(uiColor: UIColor { traits in
+            if traits.userInterfaceStyle == .dark {
+                return UIColor(red: 0.522, green: 0.686, blue: 0.784, alpha: 1.0)
+            }
+            return UIColor(red: 0.294, green: 0.447, blue: 0.541, alpha: 1.0)
+        })
+    }
 
     public init(model: ShareSheetModel, onDone: @escaping () -> Void) {
         self.model = model

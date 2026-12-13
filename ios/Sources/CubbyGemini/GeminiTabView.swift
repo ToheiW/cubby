@@ -4,10 +4,40 @@ import SwiftUI
 #if canImport(PhotosUI)
 import PhotosUI
 #endif
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
-/// Single Cubby Emerald accent tint (`ADR-0016` — iOS HIG single-tint discipline).
+/// Adaptive Mist Steel accent tint (`#4B728A` light / `#85AFC8` dark).
+enum CubbyGeminiTheme {
+    /// Marked `nonisolated` so the dynamic `UIColor`/`NSColor` provider closure does not inherit
+    /// `@MainActor` isolation and trap when SwiftUI's `AsyncRenderer` resolves colors off-main.
+    nonisolated static var accent: Color {
+        #if canImport(UIKit)
+        Color(uiColor: UIColor { traits in
+            if traits.userInterfaceStyle == .dark {
+                return UIColor(red: 0.522, green: 0.686, blue: 0.784, alpha: 1.0)
+            }
+            return UIColor(red: 0.294, green: 0.447, blue: 0.541, alpha: 1.0)
+        })
+        #elseif canImport(AppKit)
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            if isDark {
+                return NSColor(srgbRed: 0.522, green: 0.686, blue: 0.784, alpha: 1.0)
+            }
+            return NSColor(srgbRed: 0.294, green: 0.447, blue: 0.541, alpha: 1.0)
+        })
+        #else
+        Color(red: 0.294, green: 0.447, blue: 0.541)
+        #endif
+    }
+}
+
 private enum CubbyEmeraldTheme {
-    static let tint = Color(red: 0.063, green: 0.725, blue: 0.506)
+    static var tint: Color { CubbyGeminiTheme.accent }
 }
 
 /// Native SwiftUI **Gemini** co-planner tab (`ADR-0016`, Ticket 09).

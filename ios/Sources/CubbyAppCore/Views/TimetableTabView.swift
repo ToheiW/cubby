@@ -131,7 +131,7 @@ public struct TimetableTabView: View {
             } label: {
                 Image(systemName: "printer")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(CubbyTheme.emerald)
+                    .foregroundStyle(.primary)
                     .frame(minWidth: 44, minHeight: 44)
                     .background(CubbyTheme.secondaryGroupedBackground, in: Capsule())
             }
@@ -420,7 +420,7 @@ public struct TimetableTabView: View {
                 Text(slot.displayTime).monospacedDigit()
             }
             .font(.subheadline.bold())
-            .foregroundStyle(Color(red: 0.04, green: 0.48, blue: 0.36))
+            .foregroundStyle(CubbyTheme.accentEmphasis)
             if let startsIn {
                 Text("Starts in \(Duration.seconds(startsIn * 60).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated)))")
                     .font(.subheadline)

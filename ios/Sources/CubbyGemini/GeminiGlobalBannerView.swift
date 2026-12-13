@@ -1,7 +1,7 @@
 import SwiftUI
 
 private enum BannerTheme {
-    static let emerald = Color(red: 0.063, green: 0.725, blue: 0.506)
+    static var emerald: Color { CubbyGeminiTheme.accent }
 }
 
 /// Discreet global banner shown when a Gemini result finishes or pauses for confirmation while

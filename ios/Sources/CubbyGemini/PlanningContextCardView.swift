@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Single Cubby Emerald accent tint (`ADR-0016`).
 private enum PlanningCardTheme {
-    static let emerald = Color(red: 0.063, green: 0.725, blue: 0.506)
+    static var emerald: Color { CubbyGeminiTheme.accent }
 }
 
 /// Expandable, removable **Planning Context** card displayed above the Gemini composer.
