@@ -43,6 +43,18 @@ public nonisolated enum QuickLookPreviewService: Sendable {
         vaultURL: URL,
         expectedFilename: String? = nil
     ) throws -> URL {
+        return try validateAndResolveFileURL(
+            localFilePath: localFilePath,
+            allowedRootURL: vaultURL,
+            expectedFilename: expectedFilename
+        )
+    }
+
+    public static func validateAndResolveFileURL(
+        localFilePath: String,
+        allowedRootURL: URL,
+        expectedFilename: String? = nil
+    ) throws -> URL {
         let trimmed = localFilePath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw QuickLookPreviewError.emptyPath
@@ -50,16 +62,16 @@ public nonisolated enum QuickLookPreviewService: Sendable {
 
         let fileManager = FileManager.default
         let candidateURL = URL(fileURLWithPath: trimmed).standardizedFileURL
-        let canonicalVaultURL = vaultURL.resolvingSymlinksInPath().standardizedFileURL
+        let canonicalRootURL = allowedRootURL.resolvingSymlinksInPath().standardizedFileURL
         let canonicalFileURL = candidateURL.resolvingSymlinksInPath().standardizedFileURL
 
-        let vaultPrefix = canonicalVaultURL.path.hasSuffix("/")
-            ? canonicalVaultURL.path
-            : canonicalVaultURL.path + "/"
+        let rootPrefix = canonicalRootURL.path.hasSuffix("/")
+            ? canonicalRootURL.path
+            : canonicalRootURL.path + "/"
 
-        guard canonicalFileURL.path.hasPrefix(vaultPrefix) else {
+        guard canonicalFileURL.path.hasPrefix(rootPrefix) else {
             CubbyLog.storage.error(
-                "Blocked Quick Look / media file outside private Vault filename=\(candidateURL.lastPathComponent, privacy: .private)"
+                "Blocked Quick Look / media file outside allowed storage root filename=\(candidateURL.lastPathComponent, privacy: .private)"
             )
             throw QuickLookPreviewError.pathEscapesPrivateVault(candidateURL.lastPathComponent)
         }
@@ -114,6 +126,39 @@ public final class QuickLookPreviewStore {
         } catch {
             CubbyLog.ui.error(
                 "Failed resolving Quick Look file: \(error.localizedDescription, privacy: .public)"
+            )
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    public func presentLocalFile(
+        localFilePath: String?,
+        title: String,
+        allowedRootURL: URL,
+        expectedFilename: String? = nil
+    ) -> Bool {
+        guard let localFilePath else {
+            errorMessage = QuickLookPreviewError.emptyPath.localizedDescription
+            return false
+        }
+        do {
+            let resolvedURL = try QuickLookPreviewService.validateAndResolveFileURL(
+                localFilePath: localFilePath,
+                allowedRootURL: allowedRootURL,
+                expectedFilename: expectedFilename
+            )
+            errorMessage = nil
+            activeTitle = title
+            activePreviewURL = resolvedURL
+            CubbyLog.ui.info(
+                "Presenting offline Quick Look local preview ext=\(resolvedURL.pathExtension, privacy: .public)"
+            )
+            return true
+        } catch {
+            CubbyLog.ui.error(
+                "Failed resolving local Quick Look preview: \(error.localizedDescription, privacy: .public)"
             )
             errorMessage = error.localizedDescription
             return false

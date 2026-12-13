@@ -1,4 +1,5 @@
 import CubbyClient
+import CubbyGemini
 import Foundation
 import Observation
 import os
@@ -12,12 +13,123 @@ public nonisolated enum LessonDetailSection: Equatable, Hashable, Sendable {
     case notes
 }
 
+/// Explicit originating Timetable Week & Slot context passed when opening a **Lesson** from
+/// **Timetable**. Never inferred when opening a **Lesson** from **Library**, **Asset Detail**,
+/// or search results.
+public nonisolated struct LessonSlotContext: Codable, Equatable, Hashable, Sendable {
+    public let weekStartDate: String
+    public let date: String
+    public let weekday: UInt8
+    public let dayName: String
+    public let weekRowId: String
+    public let startTime: String
+    public let endTime: String?
+    public let timeOverride: String?
+    public let displayTime: String
+    public let label: String?
+    public let notes: String?
+
+    public init(
+        weekStartDate: String,
+        date: String,
+        weekday: UInt8,
+        dayName: String,
+        weekRowId: String,
+        startTime: String,
+        endTime: String? = nil,
+        timeOverride: String? = nil,
+        displayTime: String,
+        label: String? = nil,
+        notes: String? = nil
+    ) {
+        self.weekStartDate = weekStartDate
+        self.date = date
+        self.weekday = weekday
+        self.dayName = dayName
+        self.weekRowId = weekRowId
+        self.startTime = startTime
+        self.endTime = endTime
+        self.timeOverride = timeOverride
+        self.displayTime = displayTime
+        self.label = label
+        self.notes = notes
+    }
+
+    public init(today: TodayView, slot: MobileTodaySlot) {
+        let computedDisplayTime: String
+        if let override = slot.timeOverride?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !override.isEmpty
+        {
+            computedDisplayTime = override
+        } else if let end = slot.endTime?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !end.isEmpty
+        {
+            computedDisplayTime = "\(slot.startTime)–\(end)"
+        } else {
+            computedDisplayTime = slot.startTime
+        }
+        self.init(
+            weekStartDate: today.weekStartDate,
+            date: today.date,
+            weekday: today.weekday,
+            dayName: today.dayName,
+            weekRowId: slot.weekRowId,
+            startTime: slot.startTime,
+            endTime: slot.endTime,
+            timeOverride: slot.timeOverride,
+            displayTime: computedDisplayTime,
+            label: slot.effectiveLabel,
+            notes: slot.freeformNote
+        )
+    }
+
+    /// Computed duration in minutes when start/end times are `HH:MM`, honoring `timeOverride`.
+    public var durationMinutes: Int? {
+        asPlanningSlotOrigin.durationMinutes
+    }
+
+    /// Converts this explicit Timetable Slot context into `CubbyGemini`'s `PlanningSlotOrigin`.
+    public var asPlanningSlotOrigin: PlanningSlotOrigin {
+        PlanningSlotOrigin(
+            weekStartDate: weekStartDate,
+            weekRowId: weekRowId,
+            weekday: weekday,
+            date: date,
+            dayName: dayName,
+            startTime: startTime,
+            endTime: endTime,
+            timeOverride: timeOverride,
+            effectiveLabel: label,
+            freeformNote: notes
+        )
+    }
+}
+
+/// Identifies a **Lesson** presentation along with its optional originating Timetable **Slot**.
+public nonisolated struct PresentedLessonTarget: Identifiable, Equatable, Hashable, Sendable {
+    public let lessonId: String
+    public let slotContext: LessonSlotContext?
+
+    public var id: String {
+        if let slotContext {
+            return "\(lessonId)::\(slotContext.weekStartDate)::\(slotContext.date)::\(slotContext.weekRowId)"
+        }
+        return lessonId
+    }
+
+    public init(lessonId: String, slotContext: LessonSlotContext? = nil) {
+        self.lessonId = lessonId
+        self.slotContext = slotContext
+    }
+}
+
 /// `@Observable` `@MainActor` store for **Lesson Detail** (`LessonDetailView`).
 @Observable
 public final class LessonDetailStore {
     public static let sectionOrder: [LessonDetailSection] = [.props, .assets, .notes]
 
     public let lessonId: String
+    public let slotContext: LessonSlotContext?
     public private(set) var detail: MobileLessonDetail?
     public private(set) var isLoading = false
     public private(set) var isSaving = false
@@ -33,10 +145,12 @@ public final class LessonDetailStore {
 
     public init(
         lessonId: String,
+        slotContext: LessonSlotContext? = nil,
         client: CubbyClient,
         onVaultDidMutate: (@MainActor () -> Void)? = nil
     ) {
         self.lessonId = lessonId
+        self.slotContext = slotContext
         self.client = client
         self.onVaultDidMutate = onVaultDidMutate
     }
@@ -77,6 +191,14 @@ public final class LessonDetailStore {
             errorMessage = error.localizedDescription
             isLoading = false
         }
+    }
+
+    public func discardEdits() {
+        guard let detail else { return }
+        draftTitle = detail.summary.title
+        draftAimsMarkdown = detail.summary.aimsMarkdown
+        errorMessage = nil
+        saveConfirmationMessage = nil
     }
 
     public func saveEdits() async throws {

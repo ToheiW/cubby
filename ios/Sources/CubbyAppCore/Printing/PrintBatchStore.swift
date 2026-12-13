@@ -475,9 +475,11 @@ public final class PrintBatchStore {
     }
 
     /// Persists the row's current Print Profile link and per-Asset overrides back to the Vault.
+    /// No-op for unsaved local preview PDFs (`ADR-0018`).
     public func saveRowAsDefault(rowId: String) async {
         guard let index = rows.firstIndex(where: { $0.id == rowId }) else { return }
         let row = rows[index]
+        guard !row.item.isUnsavedLocalFile else { return }
         guard row.pageRangeError == nil else {
             rows[index].saveDefaultError = row.pageRangeError
             return
@@ -674,7 +676,9 @@ public final class PrintBatchStore {
                             cancellation: cancellation
                         )
                         self.setRowStatus(job.itemId, to: .succeeded(jobReference: outcome.jobReference))
-                        newlySucceededAssetIds.append(job.assetId)
+                        if !rowsToRun[offset].item.isUnsavedLocalFile {
+                            newlySucceededAssetIds.append(job.assetId)
+                        }
                         newlySucceededCount += 1
                     } catch {
                         let message = error.localizedDescription
@@ -769,6 +773,9 @@ public final class PrintBatchStore {
             return "Print Asset Group"
         case .asset:
             return "Print Asset"
+        case .localPdf(_, let title):
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "Print Preview" : trimmed
         }
     }
 

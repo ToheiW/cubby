@@ -774,4 +774,149 @@ struct PrintBatchStoreTests {
         #expect(preview.items[1].title == "Rainbow Poster")
         #expect(preview.items[1].recipe == "1× · A3 · Bypass · Color · 1-sided")
     }
+
+    @Test("Unsaved local preview PDF prints through preflight and confirmation without creating an Asset or altering Vault/Prep state")
+    func unsavedLocalPreviewPdfDirectPrint() async throws {
+        let tempDir = try OperateTestTempDir(prefix: "cubby-print-local-preview")
+        defer { tempDir.cleanup() }
+
+        let storage = PrivateVaultStorage(baseDirectoryURL: tempDir.url)
+        let client = try await CubbyClient.openPrivateVault(storage: storage)
+
+        // Place an unsaved preview PDF inside private app storage (outside Vault Assets).
+        let previewsDir = tempDir.url
+            .appendingPathComponent("CubbyLocal", isDirectory: true)
+            .appendingPathComponent("GeminiPreviews", isDirectory: true)
+            .appendingPathComponent("thread-1", isDirectory: true)
+        try FileManager.default.createDirectory(at: previewsDir, withIntermediateDirectories: true)
+        let previewPDF = previewsDir.appendingPathComponent("worksheet-v2.pdf")
+        try writeSamplePDF(to: previewPDF, pageCount: 2)
+
+        let printer = ProvisionedPrinter(
+            id: "c458",
+            name: "KONICA MINOLTA bizhub C458",
+            host: "10.0.0.50",
+            isDefault: true,
+            authStatus: .ready,
+            supportsIppStatus: true,
+            maxCopiesPerItem: 60,
+            maxTotalSheetsPerBatch: 200
+        )
+
+        let target = MobilePrintBatchTarget.localPdf(
+            filePath: previewPDF.path,
+            title: "Colour Patterns Worksheet V2"
+        )
+        let previewItem = MobilePrintBatchItem(
+            assetId: "local-preview:worksheet-v2.pdf",
+            title: "Colour Patterns Worksheet V2",
+            kind: .pdf,
+            filename: "worksheet-v2.pdf",
+            localFilePath: previewPDF.path,
+            slotLabels: [],
+            profileId: nil,
+            profileName: nil,
+            settings: .default,
+            alreadyReadyReason: nil,
+            isUnsavedLocalFile: true
+        )
+        let batch = MobileResolvedPrintBatch(
+            target: target,
+            title: "Colour Patterns Worksheet V2",
+            weekStartDate: nil,
+            items: [previewItem],
+            skipped: []
+        )
+
+        let port = FakeMobilePrintPort(
+            printers: [printer],
+            batch: batch,
+            statusByPrinterId: [
+                "c458": MobilePrinterStatus(
+                    printerId: "c458",
+                    state: .stopped,
+                    reachable: true,
+                    acceptingJobs: false,
+                    blockingErrors: ["Copier is stopped."]
+                )
+            ]
+        )
+
+        let store = PrintBatchStore(target: target, port: port)
+        await store.load()
+
+        #expect(store.rows.count == 1)
+        #expect(store.rows[0].item.isUnsavedLocalFile)
+        #expect(store.rows[0].pageCount == 2)
+        #expect(store.weekStartDate == nil)
+
+        // 1. Preflight failure blocks submission until copier recovers or override is toggled.
+        #expect(store.isBlockedByTransientIpp)
+        #expect(!store.canSubmit)
+
+        // 2. Saving as default is a no-op for unsaved local preview PDFs.
+        store.updateSettings(for: store.rows[0].id) { $0.copies = 30 }
+        await store.saveRowAsDefault(rowId: store.rows[0].id)
+        #expect(port.savedDefaults.isEmpty)
+
+        // 3. Recover copier -> large batch (30 copies * 2 pages = 60 sheets >= 50) requires confirmation.
+        port.setStatus(
+            MobilePrinterStatus(printerId: "c458", state: .idle, reachable: true, acceptingJobs: true),
+            for: "c458"
+        )
+        await store.refreshPrinterStatus()
+        #expect(store.canSubmit)
+        #expect(store.requiresLargeBatchConfirmation)
+
+        await store.requestSubmit()
+        #expect(store.awaitingLargeBatchConfirmation)
+        #expect(port.submittedJobs.isEmpty)
+
+        // Cancel large-batch confirmation -> still nothing submitted.
+        store.cancelLargeBatchConfirmation()
+        #expect(!store.awaitingLargeBatchConfirmation)
+        #expect(port.submittedJobs.isEmpty)
+
+        // Confirm and submit -> sends prepared PDF bytes without touching Vault or Prep Checklist.
+        await store.requestSubmit()
+        await store.requestSubmit()
+        #expect(port.submittedJobs.count == 1)
+        #expect(!port.submittedJobs[0].pdfData.isEmpty)
+        #expect(port.submittedJobs[0].title == "Colour Patterns Worksheet V2")
+        #expect(port.markedPrepCalls.isEmpty)
+
+        let libraryAfter = try await client.library()
+        #expect(libraryAfter.assets.isEmpty)
+
+        // 4. RustMobilePrintPort confines .localPdf to allowedLocalPdfRootURL and rejects outside paths.
+        let printerStore = ProvisionedPrinterStore(
+            storage: storage,
+            keychainStore: StubOperateKeychainStore()
+        )
+        let officeCache = OfficePdfCacheStore(storage: storage)
+        let rustPort = RustMobilePrintPort(
+            client: client,
+            printerStore: printerStore,
+            officePdfCache: officeCache,
+            allowedLocalPdfRootURL: storage.localStateDirectoryURL
+        )
+
+        let resolvedLocal = try await rustPort.resolveBatch(target: target)
+        #expect(resolvedLocal.weekStartDate == nil)
+        #expect(resolvedLocal.items.count == 1)
+        #expect(resolvedLocal.items[0].isUnsavedLocalFile)
+
+        let outsideURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cubby-outside-\(UUID().uuidString).pdf")
+        try writeSamplePDF(to: outsideURL, pageCount: 1)
+        defer { try? FileManager.default.removeItem(at: outsideURL) }
+
+        let outsideTarget = MobilePrintBatchTarget.localPdf(
+            filePath: outsideURL.path,
+            title: "Outside"
+        )
+        await #expect(throws: MobilePrintError.self) {
+            _ = try await rustPort.resolveBatch(target: outsideTarget)
+        }
+    }
 }

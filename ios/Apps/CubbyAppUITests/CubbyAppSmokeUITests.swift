@@ -100,4 +100,89 @@ nonisolated final class CubbyAppSmokeUITests: XCTestCase {
             }
         }
     }
+
+    @MainActor
+    func testLessonDetailMoreMenuHidesAskGeminiWithoutAPIKey() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitest-context-aware-gemini"]
+        app.launch()
+
+        openSeededLesson(in: app)
+
+        XCTAssertTrue(app.buttons["cubby.lessonDetail.print"].waitForExistence(timeout: 5), "Print button should remain 1-tap accessible")
+        let moreButton = app.buttons["cubby.lessonDetail.more"]
+        XCTAssertTrue(moreButton.waitForExistence(timeout: 5), "More menu button should be present")
+        moreButton.tap()
+
+        XCTAssertFalse(app.buttons["Ask Gemini"].waitForExistence(timeout: 1.5), "Ask Gemini must be hidden when no API key is configured")
+        XCTAssertTrue(app.buttons["Standard"].exists || app.buttons["Large"].exists, "Reading size controls must remain in More menu")
+    }
+
+    @MainActor
+    func testLessonDetailAskGeminiSheetContextCardShortcutsAndDismissal() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitest-context-aware-gemini", "--uitest-with-api-key"]
+        app.launch()
+
+        openSeededLesson(in: app)
+
+        XCTAssertTrue(app.buttons["cubby.lessonDetail.print"].waitForExistence(timeout: 5))
+        let moreButton = app.buttons["cubby.lessonDetail.more"]
+        XCTAssertTrue(moreButton.waitForExistence(timeout: 5))
+        moreButton.tap()
+
+        let askGemini = app.buttons["Ask Gemini"]
+        XCTAssertTrue(askGemini.waitForExistence(timeout: 3), "Ask Gemini should appear in More menu when API key is configured")
+        saveScreenshotIfRequested(named: "lesson-detail-more-menu.png")
+        askGemini.tap()
+
+        // Verify Planning Context card appears above composer and expands/collapses.
+        let contextToggle = app.buttons["cubby.gemini.contextCard.toggle"]
+        XCTAssertTrue(contextToggle.waitForExistence(timeout: 5), "Expected Planning Context card above composer")
+        contextToggle.tap()
+        XCTAssertTrue(app.staticTexts["Required Props (not assumed on hand)"].waitForExistence(timeout: 3))
+        saveScreenshotIfRequested(named: "gemini-sheet-context-expanded.png")
+        contextToggle.tap()
+
+        // Verify editable shortcut chip populates composer without auto-sending.
+        let worksheetChip = app.buttons["cubby.gemini.shortcut.worksheet"]
+        XCTAssertTrue(worksheetChip.waitForExistence(timeout: 3))
+        worksheetChip.tap()
+
+        let composer = app.textFields["cubby.gemini.composer"].exists
+            ? app.textFields["cubby.gemini.composer"]
+            : app.textViews["cubby.gemini.composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 3))
+        let value = (composer.value as? String) ?? ""
+        XCTAssertFalse(value.isEmpty, "Shortcut chip should populate editable composer text without auto-sending")
+        saveScreenshotIfRequested(named: "gemini-sheet-shortcut-filled.png")
+
+        // Dismiss sheet and verify underlying Lesson Detail remains intact.
+        let doneButton = app.buttons["cubby.gemini.sheet.done"]
+        XCTAssertTrue(doneButton.waitForExistence(timeout: 3))
+        doneButton.tap()
+        XCTAssertTrue(app.buttons["cubby.lessonDetail.print"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func openSeededLesson(in app: XCUIApplication) {
+        let firstMatch = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Colour Patterns'")).firstMatch
+        XCTAssertTrue(firstMatch.waitForExistence(timeout: 10), "Expected seeded Colour Patterns Lesson on Timetable")
+        firstMatch.tap()
+
+        // When wall-clock time is past 09:30, the Slot renders inside a collapsed "Earlier" DisclosureGroup.
+        if !app.buttons["cubby.lessonDetail.print"].waitForExistence(timeout: 2) {
+            let lessonRow = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Colour Patterns'")).allElementsBoundByIndex.last
+            lessonRow?.tap()
+        }
+    }
+
+    @MainActor
+    private func saveScreenshotIfRequested(named filename: String) {
+        guard let dir = ProcessInfo.processInfo.environment["CUBBY_SCREENSHOT_DIR"], !dir.isEmpty else {
+            return
+        }
+        let url = URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent(filename)
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: url)
+    }
 }

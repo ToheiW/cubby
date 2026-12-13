@@ -27,7 +27,11 @@ public struct GeminiTabView: View {
     }
 
     @Bindable private var store: GeminiStore
+    private let isSheetPresentation: Bool
+    private let onDismissSheet: (() -> Void)?
     private let onPrintAsset: ((String) -> Void)?
+    private let onPrintLocalPdf: ((_ filePath: String, _ title: String) -> Void)?
+    private let onPreviewLocalPdf: ((_ filePath: String, _ title: String, _ filename: String?) -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focusedField: FocusedField?
 
@@ -41,9 +45,20 @@ public struct GeminiTabView: View {
     @State private var selectedPhotoItem: PhotosPickerItem?
     #endif
 
-    public init(store: GeminiStore, onPrintAsset: ((String) -> Void)? = nil) {
+    public init(
+        store: GeminiStore,
+        isSheetPresentation: Bool = false,
+        onDismissSheet: (() -> Void)? = nil,
+        onPrintAsset: ((String) -> Void)? = nil,
+        onPrintLocalPdf: ((_ filePath: String, _ title: String) -> Void)? = nil,
+        onPreviewLocalPdf: ((_ filePath: String, _ title: String, _ filename: String?) -> Void)? = nil
+    ) {
         self.store = store
+        self.isSheetPresentation = isSheetPresentation
+        self.onDismissSheet = onDismissSheet
         self.onPrintAsset = onPrintAsset
+        self.onPrintLocalPdf = onPrintLocalPdf
+        self.onPreviewLocalPdf = onPreviewLocalPdf
     }
 
     public var body: some View {
@@ -51,6 +66,25 @@ public struct GeminiTabView: View {
             if !store.hasConfiguredAPIKey {
                 apiKeySetupView
             } else {
+                HStack(spacing: 12) {
+                    Button {
+                        dismissKeyboard()
+                        showModels = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(store.modelTitle).lineLimit(1)
+                            Image(systemName: "chevron.down").font(.caption.bold())
+                        }
+                        .frame(minHeight: 44)
+                    }
+                    .accessibilityLabel("Choose model, currently \(store.modelTitle)")
+                    .disabled(!store.canChangeModel)
+                    Spacer(minLength: 0)
+                    GeminiAudienceMenu(store: store).layoutPriority(1)
+                }
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal)
+                Divider()
                 conversationBody
                 Divider()
                 if store.modelUnavailable {
@@ -64,62 +98,59 @@ public struct GeminiTabView: View {
                     .disabled(!store.canChangeModel)
                 } else if case .failed(let failure) = store.turnState {
                     failureBanner(failure)
+                } else if store.isOffline {
+                    offlineStatusBanner
                 }
                 composerBar
             }
         }
         .background(platformBackgroundColor)
         .tint(CubbyEmeraldTheme.tint)
-        .navigationTitle("Gemini")
+        .navigationTitle(navigationTitleText)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            if store.hasConfiguredAPIKey {
-                ToolbarItem(placement: .principal) {
-                    Button {
+            if isSheetPresentation {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") {
                         dismissKeyboard()
-                        showModels = true
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text(store.modelTitle).font(.headline).lineLimit(1)
-                            Image(systemName: "chevron.down").font(.caption.bold())
-                        }
-                        .frame(minHeight: 44)
+                        onDismissSheet?()
                     }
-                    .accessibilityLabel("Choose model, currently \(store.modelTitle)")
-                    .disabled(!store.canChangeModel)
+                    .accessibilityIdentifier("cubby.gemini.sheet.done")
                 }
             }
             ToolbarItemGroup(placement: .automatic) {
-                Button {
-                    dismissKeyboard()
-                    showThreadsSheet = true
-                } label: {
-                    Label("Chats", systemImage: "clock.arrow.circlepath")
-                }
-                .frame(minWidth: 44, minHeight: 44)
-                .accessibilityLabel("Chat history")
+                if !isSheetPresentation {
+                    Button {
+                        dismissKeyboard()
+                        showThreadsSheet = true
+                    } label: {
+                        Label("Chats", systemImage: "clock.arrow.circlepath")
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityLabel("Chat history")
 
-                Button {
-                    dismissKeyboard()
-                    store.startNewThread()
-                } label: {
-                    Label("New Chat", systemImage: "square.and.pencil")
-                }
-                .frame(minWidth: 44, minHeight: 44)
-                .accessibilityLabel("Start new chat")
+                    Button {
+                        dismissKeyboard()
+                        Task { _ = await store.openGeneralDraft() }
+                    } label: {
+                        Label("New Chat", systemImage: "square.and.pencil")
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityLabel("Start new chat")
 
-                Button {
-                    dismissKeyboard()
-                    apiKeyDraft = ""
-                    apiKeyError = nil
-                    showAPIKeySheet = true
-                } label: {
-                    Label("API Key", systemImage: "key")
+                    Button {
+                        dismissKeyboard()
+                        apiKeyDraft = ""
+                        apiKeyError = nil
+                        showAPIKeySheet = true
+                    } label: {
+                        Label("Gemini Settings", systemImage: "gearshape")
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityLabel("Gemini settings")
                 }
-                .frame(minWidth: 44, minHeight: 44)
-                .accessibilityLabel("Gemini API key settings")
             }
             #if os(iOS)
             ToolbarItemGroup(placement: .keyboard) {
@@ -143,6 +174,20 @@ public struct GeminiTabView: View {
         .sheet(isPresented: $showAPIKeySheet) {
             apiKeyManagementSheet
         }
+        .geminiActiveRequestConflict(
+            store: store,
+            handlesConflict: { conflict in
+                guard !isSheetPresentation else { return false }
+                switch conflict.pendingDestination {
+                case .generalNewChat, .selectThread:
+                    return true
+                case .contextualNewChat:
+                    return false
+                }
+            },
+            onReturnToActive: {},
+            onContinueAfterCancel: { _ in }
+        )
         .task {
             if !store.isLoaded { await store.load() }
         }
@@ -246,6 +291,7 @@ public struct GeminiTabView: View {
 
                     ForEach(store.messages) { message in
                         GeminiMessageRow(
+                            store: store,
                             message: message,
                             reduceMotion: reduceMotion,
                             onSelectCard: { card in
@@ -257,6 +303,22 @@ public struct GeminiTabView: View {
                                     dismissKeyboard()
                                     handler(assetId)
                                 }
+                            },
+                            onPrintLocalPdf: onPrintLocalPdf.map { handler in
+                                { filePath, title in
+                                    dismissKeyboard()
+                                    handler(filePath, title)
+                                }
+                            },
+                            onPreviewLocalPdf: onPreviewLocalPdf.map { handler in
+                                { filePath, title, filename in
+                                    dismissKeyboard()
+                                    handler(filePath, title, filename)
+                                }
+                            },
+                            onCreatePdf: { messageId in
+                                dismissKeyboard()
+                                Task { await store.createPDFFromMessage(messageId: messageId) }
                             }
                         )
                         .id(message.id)
@@ -397,10 +459,51 @@ public struct GeminiTabView: View {
         .background(platformSecondarySurfaceColor)
     }
 
+    private var offlineStatusBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "wifi.slash")
+                .font(.footnote)
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+            Text("Offline — keep editing your draft and tap Send when reconnected.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .background(platformSecondarySurfaceColor)
+        .accessibilityIdentifier("cubby.gemini.offlineBanner")
+    }
+
     // MARK: - Composer Bar (Photo Picker + Standard iOS Voice Dictation TextField)
+
+    private var shouldShowPlanningContextCard: Bool {
+        (store.planningContext != nil && !store.isContextRemoved)
+            || store.contextUpdateNotice != nil
+            || store.unavailableSourceNotice != nil
+    }
+
+    private var shouldShowPlanningShortcuts: Bool {
+        store.messages.isEmpty && !store.isBusy && !isAwaitingConfirmation
+    }
 
     private var composerBar: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if shouldShowPlanningContextCard {
+                PlanningContextCardView(store: store)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 6)
+            }
+
+            if shouldShowPlanningShortcuts {
+                PlanningShortcutsStripView { shortcut in
+                    store.applyShortcut(shortcut)
+                    focusedField = .composer
+                }
+                .padding(.top, shouldShowPlanningContextCard ? 0 : 6)
+            }
+
             if !store.pendingAttachments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -476,8 +579,9 @@ public struct GeminiTabView: View {
                             .font(.title2)
                             .frame(minWidth: 44, minHeight: 44)
                     }
-                    .disabled(!canSendDraft)
+                    .disabled(!store.canSendDraft)
                     .accessibilityLabel("Send message")
+                    .accessibilityIdentifier("cubby.gemini.send")
                 }
             }
             .padding(.horizontal, 12)
@@ -501,7 +605,7 @@ public struct GeminiTabView: View {
                     ForEach(store.threads) { thread in
                         Button {
                             showThreadsSheet = false
-                            Task { await store.selectThread(thread.id) }
+                            Task { _ = await store.requestSelectThread(thread.id) }
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 4) {
@@ -540,7 +644,7 @@ public struct GeminiTabView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("New") {
                         showThreadsSheet = false
-                        store.startNewThread()
+                        Task { _ = await store.openGeneralDraft() }
                     }
                 }
             }
@@ -550,6 +654,14 @@ public struct GeminiTabView: View {
     private var apiKeyManagementSheet: some View {
         NavigationStack {
             Form {
+                Section {
+                    NavigationLink {
+                        GeminiAudienceSettings(store: store)
+                    } label: {
+                        Label("Audience Profiles", systemImage: "person.2")
+                    }
+                    .disabled(!store.isLoaded)
+                }
                 Section {
                     SecureField("Gemini API Key", text: $apiKeyDraft)
                         .frame(minHeight: 44)
@@ -581,7 +693,7 @@ public struct GeminiTabView: View {
             .navigationTitle("Gemini Settings")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { showAPIKeySheet = false }
+                    Button(apiKeyDraft.isEmpty ? "Done" : "Cancel") { showAPIKeySheet = false }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
@@ -597,6 +709,16 @@ public struct GeminiTabView: View {
 
     // MARK: - Helpers
 
+    private var navigationTitleText: String {
+        if isSheetPresentation {
+            if let title = store.planningContext?.lessonTitle, !title.isEmpty, store.messages.isEmpty {
+                return "Ask Gemini"
+            }
+            return "Planning Chat"
+        }
+        return "Gemini"
+    }
+
     private func dismissKeyboard() {
         focusedField = nil
     }
@@ -606,12 +728,6 @@ public struct GeminiTabView: View {
             return true
         }
         return false
-    }
-
-    private var canSendDraft: Bool {
-        guard !store.isBusy, !isAwaitingConfirmation, !store.modelUnavailable else { return false }
-        return !store.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || !store.pendingAttachments.isEmpty
     }
 
     @discardableResult
@@ -695,10 +811,14 @@ public struct GeminiTabView: View {
 // MARK: - Message Row, Collapsible Tool-Activity Pill & Inline Cubby Result Cards
 
 private struct GeminiMessageRow: View {
+    @Bindable var store: GeminiStore
     let message: GeminiChatMessage
     let reduceMotion: Bool
     let onSelectCard: (GeminiResultCard) -> Void
     let onPrintAsset: ((String) -> Void)?
+    let onPrintLocalPdf: ((_ filePath: String, _ title: String) -> Void)?
+    let onPreviewLocalPdf: ((_ filePath: String, _ title: String, _ filename: String?) -> Void)?
+    let onCreatePdf: ((String) -> Void)?
 
     @State private var isToolActivityExpanded = false
 
@@ -715,6 +835,22 @@ private struct GeminiMessageRow: View {
 
     private var userBubble: some View {
         VStack(alignment: .trailing, spacing: 6) {
+            if let sentContext = message.sentContext {
+                HStack(spacing: 4) {
+                    Image(systemName: "book.closed.fill")
+                        .font(.caption2)
+                        .foregroundStyle(CubbyEmeraldTheme.tint)
+                    Text(sentContextLabel(sentContext))
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(cardSurfaceColor, in: Capsule())
+                .accessibilityIdentifier("cubby.gemini.sentContextBadge")
+            }
+
             if !message.attachments.isEmpty {
                 HStack(spacing: 6) {
                     ForEach(message.attachments) { attachment in
@@ -742,10 +878,45 @@ private struct GeminiMessageRow: View {
             }
 
             if !message.text.isEmpty {
-                Text(markdownAttributedText(message.text))
+                GeminiMarkdownView(source: message.text)
+                    .equatable()
                     .font(.body)
                     .foregroundStyle(.primary)
                     .textSelection(.enabled)
+
+                if message.previewMaterialIds.isEmpty,
+                   let onCreatePdf,
+                   !store.isBusy
+                {
+                    Button {
+                        onCreatePdf(message.id)
+                    } label: {
+                        Label("Create PDF", systemImage: "doc.richtext")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(CubbyEmeraldTheme.tint)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 36)
+                            .background(cardSurfaceColor, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isOffline)
+                    .accessibilityIdentifier("cubby.gemini.createPdf.\(message.id)")
+                }
+            }
+
+            if !message.previewMaterialIds.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(message.previewMaterialIds, id: \.self) { materialId in
+                        if let material = store.previewMaterial(id: materialId) {
+                            TemporaryPreviewCardView(
+                                store: store,
+                                material: material,
+                                onPreviewLocalPdf: onPreviewLocalPdf,
+                                onPrintLocalPdf: onPrintLocalPdf
+                            )
+                        }
+                    }
+                }
             }
 
             if !message.resultCards.isEmpty {
@@ -863,16 +1034,11 @@ private struct GeminiMessageRow: View {
         return "\(prefix) \(message.toolActivities.count) Vault actions · \(totalMs) ms"
     }
 
-    private func markdownAttributedText(_ source: String) -> AttributedString {
-        if let parsed = try? AttributedString(
-            markdown: source,
-            options: AttributedString.MarkdownParsingOptions(
-                interpretedSyntax: .inlineOnlyPreservingWhitespace
-            )
-        ) {
-            return parsed
+    private func sentContextLabel(_ snapshot: PlanningContextSnapshot) -> String {
+        if let slot = snapshot.slot {
+            return "\(snapshot.lessonTitle) · \(slot.dayName) \(slot.displayTime)"
         }
-        return AttributedString(source)
+        return snapshot.lessonTitle
     }
 
     private func isPrintablePDFCard(_ card: GeminiResultCard) -> Bool {

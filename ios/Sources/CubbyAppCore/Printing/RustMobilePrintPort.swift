@@ -17,15 +17,18 @@ public nonisolated final class RustMobilePrintPort: MobilePrintPort, MobilePrint
     public let client: CubbyClient
     public let printerStore: ProvisionedPrinterStore
     public let officePdfCache: OfficePdfCacheStore
+    public let allowedLocalPdfRootURL: URL?
 
     public init(
         client: CubbyClient,
         printerStore: ProvisionedPrinterStore,
-        officePdfCache: OfficePdfCacheStore
+        officePdfCache: OfficePdfCacheStore,
+        allowedLocalPdfRootURL: URL? = nil
     ) {
         self.client = client
         self.printerStore = printerStore
         self.officePdfCache = officePdfCache
+        self.allowedLocalPdfRootURL = allowedLocalPdfRootURL
     }
 
     // MARK: - MobilePrintPort
@@ -48,6 +51,35 @@ public nonisolated final class RustMobilePrintPort: MobilePrintPort, MobilePrint
     }
 
     public func resolveBatch(target: MobilePrintBatchTarget) async throws -> MobileResolvedPrintBatch {
+        if case .localPdf(let filePath, let rawTitle) = target {
+            let trimmedTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayTitle = trimmedTitle.isEmpty ? "Print Preview" : trimmedTitle
+            let resolvedURL = try confinedLocalPreviewPdfURL(
+                rawPath: filePath,
+                title: displayTitle
+            )
+            let item = MobilePrintBatchItem(
+                assetId: "local-preview:\(resolvedURL.lastPathComponent)",
+                title: displayTitle,
+                kind: .pdf,
+                filename: resolvedURL.lastPathComponent,
+                localFilePath: resolvedURL.path,
+                slotLabels: [],
+                profileId: nil,
+                profileName: nil,
+                settings: .default,
+                alreadyReadyReason: nil,
+                isUnsavedLocalFile: true
+            )
+            return MobileResolvedPrintBatch(
+                target: target,
+                title: displayTitle,
+                weekStartDate: nil,
+                items: [item],
+                skipped: []
+            )
+        }
+
         let ffiTarget = try Self.toFfiTarget(target)
         let resolved = try await client.resolvePrintBatch(target: ffiTarget)
         let items = resolved.items.compactMap { item -> MobilePrintBatchItem? in
@@ -151,7 +183,15 @@ public nonisolated final class RustMobilePrintPort: MobilePrintPort, MobilePrint
             return MobilePrintSourceDocument(url: url, format: .pdf)
 
         case .pdf:
-            let url = try confinedVaultFileURL(for: item)
+            let url: URL
+            if item.isUnsavedLocalFile {
+                url = try confinedLocalPreviewPdfURL(
+                    rawPath: item.localFilePath,
+                    title: item.title
+                )
+            } else {
+                url = try confinedVaultFileURL(for: item)
+            }
             return MobilePrintSourceDocument(url: url, format: .pdf)
 
         case .image:
@@ -274,6 +314,28 @@ public nonisolated final class RustMobilePrintPort: MobilePrintPort, MobilePrint
 
     // MARK: - Helpers & Conversions
 
+    private func confinedLocalPreviewPdfURL(rawPath: String?, title: String) throws -> URL {
+        guard let rawPath, !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw MobilePrintError.fileMissing(title)
+        }
+        guard let allowedRoot = allowedLocalPdfRootURL else {
+            throw MobilePrintError.fileMissing(title)
+        }
+        let candidate = URL(fileURLWithPath: rawPath).standardizedFileURL.resolvingSymlinksInPath()
+        let canonicalRoot = allowedRoot.standardizedFileURL.resolvingSymlinksInPath()
+        let rootPrefix = canonicalRoot.path.hasSuffix("/")
+            ? canonicalRoot.path
+            : canonicalRoot.path + "/"
+        var isDirectory: ObjCBool = false
+        guard candidate.path.hasPrefix(rootPrefix),
+              FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory),
+              !isDirectory.boolValue
+        else {
+            throw MobilePrintError.fileMissing(title)
+        }
+        return candidate
+    }
+
     private func confinedVaultFileURL(for item: MobilePrintBatchItem) throws -> URL {
         guard let rawPath = item.localFilePath, !rawPath.isEmpty else {
             throw MobilePrintError.fileMissing(item.title)
@@ -308,6 +370,8 @@ public nonisolated final class RustMobilePrintPort: MobilePrintPort, MobilePrint
             return .assetGroup(groupId: groupId, weekStartDate: nil)
         case .asset(let assetId):
             return .asset(assetId: assetId, weekStartDate: nil)
+        case .localPdf(_, let title):
+            throw MobilePrintError.fileMissing(title)
         }
     }
 

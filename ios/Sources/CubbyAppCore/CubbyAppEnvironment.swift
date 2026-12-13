@@ -48,9 +48,20 @@ public final class CubbyAppEnvironment {
 
     // Root navigation & sheet state
     public var selectedTab: CubbyTab = .timetable
-    public var presentedLessonId: String?
+    public var presentedLesson: PresentedLessonTarget?
+    public var presentedLessonId: String? {
+        get { presentedLesson?.lessonId }
+        set {
+            if let newValue {
+                presentedLesson = PresentedLessonTarget(lessonId: newValue, slotContext: nil)
+            } else {
+                presentedLesson = nil
+            }
+        }
+    }
     public var presentedAssetId: String?
     public var presentedPrintTarget: MobilePrintBatchTarget?
+    public var isLessonGeminiSheetPresented = false
     public var isSettingsSheetPresented = false
     public var activeQRPairingMode: QRPairingSheetMode?
     private var pendingPrintTargetAfterModalDismiss: MobilePrintBatchTarget?
@@ -266,9 +277,10 @@ public final class CubbyAppEnvironment {
 
         audioPlayerStore.stop()
         quickLookStore.dismiss()
-        presentedLessonId = nil
+        presentedLesson = nil
         presentedAssetId = nil
         presentedPrintTarget = nil
+        isLessonGeminiSheetPresented = false
         pendingPrintTargetAfterModalDismiss = nil
         geminiStore?.cancelCurrentTurn()
 
@@ -364,8 +376,7 @@ public final class CubbyAppEnvironment {
             CubbyLog.ui.info(
                 "Routing Gemini result card to Lesson Detail lessonId=\(lessonId, privacy: .public)"
             )
-            presentedAssetId = nil
-            presentedLessonId = lessonId
+            presentLesson(lessonId: lessonId, slotContext: nil)
 
         case .openTimetableDay(let isoDate):
             CubbyLog.ui.info(
@@ -376,6 +387,79 @@ public final class CubbyAppEnvironment {
             selectedTab = .timetable
             await timetableStore?.selectDate(isoDate)
         }
+    }
+
+    /// Opens **Lesson Detail**, optionally carrying the explicit originating Timetable **Slot**
+    /// context (never inferred when opening from Library, Asset Detail, or Gemini result cards).
+    public func presentLesson(lessonId: String, slotContext: LessonSlotContext? = nil) {
+        presentedAssetId = nil
+        isLessonGeminiSheetPresented = false
+        presentedLesson = PresentedLessonTarget(lessonId: lessonId, slotContext: slotContext)
+        syncGeminiPresentationMode()
+    }
+
+    /// Invoked from **Lesson Detail → More → Ask Gemini**. Opens the shared Gemini composer
+    /// sheet at `.medium`/`.large` detents unless an active request/confirmation triggers the
+    /// conflict dialog.
+    public func requestAskGeminiFromLesson(lessonId: String, slotContext: LessonSlotContext?) {
+        guard let geminiStore, geminiStore.hasConfiguredAPIKey else { return }
+        let slotOrigin = slotContext?.asPlanningSlotOrigin
+        Task {
+            if !geminiStore.isLoaded {
+                await geminiStore.load()
+            }
+            let opened = await geminiStore.openContextualDraft(lessonId: lessonId, slot: slotOrigin)
+            if opened {
+                isLessonGeminiSheetPresented = true
+                geminiStore.setPresentationMode(.lessonSheet(lessonId: lessonId, slot: slotOrigin))
+            }
+        }
+    }
+
+    /// Routes a global Gemini completion or confirmation banner tap to the originating
+    /// conversation without cancelling any active/paused turn.
+    public func handleOpenGeminiBanner(_ banner: GeminiGlobalBanner) {
+        guard let geminiStore else { return }
+        Task {
+            let opened = await geminiStore.openBanner(banner)
+            guard opened else { return }
+            if presentedLesson != nil {
+                isLessonGeminiSheetPresented = true
+            } else {
+                selectedTab = .gemini
+            }
+            syncGeminiPresentationMode()
+        }
+    }
+
+    /// Keeps `GeminiStore.presentationMode` synchronized with the visible sheet/tab so global
+    /// completion and confirmation banners only appear when the active conversation is not visible.
+    public func syncGeminiPresentationMode() {
+        guard let geminiStore else { return }
+        if isLessonGeminiSheetPresented, let lesson = presentedLesson {
+            geminiStore.setPresentationMode(
+                .lessonSheet(lessonId: lesson.lessonId, slot: lesson.slotContext?.asPlanningSlotOrigin)
+            )
+        } else if selectedTab == .gemini && presentedLesson == nil && presentedAssetId == nil {
+            geminiStore.setPresentationMode(.geminiTab)
+        } else {
+            geminiStore.setPresentationMode(.hidden)
+        }
+    }
+
+    /// Previews a local private file (such as an unsaved Temporary Preview PDF under
+    /// `CubbyLocal/GeminiPreviews/`) in native offline Quick Look.
+    public func previewLocalFileInQuickLook(
+        localFilePath: String?,
+        title: String,
+        expectedFilename: String? = nil
+    ) {
+        quickLookStore.presentLocalFile(
+            localFilePath: localFilePath,
+            title: title,
+            allowedRootURL: vaultStorage.localStateDirectoryURL,
+            expectedFilename: expectedFilename
+        )
     }
 
     /// Opens an **Asset** in the most natural classroom mode: 1-tap audio playback for `.audio`,
@@ -475,7 +559,8 @@ public final class CubbyAppEnvironment {
         let livePort = RustMobilePrintPort(
             client: activeClient,
             printerStore: provisionedPrinterStore,
-            officePdfCache: officePdfCacheStore
+            officePdfCache: officePdfCacheStore,
+            allowedLocalPdfRootURL: vaultStorage.localStateDirectoryURL
         )
         if injectedPrintPort == nil {
             printPort = livePort

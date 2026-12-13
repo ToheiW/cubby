@@ -80,18 +80,18 @@ public struct CubbyRootView: View {
             }
         }
         .sheet(
-            item: Binding(
-                get: { environment.presentedLessonId.map(IdentifiableStringID.init) },
-                set: { environment.presentedLessonId = $0?.id }
-            ),
+            item: $environment.presentedLesson,
             onDismiss: {
+                environment.isLessonGeminiSheetPresented = false
+                environment.syncGeminiPresentationMode()
                 environment.flushPendingPrintTargetAfterModalDismiss()
             }
-        ) { lessonItem in
+        ) { lessonTarget in
             if let client = environment.client {
                 NavigationStack {
                     LessonDetailView(
-                        lessonId: lessonItem.id,
+                        lessonId: lessonTarget.lessonId,
+                        slotContext: lessonTarget.slotContext,
                         client: client,
                         environment: environment,
                         showsDismissButton: true
@@ -128,6 +128,15 @@ public struct CubbyRootView: View {
             if scenePhase == .active {
                 await environment.handleDidBecomeActive()
             }
+        }
+        .onChange(of: environment.selectedTab) { _, _ in
+            environment.syncGeminiPresentationMode()
+        }
+        .onChange(of: environment.isLessonGeminiSheetPresented) { _, _ in
+            environment.syncGeminiPresentationMode()
+        }
+        .onChange(of: environment.presentedLesson) { _, _ in
+            environment.syncGeminiPresentationMode()
         }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
@@ -171,6 +180,24 @@ public struct CubbyRootView: View {
                 }
                 .tag(CubbyTab.calendar)
         }
+        .overlay(alignment: .top) {
+            if let geminiStore = environment.geminiStore,
+               let banner = geminiStore.activeBanner,
+               environment.presentedLesson == nil,
+               environment.presentedAssetId == nil
+            {
+                GeminiGlobalBannerView(
+                    banner: banner,
+                    onAction: {
+                        environment.handleOpenGeminiBanner(banner)
+                    },
+                    onDismiss: {
+                        geminiStore.dismissBanner()
+                    }
+                )
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
     }
 
     private var timetableTab: some View {
@@ -197,6 +224,18 @@ public struct CubbyRootView: View {
                         store: geminiStore,
                         onPrintAsset: { assetId in
                             environment.presentPrintBatch(for: .asset(assetId: assetId))
+                        },
+                        onPrintLocalPdf: { filePath, title in
+                            environment.presentPrintBatch(
+                                for: .localPdf(filePath: filePath, title: title)
+                            )
+                        },
+                        onPreviewLocalPdf: { filePath, title, filename in
+                            environment.previewLocalFileInQuickLook(
+                                localFilePath: filePath,
+                                title: title,
+                                expectedFilename: filename
+                            )
                         }
                     )
                     .id(ObjectIdentifier(geminiStore))
@@ -304,7 +343,7 @@ public struct CubbyRootView: View {
     }
 }
 
-private struct PrintBatchSheetHost: View {
+struct PrintBatchSheetHost: View {
     @State private var store: PrintBatchStore
     let environment: CubbyAppEnvironment
 
@@ -317,11 +356,19 @@ private struct PrintBatchSheetHost: View {
         PrintBatchSheetView(
             store: store,
             onQuickLook: { localFilePath, title, expectedFilename in
-                environment.previewFileInQuickLook(
-                    localFilePath: localFilePath,
-                    title: title,
-                    expectedFilename: expectedFilename
-                )
+                if case .localPdf = store.target {
+                    environment.previewLocalFileInQuickLook(
+                        localFilePath: localFilePath,
+                        title: title,
+                        expectedFilename: expectedFilename
+                    )
+                } else {
+                    environment.previewFileInQuickLook(
+                        localFilePath: localFilePath,
+                        title: title,
+                        expectedFilename: expectedFilename
+                    )
+                }
             }
         )
     }
