@@ -16,7 +16,10 @@ private actor CoverRenderer: ThumbnailRendererPort {
 }
 
 struct CoverTests {
-    @Test func collapsedGroupShowsAutomaticCoverDespiteMissingSibling() async throws {
+    enum Surface: CaseIterable { case collapsedGroup, lesson, lessonDetail }
+
+    @Test(arguments: Surface.allCases)
+    func libraryShowsOnlyTheCoverAndLessonDetailShowsLocalMembers(surface: Surface) async throws {
         let directory = try OperateTestTempDir()
         defer { directory.cleanup() }
         let renderer = CoverRenderer()
@@ -47,25 +50,41 @@ struct CoverTests {
         let cover = try #require(group.coverLocalFilePath)
         let sibling = try #require(group.assets.compactMap(\.localFilePath).first { $0 != cover })
         try FileManager.default.removeItem(atPath: sibling)
+        try await callRealMCPTool(client: client, name: "create_lesson", argumentsJSON: """
+            {"title":"Weather","group_ids":["\(group.id)"]}
+            """)
         await store.load()
         #expect(store.assetGroups.first?.hasMissingFiles == true)
+        #expect(store.lessons.first?.coverLocalFilePath == cover)
+        let lesson = try #require(store.lessons.first)
+        let localMembers = try #require(store.assetGroups.first).assets.compactMap(\.localFilePath)
+        #expect(localMembers.count == 2)
+        let expected = surface == .lessonDetail ? localMembers : [cover]
 
         _ = NSApplication.shared
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 420, height: 900),
                               styleMask: .borderless, backing: .buffered, defer: false)
-        window.contentView = NSHostingView(rootView: LibraryTabView(store: store, environment: environment))
+        if surface == .lessonDetail {
+            window.contentView = NSHostingView(rootView: LessonDetailView(
+                lessonId: lesson.id, client: client, environment: environment
+            ))
+        } else {
+            store.selectedSegment = surface == .lesson ? .lessons : .assets
+            window.contentView = NSHostingView(rootView: LibraryTabView(store: store, environment: environment))
+        }
         window.setFrameOrigin(NSPoint(x: -5000, y: -5000))
         window.orderFront(nil)
         window.layoutIfNeeded()
         window.displayIfNeeded()
         defer { window.orderOut(nil) }
         let deadline = ContinuousClock.now + .seconds(3)
-        while await renderer.paths.isEmpty && ContinuousClock.now < deadline {
+        while await renderer.paths.count < expected.count && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(25))
         }
         try await Task.sleep(for: .milliseconds(200))
-        let actual = await renderer.paths
-        #expect(actual == [URL(fileURLWithPath: cover).resolvingSymlinksInPath().path])
+        let actual = await renderer.paths.sorted()
+        let resolved = expected.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }.sorted()
+        #expect(actual == resolved)
     }
 }
 #endif

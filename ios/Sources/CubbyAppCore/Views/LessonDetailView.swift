@@ -46,6 +46,7 @@ public struct LessonDetailView: View {
                         }
                     }
                 }
+                .thumbnailViewport()
             } else if store.isLoading {
                 ProgressView("Loading Lesson…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -178,18 +179,28 @@ public struct LessonDetailView: View {
     }
 
     private func assetActionRow(asset: MobileAssetSummary) -> some View {
-        HStack(spacing: 10) {
+        let previewPath = asset.isMissing || asset.kind == .audio ? nil : asset.localFilePath
+        return HStack(spacing: 10) {
             Button {
                 environment.openAssetQuickAction(asset)
             } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: CubbyTheme.symbolName(for: asset.kind))
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(CubbyTheme.emerald)
-                        .frame(width: 24)
+                    if let path = previewPath {
+                        FileThumbnail(
+                            environment: environment, path: path,
+                            symbol: CubbyTheme.symbolName(for: asset.kind),
+                            size: CGSize(width: 44, height: 56)
+                        )
+                    } else {
+                        Image(systemName: CubbyTheme.symbolName(for: asset.kind))
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(CubbyTheme.emerald)
+                            .frame(width: 24)
+                    }
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(asset.title)
+                            .accessibilityLabel(previewPath == nil ? asset.title : "Preview \(asset.title)")
                             .font(.body)
                             .foregroundStyle(.primary)
                             .multilineTextAlignment(.leading)
@@ -229,16 +240,6 @@ public struct LessonDetailView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(isPlaying ? "Pause \(asset.title)" : "Play \(asset.title)")
-            } else if asset.localFilePath != nil && !asset.isMissing {
-                Button {
-                    environment.openAssetQuickAction(asset)
-                } label: {
-                    Image(systemName: "eye")
-                        .foregroundStyle(CubbyTheme.emerald)
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Quick Look \(asset.title)")
             }
         }
     }

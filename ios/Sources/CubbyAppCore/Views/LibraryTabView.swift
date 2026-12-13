@@ -331,19 +331,17 @@ public struct LibraryTabView: View {
                 )
             } else {
                 ForEach(store.lessons, id: \.id) { lesson in
+                    let themeNames = lesson.themeIds.compactMap { store.themeName(for: $0) }
                     Button {
                         environment.presentedLessonId = lesson.id
                     } label: {
                         HStack(spacing: 10) {
-                            Image(systemName: "book.closed.fill")
-                                .foregroundStyle(CubbyTheme.emerald)
-                                .frame(width: 24)
+                            libraryCover(lesson.coverLocalFilePath, symbol: "book.closed.fill")
 
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(lesson.title)
                                     .font(.body.weight(.medium))
                                     .foregroundStyle(.primary)
-                                let themeNames = lesson.themeIds.compactMap { store.themeName(for: $0) }
                                 if !themeNames.isEmpty {
                                     Text(themeNames.joined(separator: " · "))
                                         .font(.caption)
@@ -359,6 +357,8 @@ public struct LibraryTabView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Open \(lesson.title)")
+                    .accessibilityValue(themeNames.joined(separator: ", "))
                 }
             }
         }
