@@ -1,4 +1,4 @@
-import CubbyAppCore
+@testable import CubbyAppCore
 import CubbyClient
 import Foundation
 import Testing
@@ -115,6 +115,17 @@ struct TimetableAndLessonDetailTests {
         #expect(firstSlot.startTime == "09:00")
         #expect(firstSlot.items.contains { $0.targetId == lesson.id })
         #expect(today.prepRemainingCount == 3)
+        let active = TeachingDay(slots: today.slots, minute: 9 * 60 + 12)
+        let item = try #require(active.current.first?.slot.items.first)
+        #expect(item.lesson?.aimsMarkdown == "Identify classroom and outdoor sounds.")
+        #expect(item.lessonPreviewAssets.contains { $0.id == pdfAsset.id })
+        #expect(active.current.first?.end == 9 * 60 + 45)
+        #expect(!store.morningPropsExpanded)
+        store.morningPropsExpanded = true
+        await store.refresh()
+        #expect(store.morningPropsExpanded)
+        await store.selectDate("2026-04-21")
+        #expect(!store.morningPropsExpanded)
     }
 
     @Test func `Weekend shows Preview Monday prompt and jumps straight to Monday Slots; Day Off shows reason`() async throws {
@@ -320,7 +331,14 @@ struct TimetableAndLessonDetailTests {
         #expect(detailStore.allLinkedAssets.contains { $0.id == worksheet.id })
         #expect(!detailStore.hasUnsavedChanges)
 
-        detailStore.draftAimsMarkdown = "Sing sunny and rainy verses.\nAdd scarf wave for wind."
+        detailStore.draftTitle = "Temporary title"
+        detailStore.draftAimsMarkdown = "Discard this"
+        detailStore.discardEdits()
+        #expect(!detailStore.hasUnsavedChanges)
+        #expect(!didNotifyMutation)
+
+        let notes = "## Weather\n\n1. **Sing** sunny and rainy verses.\n2. Add scarf wave for wind."
+        detailStore.draftAimsMarkdown = notes
         #expect(detailStore.hasUnsavedChanges)
 
         try await detailStore.saveEdits()
@@ -329,6 +347,7 @@ struct TimetableAndLessonDetailTests {
         #expect(didNotifyMutation)
 
         let reloaded = try await client.lessonDetail(lessonId: lesson.id)
-        #expect(reloaded.summary.aimsMarkdown.contains("Add scarf wave for wind."))
+        #expect(reloaded.summary.aimsMarkdown == notes)
+        #expect(detailStore.detail?.summary.aimsMarkdown == notes)
     }
 }

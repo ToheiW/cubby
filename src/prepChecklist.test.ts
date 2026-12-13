@@ -2853,5 +2853,29 @@ describe('Weekly Prep Checklist & Asset Prep Configuration', () => {
       ).not.toBeInTheDocument();
       expect(within(drawer).getByTestId('prep-drawer-progress-label')).toHaveTextContent('2/2 ready');
     });
+
+    // A late completion still persists, but returning to the same date is a new visit.
+    await user.click(within(drawer).getByTestId('prep-filter-all'));
+    releaseAlreadyMade = null;
+    holdNextAlreadyMade = true;
+    await user.click(within(getRow(ctx.assets.cards.id)).getByTestId('prep-row-already-made-btn'));
+    await waitFor(() => expect(releaseAlreadyMade).not.toBeNull());
+    try {
+      await user.click(screen.getByRole('button', { name: /^next week$/i }));
+      await waitFor(() => {
+        expect(within(drawer).queryByTestId('prep-drawer-progress-label')).not.toBeInTheDocument();
+      });
+      await user.click(screen.getByRole('button', { name: /^previous week$/i }));
+      await waitFor(() => {
+        expect(within(drawer).getByTestId('prep-drawer-progress-label')).toHaveTextContent('2/2 ready');
+      });
+    } finally {
+      (releaseAlreadyMade as (() => void) | null)?.();
+    }
+    await waitFor(() => {
+      expect(within(drawer).getByTestId('prep-drawer-progress-label')).toHaveTextContent('1/2 ready');
+    });
+    expect(screen.queryByTestId('timetable-undo-toast')).not.toBeInTheDocument();
+    expect(screen.getByTestId('timetable-live-announcer')).not.toHaveTextContent(/cleared already made/i);
   });
 });

@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::fs;
 
 use rusqlite::{params, Connection};
@@ -204,58 +204,146 @@ fn migration_9_upgrades_v8_vault_lazily_backfills_asset_sha256_and_persists_new_
         .expect("insert sync_inbox_manifest");
 }
 
+// These tables maintain the database or sync protocol itself. No prefix exemptions.
+// Document any future device-only tables here and review bootstrap snapshot handling.
+const NON_REPLICATED_TABLES: &[&str] = &[
+    "schema_migrations",
+    "sync_control",
+    "sync_inbox_manifest",
+    "sync_meta",
+    "sync_outbox",
+    "sync_peers",
+    "sync_row_clock",
+];
+
+#[test]
+fn every_vault_table_has_exactly_one_sync_classification() -> rusqlite::Result<()> {
+    let dir = TempDir::new().unwrap();
+    let vault = Vault::create(&dir.path().join("Classification")).unwrap();
+    let actual = vault
+        .conn()
+        .prepare(
+            "SELECT name FROM sqlite_schema
+             WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name",
+        )?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    // Keep duplicates visible so a table cannot be both replicated and exempt.
+    let mut classified = [SYNC_DOMAIN_TABLES, NON_REPLICATED_TABLES].concat();
+    classified.sort_unstable();
+    assert_eq!(
+        actual, classified,
+        "Classify each Vault table exactly once. See docs/agents/adding-persisted-entities.md"
+    );
+    Ok(())
+}
+
+#[test]
+fn sync_schema_matches_migrated_vault() -> rusqlite::Result<()> {
+    use super::schema::{FkOnDelete, TABLE_SCHEMAS};
+
+    let dir = TempDir::new().unwrap();
+    let vault = Vault::create(&dir.path().join("Schema")).unwrap();
+    let conn = vault.conn();
+    let names: Vec<_> = TABLE_SCHEMAS.iter().map(|table| table.name).collect();
+    assert_eq!(
+        names, SYNC_DOMAIN_TABLES,
+        "sync registries disagree on tables or reconciliation order"
+    );
+
+    let mut columns = conn.prepare("SELECT name, pk FROM pragma_table_xinfo(?1) ORDER BY name")?;
+    let mut relationships = conn.prepare(
+        r#"SELECT "from", "table", "to", on_delete FROM pragma_foreign_key_list(?1)
+           ORDER BY "from", "table", "to", on_delete"#,
+    )?;
+    for table in TABLE_SCHEMAS {
+        let name = table.name;
+        let mut actual = Vec::new();
+        let mut keys = Vec::new();
+        let mut rows = columns.query([name])?;
+        while let Some(row) = rows.next()? {
+            let column: String = row.get(0)?;
+            if row.get::<_, i64>(1)? > 0 {
+                keys.push(column.clone());
+            }
+            actual.push(column);
+        }
+        let mut expected = table.columns.to_vec();
+        expected.sort_unstable();
+        assert_eq!(actual, expected, "{name} sync columns");
+        assert_eq!(keys, table.pk_columns, "{name} canonical primary key");
+        for column in table.note_columns {
+            assert!(
+                table.columns.contains(column),
+                "unknown merge column {name}.{column}"
+            );
+        }
+
+        let actual_fks = relationships
+            .query_map([name], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut expected_fks: Vec<_> = table
+            .foreign_keys
+            .iter()
+            .map(|fk| {
+                let action = match fk.on_delete {
+                    FkOnDelete::Cascade => "CASCADE",
+                    FkOnDelete::SetNull => "SET NULL",
+                };
+                (
+                    fk.column.to_owned(),
+                    fk.parent_table.to_owned(),
+                    fk.parent_pk_column.to_owned(),
+                    action.to_owned(),
+                )
+            })
+            .collect();
+        expected_fks.sort_unstable();
+        assert_eq!(
+            actual_fks, expected_fks,
+            "{name} sync foreign keys and delete actions"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn sync_triggers_cover_every_domain_table_in_sqlite_master_with_all_columns_and_monotonic_hlcs() {
     let dir = TempDir::new().expect("temp dir");
     let vault = Vault::create(&dir.path().join("AllTablesVault")).expect("create vault");
     let conn = vault.conn();
 
-    // 1. Cross-check sqlite_master: every non-internal, non-migration, non-sync table MUST be in SYNC_DOMAIN_TABLES.
-    let actual_domain_tables: BTreeSet<String> = {
-        let mut stmt = conn
-            .prepare(
-                "SELECT name FROM sqlite_master
-                 WHERE type = 'table'
-                   AND name NOT LIKE 'sqlite_%'
-                   AND name != 'schema_migrations'
-                   AND name NOT LIKE 'sync_%'",
-            )
-            .expect("query tables");
-        stmt.query_map([], |row| row.get::<_, String>(0))
-            .expect("map tables")
-            .collect::<Result<_, _>>()
-            .expect("collect tables")
-    };
-    let expected_domain_tables: BTreeSet<String> = SYNC_DOMAIN_TABLES
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect();
-    assert_eq!(
-        actual_domain_tables, expected_domain_tables,
-        "SYNC_DOMAIN_TABLES must match every domain table in sqlite_master"
-    );
-
-    // 2. Verify all 3 triggers exist for every domain table.
-    let existing_triggers: HashSet<String> = {
-        let mut stmt = conn
-            .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'")
-            .expect("query triggers");
-        stmt.query_map([], |row| row.get::<_, String>(0))
-            .expect("map triggers")
-            .collect::<Result<_, _>>()
-            .expect("collect triggers")
-    };
+    // Check ownership too, including accidental sync triggers on exempt tables.
+    let mut triggers = conn
+        .prepare(
+            "SELECT tbl_name, name FROM sqlite_schema
+             WHERE type = 'trigger' AND name GLOB 'trg_sync_*'",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+        .unwrap()
+        .collect::<Result<BTreeSet<_>, _>>()
+        .unwrap();
     for &table in SYNC_DOMAIN_TABLES {
         for suffix in ["ai", "au", "ad"] {
             let trg = format!("trg_sync_{table}_{suffix}");
             assert!(
-                existing_triggers.contains(&trg),
-                "missing sync trigger {trg}"
+                triggers.remove(&(table.to_owned(), trg.clone())),
+                "missing sync trigger {trg} on {table}"
             );
         }
     }
+    assert!(triggers.is_empty(), "unexpected sync triggers: {triggers:?}");
 
-    // 3. Exercise INSERT, UPDATE, and DELETE on EVERY single domain table (all 27) in valid FK order.
+    // Exercise INSERT, UPDATE, and DELETE on EVERY single domain table in valid FK order.
     let t = "2026-03-01T00:00:00Z";
     let t2 = "2026-03-01T00:01:00Z";
 
@@ -459,9 +547,16 @@ fn sync_triggers_cover_every_domain_table_in_sqlite_master_with_all_columns_and_
         },
     ];
     let _ = (t, t2);
-    assert_eq!(exercises.len(), SYNC_DOMAIN_TABLES.len());
+    let mut exercised: Vec<_> = exercises.iter().map(|ex| ex.table).collect();
+    exercised.sort_unstable();
+    let mut registered = SYNC_DOMAIN_TABLES.to_vec();
+    registered.sort_unstable();
+    assert_eq!(
+        exercised, registered,
+        "add one TableExercise per synced table"
+    );
 
-    // Insert + update all 27 tables in parent-first order.
+    // Insert + update all tables in parent-first order.
     for ex in &exercises {
         conn.execute(ex.insert_sql, [])
             .unwrap_or_else(|e| panic!("insert {} failed: {e}", ex.table));
@@ -469,7 +564,7 @@ fn sync_triggers_cover_every_domain_table_in_sqlite_master_with_all_columns_and_
             .unwrap_or_else(|e| panic!("update {} failed: {e}", ex.table));
     }
 
-    // Delete all 27 tables in reverse (child-first) order so every DELETE trigger fires explicitly.
+    // Delete all tables in reverse (child-first) order so every DELETE trigger fires explicitly.
     for ex in exercises.iter().rev() {
         conn.execute(ex.delete_sql, [])
             .unwrap_or_else(|e| panic!("delete {} failed: {e}", ex.table));
@@ -479,7 +574,7 @@ fn sync_triggers_cover_every_domain_table_in_sqlite_master_with_all_columns_and_
     assert_eq!(
         outbox.len(),
         exercises.len() * 3,
-        "expected exactly 3 outbox ops (insert, update, delete) per table across all 27 tables"
+        "expected exactly 3 outbox ops (insert, update, delete) per table across all tables"
     );
 
     // Every outbox entry must have a strictly monotonically increasing canonical HLC.

@@ -1,4 +1,4 @@
-import type { TimetableItemKind, TimetablePlacementDestination } from '$lib/types';
+import type { TimetableItemKind, TimetableItemTarget, TimetablePlacementDestination } from '$lib/types';
 
 export type TimetableDragPayload =
   | {
@@ -26,6 +26,17 @@ export interface TimetableDndOptions {
 }
 
 const DRAG_MIME_TYPE = 'application/x-cubby-timetable-drag';
+
+export function getTargetId(target: TimetableItemTarget): string {
+  switch (target.itemKind) {
+    case 'lesson':
+      return target.lesson.id;
+    case 'asset':
+      return target.asset.id;
+    case 'assetGroup':
+      return target.group.id;
+  }
+}
 
 export function slotZoneKey(weekRowId: string, weekday: number): string {
   return `slot:${weekRowId}:${weekday}`;

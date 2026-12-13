@@ -288,6 +288,10 @@ nonisolated final class StubOperateSyncGateway: SyncPeerGateway, Sendable {
 
 /// Thin `GeminiTransport` stub returning scripted SSE events.
 nonisolated final class StubOperateGeminiTransport: GeminiTransport {
+    func generatePDF(apiKey: String, model: String, brief: String) async throws -> Data {
+        throw GeminiTransportError.offline("Offline")
+    }
+
     func listModels(apiKey: String) async throws -> [String] {
         throw GeminiTransportError.offline("Offline")
     }

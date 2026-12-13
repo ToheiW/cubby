@@ -1,14 +1,25 @@
 import CubbyClient
+import CubbyGemini
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// **Lesson Detail** view (`ADR-0016`, Ticket 10).
 ///
 /// Strictly follows `LessonDetailStore.sectionOrder` (`[.props, .assets, .notes]`) so physical
-/// **Props** and linked 1-tap **Assets** (Quick Look / Play) sit at the very top above editable
+/// **Props** and linked 1-tap **Assets** (Quick Look / Play) sit at the very top above rendered
 /// aims/notes—reachable immediately between classes without scrolling past paragraphs.
 public struct LessonDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var store: LessonDetailStore
+    @State private var editing = false
+    @AppStorage("lesson.readingSize") private var readingSize = LessonReadingSize.large
+    #if os(iOS)
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var keepAwake = false
+    @State private var previousIdleSetting: Bool?
+    #endif
     public let environment: CubbyAppEnvironment
     public let showsDismissButton: Bool
 
@@ -42,7 +53,7 @@ public struct LessonDetailView: View {
                         case .assets:
                             linkedAssetsSection(detail: detail)
                         case .notes:
-                            editableNotesSection(detail: detail)
+                            notesSection(detail: detail)
                         }
                     }
                 }
@@ -92,23 +103,51 @@ public struct LessonDetailView: View {
                 }
                 #endif
             }
-            if store.hasUnsavedChanges {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        Task {
-                            if (try? await store.saveEdits()) != nil {
-                                CubbyTheme.triggerSuccessHaptic()
+            if store.detail != nil {
+                ToolbarItem(placement: .automatic) {
+                    Menu {
+                        Picker("Text Size", selection: $readingSize) {
+                            ForEach(LessonReadingSize.allCases, id: \.self) { size in
+                                Text(size.rawValue).tag(size)
                             }
                         }
+                        .pickerStyle(.inline)
+                        #if os(iOS)
+                        Toggle("Keep Screen Awake", isOn: $keepAwake)
+                        #endif
+                    } label: {
+                        Label("Reading Options", systemImage: "textformat.size")
                     }
-                    .disabled(store.isSaving)
                 }
             }
         }
+        .sheet(isPresented: $editing, onDismiss: store.discardEdits) {
+            LessonNotesEditor(store: store)
+        }
         .task {
-            await store.load()
+            if store.detail == nil { await store.load() }
+        }
+        #if os(iOS)
+        .onChange(of: keepAwake && scenePhase == .active && !editing, initial: true) {
+            _, active in
+            setScreenAwake(active)
+        }
+        .onAppear { setScreenAwake(keepAwake && scenePhase == .active && !editing) }
+        .onDisappear { setScreenAwake(false) }
+        #endif
+    }
+
+    #if os(iOS)
+    private func setScreenAwake(_ active: Bool) {
+        if active, previousIdleSetting == nil {
+            previousIdleSetting = UIApplication.shared.isIdleTimerDisabled
+            UIApplication.shared.isIdleTimerDisabled = true
+        } else if !active, let previousIdleSetting {
+            UIApplication.shared.isIdleTimerDisabled = previousIdleSetting
+            self.previousIdleSetting = nil
         }
     }
+    #endif
 
     // MARK: - Section 1: Props (Top)
 
@@ -244,57 +283,102 @@ public struct LessonDetailView: View {
         }
     }
 
-    // MARK: - Section 3: Editable Aims & Notes (Bottom)
-
-    private func editableNotesSection(detail: MobileLessonDetail) -> some View {
+    private func notesSection(detail: MobileLessonDetail) -> some View {
         Section {
-            TextField("Lesson Title", text: $store.draftTitle)
-                .font(.headline)
-                .frame(minHeight: 44)
-
-            TextEditor(text: $store.draftAimsMarkdown)
-                .font(.body)
-                .frame(minHeight: 160)
-
-            HStack {
-                Button {
-                    Task {
-                        if (try? await store.saveEdits()) != nil {
-                            CubbyTheme.triggerSuccessHaptic()
-                        }
-                    }
-                } label: {
-                    if store.isSaving {
-                        ProgressView()
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    } else {
-                        Text("Save Notes")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(CubbyTheme.emerald)
-                .disabled(!store.hasUnsavedChanges || store.isSaving)
-            }
-
-            if let confirmation = store.saveConfirmationMessage {
-                Label(confirmation, systemImage: "checkmark.circle.fill")
-                    .font(.footnote)
-                    .foregroundStyle(CubbyTheme.emerald)
-            }
-            if let errorMessage = store.errorMessage {
-                Text(errorMessage)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
+            let notes = detail.summary.aimsMarkdown
+            if notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button("Add lesson notes") { editing = true }
+            } else {
+                GeminiMarkdownView(source: notes)
+                    .equatable()
+                    .font(.body)
+                    .lineSpacing(4)
+                    .dynamicTypeSize(readingSize.minimum...)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 6)
+                    .textSelection(.enabled)
             }
         } header: {
-            Text("Aims & Notes")
+            HStack {
+                Text("Aims & Notes")
+                Spacer()
+                Button("Edit") { editing = true }
+                    .textCase(nil)
+                    .frame(minHeight: 44)
+                    .accessibilityLabel("Edit lesson title and notes")
+            }
         } footer: {
             if !detail.themes.isEmpty {
                 Text("Themes: \(detail.themes.map(\.name).joined(separator: ", "))")
             }
         }
+    }
+}
+
+enum LessonReadingSize: String, CaseIterable {
+    case standard = "Standard"
+    case large = "Large"
+    case extraLarge = "Extra Large"
+
+    var minimum: DynamicTypeSize {
+        switch self {
+        case .standard: .xSmall
+        case .large: .xxLarge
+        case .extraLarge: .xxxLarge
+        }
+    }
+}
+
+private struct LessonNotesEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var store: LessonDetailStore
+    @State private var confirmDiscard = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Lesson Title") {
+                    TextField("Lesson Title", text: $store.draftTitle)
+                        .font(.headline)
+                }
+                Section("Aims & Notes") {
+                    TextEditor(text: $store.draftAimsMarkdown)
+                        .frame(minHeight: 260)
+                        .accessibilityLabel("Aims and notes")
+                }
+                if let error = store.errorMessage {
+                    Text(error).foregroundStyle(.red)
+                }
+            }
+            .disabled(store.isSaving)
+            .navigationTitle("Edit Lesson")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        if store.hasUnsavedChanges { confirmDiscard = true }
+                        else { dismiss() }
+                    }
+                    .disabled(store.isSaving)
+                    .confirmationDialog("Discard changes?", isPresented: $confirmDiscard) {
+                        Button("Discard Changes", role: .destructive) { dismiss() }
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        Task {
+                            if (try? await store.saveEdits()) != nil {
+                                CubbyTheme.triggerSuccessHaptic()
+                                dismiss()
+                            }
+                        }
+                    }
+                    .disabled(store.isSaving || !store.hasUnsavedChanges ||
+                              store.draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .interactiveDismissDisabled(store.hasUnsavedChanges || store.isSaving)
     }
 }
 

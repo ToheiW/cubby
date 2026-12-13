@@ -55,14 +55,13 @@ public struct EmeraldSyncPillView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .frame(minHeight: 44)
-            .background(
+            .background {
                 Capsule(style: .continuous)
                     .fill(pillBackgroundColor)
-            )
-            .overlay(
-                Capsule(style: .continuous)
                     .strokeBorder(pillBorderColor, lineWidth: 1)
-            )
+                    .padding(.vertical, 4)
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: store.state)

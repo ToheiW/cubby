@@ -1,6 +1,10 @@
 import Foundation
 
 nonisolated struct GeminiModelPreferences: Codable, Sendable {
+    // Optional fields preserve preferences saved before audience profiles existed.
+    var audienceByThread: [String: String]?
+    var audienceGuidance: [String: String]?
+    var sharedGuidance: String?
     var lastSelected: String?
     var byThread: [String: String] = [:]
     var nicknames: [String: String] = [:]

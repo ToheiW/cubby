@@ -10,7 +10,7 @@ import SwiftUI
 /// - Weekend *"Weekend — Preview Monday"* prompt or Day-Off reason banner
 /// - Today's **Calendar Events**
 /// - Collapsible **Morning Props** grab-list
-/// - Chronological **Slots** with 1-tap audio Play, Quick Look, or **Lesson Detail**
+/// - Now & Next on teaching days, otherwise chronological **Slots** with 1-tap audio Play, Quick Look, or **Lesson Detail**
 public struct TimetableTabView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable public var store: TimetableStore
@@ -41,15 +41,14 @@ public struct TimetableTabView: View {
                         weekendPreviewBanner(today: today)
                     }
 
-                    if !today.calendarEvents.isEmpty {
-                        todayEventsSection(events: today.calendarEvents)
+                    TimelineView(.everyMinute) { context in
+                        schedule(today, at: context.date)
+                            .onChange(of: CubbyISODate.todayISO(now: context.date), initial: true) { _, date in
+                                if store.selectedDateISO == nil, today.date != date, !store.isLoading {
+                                    Task { await store.refresh() }
+                                }
+                            }
                     }
-
-                    if !today.morningProps.isEmpty {
-                        morningPropsSection(props: today.morningProps)
-                    }
-
-                    slotsSection(today: today)
                 } else if store.isLoading {
                     ProgressView("Loading Timetable…")
                         .frame(maxWidth: .infinity, minHeight: 220)
@@ -366,14 +365,121 @@ public struct TimetableTabView: View {
 
     // MARK: - Collapsible Morning Props Grab-List
 
-    private func morningPropsSection(props: [MobileMorningProp]) -> some View {
+    @ViewBuilder
+    private func schedule(_ today: TodayView, at date: Date) -> some View {
+        let time = Calendar.current.dateComponents([.hour, .minute], from: date)
+        let minute = (time.hour ?? 0) * 60 + (time.minute ?? 0)
+        let day = TeachingDay(slots: today.slots, minute: minute)
+        let live = store.isViewingToday && !today.isDayOff &&
+            (!day.current.isEmpty || day.next != nil || !day.earlier.isEmpty)
+        VStack(alignment: .leading, spacing: 16) {
+            if live {
+                ForEach(day.current) { period in
+                    CurrentSlotCard(period: period, minute: minute, environment: environment,
+                                    open: handlePlacedItemPrimaryTap)
+                }
+                if let next = day.next {
+                    nextSlot(next.slot, startsIn: day.current.isEmpty ? next.start - minute : nil)
+                } else if day.current.isEmpty {
+                    Label("Teaching finished for today", systemImage: "checkmark.circle.fill")
+                        .font(.headline)
+                        .foregroundStyle(CubbyTheme.emerald)
+                }
+            }
+            if !today.calendarEvents.isEmpty {
+                todayEventsSection(events: today.calendarEvents)
+            }
+            if !today.morningProps.isEmpty {
+                morningPropsSection(props: today.morningProps, expanded: store.morningPropsExpanded)
+            }
+            if live {
+                compactSlots("Later today", slots: day.later)
+                compactSlots("Earlier", slots: day.earlier, past: true)
+                compactSlots("Other slots", slots: day.other)
+            } else {
+                slotsSection(today: today)
+            }
+        }
+    }
+
+    private func nextSlot(_ slot: MobileTodaySlot, startsIn: Int?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("UP NEXT").accessibilityAddTraits(.isHeader)
+                Spacer()
+                Text(slot.displayTime).monospacedDigit()
+            }
+            .font(.subheadline.bold())
+            .foregroundStyle(Color(red: 0.04, green: 0.48, blue: 0.36))
+            if let startsIn {
+                Text("Starts in \(Duration.seconds(startsIn * 60).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated)))")
+                    .font(.subheadline)
+            }
+            if let note = slot.freeformNote, !note.isEmpty { Text(note) }
+            ForEach(slot.items, id: \.id) { item in
+                Button { handlePlacedItemPrimaryTap(item) } label: {
+                    HStack {
+                        Text(item.title).font(.headline).multilineTextAlignment(.leading)
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                    }
+                    .frame(minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                if let subtitle = placedItemSubtitle(item) {
+                    Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+                }
+                if let group = item.assetGroup {
+                    ForEach(group.assets, id: \.id) { asset in
+                        Button(asset.title) { environment.openAssetQuickAction(asset) }
+                    }
+                }
+            }
+            if let label = slot.effectiveLabel { Text(label).font(.subheadline).foregroundStyle(.secondary) }
+        }
+        .padding(14)
+        .background(CubbyTheme.secondaryGroupedBackground, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    @ViewBuilder
+    private func compactSlots(_ title: String, slots: [MobileTodaySlot], past: Bool = false) -> some View {
+        if !slots.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title.uppercased())
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.isHeader)
+                VStack(spacing: 0) {
+                    ForEach(slots, id: \.weekRowId) { slot in
+                        if slot.weekRowId != slots.first?.weekRowId { Divider() }
+                        DisclosureGroup {
+                            slotRow(slot: slot)
+                        } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                Text(slot.displayTime.prefix(5)).monospacedDigit().foregroundStyle(.secondary)
+                                Text(slot.items.first?.title ?? slot.effectiveLabel ?? slot.freeformNote ?? "Open Slot")
+                                    .fontWeight(.medium)
+                                    .foregroundStyle(past ? Color.secondary : Color.primary)
+                                if slot.items.count > 1 { Text("+\(slot.items.count - 1)") }
+                            }
+                            .frame(minHeight: 48)
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .background(CubbyTheme.secondaryGroupedBackground, in: RoundedRectangle(cornerRadius: 14))
+            }
+        }
+    }
+
+    private func morningPropsSection(props: [MobileMorningProp], expanded: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 if reduceMotion {
-                    store.isMorningPropsExpanded.toggle()
+                    store.morningPropsExpanded = !expanded
                 } else {
                     withAnimation(.easeInOut(duration: 0.2)) {
-                        store.isMorningPropsExpanded.toggle()
+                        store.morningPropsExpanded = !expanded
                     }
                 }
             } label: {
@@ -394,7 +500,7 @@ public struct TimetableTabView: View {
 
                     Spacer()
 
-                    Image(systemName: store.isMorningPropsExpanded ? "chevron.up" : "chevron.down")
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
@@ -405,7 +511,7 @@ public struct TimetableTabView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Morning Props, \(props.count) items")
 
-            if store.isMorningPropsExpanded {
+            if expanded {
                 Divider()
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(props.enumerated()), id: \.element.label) { index, prop in
@@ -481,7 +587,7 @@ public struct TimetableTabView: View {
     private func slotRow(slot: MobileTodaySlot) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(formatSlotTime(slot))
+                Text(slot.displayTime)
                     .font(.subheadline.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(CubbyTheme.emerald)
@@ -737,14 +843,6 @@ public struct TimetableTabView: View {
             parts.append("File missing locally")
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
-    private func formatSlotTime(_ slot: MobileTodaySlot) -> String {
-        let start = slot.timeOverride ?? slot.startTime
-        if let end = slot.endTime, !end.isEmpty, slot.timeOverride == nil {
-            return "\(start)–\(end)"
-        }
-        return start
     }
 
     private func formatEventTime(_ event: MobileCalendarEvent) -> String? {

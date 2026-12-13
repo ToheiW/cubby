@@ -14,12 +14,15 @@ final class ThumbnailPresentation {
     private(set) var completed: ThumbnailRequest?
     private var generation = 0
 
-    func load(_ request: ThumbnailRequest, visible: Bool, service: ThumbnailService) async {
+    func load(_ request: ThumbnailRequest, nearViewport: Bool, service: ThumbnailService) async {
         generation &+= 1
         let current = generation
-        image = nil
-        completed = nil
-        guard visible, !Task.isCancelled else { return }
+        // Keep the same file on screen while its source is revalidated.
+        if completed != request {
+            image = nil
+            completed = nil
+        }
+        guard nearViewport, !Task.isCancelled else { return }
         let rendered = try? await service.thumbnail(for: request)
         guard generation == current, !Task.isCancelled else { return }
         image = rendered
@@ -62,11 +65,14 @@ struct FileThumbnail: View {
     var alwaysFit = false
 
     @Environment(\.displayScale) private var scale
-    @State private var visible = false
+    @State private var nearViewport = false
     @State private var row = ThumbnailPresentation()
 
-    nonisolated static func isVisible(frame: CGRect, viewport: CGRect) -> Bool {
-        !frame.intersection(viewport).isEmpty
+    nonisolated static func isNearViewport(frame: CGRect, viewport: CGRect) -> Bool {
+        guard !viewport.isEmpty, !frame.isEmpty else { return false }
+        // Preload two thumbnail heights on either side, capped for large detail previews.
+        let margin = min(frame.height * 2, 200)
+        return !frame.intersection(viewport.insetBy(dx: 0, dy: -margin)).isEmpty
     }
 
     private struct Load: Equatable {
@@ -82,8 +88,8 @@ struct FileThumbnail: View {
             )
         }
         let load = Load(
-            request: visible ? request : nil,
-            revision: visible ? environment.libraryStore?.previewRevision : nil
+            request: nearViewport ? request : nil,
+            revision: nearViewport ? environment.libraryStore?.previewRevision : nil
         )
         let shape = RoundedRectangle(cornerRadius: 6)
         let ext = (path as NSString).pathExtension
@@ -117,15 +123,11 @@ struct FileThumbnail: View {
         .contentShape(Rectangle())
         .accessibilityHidden(true)
         .onGeometryChange(for: Bool.self) { [bounds] proxy in
-            Self.isVisible(frame: proxy.frame(in: .global), viewport: bounds)
-        } action: { visible = $0 }
+            Self.isNearViewport(frame: proxy.frame(in: .global), viewport: bounds)
+        } action: { nearViewport = $0 }
         .task(id: load) {
             guard let request else { return }
-            // A brief scroll past a cell should never reach file validation.
-            if load.request != nil {
-                do { try await Task.sleep(for: .milliseconds(75)) } catch { return }
-            }
-            await row.load(request, visible: load.request != nil, service: environment.thumbnailService)
+            await row.load(request, nearViewport: load.request != nil, service: environment.thumbnailService)
         }
     }
 

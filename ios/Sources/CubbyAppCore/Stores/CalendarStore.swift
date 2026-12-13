@@ -272,6 +272,51 @@ public final class CalendarStore {
         await load(year: displayedYear, month: displayedMonth)
     }
 
+    // MARK: - Calendar Events
+
+    var newEventDate: String {
+        if let selectedDateISO { return selectedDateISO }
+        let today = effectiveTodayISO
+        if let date = CubbyISODate.parse(today), date.year == displayedYear, date.month == displayedMonth {
+            return today
+        }
+        return CubbyISODate.format(year: Int(displayedYear), month: Int(displayedMonth), day: 1)
+    }
+
+    @discardableResult
+    func saveEvent(_ draft: CalendarEventDraft) async throws -> MobileCalendarEvent {
+        let input = draft.input
+        let saved: MobileCalendarEvent
+        if let original = draft.original {
+            saved = try await client.updateCalendarEvent(
+                UpdateMobileEventInput(
+                    id: original.id, title: input.title,
+                    startDate: input.startDate, endDate: input.endDate,
+                    startTime: input.startTime, clearStartTime: input.startTime == nil,
+                    endTime: input.endTime, clearEndTime: input.endTime == nil,
+                    color: input.color, notes: input.notes, clearNotes: input.notes == nil
+                )
+            )
+        } else {
+            saved = try await client.createCalendarEvent(input)
+        }
+        if draft.original?.startDate != saved.startDate || draft.original?.endDate != saved.endDate,
+           let date = CubbyISODate.parse(saved.startDate) {
+            selectedDateISO = saved.startDate
+            await load(year: Int32(date.year), month: UInt32(date.month))
+        } else {
+            await refresh()
+        }
+        onVaultDidMutate?()
+        return saved
+    }
+
+    func deleteEvent(_ event: MobileCalendarEvent) async throws {
+        try await client.deleteCalendarEvent(eventId: event.id, deleteLinkedTodos: false)
+        await refresh()
+        onVaultDidMutate?()
+    }
+
     // MARK: - Todo Mutations
 
     public func toggleTodo(_ todo: MobileCalendarTodo) async {

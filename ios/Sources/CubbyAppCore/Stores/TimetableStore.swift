@@ -15,7 +15,7 @@ public final class TimetableStore {
     public private(set) var isLoadingPrepChecklist = false
     public private(set) var errorMessage: String?
 
-    public var isMorningPropsExpanded = true
+    var morningPropsExpanded = false
     public var isPrepSheetPresented = false
 
     public var onVaultDidMutate: (@MainActor () -> Void)?
@@ -40,6 +40,7 @@ public final class TimetableStore {
         self.client = newClient
         loadGeneration &+= 1
         prepGeneration &+= 1
+        morningPropsExpanded = false
         todayView = nil
         prepChecklist = nil
         isPrepSheetPresented = false
@@ -98,6 +99,7 @@ public final class TimetableStore {
         do {
             let loaded = try await client.today(dateOverride: targetDate)
             guard generation == loadGeneration else { return }
+            if todayView?.date != loaded.date { morningPropsExpanded = false }
             todayView = loaded
             isLoading = false
         } catch {

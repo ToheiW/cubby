@@ -1,0 +1,203 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Cubby · Ask Gemini</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#dfe7e5;color:#17191b;font:17px -apple-system,BlinkMacSystemFont,system-ui,sans-serif;letter-spacing:-.025em;display:grid;place-items:center;height:100dvh;padding-bottom:70px}#stage{width:min(393px,100vw);height:min(814px,100dvh - 94px);background:#f2f2f7;position:relative;border-radius:40px;overflow:hidden;box-shadow:0 0 0 6px #222525,0 22px 52px #13332d33;display:flex;flex-direction:column}
+button,select,textarea{font:inherit;letter-spacing:inherit;color:inherit;border:0;background:none;cursor:pointer}button:not(.proto-picker-item){min-height:44px;min-width:44px;display:flex;align-items:center;justify-content:center;gap:8px;padding:0}button:active{transform:scale(.97);opacity:.7}svg{width:23px;height:23px;flex:none}header,.status,.row,.label,.tools{display:flex;align-items:center;justify-content:space-between}.status{font-size:15px;font-weight:650;padding:14px 30px 8px}.status svg{width:66px;height:16px}header{padding:7px 15px;gap:7px}header strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:17px}header button,.tools{border-radius:32px;background:white;box-shadow:0 2px 9px #0000000c}.tools button{box-shadow:none;color:#07885f}.tools button:first-child:last-child{color:#17191b}
+main{overflow:auto;padding:0 18px 65px;scrollbar-width:none;flex:1}.label{font-size:14px;color:#66666f;font-weight:560;margin:20px 15px 7px}.label button{min-height:32px;color:#008860}section{border-radius:21px;background:white;padding:0 16px}section .row{width:100%;text-align:left;justify-content:flex-start;gap:12px;padding:11px 0;min-height:54px}section .row+.row{border-top:1px solid #e3e3e8}.row svg{color:#07986c}.row small{display:block;color:#686970;font-size:13px;margin-top:3px}.paper{width:42px;height:54px;border-radius:4px;box-shadow:0 0 0 1px #0002;display:grid;place-content:center;text-align:center;background:#fff8dc;font:bold 6px system-ui;letter-spacing:0;color:#594535}.paper i{font:23px system-ui}.paper.second{background:#e1f4ec}.notes{padding:16px;font-size:var(--size,19px);line-height:1.4;white-space:pre-wrap}.ask{background:#087f5b;color:white;font-weight:600}.inline{width:100%;border-radius:16px;min-height:50px;margin-top:12px}.float{position:absolute;bottom:30px;right:19px;border-radius:50%;width:59px;height:59px;box-shadow:0 5px 18px #00422d44}.float svg{width:29px;height:29px}.home{height:5px;width:123px;background:#151515;border-radius:6px;position:absolute;bottom:8px;left:50%;transform:translateX(-50%);pointer-events:none}
+dialog{position:absolute;inset:0;margin:auto;width:calc(100% - 28px);max-height:90%;border:none;border-radius:26px;padding:20px;background:#fff;color:inherit;box-shadow:0 14px 46px #12293025;overflow:auto}dialog[open]{animation:show .19s ease-out}dialog.menu{margin:96px 12px auto auto;width:246px;padding:6px 16px;transform-origin:top right}dialog button{width:100%;justify-content:space-between}dialog button+button{border-top:1px solid #ddd}dialog::backdrop{background:#0002}dialog.menu::backdrop{background:#0001}dialog.chat{margin:auto 0 0;width:100%;max-width:100%;max-height:88%;border-radius:29px 29px 0 0;background:#f8f9fa;padding-bottom:30px}dialog .ask{justify-content:center;border-radius:16px;margin-top:12px}dialog .row button{width:auto;color:#07885f}details{background:#e3f4ed;padding:14px;border-radius:17px;margin:14px 0;font-size:15px;line-height:1.45}summary{cursor:pointer;font-weight:600}textarea{width:100%;border-radius:16px;border:1px solid #ccc;background:white;padding:12px;resize:vertical;cursor:text}.chips{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}.chips button{font-size:14px;border-radius:20px;background:white;min-height:37px;width:auto;border:1px solid #ddd;padding:0 11px}select{color:#087f5b}button:disabled{opacity:.42} @keyframes show{from{opacity:0;transform:translateY(9px) scale(.98)}}@media(prefers-reduced-motion:reduce){dialog[open]{animation:none}}@media(max-width:410px){#stage{box-shadow:none;border-radius:25px}}
+.proto-picker {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2147483647;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(10, 10, 10, 0.82);
+  -webkit-backdrop-filter: blur(12px) saturate(1.4);
+  backdrop-filter: blur(12px) saturate(1.4);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.08) inset,
+    0 8px 24px rgba(0, 0, 0, 0.24),
+    0 2px 6px rgba(0, 0, 0, 0.12);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+  line-height: 1;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.proto-picker-highlight {
+  position: absolute;
+  top: 4px;
+  left: 0;
+  height: 28px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* The slide is enabled only after first paint (data-ready), so load doesn't animate. */
+.proto-picker[data-ready] .proto-picker-highlight {
+  transition:
+    transform 250ms cubic-bezier(0.23, 1, 0.32, 1),
+    width 250ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .proto-picker[data-ready] .proto-picker-highlight { transition: none; }
+}
+
+.proto-picker-item {
+  position: relative; /* sits above the highlight */
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.55);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    color 150ms ease-out,
+    transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .proto-picker-item:hover {
+    color: rgba(255, 255, 255, 0.85);
+  }
+}
+
+.proto-picker-item:active {
+  transform: scale(0.97);
+}
+
+.proto-picker-item:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.4);
+  outline-offset: 2px;
+}
+
+.proto-picker-item[data-active] {
+  color: #fff;
+}
+
+.proto-picker-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.proto-picker-replay {
+  padding: 0 10px;
+  font-size: 14px;
+}
+
+.proto-picker[data-position="top"] {
+  bottom: auto;
+  top: 24px;
+}
+
+</style><div id=stage></div>
+<nav class="proto-picker" aria-label="Prototype variants">
+  <span class="proto-picker-highlight" aria-hidden="true"></span>
+  <button class="proto-picker-item" data-active aria-current="true">Inline</button>
+  <button class="proto-picker-item">Floating</button>
+  <button class="proto-picker-item">Menu</button>
+<button class="proto-picker-item">Toolbar</button></nav>
+<script>
+const icons={spark:'M14 4Q14 13 23 14Q14 15 14 23Q13 15 5 14Q13 13 14 4ZM5 1V9M1 5H9',back:'M15 4L7 12L15 20',print:'M6 8V3H18V8M6 17H3Q2 17 2 15V10Q2 8 4 8H20Q22 8 22 10V16Q22 17 18 17M6 14H18V22H6ZM18 11H19',box:'M3 7L12 2L21 7V17L12 22L3 17ZM3 7L12 12L21 7M12 12V22M7.5 4.5L16.5 9.5'}
+const icon=k=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.8" aria-hidden="true"><path d="'+icons[k]+'"/></svg>'
+const btn=(id,txt,cls='',label=id)=>'<button data-id="'+id+'" class="'+cls+'" aria-label="'+label+'">'+txt+'</button>'
+const spark=icon('spark'),ask=(cls,txt='')=>btn('ask',spark+txt,cls,'Ask Gemini')
+let notes='Find the pattern\n\nChildren will recognise and extend a repeating pattern using two colours.\n\n1. Start a rhythm\nClap, tap, clap, tap. Pause and let the children supply the next sound.\n\n2. Build together\nPlace a red cube, then a blue cube. Invite each child to add one more.\n\n3. Try it on paper\nHand out the pattern strips. Ask children to colour the missing shapes and explain their choices.'
+const esc=t=>t.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+const assets=['Pattern cards','Finish the pattern']
+function lesson(i){return `<div class=status>9:41<svg viewBox="0 0 66 16"><path d="M1 14V10H4V14H6V7H9V14H11V4H14V14H16V1H19V14ZM22 5Q31 -3 40 5L37 8Q31 3 25 8ZM26 9Q31 5 36 9L33 12L31 15Z"/><rect x="44" y="2" width="20" height="12" rx="3" fill="none" stroke="#777"/><rect x="46" y="4" width="16" height="8" rx="1.5"/></svg></div>
+<header>${btn('back',icon('back'),'','Timetable')}<strong>Colour Patterns</strong><div class=tools>${i===3?ask(''):''}${btn('print',icon('print'),'','Print')}${btn('menu',i===2?'•••':'<b style="font:600 19px Georgia"><small>A</small>A</b>','',i===2?'More':'Reading options')}</div></header>
+<main>${i===0?ask('ask inline','Ask Gemini'):''}
+<div class=label>Props</div><section><div class=row>${icon('box')}Red and blue linking cubes</div><div class=row>${icon('box')}Coloured pencils</div></section>
+<div class=label>Assets</div><section>${assets.map((a,n)=>btn('file'+n,`<span class="paper ${n?'second':''}">${n?'WHAT NEXT?':'PATTERNS'}<i>${n?'🟨':'🔴'}</i>● ○ ● ○</span><span>${a}<small>PDF ${n?'':' &nbsp; <span style="color:#07885f">Already Made</span>'}</small></span>`,'row',a)).join('')}</section>
+<div class=label>Aims & Notes ${btn('edit','Edit')}</div><section class=notes>${esc(notes).replace(/^(Find the pattern|\d\. .*)$/gm,'<b>$1</b>')}</section></main>${i===1?ask('ask float'):''}<div class=home></div><dialog></dialog>`}
+const variants=[0,1,2,3].map(i=>()=>lesson(i))
+const prompts=['Create a printable worksheet for this lesson.','Make flashcards for the key ideas.','Adapt this lesson for two ability levels.','Suggest a five-minute activity.','Create a short homework task.','Suggest a backup activity without props.']
+const $=s=>document.querySelector(s)
+function openPanel(html,cls=''){const d=$('dialog');d.className=cls;d.innerHTML=html;if(!d.open){d.show();d.insertAdjacentHTML('beforebegin','<div id="shade" style="position:absolute;inset:0;background:#0002"></div>');d.onclose=()=>document.querySelector('#shade')?.remove()}}
+document.addEventListener('click',e=>{
+const d=$('dialog');if(e.target.id==='shade'){d.close();return}if(e.target===d){const r=d.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)d.close();return}
+const id=e.target.closest('button')?.dataset.id;if(!id)return
+if(id==='close')d.close()
+if(id==='menu')openPanel((current===2?ask('','Ask Gemini'):'')+'<div style="padding:12px 0;color:#666">Text size</div>'+['Standard','Large','Extra Large'].map((a,n)=>btn('size'+n,a)).join('')+'<label style="display:block;padding:12px 0">Keep Screen Awake <input type=checkbox '+(awake?'checked':'')+' onchange="awake=this.checked"></label>','menu')
+if(id.startsWith('size')){stage.style.setProperty('--size',[17,19,22][+id.at(-1)]+'px');d.close()}
+if(id==='ask')openPanel(`<div class=row><strong>New Planning Chat</strong>${btn('close','Cancel')}</div><details><summary>Colour Patterns · 2 Assets</summary>Monday · 9:00–9:30<br>${esc(notes).replaceAll('\n','<br>')}<p>Include files with request</p>${assets.map(a=>'<label><input type=checkbox> '+a+' · PDF</label><br>').join('')}${btn('remove','Remove context')}</details><div class=row>Audience<select aria-label="Audience">${['Auto','Pre-Nursery','Nursery','Lower','Upper','Adults'].map(a=>'<option>'+a+'</option>').join('')}</select></div><div class=chips>${['Worksheet','Flashcards','Differentiate','5-minute activity','Homework','Backup activity'].map((a,n)=>btn('q'+n,a)).join('')}</div><textarea rows=3 aria-label="Message" placeholder="Ask Gemini…" oninput="document.querySelector('#send').disabled=!this.value.trim()"></textarea><button disabled class=ask data-id=send id=send>Send · Demo</button>`,'chat')
+if(id==='remove')$('details').remove()
+if(id.startsWith('q')){$('textarea').value=prompts[+id[1]];$('#send').disabled=false;$('textarea').focus()}
+if(id==='send')openPanel('<strong>Request preview</strong><p>'+esc($('textarea').value)+'</p><p>'+($('details')?'Colour Patterns · '+d.querySelectorAll('input:checked').length+' files':'No lesson context')+' · '+$('select').value+'</p>Demo only. Nothing was sent.'+btn('close','Done','ask'))
+if(id==='back')openPanel('<b>Monday · Timetable</b>'+btn('close','9:00 – 9:30　 Colour Patterns ›'))
+if(id==='print')openPanel('<b>Print lesson</b><p>Pattern cards · Already Made</p><p>Finish the pattern · 1 copy</p><small>Print preview only</small>'+btn('close','Done','ask'))
+if(id.startsWith('file'))openPanel('<b>'+assets[+id[4]]+'</b><p style="font-size:30px">🔴 🔵 🔴 🔵 __</p><p style="font-size:30px">🟨 🟩 🟨 🟩 __</p>'+btn('close','Done','ask'))
+if(id==='edit')openPanel('<strong>Aims & Notes</strong><textarea rows=10>'+esc(notes)+'</textarea>'+btn('save','Done','ask')+btn('close','Cancel'))
+if(id==='save'){notes=$('textarea').value;mount(current)}
+})
+let awake=false
+document.addEventListener('keydown',e=>{if(e.key==='Escape')$('dialog')?.close()})
+// `variants` is an array of render functions, one per variant, in picker order.
+const stage = document.getElementById('stage');
+const picker = document.querySelector('.proto-picker');
+const highlight = picker.querySelector('.proto-picker-highlight');
+const items = [...picker.querySelectorAll('.proto-picker-item:not(.proto-picker-replay)')];
+const replay = picker.querySelector('.proto-picker-replay');
+let current = 0;
+
+function moveHighlight() {
+  const el = items[current];
+  highlight.style.width = el.offsetWidth + 'px';
+  highlight.style.transform = `translateX(${el.offsetLeft}px)`;
+}
+
+function mount(i) {
+  stage.innerHTML = '';
+  // Clear first, render next frame, so entrance animations re-run.
+  requestAnimationFrame(() => { stage.innerHTML = variants[i](); });
+}
+
+function setActive(i) {
+  if (i < 0 || i >= variants.length) return;
+  current = i;
+  items.forEach((el, j) => {
+    el.toggleAttribute('data-active', j === i);
+    if (j === i) el.setAttribute('aria-current', 'true');
+    else el.removeAttribute('aria-current');
+  });
+  moveHighlight();
+  const url = new URL(location);
+  url.searchParams.set('v', i + 1);
+  history.replaceState(null, '', url);
+  mount(i);
+}
+
+items.forEach((el, i) => el.addEventListener('click', () => setActive(i)));
+replay?.addEventListener('click', () => mount(current));
+window.addEventListener('resize', moveHighlight);
+
+document.addEventListener('keydown', (e) => {
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const num = parseInt(e.key, 10);
+  if (num >= 1 && num <= variants.length) setActive(num - 1);
+  else if (e.key === 'ArrowRight') setActive((current + 1) % variants.length);
+  else if (e.key === 'ArrowLeft') setActive((current - 1 + variants.length) % variants.length);
+  else if (e.key === 'r' || e.key === 'R') mount(current);
+});
+
+const requested = parseInt(new URLSearchParams(location.search).get('v'), 10);
+setActive(requested >= 1 && requested <= variants.length ? requested - 1 : 0);
+// Enable the slide only after first paint, so load doesn't animate.
+requestAnimationFrame(() => requestAnimationFrame(() => picker.setAttribute('data-ready', '')));
+
+</script></html>

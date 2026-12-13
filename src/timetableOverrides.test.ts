@@ -50,6 +50,25 @@ function dragAndDrop(source: Element, target: Element) {
 }
 
 describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & row tweaks)', () => {
+  it('replaces the active popover even when keyboard activation skips outside mousedown', async () => {
+    const ctx = await renderApp(App, { vaultName: 'TimetablePopoverVault' });
+    await seedTwoRowTemplate(ctx);
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await fireEvent.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await screen.findByTestId('timetable-grid');
+
+    const week = screen.getByTestId('timetable-week-range');
+    const day = screen.getByRole('button', { name: /day off settings for thursday/i });
+    await fireEvent.click(week);
+    expect(week).toHaveAttribute('aria-expanded', 'true');
+    await fireEvent.click(day);
+    expect(week).toHaveAttribute('aria-expanded', 'false');
+    expect(day).toHaveAttribute('aria-expanded', 'true');
+    await fireEvent.click(day);
+    expect(day).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('day-off-popover')).not.toBeInTheDocument();
+  });
+
   it('toggles Day Off with reason, dims the column non-destructively, allows dragging items off Day Off, and isolates Schedule Template and other weeks', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-03-11T10:00:00'));

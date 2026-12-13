@@ -95,3 +95,9 @@ _Avoid_: Task, reminder, chore, prep step
 **Planning Chat**:
 A teacher’s conversation with Cubby about lesson planning and preparation. Each **Planning Chat** has a selected model and keeps its history when the teacher switches models.
 _Avoid_: Thread, session
+
+**Planning Context**:
+The details of the **Lesson**, **Slot**, **Asset** or **Timetable Week** a teacher is looking at when they ask for help in a **Planning Chat**.
+
+**Temporary Preview**:
+A generated resource that belongs to a **Planning Chat** until the chat is deleted. The teacher can review, print or share it without saving it as an **Asset**.

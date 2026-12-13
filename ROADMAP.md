@@ -57,17 +57,27 @@ When an item is ready to be scoped and built, expand it into a full spec under `
   - Visible keyboard focus cursor with `h`/`j`/`k`/`l` and `Enter` across **Asset** grids/lists, **Lesson** grids/lists, **Timetable** **Slots**, and **Calendar** month cells.
   - Quick item actions from the keyboard cursor (e.g., `Space` Quick Look, open inspector, add to **Bundle**, print) without touching the mouse.
 
+### 7. Replace an Asset’s File
+- **Status:** Planned (`needs-triage`)
+- **Goal:** Let a teacher replace a file with a revised copy, including a Gemini-generated version, without relinking the **Asset** everywhere it is used.
+- **Scope:**
+  - Default to **Save as new Asset**. Offer **Update existing Asset** to replace the file while preserving the **Asset** ID, **Lesson** and **Timetable** links, **Asset Group** membership, **Themes**, **Tags**, notes and print settings.
+  - Warn before replacing a file used by multiple **Lessons** and show which **Lessons** will be affected.
+  - Add replacement support in the Rust **Vault** and verify that the revised file syncs between devices under the same **Asset** ID.
+- **Open question:** How should replacement affect **Already Made** and completed **Prep Steps** when physical copies may be out of date?
+
 ---
 
 ## iPhone classroom priorities
 
-Use the MacBook for most planning and the iPhone for teaching, last-minute preparation and occasional sharing with colleagues. All items below are planned (`needs-triage`), in suggested delivery order.
+Use the MacBook for most planning and the iPhone for teaching, last-minute preparation and occasional sharing with colleagues. Items appear in suggested delivery order and are planned (`needs-triage`) unless marked otherwise.
 
 ### High priority
 
 1. **Now & Next** — Open today's **Timetable** at the current **Slot**, highlight what's on now, show the next **Slot** and keep the rest of the day visible. Dim finished **Slots**. Keep notes, audio, previews and printing within easy reach.
 2. **Lesson reading mode** — Render Markdown with clear headings, numbered steps and adjustable text size. Keep linked resources close to the instructions, offer an optional keep-awake setting and use a separate **Edit** action.
-3. **Ask Gemini from a Lesson** — Start from a scheduled **Lesson** with its aims, linked resource context and audience settings ready. Offer shortcuts for worksheets, flashcards, differentiated versions, five-minute activities, homework and backup activities. Add **Regenerate**, **Attach to Lesson** and **Share** alongside existing PDF preview and print actions.
+3. **Context-aware Gemini** — [Feature spec](.scratch/context-aware-gemini/spec.md) (`ready-for-agent`). Open **More → Ask Gemini** from any **Lesson**, including the originating **Slot** when available. Review **Planning Context** and edit prompts before sending. General and contextual **Planning Chats** share offline, versioned **Temporary Previews** for printing, sharing and selective saving.
+   - Later, extend **Ask Gemini** to **Slots**, **Assets** and **Timetable Weeks**. File replacement remains [a separate feature](#7-replace-an-assets-file).
 4. **Quick file sharing** — Open the iOS share sheet from generated worksheets, **Asset** details, **Timetable** resources, **Asset Groups** and **Lesson** attachments. Let teachers send one file or a selection to colleagues through apps such as WeChat without assembling a weekly **Bundle**.
 
 ### Medium priority

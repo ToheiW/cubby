@@ -9,6 +9,7 @@ import SwiftUI
 /// **Calendar Event** pills).
 public struct CalendarTabView: View {
     @Bindable public var store: CalendarStore
+    @State private var eventDraft: CalendarEventDraft?
     @State private var isAddTodoSheetPresented = false
 
     private let weekdayHeaders = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -32,6 +33,9 @@ public struct CalendarTabView: View {
         .navigationTitle("Calendar")
         .refreshable {
             await store.refresh()
+        }
+        .sheet(item: $eventDraft) { draft in
+            CalendarEventEditor(store: store, draft: draft)
         }
         .sheet(isPresented: $isAddTodoSheetPresented) {
             AddTodoSheetView(store: store)
@@ -134,7 +138,7 @@ public struct CalendarTabView: View {
                     if let marker = day.marker {
                         ForEach(Array(marker.eventColors.prefix(2).enumerated()), id: \.offset) { _, colorToken in
                             Circle()
-                                .fill(CubbyTheme.color(for: colorToken))
+                                .fill(EventPalette.color(colorToken))
                                 .frame(width: 5, height: 5)
                         }
                         if marker.openTodoCount > 0 {
@@ -196,24 +200,33 @@ public struct CalendarTabView: View {
     private var calendarEventsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(
-                    store.selectedDateISO.map { "Calendar Events · \(CubbyISODate.readableDateLabel(from: $0))" }
-                        ?? "Calendar Events"
-                )
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .textCase(.uppercase)
-
+                Text("Calendar Events")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
                 Spacer()
-
-                if store.selectedDateISO != nil {
-                    Button("Show All Month") {
-                        store.selectedDateISO = nil
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(CubbyTheme.emerald)
-                    .frame(minHeight: 36)
+                Button {
+                    eventDraft = CalendarEventDraft(date: store.newEventDate)
+                } label: {
+                    Label("Add Event", systemImage: "plus.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(CubbyTheme.emerald)
+                        .frame(minHeight: 44)
                 }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("cubby.calendar.addEvent")
+            }
+
+            if let selected = store.selectedDateISO {
+                HStack {
+                    Text(CubbyISODate.readableDateLabel(from: selected))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Show All Month") { store.selectedDateISO = nil }
+                        .foregroundStyle(CubbyTheme.emerald)
+                        .frame(minHeight: 44)
+                }
+                .font(.subheadline.weight(.medium))
             }
 
             if store.visibleEvents.isEmpty {
@@ -229,36 +242,48 @@ public struct CalendarTabView: View {
             } else {
                 VStack(spacing: 0) {
                     ForEach(Array(store.visibleEvents.enumerated()), id: \.element.id) { index, event in
-                        HStack(alignment: .top, spacing: 10) {
-                            Circle()
-                                .fill(CubbyTheme.color(for: event.color))
-                                .frame(width: 10, height: 10)
-                                .padding(.top, 5)
-                                .accessibilityHidden(true)
+                        Button {
+                            eventDraft = CalendarEventDraft(date: event.startDate, event: event)
+                        } label: {
+                            HStack(alignment: .top, spacing: 10) {
+                                Circle()
+                                    .fill(EventPalette.color(event.color))
+                                    .frame(width: 10, height: 10)
+                                    .padding(.top, 5)
+                                    .accessibilityHidden(true)
 
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(event.title)
-                                    .font(.body.weight(.medium))
-                                    .foregroundStyle(.primary)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(event.title)
+                                        .font(.body.weight(.medium))
+                                        .foregroundStyle(.primary)
 
-                                Text(formatEventDateAndTime(event))
-                                    .font(.caption)
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-
-                                if let notes = event.notes?.trimmingCharacters(in: .whitespacesAndNewlines),
-                                   !notes.isEmpty
-                                {
-                                    Text(notes)
-                                        .font(.footnote)
+                                    Text(formatEventDateAndTime(event))
+                                        .font(.caption)
+                                        .monospacedDigit()
                                         .foregroundStyle(.secondary)
+
+                                    if let notes = event.notes?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                       !notes.isEmpty
+                                    {
+                                        Text(notes)
+                                            .font(.footnote)
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
                             }
-                            Spacer()
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .frame(minHeight: 44)
+                        .buttonStyle(.plain)
+                        .multilineTextAlignment(.leading)
+                        .accessibilityHint("Edit event")
 
                         if index < store.visibleEvents.count - 1 {
                             Divider()

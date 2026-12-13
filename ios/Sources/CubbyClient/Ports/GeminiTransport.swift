@@ -130,6 +130,8 @@ public enum GeminiTransportError: Error, Equatable, Hashable, Sendable, Localize
 /// task cancellation; tests substitute scripted `AsyncThrowingStream` responses without hitting the
 /// network while still executing real Rust `McpServer` (`McpMode::EmbeddedMobile`) tools.
 public protocol GeminiTransport: Sendable {
+    func generatePDF(apiKey: String, model: String, brief: String) async throws -> Data
+
     func listModels(apiKey: String) async throws -> [String]
 
     func streamGenerateContent(

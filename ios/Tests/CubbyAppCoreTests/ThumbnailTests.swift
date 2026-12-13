@@ -58,6 +58,25 @@ private func worksheet(_ name: String, in directory: OperateTestTempDir) throws 
 }
 
 struct ThumbnailTests {
+    @Test func scrollingAwayKeepsTheMatchingPreviewUntilRevalidation() async throws {
+        let directory = try OperateTestTempDir()
+        defer { directory.cleanup() }
+        let renderer = DelayedRenderer()
+        await renderer.finish()
+        let service = ThumbnailService(renderer: renderer, cache: ThumbnailCache(directory: directory.url.appending(path: "cache")))
+        let row = ThumbnailPresentation()
+        let request = try worksheet("slow.pdf", in: directory)
+        await row.load(request, nearViewport: true, service: service)
+        let image = try #require(row.image)
+        await row.load(request, nearViewport: false, service: service)
+        #expect(row.image === image)
+        #expect(row.completed == request)
+
+        try FileManager.default.removeItem(atPath: request.path)
+        await row.load(request, nearViewport: true, service: service)
+        #expect(row.image == nil)
+    }
+
     @Test(arguments: [true, false])
     func changedSourceDuringRenderingNeverDeliversStaleContent(removed: Bool) async throws {
         let directory = try OperateTestTempDir()
@@ -90,15 +109,15 @@ struct ThumbnailTests {
         let row = ThumbnailPresentation()
         let slow = try worksheet("slow.pdf", in: directory)
         let next = try worksheet("unreadable.doc", in: directory)
-        let original = Task { await row.load(slow, visible: true, service: service) }
+        let original = Task { await row.load(slow, nearViewport: true, service: service) }
         try await renderer.waitForStarts(1)
-        await row.load(next, visible: true, service: service)
+        await row.load(next, nearViewport: true, service: service)
         await renderer.finish()
         await original.value
         #expect(row.image == nil)
     }
 
-    @Test func onlySixVisibleWorksheetsReachRendererAfterLibraryLoadAndRefresh() async throws {
+    @Test func onlyVisibleWorksheetsAndTwoRowsEitherSideReachRenderer() async throws {
         let directory = try OperateTestTempDir()
         defer { directory.cleanup() }
         let renderer = RecordingRenderer()
@@ -132,12 +151,12 @@ struct ThumbnailTests {
             await row.load(
                 ThumbnailRequest(path: try #require(asset.localFilePath), vaultURL: client.vaultURL,
                                  pixelSize: CGSize(width: 112, height: 144)),
-                visible: FileThumbnail.isVisible(frame: frame, viewport: viewport),
+                nearViewport: FileThumbnail.isNearViewport(frame: frame, viewport: viewport),
                 service: environment.thumbnailService
             )
         }
         let actual = await renderer.files
-        let expected = worksheets[10..<16].compactMap(\.localFilePath).map {
+        let expected = worksheets[8..<18].compactMap(\.localFilePath).map {
             URL(fileURLWithPath: $0).resolvingSymlinksInPath().standardizedFileURL
         }
         #expect(actual == expected)

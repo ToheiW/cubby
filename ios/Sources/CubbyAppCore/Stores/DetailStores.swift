@@ -79,6 +79,14 @@ public final class LessonDetailStore {
         }
     }
 
+    public func discardEdits() {
+        guard let detail else { return }
+        draftTitle = detail.summary.title
+        draftAimsMarkdown = detail.summary.aimsMarkdown
+        errorMessage = nil
+        saveConfirmationMessage = nil
+    }
+
     public func saveEdits() async throws {
         let trimmedTitle = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTitle.isEmpty else {

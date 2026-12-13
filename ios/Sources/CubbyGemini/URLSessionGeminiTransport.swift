@@ -50,7 +50,7 @@ public nonisolated struct URLSessionGeminiTransport: GeminiTransport, Sendable {
     public static let defaultBaseURL = URL(string: "https://generativelanguage.googleapis.com")!
 
     public let baseURL: URL
-    private let session: URLSession
+    let session: URLSession
 
     public init(
         baseURL: URL = Self.defaultBaseURL,
@@ -215,7 +215,13 @@ public nonisolated struct URLSessionGeminiTransport: GeminiTransport, Sendable {
         for request: GeminiStreamRequest,
         baseURL: URL = Self.defaultBaseURL
     ) throws -> URLRequest {
-        let rawModel = request.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        var result = try modelRequest(model: request.model, apiKey: request.apiKey, baseURL: baseURL, streaming: true)
+        result.httpBody = try encodeRequestBody(request)
+        return result
+    }
+
+    static func modelRequest(model: String, apiKey: String, baseURL: URL, streaming: Bool) throws -> URLRequest {
+        let rawModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawModel.isEmpty,
             !rawModel.contains("/"),
             !rawModel.contains(".."),
@@ -228,8 +234,9 @@ public nonisolated struct URLSessionGeminiTransport: GeminiTransport, Sendable {
         // Assign raw path segment to URLComponents.path so URLComponents percent-encodes once
         // without double-encoding `%` sequences.
         var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
-        components?.path = "/v1beta/models/\(rawModel):streamGenerateContent"
-        components?.queryItems = [URLQueryItem(name: "alt", value: "sse")]
+        let method = streaming ? "streamGenerateContent" : "generateContent"
+        components?.path = "/v1beta/models/\(rawModel):\(method)"
+        components?.queryItems = streaming ? [URLQueryItem(name: "alt", value: "sse")] : nil
 
         guard let url = components?.url else {
             throw GeminiTransportError.decodingError("Failed to construct Gemini endpoint URL.")
@@ -238,9 +245,8 @@ public nonisolated struct URLSessionGeminiTransport: GeminiTransport, Sendable {
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        urlRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        urlRequest.setValue(request.apiKey, forHTTPHeaderField: "x-goog-api-key")
-        urlRequest.httpBody = try encodeRequestBody(request)
+        urlRequest.setValue(streaming ? "text/event-stream" : "application/json", forHTTPHeaderField: "Accept")
+        urlRequest.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
         return urlRequest
     }
 

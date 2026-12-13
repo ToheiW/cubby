@@ -37,7 +37,7 @@ private struct RetryableLoopContext {
 /// Coordinates:
 /// - Keychain-backed Gemini API key setup without blocking offline browsing of other tabs
 /// - Streaming Gemini SSE turns via `GeminiTransport` with cooperative `Task` cancellation
-/// - In-process `McpMode::EmbeddedMobile` execution via `CubbyClient` + native `render_html_to_pdf_asset`
+/// - In-process `McpMode::EmbeddedMobile` execution via `CubbyClient` + direct Gemini and local HTML PDF tools
 /// - Fail-closed hard pause on any `destructiveHint == true` tool awaiting explicit user confirmation
 /// - Local iPhone-only SQLite chat persistence strictly outside `vault.db`
 /// - Typed navigation callbacks (`onNavigate`) for inline Cubby result cards and live Vault refresh (`onVaultDidMutate`)
@@ -62,6 +62,53 @@ public final class GeminiStore {
     }
     private let initialModel: String
     private var preferences = GeminiModelPreferences()
+    private var draftAudience = GeminiAudience.auto
+    private var turnGuidance = ""
+
+    var audience: GeminiAudience {
+        guard let activeThreadId else { return draftAudience }
+        return preferences.audienceByThread?[activeThreadId].flatMap(GeminiAudience.init) ?? .auto
+    }
+
+    func selectAudience(_ selection: GeminiAudience) async {
+        guard canChangeModel else { return }
+        guard let activeThreadId else {
+            draftAudience = selection
+            return
+        }
+        setAudience(selection, for: activeThreadId)
+        await savePreferences()
+    }
+
+    private func setAudience(_ selection: GeminiAudience, for id: String) {
+        if preferences.audienceByThread == nil { preferences.audienceByThread = [:] }
+        preferences.audienceByThread?[id] = selection == .auto ? nil : selection.rawValue
+    }
+
+    func guidance(for profile: GeminiAudience?) -> String {
+        guard let profile else { return preferences.sharedGuidance ?? GeminiAudience.shared }
+        return preferences.guidance(for: profile)
+    }
+
+    func saveGuidance(_ text: String, for profile: GeminiAudience?) async throws {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let suggested = profile?.suggested ?? GeminiAudience.shared
+        let override = trimmed.isEmpty || trimmed == suggested ? nil : trimmed
+        let previous = preferences
+        if let profile {
+            if preferences.audienceGuidance == nil { preferences.audienceGuidance = [:] }
+            preferences.audienceGuidance?[profile.rawValue] = override
+        } else {
+            preferences.sharedGuidance = override
+        }
+        do {
+            try await chatDatabase.saveModelPreferences(preferences)
+        } catch {
+            preferences.sharedGuidance = previous.sharedGuidance
+            preferences.audienceGuidance = previous.audienceGuidance
+            throw error
+        }
+    }
     public private(set) var refreshingModels = false
     public private(set) var modelNotice: String?
     public var modelName: String {
@@ -238,7 +285,7 @@ public final class GeminiStore {
         do {
             try await chatDatabase.saveModelPreferences(preferences)
         } catch {
-            modelNotice = "Couldn’t save model settings on this device."
+            modelNotice = "Couldn’t save Gemini settings on this device."
         }
     }
 
@@ -291,6 +338,7 @@ public final class GeminiStore {
         cancelCurrentTurn()
         threadSelectionGeneration &+= 1
         activeThreadId = nil
+        draftAudience = .auto
         messages = []
         turnState = .idle
         lastRetryablePrompt = nil
@@ -302,6 +350,7 @@ public final class GeminiStore {
         cancelCurrentTurn()
         threadSelectionGeneration &+= 1
         let selectionGen = threadSelectionGeneration
+        draftAudience = .auto
         activeThreadId = threadId
         turnState = .idle
         lastRetryablePrompt = nil
@@ -329,7 +378,7 @@ public final class GeminiStore {
         let selectionGen = threadSelectionGeneration
         do {
             try await chatDatabase.deleteThread(threadId: threadId)
-            preferences.byThread[threadId] = nil
+            preferences.forgetThread(threadId)
             threads.removeAll(where: { $0.id == threadId })
             if activeThreadId == threadId {
                 if let next = threads.first {
@@ -341,6 +390,7 @@ public final class GeminiStore {
                     messages = loadedMessages
                 } else {
                     activeThreadId = nil
+                    draftAudience = .auto
                     messages = []
                 }
             }
@@ -643,6 +693,7 @@ public final class GeminiStore {
                 }
                 threadId = thread.id
                 preferences.byThread[threadId] = modelName
+                setAudience(draftAudience, for: threadId)
                 activeThreadId = thread.id
                 createdNewThread = true
             } catch {
@@ -692,7 +743,9 @@ public final class GeminiStore {
         messages.append(userMessage)
         messages.append(assistantMessage)
 
-        let systemInstruction = GeminiMCPHost.augmentedSystemInstruction(from: client)
+        // Keep one snapshot across tool rounds, retries and PDF generation.
+        turnGuidance = preferences.instructions(for: audience)
+        let systemInstruction = GeminiMCPHost.augmentedSystemInstruction(from: client) + "\n\n" + turnGuidance
 
         await runToolLoop(
             generation: generation,
@@ -724,6 +777,7 @@ public final class GeminiStore {
             generation: generation,
             call: context.pendingCall,
             descriptor: context.pendingDescriptor,
+            apiKey: context.apiKey,
             assistantMessageId: context.assistantMessageId
         )
 
@@ -874,7 +928,7 @@ public final class GeminiStore {
                     messages.removeAll(where: { $0.id == assistantMessageId })
                     if createdNewThread {
                         try? await chatDatabase.deleteThread(threadId: threadId)
-                        preferences.byThread[threadId] = nil
+                        preferences.forgetThread(threadId)
                         if isCurrentTurn(generation) {
                             // Preserve clean New Chat state (never hijack an older thread!).
                             activeThreadId = nil
@@ -1146,6 +1200,7 @@ public final class GeminiStore {
                     generation: generation,
                     call: call,
                     descriptor: descriptor,
+                    apiKey: apiKey,
                     assistantMessageId: assistantMessageId
                 )
                 switch result {
@@ -1164,6 +1219,7 @@ public final class GeminiStore {
         generation: UInt64,
         call: GeminiFunctionCall,
         descriptor: GeminiMCPToolDescriptor,
+        apiKey: String,
         assistantMessageId: String
     ) async -> SingleToolOutcome {
         guard isCurrentTurn(generation) else { return .cancelled }
@@ -1186,7 +1242,10 @@ public final class GeminiStore {
                 call: call,
                 descriptor: descriptor,
                 client: client,
-                pdfRenderer: pdfRenderer
+                pdfRenderer: pdfRenderer,
+                generatePDF: { [transport, modelName, turnGuidance] brief in
+                    try await transport.generatePDF(apiKey: apiKey, model: modelName, brief: brief + "\n\n" + turnGuidance)
+                }
             )
             guard isCurrentTurn(generation) else { return .cancelled }
 
@@ -1312,7 +1371,7 @@ public final class GeminiStore {
         guard isCurrentTurn(generation) else {
             if userMessage != nil && createdNewThread {
                 try? await chatDatabase.deleteThread(threadId: threadId)
-                preferences.byThread[threadId] = nil
+                preferences.forgetThread(threadId)
             }
             return
         }
@@ -1321,7 +1380,7 @@ public final class GeminiStore {
             messages.removeAll(where: { $0.id == userMessage.id })
             if createdNewThread {
                 try? await chatDatabase.deleteThread(threadId: threadId)
-                preferences.byThread[threadId] = nil
+                preferences.forgetThread(threadId)
                 if isCurrentTurn(generation) {
                     activeThreadId = nil
                 }

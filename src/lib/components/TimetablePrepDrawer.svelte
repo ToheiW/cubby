@@ -29,12 +29,8 @@
   import { formatAssetBadgeLabel, getOfficeFormatMeta } from '$lib/utils/assetDisplay';
   import { formatDayPrepPill, formatRemainingPrepCounts } from '$lib/utils/prepDisplay';
   import { formatDayHeaderDate, formatWeekDateRange } from '$lib/utils/timetableDate';
+  import { formatStepLabel, isStepDone, type TimetablePrep } from '$lib/utils/timetablePrep.svelte';
   import OfficeFormatIcon from './OfficeFormatIcon.svelte';
-
-  export interface WeekStepMutationResult {
-    ok: boolean;
-    error?: string | null;
-  }
 
   interface Props {
     checklist: TimetableWeekPrepChecklist;
@@ -46,13 +42,7 @@
     onDismissError?: () => void;
     onChangeScope: (scope: 'all' | 'unscheduled' | number) => void;
     onChangeStatusFilter: (filter: 'remaining' | 'all') => void;
-    onToggleStep: (assetId: string, step: string) => Promise<void>;
-    onMarkAllStepsDone: (assetId: string, steps: string[]) => Promise<void>;
-    onUpdateWeekSteps: (
-      assetId: string,
-      options: { addSteps?: string[]; removeSteps?: string[] }
-    ) => Promise<WeekStepMutationResult>;
-    onToggleAlreadyMade: (assetId: string, alreadyMade: boolean) => Promise<void>;
+    prep: TimetablePrep;
     onInspectAsset: (assetId: string) => void;
     onPrintDay: (weekday: number) => void;
     onPrintUnscheduled: () => void;
@@ -72,10 +62,7 @@
     onDismissError,
     onChangeScope,
     onChangeStatusFilter,
-    onToggleStep,
-    onMarkAllStepsDone,
-    onUpdateWeekSteps,
-    onToggleAlreadyMade,
+    prep,
     onInspectAsset,
     onPrintDay,
     onPrintUnscheduled,
@@ -88,29 +75,11 @@
   const FOCUS_RING =
     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50';
 
-  const BUILTIN_LABELS: Record<string, string> = {
-    print: 'Print',
-    laminate: 'Laminate',
-    cut: 'Cut',
-  };
-
   const BUILTIN_STEP_ORDER: Record<string, number> = {
     print: 0,
     laminate: 1,
     cut: 2,
   };
-
-  function formatStepLabel(step: string): string {
-    return BUILTIN_LABELS[step.toLocaleLowerCase()] ?? step;
-  }
-
-  function stepGraceKey(assetId: string, step: string): string {
-    return `${assetId}:${step.toLocaleLowerCase()}`;
-  }
-
-  function isStepDone(item: PrepChecklistAssetItem, step: PrepStepState): boolean {
-    return step.isCompleted || step.satisfiedByAlreadyMade || item.alreadyMade;
-  }
 
   let drawerEl = $state<HTMLElement | null>(null);
   let groupBy = $state<'day' | 'step'>('day');
@@ -118,14 +87,8 @@
   let customizingRowKey = $state<string | null>(null);
   let weekStepDraft = $state('');
   let weekStepError = $state<string | null>(null);
-  let busyAssetKeys = $state<Record<string, boolean>>({});
-  let recentlyDoneAssetIds = $state<Record<string, true>>({});
-  let pendingGraceAssetIds = $state<Record<string, true>>({});
-  let recentlyDoneStepKeys = $state<Record<string, true>>({});
-  let pendingGraceStepKeys = $state<Record<string, true>>({});
   let lastWeekStart = $state<string | null>(null);
   let lastScope = $state<'all' | 'unscheduled' | number | null>(null);
-  let lastStatusFilter = $state<'remaining' | 'all' | null>(null);
 
   function setGroupBy(next: 'day' | 'step') {
     if (groupBy === next) {
@@ -145,10 +108,6 @@
       customizingRowKey = null;
       weekStepDraft = '';
       weekStepError = null;
-      recentlyDoneAssetIds = {};
-      pendingGraceAssetIds = {};
-      recentlyDoneStepKeys = {};
-      pendingGraceStepKeys = {};
     }
   });
 
@@ -158,22 +117,8 @@
       customizingRowKey = null;
       weekStepDraft = '';
       weekStepError = null;
-      recentlyDoneAssetIds = {};
-      pendingGraceAssetIds = {};
-      recentlyDoneStepKeys = {};
-      pendingGraceStepKeys = {};
     }
     lastScope = scope;
-  });
-
-  $effect(() => {
-    if (lastStatusFilter !== null && statusFilter !== lastStatusFilter) {
-      recentlyDoneAssetIds = {};
-      pendingGraceAssetIds = {};
-      recentlyDoneStepKeys = {};
-      pendingGraceStepKeys = {};
-    }
-    lastStatusFilter = statusFilter;
   });
 
   const assetsById = $derived.by((): Map<string, PrepChecklistAssetItem> => {
@@ -182,53 +127,6 @@
       map.set(item.assetId, item);
     }
     return map;
-  });
-
-  // Drop items & steps from the muted "Done just now" grace state if they become incomplete again (e.g. via Undo)
-  $effect(() => {
-    const ids = Object.keys(recentlyDoneAssetIds);
-    if (ids.length > 0) {
-      let changed = false;
-      const next: Record<string, true> = {};
-      for (const id of ids) {
-        const current = assetsById.get(id);
-        if (current && current.isReady) {
-          next[id] = true;
-        } else {
-          changed = true;
-        }
-      }
-      if (changed) {
-        recentlyDoneAssetIds = next;
-      }
-    }
-
-    const stepKeys = Object.keys(recentlyDoneStepKeys);
-    if (stepKeys.length > 0) {
-      let changed = false;
-      const nextSteps: Record<string, true> = {};
-      for (const key of stepKeys) {
-        const sepIdx = key.indexOf(':');
-        if (sepIdx <= 0) {
-          changed = true;
-          continue;
-        }
-        const assetId = key.slice(0, sepIdx);
-        const stepLower = key.slice(sepIdx + 1);
-        const current = assetsById.get(assetId);
-        const stepState = current?.steps.find(
-          (s) => s.step.toLocaleLowerCase() === stepLower
-        );
-        if (current && stepState && isStepDone(current, stepState)) {
-          nextSteps[key] = true;
-        } else {
-          changed = true;
-        }
-      }
-      if (changed) {
-        recentlyDoneStepKeys = nextSteps;
-      }
-    }
   });
 
   const activeDays = $derived(checklist.days.filter((day) => !day.isDayOff));
@@ -264,27 +162,6 @@
       checklist.unscheduledAssetIds.length > 0
   );
 
-  function isItemInGraceState(item: PrepChecklistAssetItem): boolean {
-    return (
-      statusFilter === 'remaining' &&
-      item.isReady &&
-      (Boolean(recentlyDoneAssetIds[item.assetId]) || Boolean(pendingGraceAssetIds[item.assetId]))
-    );
-  }
-
-  function isStepInGraceState(item: PrepChecklistAssetItem, step: PrepStepState): boolean {
-    if (statusFilter !== 'remaining' || !isStepDone(item, step)) {
-      return false;
-    }
-    const key = stepGraceKey(item.assetId, step.step);
-    return (
-      Boolean(recentlyDoneStepKeys[key]) ||
-      Boolean(pendingGraceStepKeys[key]) ||
-      Boolean(recentlyDoneAssetIds[item.assetId]) ||
-      Boolean(pendingGraceAssetIds[item.assetId])
-    );
-  }
-
   function filterItems(assetIds: string[]): PrepChecklistAssetItem[] {
     const result: PrepChecklistAssetItem[] = [];
     for (const id of assetIds) {
@@ -296,7 +173,7 @@
         statusFilter === 'all' ||
         !item.isReady ||
         focusedAssetId === item.assetId ||
-        isItemInGraceState(item)
+        prep.isItemInGraceState(item)
       ) {
         result.push(item);
       }
@@ -436,7 +313,7 @@
           statusFilter === 'all' ||
           !done ||
           focusedAssetId === item.assetId ||
-          isStepInGraceState(item, step)
+          prep.isStepInGraceState(item, step)
         ) {
           group.items.push({ item, step });
         }
@@ -460,7 +337,7 @@
         item.steps.length === 0 &&
         (statusFilter === 'all' ||
           focusedAssetId === item.assetId ||
-          isItemInGraceState(item))
+          prep.isItemInGraceState(item))
     )
   );
 
@@ -472,13 +349,13 @@
     if (groupBy === 'step') {
       for (const group of visibleStepGroups) {
         for (const entry of group.items) {
-          if (isStepInGraceState(entry.item, entry.step)) {
+          if (prep.isStepInGraceState(entry.item, entry.step)) {
             seen.add(entry.item.assetId);
           }
         }
       }
       for (const item of visibleStepLessItems) {
-        if (isItemInGraceState(item)) {
+        if (prep.isItemInGraceState(item)) {
           seen.add(item.assetId);
         }
       }
@@ -486,13 +363,13 @@
     }
     for (const section of visibleDaySections) {
       for (const item of section.items) {
-        if (isItemInGraceState(item)) {
+        if (prep.isItemInGraceState(item)) {
           seen.add(item.assetId);
         }
       }
     }
     for (const item of visibleUnscheduledItems) {
-      if (isItemInGraceState(item)) {
+      if (prep.isItemInGraceState(item)) {
         seen.add(item.assetId);
       }
     }
@@ -633,165 +510,11 @@
     return parts.length > 0 ? parts.join(' · ') : null;
   }
 
-  async function runAssetAction(key: string, fn: () => Promise<void>) {
-    if (busyAssetKeys[key]) {
-      return;
-    }
-    busyAssetKeys = { ...busyAssetKeys, [key]: true };
-    try {
-      await fn();
-    } finally {
-      const next = { ...busyAssetKeys };
-      delete next[key];
-      busyAssetKeys = next;
-    }
-  }
-
-  async function runWithGraceState(
-    assetId: string,
-    wasReady: boolean,
-    action: () => Promise<boolean>,
-    incompleteStepsToTrack: string[] = []
-  ) {
-    const trackAssetGrace = statusFilter === 'remaining' && !wasReady;
-    const trackedStepEntries =
-      statusFilter === 'remaining'
-        ? incompleteStepsToTrack.map((step) => ({
-            stepLower: step.toLocaleLowerCase(),
-            key: stepGraceKey(assetId, step),
-          }))
-        : [];
-
-    if (trackAssetGrace) {
-      pendingGraceAssetIds = { ...pendingGraceAssetIds, [assetId]: true };
-    }
-    if (trackedStepEntries.length > 0) {
-      const nextPending = { ...pendingGraceStepKeys };
-      for (const entry of trackedStepEntries) {
-        nextPending[entry.key] = true;
-      }
-      pendingGraceStepKeys = nextPending;
-    }
-
-    try {
-      const succeeded = await action();
-      if (succeeded && statusFilter === 'remaining') {
-        const updated = assetsById.get(assetId);
-        if (trackAssetGrace && updated?.isReady) {
-          recentlyDoneAssetIds = { ...recentlyDoneAssetIds, [assetId]: true };
-        }
-        if (trackedStepEntries.length > 0 && updated) {
-          let addedAny = false;
-          const nextRecentSteps = { ...recentlyDoneStepKeys };
-          for (const entry of trackedStepEntries) {
-            const matched = updated.steps.find(
-              (s) => s.step.toLocaleLowerCase() === entry.stepLower
-            );
-            if (matched && isStepDone(updated, matched)) {
-              nextRecentSteps[entry.key] = true;
-              addedAny = true;
-            }
-          }
-          if (addedAny) {
-            recentlyDoneStepKeys = nextRecentSteps;
-          }
-        }
-      }
-    } finally {
-      if (trackAssetGrace && pendingGraceAssetIds[assetId]) {
-        const next = { ...pendingGraceAssetIds };
-        delete next[assetId];
-        pendingGraceAssetIds = next;
-      }
-      if (trackedStepEntries.length > 0) {
-        const nextPending = { ...pendingGraceStepKeys };
-        let changed = false;
-        for (const entry of trackedStepEntries) {
-          if (nextPending[entry.key]) {
-            delete nextPending[entry.key];
-            changed = true;
-          }
-        }
-        if (changed) {
-          pendingGraceStepKeys = nextPending;
-        }
-      }
-    }
-  }
-
-  async function handleToggleStep(item: PrepChecklistAssetItem, step: string) {
-    const wasReady = item.isReady;
-    const currentStep = item.steps.find(
-      (s) => s.step.toLocaleLowerCase() === step.toLocaleLowerCase()
-    );
-    const wasStepIncomplete = currentStep ? !isStepDone(item, currentStep) : false;
-    await runAssetAction(`step:${item.assetId}:${step}`, async () => {
-      await runWithGraceState(
-        item.assetId,
-        wasReady,
-        async () => {
-          await onToggleStep(item.assetId, step);
-          return true;
-        },
-        wasStepIncomplete ? [step] : []
-      );
-    });
-  }
-
-  async function handleMarkAllStepsDone(item: PrepChecklistAssetItem, stepsToComplete: string[]) {
-    if (stepsToComplete.length === 0) {
-      return;
-    }
-    const wasReady = item.isReady;
-    await runAssetAction(`mark-all:${item.assetId}`, async () => {
-      await runWithGraceState(
-        item.assetId,
-        wasReady,
-        async () => {
-          await onMarkAllStepsDone(item.assetId, stepsToComplete);
-          return true;
-        },
-        stepsToComplete
-      );
-    });
-  }
-
   async function handleToggleAlreadyMade(item: PrepChecklistAssetItem, rowKey: string) {
-    const wasReady = item.isReady;
-    const incompleteSteps = !item.alreadyMade
-      ? item.steps.filter((s) => !isStepDone(item, s)).map((s) => s.step)
-      : [];
-    await runAssetAction(`already:${item.assetId}`, async () => {
-      await runWithGraceState(
-        item.assetId,
-        wasReady,
-        async () => {
-          await onToggleAlreadyMade(item.assetId, !item.alreadyMade);
-          const updated = assetsById.get(item.assetId);
-          if (updated?.alreadyMade && customizingRowKey === rowKey) {
-            customizingRowKey = null;
-          }
-          return true;
-        },
-        incompleteSteps
-      );
-    });
-  }
-
-  async function handleRemoveWeekStep(item: PrepChecklistAssetItem, step: string) {
-    const wasReady = item.isReady;
-    await runAssetAction(`step:${item.assetId}:${step}`, async () => {
-      await runWithGraceState(item.assetId, wasReady, async () => {
-        const result = await onUpdateWeekSteps(item.assetId, { removeSteps: [step] });
-        return result.ok;
-      });
-    });
-  }
-
-  async function handleRestoreDefaultStep(item: PrepChecklistAssetItem, removedStep: string) {
-    await runAssetAction(`restore:${item.assetId}:${removedStep}`, async () => {
-      await onUpdateWeekSteps(item.assetId, { addSteps: [removedStep] });
-    });
+    const saved = await prep.toggleAlreadyMade(item);
+    if (saved && assetsById.get(item.assetId)?.alreadyMade && customizingRowKey === rowKey) {
+      customizingRowKey = null;
+    }
   }
 
   let restoringAddStepFocus = false;
@@ -875,25 +598,24 @@
       return;
     }
     weekStepError = null;
-    await runAssetAction(`week-step:${assetId}`, async () => {
-      try {
-        const result = await onUpdateWeekSteps(assetId, { addSteps: [trimmed] });
-        if (result.ok) {
-          restoringAddStepFocus = true;
-          weekStepDraft = '';
-          addingStepRowKey = null;
-          void restoreFocusToAddWeekStep(rowKey, assetId);
-        } else {
-          weekStepError =
-            result.error || errorMessage || 'Could not add Prep Step. Please try again.';
-        }
-      } catch (err) {
+    try {
+      const result = await prep.addStep(assetId, trimmed);
+      if (!result || addingStepRowKey !== rowKey) return;
+      if (result.ok) {
+        restoringAddStepFocus = true;
+        weekStepDraft = '';
+        addingStepRowKey = null;
+        void restoreFocusToAddWeekStep(rowKey, assetId);
+      } else {
         weekStepError =
-          err instanceof Error
-            ? err.message
-            : errorMessage || 'Could not add Prep Step. Please try again.';
+          result.error || errorMessage || 'Could not add Prep Step. Please try again.';
       }
-    });
+    } catch (err) {
+      weekStepError =
+        err instanceof Error
+          ? err.message
+          : errorMessage || 'Could not add Prep Step. Please try again.';
+    }
   }
 
   function findRowByAssetId(assetId: string): HTMLElement | null {
@@ -1085,8 +807,7 @@
   });
 
   async function handleClearDone() {
-    recentlyDoneAssetIds = {};
-    recentlyDoneStepKeys = {};
+    prep.clearDone();
     await tick();
     focusNextDrawerTarget();
   }
@@ -1158,15 +879,15 @@
     ? (item.steps.find((s) => s.step.toLocaleLowerCase() === highlightStepKey) ?? null)
     : null}
   {@const isRecentlyDone = activeHighlightStep
-    ? isStepInGraceState(item, activeHighlightStep)
-    : isItemInGraceState(item)}
+    ? prep.isStepInGraceState(item, activeHighlightStep)
+    : prep.isItemInGraceState(item)}
   {@const isCustomizing = customizingRowKey === rowKey && !item.alreadyMade && !item.prepNoPrepNeeded}
   {@const remainingSteps = item.steps.filter((s) => !s.isCompleted && !s.satisfiedByAlreadyMade)}
   {@const canMarkAllDone =
     !item.alreadyMade && !item.prepNoPrepNeeded && remainingSteps.length >= 2}
-  {@const alreadyMadeBusy = Boolean(busyAssetKeys[`already:${item.assetId}`])}
-  {@const isMarkingAllDone = Boolean(busyAssetKeys[`mark-all:${item.assetId}`])}
-  {@const isAddingWeekStepBusy = Boolean(busyAssetKeys[`week-step:${item.assetId}`])}
+  {@const alreadyMadeBusy = prep.isSavingAlreadyMade(item.assetId)}
+  {@const isMarkingAllDone = prep.isMarkingAll(item.assetId)}
+  {@const isAddingWeekStepBusy = prep.isAddingStep(item.assetId)}
   {@const officeMeta = getOfficeFormatMeta(item)}
   {@const fileBadgeLabel = formatAssetBadgeLabel(item, { imageLabel: 'IMG' })}
   {@const displayedSteps = activeHighlightStep
@@ -1319,7 +1040,7 @@
           {@const satisfiedByAlreadyMade = step.satisfiedByAlreadyMade || item.alreadyMade}
           {@const checked = step.isCompleted || satisfiedByAlreadyMade}
           {@const stepBusy =
-            Boolean(busyAssetKeys[`step:${item.assetId}:${step.step}`]) ||
+            prep.isSavingStep(item.assetId, step.step) ||
             alreadyMadeBusy ||
             (isMarkingAllDone && !checked)}
           {@const isHighlightedStationStep =
@@ -1353,7 +1074,7 @@
                 {checked}
                 disabled={satisfiedByAlreadyMade || stepBusy}
                 aria-label="{step.label} for {item.title}"
-                onchange={() => void handleToggleStep(item, step.step)}
+                onchange={() => void prep.toggleStep(item, step.step)}
                 class={stepBusy
                   ? 'sr-only'
                   : 'h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600/40 disabled:cursor-not-allowed'}
@@ -1394,7 +1115,7 @@
                   : `Skip ${step.label} Prep Step for ${item.title} this week`}
                 title={step.isWeekOnly ? 'Remove for this week' : 'Skip for this week'}
                 disabled={stepBusy}
-                onclick={() => void handleRemoveWeekStep(item, step.step)}
+                onclick={() => void prep.removeStep(item, step.step)}
                 class="flex h-6 w-6 shrink-0 items-center justify-center rounded-r-lg border-l border-slate-200/80 text-slate-500 transition hover:bg-rose-50 hover:text-rose-700 disabled:opacity-40 {FOCUS_RING}"
               >
                 <X class="h-3.5 w-3.5" aria-hidden="true" />
@@ -1406,7 +1127,7 @@
         {#if isCustomizing && !item.alreadyMade}
           {#each removedDefaultSteps as removedStep (removedStep)}
             {@const restoreLabel = formatStepLabel(removedStep)}
-            {@const restoreBusy = Boolean(busyAssetKeys[`restore:${item.assetId}:${removedStep}`])}
+            {@const restoreBusy = prep.isRestoringStep(item.assetId, removedStep)}
             <button
               type="button"
               data-testid="prep-restore-default-step-btn"
@@ -1415,7 +1136,7 @@
               disabled={restoreBusy}
               aria-label="Restore {restoreLabel} Prep Step for {item.title} this week"
               title="Restore skipped default Prep Step for this week"
-              onclick={() => void handleRestoreDefaultStep(item, removedStep)}
+              onclick={() => void prep.restoreStep(item, removedStep)}
               class="inline-flex min-h-6 items-center gap-1 rounded-lg border border-dashed border-slate-300 bg-slate-50/80 px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:border-emerald-300 hover:bg-emerald-50/60 hover:text-emerald-800 disabled:opacity-60 {FOCUS_RING}"
             >
               {#if restoreBusy}
@@ -1437,7 +1158,7 @@
             aria-label="Mark all remaining Prep Steps done for {item.title}"
             title="Mark all {remainingSteps.length} remaining Prep Steps done for this week"
             onclick={() =>
-              void handleMarkAllStepsDone(
+              void prep.markAllDone(
                 item,
                 remainingSteps.map((step) => step.step)
               )}

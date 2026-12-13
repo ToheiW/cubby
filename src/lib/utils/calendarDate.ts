@@ -295,3 +295,15 @@ export function formatCalendarEventTooltip(event: {
   }
   return parts.join(' · ');
 }
+
+export function formatCalendarEventAriaLabel(event: { startTime?: string | null; title: string }, prefix?: string): string {
+  const parts: string[] = [];
+  if (prefix) {
+    parts.push(prefix);
+  }
+  if (event.startTime) {
+    parts.push(event.startTime);
+  }
+  parts.push(event.title);
+  return `${parts.join(' ')} — Open in Calendar`;
+}

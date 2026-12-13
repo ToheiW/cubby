@@ -12,11 +12,27 @@ Uses the default five canonical triage labels (`needs-triage`, `needs-info`, `re
 
 Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
 
+### Persisted entities
+
+When adding or changing a Vault table, column, or relationship, follow [Adding persisted entities](docs/agents/adding-persisted-entities.md) and run its sync checks.
+
 ### Design interviews
 
 When grilling or asking multi-question design clarifications, ask questions **one by one** and wait for the answer before moving to the next question.
 
 ## Code organization
+
+### Svelte 5 desktop
+
+- **Split by responsibility.** Before adding to a workspace, drawer, or modal, identify who owns the new behavior. Keep layout and coordination in the parent. Extract a section when it owns its own editing, focus, or keyboard behavior. Use a local snippet for repeated markup. Avoid pass-through components and arbitrary line limits.
+- **Keep related actions together.** Put pure display calculations in `.ts`. When pending state, undo, and announcements for one action span multiple components, move them together into a per-workspace `.svelte.ts` factory or class (see [timetablePrep.svelte.ts](src/lib/utils/timetablePrep.svelte.ts)). Keep DOM focus in the view, Vault calls in the store, and domain rules in Rust.
+- **Give state one owner.** Use typed `$props()` and callback props for changes. Reserve `$bindable` for intentional two-way editing. Avoid mutating parent-owned data or sharing mutable Vault state through module globals. Model mutually exclusive menus or modes with one discriminated union and a single dismissal path (see [TimetablePopovers](src/lib/utils/timetablePopovers.svelte.ts)).
+- **Derive display state.** Use pure `$derived` or `$derived.by` for filters, counts, and labels. Destructuring a `$state` object once can capture stale values. Read changing fields inside a derivation or pass a getter. Trigger saves from explicit actions. Avoid effects that copy state back and forth.
+- **Bound effect lifetimes.** Read dependencies synchronously in `$effect` because reads after `await` are untracked. Return cleanup for listeners, timers, subscriptions, and cancellable work.
+- **Preserve identity across refreshes.** Key editable or reorderable `{#each}` rows by stable IDs. A same-record snapshot refresh must preserve dirty drafts, focus, and open editors. Reset transient state when the Vault or record changes. Guard late results, errors, and undo callbacks with the Vault generation and a request or visit identity. Leaving and returning to the same week can make a date-only check pass incorrectly.
+- **Verify behavior.** Run `npm run check` and affected Vitest suites. For changed interactions, cover keyboard activation, Escape, focus restoration, and relevant refresh or delayed-save races. Use the real Vault bridge as described below.
+
+Svelte references — [reactive modules](https://svelte.dev/docs/svelte/svelte-js-files), [snippets](https://svelte.dev/docs/svelte/snippet), [props](https://svelte.dev/docs/svelte/$props), [state](https://svelte.dev/docs/svelte/$state), [derived values](https://svelte.dev/docs/svelte/$derived), [effects](https://svelte.dev/docs/svelte/$effect), and [keyed lists](https://svelte.dev/docs/svelte/each).
 
 ### Rust backend modules
 

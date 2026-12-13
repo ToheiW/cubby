@@ -51,6 +51,25 @@ public struct GeminiTabView: View {
             if !store.hasConfiguredAPIKey {
                 apiKeySetupView
             } else {
+                HStack(spacing: 12) {
+                    Button {
+                        dismissKeyboard()
+                        showModels = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(store.modelTitle).lineLimit(1)
+                            Image(systemName: "chevron.down").font(.caption.bold())
+                        }
+                        .frame(minHeight: 44)
+                    }
+                    .accessibilityLabel("Choose model, currently \(store.modelTitle)")
+                    .disabled(!store.canChangeModel)
+                    Spacer(minLength: 0)
+                    GeminiAudienceMenu(store: store).layoutPriority(1)
+                }
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal)
+                Divider()
                 conversationBody
                 Divider()
                 if store.modelUnavailable {
@@ -75,22 +94,6 @@ public struct GeminiTabView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            if store.hasConfiguredAPIKey {
-                ToolbarItem(placement: .principal) {
-                    Button {
-                        dismissKeyboard()
-                        showModels = true
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text(store.modelTitle).font(.headline).lineLimit(1)
-                            Image(systemName: "chevron.down").font(.caption.bold())
-                        }
-                        .frame(minHeight: 44)
-                    }
-                    .accessibilityLabel("Choose model, currently \(store.modelTitle)")
-                    .disabled(!store.canChangeModel)
-                }
-            }
             ToolbarItemGroup(placement: .automatic) {
                 Button {
                     dismissKeyboard()
@@ -116,10 +119,10 @@ public struct GeminiTabView: View {
                     apiKeyError = nil
                     showAPIKeySheet = true
                 } label: {
-                    Label("API Key", systemImage: "key")
+                    Label("Gemini Settings", systemImage: "gearshape")
                 }
                 .frame(minWidth: 44, minHeight: 44)
-                .accessibilityLabel("Gemini API key settings")
+                .accessibilityLabel("Gemini settings")
             }
             #if os(iOS)
             ToolbarItemGroup(placement: .keyboard) {
@@ -551,6 +554,14 @@ public struct GeminiTabView: View {
         NavigationStack {
             Form {
                 Section {
+                    NavigationLink {
+                        GeminiAudienceSettings(store: store)
+                    } label: {
+                        Label("Audience Profiles", systemImage: "person.2")
+                    }
+                    .disabled(!store.isLoaded)
+                }
+                Section {
                     SecureField("Gemini API Key", text: $apiKeyDraft)
                         .frame(minHeight: 44)
                     if let apiKeyError {
@@ -581,7 +592,7 @@ public struct GeminiTabView: View {
             .navigationTitle("Gemini Settings")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { showAPIKeySheet = false }
+                    Button(apiKeyDraft.isEmpty ? "Done" : "Cancel") { showAPIKeySheet = false }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
@@ -742,7 +753,8 @@ private struct GeminiMessageRow: View {
             }
 
             if !message.text.isEmpty {
-                Text(markdownAttributedText(message.text))
+                GeminiMarkdownView(source: message.text)
+                    .equatable()
                     .font(.body)
                     .foregroundStyle(.primary)
                     .textSelection(.enabled)
@@ -861,18 +873,6 @@ private struct GeminiMessageRow: View {
         let allSucceeded = message.toolActivities.allSatisfy(\.succeeded)
         let prefix = allSucceeded ? "✓" : "!"
         return "\(prefix) \(message.toolActivities.count) Vault actions · \(totalMs) ms"
-    }
-
-    private func markdownAttributedText(_ source: String) -> AttributedString {
-        if let parsed = try? AttributedString(
-            markdown: source,
-            options: AttributedString.MarkdownParsingOptions(
-                interpretedSyntax: .inlineOnlyPreservingWhitespace
-            )
-        ) {
-            return parsed
-        }
-        return AttributedString(source)
     }
 
     private func isPrintablePDFCard(_ card: GeminiResultCard) -> Bool {

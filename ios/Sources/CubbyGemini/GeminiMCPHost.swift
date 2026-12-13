@@ -187,17 +187,18 @@ public nonisolated struct GeminiMCPExecutionOutcome: Equatable, Sendable {
 }
 
 /// In-process embedded MCP host bridging Gemini tool calls to the real Rust `McpServer`
-/// (`McpMode::EmbeddedMobile`) via `CubbyClient` plus the native `@MainActor` A4 PDF tool
-/// (`render_html_to_pdf_asset`).
+/// (`McpMode::EmbeddedMobile`) via `CubbyClient` plus the direct Gemini and local HTML PDF tools.
 public nonisolated enum GeminiMCPHost: Sendable {
+    public static let generatePDFToolName = "generate_pdf_asset"
     public static let renderHTMLToPDFAssetToolName = "render_html_to_pdf_asset"
 
     /// Loads the active `McpMode::EmbeddedMobile` tool catalog directly from Rust `CubbyClient`
-    /// and appends the native iOS `render_html_to_pdf_asset` tool.
+    /// and appends the PDF tools.
     public static func loadCatalog(client: CubbyClient) async throws -> GeminiMCPCatalog {
         let rawJSON = try await client.mcpListToolsJSON()
         var descriptors = try parseToolDefinitions(from: rawJSON)
-        descriptors.append(nativeRenderHTMLToPDFDescriptor)
+        descriptors.append(pdfDescriptor(direct: true))
+        descriptors.append(pdfDescriptor(direct: false))
         CubbyLog.gemini.info(
             "Loaded embedded MCP tool catalog count=\(descriptors.count, privacy: .public)"
         )
@@ -207,7 +208,7 @@ public nonisolated enum GeminiMCPHost: Sendable {
     public static func augmentedSystemInstruction(from client: CubbyClient) -> String {
         let base = client.mcpInstructions
         let mobileAddendum = """
-            When the teacher asks to create a printable worksheet, flashcards, coloring page, parent letter, or handout, call \(renderHTMLToPDFAssetToolName) with clean self-contained A4 HTML/CSS so Cubby renders a real multi-page A4 PDF and saves it directly into the local Vault for instant offline Quick Look. Keep final replies concise, warm, and practical for busy preschool teachers.
+            When the teacher asks to create a printable worksheet, flashcards, coloring page, parent letter, or handout, call \(generatePDFToolName) with a complete standalone brief including all content and page requirements. Only use \(renderHTMLToPDFAssetToolName) if the teacher explicitly requests local HTML rendering. If PDF generation fails, report the failure without retrying or claiming a file was saved. Keep final replies concise, warm, and practical for busy preschool teachers.
             """
         return "\(base)\n\n\(mobileAddendum)"
     }
@@ -353,19 +354,22 @@ public nonisolated enum GeminiMCPHost: Sendable {
         )
     }
 
-    /// Executes an approved tool call (either native `render_html_to_pdf_asset` or an in-process
+    /// Executes an approved tool call (either a PDF tool or an in-process
     /// Rust `McpMode::EmbeddedMobile` tool via `CubbyClient`).
     public static func executeTool(
         call: GeminiFunctionCall,
         descriptor: GeminiMCPToolDescriptor,
         client: CubbyClient,
-        pdfRenderer: any PdfRendererPort
+        pdfRenderer: any PdfRendererPort,
+        generatePDF: @Sendable (String) async throws -> Data
     ) async throws -> GeminiMCPExecutionOutcome {
-        if descriptor.isNativeTool && descriptor.name == renderHTMLToPDFAssetToolName {
-            return try await executeRenderHTMLToPDFAsset(
+        if descriptor.isNativeTool {
+            return try await executePDFAsset(
+                direct: descriptor.name == generatePDFToolName,
                 argumentsJSON: call.argumentsJSON,
                 client: client,
-                pdfRenderer: pdfRenderer
+                pdfRenderer: pdfRenderer,
+                generatePDF: generatePDF
             )
         }
 
@@ -428,7 +432,7 @@ public nonisolated enum GeminiMCPHost: Sendable {
         case "plan_asset_print_batch": return "Planned Print Batch"
         case "submit_print_batch": return "Sent Print Batch"
         case "update_asset_print_settings": return "Updated Asset Print Defaults"
-        case renderHTMLToPDFAssetToolName: return "Generated A4 PDF"
+        case generatePDFToolName, renderHTMLToPDFAssetToolName: return "Generated A4 PDF"
         default:
             return toolName
                 .split(separator: "_")
@@ -447,9 +451,13 @@ public nonisolated enum GeminiMCPHost: Sendable {
         }
     }
 
-    // MARK: - Native `render_html_to_pdf_asset` Tool
+    // MARK: - PDF tools
 
-    public static var nativeRenderHTMLToPDFDescriptor: GeminiMCPToolDescriptor {
+    private static func pdfDescriptor(direct: Bool) -> GeminiMCPToolDescriptor {
+        let field = direct ? "brief" : "html"
+        let instructions = direct
+            ? "Standalone worksheet content, exact wording, visual layout and page count. No HTML or code."
+            : "Complete self-contained HTML and CSS document formatted cleanly for A4 printing."
         let rawSchema = """
             {
               "type": "object",
@@ -458,9 +466,9 @@ public nonisolated enum GeminiMCPHost: Sendable {
                   "type": "string",
                   "description": "Display title for the generated A4 PDF worksheet or handout."
                 },
-                "html": {
+                "\(field)": {
                   "type": "string",
-                  "description": "Complete self-contained HTML and CSS document formatted cleanly for A4 printing."
+                  "description": "\(instructions)"
                 },
                 "filename": {
                   "type": "string",
@@ -489,12 +497,14 @@ public nonisolated enum GeminiMCPHost: Sendable {
                   "description": "Optional existing Asset Group ID to add this PDF Asset into."
                 }
               },
-              "required": ["title", "html"]
+              "required": ["title", "\(field)"]
             }
             """
         return GeminiMCPToolDescriptor(
-            name: renderHTMLToPDFAssetToolName,
-            description: "Render a self-contained HTML/CSS worksheet, flashcards, or handout into a real multi-page A4 PDF (595.28 x 841.89 pt) on iPhone and save it directly into the local Cubby Vault as a PDF Asset for offline Quick Look and desktop sync.",
+            name: direct ? generatePDFToolName : renderHTMLToPDFAssetToolName,
+            description: direct
+                ? "Generate an A4 PDF directly with Gemini and save it in the Vault for Quick Look and sync."
+                : "Only for explicit local HTML rendering requests. Save HTML as an A4 PDF in the Vault.",
             parametersJSON: GeminiSchemaSanitizer.sanitizeSchemaToJSONString(rawSchema),
             readOnlyHint: false,
             destructiveHint: false,
@@ -502,22 +512,22 @@ public nonisolated enum GeminiMCPHost: Sendable {
         )
     }
 
-    private static func executeRenderHTMLToPDFAsset(
+    private static func executePDFAsset(
+        direct: Bool,
         argumentsJSON: String,
         client: CubbyClient,
-        pdfRenderer: any PdfRendererPort
+        pdfRenderer: any PdfRendererPort,
+        generatePDF: @Sendable (String) async throws -> Data
     ) async throws -> GeminiMCPExecutionOutcome {
         guard let args = parseJSONObject(argumentsJSON) else {
-            return makeErrorOutcome("Invalid render_html_to_pdf_asset arguments: expected JSON object.")
+            return makeErrorOutcome("Invalid PDF arguments: expected JSON object.")
         }
 
         let rawTitle = (args["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let rawHTML = (args["html"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !rawTitle.isEmpty else {
-            return makeErrorOutcome("render_html_to_pdf_asset requires a non-empty 'title'.")
-        }
-        guard !rawHTML.isEmpty else {
-            return makeErrorOutcome("render_html_to_pdf_asset requires non-empty 'html'.")
+        let field = direct ? "brief" : "html"
+        let content = (args[field] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !rawTitle.isEmpty, !content.isEmpty else {
+            return makeErrorOutcome("PDF generation requires a title and \(field).")
         }
 
         let explicitFilename = (args["filename"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -545,13 +555,21 @@ public nonisolated enum GeminiMCPHost: Sendable {
 
         let pdfData: Data
         do {
-            pdfData = try await pdfRenderer.renderHTMLToA4PDF(html: rawHTML, baseURL: nil)
+            if direct {
+                pdfData = try await generatePDF("\(rawTitle)\n\(content)")
+                try await GeminiPDF.validate(pdfData)
+            } else {
+                pdfData = try await pdfRenderer.renderHTMLToA4PDF(html: content, baseURL: nil)
+            }
+            try Task.checkCancellation()
+        } catch URLError.cancelled {
+            throw CancellationError()
         } catch is CancellationError {
             throw CancellationError()
         } catch PdfRendererError.cancelled {
             throw CancellationError()
         } catch {
-            return makeErrorOutcome("Failed to render A4 PDF: \(error.localizedDescription)")
+            return makeErrorOutcome("Failed to create A4 PDF: \(error.localizedDescription)")
         }
 
         let input = SaveGeneratedPdfAssetInput(
