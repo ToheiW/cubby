@@ -11,6 +11,7 @@ public struct LibraryTabView: View {
     @Bindable public var store: LibraryStore
     public let environment: CubbyAppEnvironment
 
+    @State private var expandedGroupIDs: Set<String> = []
     @State private var isInboxSheetPresented = false
 
     public init(store: LibraryStore, environment: CubbyAppEnvironment) {
@@ -155,34 +156,55 @@ public struct LibraryTabView: View {
         if !store.assetGroups.isEmpty {
             Section("Asset Groups") {
                 ForEach(store.assetGroups, id: \.id) { group in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            Label(group.title, systemImage: "square.stack.3d.up.fill")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            Text("\(group.assets.count) Assets")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Button {
-                                CubbyTheme.triggerLightImpactHaptic()
-                                environment.presentPrintBatch(for: .assetGroup(groupId: group.id))
-                            } label: {
-                                Image(systemName: "printer")
-                                    .font(.subheadline)
-                                    .foregroundStyle(CubbyTheme.emerald)
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    .contentShape(Rectangle())
+                    let expanded = expandedGroupIDs.contains(group.id)
+                    HStack(spacing: 6) {
+                        Button {
+                            if expanded {
+                                expandedGroupIDs.remove(group.id)
+                            } else {
+                                expandedGroupIDs.insert(group.id)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Print \(group.title)")
-                            .accessibilityIdentifier("cubby.library.printGroup.\(group.id)")
+                        } label: {
+                            HStack(spacing: 10) {
+                                libraryCover(group.coverLocalFilePath, symbol: "square.stack.3d.up.fill")
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(group.title)
+                                        .font(.body.weight(.semibold))
+                                        .multilineTextAlignment(.leading)
+                                    Text("\(group.assets.count) Assets")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: expanded ? "chevron.down" : "chevron.forward")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(expanded ? "Collapse \(group.title)" : "Expand \(group.title)")
+                        .accessibilityValue("\(group.assets.count) Assets")
+                        Button {
+                            CubbyTheme.triggerLightImpactHaptic()
+                            environment.presentPrintBatch(for: .assetGroup(groupId: group.id))
+                        } label: {
+                            Image(systemName: "printer")
+                                .font(.subheadline)
+                                .foregroundStyle(CubbyTheme.emerald)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Print \(group.title)")
+                        .accessibilityIdentifier("cubby.library.printGroup.\(group.id)")
+                    }
+                    if expanded {
                         ForEach(group.assets, id: \.id) { childAsset in
                             libraryAssetRow(childAsset)
                         }
                     }
-                    .padding(.vertical, 2)
                 }
             }
         }
@@ -199,6 +221,21 @@ public struct LibraryTabView: View {
                     libraryAssetRow(asset)
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func libraryCover(_ path: String?, symbol: String) -> some View {
+        if let path {
+            FileThumbnail(
+                environment: environment, path: path, symbol: symbol,
+                size: CGSize(width: 56, height: 72)
+            )
+        } else {
+            Image(systemName: symbol)
+                .foregroundStyle(CubbyTheme.emerald)
+                .frame(width: 24)
+                .accessibilityHidden(true)
         }
     }
 
