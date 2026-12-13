@@ -133,7 +133,8 @@ public struct LessonDetailView: View {
         .overlay(alignment: .top) {
             if let geminiStore = environment.geminiStore,
                let banner = geminiStore.activeBanner,
-               !environment.isLessonGeminiSheetPresented
+               !environment.isLessonGeminiSheetPresented,
+               (environment.presentedLesson != nil || environment.presentedAssetId != nil)
             {
                 GeminiGlobalBannerView(
                     banner: banner,

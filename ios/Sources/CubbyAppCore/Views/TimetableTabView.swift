@@ -434,6 +434,7 @@ public struct TimetableTabView: View {
                         Image(systemName: "chevron.right").foregroundStyle(.secondary)
                     }
                     .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 if let subtitle = placedItemSubtitle(item) {

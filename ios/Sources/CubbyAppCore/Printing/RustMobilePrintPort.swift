@@ -328,6 +328,7 @@ public nonisolated final class RustMobilePrintPort: MobilePrintPort, MobilePrint
             : canonicalRoot.path + "/"
         var isDirectory: ObjCBool = false
         guard candidate.path.hasPrefix(rootPrefix),
+              candidate.pathExtension.lowercased() == "pdf",
               FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory),
               !isDirectory.boolValue
         else {

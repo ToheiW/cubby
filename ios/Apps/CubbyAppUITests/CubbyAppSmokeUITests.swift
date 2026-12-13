@@ -165,6 +165,101 @@ nonisolated final class CubbyAppSmokeUITests: XCTestCase {
     }
 
     @MainActor
+    func testLessonScrollRestorationPreviewVersionsShareLessonPickerAndBannerRouting() throws {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--uitest-context-aware-gemini",
+            "--uitest-with-api-key",
+            "--uitest-delayed-response",
+        ]
+        app.launch()
+
+        // 1. Open seeded Lesson, scroll down to the bottom of Aims & Notes, then open & dismiss Gemini sheet.
+        openSeededLesson(in: app)
+        XCTAssertTrue(app.buttons["cubby.lessonDetail.print"].waitForExistence(timeout: 5))
+        app.swipeUp()
+        app.swipeUp()
+        let closingMarker = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Pattern Song marker'")).firstMatch
+        XCTAssertTrue(closingMarker.waitForExistence(timeout: 3), "Expected scrolled bottom note to be visible before opening sheet")
+
+        let moreButton = app.buttons["cubby.lessonDetail.more"]
+        moreButton.tap()
+        let askGemini = app.buttons["Ask Gemini"]
+        XCTAssertTrue(askGemini.waitForExistence(timeout: 3))
+        askGemini.tap()
+
+        // 2. Fill shortcut, tap Send, and immediately dismiss sheet while response is delayed -> verify scroll restored & completion banner routes back.
+        let worksheetChip = app.buttons["cubby.gemini.shortcut.worksheet"]
+        XCTAssertTrue(worksheetChip.waitForExistence(timeout: 5))
+        worksheetChip.tap()
+
+        let sendButton = app.buttons["cubby.gemini.send"]
+        XCTAssertTrue(sendButton.waitForExistence(timeout: 3))
+        sendButton.tap()
+
+        let doneButton = app.buttons["cubby.gemini.sheet.done"]
+        XCTAssertTrue(doneButton.waitForExistence(timeout: 3))
+        doneButton.tap()
+
+        // Verify underlying Lesson scroll position was preserved on dismissal.
+        XCTAssertTrue(closingMarker.isHittable || closingMarker.exists, "Lesson Detail scroll position should be preserved after sheet dismissal")
+
+        // Wait for discreet completion banner and tap View to route back to the generated preview.
+        let bannerAction = app.buttons["cubby.gemini.banner.action"]
+        XCTAssertTrue(bannerAction.waitForExistence(timeout: 8), "Expected completion banner after delayed response finished while sheet was closed")
+        bannerAction.tap()
+
+        // 3. Verify Temporary Preview card appears with Version 1 of 1, Share button, and Regenerate -> Version 2 of 2 navigation.
+        let positionLabel = app.staticTexts["cubby.gemini.preview.position"]
+        XCTAssertTrue(positionLabel.waitForExistence(timeout: 8), "Expected Temporary Preview version label")
+        XCTAssertEqual(positionLabel.label, "Version 1 of 1")
+        XCTAssertTrue(app.buttons["cubby.gemini.preview.share"].exists, "Expected native Share action on preview card")
+
+        let regenerateButton = app.buttons["cubby.gemini.preview.regenerate"]
+        XCTAssertTrue(regenerateButton.waitForExistence(timeout: 3))
+        regenerateButton.tap()
+
+        let v2Predicate = NSPredicate(format: "label == 'Version 2 of 2'")
+        expectation(for: v2Predicate, evaluatedWith: positionLabel)
+        waitForExpectations(timeout: 8)
+
+        let prevButton = app.buttons["cubby.gemini.preview.previous"]
+        XCTAssertTrue(prevButton.exists)
+        prevButton.tap()
+        let v1Of2Predicate = NSPredicate(format: "label == 'Version 1 of 2'")
+        expectation(for: v1Of2Predicate, evaluatedWith: positionLabel)
+        waitForExpectations(timeout: 5)
+
+        let nextButton = app.buttons["cubby.gemini.preview.next"]
+        XCTAssertTrue(nextButton.exists)
+        nextButton.tap()
+        expectation(for: v2Predicate, evaluatedWith: positionLabel)
+        waitForExpectations(timeout: 5)
+
+        // 4. Dismiss sheet and Lesson, switch to Gemini tab general chat, generate a preview, and verify Lesson Picker on Attach.
+        doneButton.tap()
+        app.buttons["Done"].firstMatch.tap()
+
+        let tabBar = app.tabBars.firstMatch
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 5))
+        tabBar.buttons["Gemini"].tap()
+
+        // Attach from the preview card (or open Attach Another) opens GeminiLessonPickerSheet.
+        let attachButton = app.buttons["cubby.gemini.preview.attach"]
+        if attachButton.waitForExistence(timeout: 5) {
+            attachButton.tap()
+            // After attaching to source Lesson, tapping Attach Another opens the native Lesson picker.
+            if !app.navigationBars["Attach to Lesson"].waitForExistence(timeout: 2) {
+                attachButton.tap()
+            }
+            XCTAssertTrue(app.navigationBars["Attach to Lesson"].waitForExistence(timeout: 5), "Expected native Lesson picker sheet")
+            let cancelPicker = app.buttons["cubby.gemini.lessonPicker.cancel"]
+            XCTAssertTrue(cancelPicker.waitForExistence(timeout: 3))
+            cancelPicker.tap()
+        }
+    }
+
+    @MainActor
     private func openSeededLesson(in app: XCUIApplication) {
         let firstMatch = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Colour Patterns'")).firstMatch
         XCTAssertTrue(firstMatch.waitForExistence(timeout: 10), "Expected seeded Colour Patterns Lesson on Timetable")

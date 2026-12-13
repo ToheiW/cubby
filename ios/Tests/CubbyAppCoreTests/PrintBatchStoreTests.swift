@@ -888,17 +888,19 @@ struct PrintBatchStoreTests {
         let libraryAfter = try await client.library()
         #expect(libraryAfter.assets.isEmpty)
 
-        // 4. RustMobilePrintPort confines .localPdf to allowedLocalPdfRootURL and rejects outside paths.
+        // 4. RustMobilePrintPort confines .localPdf strictly to GeminiPreviews/ + .pdf extension.
         let printerStore = ProvisionedPrinterStore(
             storage: storage,
             keychainStore: StubOperateKeychainStore()
         )
         let officeCache = OfficePdfCacheStore(storage: storage)
+        let previewsRoot = storage.localStateDirectoryURL
+            .appendingPathComponent("GeminiPreviews", isDirectory: true)
         let rustPort = RustMobilePrintPort(
             client: client,
             printerStore: printerStore,
             officePdfCache: officeCache,
-            allowedLocalPdfRootURL: storage.localStateDirectoryURL
+            allowedLocalPdfRootURL: previewsRoot
         )
 
         let resolvedLocal = try await rustPort.resolveBatch(target: target)
@@ -906,6 +908,29 @@ struct PrintBatchStoreTests {
         #expect(resolvedLocal.items.count == 1)
         #expect(resolvedLocal.items[0].isUnsavedLocalFile)
 
+        // Reject files in CubbyLocal/ outside GeminiPreviews/ (e.g. gemini_chat.sqlite).
+        let sqliteURL = storage.localStateDirectoryURL.appendingPathComponent("gemini_chat.sqlite")
+        try Data("sqlite".utf8).write(to: sqliteURL)
+        let sqliteTarget = MobilePrintBatchTarget.localPdf(
+            filePath: sqliteURL.path,
+            title: "Database"
+        )
+        await #expect(throws: MobilePrintError.self) {
+            _ = try await rustPort.resolveBatch(target: sqliteTarget)
+        }
+
+        // Reject non-PDF files even inside GeminiPreviews/.
+        let txtURL = previewsDir.appendingPathComponent("notes.txt")
+        try Data("plain text".utf8).write(to: txtURL)
+        let txtTarget = MobilePrintBatchTarget.localPdf(
+            filePath: txtURL.path,
+            title: "Text"
+        )
+        await #expect(throws: MobilePrintError.self) {
+            _ = try await rustPort.resolveBatch(target: txtTarget)
+        }
+
+        // Reject files outside private app storage altogether.
         let outsideURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("cubby-outside-\(UUID().uuidString).pdf")
         try writeSamplePDF(to: outsideURL, pageCount: 1)

@@ -152,18 +152,6 @@ public struct GeminiTabView: View {
                     .accessibilityLabel("Gemini settings")
                 }
             }
-            #if os(iOS)
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button {
-                    dismissKeyboard()
-                } label: {
-                    Image(systemName: "keyboard.chevron.compact.down")
-                }
-                .accessibilityLabel("Dismiss keyboard")
-                .accessibilityIdentifier("cubby.gemini.dismissKeyboard")
-            }
-            #endif
         }
         .sheet(isPresented: $showModels) {
             GeminiModelPicker(store: store)
