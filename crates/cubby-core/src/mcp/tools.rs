@@ -86,7 +86,7 @@ pub fn list_tools_for_mode_with_mobile(
     tools.extend(inbox_triage::tool_definitions());
     tools.extend(lessons::tool_definitions());
     tools.extend(taxonomy::tool_definitions());
-    tools.extend(assets::tool_definitions());
+    tools.extend(assets::tool_definitions_for_mode(mode));
     tools.extend(timetable::tool_definitions());
     tools.extend(prep::tool_definitions_for_mode(mode));
     tools.extend(calendar::tool_definitions());
@@ -288,7 +288,7 @@ fn dispatch_core_tool(
         | "add_to_inbox"
         | "create_text_asset"
         | "update_asset"
-        | "manage_asset_group" => assets::call_tool(vault, name, arguments)
+        | "manage_asset_group" => assets::call_tool_for_mode(vault, mode, name, arguments)
             .unwrap_or_else(|| ToolCallResult::error(format!("Unknown tool: {name}"))),
         "search_vault" | "get_lesson" | "get_asset" | "list_inbox" => {
             search::call_tool(vault, name, arguments)

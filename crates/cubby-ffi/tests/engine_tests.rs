@@ -432,6 +432,7 @@ async fn staged_inbox_ingestion_triage_generated_pdf_asset_and_sync_status() {
             tag_names: vec!["Worksheet".to_string()],
             lesson_id: None,
             group_id: None,
+            allow_new_tags: true,
         })
         .await
         .expect("save generated pdf");
@@ -500,4 +501,128 @@ async fn embedded_mcp_bridge_exposes_destructive_hints_excludes_desktop_tools_an
     // Library immediately reflects the MCP-created Lesson.
     let lib = engine.get_library().await.expect("library");
     assert!(lib.lessons.iter().any(|l| l.title == "Color Mixing Lab"));
+}
+
+#[tokio::test]
+async fn generated_pdf_tag_policy_and_link_asset_to_lesson_inherit_themes_without_duplicating() {
+    let dir = TempDir::new().expect("tempdir");
+    let vault_root = dir.path().join("ContextGeminiVault");
+
+    // Seed Themes, existing Tag, and two Lessons via real Vault.
+    let (theme_weather_id, theme_music_id, lesson_a_id, lesson_b_id) = {
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+        let weather = vault
+            .create_theme(CreateThemeInput {
+                name: "Weather".to_string(),
+                icon: "cloud".to_string(),
+                color: "#38bdf8".to_string(),
+            })
+            .expect("weather theme");
+        let music = vault
+            .create_theme(CreateThemeInput {
+                name: "Music".to_string(),
+                icon: "music".to_string(),
+                color: "#a855f7".to_string(),
+            })
+            .expect("music theme");
+        let lesson_a = vault
+            .create_lesson(CreateLessonInput {
+                title: "Rainy Day Circle".to_string(),
+                theme_ids: vec![weather.id.clone()],
+            })
+            .expect("lesson A");
+        let lesson_b = vault
+            .create_lesson(CreateLessonInput {
+                title: "Rhythm & Rain".to_string(),
+                theme_ids: vec![music.id.clone()],
+            })
+            .expect("lesson B");
+        vault
+            .attach_tag_to_lesson(&lesson_a.summary.id, "Worksheet")
+            .expect("seed existing Worksheet tag");
+        (weather.id, music.id, lesson_a.summary.id, lesson_b.summary.id)
+    };
+
+    let engine = open_or_create_mobile_engine(vault_root.to_string_lossy().into_owned())
+        .await
+        .expect("open engine");
+
+    // 1. Save generated PDF with allow_new_tags=false: existing tag resolves case-insensitively,
+    // unknown tag is dropped, no lesson linked yet.
+    let saved = engine
+        .save_generated_pdf_asset(SaveGeneratedPdfAssetInput {
+            filename: "rain-tracing".to_string(),
+            pdf_bytes: b"%PDF-1.4\nrain tracing\n%%EOF\n".to_vec(),
+            title: Some("Rain Tracing Sheet".to_string()),
+            notes_markdown: "Teacher notes stay intact.".to_string(),
+            theme_ids: vec![theme_weather_id.clone()],
+            tag_names: vec!["worksheet".to_string(), "UnknownSuggestedTag".to_string()],
+            lesson_id: None,
+            group_id: None,
+            allow_new_tags: false,
+        })
+        .await
+        .expect("save generated pdf");
+
+    assert_eq!(saved.title, "Rain Tracing Sheet");
+    assert_eq!(saved.notes_markdown, "Teacher notes stay intact.");
+    assert_eq!(saved.theme_ids, vec![theme_weather_id.clone()]);
+    assert_eq!(
+        saved.tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        vec!["Worksheet"]
+    );
+    assert!(saved.lesson_ids.is_empty());
+
+    // 2. Link the existing saved Asset to Lesson B with inherit_lesson_themes=true:
+    // links without duplicating, unions Music theme while preserving Weather theme, title, notes, Tags.
+    let linked = engine
+        .link_asset_to_lesson(saved.id.clone(), lesson_b_id.clone(), true)
+        .await
+        .expect("link asset to lesson B");
+    assert_eq!(linked.id, saved.id);
+    assert_eq!(linked.title, "Rain Tracing Sheet");
+    assert_eq!(linked.notes_markdown, "Teacher notes stay intact.");
+    assert_eq!(
+        linked.tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        vec!["Worksheet"]
+    );
+    assert_eq!(linked.lesson_ids, vec![lesson_b_id.clone()]);
+    assert!(linked.theme_ids.contains(&theme_weather_id));
+    assert!(linked.theme_ids.contains(&theme_music_id));
+
+    // 3. Re-linking the same Asset to Lesson B is idempotent and creates zero duplicate Assets.
+    let linked_again = engine
+        .link_asset_to_lesson(saved.id.clone(), lesson_b_id.clone(), true)
+        .await
+        .expect("idempotent relink");
+    assert_eq!(linked_again.lesson_ids, vec![lesson_b_id.clone()]);
+
+    let library = engine.get_library().await.expect("library");
+    assert_eq!(library.assets.len(), 1);
+    assert!(!library.tags.iter().any(|t| t.name == "UnknownSuggestedTag"));
+
+    // 4. Saving with allow_new_tags=true creates the explicitly requested Tag and inherits Lesson A's Theme.
+    let explicit_tag_asset = engine
+        .save_generated_pdf_asset(SaveGeneratedPdfAssetInput {
+            filename: "rain-flashcards.pdf".to_string(),
+            pdf_bytes: b"%PDF-1.4\nflashcards\n%%EOF\n".to_vec(),
+            title: Some("Rain Flashcards".to_string()),
+            notes_markdown: String::new(),
+            theme_ids: vec![],
+            tag_names: vec!["worksheet".to_string(), "Cutouts".to_string()],
+            lesson_id: Some(lesson_a_id.clone()),
+            group_id: None,
+            allow_new_tags: true,
+        })
+        .await
+        .expect("save with explicit new tag");
+    assert!(explicit_tag_asset.theme_ids.contains(&theme_weather_id));
+    assert!(explicit_tag_asset.lesson_ids.contains(&lesson_a_id));
+    let explicit_tags: Vec<&str> = explicit_tag_asset
+        .tags
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect();
+    assert!(explicit_tags.contains(&"Worksheet"));
+    assert!(explicit_tags.contains(&"Cutouts"));
 }

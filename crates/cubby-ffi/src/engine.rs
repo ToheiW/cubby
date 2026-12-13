@@ -490,6 +490,23 @@ impl CubbyMobileEngine {
         .await
     }
 
+    pub async fn link_asset_to_lesson(
+        &self,
+        asset_id: String,
+        lesson_id: String,
+        inherit_lesson_themes: bool,
+    ) -> Result<MobileAssetSummary, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            mutations::link_asset_to_lesson(
+                server.vault_mut(),
+                asset_id,
+                lesson_id,
+                inherit_lesson_themes,
+            )
+        })
+        .await
+    }
+
     pub async fn refresh_inbox_manifest(&self) -> Result<InboxView, CubbyFfiError> {
         self.run_blocking(|server| {
             server.vault_mut().refresh_local_inbox_manifest()?;
