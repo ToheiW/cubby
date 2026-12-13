@@ -4,8 +4,12 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Show adaptive native thumbnails and extension badges with accessible title and preview actions.
-- [ ] Validate private URLs, coalesce visible work, cancel skipped work and bound concurrency.
-- [ ] Test the 2,000-item regression and stale row reuse.
+- [x] Show adaptive native thumbnails and extension badges with accessible title and preview actions.
+- [x] Validate private URLs, coalesce visible work, cancel skipped work and bound concurrency.
+- [x] Test the 2,000-item regression and stale row reuse.
+
+## Comments
+
+Implemented on `codex/ios-file-previews`. See the [device checklist](../device-checks.md) for outstanding hardware and accessibility checks.

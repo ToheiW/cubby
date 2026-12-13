@@ -4,8 +4,12 @@
 
 **Blocked by:** 01 Lazy Library thumbnails
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Respect Rust-selected covers including automatic covers and missing siblings.
-- [ ] Preserve disclosure, print, playback and one-tap actions with compact linked thumbnails.
-- [ ] Verify collapsed members do not load and visible covers resolve correctly.
+- [x] Respect Rust-selected covers including automatic covers and missing siblings.
+- [x] Preserve disclosure, print, playback and one-tap actions with compact linked thumbnails.
+- [x] Verify collapsed members do not load and visible covers resolve correctly.
+
+## Comments
+
+Implemented on `codex/ios-file-previews`. See the [device checklist](../device-checks.md) for outstanding hardware and accessibility checks.

@@ -1,6 +1,6 @@
 # Lazy file previews on iPhone
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
@@ -88,3 +88,5 @@ Test what a teacher can see or do and what work reaches the OS. Avoid assertions
 ## Further Notes
 
 The 44 × 56 pt Lesson Detail size is a starting target for the agreed compact layout. Verify it on a small iPhone. Office thumbnail availability varies by document and OS. Successful full-screen Quick Look and successful thumbnail generation are independent outcomes.
+
+All five implementation tickets are resolved. See [iPhone preview verification](device-checks.md) for remaining physical-device checks.

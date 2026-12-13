@@ -4,8 +4,12 @@
 
 **Blocked by:** 01 Lazy Library thumbnails
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Limit private disk cache to 100 MB with LRU eviction.
-- [ ] Check only visible files, suppress repeated failures and retry after changes.
-- [ ] Verify reuse, invalidation, privacy, cancellation and eviction.
+- [x] Limit private disk cache to 100 MB with LRU eviction.
+- [x] Check only visible files, suppress repeated failures and retry after changes.
+- [x] Verify reuse, invalidation, privacy, cancellation and eviction.
+
+## Comments
+
+Implemented on `codex/ios-file-previews`. See the [device checklist](../device-checks.md) for outstanding hardware and accessibility checks.
