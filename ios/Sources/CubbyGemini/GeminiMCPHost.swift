@@ -164,40 +164,108 @@ public nonisolated enum GeminiToolSafetyDecision: Equatable, Sendable {
     case unknownTool(String)
 }
 
+/// Unsaved A4 PDF material produced by a PDF tool call under preview-by-default (`ADR-0018`).
+public nonisolated struct GeneratedPreviewDraft: Equatable, Sendable {
+    public let title: String
+    public let filename: String
+    public let pdfData: Data
+    public let notesMarkdown: String
+    public let suggestedTags: [String]
+    public let instructions: String
+    public let generationMode: PreviewGenerationMode
+    public let savedAssetId: String?
+    public let attachedLessonId: String?
+
+    public init(
+        title: String,
+        filename: String,
+        pdfData: Data,
+        notesMarkdown: String,
+        suggestedTags: [String],
+        instructions: String,
+        generationMode: PreviewGenerationMode,
+        savedAssetId: String? = nil,
+        attachedLessonId: String? = nil
+    ) {
+        self.title = title
+        self.filename = filename
+        self.pdfData = pdfData
+        self.notesMarkdown = notesMarkdown
+        self.suggestedTags = suggestedTags
+        self.instructions = instructions
+        self.generationMode = generationMode
+        self.savedAssetId = savedAssetId
+        self.attachedLessonId = attachedLessonId
+    }
+}
+
+/// Turn-level policy passed into `GeminiMCPHost.executeTool` to enforce preview-by-default,
+/// explicit save/attach intent, destination resolution, and existing-Tag-only suggestions.
+public nonisolated struct GeminiToolExecutionPolicy: Equatable, Sendable {
+    public let explicitSaveRequested: Bool
+    public let explicitAttachRequested: Bool
+    public let allowNewTags: Bool
+    public let sourceLessonId: String?
+    public let knownAssetTitlesById: [String: String]
+
+    public init(
+        explicitSaveRequested: Bool = false,
+        explicitAttachRequested: Bool = false,
+        allowNewTags: Bool = false,
+        sourceLessonId: String? = nil,
+        knownAssetTitlesById: [String: String] = [:]
+    ) {
+        self.explicitSaveRequested = explicitSaveRequested
+        self.explicitAttachRequested = explicitAttachRequested
+        self.allowNewTags = allowNewTags
+        self.sourceLessonId = sourceLessonId
+        self.knownAssetTitlesById = knownAssetTitlesById
+    }
+
+    public static let `default` = GeminiToolExecutionPolicy()
+}
+
 public nonisolated struct GeminiMCPExecutionOutcome: Equatable, Sendable {
     public let responseJSON: String
     public let didMutateVault: Bool
     public let succeeded: Bool
     public let errorSummary: String?
     public let resultCards: [GeminiResultCard]
+    public let generatedPreview: GeneratedPreviewDraft?
+    public let activityLabelOverride: String?
 
     public init(
         responseJSON: String,
         didMutateVault: Bool,
         succeeded: Bool,
         errorSummary: String? = nil,
-        resultCards: [GeminiResultCard] = []
+        resultCards: [GeminiResultCard] = [],
+        generatedPreview: GeneratedPreviewDraft? = nil,
+        activityLabelOverride: String? = nil
     ) {
         self.responseJSON = responseJSON
         self.didMutateVault = didMutateVault
         self.succeeded = succeeded
         self.errorSummary = errorSummary
         self.resultCards = resultCards
+        self.generatedPreview = generatedPreview
+        self.activityLabelOverride = activityLabelOverride
     }
 }
 
 /// In-process embedded MCP host bridging Gemini tool calls to the real Rust `McpServer`
-/// (`McpMode::EmbeddedMobile`) via `CubbyClient` plus the native `@MainActor` A4 PDF tool
-/// (`render_html_to_pdf_asset`).
+/// (`McpMode::EmbeddedMobile`) via `CubbyClient` plus the direct Gemini and local HTML PDF tools.
 public nonisolated enum GeminiMCPHost: Sendable {
+    public static let generatePDFToolName = "generate_pdf_asset"
     public static let renderHTMLToPDFAssetToolName = "render_html_to_pdf_asset"
 
     /// Loads the active `McpMode::EmbeddedMobile` tool catalog directly from Rust `CubbyClient`
-    /// and appends the native iOS `render_html_to_pdf_asset` tool.
+    /// and appends the PDF tools.
     public static func loadCatalog(client: CubbyClient) async throws -> GeminiMCPCatalog {
         let rawJSON = try await client.mcpListToolsJSON()
         var descriptors = try parseToolDefinitions(from: rawJSON)
-        descriptors.append(nativeRenderHTMLToPDFDescriptor)
+        descriptors.append(pdfDescriptor(direct: true))
+        descriptors.append(pdfDescriptor(direct: false))
         CubbyLog.gemini.info(
             "Loaded embedded MCP tool catalog count=\(descriptors.count, privacy: .public)"
         )
@@ -207,7 +275,11 @@ public nonisolated enum GeminiMCPHost: Sendable {
     public static func augmentedSystemInstruction(from client: CubbyClient) -> String {
         let base = client.mcpInstructions
         let mobileAddendum = """
-            When the teacher asks to create a printable worksheet, flashcards, coloring page, parent letter, or handout, call \(renderHTMLToPDFAssetToolName) with clean self-contained A4 HTML/CSS so Cubby renders a real multi-page A4 PDF and saves it directly into the local Vault for instant offline Quick Look. Keep final replies concise, warm, and practical for busy preschool teachers.
+            When the teacher asks to create a printable worksheet, flashcards, coloring page, parent letter, or handout, call \(generatePDFToolName) with a complete standalone brief including all content and page requirements. For flashcards, always include clear cutting guides unless told otherwise. Only use \(renderHTMLToPDFAssetToolName) if the teacher explicitly requests local HTML rendering.
+            By default, generated PDFs stay as Temporary Previews inside this chat so the teacher can preview, print, share, refine, or decide to save them later — do NOT claim a file was saved to the Vault unless the tool response reports saved_to_vault: true. Only save directly to the Vault or attach to a Lesson when the teacher explicitly asks to save or attach. If the teacher asks to attach without specifying which Lesson and no source Lesson is attached, do not guess — keep it as a preview and ask which Lesson they want.
+            Only suggest Tags that already exist in the Vault; never invent new Tag names unless the teacher explicitly asks to create a new Tag.
+            Respect explicit format instructions from the teacher over any default shortcut format. When linked Assets are listed in Planning Context without attached file contents, use inspect_item on demand if you need to read one.
+            If PDF generation fails, report the failure without retrying or claiming a file was saved. Keep final replies concise, warm, and practical for busy preschool teachers.
             """
         return "\(base)\n\n\(mobileAddendum)"
     }
@@ -353,19 +425,34 @@ public nonisolated enum GeminiMCPHost: Sendable {
         )
     }
 
-    /// Executes an approved tool call (either native `render_html_to_pdf_asset` or an in-process
-    /// Rust `McpMode::EmbeddedMobile` tool via `CubbyClient`).
+    /// Executes an approved tool call (either a PDF tool or an in-process
+    /// Rust `McpMode::EmbeddedMobile` tool via `CubbyClient`), enforcing preview-by-default
+    /// (`ADR-0018`), existing-Tag resolution, and Asset-named inspection pills.
     public static func executeTool(
         call: GeminiFunctionCall,
         descriptor: GeminiMCPToolDescriptor,
         client: CubbyClient,
-        pdfRenderer: any PdfRendererPort
+        pdfRenderer: any PdfRendererPort,
+        policy: GeminiToolExecutionPolicy = .default,
+        generatePDF: @Sendable (String) async throws -> Data
     ) async throws -> GeminiMCPExecutionOutcome {
-        if descriptor.isNativeTool && descriptor.name == renderHTMLToPDFAssetToolName {
-            return try await executeRenderHTMLToPDFAsset(
+        if descriptor.isNativeTool {
+            return try await executePDFAsset(
+                direct: descriptor.name == generatePDFToolName,
                 argumentsJSON: call.argumentsJSON,
                 client: client,
-                pdfRenderer: pdfRenderer
+                pdfRenderer: pdfRenderer,
+                policy: policy,
+                generatePDF: generatePDF
+            )
+        }
+
+        if descriptor.name == "save_generated_file_asset" {
+            return try await executeSaveGeneratedFileTool(
+                descriptor: descriptor,
+                argumentsJSON: call.argumentsJSON,
+                client: client,
+                policy: policy
             )
         }
 
@@ -373,12 +460,33 @@ public nonisolated enum GeminiMCPHost: Sendable {
             name: descriptor.name,
             argumentsJSON: call.argumentsJSON
         )
-        return interpretRustToolCallResult(
+        let outcome = interpretRustToolCallResult(
             toolName: descriptor.name,
             descriptor: descriptor,
             argumentsJSON: call.argumentsJSON,
             rawResultJSON: rawResultJSON
         )
+        if descriptor.name == "inspect_item" || descriptor.name == "get_asset" {
+            let assetName = await resolveInspectedAssetName(
+                argumentsJSON: call.argumentsJSON,
+                responseJSON: outcome.responseJSON,
+                knownAssetTitlesById: policy.knownAssetTitlesById,
+                client: client
+            )
+            if let assetName, !assetName.isEmpty {
+                let prefix = descriptor.name == "inspect_item" ? "Inspected" : "Read"
+                return GeminiMCPExecutionOutcome(
+                    responseJSON: outcome.responseJSON,
+                    didMutateVault: outcome.didMutateVault,
+                    succeeded: outcome.succeeded,
+                    errorSummary: outcome.errorSummary,
+                    resultCards: outcome.resultCards,
+                    generatedPreview: outcome.generatedPreview,
+                    activityLabelOverride: "\(prefix) \(assetName)"
+                )
+            }
+        }
+        return outcome
     }
 
     // MARK: - Human-Readable Labels
@@ -428,7 +536,7 @@ public nonisolated enum GeminiMCPHost: Sendable {
         case "plan_asset_print_batch": return "Planned Print Batch"
         case "submit_print_batch": return "Sent Print Batch"
         case "update_asset_print_settings": return "Updated Asset Print Defaults"
-        case renderHTMLToPDFAssetToolName: return "Generated A4 PDF"
+        case generatePDFToolName, renderHTMLToPDFAssetToolName: return "Generated A4 PDF"
         default:
             return toolName
                 .split(separator: "_")
@@ -447,9 +555,13 @@ public nonisolated enum GeminiMCPHost: Sendable {
         }
     }
 
-    // MARK: - Native `render_html_to_pdf_asset` Tool
+    // MARK: - PDF tools
 
-    public static var nativeRenderHTMLToPDFDescriptor: GeminiMCPToolDescriptor {
+    private static func pdfDescriptor(direct: Bool) -> GeminiMCPToolDescriptor {
+        let field = direct ? "brief" : "html"
+        let instructions = direct
+            ? "Standalone worksheet content, exact wording, visual layout and page count. No HTML or code."
+            : "Complete self-contained HTML and CSS document formatted cleanly for A4 printing."
         let rawSchema = """
             {
               "type": "object",
@@ -458,9 +570,9 @@ public nonisolated enum GeminiMCPHost: Sendable {
                   "type": "string",
                   "description": "Display title for the generated A4 PDF worksheet or handout."
                 },
-                "html": {
+                "\(field)": {
                   "type": "string",
-                  "description": "Complete self-contained HTML and CSS document formatted cleanly for A4 printing."
+                  "description": "\(instructions)"
                 },
                 "filename": {
                   "type": "string",
@@ -478,23 +590,29 @@ public nonisolated enum GeminiMCPHost: Sendable {
                 "tag_names": {
                   "type": "array",
                   "items": { "type": "string" },
-                  "description": "Optional Tag names (reused case-insensitively or created when new)."
+                  "description": "Optional existing Tag names from the Vault. Only include new names if the teacher explicitly asked to create them."
                 },
                 "lesson_id": {
                   "type": "string",
-                  "description": "Optional existing Lesson ID to link this PDF Asset to."
+                  "description": "Optional existing Lesson ID when the teacher explicitly asked to attach this PDF to a Lesson."
                 },
                 "group_id": {
                   "type": "string",
-                  "description": "Optional existing Asset Group ID to add this PDF Asset into."
+                  "description": "Optional existing Asset Group ID to add this PDF Asset into when saving."
+                },
+                "save_to_vault": {
+                  "type": "boolean",
+                  "description": "Default false (creates a Temporary Preview in chat). Set true only when the teacher explicitly asked to save or attach to the Vault."
                 }
               },
-              "required": ["title", "html"]
+              "required": ["title", "\(field)"]
             }
             """
         return GeminiMCPToolDescriptor(
-            name: renderHTMLToPDFAssetToolName,
-            description: "Render a self-contained HTML/CSS worksheet, flashcards, or handout into a real multi-page A4 PDF (595.28 x 841.89 pt) on iPhone and save it directly into the local Cubby Vault as a PDF Asset for offline Quick Look and desktop sync.",
+            name: direct ? generatePDFToolName : renderHTMLToPDFAssetToolName,
+            description: direct
+                ? "Generate an A4 PDF directly with Gemini as a Temporary Preview (or save directly to the Vault only if the teacher explicitly requested saving/attaching)."
+                : "Only for explicit local HTML rendering requests. Render HTML as an A4 PDF Temporary Preview (or save to the Vault only if explicitly requested).",
             parametersJSON: GeminiSchemaSanitizer.sanitizeSchemaToJSONString(rawSchema),
             readOnlyHint: false,
             destructiveHint: false,
@@ -502,22 +620,58 @@ public nonisolated enum GeminiMCPHost: Sendable {
         )
     }
 
-    private static func executeRenderHTMLToPDFAsset(
+    /// Resolves suggested Tag names case-insensitively against existing Vault Tags, dropping
+    /// unknown names unless `allowNewTags` is explicitly `true`.
+    public static func resolveTagNames(
+        _ suggested: [String],
+        client: CubbyClient,
+        allowNewTags: Bool
+    ) async -> [String] {
+        let cleaned = suggested
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !cleaned.isEmpty else { return [] }
+
+        let existingTags = (try? await client.library().tags) ?? []
+        var canonicalByLower: [String: String] = [:]
+        for tag in existingTags {
+            canonicalByLower[tag.name.lowercased()] = tag.name
+        }
+
+        var seen: Set<String> = []
+        var resolved: [String] = []
+        for name in cleaned {
+            let key = name.lowercased()
+            if let canonical = canonicalByLower[key] {
+                if seen.insert(canonical.lowercased()).inserted {
+                    resolved.append(canonical)
+                }
+            } else if allowNewTags {
+                if seen.insert(key).inserted {
+                    resolved.append(name)
+                }
+            }
+        }
+        return resolved
+    }
+
+    private static func executePDFAsset(
+        direct: Bool,
         argumentsJSON: String,
         client: CubbyClient,
-        pdfRenderer: any PdfRendererPort
+        pdfRenderer: any PdfRendererPort,
+        policy: GeminiToolExecutionPolicy,
+        generatePDF: @Sendable (String) async throws -> Data
     ) async throws -> GeminiMCPExecutionOutcome {
         guard let args = parseJSONObject(argumentsJSON) else {
-            return makeErrorOutcome("Invalid render_html_to_pdf_asset arguments: expected JSON object.")
+            return makeErrorOutcome("Invalid PDF arguments: expected JSON object.")
         }
 
         let rawTitle = (args["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let rawHTML = (args["html"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !rawTitle.isEmpty else {
-            return makeErrorOutcome("render_html_to_pdf_asset requires a non-empty 'title'.")
-        }
-        guard !rawHTML.isEmpty else {
-            return makeErrorOutcome("render_html_to_pdf_asset requires non-empty 'html'.")
+        let field = direct ? "brief" : "html"
+        let content = (args[field] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !rawTitle.isEmpty, !content.isEmpty else {
+            return makeErrorOutcome("PDF generation requires a title and \(field).")
         }
 
         let explicitFilename = (args["filename"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -527,31 +681,95 @@ public nonisolated enum GeminiMCPHost: Sendable {
             ?? (args["notesMarkdown"] as? String)
             ?? (args["notes"] as? String)
             ?? ""
-        let themeIds =
+        let requestedThemeIds =
             (args["theme_ids"] as? [String])
             ?? (args["themeIds"] as? [String])
             ?? []
-        let tagNames =
+        let rawTagNames =
             (args["tag_names"] as? [String])
             ?? (args["tagNames"] as? [String])
             ?? (args["tagIds"] as? [String])
             ?? []
-        let lessonId = normalizeOptionalString(
+        let argLessonId = normalizeOptionalString(
             (args["lesson_id"] as? String) ?? (args["lessonId"] as? String)
         )
         let groupId = normalizeOptionalString(
             (args["group_id"] as? String) ?? (args["groupId"] as? String)
         )
+        let allowNewTags = policy.allowNewTags
+            || ((args["allow_new_tags"] as? Bool) ?? false)
 
         let pdfData: Data
         do {
-            pdfData = try await pdfRenderer.renderHTMLToA4PDF(html: rawHTML, baseURL: nil)
+            if direct {
+                pdfData = try await generatePDF("\(rawTitle)\n\(content)")
+                try await GeminiPDF.validate(pdfData)
+            } else {
+                pdfData = try await pdfRenderer.renderHTMLToA4PDF(html: content, baseURL: nil)
+            }
+            try Task.checkCancellation()
+        } catch URLError.cancelled {
+            throw CancellationError()
         } catch is CancellationError {
             throw CancellationError()
         } catch PdfRendererError.cancelled {
             throw CancellationError()
         } catch {
-            return makeErrorOutcome("Failed to render A4 PDF: \(error.localizedDescription)")
+            return makeErrorOutcome("Failed to create A4 PDF: \(error.localizedDescription)")
+        }
+
+        let resolvedTags = await resolveTagNames(rawTagNames, client: client, allowNewTags: allowNewTags)
+        let generationMode: PreviewGenerationMode = direct ? .directPDF : .htmlRender
+
+        // Preview-by-default (ADR-0018): only write to the Vault when the teacher explicitly asked
+        // to save or attach AND any attachment destination is unambiguous!
+        let wantsAttach = policy.explicitAttachRequested
+        let wantsSave = policy.explicitSaveRequested || wantsAttach
+        let targetLessonId = argLessonId ?? (wantsAttach ? policy.sourceLessonId : nil)
+        let ambiguousAttachDestination = wantsAttach && targetLessonId == nil
+
+        if !wantsSave || ambiguousAttachDestination {
+            let preview = GeneratedPreviewDraft(
+                title: rawTitle,
+                filename: filename,
+                pdfData: pdfData,
+                notesMarkdown: notes,
+                suggestedTags: resolvedTags,
+                instructions: content,
+                generationMode: generationMode,
+                savedAssetId: nil,
+                attachedLessonId: nil
+            )
+            var payload: [String: Any] = [
+                "status": "preview_ready",
+                "saved_to_vault": false,
+                "title": rawTitle,
+                "filename": filename,
+                "byteCount": pdfData.count,
+            ]
+            if ambiguousAttachDestination {
+                payload["needs_lesson_destination"] = true
+                payload["message"] = "Created a Temporary Preview. Ask the teacher which Lesson to attach it to, or let them choose from Attach to Lesson."
+            } else {
+                payload["message"] = "Created a Temporary Preview in chat. Not saved to the Vault yet."
+            }
+            let responseJSON = serializeJSONObject(payload) ?? #"{"status":"preview_ready","saved_to_vault":false}"#
+            return GeminiMCPExecutionOutcome(
+                responseJSON: responseJSON,
+                didMutateVault: false,
+                succeeded: true,
+                errorSummary: nil,
+                resultCards: [],
+                generatedPreview: preview
+            )
+        }
+
+        // Explicit save or unambiguous attach requested: inherit Lesson Themes if attaching.
+        var mergedThemeIds = requestedThemeIds
+        if let targetLessonId, let lessonDetail = try? await client.lessonDetail(lessonId: targetLessonId) {
+            for theme in lessonDetail.themes where !mergedThemeIds.contains(theme.id) {
+                mergedThemeIds.append(theme.id)
+            }
         }
 
         let input = SaveGeneratedPdfAssetInput(
@@ -559,9 +777,9 @@ public nonisolated enum GeminiMCPHost: Sendable {
             pdfBytes: pdfData,
             title: rawTitle,
             notesMarkdown: notes,
-            themeIds: themeIds,
-            tagNames: tagNames,
-            lessonId: lessonId,
+            themeIds: mergedThemeIds,
+            tagNames: resolvedTags,
+            lessonId: targetLessonId,
             groupId: groupId
         )
 
@@ -574,24 +792,186 @@ public nonisolated enum GeminiMCPHost: Sendable {
                 "relativePath": saved.relativePath ?? "",
                 "sizeBytes": saved.sizeBytes,
                 "mimeType": saved.mimeType,
+                "saved_to_vault": true,
             ]
-            let responseJSON = serializeJSONObject(payload) ?? #"{"ok":true}"#
+            let responseJSON = serializeJSONObject(payload) ?? #"{"ok":true,"saved_to_vault":true}"#
             let card = GeminiResultCard(
                 title: saved.title,
                 subtitle: "A4 PDF Worksheet · Tap to preview",
                 systemImage: "doc.richtext",
                 destination: .openAssetQuickLook(assetId: saved.id)
             )
+            let preview = GeneratedPreviewDraft(
+                title: saved.title,
+                filename: saved.filename ?? filename,
+                pdfData: pdfData,
+                notesMarkdown: notes,
+                suggestedTags: resolvedTags,
+                instructions: content,
+                generationMode: generationMode,
+                savedAssetId: saved.id,
+                attachedLessonId: targetLessonId
+            )
             return GeminiMCPExecutionOutcome(
                 responseJSON: responseJSON,
                 didMutateVault: true,
                 succeeded: true,
                 errorSummary: nil,
-                resultCards: [card]
+                resultCards: [card],
+                generatedPreview: preview
             )
         } catch {
             return makeErrorOutcome("Failed saving generated PDF Asset: \(error.localizedDescription)")
         }
+    }
+
+    /// Enforces preview-by-default and existing-Tag resolution on the embedded MCP
+    /// `save_generated_file_asset` tool so it cannot bypass the preview workflow (`ADR-0018`).
+    private static func executeSaveGeneratedFileTool(
+        descriptor: GeminiMCPToolDescriptor,
+        argumentsJSON: String,
+        client: CubbyClient,
+        policy: GeminiToolExecutionPolicy
+    ) async throws -> GeminiMCPExecutionOutcome {
+        guard var args = parseJSONObject(argumentsJSON) else {
+            return makeErrorOutcome("Invalid arguments for save_generated_file_asset.")
+        }
+
+        let rawTitle = (args["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? (args["filename"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? "Generated Material"
+        let explicitFilename = (args["filename"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filename = sanitizePDFFilename(explicitFilename: explicitFilename, fallbackTitle: rawTitle)
+        let notes = (args["notes_markdown"] as? String) ?? (args["notesMarkdown"] as? String) ?? ""
+        let rawTags = (args["tag_names"] as? [String]) ?? (args["tagNames"] as? [String]) ?? []
+        let allowNewTags = policy.allowNewTags || ((args["allow_new_tags"] as? Bool) ?? false)
+        let resolvedTags = await resolveTagNames(rawTags, client: client, allowNewTags: allowNewTags)
+        let argLessonId = normalizeOptionalString((args["lesson_id"] as? String) ?? (args["lessonId"] as? String))
+
+        let wantsAttach = policy.explicitAttachRequested
+        let wantsSave = policy.explicitSaveRequested || wantsAttach
+        let targetLessonId = argLessonId ?? (wantsAttach ? policy.sourceLessonId : nil)
+        let ambiguousAttach = wantsAttach && targetLessonId == nil
+
+        // If preview-by-default applies (or attach destination is ambiguous), keep as Temporary Preview
+        // when PDF bytes were supplied instead of writing directly to the Vault.
+        if !wantsSave || ambiguousAttach {
+            let encoded = (args["content_base64"] as? String)
+                ?? (args["bytes_base64"] as? String)
+                ?? (args["base64_content"] as? String)
+            if let encoded, let data = Data(base64Encoded: encoded) {
+                let isPDF = data.starts(with: "%PDF-".utf8)
+                if isPDF {
+                    let preview = GeneratedPreviewDraft(
+                        title: rawTitle,
+                        filename: filename,
+                        pdfData: data,
+                        notesMarkdown: notes,
+                        suggestedTags: resolvedTags,
+                        instructions: notes.isEmpty ? rawTitle : notes,
+                        generationMode: .directPDF,
+                        savedAssetId: nil,
+                        attachedLessonId: nil
+                    )
+                    let message = ambiguousAttach
+                        ? "Created a Temporary Preview. Ask the teacher which Lesson to attach it to before saving."
+                        : "Created a Temporary Preview in chat. Not saved to the Vault yet."
+                    let responseJSON = serializeJSONObject([
+                        "status": "preview_ready",
+                        "saved_to_vault": false,
+                        "title": rawTitle,
+                        "filename": filename,
+                        "needs_lesson_destination": ambiguousAttach,
+                        "message": message,
+                    ]) ?? #"{"status":"preview_ready","saved_to_vault":false}"#
+                    return GeminiMCPExecutionOutcome(
+                        responseJSON: responseJSON,
+                        didMutateVault: false,
+                        succeeded: true,
+                        errorSummary: nil,
+                        resultCards: [],
+                        generatedPreview: preview
+                    )
+                }
+            }
+            let message = ambiguousAttach
+                ? "Clarify which Lesson to attach this material to before saving to the Vault."
+                : "Generated materials stay as Temporary Previews by default. Use \(generatePDFToolName) for printable PDFs, or wait for the teacher to ask to save to the Vault."
+            return GeminiMCPExecutionOutcome(
+                responseJSON: serializeJSONObject(["status": "preview_required", "saved_to_vault": false, "message": message]) ?? #"{"saved_to_vault":false}"#,
+                didMutateVault: false,
+                succeeded: true,
+                errorSummary: nil,
+                resultCards: []
+            )
+        }
+
+        // Explicit save/attach: sanitize tags against existing Vault tags and inherit Lesson Themes.
+        args["tag_names"] = resolvedTags
+        if let targetLessonId {
+            args["lesson_id"] = targetLessonId
+            if let detail = try? await client.lessonDetail(lessonId: targetLessonId) {
+                var themeIds = (args["theme_ids"] as? [String]) ?? []
+                for theme in detail.themes where !themeIds.contains(theme.id) {
+                    themeIds.append(theme.id)
+                }
+                args["theme_ids"] = themeIds
+            }
+        }
+        let sanitizedArgsJSON = serializeJSONObject(args) ?? argumentsJSON
+        let rawResultJSON = try await client.mcpCallToolJSON(
+            name: descriptor.name,
+            argumentsJSON: sanitizedArgsJSON
+        )
+        return interpretRustToolCallResult(
+            toolName: descriptor.name,
+            descriptor: descriptor,
+            argumentsJSON: sanitizedArgsJSON,
+            rawResultJSON: rawResultJSON
+        )
+    }
+
+    private static func resolveInspectedAssetName(
+        argumentsJSON: String,
+        responseJSON: String,
+        knownAssetTitlesById: [String: String],
+        client: CubbyClient
+    ) async -> String? {
+        if let response = parseJSONObject(responseJSON) {
+            if let title = (response["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !title.isEmpty
+            {
+                return title
+            }
+            if let asset = response["asset"] as? [String: Any],
+                let title = (asset["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !title.isEmpty
+            {
+                return title
+            }
+            if let filename = (response["filename"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !filename.isEmpty
+            {
+                return filename
+            }
+        }
+
+        if let args = parseJSONObject(argumentsJSON) {
+            let candidateId = (args["asset_id"] as? String)
+                ?? (args["assetId"] as? String)
+                ?? (args["id"] as? String)
+            if let candidateId, !candidateId.isEmpty {
+                if let known = knownAssetTitlesById[candidateId], !known.isEmpty {
+                    return known
+                }
+                if let detail = try? await client.assetDetail(assetId: candidateId),
+                    !detail.asset.title.isEmpty
+                {
+                    return detail.asset.title
+                }
+            }
+        }
+        return nil
     }
 
     // MARK: - Rust MCP Parsing & Inline Cubby Result Cards

@@ -107,7 +107,7 @@ struct GeminiStoreEndToEndTests {
             ])
         )
 
-        store.draftText = "Create a Raindrop Rhythm lesson and an A4 tracing worksheet."
+        store.draftText = "Create a Raindrop Rhythm lesson and save an A4 tracing worksheet directly to my Vault."
         await store.sendDraft()
 
         #expect(store.turnState == .idle)
