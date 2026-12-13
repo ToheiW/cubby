@@ -84,7 +84,7 @@ actor ThumbnailService {
         case nil: break
         }
         try Task.checkCancellation()
-        let image = try await renderer.render(url: url, pixelSize: request.pixelSize)
+        let image = try await renderer.renderWithOfficeFallback(url: url, pixelSize: request.pixelSize)
         try Task.checkCancellation()
         try? await cache.store(image, for: key)
         return image
