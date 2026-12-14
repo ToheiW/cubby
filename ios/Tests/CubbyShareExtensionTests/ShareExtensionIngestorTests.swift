@@ -283,4 +283,87 @@ struct ShareExtensionIngestorTests {
         #expect(!secondProviderCalled.withLock { $0 })
         #expect(summary.stagedManifests.isEmpty)
     }
+
+    @Test func `classifies image-only vs PDF or mixed batches and stages v2 destination manifests`() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cubby-share-ext-route-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let pdfURL = tempRoot.appendingPathComponent("Handout.pdf")
+        try Data("%PDF-1.4\n%%EOF\n".utf8).write(to: pdfURL)
+        let imgURL = tempRoot.appendingPathComponent("IMG_101.heic")
+        try Data("heic-bytes".utf8).write(to: imgURL)
+
+        let pdfProvider = EphemeralFileRepresentationProvider(
+            sourceURL: pdfURL,
+            typeIdentifiers: [UTType.pdf.identifier],
+            suggestedName: "Handout.pdf"
+        )
+        let imageProvider = EphemeralFileRepresentationProvider(
+            sourceURL: imgURL,
+            typeIdentifiers: [UTType.heic.identifier],
+            suggestedName: "IMG_101.heic"
+        )
+        let fileURLImageProvider = EphemeralFileRepresentationProvider(
+            sourceURL: imgURL,
+            typeIdentifiers: [UTType.fileURL.identifier],
+            suggestedName: "Snapshot.PNG"
+        )
+
+        #expect(ShareExtensionIngestor.classifyBatch(providers: [imageProvider, fileURLImageProvider]) == .imageOnly)
+        #expect(ShareExtensionIngestor.classifyBatch(providers: [pdfProvider]) == .nonImageOrMixed)
+        #expect(ShareExtensionIngestor.classifyBatch(providers: [imageProvider, pdfProvider]) == .nonImageOrMixed)
+        #expect(ShareExtensionIngestor.classifyBatch(providers: []) == .nonImageOrMixed)
+
+        let store = ShareStagingStore(
+            rootURL: tempRoot.appendingPathComponent("AppGroup", isDirectory: true),
+            darwinNotificationName: "com.cubby.lessonvault.extroute.\(UUID().uuidString)"
+        )
+        let ingestor = ShareExtensionIngestor(store: store)
+        let summary = await ingestor.ingest(
+            providers: [imageProvider],
+            destination: .classroomPhoto(activityId: "act-42")
+        )
+        #expect(summary.failedCount == 0)
+        #expect(summary.stagedManifests.count == 1)
+        #expect(summary.stagedManifests.first?.destination == .classroomPhoto(activityId: "act-42"))
+    }
+
+    @MainActor
+    @Test func `ShareSheetModel prompts only for image-only batches with sticky activity and degrades when snapshot missing`() {
+        let today = "2026-10-15"
+        let snapshot = ShareRecentActivitiesSnapshot(
+            updatedAt: Date(),
+            lastUsedActivityId: "act-today",
+            lastUsedDate: today,
+            activities: [
+                ShareRecentActivity(id: "act-today", name: "Leaf Rubbings", activityDate: today, categoryLabel: "Art"),
+                ShareRecentActivity(id: "act-old", name: "Apple Printing", activityDate: "2026-10-10", categoryLabel: "IB"),
+            ]
+        )
+
+        // Image-only batch with recent snapshot pre-selects today's sticky Activity under Classroom Photos.
+        let imageModel = ShareSheetModel()
+        imageModel.presentInitialRoute(batchKind: .imageOnly, itemCount: 3, snapshot: snapshot, todayISO: today)
+        #expect(imageModel.state == .choosingDestination(itemCount: 3))
+        #expect(imageModel.selectedDestination == .classroomPhoto(activityId: "act-today"))
+        #expect(imageModel.recentActivities.count == 2)
+
+        // Switching to Cubby Inbox updates destination cleanly.
+        imageModel.selectInboxDestination()
+        #expect(imageModel.selectedDestination == .inbox)
+
+        // Image-only batch with missing snapshot (nil) degrades cleanly to Unassigned without error.
+        let noSnapshotModel = ShareSheetModel()
+        noSnapshotModel.presentInitialRoute(batchKind: .imageOnly, itemCount: 1, snapshot: nil, todayISO: today)
+        #expect(noSnapshotModel.state == .choosingDestination(itemCount: 1))
+        #expect(noSnapshotModel.selectedDestination == .classroomPhoto(activityId: nil))
+        #expect(noSnapshotModel.recentActivities.isEmpty)
+
+        // Non-image / mixed batch bypasses picker and starts staging immediately to Cubby Inbox.
+        let pdfModel = ShareSheetModel()
+        pdfModel.presentInitialRoute(batchKind: .nonImageOrMixed, itemCount: 2, snapshot: snapshot, todayISO: today)
+        #expect(pdfModel.state == .staging(itemCount: 2, destination: .inbox))
+    }
 }

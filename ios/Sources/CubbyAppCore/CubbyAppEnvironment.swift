@@ -73,6 +73,9 @@ public final class CubbyAppEnvironment {
     public private(set) var activeLessonGeminiOrigin: PresentedLessonTarget?
     public var isSettingsSheetPresented = false
     public var activeQRPairingMode: QRPairingSheetMode?
+    public var pendingIncomingPhotoBatch: IncomingPhotoRoutingBatch?
+    public private(set) var lastOpenURLRoutingOutcome: OpenURLRoutingOutcome?
+    public var onQueueLocalCoreMLAnalysis: (@MainActor (_ activityId: String?, _ photoIds: [String]) -> Void)?
     private var pendingPrintTargetAfterModalDismiss: MobilePrintBatchTarget?
 
     // Injected OS/external seams (live defaults in production, thin stubs in tests)
@@ -80,6 +83,7 @@ public final class CubbyAppEnvironment {
     private let injectedPrintPort: (any MobilePrintPort)?
     public let provisionedPrinterStore: ProvisionedPrinterStore
     public let officePdfCacheStore: OfficePdfCacheStore
+    private let stickyActivityStore: RecentPhotoActivityStickyStore
     private let peerDiscovery: any PeerDiscoveryPort
     private let backgroundTaskRunner: any BackgroundSyncTaskRunner
     private let peerGateway: any SyncPeerGateway
@@ -96,8 +100,10 @@ public final class CubbyAppEnvironment {
     private var bootTask: Task<Void, Never>?
     private var ingestionTask: Task<ShareStagingIngestionReport?, Never>?
     private var refreshTask: Task<Void, Never>?
+    private var snapshotSyncTask: Task<Void, Never>?
     private var needsAnotherIngestionPass = false
     private var needsAnotherRefreshPass = false
+    private var needsAnotherSnapshotSync = false
     private var isResettingVault = false
 
     public init(
@@ -114,11 +120,13 @@ public final class CubbyAppEnvironment {
         thumbnailRenderer: any ThumbnailRendererPort = NativeThumbnailRenderer(),
         thumbnailCacheDirectory: URL? = nil,
         printPort: (any MobilePrintPort)? = nil,
+        userDefaults: UserDefaults = .standard,
         todayOverride: String? = nil
     ) {
         self.vaultStorage = vaultStorage
         self.keychainStore = keychainStore
         self.shareStagingStore = shareStagingStore
+        self.stickyActivityStore = RecentPhotoActivityStickyStore(userDefaults: userDefaults)
         self.peerDiscovery = peerDiscovery
         self.backgroundTaskRunner = backgroundTaskRunner
         self.peerGateway = peerGateway
@@ -259,10 +267,20 @@ public final class CubbyAppEnvironment {
                 failedItemIds: totalFailed
             )
             self.lastShareIngestionReport = combined
-            if !combined.ingestedItems.isEmpty, !self.isResettingVault {
-                self.lastInboxIngestionDate = Date()
+            if (!combined.ingestedItems.isEmpty || !combined.ingestedClassroomPhotos.isEmpty),
+               !self.isResettingVault
+            {
+                if !combined.ingestedItems.isEmpty {
+                    self.lastInboxIngestionDate = Date()
+                }
+                if !combined.ingestedClassroomPhotos.isEmpty {
+                    let grouped = Dictionary(grouping: combined.ingestedClassroomPhotos, by: \.activityId)
+                    for (activityId, photos) in grouped {
+                        self.onQueueLocalCoreMLAnalysis?(activityId, photos.map(\.id))
+                    }
+                }
                 CubbyLog.ui.info(
-                    "Ingested \(combined.ingestedItems.count, privacy: .public) staged Share Extension file(s)"
+                    "Ingested Share Extension files inbox=\(combined.ingestedItems.count, privacy: .public) photos=\(combined.ingestedClassroomPhotos.count, privacy: .public)"
                 )
                 await self.refreshAllOpenStores()
             }
@@ -292,6 +310,11 @@ public final class CubbyAppEnvironment {
             activeRefresh.cancel()
             await activeRefresh.value
         }
+        if let activeSnapshotSync = snapshotSyncTask {
+            needsAnotherSnapshotSync = false
+            activeSnapshotSync.cancel()
+            await activeSnapshotSync.value
+        }
 
         audioPlayerStore.stop()
         quickLookStore.dismiss()
@@ -301,6 +324,7 @@ public final class CubbyAppEnvironment {
         isLessonGeminiSheetPresented = false
         activeLessonGeminiOrigin = nil
         pendingPrintTargetAfterModalDismiss = nil
+        cancelIncomingPhotoRouting()
         geminiStore?.cancelCurrentTurn()
 
         client = nil
@@ -363,6 +387,7 @@ public final class CubbyAppEnvironment {
                 if self.isResettingVault || self.client == nil || Task.isCancelled { break }
                 if let classPhotos = self.classPhotosStore {
                     await classPhotos.refresh()
+                    await self.syncRecentActivitiesSnapshotIfProvisionedAsync()
                 }
                 if self.isResettingVault || self.client == nil || Task.isCancelled { break }
                 if let library = self.libraryStore {
@@ -720,6 +745,15 @@ public final class CubbyAppEnvironment {
         ) { [weak self] in
             self?.scheduleLiveRefresh()
         }
+        classPhotos.onPhotosImported = { [weak self] activityId, imported in
+            guard let self else { return }
+            self.recordLastUsedPhotoActivity(activityId: activityId)
+            self.onQueueLocalCoreMLAnalysis?(activityId, imported.map(\.id))
+            self.syncRecentActivitiesSnapshotIfProvisioned()
+        }
+        classPhotos.onActivitiesUpdated = { [weak self] in
+            self?.syncRecentActivitiesSnapshotIfProvisioned()
+        }
         classPhotosStore = classPhotos
 
         let library = LibraryStore(
@@ -802,6 +836,275 @@ public final class CubbyAppEnvironment {
             Task { @MainActor [weak self] in
                 await self?.ingestPendingSharedFiles()
             }
+        }
+    }
+
+    // MARK: - Free-Account Import (onOpenURL, AppIntents, Sticky Activity & App Group Snapshot)
+
+    public var effectiveClassroomTodayISO: String {
+        classPhotosStore?.effectiveTodayISO ?? todayOverride ?? CubbyISODate.todayISO()
+    }
+
+    public func stickyActivityIdForToday() -> String? {
+        let validIds = Set((classPhotosStore?.activities ?? []).map(\.id))
+        return stickyActivityStore.stickyActivityId(
+            forToday: effectiveClassroomTodayISO,
+            validActivityIds: validIds
+        )
+    }
+
+    public func recordLastUsedPhotoActivity(activityId: String?) {
+        guard let activityId, !activityId.isEmpty else { return }
+        stickyActivityStore.record(activityId: activityId, dateISO: effectiveClassroomTodayISO)
+        syncRecentActivitiesSnapshotIfProvisioned()
+    }
+
+    public func loadRecentPhotoActivitiesForImport(limit: Int = 12) async -> [MobilePhotoActivitySummary] {
+        if let classPhotosStore {
+            if classPhotosStore.photosView == nil {
+                await classPhotosStore.load()
+            }
+            return Array(
+                classPhotosStore.activities
+                    .sorted { $0.activityDate > $1.activityDate }
+                    .prefix(limit)
+            )
+        }
+        guard let client else { return [] }
+        guard let view = try? await client.classPhotos(todayOverride: todayOverride) else {
+            return []
+        }
+        return Array(view.activities.sorted { $0.activityDate > $1.activityDate }.prefix(limit))
+    }
+
+    /// Writes a lightweight recent-Activities JSON snapshot into the App Group container when
+    /// provisioned; silently skipped with zero errors when App Groups are absent.
+    public func syncRecentActivitiesSnapshotIfProvisioned() {
+        _ = ensureSnapshotSyncTaskStarted()
+    }
+
+    public func syncRecentActivitiesSnapshotIfProvisionedAsync() async {
+        guard let task = ensureSnapshotSyncTaskStarted() else { return }
+        await task.value
+    }
+
+    private func ensureSnapshotSyncTaskStarted() -> Task<Void, Never>? {
+        guard !isResettingVault, shareStagingStore != nil else { return nil }
+        if let active = snapshotSyncTask {
+            needsAnotherSnapshotSync = true
+            return active
+        }
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer { self.snapshotSyncTask = nil }
+
+            repeat {
+                self.needsAnotherSnapshotSync = false
+                guard !self.isResettingVault,
+                      let shareStagingStore = self.shareStagingStore,
+                      !Task.isCancelled
+                else {
+                    break
+                }
+                let activities = Array(
+                    (self.classPhotosStore?.activities ?? [])
+                        .sorted { $0.activityDate > $1.activityDate }
+                        .prefix(12)
+                )
+                let mapped = activities.map { activity in
+                    ShareRecentActivity(
+                        id: activity.id,
+                        name: activity.name,
+                        activityDate: activity.activityDate,
+                        categoryLabel: activity.category?.label
+                    )
+                }
+                let sticky = self.stickyActivityStore.rawStickySelection()
+                let snapshot = ShareRecentActivitiesSnapshot(
+                    updatedAt: Date(),
+                    lastUsedActivityId: sticky.activityId,
+                    lastUsedDate: sticky.dateISO,
+                    activities: mapped
+                )
+                try? await shareStagingStore.writeRecentActivitiesSnapshotAsync(snapshot)
+            } while self.needsAnotherSnapshotSync && !self.isResettingVault && !Task.isCancelled
+        }
+
+        snapshotSyncTask = task
+        return task
+    }
+
+    /// Handles incoming files delivered via `CFBundleDocumentTypes` + `.onOpenURL` (`LSSupportsOpeningDocumentsInPlace = NO`).
+    /// - Non-image files route directly into **Cubby Inbox** and clean up temporary `Documents/Inbox` copies.
+    /// - Image files stage into a temporary intake copy (cleaning `Documents/Inbox`) and open the
+    ///   compact in-app routing sheet defaulting to **Classroom Photos** (with sticky today Activity
+    ///   and recent Activity chips) alongside a 1-tap switch to **Cubby Inbox**.
+    public func handleIncomingOpenURL(_ url: URL) async {
+        guard url.isFileURL else { return }
+        await bootstrapIfNeeded()
+        guard !isResettingVault, let activeClient = client else { return }
+
+        let didAccessScope = url.startAccessingSecurityScopedResource()
+        defer {
+            if didAccessScope {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        let isSystemInboxCopy = IncomingFileClassifier.isSystemDocumentsInboxURL(url)
+        let isImage = IncomingFileClassifier.isImageFileURL(url)
+
+        if !isImage {
+            do {
+                let inboxItem = try await activeClient.ingestStagedInboxFile(
+                    stagedPath: url.path,
+                    suggestedFilename: url.lastPathComponent
+                )
+                if isSystemInboxCopy {
+                    try? FileManager.default.removeItem(at: url)
+                }
+                lastInboxIngestionDate = Date()
+                lastOpenURLRoutingOutcome = .routedToInbox(
+                    filename: inboxItem.filename,
+                    relativePath: inboxItem.relativePath
+                )
+                CubbyLog.ui.info(
+                    "Routed incoming non-image URL directly to Cubby Inbox path=\(inboxItem.relativePath, privacy: .private)"
+                )
+                await refreshAllOpenStores()
+            } catch {
+                CubbyLog.ui.error(
+                    "Failed routing incoming non-image URL to Inbox: \(error.localizedDescription, privacy: .public)"
+                )
+            }
+            return
+        }
+
+        do {
+            let stagedFile = try await CubbyBlockingExecutor.run {
+                try IncomingFileClassifier.stageIncomingFileCopy(from: url)
+            }
+            if isSystemInboxCopy {
+                try? FileManager.default.removeItem(at: url)
+            }
+
+            let recent = await loadRecentPhotoActivitiesForImport()
+            let stickyId = stickyActivityIdForToday()
+
+            if var existing = pendingIncomingPhotoBatch {
+                existing.files.append(stagedFile)
+                pendingIncomingPhotoBatch = existing
+            } else {
+                pendingIncomingPhotoBatch = IncomingPhotoRoutingBatch(
+                    files: [stagedFile],
+                    destination: .classroomPhotos(activityId: stickyId),
+                    recentActivities: recent,
+                    stickyTodayActivityId: stickyId
+                )
+            }
+        } catch {
+            CubbyLog.ui.error(
+                "Failed staging incoming image URL: \(error.localizedDescription, privacy: .public)"
+            )
+        }
+    }
+
+    public func selectIncomingPhotoDestination(_ destination: IncomingPhotoDestination) {
+        guard var batch = pendingIncomingPhotoBatch else { return }
+        batch.destination = destination
+        pendingIncomingPhotoBatch = batch
+    }
+
+    public func confirmIncomingPhotoRouting() async throws {
+        guard let batch = pendingIncomingPhotoBatch, let activeClient = client else { return }
+        defer {
+            IncomingFileClassifier.cleanupStagedFiles(batch.files)
+            pendingIncomingPhotoBatch = nil
+        }
+
+        switch batch.destination {
+        case .classroomPhotos(let requestedActivityId):
+            let result = try await importClassroomPhotosFilesWithFallback(
+                fileURLs: batch.files.map(\.stagedURL),
+                requestedActivityId: requestedActivityId
+            )
+            lastOpenURLRoutingOutcome = .routedToClassroomPhotos(
+                activityId: result.resolvedActivityId,
+                photoIds: result.photos.map(\.id),
+                didFallbackToUnassigned: result.didFallbackToUnassigned
+            )
+            await refreshAllOpenStores()
+
+        case .inbox:
+            var lastIngested: MobileInboxItem?
+            for file in batch.files {
+                let item = try await activeClient.ingestStagedInboxFile(
+                    stagedPath: file.stagedURL.path,
+                    suggestedFilename: file.originalFilename
+                )
+                lastIngested = item
+            }
+            lastInboxIngestionDate = Date()
+            if let lastIngested {
+                lastOpenURLRoutingOutcome = .routedToInbox(
+                    filename: lastIngested.filename,
+                    relativePath: lastIngested.relativePath
+                )
+            }
+            await refreshAllOpenStores()
+        }
+    }
+
+    public func cancelIncomingPhotoRouting() {
+        guard let batch = pendingIncomingPhotoBatch else { return }
+        IncomingFileClassifier.cleanupStagedFiles(batch.files)
+        pendingIncomingPhotoBatch = nil
+    }
+
+    func importClassroomPhotosFilesWithFallback(
+        fileURLs: [URL],
+        requestedActivityId: String?
+    ) async throws -> (photos: [MobileClassroomPhoto], resolvedActivityId: String?, didFallbackToUnassigned: Bool) {
+        guard !fileURLs.isEmpty else {
+            return ([], requestedActivityId, false)
+        }
+
+        do {
+            let photos: [MobileClassroomPhoto]
+            if let classPhotosStore {
+                photos = try await classPhotosStore.importStagedPhotoFiles(
+                    activityId: requestedActivityId,
+                    fileURLs: fileURLs
+                )
+            } else if let client {
+                let inputs = fileURLs.map { ImportMobileClassroomPhotoInput(sourcePath: $0.path, capturedAt: nil) }
+                photos = try await client.importClassroomPhotos(activityId: requestedActivityId, files: inputs)
+                recordLastUsedPhotoActivity(activityId: requestedActivityId)
+                onQueueLocalCoreMLAnalysis?(requestedActivityId, photos.map(\.id))
+            } else {
+                photos = []
+            }
+            return (photos, requestedActivityId, false)
+        } catch let ffiError as CubbyFfiError {
+            if case .NotFound = ffiError, requestedActivityId != nil {
+                CubbyLog.ui.warning("Requested Activity not found during photo import; falling back to Unassigned")
+                let photos: [MobileClassroomPhoto]
+                if let classPhotosStore {
+                    photos = try await classPhotosStore.importStagedPhotoFiles(
+                        activityId: nil,
+                        fileURLs: fileURLs
+                    )
+                } else if let client {
+                    let inputs = fileURLs.map { ImportMobileClassroomPhotoInput(sourcePath: $0.path, capturedAt: nil) }
+                    photos = try await client.importClassroomPhotos(activityId: nil, files: inputs)
+                    onQueueLocalCoreMLAnalysis?(nil, photos.map(\.id))
+                } else {
+                    photos = []
+                }
+                return (photos, nil, true)
+            }
+            throw ffiError
         }
     }
 }
