@@ -123,3 +123,34 @@ public typealias UpdateMobileObservationInput = CubbyCoreFFI.UpdateMobileObserva
 
 extension MobileObservation: Identifiable {}
 extension MobileUnsortedNote: Identifiable {}
+
+// Classroom Hub Phase 3 Photo Coverage FFI value types (`ADR-0016`, Ticket 04).
+public typealias ClassPhotosView = CubbyCoreFFI.ClassPhotosView
+public typealias CreateMobilePhotoActivityInput = CubbyCoreFFI.CreateMobilePhotoActivityInput
+public typealias CreateMobileSemesterInput = CubbyCoreFFI.CreateMobileSemesterInput
+public typealias ImportMobileClassroomPhotoBytesInput = CubbyCoreFFI.ImportMobileClassroomPhotoBytesInput
+public typealias ImportMobileClassroomPhotoInput = CubbyCoreFFI.ImportMobileClassroomPhotoInput
+public typealias MobileActivityCategory = CubbyCoreFFI.MobileActivityCategory
+public typealias MobileActivityRosterStudent = CubbyCoreFFI.MobileActivityRosterStudent
+public typealias MobileClassroomPhoto = CubbyCoreFFI.MobileClassroomPhoto
+public typealias MobileDeselectPhotoForReportResult = CubbyCoreFFI.MobileDeselectPhotoForReportResult
+public typealias MobileMoveClassroomPhotosResult = CubbyCoreFFI.MobileMoveClassroomPhotosResult
+public typealias MobilePhotoActivityRef = CubbyCoreFFI.MobilePhotoActivityRef
+public typealias MobilePhotoActivitySummary = CubbyCoreFFI.MobilePhotoActivitySummary
+public typealias MobilePhotoReportStatus = CubbyCoreFFI.MobilePhotoReportStatus
+public typealias MobilePhotoTag = CubbyCoreFFI.MobilePhotoTag
+public typealias MobilePhotoTagSource = CubbyCoreFFI.MobilePhotoTagSource
+public typealias MobileSelectPhotoForReportOutcome = CubbyCoreFFI.MobileSelectPhotoForReportOutcome
+public typealias MobileSemester = CubbyCoreFFI.MobileSemester
+public typealias MobileStudentPhotoSummary = CubbyCoreFFI.MobileStudentPhotoSummary
+public typealias MobileSyncTagCountsResult = CubbyCoreFFI.MobileSyncTagCountsResult
+public typealias PhotoActivityDetailView = CubbyCoreFFI.PhotoActivityDetailView
+public typealias UpdateMobilePhotoActivityInput = CubbyCoreFFI.UpdateMobilePhotoActivityInput
+
+extension MobileSemester: Identifiable {}
+extension MobilePhotoActivitySummary: Identifiable {}
+extension MobilePhotoActivityRef: Identifiable {}
+extension MobileClassroomPhoto: Identifiable {}
+extension MobileActivityRosterStudent: Identifiable {
+    public var id: String { studentId }
+}

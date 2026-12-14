@@ -421,6 +421,157 @@ public struct CubbyClient: Sendable {
         try await engine.dismissUnsortedNote(noteId: noteId)
     }
 
+    // MARK: - Classroom Photo Coverage (`Class → Photos`, Phase 3 Ticket 04)
+
+    public func classPhotos(
+        classId: String? = nil,
+        semesterId: String? = nil,
+        todayOverride: String? = nil
+    ) async throws -> ClassPhotosView {
+        try await engine.getClassPhotos(
+            classId: classId,
+            semesterId: semesterId,
+            todayOverride: todayOverride
+        )
+    }
+
+    public func createSemester(_ input: CreateMobileSemesterInput) async throws -> MobileSemester {
+        try await engine.createSemester(input: input)
+    }
+
+    public func photoActivityDetail(activityId: String) async throws -> PhotoActivityDetailView {
+        try await engine.getPhotoActivityDetail(activityId: activityId)
+    }
+
+    public func createPhotoActivity(
+        _ input: CreateMobilePhotoActivityInput
+    ) async throws -> MobilePhotoActivitySummary {
+        try await engine.createPhotoActivity(input: input)
+    }
+
+    public func updatePhotoActivity(
+        _ input: UpdateMobilePhotoActivityInput
+    ) async throws -> MobilePhotoActivitySummary {
+        try await engine.updatePhotoActivity(input: input)
+    }
+
+    public func setPhotoActivityCover(
+        activityId: String,
+        fromPhotoId photoId: String
+    ) async throws -> MobilePhotoActivitySummary {
+        try await engine.setPhotoActivityCoverFromPhoto(
+            activityId: activityId,
+            photoId: photoId
+        )
+    }
+
+    public func setPhotoActivityCover(
+        activityId: String,
+        fromFilePath sourcePath: String
+    ) async throws -> MobilePhotoActivitySummary {
+        try await engine.setPhotoActivityCoverFromFile(
+            activityId: activityId,
+            sourcePath: sourcePath
+        )
+    }
+
+    public func setPhotoActivityCover(
+        activityId: String,
+        filename: String,
+        bytes: Data
+    ) async throws -> MobilePhotoActivitySummary {
+        try await engine.setPhotoActivityCoverFromBytes(
+            activityId: activityId,
+            filename: filename,
+            bytes: bytes
+        )
+    }
+
+    public func clearPhotoActivityCover(
+        activityId: String
+    ) async throws -> MobilePhotoActivitySummary {
+        try await engine.clearPhotoActivityCover(activityId: activityId)
+    }
+
+    public func importClassroomPhotos(
+        activityId: String?,
+        files: [ImportMobileClassroomPhotoInput]
+    ) async throws -> [MobileClassroomPhoto] {
+        try await engine.importClassroomPhotosFromFiles(activityId: activityId, items: files)
+    }
+
+    public func importClassroomPhotos(
+        activityId: String?,
+        bytes: [ImportMobileClassroomPhotoBytesInput]
+    ) async throws -> [MobileClassroomPhoto] {
+        try await engine.importClassroomPhotosFromBytes(activityId: activityId, items: bytes)
+    }
+
+    public func unassignedClassroomPhotos() async throws -> [MobileClassroomPhoto] {
+        try await engine.getUnassignedClassroomPhotos()
+    }
+
+    public func moveClassroomPhotos(
+        photoIds: [String],
+        toActivityId destinationActivityId: String?
+    ) async throws -> MobileMoveClassroomPhotosResult {
+        try await engine.moveClassroomPhotos(
+            photoIds: photoIds,
+            destinationActivityId: destinationActivityId
+        )
+    }
+
+    public func deleteClassroomPhotos(photoIds: [String]) async throws -> UInt32 {
+        try await engine.deleteClassroomPhotos(photoIds: photoIds)
+    }
+
+    public func setActivityStudentPhotoCount(
+        activityId: String,
+        studentId: String,
+        photoCount: UInt32
+    ) async throws -> PhotoActivityDetailView {
+        try await engine.setActivityStudentPhotoCount(
+            activityId: activityId,
+            studentId: studentId,
+            photoCount: photoCount
+        )
+    }
+
+    public func syncActivityTagCounts(activityId: String) async throws -> MobileSyncTagCountsResult {
+        try await engine.syncActivityTagCounts(activityId: activityId)
+    }
+
+    public func setClassroomPhotoTag(
+        photoId: String,
+        studentId: String,
+        tagged: Bool
+    ) async throws -> MobileClassroomPhoto {
+        try await engine.setClassroomPhotoTag(
+            photoId: photoId,
+            studentId: studentId,
+            tagged: tagged
+        )
+    }
+
+    public func selectPhotoForReport(
+        studentId: String,
+        photoId: String,
+        confirmFourthPhoto: Bool = false
+    ) async throws -> MobileSelectPhotoForReportOutcome {
+        try await engine.selectPhotoForReport(
+            studentId: studentId,
+            photoId: photoId,
+            confirmFourthPhoto: confirmFourthPhoto
+        )
+    }
+
+    public func deselectPhotoForReport(
+        studentId: String,
+        photoId: String
+    ) async throws -> MobileDeselectPhotoForReportResult {
+        try await engine.deselectPhotoForReport(studentId: studentId, photoId: photoId)
+    }
+
     // MARK: - Embedded MCP (`McpMode::EmbeddedMobile`)
 
     public func mcpListToolsJSON() async throws -> String {

@@ -19,16 +19,17 @@ use cubby_core::vault::{
 };
 
 use crate::error::CubbyFfiError;
+use crate::photo_coverage::{build_student_photo_summary, MobileStudentPhotoSummary};
 
 const STARTER_AVATAR_COLORS: &[&str] = &[
     "blue", "emerald", "amber", "rose", "violet", "teal", "orange", "sky",
 ];
 
-fn u32_saturating(val: usize) -> u32 {
+pub(crate) fn u32_saturating(val: usize) -> u32 {
     u32::try_from(val).unwrap_or(u32::MAX)
 }
 
-fn parse_or_today_date(date_override: Option<&str>) -> Result<NaiveDate, CubbyFfiError> {
+pub(crate) fn parse_or_today_date(date_override: Option<&str>) -> Result<NaiveDate, CubbyFfiError> {
     match date_override.map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => NaiveDate::parse_from_str(raw, "%Y-%m-%d").map_err(|_| {
             CubbyFfiError::Validation {
@@ -39,7 +40,7 @@ fn parse_or_today_date(date_override: Option<&str>) -> Result<NaiveDate, CubbyFf
     }
 }
 
-fn resolve_student_avatar_local_path(vault: &Vault, student: &Student) -> Option<String> {
+pub(crate) fn resolve_student_avatar_local_path(vault: &Vault, student: &Student) -> Option<String> {
     let rel = student.avatar_relative_path.as_deref()?;
     vault
         .resolve_classroom_avatar_path(rel)
@@ -210,6 +211,7 @@ pub struct StudentTimelineView {
     pub observations: Vec<MobileObservation>,
     pub monthly_reports: Vec<MobileMonthlyReport>,
     pub domains: Vec<MobileLearningDomain>,
+    pub photo_summary: MobileStudentPhotoSummary,
 }
 
 // ---------------------------------------------------------------------------
@@ -486,7 +488,7 @@ fn map_domain(domain: LearningDomain) -> MobileLearningDomain {
     }
 }
 
-fn map_class_summary(vault: &Vault, class: Class) -> Result<MobileClassSummary, CubbyFfiError> {
+pub(crate) fn map_class_summary(vault: &Vault, class: Class) -> Result<MobileClassSummary, CubbyFfiError> {
     let active_students = vault.list_students(&class.id, false)?;
     Ok(MobileClassSummary {
         id: class.id,
@@ -853,6 +855,8 @@ pub fn build_student_timeline_view(
         &qc_students,
     );
 
+    let photo_summary = build_student_photo_summary(vault, &student, today_date)?;
+
     let student_summary = MobileStudentSummary {
         id: student.id.clone(),
         class_id: student.class_id.clone(),
@@ -890,6 +894,7 @@ pub fn build_student_timeline_view(
         observations,
         monthly_reports,
         domains,
+        photo_summary,
     })
 }
 

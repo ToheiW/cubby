@@ -56,9 +56,10 @@ public nonisolated enum PlanSegment: String, CaseIterable, Identifiable, Hashabl
     }
 }
 
-/// Top segmented control options inside the **Class** tab (`Notes` | `Roster`).
+/// Top segmented control options inside the **Class** tab (`Notes` | `Photos` | `Roster`).
 public nonisolated enum ClassSegment: String, CaseIterable, Identifiable, Hashable, Sendable {
     case notes
+    case photos
     case roster
 
     public var id: String { rawValue }
@@ -66,7 +67,30 @@ public nonisolated enum ClassSegment: String, CaseIterable, Identifiable, Hashab
     public var title: String {
         switch self {
         case .notes: "Notes"
+        case .photos: "Photos"
         case .roster: "Roster"
+        }
+    }
+}
+
+public extension MobileActivityCategory {
+    nonisolated static var allOrdered: [MobileActivityCategory] {
+        [.english, .ib, .art]
+    }
+
+    nonisolated var label: String {
+        switch self {
+        case .english: "English"
+        case .ib: "IB"
+        case .art: "Art"
+        }
+    }
+
+    nonisolated var colorToken: String {
+        switch self {
+        case .english: "blue"
+        case .ib: "violet"
+        case .art: "amber"
         }
     }
 }
@@ -155,6 +179,14 @@ public enum CubbyTheme {
         Color(uiColor: .secondarySystemGroupedBackground)
         #else
         Color(nsColor: .controlBackgroundColor)
+        #endif
+    }
+
+    public static var tertiaryGroupedBackground: Color {
+        #if canImport(UIKit)
+        Color(uiColor: .tertiarySystemGroupedBackground)
+        #else
+        Color.secondary.opacity(0.12)
         #endif
     }
 

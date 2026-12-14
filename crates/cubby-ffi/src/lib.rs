@@ -6,6 +6,7 @@ pub mod engine;
 pub mod error;
 pub mod models;
 mod mutations;
+pub mod photo_coverage;
 pub mod printing;
 mod read_models;
 pub mod sync_client;
@@ -23,6 +24,7 @@ pub use classroom::*;
 pub use engine::CubbyMobileEngine;
 pub use error::CubbyFfiError;
 pub use models::*;
+pub use photo_coverage::*;
 pub use printing::*;
 pub use sync_client::{PeerSyncClient, SyncCancellationToken, SyncProgressCallback};
 

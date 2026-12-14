@@ -42,6 +42,7 @@ public final class CubbyAppEnvironment {
     public private(set) var timetableStore: TimetableStore?
     public private(set) var prepStore: PrepStore?
     public private(set) var classStore: ClassStore?
+    public private(set) var classPhotosStore: ClassPhotosStore?
     public private(set) var libraryStore: LibraryStore?
     public private(set) var calendarStore: CalendarStore?
 
@@ -358,6 +359,10 @@ public final class CubbyAppEnvironment {
                 if self.isResettingVault || self.client == nil || Task.isCancelled { break }
                 if let classroom = self.classStore {
                     await classroom.refresh()
+                }
+                if self.isResettingVault || self.client == nil || Task.isCancelled { break }
+                if let classPhotos = self.classPhotosStore {
+                    await classPhotos.refresh()
                 }
                 if self.isResettingVault || self.client == nil || Task.isCancelled { break }
                 if let library = self.libraryStore {
@@ -709,6 +714,14 @@ public final class CubbyAppEnvironment {
         }
         classStore = classroom
 
+        let classPhotos = ClassPhotosStore(
+            client: activeClient,
+            todayOverride: todayOverride
+        ) { [weak self] in
+            self?.scheduleLiveRefresh()
+        }
+        classPhotosStore = classPhotos
+
         let library = LibraryStore(
             client: activeClient,
             defaultTodayOverride: todayOverride
@@ -733,6 +746,7 @@ public final class CubbyAppEnvironment {
         timetableStore?.attachClient(freshClient)
         prepStore?.attachClient(freshClient)
         classStore?.attachClient(freshClient)
+        classPhotosStore?.attachClient(freshClient)
         libraryStore?.attachClient(freshClient)
         calendarStore?.attachClient(freshClient)
         geminiStore = makeGeminiStore(with: freshClient)
