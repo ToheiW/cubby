@@ -2699,3 +2699,315 @@ fn classroom_hub_two_vault_blob_sync_tamper_rejection_and_trash_vs_permanent_unl
     assert!(mac.missing_blob_entries().unwrap().is_empty());
     assert!(ios.missing_blob_entries().unwrap().is_empty());
 }
+
+#[test]
+fn fieldnotes_domain_ops_converge_across_two_vaults_with_markdown_merges_and_domain_canonicalization() {
+    use crate::vault::{
+        CollationGroupType, CreateClassInput, CreateCollationGroupInput,
+        CreateLearningDomainInput, CreateMonthlyReportInput, CreateObservationInput,
+        CreateReportSectionInput, CreateSemesterInput, CreateStudentInput,
+        MonthlyReportStatus, QuickCaptureInput, QuickCaptureOutcome, TriageObservationDraft,
+        UnsortedNoteSource, UpdateMonthlyReportInput, UpdateObservationInput,
+    };
+
+    let dir = TempDir::new().expect("temp dir");
+    let mac_root = dir.path().join("MacVault");
+    let ios_root = dir.path().join("IosVault");
+
+    let mac_trash = Arc::new(FakeTrashAdapter::default());
+    let mut mac = Vault::create(&mac_root)
+        .expect("create mac vault")
+        .with_trash_adapter(mac_trash);
+
+    // 1. Seed roster, avatar, semester, report section, quick-capture, triage, report & collation on Mac
+    let class = mac
+        .create_class(CreateClassInput {
+            name: "K2 Bears".to_string(),
+            academic_year: Some("2026-2027".to_string()),
+            coverage_radar_target: Some(2),
+        })
+        .expect("create class");
+    let mia = mac
+        .create_student(CreateStudentInput {
+            class_id: class.id.clone(),
+            full_name: "Mia Chen".to_string(),
+            short_name: "Mia".to_string(),
+            aliases: vec!["Mimi".to_string()],
+            pronouns: Some("she/her".to_string()),
+            avatar_color: Some("emerald".to_string()),
+            face_consent: Some(false),
+        })
+        .expect("create Mia");
+    let mia = mac
+        .set_student_avatar_from_bytes(&mia.id, "mia.png", b"mia-avatar-bytes")
+        .expect("set avatar");
+    let sem = mac
+        .create_semester(CreateSemesterInput {
+            name: "2026-27 Fall".to_string(),
+            start_date: Some("2026-09-01".to_string()),
+            end_date: Some("2027-01-20".to_string()),
+        })
+        .expect("create semester");
+
+    let social = mac
+        .list_learning_domains()
+        .expect("domains")
+        .into_iter()
+        .find(|d| d.name == "Social")
+        .expect("Social domain");
+    let section = mac
+        .create_report_section(CreateReportSectionInput {
+            class_id: class.id.clone(),
+            name: "Social Skills".to_string(),
+            sort_order: Some(0),
+            domain_ids: vec![social.id.clone()],
+        })
+        .expect("create report section");
+
+    let obs = match mac
+        .capture_quick_note(QuickCaptureInput {
+            class_id: class.id.clone(),
+            raw_text: "@Mimi \"I helped Leo find his puzzle piece!\" #social".to_string(),
+            source: UnsortedNoteSource::QuickCapture,
+            is_quote: true,
+            is_milestone: true,
+            starred: true,
+            context_text: Some("Morning center".to_string()),
+            observed_at: Some("2026-10-05T09:00:00Z".to_string()),
+        })
+        .expect("quick capture")
+    {
+        QuickCaptureOutcome::CreatedObservation { observation, .. } => observation,
+        other => panic!("expected CreatedObservation, got {other:?}"),
+    };
+
+    let pending = match mac
+        .capture_quick_note(QuickCaptureInput {
+            class_id: class.id.clone(),
+            raw_text: "Unattributed circle time note".to_string(),
+            source: UnsortedNoteSource::ManualPaste,
+            observed_at: Some("2026-10-06T09:00:00Z".to_string()),
+            ..Default::default()
+        })
+        .expect("capture unsorted")
+    {
+        QuickCaptureOutcome::CreatedUnsortedNote { unsorted_note, .. } => unsorted_note,
+        other => panic!("expected CreatedUnsortedNote, got {other:?}"),
+    };
+    let triaged = mac
+        .triage_unsorted_note(
+            &pending.id,
+            vec![TriageObservationDraft {
+                raw_text: "Mia led the morning greeting song.".to_string(),
+                student_ids: vec![mia.id.clone()],
+                domain_ids: vec![social.id.clone()],
+                observed_at: Some("2026-10-06T09:15:00Z".to_string()),
+                ..Default::default()
+            }],
+        )
+        .expect("triage unsorted note");
+    assert_eq!(triaged.len(), 1);
+
+    let report = mac
+        .create_monthly_report(CreateMonthlyReportInput {
+            class_id: class.id.clone(),
+            student_id: mia.id.clone(),
+            period_start: "2026-10-01".to_string(),
+            period_end: "2026-10-30".to_string(),
+            period_label: Some("October 2026".to_string()),
+            status: Some(MonthlyReportStatus::Draft),
+            draft_text: Some("Initial October narrative.".to_string()),
+            teacher_edited: Some(true),
+            used_observation_ids: vec![obs.id.clone(), triaged[0].id.clone()],
+        })
+        .expect("create monthly report");
+    let group = mac
+        .create_collation_group(CreateCollationGroupInput {
+            monthly_report_id: report.id.clone(),
+            group_type: CollationGroupType::Progression,
+            summary_text: Some("Growing leadership in morning routines.".to_string()),
+            teacher_edited: Some(false),
+            observation_ids: vec![obs.id.clone(), triaged[0].id.clone()],
+        })
+        .expect("create collation group");
+    mac.set_collation_observation_override(&report.id, &triaged[0].id, true)
+        .expect("set unfold override");
+
+    // 2. Bootstrap iPhone from MacBook and verify full state & avatar blob converged
+    let snap_db_path = dir.path().join("bootstrap.db");
+    let bootstrap_snap = mac
+        .create_bootstrap_snapshot(&snap_db_path)
+        .expect("bootstrap snapshot");
+    let ios_trash = Arc::new(SoftDeleteTrashAdapter::for_vault(&ios_root));
+    let mut ios = install_bootstrap_snapshot_with_trash(
+        &ios_root,
+        &snap_db_path,
+        &bootstrap_snap.source_device_id,
+        "MacBook",
+        bootstrap_snap.outbox_seq,
+        ios_trash,
+    )
+    .expect("install bootstrap");
+    let sync0 = sync_pair(&mut mac, &mut ios);
+    assert_eq!(sync0.blobs_copied_to_ios, 1);
+    assert!(ios.missing_blob_entries().unwrap().is_empty());
+    assert_eq!(
+        fs::read(ios_root.join(mia.avatar_relative_path.as_ref().unwrap())).unwrap(),
+        b"mia-avatar-bytes"
+    );
+    assert_eq!(ios.get_semester(&sem.id).expect("ios sem").name, "2026-27 Fall");
+    assert_eq!(
+        ios.list_collation_groups(&report.id)
+            .expect("ios groups")
+            .len(),
+        1
+    );
+    assert_eq!(
+        ios.list_collation_observation_overrides(&report.id)
+            .expect("ios overrides"),
+        vec![triaged[0].id.clone()]
+    );
+    assert_eq!(
+        ios.list_used_quote_observation_ids(&mia.id, None)
+            .expect("ios used quotes"),
+        vec![obs.id.clone()]
+    );
+    assert_eq!(
+        ios.suggest_next_report_period_start(&mia.id)
+            .expect("ios next start"),
+        Some("2026-10-31".to_string())
+    );
+    let ios_radar = ios
+        .get_class_coverage_radar(&class.id, "2026-10-01", "2026-10-31", false)
+        .expect("ios radar");
+    assert_eq!(ios_radar.students[0].observation_count, 2);
+    assert!(!ios_radar.students[0].below_target);
+
+    // 3. Concurrent offline edits on Mac & iPhone:
+    //    - Observation raw_text Markdown merge
+    //    - MonthlyReport draft_text Markdown merge
+    //    - Offline duplicate LearningDomain ("Fine Motor" vs "fine motor") canonicalization
+    mac.update_observation(UpdateObservationInput {
+        id: obs.id.clone(),
+        raw_text: Some("Mac edit: Mia helped Leo find the puzzle piece.".to_string()),
+        ..Default::default()
+    })
+    .expect("mac update obs");
+    ios.update_observation(UpdateObservationInput {
+        id: obs.id.clone(),
+        raw_text: Some("iPhone edit: Mia shared the puzzle tray with Leo.".to_string()),
+        ..Default::default()
+    })
+    .expect("ios update obs");
+
+    mac.update_monthly_report(UpdateMonthlyReportInput {
+        id: report.id.clone(),
+        draft_text: Some("Mac narrative: Mia thrives in collaborative play.".to_string()),
+        ..Default::default()
+    })
+    .expect("mac update report");
+    ios.update_monthly_report(UpdateMonthlyReportInput {
+        id: report.id.clone(),
+        draft_text: Some("iPhone narrative: Mia leads circle time confidently.".to_string()),
+        ..Default::default()
+    })
+    .expect("ios update report");
+
+    let mac_fm = mac
+        .create_learning_domain(CreateLearningDomainInput {
+            name: "Fine Motor".to_string(),
+            color_token: Some("teal".to_string()),
+        })
+        .expect("mac create Fine Motor");
+    let ios_fm = ios
+        .create_learning_domain(CreateLearningDomainInput {
+            name: "fine motor".to_string(),
+            color_token: Some("cyan".to_string()),
+        })
+        .expect("ios create fine motor");
+    let expected_winner_id = if mac_fm.id < ios_fm.id {
+        mac_fm.id.clone()
+    } else {
+        ios_fm.id.clone()
+    };
+
+    let mac_fm_obs = mac
+        .create_observation(CreateObservationInput {
+            class_id: class.id.clone(),
+            raw_text: "Used tweezers cleanly.".to_string(),
+            student_ids: vec![mia.id.clone()],
+            domain_ids: vec![mac_fm.id.clone()],
+            observed_at: Some("2026-10-20T09:00:00Z".to_string()),
+            ..Default::default()
+        })
+        .expect("mac fm obs");
+    let ios_fm_obs = ios
+        .create_observation(CreateObservationInput {
+            class_id: class.id.clone(),
+            raw_text: "Cut paper along curved lines.".to_string(),
+            student_ids: vec![mia.id.clone()],
+            domain_ids: vec![ios_fm.id.clone()],
+            observed_at: Some("2026-10-21T09:00:00Z".to_string()),
+            ..Default::default()
+        })
+        .expect("ios fm obs");
+    ios.set_report_section_domains(&section.id, &[social.id.clone(), ios_fm.id.clone()])
+        .expect("ios map section to ios_fm");
+
+    // Bidirectional sync + follow-up pass to confirm zero echo loops
+    let _ = sync_pair(&mut mac, &mut ios);
+    let settle = sync_pair(&mut mac, &mut ios);
+    assert_eq!(settle.mac_ops_sent, 0, "expected converged Mac outbox");
+    assert_eq!(settle.ios_ops_sent, 0, "expected converged iPhone outbox");
+
+    // Verify Markdown conflict merges converged identically on both peers
+    let mac_obs = mac.get_observation(&obs.id).expect("mac obs");
+    let ios_obs = ios.get_observation(&obs.id).expect("ios obs");
+    assert_eq!(mac_obs.raw_text, ios_obs.raw_text);
+    assert!(mac_obs.raw_text.contains("--- Sync Conflict ("));
+    assert!(mac_obs.raw_text.contains("Mac edit:"));
+    assert!(mac_obs.raw_text.contains("iPhone edit:"));
+
+    let mac_rep = mac.get_monthly_report(&report.id).expect("mac report");
+    let ios_rep = ios.get_monthly_report(&report.id).expect("ios report");
+    assert_eq!(mac_rep.draft_text, ios_rep.draft_text);
+    assert!(mac_rep.draft_text.contains("--- Sync Conflict ("));
+    assert!(mac_rep.draft_text.contains("Mac narrative:"));
+    assert!(mac_rep.draft_text.contains("iPhone narrative:"));
+
+    // Verify duplicate learning domain canonicalized to smallest UUID and remapped all links
+    let mac_domains = mac.list_learning_domains().expect("mac domains");
+    let ios_domains = ios.list_learning_domains().expect("ios domains");
+    assert_eq!(mac_domains.len(), 7, "6 starters + 1 canonical Fine Motor");
+    assert_eq!(ios_domains.len(), 7, "6 starters + 1 canonical Fine Motor");
+    assert_eq!(
+        mac.get_observation(&mac_fm_obs.id).unwrap().domain_ids,
+        vec![expected_winner_id.clone()]
+    );
+    assert_eq!(
+        mac.get_observation(&ios_fm_obs.id).unwrap().domain_ids,
+        vec![expected_winner_id.clone()]
+    );
+    assert_eq!(
+        ios.get_observation(&mac_fm_obs.id).unwrap().domain_ids,
+        vec![expected_winner_id.clone()]
+    );
+    assert_eq!(
+        ios.get_observation(&ios_fm_obs.id).unwrap().domain_ids,
+        vec![expected_winner_id.clone()]
+    );
+    assert!(mac
+        .get_report_section(&section.id)
+        .unwrap()
+        .domain_ids
+        .contains(&expected_winner_id));
+    assert!(ios
+        .get_report_section(&section.id)
+        .unwrap()
+        .domain_ids
+        .contains(&expected_winner_id));
+    assert_eq!(
+        mac.get_collation_group(&group.id).unwrap().observation_ids,
+        ios.get_collation_group(&group.id).unwrap().observation_ids
+    );
+}

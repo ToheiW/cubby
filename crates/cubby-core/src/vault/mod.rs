@@ -3,7 +3,9 @@ mod assets;
 mod bundle;
 mod calendar;
 mod classroom_media;
+mod classroom_roster;
 pub mod config;
+mod fieldnotes;
 mod inbox;
 mod invariants;
 mod lessons;
@@ -49,6 +51,21 @@ pub use assets::{
 pub use bundle::{BundleExportResult, BundleSizeEstimate, MissingAssetWarning};
 pub use classroom_media::{
     ClassroomMediaDeleteSummary, ClassroomMediaTarget, ManagedClassroomMedia,
+};
+pub use classroom_roster::{
+    Class, CreateClassInput, CreateSemesterInput, CreateStudentInput, Semester, Student,
+    UpdateClassInput, UpdateSemesterInput, UpdateStudentInput, DEFAULT_COVERAGE_RADAR_TARGET,
+    DEFAULT_STUDENT_AVATAR_COLOR,
+};
+pub use fieldnotes::{
+    ClassCoverageRadar, CollationGroup, CollationGroupType, CreateCollationGroupInput,
+    CreateLearningDomainInput, CreateMonthlyReportInput, CreateObservationInput,
+    CreateReportSectionInput, CreateUnsortedNoteInput, LearningDomain, ListMonthlyReportsFilter,
+    ListObservationsFilter, MonthlyReport, MonthlyReportStatus, Observation, QuickCaptureInput,
+    QuickCaptureOutcome, ReportSection, StudentCoverageEntry, TriageObservationDraft, UnsortedNote,
+    UnsortedNoteSource, UpdateCollationGroupInput, UpdateLearningDomainInput,
+    UpdateMonthlyReportInput, UpdateObservationInput, UpdateReportSectionInput,
+    UpdateUnsortedNoteInput, DEFAULT_LEARNING_DOMAIN_COLOR,
 };
 pub use calendar::{
     CalendarEvent, CalendarRangeFilter, CalendarTodo, CreateCalendarEventInput,
