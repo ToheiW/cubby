@@ -147,6 +147,7 @@ PRINT_BUNDLE_ID="com.lessonvault.print"
 PRINT_BIN_NAME="cubby-print-app"
 PRINT_CLI_NAME="cubby-print"
 MCP_BIN_NAME="lesson-vault-mcp"
+FACE_WORKER_BIN_NAME="cubby-face-worker"
 
 # Check prerequisites upfront with actionable error messages.
 if ! command -v cargo >/dev/null 2>&1 && [[ -x "${HOME}/.cargo/bin/cargo" ]]; then
@@ -202,6 +203,8 @@ fi
 DEST="${APPLICATIONS_DIR}/${APP_NAME}.app"
 DEST_MACOS_DIR="${DEST}/Contents/MacOS"
 MCP_DEST="${DEST_MACOS_DIR}/${MCP_BIN_NAME}"
+FACE_WORKER_DEST="${DEST_MACOS_DIR}/${FACE_WORKER_BIN_NAME}"
+FACE_WORKER_SRC=""
 PRINT_DEST="${APPLICATIONS_DIR}/${PRINT_APP_NAME}.app"
 PRINT_DEST_BIN="${PRINT_DEST}/Contents/MacOS/${PRINT_BIN_NAME}"
 PRINT_ICON_SRC="${REPO_ROOT}/src-tauri/icons/icon.icns"
@@ -418,6 +421,13 @@ if [[ "$INSTALL_CUBBY" -eq 1 ]]; then
 
   echo "==> Verifying ${APP_NAME}.app Info.plist (local network & Bonjour metadata)..."
   validate_cubby_plist "${BUNDLE_SRC}/Contents/Info.plist"
+
+  echo "==> Building ${FACE_WORKER_BIN_NAME} (release Swift CoreML worker)..."
+  FACE_WORKER_SRC="$("${REPO_ROOT}/scripts/build-face-worker.sh" --release)"
+  if [[ ! -x "$FACE_WORKER_SRC" ]]; then
+    echo "error: expected face worker binary not found at ${FACE_WORKER_SRC}" >&2
+    exit 1
+  fi
 fi
 
 if [[ "$INSTALL_MCP" -eq 1 ]]; then
@@ -525,6 +535,8 @@ if [[ "$INSTALL_CUBBY" -eq 1 ]]; then
   echo "==> Installing ${APP_NAME}.app to ${DEST}..."
   run_install_cmd "$DEST" rm -rf "$DEST"
   run_install_cmd "$DEST" ditto "$BUNDLE_SRC" "$DEST"
+  echo "==> Installing ${FACE_WORKER_BIN_NAME} to ${FACE_WORKER_DEST}..."
+  run_install_cmd "$FACE_WORKER_DEST" install -m 755 "$FACE_WORKER_SRC" "$FACE_WORKER_DEST"
 fi
 
 if [[ "$INSTALL_MCP" -eq 1 ]]; then
@@ -533,8 +545,15 @@ if [[ "$INSTALL_MCP" -eq 1 ]]; then
 fi
 
 if [[ "$INSTALL_CUBBY" -eq 1 || "$INSTALL_MCP" -eq 1 ]]; then
+  SIGN_EXTRA_BINS=()
   if [[ -x "$MCP_DEST" ]]; then
-    sign_and_register_app "$APP_NAME" "$DEST" "$MCP_DEST"
+    SIGN_EXTRA_BINS+=("$MCP_DEST")
+  fi
+  if [[ -x "$FACE_WORKER_DEST" ]]; then
+    SIGN_EXTRA_BINS+=("$FACE_WORKER_DEST")
+  fi
+  if [[ "${#SIGN_EXTRA_BINS[@]}" -gt 0 ]]; then
+    sign_and_register_app "$APP_NAME" "$DEST" "${SIGN_EXTRA_BINS[@]}"
   else
     sign_and_register_app "$APP_NAME" "$DEST"
   fi
@@ -562,6 +581,14 @@ fi
 echo "==> Verifying installed binaries and CLI symlinks..."
 if [[ "$INSTALL_CUBBY" -eq 1 ]]; then
   validate_cubby_plist "${DEST}/Contents/Info.plist"
+  if [[ ! -x "$FACE_WORKER_DEST" ]]; then
+    echo "error: face worker verification failed at ${FACE_WORKER_DEST}" >&2
+    exit 1
+  fi
+  if [[ ! -d "${DEST}/Contents/Resources/Models/YuNet.mlpackage" || ! -d "${DEST}/Contents/Resources/Models/SFace.mlpackage" ]]; then
+    echo "error: CoreML model packages missing under ${DEST}/Contents/Resources/Models/" >&2
+    exit 1
+  fi
 fi
 if [[ "$INSTALL_MCP" -eq 1 ]]; then
   if [[ ! -L "$LOCAL_MCP_LINK" || ! -x "$LOCAL_MCP_LINK" ]]; then
