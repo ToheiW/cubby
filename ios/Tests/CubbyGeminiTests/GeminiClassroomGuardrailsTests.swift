@@ -20,6 +20,8 @@ struct GeminiClassroomGuardrailsTests {
             "list_unsorted_notes": "Checked Unsorted Notes",
             "list_monthly_reports": "Read Monthly Reports",
             "get_monthly_report": "Read Monthly Report",
+            "list_photo_activities": "Checked Photo Activities",
+            "get_semester_photo_report_summary": "Checked Photo Report Coverage",
             "create_observation": "Created Observation",
             "update_observation": "Updated Observation",
             "capture_unsorted_note": "Captured Unsorted Note",
@@ -38,8 +40,19 @@ struct GeminiClassroomGuardrailsTests {
             #expect(GeminiMCPHost.humanLabel(for: toolName) == expectedLabel)
         }
 
-        // Destructive Class/Student/Report deletions must never be exposed.
-        for forbidden in ["delete_class", "delete_student", "delete_learning_domain", "delete_report_section", "delete_monthly_report"] {
+        // Destructive Class/Student/Report deletions and Photo Coverage writes/deletes must never be exposed.
+        for forbidden in [
+            "delete_class",
+            "delete_student",
+            "delete_learning_domain",
+            "delete_report_section",
+            "delete_monthly_report",
+            "create_photo_activity",
+            "delete_photo_activity",
+            "import_classroom_photo",
+            "upsert_photo_tag",
+            "forget_student_face_data",
+        ] {
             #expect(catalog.descriptor(for: forbidden) == nil)
         }
 
@@ -111,6 +124,8 @@ struct GeminiClassroomGuardrailsTests {
             "list_unsorted_notes",
             "list_monthly_reports",
             "get_monthly_report",
+            "list_photo_activities",
+            "get_semester_photo_report_summary",
             "create_observation",
             "update_observation",
             "capture_unsorted_note",

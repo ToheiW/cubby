@@ -25,6 +25,8 @@ pub const CLASSROOM_TOOL_NAMES: &[&str] = &[
     "list_unsorted_notes",
     "list_monthly_reports",
     "get_monthly_report",
+    "list_photo_activities",
+    "get_semester_photo_report_summary",
     "create_observation",
     "update_observation",
     "capture_unsorted_note",
@@ -371,13 +373,16 @@ fn map_report_section(
 }
 
 pub fn tool_definitions() -> Vec<ToolDefinition> {
-    vec![
+    let mut defs = vec![
         get_classroom_roster_tool_definition(),
         get_coverage_radar_tool_definition(),
         list_observations_tool_definition(),
         list_unsorted_notes_tool_definition(),
         list_monthly_reports_tool_definition(),
         get_monthly_report_tool_definition(),
+    ];
+    defs.extend(crate::mcp::photo_coverage::tool_definitions());
+    defs.extend([
         create_observation_tool_definition(),
         update_observation_tool_definition(),
         capture_unsorted_note_tool_definition(),
@@ -386,10 +391,14 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         save_monthly_report_draft_tool_definition(),
         delete_observation_tool_definition(),
         dismiss_unsorted_note_tool_definition(),
-    ]
+    ]);
+    defs
 }
 
 pub fn call_tool(vault: &mut Vault, name: &str, arguments: Value) -> Option<ToolCallResult> {
+    if let Some(result) = crate::mcp::photo_coverage::call_tool(vault, name, arguments.clone()) {
+        return Some(result);
+    }
     match name {
         "get_classroom_roster" => Some(handle_get_classroom_roster(vault, arguments)),
         "get_coverage_radar" => Some(handle_get_coverage_radar(vault, arguments)),
@@ -413,7 +422,7 @@ pub fn call_tool(vault: &mut Vault, name: &str, arguments: Value) -> Option<Tool
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn resolve_target_class(
+pub(crate) fn resolve_target_class(
     vault: &Vault,
     requested_class_id: Option<&str>,
 ) -> Result<Class, ToolCallResult> {
