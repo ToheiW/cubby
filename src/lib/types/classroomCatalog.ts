@@ -165,3 +165,104 @@ export function isSafeAvatarRelativePath(relativePath: string | null | undefined
   }
   return segments.every((segment) => segment.length > 0 && segment !== '.' && segment !== '..');
 }
+
+/**
+ * Strictly validates that a Classroom Photo or Activity Cover relative path belongs to
+ * `classroom_photos/photos/` or `classroom_photos/covers/` and never points to
+ * `enrolments/`, `avatars/`, or path traversal segments.
+ */
+export function isSafeClassroomPhotoMediaPath(relativePath: string | null | undefined): boolean {
+  if (!relativePath) {
+    return false;
+  }
+  const normalized = relativePath.trim();
+  if (normalized.includes('\\') || normalized.includes('\0')) {
+    return false;
+  }
+  const segments = normalized.split('/');
+  if (!segments.every((segment) => segment.length > 0 && segment !== '.' && segment !== '..')) {
+    return false;
+  }
+  if (segments[0] !== 'classroom_photos') {
+    return false;
+  }
+  if (segments[1] === 'photos') {
+    return segments.length === 4;
+  }
+  if (segments[1] === 'covers') {
+    return segments.length === 5;
+  }
+  return false;
+}
+
+export interface ActivityCategoryOption {
+  id: 'english' | 'ib' | 'art';
+  label: string;
+  badgeClass: string;
+}
+
+export const ACTIVITY_CATEGORY_OPTIONS: readonly ActivityCategoryOption[] = [
+  {
+    id: 'english',
+    label: 'English',
+    badgeClass: 'bg-sky-50 text-sky-700 border-sky-200',
+  },
+  {
+    id: 'ib',
+    label: 'IB',
+    badgeClass: 'bg-violet-50 text-violet-700 border-violet-200',
+  },
+  {
+    id: 'art',
+    label: 'Art',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+  },
+] as const;
+
+export function getActivityCategoryOption(
+  category: 'english' | 'ib' | 'art' | null | undefined
+): ActivityCategoryOption | null {
+  if (!category) {
+    return null;
+  }
+  return ACTIVITY_CATEGORY_OPTIONS.find((opt) => opt.id === category) ?? null;
+}
+
+export interface SuggestedSemesterDefaults {
+  name: string;
+  startDate: string;
+  endDate: string;
+}
+
+/**
+ * Generates a calm, school-year-aligned default Semester name and optional date range
+ * from the current local date (e.g. `2026–27 Fall` for Aug–Jan, `2026–27 Spring` for Feb–Jul).
+ */
+export function suggestDefaultSemesterDefaults(now: Date = new Date()): SuggestedSemesterDefaults {
+  const year = now.getFullYear();
+  const month = now.getMonth() + 1; // 1..12
+  if (month >= 8) {
+    const nextShort = String((year + 1) % 100).padStart(2, '0');
+    return {
+      name: `${year}–${nextShort} Fall`,
+      startDate: `${year}-09-01`,
+      endDate: `${year + 1}-01-31`,
+    };
+  }
+  if (month === 1) {
+    const prevYear = year - 1;
+    const yearShort = String(year % 100).padStart(2, '0');
+    return {
+      name: `${prevYear}–${yearShort} Fall`,
+      startDate: `${prevYear}-09-01`,
+      endDate: `${year}-01-31`,
+    };
+  }
+  const prevYear = year - 1;
+  const yearShort = String(year % 100).padStart(2, '0');
+  return {
+    name: `${prevYear}–${yearShort} Spring`,
+    startDate: `${year}-02-01`,
+    endDate: `${year}-06-30`,
+  };
+}

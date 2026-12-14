@@ -4,6 +4,7 @@
 //! rejections/dismissals, and **Forget face data**.
 
 mod activities;
+mod export;
 mod face_gallery;
 mod photos;
 mod tags_and_reports;
@@ -15,9 +16,11 @@ use crate::vault::VaultError;
 
 pub use activities::{
     ActivityCoverageSummary, ActivityRosterEntry, CreatePhotoActivityInput,
-    DeletePhotoActivityResult, ListPhotoActivitiesFilter, PhotoActivity,
+    DeletePhotoActivityResult, ListPhotoActivitiesFilter, PhotoActivitiesOverview,
+    PhotoActivitiesOverviewInput, PhotoActivity, PhotoActivityDetail, PhotoActivitySummary,
     SemesterStudentCoverageEntry, SyncTagCountsResult, UpdatePhotoActivityInput,
 };
+pub use export::{CopyPhotosIntoFolderInput, CopyPhotosIntoFolderResult};
 pub(crate) use face_gallery::forget_student_face_data_in_tx;
 pub use face_gallery::{
     AddFaceDismissalInput, AddFaceRejectionInput, AddPhotoFaceReferenceInput, FaceDismissal,
@@ -25,7 +28,8 @@ pub use face_gallery::{
 };
 pub use photos::{
     ClassroomPhoto, DeleteClassroomPhotoResult, ImportClassroomPhotoBytesInput,
-    ImportClassroomPhotoInput, MoveClassroomPhotoResult,
+    ImportClassroomPhotoInput, ImportClassroomPhotosResult, MoveClassroomPhotoResult,
+    SkippedClassroomPhotoImport,
 };
 pub use tags_and_reports::{
     DeselectPhotoForReportResult, PhotoReportActivityGroup, PhotoReportNotice, PhotoReportStatus,

@@ -1,5 +1,6 @@
 import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
 import type { VaultClient } from '$lib/adapter/vaultClient';
+import { ClassroomPhotosStore } from '$lib/store/classroomPhotos.svelte';
 import { formatError, reconcileListByKey, structuralEqual } from '$lib/store/storeUtils';
 import type {
   Class,
@@ -273,7 +274,18 @@ export class ClassroomStore {
     return this.selectedCycleEntries.findIndex((entry) => entry.reportId === this.selectedReportId);
   });
 
-  constructor(private readonly deps: ClassroomStoreDeps) {}
+  readonly photos: ClassroomPhotosStore;
+
+  constructor(private readonly deps: ClassroomStoreDeps) {
+    this.photos = new ClassroomPhotosStore({
+      vault: this.deps.vault,
+      shell: this.deps.shell,
+      getVaultPath: this.deps.getVaultPath,
+      getVaultGeneration: this.deps.getVaultGeneration,
+      getActiveClassId: () => this.activeClass?.id ?? null,
+      notifyToast: (message) => this.showCaptureToast(message),
+    });
+  }
 
   private ensureVaultBound(): void {
     const vaultPath = this.deps.getVaultPath();
@@ -324,6 +336,9 @@ export class ClassroomStore {
     } else if (this.activeClass) {
       void this.loadDailyLog();
     }
+    if (tab === 'photoActivities' && this.activeClass) {
+      void this.photos.loadOverview();
+    }
     if (tab === 'reports' && this.activeClass) {
       void this.loadReportCycles();
     }
@@ -362,6 +377,9 @@ export class ClassroomStore {
 
   openManageClass(tab: ManageClassTab = 'classSettings'): void {
     this.manageClassTab = tab;
+    if (tab === 'semesters') {
+      void this.photos.loadOverview();
+    }
   }
 
   closeManageClass(): void {
@@ -411,6 +429,7 @@ export class ClassroomStore {
     this.activeReportDetail = null;
     this.isReportEditorDirty = false;
     this.hasExternalReportUpdate = false;
+    this.photos.resetForClassSwitch();
   }
 
   async loadWorkspace(options?: { external?: boolean }): Promise<void> {
@@ -493,6 +512,12 @@ export class ClassroomStore {
         this.coverageRadar = null;
         this.observations = [];
         this.unsortedNotes = [];
+      }
+
+      if (workspace.activeClass && (this.activeTab === 'photoActivities' || this.photos.hasLoaded)) {
+        followUps.push(this.photos.loadOverview());
+      } else if (!workspace.activeClass) {
+        this.photos.resetForClassSwitch();
       }
 
       if (workspace.activeClass && (this.activeTab === 'reports' || this.hasLoadedReports)) {

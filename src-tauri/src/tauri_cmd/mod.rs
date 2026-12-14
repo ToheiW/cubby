@@ -23,7 +23,10 @@ use crate::session::{
 use crate::sync_server::SyncServerManager;
 
 pub use classroom::{
-    get_classroom_avatar_path, get_student_avatar_path, resolve_classroom_avatar_path_for_session,
+    get_classroom_avatar_path, get_classroom_photo_media_path, get_classroom_photo_path,
+    get_photo_activity_cover_path, get_student_avatar_path,
+    resolve_classroom_avatar_path_for_session, resolve_classroom_photo_media_path_for_session,
+    resolve_classroom_photo_path_for_session, resolve_photo_activity_cover_path_for_session,
     resolve_student_avatar_path_for_session,
 };
 pub use dock_drop::{
@@ -46,8 +49,8 @@ pub use quicklook::{
     MacOsQuickLookThumbnailer, QuickLookMode,
 };
 pub use share::{
-    copy_asset_group_to_clipboard, copy_asset_to_clipboard, share_asset, share_asset_group,
-    ShareAnchorRect, ShareOutcome, SharePayloadKind,
+    copy_asset_group_to_clipboard, copy_asset_to_clipboard, copy_classroom_photos_to_clipboard,
+    share_asset, share_asset_group, ShareAnchorRect, ShareOutcome, SharePayloadKind,
 };
 pub use sync::{
     get_local_sync_status, get_local_sync_status_for_session, list_paired_devices,
@@ -232,6 +235,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             share::share_asset,
             share::copy_asset_group_to_clipboard,
             share::share_asset_group,
+            share::copy_classroom_photos_to_clipboard,
             printing::list_printers,
             printing::save_printers,
             printing::list_cups_queues,
@@ -248,6 +252,9 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             sync::revoke_paired_device,
             classroom::get_student_avatar_path,
             classroom::get_classroom_avatar_path,
+            classroom::get_classroom_photo_path,
+            classroom::get_photo_activity_cover_path,
+            classroom::get_classroom_photo_media_path,
         ])
         .typ::<dock_drop::DockFilesDroppedPayload>()
 }

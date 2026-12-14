@@ -7,6 +7,7 @@
 
   const TABS: readonly { id: ClassroomTab; label: string }[] = [
     { id: 'dailyLog', label: 'Daily Log' },
+    { id: 'photoActivities', label: 'Photo Activities' },
     { id: 'students', label: 'Students' },
     { id: 'reports', label: 'Reports' },
   ];

@@ -1,0 +1,631 @@
+<script lang="ts">
+  import {
+    ArrowLeft,
+    ArrowUpCircle,
+    Check,
+    CheckCircle2,
+    Copy,
+    FolderOpen,
+    Images,
+    Minus,
+    Pencil,
+    Plus,
+    Share2,
+    Trash2,
+    Upload,
+    X,
+  } from 'lucide-svelte';
+  import { useClassroomStore } from '$lib/context/appContext';
+  import { getActivityCategoryOption } from '$lib/types/classroomCatalog';
+  import { focusTrap } from '$lib/utils/focusTrap';
+  import ClassroomPhotoLightbox from './ClassroomPhotoLightbox.svelte';
+  import FileDropOverlay from './FileDropOverlay.svelte';
+  import PhotoActivityFormModal from './PhotoActivityFormModal.svelte';
+  import StudentAvatar from './StudentAvatar.svelte';
+
+  const classroom = useClassroomStore();
+  const photosStore = classroom.photos;
+
+  let editModalOpen = $state(false);
+  let deleteConfirmOpen = $state(false);
+
+  const detail = $derived(photosStore.activeActivityDetail);
+  const categoryOption = $derived(getActivityCategoryOption(detail?.activity.category));
+  const filteredStudent = $derived(
+    photosStore.filteredStudentId ? (classroom.studentById.get(photosStore.filteredStudentId) ?? null) : null
+  );
+  const missingStudentCount = $derived(
+    detail ? detail.coverage.unphotographedStudentIds.length : 0
+  );
+
+  async function handleDropFiles(paths: string[]) {
+    if (!detail) {
+      return;
+    }
+    await photosStore.importPhotos(paths, detail.activity.id);
+  }
+
+  async function handleConfirmDeleteActivity() {
+    if (!detail) {
+      return;
+    }
+    deleteConfirmOpen = false;
+    await photosStore.deleteActivity(detail.activity.id);
+  }
+
+  function handlePhotoCardClick(photoId: string) {
+    if (photosStore.parentPickMode) {
+      photosStore.toggleParentPhotoPick(photoId);
+    } else {
+      photosStore.openLightbox(photoId);
+    }
+  }
+</script>
+
+{#if detail}
+  <FileDropOverlay
+    scopeLabel={detail.activity.name}
+    allowCommandMove={false}
+    onDropFiles={(paths) => handleDropFiles(paths)}
+  />
+
+  <div
+    data-testid="photo-activity-workspace"
+    class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+  >
+    <!-- Activity sub-header -->
+    <div
+      class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-2.5"
+    >
+      <div class="flex min-w-0 items-center gap-3">
+        <button
+          type="button"
+          data-testid="back-to-activities-button"
+          onclick={() => photosStore.closeActivity()}
+          class="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+        >
+          <ArrowLeft class="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Activities</span>
+        </button>
+
+        <div class="min-w-0">
+          <div class="flex items-center gap-2">
+            <h2 class="truncate text-sm font-semibold text-slate-900">{detail.activity.name}</h2>
+            {#if categoryOption}
+              <span
+                class="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold {categoryOption.badgeClass}"
+              >
+                {categoryOption.label}
+              </span>
+            {/if}
+          </div>
+          <p class="text-[11px] text-slate-500 tabular-nums">
+            {detail.activity.activityDate} · {detail.photos.length} photo{detail.photos.length === 1
+              ? ''
+              : 's'} · {detail.coverage.photographedCount}/{detail.coverage.rosteredCount}
+            photographed
+          </p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          data-testid="pick-for-parents-toggle"
+          aria-pressed={photosStore.parentPickMode}
+          onclick={() => photosStore.toggleParentPickMode()}
+          class="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition {photosStore.parentPickMode
+            ? 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700'
+            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}"
+        >
+          <Share2 class="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{photosStore.parentPickMode ? 'Picking for Parents' : 'Pick for Parents'}</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="edit-activity-button"
+          onclick={() => (editModalOpen = true)}
+          class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+        >
+          <Pencil class="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+          <span>Edit</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="delete-activity-button"
+          onclick={() => (deleteConfirmOpen = true)}
+          aria-label="Delete Photo Activity"
+          class="inline-flex h-8 items-center justify-center rounded-lg border border-slate-200 bg-white px-2 text-slate-500 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
+        >
+          <Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          data-testid="import-activity-photos-button"
+          disabled={photosStore.isMutating}
+          onclick={() => void photosStore.pickAndImportPhotos(detail.activity.id)}
+          class="inline-flex h-8 items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60"
+        >
+          <Upload class="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Import Photos</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Two-pane split: Left Activity Roster Rail + Right Photo Grid -->
+    <div class="flex min-h-0 flex-1 overflow-hidden">
+      <!-- Left Activity Roster Rail -->
+      <aside
+        data-testid="activity-roster-rail"
+        class="flex w-72 shrink-0 flex-col border-r border-slate-200 bg-white"
+      >
+        <div class="border-b border-slate-100 px-3.5 py-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-semibold text-slate-800">Activity Roster</span>
+            <button
+              type="button"
+              data-testid="roster-missing-only-toggle"
+              aria-pressed={photosStore.missingOnlyFilter}
+              onclick={() => photosStore.toggleMissingOnlyFilter()}
+              class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition {photosStore.missingOnlyFilter
+                ? 'border-amber-300 bg-amber-100 text-amber-900'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}"
+            >
+              <span>Missing only</span>
+              {#if missingStudentCount > 0}
+                <span class="tabular-nums">({missingStudentCount})</span>
+              {/if}
+            </button>
+          </div>
+
+          {#if photosStore.parentPickMode}
+            <div
+              data-testid="parent-picks-coverage-banner"
+              class="mt-2 rounded-xl border px-2.5 py-2 text-xs {photosStore.parentTotalPhotographedKids > 0 &&
+              photosStore.parentCoveredCount === photosStore.parentTotalPhotographedKids
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                : 'border-amber-200 bg-amber-50/80 text-amber-950'}"
+            >
+              <div class="font-semibold tabular-nums">
+                Album picks: {photosStore.parentCoveredCount} / {photosStore.parentTotalPhotographedKids}
+                kids covered
+              </div>
+              <p class="mt-0.5 text-[11px] opacity-85">
+                {#if photosStore.parentTotalPhotographedKids === 0}
+                  Tag Students in photos to track album coverage.
+                {:else if photosStore.parentCoveredCount === photosStore.parentTotalPhotographedKids}
+                  Every tagged child is represented in your selected album.
+                {:else}
+                  Click a highlighted child to jump straight to their photos.
+                {/if}
+              </p>
+            </div>
+          {/if}
+        </div>
+
+        <ul class="flex-1 divide-y divide-slate-100 overflow-y-auto">
+          {#each photosStore.visibleRoster as entry (entry.studentId)}
+            {@const student = classroom.studentById.get(entry.studentId)}
+            {@const isFiltered = photosStore.filteredStudentId === entry.studentId}
+            {@const isMissing = entry.photoCount === 0}
+            {@const isParentCovered = photosStore.parentCoveredStudentIds.has(entry.studentId)}
+            {@const isUncoveredPhotographed =
+              photosStore.parentPickMode &&
+              photosStore.uncoveredPhotographedStudentIds.has(entry.studentId)}
+            {#if student}
+              <li
+                data-testid="roster-row-{student.id}"
+                data-missing={isMissing ? 'true' : 'false'}
+                data-parent-covered={isParentCovered ? 'true' : 'false'}
+                class="flex items-center justify-between gap-2 px-3 py-2 transition {isFiltered
+                  ? 'bg-emerald-50/80'
+                  : isUncoveredPhotographed
+                    ? 'bg-amber-50/70'
+                    : isMissing
+                      ? 'bg-amber-50/35'
+                      : 'hover:bg-slate-50/70'}"
+              >
+                <button
+                  type="button"
+                  data-testid="roster-filter-student-{student.id}"
+                  onclick={() => photosStore.toggleFilteredStudent(student.id)}
+                  class="flex min-w-0 flex-1 items-center gap-2 text-left"
+                >
+                  <StudentAvatar {student} size="sm" />
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-1.5">
+                      <span
+                        class="truncate text-xs font-semibold {isMissing && !photosStore.parentPickMode
+                          ? 'text-amber-950'
+                          : 'text-slate-900'}"
+                      >
+                        {student.shortName}
+                      </span>
+                      {#if photosStore.parentPickMode}
+                        {#if isParentCovered}
+                          <span
+                            data-testid="roster-covered-badge-{student.id}"
+                            class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800"
+                          >
+                            <CheckCircle2 class="h-2.5 w-2.5" aria-hidden="true" />
+                            <span>Covered</span>
+                          </span>
+                        {:else if isUncoveredPhotographed}
+                          <span
+                            data-testid="roster-uncovered-badge-{student.id}"
+                            class="inline-flex shrink-0 items-center rounded-full bg-amber-200/80 px-1.5 py-0.5 text-[10px] font-semibold text-amber-950"
+                          >
+                            Needs pick
+                          </span>
+                        {/if}
+                      {:else if isMissing}
+                        <span
+                          class="inline-flex shrink-0 items-center rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800"
+                        >
+                          Missing
+                        </span>
+                      {/if}
+                    </div>
+                    <div class="text-[10px] text-slate-500 tabular-nums">
+                      {entry.taggedPhotoCount} tagged
+                    </div>
+                  </div>
+                </button>
+
+                <!-- Manual - count + stepper -->
+                <div class="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label="Decrease photo count for {student.shortName}"
+                    disabled={photosStore.isMutating || entry.photoCount <= 0}
+                    onclick={() =>
+                      void photosStore.setPhotoCount(
+                        detail.activity.id,
+                        student.id,
+                        entry.photoCount - 1
+                      )}
+                    class="flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 disabled:opacity-35"
+                  >
+                    <Minus class="h-3 w-3" />
+                  </button>
+                  <span
+                    data-testid="roster-photo-count-{student.id}"
+                    class="w-6 text-center text-xs font-bold tabular-nums {isMissing
+                      ? 'text-amber-800'
+                      : 'text-slate-900'}"
+                  >
+                    {entry.photoCount}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Increase photo count for {student.shortName}"
+                    disabled={photosStore.isMutating}
+                    onclick={() =>
+                      void photosStore.setPhotoCount(
+                        detail.activity.id,
+                        student.id,
+                        entry.photoCount + 1
+                      )}
+                    class="flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 disabled:opacity-35"
+                  >
+                    <Plus class="h-3 w-3" />
+                  </button>
+                </div>
+              </li>
+            {/if}
+          {/each}
+        </ul>
+
+        <!-- Bottom upward-only Sync count ↑ footer -->
+        <div class="border-t border-slate-200 bg-slate-50/70 p-3">
+          <button
+            type="button"
+            data-testid="sync-tag-counts-button"
+            disabled={photosStore.isMutating}
+            onclick={() => void photosStore.syncTagCounts(detail.activity.id)}
+            class="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50 disabled:opacity-60"
+          >
+            <ArrowUpCircle class="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+            <span>Sync count ↑</span>
+          </button>
+        </div>
+      </aside>
+
+      <!-- Right Photo Grid -->
+      <section class="flex min-w-0 flex-1 flex-col overflow-hidden bg-[#f5f6f8]">
+        <!-- Ephemeral "Pick for Parents" action bar -->
+        {#if photosStore.parentPickMode}
+          <div
+            data-testid="parent-picks-action-bar"
+            class="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50/90 px-5 py-2.5"
+          >
+            <div class="flex items-center gap-2 text-xs">
+              <span class="font-semibold text-emerald-950 tabular-nums">
+                {photosStore.parentSelectedPhotoIds.length} photo{photosStore.parentSelectedPhotoIds
+                  .length === 1
+                  ? ''
+                  : 's'} selected
+              </span>
+              {#if photosStore.lastParentExportResult}
+                <button
+                  type="button"
+                  data-testid="reveal-parent-export-button"
+                  onclick={() => void photosStore.revealLastParentExportInFinder()}
+                  class="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50"
+                >
+                  <FolderOpen class="h-3 w-3" aria-hidden="true" />
+                  <span>Reveal in Finder</span>
+                </button>
+              {/if}
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="export-parent-picks-folder-button"
+                disabled={photosStore.isMutating || photosStore.parentSelectedPhotoIds.length === 0}
+                onclick={() => void photosStore.exportParentPicksToFolder()}
+                class="inline-flex h-8 items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50"
+              >
+                <FolderOpen class="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Export Selected to Folder…</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="copy-parent-picks-clipboard-button"
+                disabled={photosStore.isMutating || photosStore.parentSelectedPhotoIds.length === 0}
+                onclick={() => void photosStore.copyParentPicksToClipboard()}
+                class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+              >
+                <Copy class="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Copy Files to Clipboard</span>
+              </button>
+
+              {#if photosStore.parentSelectedPhotoIds.length > 0}
+                <button
+                  type="button"
+                  onclick={() => photosStore.clearParentPicks()}
+                  class="rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-emerald-100/70"
+                >
+                  Clear
+                </button>
+              {/if}
+
+              <button
+                type="button"
+                onclick={() => photosStore.toggleParentPickMode()}
+                class="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        {/if}
+
+        <!-- Active student filter pill -->
+        {#if filteredStudent}
+          <div
+            data-testid="active-student-photo-filter-bar"
+            class="flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-5 py-2 text-xs"
+          >
+            <span class="text-slate-600">
+              Showing photos tagged with <strong class="text-slate-900">{filteredStudent.shortName}</strong>
+              ({photosStore.visibleActivityPhotos.length})
+            </span>
+            <button
+              type="button"
+              onclick={() => photosStore.clearFilteredStudent()}
+              class="inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold text-emerald-700 hover:bg-emerald-50"
+            >
+              <X class="h-3 w-3" />
+              <span>Show all</span>
+            </button>
+          </div>
+        {/if}
+
+        <!-- Photo grid content -->
+        <div class="flex-1 overflow-y-auto p-5">
+          {#if detail.photos.length === 0}
+            <div
+              class="mx-auto mt-10 max-w-md rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center"
+            >
+              <div
+                class="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100 text-slate-500"
+              >
+                <Images class="h-5 w-5" aria-hidden="true" />
+              </div>
+              <h3 class="mt-3 text-sm font-semibold text-slate-900">No photos in this Activity yet</h3>
+              <p class="mt-1 text-xs text-slate-500">
+                Drag and drop classroom photos here or import them from Finder. Photos are copied and
+                SHA-256 verified inside your Vault.
+              </p>
+              <button
+                type="button"
+                disabled={photosStore.isMutating}
+                onclick={() => void photosStore.pickAndImportPhotos(detail.activity.id)}
+                class="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+              >
+                <Upload class="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Import Photos</span>
+              </button>
+            </div>
+          {:else if photosStore.visibleActivityPhotos.length === 0}
+            <div
+              class="mx-auto mt-10 max-w-md rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center"
+            >
+              <h3 class="text-sm font-semibold text-slate-900">
+                No tagged photos for {filteredStudent?.shortName ?? 'this Student'} yet
+              </h3>
+              <p class="mt-1 text-xs text-slate-500">
+                Open any photo to tag {filteredStudent?.shortName ?? 'Students'}, or show all
+                activity photos.
+              </p>
+              <button
+                type="button"
+                onclick={() => photosStore.clearFilteredStudent()}
+                class="mt-3 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Show all photos
+              </button>
+            </div>
+          {:else}
+            <div
+              data-testid="activity-photo-grid"
+              class="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-4"
+            >
+              {#each photosStore.visibleActivityPhotos as photo (photo.id)}
+                {@const imgUrl = photosStore.resolveMediaUrl(photo.relativePath)}
+                {@const tags = photosStore.tagsByPhotoId.get(photo.id) ?? []}
+                {@const isPicked = photosStore.parentSelectedPhotoIdSet.has(photo.id)}
+                <div
+                  data-testid="activity-photo-card-{photo.id}"
+                  data-picked={isPicked ? 'true' : 'false'}
+                  class="group relative flex flex-col overflow-hidden rounded-xl border bg-white shadow-2xs transition {isPicked
+                    ? 'border-emerald-500 ring-2 ring-emerald-500/35'
+                    : 'border-slate-200 hover:border-slate-300'}"
+                >
+                  <button
+                    type="button"
+                    onclick={() => handlePhotoCardClick(photo.id)}
+                    class="relative aspect-4/3 w-full overflow-hidden bg-slate-100 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                  >
+                    {#if imgUrl}
+                      <img
+                        src={imgUrl}
+                        alt={photo.originalFilename}
+                        loading="lazy"
+                        class="h-full w-full object-cover transition duration-200 group-hover:scale-[1.02]"
+                      />
+                    {:else}
+                      <div class="flex h-full items-center justify-center text-xs text-slate-400">
+                        No preview
+                      </div>
+                    {/if}
+
+                    {#if photosStore.parentPickMode}
+                      <span
+                        data-testid="parent-pick-checkbox-{photo.id}"
+                        class="absolute top-2 left-2 flex h-5 w-5 items-center justify-center rounded-md border text-white shadow-xs transition {isPicked
+                          ? 'border-emerald-600 bg-emerald-600'
+                          : 'border-white/90 bg-slate-900/45 group-hover:bg-slate-900/65'}"
+                      >
+                        {#if isPicked}
+                          <Check class="h-3.5 w-3.5" aria-hidden="true" />
+                        {/if}
+                      </span>
+                    {/if}
+                  </button>
+
+                  <div class="flex flex-1 flex-col justify-between gap-1.5 p-2.5">
+                    <div class="flex items-center justify-between gap-1.5">
+                      <span class="truncate text-[11px] font-medium text-slate-700">
+                        {photo.originalFilename}
+                      </span>
+                      {#if photosStore.parentPickMode}
+                        <button
+                          type="button"
+                          onclick={() => photosStore.openLightbox(photo.id)}
+                          class="shrink-0 text-[10px] font-semibold text-slate-500 hover:text-slate-900"
+                        >
+                          Inspect
+                        </button>
+                      {/if}
+                    </div>
+
+                    {#if tags.length > 0}
+                      <div class="flex flex-wrap gap-1">
+                        {#each tags as tag (tag.studentId)}
+                          {@const stu = classroom.studentById.get(tag.studentId)}
+                          {#if stu}
+                            <span
+                              class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-700"
+                            >
+                              {stu.shortName}
+                            </span>
+                          {/if}
+                        {/each}
+                      </div>
+                    {/if}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      </section>
+    </div>
+  </div>
+
+  {#if photosStore.lightboxPhoto}
+    <ClassroomPhotoLightbox
+      photo={photosStore.lightboxPhoto}
+      {detail}
+      photosList={photosStore.visibleActivityPhotos}
+      onSelectPhoto={(id) => photosStore.openLightbox(id)}
+      onClose={() => photosStore.closeLightbox()}
+    />
+  {/if}
+
+  {#if editModalOpen && classroom.activeClass}
+    <PhotoActivityFormModal
+      mode="edit"
+      activity={detail.activity}
+      initialRoster={detail.roster}
+      classId={classroom.activeClass.id}
+      semesterId={detail.activity.semesterId}
+      onClose={() => (editModalOpen = false)}
+    />
+  {/if}
+
+  {#if deleteConfirmOpen}
+    <div
+      class="lv-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]"
+    >
+      <div
+        use:focusTrap={{ trap: true }}
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="confirm-delete-activity-title"
+        tabindex="-1"
+        class="lv-modal-enter w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+      >
+        <h3 id="confirm-delete-activity-title" class="text-sm font-semibold text-slate-900">
+          Delete “{detail.activity.name}”?
+        </h3>
+        <p class="mt-1.5 text-xs text-slate-600">
+          {#if detail.photos.length > 0}
+            All {detail.photos.length} photo{detail.photos.length === 1 ? '' : 's'} will move safely
+            to <strong>Unassigned</strong> — no photo files will be deleted.
+          {:else}
+            This empty Photo Activity will be removed.
+          {/if}
+        </p>
+        <div class="mt-4 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onclick={() => (deleteConfirmOpen = false)}
+            class="rounded-xl px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            data-testid="confirm-delete-activity-button"
+            onclick={() => void handleConfirmDeleteActivity()}
+            class="rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
+          >
+            Delete Activity
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
+{:else}
+  <div class="flex flex-1 items-center justify-center text-sm text-slate-500">
+    Loading Activity…
+  </div>
+{/if}

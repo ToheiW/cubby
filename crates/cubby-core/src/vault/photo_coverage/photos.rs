@@ -78,6 +78,33 @@ pub struct DeleteClassroomPhotoResult {
     pub trashed_file: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedClassroomPhotoImport {
+    pub path: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct ImportClassroomPhotosResult {
+    pub imported: Vec<ClassroomPhoto>,
+    pub skipped: Vec<SkippedClassroomPhotoImport>,
+}
+
+const SUPPORTED_CLASSROOM_PHOTO_EXTS: &[&str] = &[
+    "jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp", "tif", "tiff",
+];
+
+fn is_supported_photo_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase())
+        .is_some_and(|ext| SUPPORTED_CLASSROOM_PHOTO_EXTS.contains(&ext.as_str()))
+}
+
 pub(super) fn map_classroom_photo_row(row: &Row<'_>) -> rusqlite::Result<ClassroomPhoto> {
     Ok(ClassroomPhoto {
         id: row.get(0)?,
@@ -457,6 +484,80 @@ impl Vault {
             notice_id,
             trashed_file,
         })
+    }
+
+    /// Batch-imports local image files into `classroom_photos/photos/` for an optional
+    /// **Photo Activity** (or **Unassigned**), skipping unsupported or unreadable paths with
+    /// structured reasons while importing every valid photo.
+    pub fn import_classroom_photos_from_files(
+        &mut self,
+        source_paths: &[PathBuf],
+        activity_id: Option<&str>,
+    ) -> Result<ImportClassroomPhotosResult, VaultError> {
+        if let Some(act_id) = activity_id {
+            let _ = self.get_photo_activity(act_id)?;
+        }
+
+        let mut imported = Vec::new();
+        let mut skipped = Vec::new();
+        for path in source_paths {
+            let display = path.to_string_lossy().into_owned();
+            if !path.is_file() {
+                skipped.push(SkippedClassroomPhotoImport {
+                    path: display,
+                    reason: "Not a readable file.".to_string(),
+                });
+                continue;
+            }
+            if !is_supported_photo_extension(path) {
+                skipped.push(SkippedClassroomPhotoImport {
+                    path: display,
+                    reason: "Unsupported file type (expected an image).".to_string(),
+                });
+                continue;
+            }
+            match self.import_classroom_photo_from_file(ImportClassroomPhotoInput {
+                source_path: path.clone(),
+                activity_id: activity_id.map(str::to_string),
+                captured_at: None,
+            }) {
+                Ok(photo) => imported.push(photo),
+                Err(err) => skipped.push(SkippedClassroomPhotoImport {
+                    path: display,
+                    reason: err.to_string(),
+                }),
+            }
+        }
+
+        Ok(ImportClassroomPhotosResult { imported, skipped })
+    }
+
+    /// Batch-moves **Classroom Photos** to another **Photo Activity** or to **Unassigned** (`None`).
+    pub fn move_classroom_photos(
+        &mut self,
+        photo_ids: &[String],
+        destination_activity_id: Option<&str>,
+    ) -> Result<Vec<MoveClassroomPhotoResult>, VaultError> {
+        if let Some(dest_id) = destination_activity_id {
+            let _ = self.get_photo_activity(dest_id)?;
+        }
+        let mut results = Vec::with_capacity(photo_ids.len());
+        for photo_id in photo_ids {
+            results.push(self.move_classroom_photo(photo_id, destination_activity_id)?);
+        }
+        Ok(results)
+    }
+
+    /// Batch-deletes **Classroom Photos**, routing each file through [`TrashAdapter`].
+    pub fn delete_classroom_photos(
+        &mut self,
+        photo_ids: &[String],
+    ) -> Result<Vec<DeleteClassroomPhotoResult>, VaultError> {
+        let mut results = Vec::with_capacity(photo_ids.len());
+        for photo_id in photo_ids {
+            results.push(self.delete_classroom_photo(photo_id)?);
+        }
+        Ok(results)
     }
 }
 
