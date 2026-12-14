@@ -665,9 +665,11 @@ pub fn build_pjl_pdf_job_stream(
     }
 
     // 3. Explicit per-job layout PJL directives
+    // Emit only QTY (collated sets) or COPIES (uncollated) — never both — because PJL
+    // controllers treat the last-seen copy directive as authoritative, so following
+    // `QTY = N` with `COPIES = 1` resets the job back to 1 copy.
     if settings.collate {
         push_pjl_line(&mut stream, &format!("@PJL SET QTY = {}", settings.copies));
-        push_pjl_line(&mut stream, "@PJL SET COPIES = 1");
     } else {
         push_pjl_line(
             &mut stream,

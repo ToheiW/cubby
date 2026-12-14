@@ -319,7 +319,7 @@ fn build_pjl_pdf_job_stream_emits_exact_framing_auth_and_layout_directives() {
     assert!(text.contains("@PJL SET KMUSERNAME = \"teacher01\"\r\n"));
     assert!(text.contains("@PJL SET KMUSERKEY2 = \"TOP_SECRET_KM_KEY_99\"\r\n"));
     assert!(text.contains("@PJL SET QTY = 5\r\n"));
-    assert!(text.contains("@PJL SET COPIES = 1\r\n"));
+    assert!(!text.contains("@PJL SET COPIES"));
     assert!(text.contains("@PJL SET PAPER = A3\r\n"));
     assert!(text.contains("@PJL SET MEDIASOURCE = MANUALFEED\r\n"));
     assert!(text.contains("@PJL SET MANUALFEED = ON\r\n"));
@@ -330,6 +330,19 @@ fn build_pjl_pdf_job_stream_emits_exact_framing_auth_and_layout_directives() {
     assert!(text.contains("@PJL SET JOBOFFSET = ON\r\n"));
     assert!(text.contains("@PJL ENTER LANGUAGE = PDF\r\n%PDF-1.4"));
     assert!(text.contains("\r\n\x1b%-12345X@PJL EOJ\r\n\x1b%-12345X"));
+
+    // Uncollated jobs emit COPIES only (never QTY) and disable JOBOFFSET.
+    let uncollated_settings = PrintSettings {
+        collate: false,
+        ..settings.clone()
+    };
+    let uncollated_stream =
+        build_pjl_pdf_job_stream(&km, &uncollated_settings, "Uncollated", Some(&auth), MINIMAL_PDF)
+            .expect("build uncollated stream");
+    let uncollated_text = String::from_utf8_lossy(&uncollated_stream);
+    assert!(uncollated_text.contains("@PJL SET COPIES = 5\r\n"));
+    assert!(!uncollated_text.contains("@PJL SET QTY"));
+    assert!(uncollated_text.contains("@PJL SET JOBOFFSET = OFF\r\n"));
 
     // Unauthenticated KM build MUST fail loudly.
     let err = build_pjl_pdf_job_stream(&km, &settings, "Test", None, MINIMAL_PDF).unwrap_err();
