@@ -12,6 +12,12 @@ use cubby_core::mcp::{McpMode, McpServer, MobilePrintBackend};
 use cubby_core::vault::VAULT_DB_FILENAME;
 use serde_json::{json, Value};
 
+use crate::classroom::{
+    self, CaptureMobileQuickNoteInput, ClassNotesView, CreateMobileClassInput,
+    CreateMobileObservationInput, MobileAutocompleteState, MobileClassSummary, MobileObservation,
+    MobileQuickCaptureOutcome, MobileQuickCaptureParseResult, PromoteMobileUnsortedNoteInput,
+    StudentTimelineView, UpdateMobileObservationInput,
+};
 use crate::error::CubbyFfiError;
 use crate::{create_mobile_vault, init_process_hygiene, open_mobile_vault};
 use crate::models::{
@@ -511,6 +517,122 @@ impl CubbyMobileEngine {
         self.run_blocking(|server| {
             server.vault_mut().refresh_local_inbox_manifest()?;
             read_models::build_inbox_view(server.vault())
+        })
+        .await
+    }
+
+    // -----------------------------------------------------------------------
+    // Classroom Hub (`Class → Notes` & `Class → Roster`, Phase 2 Ticket 07)
+    // -----------------------------------------------------------------------
+
+    pub async fn get_class_notes(
+        &self,
+        class_id: Option<String>,
+        today_override: Option<String>,
+    ) -> Result<ClassNotesView, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            classroom::build_class_notes_view(
+                server.vault(),
+                class_id.as_deref(),
+                today_override.as_deref(),
+            )
+        })
+        .await
+    }
+
+    pub async fn get_student_timeline(
+        &self,
+        student_id: String,
+        today_override: Option<String>,
+    ) -> Result<StudentTimelineView, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            classroom::build_student_timeline_view(
+                server.vault(),
+                &student_id,
+                today_override.as_deref(),
+            )
+        })
+        .await
+    }
+
+    pub async fn parse_quick_capture(
+        &self,
+        class_id: String,
+        raw_text: String,
+    ) -> Result<MobileQuickCaptureParseResult, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            classroom::parse_quick_capture_view(server.vault(), &class_id, &raw_text)
+        })
+        .await
+    }
+
+    pub async fn get_quick_capture_autocomplete(
+        &self,
+        class_id: String,
+        text: String,
+        cursor_byte: u32,
+    ) -> Result<MobileAutocompleteState, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            classroom::build_quick_capture_autocomplete(
+                server.vault(),
+                &class_id,
+                &text,
+                cursor_byte,
+            )
+        })
+        .await
+    }
+
+    pub async fn create_class(
+        &self,
+        input: CreateMobileClassInput,
+    ) -> Result<MobileClassSummary, CubbyFfiError> {
+        self.run_blocking(move |server| classroom::create_class(server.vault_mut(), input))
+            .await
+    }
+
+    pub async fn create_observation(
+        &self,
+        input: CreateMobileObservationInput,
+    ) -> Result<MobileObservation, CubbyFfiError> {
+        self.run_blocking(move |server| classroom::create_observation(server.vault_mut(), input))
+            .await
+    }
+
+    pub async fn update_observation(
+        &self,
+        input: UpdateMobileObservationInput,
+    ) -> Result<MobileObservation, CubbyFfiError> {
+        self.run_blocking(move |server| classroom::update_observation(server.vault_mut(), input))
+            .await
+    }
+
+    pub async fn delete_observation(&self, observation_id: String) -> Result<(), CubbyFfiError> {
+        self.run_blocking(move |server| {
+            classroom::delete_observation(server.vault_mut(), observation_id)
+        })
+        .await
+    }
+
+    pub async fn capture_quick_note(
+        &self,
+        input: CaptureMobileQuickNoteInput,
+    ) -> Result<MobileQuickCaptureOutcome, CubbyFfiError> {
+        self.run_blocking(move |server| classroom::capture_quick_note(server.vault_mut(), input))
+            .await
+    }
+
+    pub async fn promote_unsorted_note(
+        &self,
+        input: PromoteMobileUnsortedNoteInput,
+    ) -> Result<MobileObservation, CubbyFfiError> {
+        self.run_blocking(move |server| classroom::promote_unsorted_note(server.vault_mut(), input))
+            .await
+    }
+
+    pub async fn dismiss_unsorted_note(&self, note_id: String) -> Result<(), CubbyFfiError> {
+        self.run_blocking(move |server| {
+            classroom::dismiss_unsorted_note(server.vault_mut(), note_id)
         })
         .await
     }

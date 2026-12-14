@@ -168,6 +168,7 @@ public struct CubbyRootView: View {
                 .tabItem {
                     Label(CubbyTab.classroom.title, systemImage: CubbyTab.classroom.systemImage)
                 }
+                .badge(environment.classStore?.unsortedBadgeCount ?? 0)
                 .tag(CubbyTab.classroom)
 
             geminiTab

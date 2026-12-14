@@ -90,3 +90,36 @@ public typealias FfiProvisionedPrinter = CubbyCoreFFI.FfiProvisionedPrinter
 public typealias FfiResolvedPrintBatch = CubbyCoreFFI.FfiResolvedPrintBatch
 public typealias FfiSkippedPrintItem = CubbyCoreFFI.FfiSkippedPrintItem
 public typealias MobilePrintHostCallback = CubbyCoreFFI.MobilePrintHostCallback
+
+// Classroom Hub Phase 2 FFI value types (`ADR-0016`, Ticket 07).
+public typealias CaptureMobileQuickNoteInput = CubbyCoreFFI.CaptureMobileQuickNoteInput
+public typealias ClassNotesView = CubbyCoreFFI.ClassNotesView
+public typealias CreateMobileClassInput = CubbyCoreFFI.CreateMobileClassInput
+public typealias CreateMobileObservationInput = CubbyCoreFFI.CreateMobileObservationInput
+public typealias MobileAmbiguousMention = CubbyCoreFFI.MobileAmbiguousMention
+public typealias MobileAmbiguousStudentCandidate = CubbyCoreFFI.MobileAmbiguousStudentCandidate
+public typealias MobileAutocompleteInsertion = CubbyCoreFFI.MobileAutocompleteInsertion
+public typealias MobileAutocompleteState = CubbyCoreFFI.MobileAutocompleteState
+public typealias MobileAutocompleteSuggestion = CubbyCoreFFI.MobileAutocompleteSuggestion
+public typealias MobileAutocompleteTrigger = CubbyCoreFFI.MobileAutocompleteTrigger
+public typealias MobileAutocompleteTriggerKind = CubbyCoreFFI.MobileAutocompleteTriggerKind
+public typealias MobileClassSummary = CubbyCoreFFI.MobileClassSummary
+public typealias MobileCoverageRadarItem = CubbyCoreFFI.MobileCoverageRadarItem
+public typealias MobileLearningDomain = CubbyCoreFFI.MobileLearningDomain
+public typealias MobileMatchedStudentMention = CubbyCoreFFI.MobileMatchedStudentMention
+public typealias MobileMonthlyReport = CubbyCoreFFI.MobileMonthlyReport
+public typealias MobileMonthlyReportStatus = CubbyCoreFFI.MobileMonthlyReportStatus
+public typealias MobileObservation = CubbyCoreFFI.MobileObservation
+public typealias MobileQuickCaptureOutcome = CubbyCoreFFI.MobileQuickCaptureOutcome
+public typealias MobileQuickCaptureParseResult = CubbyCoreFFI.MobileQuickCaptureParseResult
+public typealias MobileStudentMatchSource = CubbyCoreFFI.MobileStudentMatchSource
+public typealias MobileStudentSummary = CubbyCoreFFI.MobileStudentSummary
+public typealias MobileUnmatchedMention = CubbyCoreFFI.MobileUnmatchedMention
+public typealias MobileUnsortedNote = CubbyCoreFFI.MobileUnsortedNote
+public typealias MobileUnsortedNoteSource = CubbyCoreFFI.MobileUnsortedNoteSource
+public typealias PromoteMobileUnsortedNoteInput = CubbyCoreFFI.PromoteMobileUnsortedNoteInput
+public typealias StudentTimelineView = CubbyCoreFFI.StudentTimelineView
+public typealias UpdateMobileObservationInput = CubbyCoreFFI.UpdateMobileObservationInput
+
+extension MobileObservation: Identifiable {}
+extension MobileUnsortedNote: Identifiable {}
