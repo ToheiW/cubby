@@ -20,10 +20,11 @@ struct RootTabsAndPlanShellTests {
         #expect(PlanSegment.prep.segmentTitle(remainingPrepCount: 4) == "Prep · 4")
     }
 
-    @Test("ClassSegment defines Notes and Roster segments")
+    @Test("ClassSegment defines Notes, Photos, and Roster segments")
     func classSegmentOrderAndTitles() {
-        #expect(ClassSegment.allCases == [.notes, .roster])
+        #expect(ClassSegment.allCases == [.notes, .photos, .roster])
         #expect(ClassSegment.notes.title == "Notes")
+        #expect(ClassSegment.photos.title == "Photos")
         #expect(ClassSegment.roster.title == "Roster")
     }
 
