@@ -70,14 +70,18 @@ pub use face_cache::{
     StoreEnrolmentEmbeddingResult, UpsertLocalFaceJobInput, EMBEDDING_BLOB_BYTES,
 };
 pub use fieldnotes::{
-    ClassCoverageRadar, CollationGroup, CollationGroupType, CreateCollationGroupInput,
-    CreateLearningDomainInput, CreateMonthlyReportInput, CreateObservationInput,
-    CreateReportSectionInput, CreateUnsortedNoteInput, LearningDomain, ListMonthlyReportsFilter,
-    ListObservationsFilter, MonthlyReport, MonthlyReportStatus, Observation, QuickCaptureInput,
-    QuickCaptureOutcome, ReportSection, StudentCoverageEntry, TriageObservationDraft, UnsortedNote,
-    UnsortedNoteSource, UpdateCollationGroupInput, UpdateLearningDomainInput,
-    UpdateMonthlyReportInput, UpdateObservationInput, UpdateReportSectionInput,
-    UpdateUnsortedNoteInput, DEFAULT_LEARNING_DOMAIN_COLOR,
+    ClassCoverageRadar, CollationGroup, CollationGroupType, CoverageRadarWindow,
+    CreateCollationGroupInput, CreateLearningDomainInput, CreateMonthlyReportInput,
+    CreateObservationInput, CreateReportSectionInput, CreateUnsortedNoteInput, LearningDomain,
+    ListMonthlyReportsFilter, ListObservationsFilter, MonthlyReport, MonthlyReportStatus,
+    Observation, OpenClassCoverageRadar, OpenCoverageRadarInput, OpenStudentCoverageEntry,
+    QuickCaptureAmbiguousItem, QuickCaptureAnalysis, QuickCaptureAnalyzeInput,
+    QuickCaptureAutocompleteSuggestion, QuickCaptureDisambiguationOption, QuickCaptureInput,
+    QuickCaptureOutcome, QuickCaptureUnknownDomainItem, QuickCaptureUnmatchedMentionItem,
+    ReportSection, StudentCoverageEntry, StudentPeekDetail, StudentPeekInput, StudentPeekQuote,
+    TriageObservationDraft, UnsortedNote, UnsortedNoteSource, UpdateCollationGroupInput,
+    UpdateLearningDomainInput, UpdateMonthlyReportInput, UpdateObservationInput,
+    UpdateReportSectionInput, UpdateUnsortedNoteInput, DEFAULT_LEARNING_DOMAIN_COLOR,
 };
 pub use calendar::{
     CalendarEvent, CalendarRangeFilter, CalendarTodo, CreateCalendarEventInput,
@@ -132,9 +136,10 @@ pub use print_types::{
 pub use props::PropItem;
 pub use search::{
     CommandPaletteAssetGroupHit, CommandPaletteAssetHit, CommandPaletteCalendarEventHit,
-    CommandPaletteInboxHit, CommandPaletteLessonHit, CommandPaletteSearchInput,
-    CommandPaletteSearchResult, CommandPaletteTagHit, CommandPaletteThemeHit,
-    CommandPaletteTimetableWeekHit, CommandPaletteTodoHit, DEFAULT_COMMAND_PALETTE_LIMIT_PER_GROUP,
+    CommandPaletteInboxHit, CommandPaletteLessonHit, CommandPaletteObservationHit,
+    CommandPaletteSearchInput, CommandPaletteSearchResult, CommandPaletteStudentHit,
+    CommandPaletteTagHit, CommandPaletteThemeHit, CommandPaletteTimetableWeekHit,
+    CommandPaletteTodoHit, DEFAULT_COMMAND_PALETTE_LIMIT_PER_GROUP,
     MAX_COMMAND_PALETTE_LIMIT_PER_GROUP,
 };
 pub use snapshot::{AssetPickerInput, AssetPickerResult, VaultSnapshot, VaultSnapshotInput};

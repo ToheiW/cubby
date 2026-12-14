@@ -5,6 +5,7 @@
     CalendarDays,
     CheckCircle2,
     Circle,
+    ClipboardList,
     Clock,
     File,
     FileAudio,
@@ -14,9 +15,14 @@
     Image,
     Inbox,
     Layers,
+    Quote,
     Search,
+    Sparkles,
+    Star,
     Tag,
     Terminal,
+    Trophy,
+    User,
     X,
   } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
@@ -32,7 +38,12 @@
     type RecentPaletteItem,
     type SessionRecentsStore,
   } from '$lib/commands';
-  import { useInboxStore, useLessonEditor, useVaultStore } from '$lib/context/appContext';
+  import {
+    useClassroomStore,
+    useInboxStore,
+    useLessonEditor,
+    useVaultStore,
+  } from '$lib/context/appContext';
   import type {
     AssetKind,
     CommandPaletteAssetGroupHit,
@@ -40,15 +51,20 @@
     CommandPaletteCalendarEventHit,
     CommandPaletteInboxHit,
     CommandPaletteLessonHit,
+    CommandPaletteObservationHit,
     CommandPaletteSearchResult,
+    CommandPaletteStudentHit,
     CommandPaletteTagHit,
     CommandPaletteThemeHit,
     CommandPaletteTimetableWeekHit,
     CommandPaletteTodoHit,
   } from '$lib/types';
+  import { getClassroomColorOption } from '$lib/types/classroomCatalog';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import { formatEventDateSpan, formatShortIsoDate } from '$lib/utils/calendarDate';
   import { focusTrap } from '$lib/utils/focusTrap';
+  import { QuickCaptureController } from '$lib/utils/quickCapture.svelte';
+  import QuickCaptureGuardrails from './QuickCaptureGuardrails.svelte';
 
   interface Props {
     mode: PaletteMode;
@@ -63,6 +79,12 @@
   const vaultStore = useVaultStore();
   const inbox = useInboxStore();
   const lessonEditor = useLessonEditor();
+  const classroom = useClassroomStore();
+
+  const quickCapture = new QuickCaptureController({
+    classroom,
+    toastOnSave: true,
+  });
 
   let rawInput = $state(untrack(() => (mode === 'command' ? '>' : '')));
   let inputEl = $state<HTMLInputElement | null>(null);
@@ -82,9 +104,29 @@
   let lastPointerY: number | null = null;
 
   const isCommandMode = $derived(rawInput.startsWith('>'));
+  const isQuickCaptureMode = $derived(!isCommandMode && rawInput.startsWith('@'));
   const currentMode = $derived<PaletteMode>(isCommandMode ? 'command' : 'search');
   const commandQuery = $derived(isCommandMode ? rawInput.slice(1).trimStart() : '');
-  const searchQuery = $derived(isCommandMode ? '' : rawInput.trim());
+  const searchQuery = $derived(isCommandMode || isQuickCaptureMode ? '' : rawInput.trim());
+
+  // Ensure Classroom workspace is hydrated whenever entering leading-@ Quick Capture mode
+  $effect(() => {
+    if (isQuickCaptureMode && !classroom.hasLoaded && !classroom.isLoading) {
+      void classroom.loadWorkspace();
+    }
+  });
+
+  // Sync leading-@ input into Rust-backed QuickCaptureController
+  $effect(() => {
+    if (isQuickCaptureMode) {
+      if (classroom.activeClass && quickCapture.rawText !== rawInput) {
+        const cursor = inputEl?.selectionStart ?? rawInput.length;
+        quickCapture.updateInput(rawInput, cursor);
+      } else if (classroom.activeClass && rawInput.length > 0 && !quickCapture.analysis) {
+        void quickCapture.analyzeNow();
+      }
+    }
+  });
 
   // Sync external mode switches (e.g. pressing ⌘⇧P while open in Search Mode or ⌘K while in Command Mode)
   let lastExternalMode = untrack(() => mode);
@@ -115,7 +157,7 @@
 
   // Run Rust global search whenever in Search Mode (immediate for empty state, debounced while typing)
   $effect(() => {
-    if (isCommandMode) {
+    if (isCommandMode || isQuickCaptureMode) {
       if (searchDebounceTimer !== null) {
         clearTimeout(searchDebounceTimer);
         searchDebounceTimer = null;
@@ -247,6 +289,18 @@
         key: string;
         optionId: string;
         hit: CommandPaletteInboxHit;
+      }
+    | {
+        rowType: 'student';
+        key: string;
+        optionId: string;
+        hit: CommandPaletteStudentHit;
+      }
+    | {
+        rowType: 'observation';
+        key: string;
+        optionId: string;
+        hit: CommandPaletteObservationHit;
       };
 
   interface PaletteSection {
@@ -436,6 +490,26 @@
         hit,
       }))
     );
+    pushSection(
+      'students',
+      'Students',
+      searchResult.students.map((hit) => ({
+        rowType: 'student',
+        key: `student:${hit.id}`,
+        optionId: '',
+        hit,
+      }))
+    );
+    pushSection(
+      'observations',
+      'Observations',
+      searchResult.observations.map((hit) => ({
+        rowType: 'observation',
+        key: `observation:${hit.id}`,
+        optionId: '',
+        hit,
+      }))
+    );
 
     return { sections, flatRows };
   });
@@ -554,6 +628,22 @@
         case 'timetableWeek':
           vaultStore.inspector.close();
           await vaultStore.openTimetableForDate(item.id);
+          return;
+        case 'student':
+          vaultStore.inspector.close();
+          await vaultStore.selectNav({ kind: 'classroom' });
+          await classroom.openStudentFromPalette(
+            item.id,
+            item.classId ?? classroom.activeClass?.id ?? ''
+          );
+          return;
+        case 'observation':
+          vaultStore.inspector.close();
+          await vaultStore.selectNav({ kind: 'classroom' });
+          await classroom.openObservationFromPalette(
+            item.id,
+            item.classId ?? classroom.activeClass?.id ?? ''
+          );
           return;
       }
     }
@@ -674,6 +764,38 @@
         await vaultStore.openInboxItem(hit.relativePath);
         return;
       }
+      case 'student': {
+        const hit = row.hit;
+        recents.record({
+          key: `student:${hit.id}`,
+          kind: 'student',
+          id: hit.id,
+          classId: hit.classId,
+          title: hit.fullName,
+          subtitle: `@${hit.shortName}`,
+          color: hit.avatarColor,
+        });
+        vaultStore.inspector.close();
+        await vaultStore.selectNav({ kind: 'classroom' });
+        await classroom.openStudentFromPalette(hit.id, hit.classId);
+        return;
+      }
+      case 'observation': {
+        const hit = row.hit;
+        recents.record({
+          key: `observation:${hit.id}`,
+          kind: 'observation',
+          id: hit.id,
+          classId: hit.classId,
+          title: hit.previewText,
+          subtitle:
+            hit.studentNames.length > 0 ? hit.studentNames.join(', ') : 'Whole Class',
+        });
+        vaultStore.inspector.close();
+        await vaultStore.selectNav({ kind: 'classroom' });
+        await classroom.openObservationFromPalette(hit.id, hit.classId);
+        return;
+      }
     }
   }
 
@@ -686,6 +808,38 @@
     activeIndex = (base + delta + flatRows.length) % flatRows.length;
   }
 
+  function applyQuickCaptureSuggestion(index: number) {
+    const applied = quickCapture.applySuggestion(index);
+    if (!applied) {
+      return;
+    }
+    rawInput = applied.text;
+    void tick().then(() => {
+      if (inputEl) {
+        inputEl.focus();
+        inputEl.setSelectionRange(applied.cursorUtf16, applied.cursorUtf16);
+      }
+    });
+  }
+
+  function applyQuickCaptureResolvedText(resolvedText: string) {
+    const applied = quickCapture.applyResolvedText(resolvedText);
+    rawInput = applied.text;
+    void tick().then(() => {
+      if (inputEl) {
+        inputEl.focus();
+        inputEl.setSelectionRange(applied.cursorUtf16, applied.cursorUtf16);
+      }
+    });
+  }
+
+  async function submitQuickCaptureFromPalette() {
+    const result = await quickCapture.submit();
+    if (result) {
+      onClose();
+    }
+  }
+
   function handleKeydown(event: KeyboardEvent) {
     // IME composition guard (CJK input): never launch or dismiss while composing
     if (event.isComposing || event.keyCode === 229) {
@@ -693,6 +847,53 @@
     }
 
     const keyLower = event.key.toLowerCase();
+
+    if (isQuickCaptureMode) {
+      if (quickCapture.suggestions.length > 0) {
+        if (
+          event.key === 'ArrowDown' ||
+          (event.ctrlKey && !event.metaKey && !event.altKey && (keyLower === 'j' || keyLower === 'n'))
+        ) {
+          event.preventDefault();
+          quickCapture.moveSuggestion(1);
+          return;
+        }
+        if (
+          event.key === 'ArrowUp' ||
+          (event.ctrlKey && !event.metaKey && !event.altKey && (keyLower === 'k' || keyLower === 'p'))
+        ) {
+          event.preventDefault();
+          quickCapture.moveSuggestion(-1);
+          return;
+        }
+        if (event.key === 'Tab' || (event.key === 'Enter' && !event.metaKey && !event.ctrlKey)) {
+          event.preventDefault();
+          applyQuickCaptureSuggestion(quickCapture.clampedSuggestionIndex);
+          return;
+        }
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          quickCapture.dismissAutocomplete();
+          return;
+        }
+      }
+
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+        return;
+      }
+
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        void submitQuickCaptureFromPalette();
+        return;
+      }
+      return;
+    }
 
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -871,6 +1072,10 @@
         return row.hit.label;
       case 'inboxItem':
         return row.hit.filename;
+      case 'student':
+        return row.hit.fullName;
+      case 'observation':
+        return row.hit.previewText;
     }
   }
 
@@ -926,6 +1131,24 @@
       }
       case 'inboxItem':
         return row.hit.subfolder ? `Inbox / ${row.hit.subfolder}` : 'Inbox';
+      case 'student': {
+        const parts = [`@${row.hit.shortName}`];
+        if (row.hit.aliases.length > 0) {
+          parts.push(row.hit.aliases.join(', '));
+        }
+        return parts.join(' · ');
+      }
+      case 'observation': {
+        const parts: string[] = [];
+        parts.push(
+          row.hit.studentNames.length > 0 ? row.hit.studentNames.join(', ') : 'Whole Class'
+        );
+        if (row.hit.domainNames.length > 0) {
+          parts.push(row.hit.domainNames.map((d) => `#${d}`).join(' '));
+        }
+        parts.push(row.hit.observedAt.slice(0, 10));
+        return parts.join(' · ');
+      }
     }
   }
 
@@ -940,6 +1163,8 @@
       case 'calendarEvent':
       case 'calendarTodo':
       case 'inboxItem':
+      case 'student':
+      case 'observation':
         return row.hit.matchHint;
       default:
         return null;
@@ -966,6 +1191,10 @@
         return 'Inbox';
       case 'timetableWeek':
         return 'Timetable Week';
+      case 'student':
+        return 'Student';
+      case 'observation':
+        return 'Observation';
     }
   }
 
@@ -991,14 +1220,16 @@
     tabindex="-1"
     data-command-palette="true"
     data-testid="command-palette-modal"
-    data-palette-mode={currentMode}
+    data-palette-mode={isQuickCaptureMode ? 'quickCapture' : currentMode}
     onkeydown={handleKeydown}
     class="flex max-h-[72vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl ring-1 ring-slate-900/5"
   >
-    <!-- Search / Command input header -->
+    <!-- Search / Command / Quick Capture input header -->
     <div class="flex items-center gap-2.5 border-b border-slate-200 px-4 py-3">
       {#if isCommandMode}
         <Terminal class="h-4 w-4 shrink-0 text-emerald-600" />
+      {:else if isQuickCaptureMode}
+        <Sparkles class="h-4 w-4 shrink-0 text-emerald-600" />
       {:else}
         <Search class="h-4 w-4 shrink-0 text-slate-400" />
       {/if}
@@ -1006,6 +1237,30 @@
       <input
         bind:this={inputEl}
         bind:value={rawInput}
+        oninput={(e) => {
+          const target = e.currentTarget;
+          if (target.value.startsWith('@')) {
+            quickCapture.updateInput(target.value, target.selectionStart ?? target.value.length);
+          }
+        }}
+        onclick={(e) => {
+          if (isQuickCaptureMode) {
+            const target = e.currentTarget;
+            quickCapture.updateCursor(target.selectionStart ?? target.value.length);
+          }
+        }}
+        onkeyup={(e) => {
+          if (
+            isQuickCaptureMode &&
+            (e.key === 'ArrowLeft' ||
+              e.key === 'ArrowRight' ||
+              e.key === 'Home' ||
+              e.key === 'End')
+          ) {
+            const target = e.currentTarget;
+            quickCapture.updateCursor(target.selectionStart ?? target.value.length);
+          }
+        }}
         data-autofocus
         data-testid="command-palette-input"
         type="text"
@@ -1013,11 +1268,15 @@
         aria-expanded="true"
         aria-autocomplete="list"
         aria-controls="command-palette-listbox"
-        aria-activedescendant={activeOptionId}
-        aria-label={isCommandMode ? 'Run a command' : 'Search Vault'}
+        aria-activedescendant={isQuickCaptureMode ? undefined : activeOptionId}
+        aria-label={isCommandMode
+          ? 'Run a command'
+          : isQuickCaptureMode
+            ? 'Quick capture observation'
+            : 'Search Vault'}
         placeholder={isCommandMode
-          ? 'Type a command (e.g. Print Today, Export Bundle, Settings)…'
-          : 'Search Lessons, Assets, Themes, Calendar, Todos, Inbox… (type > for commands)'}
+          ? 'Type a command (e.g. Print Today, Classroom, Settings)…'
+          : 'Search Vault, Students, Observations… (> commands · @ log observation)'}
         spellcheck="false"
         autocomplete="off"
         class="min-w-0 flex-1 bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
@@ -1029,6 +1288,7 @@
           aria-label="Clear query"
           onclick={() => {
             rawInput = isCommandMode ? '>' : '';
+            quickCapture.reset();
             inputEl?.focus();
           }}
           class="rounded-md p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
@@ -1037,19 +1297,116 @@
         </button>
       {/if}
 
-      <button
-        type="button"
-        data-testid="command-palette-mode-toggle"
-        onclick={toggleModeFromButton}
-        class="shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-medium transition {isCommandMode
-          ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-          : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'}"
-      >
-        {isCommandMode ? 'Commands' : 'Search'}
-      </button>
+      {#if isQuickCaptureMode}
+        <span
+          data-testid="command-palette-quick-capture-badge"
+          class="shrink-0 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800"
+        >
+          Quick Capture
+        </span>
+      {:else}
+        <button
+          type="button"
+          data-testid="command-palette-mode-toggle"
+          onclick={toggleModeFromButton}
+          class="shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-medium transition {isCommandMode
+            ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+            : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'}"
+        >
+          {isCommandMode ? 'Commands' : 'Search'}
+        </button>
+      {/if}
     </div>
 
-    <!-- Results listbox -->
+    <!-- Body: Quick Observation Capture OR Results listbox -->
+    {#if isQuickCaptureMode}
+      <div
+        data-testid="command-palette-quick-capture-panel"
+        class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3.5"
+      >
+        {#if !classroom.hasLoaded && classroom.isLoading}
+          <p class="py-6 text-center text-xs text-slate-500">Loading Classroom…</p>
+        {:else if !classroom.activeClass}
+          <div class="py-6 text-center">
+            <p class="text-sm font-medium text-slate-700">No active Class yet</p>
+            <p class="mt-1 text-xs text-slate-500">
+              Create your Class in Classroom first to log Observations with <code class="font-mono">@</code>.
+            </p>
+            <button
+              type="button"
+              onclick={() => {
+                onClose();
+                void vaultStore.selectNav({ kind: 'classroom' });
+              }}
+              class="mt-3 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+            >
+              Open Classroom
+            </button>
+          </div>
+        {:else}
+          <QuickCaptureGuardrails
+            controller={quickCapture}
+            onApplySuggestion={applyQuickCaptureSuggestion}
+            onApplyResolvedText={applyQuickCaptureResolvedText}
+            compact={true}
+          />
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="palette-capture-toggle-quote"
+                aria-pressed={quickCapture.isQuote}
+                onclick={() => (quickCapture.isQuote = !quickCapture.isQuote)}
+                class="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition {quickCapture.isQuote
+                  ? 'border-violet-300 bg-violet-50 text-violet-800'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}"
+              >
+                <Quote class="h-3 w-3" aria-hidden="true" />
+                <span>Quote</span>
+              </button>
+              <button
+                type="button"
+                data-testid="palette-capture-toggle-milestone"
+                aria-pressed={quickCapture.isMilestone}
+                onclick={() => (quickCapture.isMilestone = !quickCapture.isMilestone)}
+                class="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition {quickCapture.isMilestone
+                  ? 'border-amber-300 bg-amber-50 text-amber-800'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}"
+              >
+                <Trophy class="h-3 w-3" aria-hidden="true" />
+                <span>Milestone</span>
+              </button>
+              <button
+                type="button"
+                data-testid="palette-capture-toggle-starred"
+                aria-pressed={quickCapture.starred}
+                onclick={() => (quickCapture.starred = !quickCapture.starred)}
+                class="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition {quickCapture.starred
+                  ? 'border-amber-300 bg-amber-50 text-amber-800'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}"
+              >
+                <Star
+                  class="h-3 w-3 {quickCapture.starred ? 'fill-amber-400 text-amber-500' : ''}"
+                  aria-hidden="true"
+                />
+                <span>Star</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              data-testid="palette-capture-submit"
+              disabled={!quickCapture.canSubmit}
+              onclick={() => void submitQuickCaptureFromPalette()}
+              class="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {quickCapture.isSaving ? 'Logging…' : 'Log Observation ↵'}
+            </button>
+          </div>
+        {/if}
+      </div>
+    {:else}
     <div
       bind:this={listEl}
       id="command-palette-listbox"
@@ -1168,6 +1525,15 @@
                           {/if}
                         {:else if row.rowType === 'inboxItem'}
                           <Inbox class="h-3.5 w-3.5 text-emerald-600" />
+                        {:else if row.rowType === 'student'}
+                          {@const studentColor = getClassroomColorOption(row.hit.avatarColor)}
+                          <User class="h-3.5 w-3.5 {studentColor.avatarTextClass}" />
+                        {:else if row.rowType === 'observation'}
+                          {#if row.hit.isQuote}
+                            <Quote class="h-3.5 w-3.5 text-violet-600" />
+                          {:else}
+                            <ClipboardList class="h-3.5 w-3.5 text-emerald-600" />
+                          {/if}
                         {/if}
                       </span>
 
@@ -1245,18 +1611,24 @@
         </div>
       {/if}
     </div>
+    {/if}
 
     <!-- Compact footer legend -->
     <div
       class="flex items-center justify-between gap-3 border-t border-slate-100 bg-slate-50/80 px-4 py-2 text-[11px] text-slate-500"
     >
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-        {#if isCommandMode}
+        {#if isQuickCaptureMode}
+          <span><kbd class="font-mono text-slate-600">@</kbd> student · <kbd class="font-mono text-slate-600">#</kbd> domain</span>
+          <span><kbd class="font-mono text-slate-600">Tab</kbd> autocomplete</span>
+          <span><kbd class="font-mono text-slate-600">↵</kbd> log without leaving</span>
+        {:else if isCommandMode}
           <span><kbd class="font-mono text-slate-600">⌫</kbd> search Vault</span>
           <span><kbd class="font-mono text-slate-600">⌃J/⌃K</kbd> move</span>
           <span><kbd class="font-mono text-slate-600">↵</kbd> run</span>
         {:else}
           <span><kbd class="font-mono text-slate-600">&gt;</kbd> commands</span>
+          <span><kbd class="font-mono text-slate-600">@</kbd> log observation</span>
           <span><kbd class="font-mono text-slate-600">⌃J/⌃K</kbd> move</span>
           <span><kbd class="font-mono text-slate-600">↵</kbd> open</span>
           {#if activeCanQuickLook}

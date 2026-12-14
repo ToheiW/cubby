@@ -177,6 +177,18 @@ impl VaultSession {
                     vault.get_student_inspector_detail(&student_id, as_of_date.as_deref())
                 })
                 .map(|data| VaultQueryReply::GetStudentInspectorDetail { data }),
+            VaultQuery::ListObservations { filter } => self
+                .with_vault(|vault| vault.list_observations(&filter))
+                .map(|data| VaultQueryReply::ListObservations { data }),
+            VaultQuery::GetOpenCoverageRadar { input } => self
+                .with_vault(|vault| vault.get_open_coverage_radar(input))
+                .map(|data| VaultQueryReply::GetOpenCoverageRadar { data }),
+            VaultQuery::GetStudentPeekDetail { input } => self
+                .with_vault(|vault| vault.get_student_peek_detail(input))
+                .map(|data| VaultQueryReply::GetStudentPeekDetail { data }),
+            VaultQuery::AnalyzeQuickCapture { input } => self
+                .with_vault(|vault| vault.analyze_quick_capture(input))
+                .map(|data| VaultQueryReply::AnalyzeQuickCapture { data }),
         }
     }
 
@@ -544,6 +556,18 @@ impl VaultSession {
             VaultMutation::DeleteReportSection { section_id } => self
                 .with_vault_mut(|vault| vault.delete_report_section(&section_id))
                 .map(|data| VaultMutationReply::DeleteReportSection { data }),
+            VaultMutation::CreateObservation { input } => self
+                .with_vault_mut(|vault| vault.create_observation(input))
+                .map(|data| VaultMutationReply::CreateObservation { data }),
+            VaultMutation::UpdateObservation { input } => self
+                .with_vault_mut(|vault| vault.update_observation(input))
+                .map(|data| VaultMutationReply::UpdateObservation { data }),
+            VaultMutation::DeleteObservation { observation_id } => self
+                .with_vault_mut(|vault| vault.delete_observation(&observation_id))
+                .map(|data| VaultMutationReply::DeleteObservation { data }),
+            VaultMutation::CreateUnsortedNote { input } => self
+                .with_vault_mut(|vault| vault.create_unsorted_note(input))
+                .map(|data| VaultMutationReply::CreateUnsortedNote { data }),
         }
     }
 
@@ -3291,5 +3315,484 @@ mod tests {
                 student_id: maya.id.clone(),
             }))
             .expect("delete student");
+    }
+
+    #[test]
+    fn classroom_daily_log_quick_capture_radar_peek_observation_crud_and_palette_search() {
+        use crate::quick_capture::AutocompleteTriggerKind;
+        use crate::vault::{
+            CommandPaletteSearchInput, CoverageRadarWindow, CreateClassInput,
+            CreateMonthlyReportInput, CreateObservationInput, CreateStudentInput,
+            CreateUnsortedNoteInput, ListObservationsFilter, OpenCoverageRadarInput,
+            QuickCaptureAnalyzeInput, StudentPeekInput, UpdateObservationInput,
+        };
+
+        let dir = TempDir::new().expect("temp dir");
+        let (session, _, _) = open_fresh_vault(&dir, "ClassroomDailyLogVault");
+
+        let class = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateClass {
+                input: CreateClassInput {
+                    name: "K2 Bears".to_string(),
+                    coverage_radar_target: Some(2),
+                    ..Default::default()
+                },
+            }))
+            .expect("create class")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateClass { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let maya = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateStudent {
+                input: CreateStudentInput {
+                    class_id: class.id.clone(),
+                    full_name: "Maya Chen".to_string(),
+                    short_name: "Maya".to_string(),
+                    aliases: vec!["小美".to_string()],
+                    ..Default::default()
+                },
+            }))
+            .expect("create maya")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateStudent { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let leo_c = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateStudent {
+                input: CreateStudentInput {
+                    class_id: class.id.clone(),
+                    full_name: "Leo Chen".to_string(),
+                    short_name: "Leo C.".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("create leo c")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateStudent { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let leo_m = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateStudent {
+                input: CreateStudentInput {
+                    class_id: class.id.clone(),
+                    full_name: "Leo Martinez".to_string(),
+                    short_name: "Leo M.".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("create leo m")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateStudent { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let archived_student = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateStudent {
+                input: CreateStudentInput {
+                    class_id: class.id.clone(),
+                    full_name: "Maya Old".to_string(),
+                    short_name: "MayaOld".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("create archived student")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateStudent { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::SetStudentActive {
+                student_id: archived_student.id.clone(),
+                active: false,
+            }))
+            .expect("archive student");
+
+        let ws_init = match session
+            .execute(VaultRequest::Query(VaultQuery::GetClassroomWorkspace {
+                input: Default::default(),
+            }))
+            .expect("get workspace")
+        {
+            VaultReply::Query(VaultQueryReply::GetClassroomWorkspace { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let social = ws_init
+            .learning_domains
+            .into_iter()
+            .find(|d| d.name.eq_ignore_ascii_case("Social"))
+            .expect("seeded Social domain");
+
+        // 1. AnalyzeQuickCapture: ambiguous @Leo + unknown #Drama + known #Social
+        let ambig_analysis = match session
+            .execute(VaultRequest::Query(VaultQuery::AnalyzeQuickCapture {
+                input: QuickCaptureAnalyzeInput {
+                    class_id: class.id.clone(),
+                    raw_text: "@Leo shared trains #Social #Drama".to_string(),
+                    cursor_utf16: Some(4),
+                },
+            }))
+            .expect("analyze ambiguous")
+        {
+            VaultReply::Query(VaultQueryReply::AnalyzeQuickCapture { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(ambig_analysis.ambiguous_items.len(), 1);
+        assert_eq!(ambig_analysis.ambiguous_items[0].raw_token, "@Leo");
+        assert_eq!(ambig_analysis.ambiguous_items[0].candidates.len(), 2);
+        assert_eq!(
+            ambig_analysis.ambiguous_items[0].plain_text_resolved_text,
+            "Leo shared trains #Social #Drama"
+        );
+        assert_eq!(ambig_analysis.resolved_domain_ids, vec![social.id.clone()]);
+        assert_eq!(ambig_analysis.unknown_domains.len(), 1);
+        assert_eq!(ambig_analysis.unknown_domains[0].name, "Drama");
+        assert_eq!(
+            ambig_analysis.unknown_domains[0].plain_text_resolved_text,
+            "@Leo shared trains #Social Drama"
+        );
+        assert_eq!(
+            ambig_analysis.autocomplete_trigger.as_ref().map(|t| t.kind),
+            Some(AutocompleteTriggerKind::Student)
+        );
+        assert_eq!(ambig_analysis.autocomplete_suggestions.len(), 2);
+
+        // Selecting candidate 0 resolves ambiguity cleanly
+        let resolved_for_leo_c = ambig_analysis.ambiguous_items[0].candidates[0]
+            .resolved_text
+            .clone();
+        let clean_analysis = match session
+            .execute(VaultRequest::Query(VaultQuery::AnalyzeQuickCapture {
+                input: QuickCaptureAnalyzeInput {
+                    class_id: class.id.clone(),
+                    raw_text: resolved_for_leo_c,
+                    cursor_utf16: None,
+                },
+            }))
+            .expect("analyze resolved")
+        {
+            VaultReply::Query(VaultQueryReply::AnalyzeQuickCapture { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(clean_analysis.ambiguous_items.is_empty());
+        assert_eq!(clean_analysis.parse.student_ids, vec![leo_c.id.clone()]);
+        assert_eq!(clean_analysis.parse.body, "shared trains");
+
+        // CJK UTF-16 cursor autocomplete trigger
+        let cjk_text = "今天 @小";
+        let cjk_analysis = match session
+            .execute(VaultRequest::Query(VaultQuery::AnalyzeQuickCapture {
+                input: QuickCaptureAnalyzeInput {
+                    class_id: class.id.clone(),
+                    raw_text: cjk_text.to_string(),
+                    cursor_utf16: Some(cjk_text.encode_utf16().count() as u32),
+                },
+            }))
+            .expect("analyze cjk")
+        {
+            VaultReply::Query(VaultQueryReply::AnalyzeQuickCapture { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(cjk_analysis.autocomplete_suggestions.len(), 1);
+        assert_eq!(cjk_analysis.autocomplete_suggestions[0].id, maya.id);
+        assert_eq!(
+            cjk_analysis.autocomplete_suggestions[0].inserted_text,
+            "今天 @Maya "
+        );
+
+        // 2. Observation CRUD (individual, quote, milestone, whole-class) + UnsortedNote
+        let old_quote = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateObservation {
+                input: CreateObservationInput {
+                    class_id: class.id.clone(),
+                    raw_text: "I built a rocket for the moon!".to_string(),
+                    student_ids: vec![maya.id.clone()],
+                    domain_ids: vec![social.id.clone()],
+                    is_quote: true,
+                    observed_at: Some("2026-02-20T09:00:00Z".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("create old quote")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateObservation { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        // Cite old_quote in Maya's February report (period_end = 2026-02-28)
+        session
+            .with_vault_mut(|vault| {
+                vault.create_monthly_report(CreateMonthlyReportInput {
+                    class_id: class.id.clone(),
+                    student_id: maya.id.clone(),
+                    period_start: "2026-02-01".to_string(),
+                    period_end: "2026-02-28".to_string(),
+                    period_label: Some("Feb 2026".to_string()),
+                    used_observation_ids: vec![old_quote.id.clone()],
+                    ..Default::default()
+                })?;
+                Ok(())
+            })
+            .expect("seed feb report");
+
+        // Fresh unused quote for Maya inside open window (2026-03-01..=2026-03-15)
+        let fresh_quote = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateObservation {
+                input: CreateObservationInput {
+                    class_id: class.id.clone(),
+                    raw_text: "Look, the caterpillar has tiny feet!".to_string(),
+                    student_ids: vec![maya.id.clone()],
+                    is_quote: true,
+                    is_milestone: true,
+                    starred: true,
+                    context_text: Some("Garden walk".to_string()),
+                    observed_at: Some("2026-03-10T10:30:00Z".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("create fresh quote")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateObservation { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        // Leo C. has NO prior report -> 30-day fallback (2026-02-13..=2026-03-15)
+        // Add 2 observations for Leo C.: one 20 days ago (in 30d, outside 14d), one 3 days ago (in both)
+        let _leo_20d = session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateObservation {
+                input: CreateObservationInput {
+                    class_id: class.id.clone(),
+                    raw_text: "Sorted wooden beads by color".to_string(),
+                    student_ids: vec![leo_c.id.clone()],
+                    observed_at: Some("2026-02-23T09:00:00Z".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("create leo 20d");
+
+        let _leo_3d = session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateObservation {
+                input: CreateObservationInput {
+                    class_id: class.id.clone(),
+                    raw_text: "Helped sweep sand table".to_string(),
+                    student_ids: vec![leo_c.id.clone()],
+                    observed_at: Some("2026-03-12T11:00:00Z".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("create leo 3d");
+
+        // Whole-class observation
+        let whole_class_obs = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateObservation {
+                input: CreateObservationInput {
+                    class_id: class.id.clone(),
+                    raw_text: "Everyone sang the cleanup song together".to_string(),
+                    student_ids: vec![],
+                    observed_at: Some("2026-03-14T15:00:00Z".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("create whole class obs")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateObservation { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        // Update + list + delete observation
+        let updated_obs = match session
+            .execute(VaultRequest::Mutate(VaultMutation::UpdateObservation {
+                input: UpdateObservationInput {
+                    id: whole_class_obs.id.clone(),
+                    starred: Some(true),
+                    ..Default::default()
+                },
+            }))
+            .expect("update obs")
+        {
+            VaultReply::Mutate(VaultMutationReply::UpdateObservation { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(updated_obs.starred);
+
+        let filtered_quotes = match session
+            .execute(VaultRequest::Query(VaultQuery::ListObservations {
+                filter: ListObservationsFilter {
+                    class_id: class.id.clone(),
+                    quotes_only: true,
+                    milestones_only: true,
+                    ..Default::default()
+                },
+            }))
+            .expect("list filtered")
+        {
+            VaultReply::Query(VaultQueryReply::ListObservations { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(filtered_quotes.len(), 1);
+        assert_eq!(filtered_quotes[0].id, fresh_quote.id);
+
+        // 3. Open-Window Coverage Radar across all 3 window modes (as_of_date = 2026-03-15)
+        let radar_since = match session
+            .execute(VaultRequest::Query(VaultQuery::GetOpenCoverageRadar {
+                input: OpenCoverageRadarInput {
+                    class_id: class.id.clone(),
+                    window: CoverageRadarWindow::SinceLastReport,
+                    include_inactive: false,
+                    as_of_date: Some("2026-03-15".to_string()),
+                },
+            }))
+            .expect("radar since last report")
+        {
+            VaultReply::Query(VaultQueryReply::GetOpenCoverageRadar { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(radar_since.target, 2);
+        assert_eq!(radar_since.whole_class_observation_count, 1);
+        assert_eq!(radar_since.students.len(), 3); // archived student excluded
+        // Under-target first: Leo M. (0/2, 0 quotes), Maya (1/2, 1 quote, window 2026-03-01..), then Leo C. (2/2, 0 quotes, 30d fallback 2026-02-13..)
+        assert_eq!(radar_since.students[0].student_id, leo_m.id);
+        assert_eq!(radar_since.students[0].observation_count, 0);
+        assert!(radar_since.students[0].below_target);
+        assert_eq!(radar_since.students[1].student_id, maya.id);
+        assert_eq!(radar_since.students[1].observation_count, 1);
+        assert_eq!(radar_since.students[1].quote_count, 1);
+        assert_eq!(radar_since.students[1].window_start, "2026-03-01");
+        assert!(radar_since.students[1].below_target);
+        assert_eq!(radar_since.students[2].student_id, leo_c.id);
+        assert_eq!(radar_since.students[2].observation_count, 2);
+        assert_eq!(radar_since.students[2].quote_count, 0);
+        assert_eq!(radar_since.students[2].window_start, "2026-02-13");
+        assert!(!radar_since.students[2].below_target);
+
+        // Last 14 days: Leo C. drops to 1/2 (below target), Maya stays 1/2
+        let radar_14d = match session
+            .execute(VaultRequest::Query(VaultQuery::GetOpenCoverageRadar {
+                input: OpenCoverageRadarInput {
+                    class_id: class.id.clone(),
+                    window: CoverageRadarWindow::Last14Days,
+                    include_inactive: false,
+                    as_of_date: Some("2026-03-15".to_string()),
+                },
+            }))
+            .expect("radar 14d")
+        {
+            VaultReply::Query(VaultQueryReply::GetOpenCoverageRadar { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let leo_c_14d = radar_14d
+            .students
+            .iter()
+            .find(|s| s.student_id == leo_c.id)
+            .expect("leo c in 14d");
+        assert_eq!(leo_c_14d.observation_count, 1);
+        assert!(leo_c_14d.below_target);
+
+        // Last 30 days: Maya includes BOTH Feb 20 and Mar 10 quotes (2/2, 2 quotes)
+        let radar_30d = match session
+            .execute(VaultRequest::Query(VaultQuery::GetOpenCoverageRadar {
+                input: OpenCoverageRadarInput {
+                    class_id: class.id.clone(),
+                    window: CoverageRadarWindow::Last30Days,
+                    include_inactive: false,
+                    as_of_date: Some("2026-03-15".to_string()),
+                },
+            }))
+            .expect("radar 30d")
+        {
+            VaultReply::Query(VaultQueryReply::GetOpenCoverageRadar { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let maya_30d = radar_30d
+            .students
+            .iter()
+            .find(|s| s.student_id == maya.id)
+            .expect("maya in 30d");
+        assert_eq!(maya_30d.observation_count, 2);
+        assert_eq!(maya_30d.quote_count, 2);
+        assert!(!maya_30d.below_target);
+
+        // 4. Student Peek detail: marks used vs unused Quotes
+        let peek = match session
+            .execute(VaultRequest::Query(VaultQuery::GetStudentPeekDetail {
+                input: StudentPeekInput {
+                    student_id: maya.id.clone(),
+                    window: CoverageRadarWindow::SinceLastReport,
+                    as_of_date: Some("2026-03-15".to_string()),
+                },
+            }))
+            .expect("student peek")
+        {
+            VaultReply::Query(VaultQueryReply::GetStudentPeekDetail { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(peek.window_observation_count, 1);
+        assert_eq!(peek.target, 2);
+        assert_eq!(peek.quotes.len(), 2);
+        // Newest quote (fresh_quote) is unused; older quote (old_quote) is used in Feb 2026
+        assert_eq!(peek.quotes[0].observation.id, fresh_quote.id);
+        assert!(peek.quotes[0].used_in_report_id.is_none());
+        assert_eq!(peek.quotes[1].observation.id, old_quote.id);
+        assert_eq!(
+            peek.quotes[1].used_in_period_label.as_deref(),
+            Some("Feb 2026")
+        );
+
+        // 5. Command Palette indexes active Students and Observations (excludes archived student)
+        let palette_student = match session
+            .execute(VaultRequest::Query(VaultQuery::SearchCommandPalette {
+                input: CommandPaletteSearchInput {
+                    query: "Maya".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("palette search maya")
+        {
+            VaultReply::Query(VaultQueryReply::SearchCommandPalette { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(palette_student.students.len(), 1);
+        assert_eq!(palette_student.students[0].id, maya.id);
+
+        let palette_obs = match session
+            .execute(VaultRequest::Query(VaultQuery::SearchCommandPalette {
+                input: CommandPaletteSearchInput {
+                    query: "caterpillar".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("palette search obs")
+        {
+            VaultReply::Query(VaultQueryReply::SearchCommandPalette { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(palette_obs.observations.len(), 1);
+        assert_eq!(palette_obs.observations[0].id, fresh_quote.id);
+        assert_eq!(palette_obs.observations[0].student_names, vec!["Maya"]);
+
+        // 6. CreateUnsortedNote + DeleteObservation round-trip
+        let unsorted = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateUnsortedNote {
+                input: CreateUnsortedNoteInput {
+                    class_id: class.id.clone(),
+                    raw_text: "Quick hallway thought".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("create unsorted")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateUnsortedNote { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(unsorted.raw_text, "Quick hallway thought");
+
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::DeleteObservation {
+                observation_id: whole_class_obs.id.clone(),
+            }))
+            .expect("delete obs");
     }
 }

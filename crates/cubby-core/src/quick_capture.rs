@@ -935,6 +935,76 @@ pub fn apply_autocomplete_completion(
     }
 }
 
+/// Converts a JS/DOM UTF-16 code-unit offset into a valid UTF-8 byte offset in `text`.
+pub fn utf16_offset_to_utf8_byte(text: &str, utf16_offset: u32) -> usize {
+    let mut remaining = utf16_offset as usize;
+    for (byte_idx, ch) in text.char_indices() {
+        if remaining == 0 {
+            return byte_idx;
+        }
+        let units = ch.len_utf16();
+        if remaining < units {
+            return byte_idx;
+        }
+        remaining -= units;
+    }
+    text.len()
+}
+
+/// Converts a UTF-8 byte offset in `text` into a JS/DOM UTF-16 code-unit offset.
+pub fn utf8_byte_to_utf16_offset(text: &str, utf8_byte: usize) -> u32 {
+    let mut clamped = utf8_byte.min(text.len());
+    while clamped > 0 && !text.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
+    text[..clamped].encode_utf16().count() as u32
+}
+
+/// Replaces every scanned `@mention` matching `raw_token` with `replacement` using the
+/// exact Phase 1 scanner spans (never corrupting longer mentions or emails).
+pub fn replace_mention_token(
+    raw_text: &str,
+    students: &[QuickCaptureStudent],
+    raw_token: &str,
+    replacement: &str,
+) -> String {
+    let variants = collect_active_variants(students);
+    let (mentions, _) = scan_mentions_and_domains(raw_text, &variants);
+    let mut out = String::with_capacity(raw_text.len() + replacement.len());
+    let mut cursor = 0usize;
+    for mention in mentions {
+        if mention.raw_token == raw_token {
+            out.push_str(&raw_text[cursor..mention.start]);
+            out.push_str(replacement);
+            cursor = mention.end;
+        }
+    }
+    out.push_str(&raw_text[cursor..]);
+    out
+}
+
+/// Dismisses every scanned `#domain` matching `domain_name` (case-insensitive) into plain text
+/// without its `#` sigil or quotes, preserving the word in the observation prose.
+pub fn dismiss_domain_token_as_plain_text(
+    raw_text: &str,
+    students: &[QuickCaptureStudent],
+    domain_name: &str,
+) -> String {
+    let variants = collect_active_variants(students);
+    let (_, domains) = scan_mentions_and_domains(raw_text, &variants);
+    let mut out = String::with_capacity(raw_text.len());
+    let mut cursor = 0usize;
+    for domain in domains {
+        if eq_ignore_case(&domain.name, domain_name) {
+            out.push_str(&raw_text[cursor..domain.start]);
+            out.push_str(&domain.name);
+            cursor = domain.end;
+        }
+    }
+    out.push_str(&raw_text[cursor..]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1371,5 +1441,35 @@ mod tests {
         let r_heading = parse_quick_capture("##Heading\n@O'Connor shared #Literacy", &roster);
         assert_eq!(r_heading.domain_names, vec!["Literacy"]);
         assert!(r_heading.body.contains("##Heading"));
+    }
+
+    #[test]
+    fn converts_utf16_and_utf8_offsets_and_replaces_scanned_tokens_safely() {
+        let text = "今天 @小明 🌟 #\"Fine Art\"";
+        // "今天 " is 3 UTF-16 units (7 UTF-8 bytes), "@小明" is 3 UTF-16 units (7 UTF-8 bytes)
+        let byte_pos = utf16_offset_to_utf8_byte(text, 6);
+        assert_eq!(&text[..byte_pos], "今天 @小明");
+        assert_eq!(utf8_byte_to_utf16_offset(text, byte_pos), 6);
+
+        let roster = vec![
+            student("s1", "Leo C.", "Leo Chen", &[]),
+            student("s2", "Leo M.", "Leo Martinez", &[]),
+        ];
+        let raw = "@Leo helped @Leo M. with #Drama and #\"Fine Art\"";
+        let resolved = replace_mention_token(raw, &roster, "@Leo", "@\"Leo C.\"");
+        assert_eq!(
+            resolved,
+            "@\"Leo C.\" helped @Leo M. with #Drama and #\"Fine Art\""
+        );
+        let dismissed_mention = replace_mention_token(raw, &roster, "@Leo", "Leo");
+        assert_eq!(
+            dismissed_mention,
+            "Leo helped @Leo M. with #Drama and #\"Fine Art\""
+        );
+        let dismissed_domain = dismiss_domain_token_as_plain_text(raw, &roster, "fine art");
+        assert_eq!(
+            dismissed_domain,
+            "@Leo helped @Leo M. with #Drama and Fine Art"
+        );
     }
 }
