@@ -7,8 +7,8 @@ use crate::mcp::printing::mobile::{
 };
 use crate::mcp::protocol::{ToolCallResult, ToolDefinition};
 use crate::mcp::{
-    assets, calendar, inbox_triage, inspect, lessons, overview, prep, printing, search, taxonomy,
-    timetable, McpMode,
+    assets, calendar, classroom, inbox_triage, inspect, lessons, overview, prep, printing, search,
+    taxonomy, timetable, McpMode,
 };
 use crate::quicklook::{NoopQuickLookThumbnailer, QuickLookThumbnailer};
 use crate::vault::Vault;
@@ -90,6 +90,7 @@ pub fn list_tools_for_mode_with_mobile(
     tools.extend(timetable::tool_definitions());
     tools.extend(prep::tool_definitions_for_mode(mode));
     tools.extend(calendar::tool_definitions());
+    tools.extend(classroom::tool_definitions());
     tools.extend(printing::tool_definitions_for_mode_and_mobile(
         mode,
         has_mobile_printing,
@@ -265,6 +266,21 @@ fn dispatch_core_tool(
         | "update_calendar_todo"
         | "set_calendar_todo_completed"
         | "delete_calendar_todo" => calendar::call_tool(vault, name, arguments)
+            .unwrap_or_else(|| ToolCallResult::error(format!("Unknown tool: {name}"))),
+        "get_classroom_roster"
+        | "get_coverage_radar"
+        | "list_observations"
+        | "list_unsorted_notes"
+        | "list_monthly_reports"
+        | "get_monthly_report"
+        | "create_observation"
+        | "update_observation"
+        | "capture_unsorted_note"
+        | "triage_unsorted_note"
+        | "upsert_collation_group"
+        | "save_monthly_report_draft"
+        | "delete_observation"
+        | "dismiss_unsorted_note" => classroom::call_tool(vault, name, arguments)
             .unwrap_or_else(|| ToolCallResult::error(format!("Unknown tool: {name}"))),
         "get_vault_overview" => overview::handle_get_vault_overview_for_mode_and_mobile(
             vault,
