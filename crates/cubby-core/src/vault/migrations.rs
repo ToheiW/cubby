@@ -55,6 +55,11 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("migrations/0009_peer_sync.sql"),
         disable_foreign_keys: false,
     },
+    Migration {
+        version: 10,
+        sql: include_str!("migrations/0010_classroom_hub.sql"),
+        disable_foreign_keys: false,
+    },
 ];
 
 fn verify_foreign_keys(conn: &Connection) -> Result<(), VaultError> {

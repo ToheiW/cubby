@@ -16,8 +16,8 @@ use serde_json::{Map, Value};
 use crate::vault::sync::blobs::verify_ancestors_no_symlinks;
 use crate::vault::sync::conflicts::{
     merge_concurrent_markdown_notes, merge_prep_completed_steps_json,
-    reconcile_print_profile_unique_name, reconcile_tag_unique_name,
-    reconcile_timetable_week_row_identity,
+    reconcile_learning_domain_unique_name, reconcile_print_profile_unique_name,
+    reconcile_tag_unique_name, reconcile_timetable_week_row_identity,
 };
 use crate::vault::sync::hlc::{current_wall_ms, HlcClock, HlcTimestamp};
 use crate::vault::sync::schema::{
@@ -59,12 +59,14 @@ pub struct ApplySyncOpsResult {
 #[derive(Default)]
 struct BatchIdRemaps {
     tag_ids: HashMap<String, String>,
+    learning_domain_ids: HashMap<String, String>,
     print_profile_ids: HashMap<String, String>,
     week_row_ids: HashMap<String, String>,
     /// Deferred post-batch convergence emissions when the local row was the loser of a
     /// deterministic canonicalization, so same-batch incoming child ops compare cleanly
     /// against original migrated local HLCs first.
     deferred_tag_remaps: Vec<(String, String)>,
+    deferred_learning_domain_remaps: Vec<(String, String)>,
     deferred_profile_remaps: Vec<(String, String)>,
     deferred_week_row_remaps: Vec<(String, String, Vec<i64>, Vec<String>)>,
     /// Canonical `pk_json` keys for `timetable_week_slots` whose pre-migration local row had
@@ -257,6 +259,15 @@ impl Vault {
             // all same-batch incoming child ops have been reconciled against original local HLCs.
             for (canonical_id, loser_id) in &remaps.deferred_tag_remaps {
                 emit_remapped_tag_links(&tx, canonical_id, loser_id, &mut hlc_clock, &mut result)?;
+            }
+            for (canonical_id, loser_id) in &remaps.deferred_learning_domain_remaps {
+                emit_remapped_learning_domain_links(
+                    &tx,
+                    canonical_id,
+                    loser_id,
+                    &mut hlc_clock,
+                    &mut result,
+                )?;
             }
             for (canonical_id, loser_id) in &remaps.deferred_profile_remaps {
                 emit_remapped_profile_assets(
@@ -479,6 +490,38 @@ fn apply_upsert_op(
                     row_map.insert("id".to_string(), Value::String(resolution.canonical_id));
                     let loser_pk = build_single_pk_json("id", Value::String(loser_id));
                     upsert_row_clock(tx, "tags", &loser_pk, &op.hlc_raw, true)?;
+                }
+            }
+        }
+        "learning_domains" => {
+            let incoming_id = row_map
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let incoming_name = row_map
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let resolution =
+                reconcile_learning_domain_unique_name(tx, &incoming_id, &incoming_name, &op.hlc_raw)?;
+            if let Some(loser_id) = resolution.remapped_loser_id {
+                remaps
+                    .learning_domain_ids
+                    .insert(loser_id.clone(), resolution.canonical_id.clone());
+                result.unique_names_remapped += 1;
+                if resolution.local_was_loser {
+                    remaps
+                        .deferred_learning_domain_remaps
+                        .push((resolution.canonical_id, loser_id));
+                    if let Some(loser_row) = resolution.loser_local_row {
+                        remapped_loser_override = Some((loser_row, resolution.loser_local_hlc));
+                    }
+                } else {
+                    row_map.insert("id".to_string(), Value::String(resolution.canonical_id));
+                    let loser_pk = build_single_pk_json("id", Value::String(loser_id));
+                    upsert_row_clock(tx, "learning_domains", &loser_pk, &op.hlc_raw, true)?;
                 }
             }
         }
@@ -782,6 +825,9 @@ fn apply_in_batch_remaps(
         "lesson_tags" | "asset_tags" | "asset_group_tags" => {
             remap_field(row_map, "tag_id", &remaps.tag_ids);
         }
+        "observation_domains" | "report_section_domains" => {
+            remap_field(row_map, "domain_id", &remaps.learning_domain_ids);
+        }
         "assets" => {
             remap_field(row_map, "print_profile_id", &remaps.print_profile_ids);
         }
@@ -881,7 +927,11 @@ fn scrub_dangling_foreign_keys(tx: &Transaction<'_>) -> Result<(), VaultError> {
 
          UPDATE calendar_todos SET event_id = NULL
          WHERE event_id IS NOT NULL
-           AND NOT EXISTS (SELECT 1 FROM calendar_events WHERE id = calendar_todos.event_id);",
+           AND NOT EXISTS (SELECT 1 FROM calendar_events WHERE id = calendar_todos.event_id);
+
+         UPDATE classroom_photos SET activity_id = NULL
+         WHERE activity_id IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM photo_activities WHERE id = classroom_photos.activity_id);",
     )?;
     Ok(())
 }
@@ -940,6 +990,60 @@ fn emit_remapped_tag_links(
                 "INSERT INTO sync_outbox (table_name, pk_json, op, row_json, hlc)
                  VALUES (?1, ?2, 'insert', ?3, ?4)",
                 params![table, pk_json, serde_json::to_string(&Value::Object(row))?, hlc],
+            )?;
+            result.converged_ops_emitted += 1;
+        }
+    }
+    Ok(())
+}
+
+fn emit_remapped_learning_domain_links(
+    tx: &Transaction<'_>,
+    canonical_domain_id: &str,
+    loser_domain_id: &str,
+    hlc_clock: &mut HlcClock,
+    result: &mut ApplySyncOpsResult,
+) -> Result<(), VaultError> {
+    let loser_pk = build_single_pk_json("id", Value::String(loser_domain_id.to_string()));
+    let del_hlc = hlc_clock.tick().to_string();
+    upsert_row_clock(tx, "learning_domains", &loser_pk, &del_hlc, true)?;
+    tx.execute(
+        "INSERT INTO sync_outbox (table_name, pk_json, op, row_json, hlc)
+         VALUES ('learning_domains', ?1, 'delete', NULL, ?2)",
+        params![loser_pk, del_hlc],
+    )?;
+    result.converged_ops_emitted += 1;
+
+    for (table, parent_col) in [
+        ("observation_domains", "observation_id"),
+        ("report_section_domains", "section_id"),
+    ] {
+        let mut stmt = tx.prepare(&format!(
+            "SELECT {parent_col} FROM {table} WHERE domain_id = ?1"
+        ))?;
+        let ids: Vec<String> = stmt
+            .query_map(params![canonical_domain_id], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        for parent_id in ids {
+            let mut row = Map::new();
+            row.insert(parent_col.to_string(), Value::String(parent_id));
+            row.insert(
+                "domain_id".to_string(),
+                Value::String(canonical_domain_id.to_string()),
+            );
+            let schema = table_schema(table).expect("learning domain join table");
+            let pk_json = build_canonical_pk_json(schema, &row).expect("pk_json");
+            let hlc = hlc_clock.tick().to_string();
+            upsert_row_clock(tx, table, &pk_json, &hlc, false)?;
+            tx.execute(
+                "INSERT INTO sync_outbox (table_name, pk_json, op, row_json, hlc)
+                 VALUES (?1, ?2, 'insert', ?3, ?4)",
+                params![
+                    table,
+                    pk_json,
+                    serde_json::to_string(&Value::Object(row))?,
+                    hlc
+                ],
             )?;
             result.converged_ops_emitted += 1;
         }

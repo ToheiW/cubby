@@ -81,7 +81,7 @@ fn migration_9_upgrades_v8_vault_lazily_backfills_asset_sha256_and_persists_new_
 
     // Open upgrades v8 -> v9 and lazily backfills content_sha256 without emitting outbox noise.
     let mut vault = Vault::open(&vault_root).expect("open and migrate v8 -> v9");
-    assert_eq!(vault.migration_version().expect("version"), 9);
+    assert!(vault.migration_version().expect("version") >= 9);
 
     let meta = vault.sync_meta().expect("sync_meta");
     assert_eq!(
@@ -544,6 +544,182 @@ fn sync_triggers_cover_every_domain_table_in_sqlite_master_with_all_columns_and_
             insert_sql: "INSERT INTO calendar_todos (id, title, notes, due_date, event_id, completed_at, sort_order, created_at, updated_at) VALUES ('ct1', 'Bring whistle', NULL, '2026-03-09', 'ce1', NULL, 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
             update_sql: "UPDATE calendar_todos SET completed_at = '2026-03-01T00:01:00Z', updated_at = '2026-03-01T00:01:00Z' WHERE id = 'ct1'",
             delete_sql: "DELETE FROM calendar_todos WHERE id = 'ct1'",
+        },
+        // Classroom Hub (migration 0010)
+        TableExercise {
+            table: "classes",
+            pk_json: r#"{"id":"cl1"}"#,
+            insert_sql: "INSERT INTO classes (id, name, academic_year, coverage_radar_target, archived, created_at, updated_at) VALUES ('cl1', 'K2 Bears', '2026-27', 3, 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE classes SET coverage_radar_target = 4, updated_at = '2026-03-01T00:01:00Z' WHERE id = 'cl1'",
+            delete_sql: "DELETE FROM classes WHERE id = 'cl1'",
+        },
+        TableExercise {
+            table: "students",
+            pk_json: r#"{"id":"st1"}"#,
+            insert_sql: "INSERT INTO students (id, class_id, full_name, short_name, aliases_json, pronouns, avatar_color, avatar_relative_path, avatar_sha256, active, face_consent, created_at, updated_at) VALUES ('st1', 'cl1', 'Maya Lin', 'Maya', '[\"Mimi\"]', 'she/her', 'coral', NULL, NULL, 1, 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE students SET face_consent = 1, updated_at = '2026-03-01T00:01:00Z' WHERE id = 'st1'",
+            delete_sql: "DELETE FROM students WHERE id = 'st1'",
+        },
+        TableExercise {
+            table: "semesters",
+            pk_json: r#"{"id":"sm1"}"#,
+            insert_sql: "INSERT INTO semesters (id, name, start_date, end_date, archived, created_at, updated_at) VALUES ('sm1', '2026-27 Fall', '2026-09-01', '2027-01-31', 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE semesters SET archived = 1, updated_at = '2026-03-01T00:01:00Z' WHERE id = 'sm1'",
+            delete_sql: "DELETE FROM semesters WHERE id = 'sm1'",
+        },
+        TableExercise {
+            table: "learning_domains",
+            pk_json: r#"{"id":"ld1"}"#,
+            insert_sql: "INSERT INTO learning_domains (id, name, color_token, created_at) VALUES ('ld1', 'Phonics', 'indigo', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE learning_domains SET name = 'Early Phonics' WHERE id = 'ld1'",
+            delete_sql: "DELETE FROM learning_domains WHERE id = 'ld1'",
+        },
+        TableExercise {
+            table: "class_report_sections",
+            pk_json: r#"{"id":"rs1"}"#,
+            insert_sql: "INSERT INTO class_report_sections (id, class_id, name, sort_order, created_at, updated_at) VALUES ('rs1', 'cl1', 'Literacy', 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE class_report_sections SET sort_order = 1, updated_at = '2026-03-01T00:01:00Z' WHERE id = 'rs1'",
+            delete_sql: "DELETE FROM class_report_sections WHERE id = 'rs1'",
+        },
+        TableExercise {
+            table: "report_section_domains",
+            pk_json: r#"{"domain_id":"ld1","section_id":"rs1"}"#,
+            insert_sql: "INSERT INTO report_section_domains (section_id, domain_id) VALUES ('rs1', 'ld1')",
+            update_sql: "UPDATE report_section_domains SET domain_id = 'ld1' WHERE section_id = 'rs1' AND domain_id = 'ld1'",
+            delete_sql: "DELETE FROM report_section_domains WHERE section_id = 'rs1' AND domain_id = 'ld1'",
+        },
+        TableExercise {
+            table: "observations",
+            pk_json: r#"{"id":"ob1"}"#,
+            insert_sql: "INSERT INTO observations (id, class_id, raw_text, is_quote, is_milestone, starred, context_text, observed_at, created_at, updated_at) VALUES ('ob1', 'cl1', 'Built a tall bridge', 0, 1, 0, 'Block corner', '2026-03-01T09:15:00Z', '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE observations SET starred = 1, updated_at = '2026-03-01T00:01:00Z' WHERE id = 'ob1'",
+            delete_sql: "DELETE FROM observations WHERE id = 'ob1'",
+        },
+        TableExercise {
+            table: "observation_students",
+            pk_json: r#"{"observation_id":"ob1","student_id":"st1"}"#,
+            insert_sql: "INSERT INTO observation_students (observation_id, student_id) VALUES ('ob1', 'st1')",
+            update_sql: "UPDATE observation_students SET student_id = 'st1' WHERE observation_id = 'ob1' AND student_id = 'st1'",
+            delete_sql: "DELETE FROM observation_students WHERE observation_id = 'ob1' AND student_id = 'st1'",
+        },
+        TableExercise {
+            table: "observation_domains",
+            pk_json: r#"{"domain_id":"ld1","observation_id":"ob1"}"#,
+            insert_sql: "INSERT INTO observation_domains (observation_id, domain_id) VALUES ('ob1', 'ld1')",
+            update_sql: "UPDATE observation_domains SET domain_id = 'ld1' WHERE observation_id = 'ob1' AND domain_id = 'ld1'",
+            delete_sql: "DELETE FROM observation_domains WHERE observation_id = 'ob1' AND domain_id = 'ld1'",
+        },
+        TableExercise {
+            table: "unsorted_notes",
+            pk_json: r#"{"id":"un1"}"#,
+            insert_sql: "INSERT INTO unsorted_notes (id, class_id, raw_text, source, captured_at, created_at, updated_at) VALUES ('un1', 'cl1', 'Shared crayons during art', 'quick_capture', '2026-03-01T10:00:00Z', '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE unsorted_notes SET raw_text = 'Shared crayons generously', updated_at = '2026-03-01T00:01:00Z' WHERE id = 'un1'",
+            delete_sql: "DELETE FROM unsorted_notes WHERE id = 'un1'",
+        },
+        TableExercise {
+            table: "monthly_reports",
+            pk_json: r#"{"id":"mr1"}"#,
+            insert_sql: "INSERT INTO monthly_reports (id, class_id, student_id, period_start, period_end, period_label, status, draft_text, teacher_edited, created_at, updated_at) VALUES ('mr1', 'cl1', 'st1', '2026-03-01', '2026-03-31', 'March 2026', 'draft', 'Great progress', 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE monthly_reports SET status = 'done', teacher_edited = 1, updated_at = '2026-03-01T00:01:00Z' WHERE id = 'mr1'",
+            delete_sql: "DELETE FROM monthly_reports WHERE id = 'mr1'",
+        },
+        TableExercise {
+            table: "report_observations",
+            pk_json: r#"{"observation_id":"ob1","report_id":"mr1"}"#,
+            insert_sql: "INSERT INTO report_observations (report_id, observation_id) VALUES ('mr1', 'ob1')",
+            update_sql: "UPDATE report_observations SET observation_id = 'ob1' WHERE report_id = 'mr1' AND observation_id = 'ob1'",
+            delete_sql: "DELETE FROM report_observations WHERE report_id = 'mr1' AND observation_id = 'ob1'",
+        },
+        TableExercise {
+            table: "collation_groups",
+            pk_json: r#"{"id":"cg1"}"#,
+            insert_sql: "INSERT INTO collation_groups (id, monthly_report_id, student_id, group_type, summary_text, teacher_edited, created_at, updated_at) VALUES ('cg1', 'mr1', 'st1', 'progression', 'Growing confidence in block play', 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE collation_groups SET teacher_edited = 1, updated_at = '2026-03-01T00:01:00Z' WHERE id = 'cg1'",
+            delete_sql: "DELETE FROM collation_groups WHERE id = 'cg1'",
+        },
+        TableExercise {
+            table: "collation_group_observations",
+            pk_json: r#"{"group_id":"cg1","observation_id":"ob1"}"#,
+            insert_sql: "INSERT INTO collation_group_observations (group_id, observation_id) VALUES ('cg1', 'ob1')",
+            update_sql: "UPDATE collation_group_observations SET observation_id = 'ob1' WHERE group_id = 'cg1' AND observation_id = 'ob1'",
+            delete_sql: "DELETE FROM collation_group_observations WHERE group_id = 'cg1' AND observation_id = 'ob1'",
+        },
+        TableExercise {
+            table: "collation_observation_overrides",
+            pk_json: r#"{"monthly_report_id":"mr1","observation_id":"ob1"}"#,
+            insert_sql: "INSERT INTO collation_observation_overrides (monthly_report_id, observation_id) VALUES ('mr1', 'ob1')",
+            update_sql: "UPDATE collation_observation_overrides SET observation_id = 'ob1' WHERE monthly_report_id = 'mr1' AND observation_id = 'ob1'",
+            delete_sql: "DELETE FROM collation_observation_overrides WHERE monthly_report_id = 'mr1' AND observation_id = 'ob1'",
+        },
+        TableExercise {
+            table: "photo_activities",
+            pk_json: r#"{"id":"pa1"}"#,
+            insert_sql: "INSERT INTO photo_activities (id, class_id, semester_id, name, description, cover_relative_path, cover_sha256, activity_date, category, created_at, updated_at) VALUES ('pa1', 'cl1', 'sm1', 'Watercolour Trees', 'Outdoor painting', NULL, NULL, '2026-03-10', 'art', '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE photo_activities SET category = 'ib', updated_at = '2026-03-01T00:01:00Z' WHERE id = 'pa1'",
+            delete_sql: "DELETE FROM photo_activities WHERE id = 'pa1'",
+        },
+        TableExercise {
+            table: "activity_rosters",
+            pk_json: r#"{"activity_id":"pa1","student_id":"st1"}"#,
+            insert_sql: "INSERT INTO activity_rosters (activity_id, student_id, photo_count) VALUES ('pa1', 'st1', 0)",
+            update_sql: "UPDATE activity_rosters SET photo_count = 2 WHERE activity_id = 'pa1' AND student_id = 'st1'",
+            delete_sql: "DELETE FROM activity_rosters WHERE activity_id = 'pa1' AND student_id = 'st1'",
+        },
+        TableExercise {
+            table: "classroom_photos",
+            pk_json: r#"{"id":"cp1"}"#,
+            insert_sql: "INSERT INTO classroom_photos (id, activity_id, relative_path, content_sha256, size_bytes, original_filename, captured_at, created_at, updated_at) VALUES ('cp1', 'pa1', 'classroom_photos/photos/cp1/img.jpg', '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 2048, 'img.jpg', '2026-03-10T09:00:00Z', '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE classroom_photos SET original_filename = 'img-renamed.jpg', updated_at = '2026-03-01T00:01:00Z' WHERE id = 'cp1'",
+            delete_sql: "DELETE FROM classroom_photos WHERE id = 'cp1'",
+        },
+        TableExercise {
+            table: "photo_tags",
+            pk_json: r#"{"photo_id":"cp1","student_id":"st1"}"#,
+            insert_sql: "INSERT INTO photo_tags (photo_id, student_id, source, face_box_x, face_box_y, face_box_w, face_box_h, created_at, updated_at) VALUES ('cp1', 'st1', 'face chip', 0.1, 0.2, 0.3, 0.4, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE photo_tags SET source = 'was a face tag', face_box_x = NULL, face_box_y = NULL, face_box_w = NULL, face_box_h = NULL, updated_at = '2026-03-01T00:01:00Z' WHERE photo_id = 'cp1' AND student_id = 'st1'",
+            delete_sql: "DELETE FROM photo_tags WHERE photo_id = 'cp1' AND student_id = 'st1'",
+        },
+        TableExercise {
+            table: "face_references",
+            pk_json: r#"{"id":"fr1"}"#,
+            insert_sql: "INSERT INTO face_references (id, student_id, photo_id, enrolment_relative_path, enrolment_sha256, enrolment_size_bytes, box_x, box_y, box_w, box_h, added_at) VALUES ('fr1', 'st1', 'cp1', NULL, NULL, NULL, 0.1, 0.2, 0.3, 0.4, '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE face_references SET box_x = 0.15 WHERE id = 'fr1'",
+            delete_sql: "DELETE FROM face_references WHERE id = 'fr1'",
+        },
+        TableExercise {
+            table: "face_rejections",
+            pk_json: r#"{"id":"fj1"}"#,
+            insert_sql: "INSERT INTO face_rejections (id, photo_id, student_id, box_x, box_y, box_w, box_h, created_at) VALUES ('fj1', 'cp1', 'st1', 0.2, 0.2, 0.2, 0.2, '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE face_rejections SET box_x = 0.25 WHERE id = 'fj1'",
+            delete_sql: "DELETE FROM face_rejections WHERE id = 'fj1'",
+        },
+        TableExercise {
+            table: "face_dismissals",
+            pk_json: r#"{"id":"fd1"}"#,
+            insert_sql: "INSERT INTO face_dismissals (id, photo_id, box_x, box_y, box_w, box_h, created_at) VALUES ('fd1', 'cp1', 0.5, 0.5, 0.2, 0.2, '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE face_dismissals SET box_x = 0.55 WHERE id = 'fd1'",
+            delete_sql: "DELETE FROM face_dismissals WHERE id = 'fd1'",
+        },
+        TableExercise {
+            table: "photo_report_selections",
+            pk_json: r#"{"photo_id":"cp1","student_id":"st1"}"#,
+            insert_sql: "INSERT INTO photo_report_selections (student_id, photo_id, created_at) VALUES ('st1', 'cp1', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE photo_report_selections SET created_at = '2026-03-01T00:01:00Z' WHERE student_id = 'st1' AND photo_id = 'cp1'",
+            delete_sql: "DELETE FROM photo_report_selections WHERE student_id = 'st1' AND photo_id = 'cp1'",
+        },
+        TableExercise {
+            table: "photo_report_done",
+            pk_json: r#"{"semester_id":"sm1","student_id":"st1"}"#,
+            insert_sql: "INSERT INTO photo_report_done (student_id, semester_id, signed_off_at) VALUES ('st1', 'sm1', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE photo_report_done SET signed_off_at = '2026-03-01T00:01:00Z' WHERE student_id = 'st1' AND semester_id = 'sm1'",
+            delete_sql: "DELETE FROM photo_report_done WHERE student_id = 'st1' AND semester_id = 'sm1'",
+        },
+        TableExercise {
+            table: "photo_report_notices",
+            pk_json: r#"{"id":"pn1"}"#,
+            insert_sql: "INSERT INTO photo_report_notices (id, message, created_at) VALUES ('pn1', 'Photo removed from report', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE photo_report_notices SET message = 'Updated notice' WHERE id = 'pn1'",
+            delete_sql: "DELETE FROM photo_report_notices WHERE id = 'pn1'",
         },
     ];
     let _ = (t, t2);
@@ -1147,4 +1323,287 @@ fn fk_cascade_and_set_null_deletes_record_consistent_sync_outbox_and_row_clocks(
         serde_json::from_str(todo_update.row_json.as_deref().expect("todo row_json"))
             .expect("valid json");
     assert_eq!(todo_row["event_id"], Value::Null);
+}
+
+fn build_v9_database(db_path: &Path) -> Connection {
+    let conn = build_v8_database(db_path);
+    conn.execute_batch(include_str!("../migrations/0009_peer_sync.sql"))
+        .expect("apply v9");
+    conn.execute(
+        "INSERT INTO schema_migrations (version, applied_at) VALUES (9, '2026-01-01T00:00:00Z')",
+        [],
+    )
+    .expect("record v9 migration");
+    conn
+}
+
+#[test]
+fn migration_10_creates_classroom_hub_schema_seeds_starter_domains_and_enforces_checks() {
+    let dir = TempDir::new().expect("temp dir");
+    let vault_a = Vault::create(&dir.path().join("FreshA")).expect("create vault A");
+    let vault_b = Vault::create(&dir.path().join("FreshB")).expect("create vault B");
+
+    assert_eq!(vault_a.migration_version().expect("version A"), 10);
+    assert_eq!(vault_b.migration_version().expect("version B"), 10);
+
+    // Zero outbox churn from pre-seeded starter learning domains.
+    assert!(
+        vault_a.list_sync_outbox_since(0).expect("outbox A").is_empty(),
+        "fresh v10 vault must not emit sync_outbox entries during starter domain seeding"
+    );
+
+    let load_domains = |v: &Vault| -> Vec<(String, String)> {
+        v.conn()
+            .prepare("SELECT id, name FROM learning_domains ORDER BY name")
+            .expect("prepare domains")
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("query domains")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("collect domains")
+    };
+
+    let domains_a = load_domains(&vault_a);
+    let domains_b = load_domains(&vault_b);
+    assert_eq!(domains_a, domains_b, "starter domain UUIDs must be deterministic");
+    let domain_names: Vec<&str> = domains_a.iter().map(|(_, n)| n.as_str()).collect();
+    assert_eq!(
+        domain_names,
+        vec!["Inquiry", "Language", "Motor", "Numeracy", "Self-Help", "Social"]
+    );
+    for (id, _) in &domains_a {
+        assert_eq!(
+            Uuid::parse_str(id).expect("valid uuid").get_version(),
+            Some(Version::Sha1),
+            "starter learning domain IDs should be deterministic UUIDv5"
+        );
+    }
+
+    // Seed parent rows to test CHECK constraints on child tables.
+    let conn = vault_a.conn();
+    conn.execute(
+        "INSERT INTO classes (id, name, academic_year, coverage_radar_target, archived, created_at, updated_at)
+         VALUES ('cls-1', 'K2 Bears', '2026-27', 3, 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+        [],
+    )
+    .expect("insert class");
+    conn.execute(
+        "INSERT INTO students (id, class_id, full_name, short_name, aliases_json, pronouns, avatar_color, avatar_relative_path, avatar_sha256, active, face_consent, created_at, updated_at)
+         VALUES ('stu-1', 'cls-1', 'Maya Lin', 'Maya', '[\"Mimi\"]', 'she/her', 'coral', NULL, NULL, 1, 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+        [],
+    )
+    .expect("insert student");
+    conn.execute(
+        "INSERT INTO semesters (id, name, start_date, end_date, archived, created_at, updated_at)
+         VALUES ('sem-1', '2026-27 Fall', '2026-09-01', '2027-01-31', 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+        [],
+    )
+    .expect("insert semester");
+
+    // photo_activities.category CHECK (NULL, 'english', 'ib', 'art')
+    assert!(conn
+        .execute(
+            "INSERT INTO photo_activities (id, class_id, semester_id, name, description, cover_relative_path, cover_sha256, activity_date, category, created_at, updated_at)
+             VALUES ('act-bad', 'cls-1', 'sem-1', 'Music', NULL, NULL, NULL, '2026-09-10', 'music', '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            [],
+        )
+        .is_err());
+    for (id, cat) in [
+        ("act-null", None),
+        ("act-eng", Some("english")),
+        ("act-ib", Some("ib")),
+        ("act-art", Some("art")),
+    ] {
+        conn.execute(
+            "INSERT INTO photo_activities (id, class_id, semester_id, name, description, cover_relative_path, cover_sha256, activity_date, category, created_at, updated_at)
+             VALUES (?1, 'cls-1', 'sem-1', 'Valid Activity', NULL, NULL, NULL, '2026-09-10', ?2, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            params![id, cat],
+        )
+        .unwrap_or_else(|e| panic!("expected valid category {cat:?}: {e}"));
+    }
+
+    // activity_rosters.photo_count CHECK >= 0
+    assert!(conn
+        .execute(
+            "INSERT INTO activity_rosters (activity_id, student_id, photo_count) VALUES ('act-eng', 'stu-1', -1)",
+            [],
+        )
+        .is_err());
+
+    // classroom_photos + photo_tags.source CHECK
+    conn.execute(
+        "INSERT INTO classroom_photos (id, activity_id, relative_path, content_sha256, size_bytes, original_filename, captured_at, created_at, updated_at)
+         VALUES ('ph-1', 'act-eng', 'classroom_photos/photos/ph-1/img.jpg', '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 1024, 'img.jpg', '2026-09-10T09:00:00Z', '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+        [],
+    )
+    .expect("insert classroom photo");
+    assert!(conn
+        .execute(
+            "INSERT INTO photo_tags (photo_id, student_id, source, face_box_x, face_box_y, face_box_w, face_box_h, created_at, updated_at)
+             VALUES ('ph-1', 'stu-1', 'auto', NULL, NULL, NULL, NULL, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            [],
+        )
+        .is_err());
+
+    // unsorted_notes.source CHECK
+    assert!(conn
+        .execute(
+            "INSERT INTO unsorted_notes (id, class_id, raw_text, source, captured_at, created_at, updated_at)
+             VALUES ('un-bad', 'cls-1', 'Hello', 'email', '2026-09-10T09:00:00Z', '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            [],
+        )
+        .is_err());
+
+    // monthly_reports.status CHECK
+    assert!(conn
+        .execute(
+            "INSERT INTO monthly_reports (id, class_id, student_id, period_start, period_end, period_label, status, draft_text, teacher_edited, created_at, updated_at)
+             VALUES ('mr-bad', 'cls-1', 'stu-1', '2026-09-01', '2026-09-30', 'Sept', 'published', '', 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            [],
+        )
+        .is_err());
+    conn.execute(
+        "INSERT INTO monthly_reports (id, class_id, student_id, period_start, period_end, period_label, status, draft_text, teacher_edited, created_at, updated_at)
+         VALUES ('mr-1', 'cls-1', 'stu-1', '2026-09-01', '2026-09-30', 'Sept', 'draft', 'Draft', 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+        [],
+    )
+    .expect("insert monthly report");
+
+    // collation_groups.group_type CHECK
+    assert!(conn
+        .execute(
+            "INSERT INTO collation_groups (id, monthly_report_id, student_id, group_type, summary_text, teacher_edited, created_at, updated_at)
+             VALUES ('cg-bad', 'mr-1', 'stu-1', 'summary', NULL, 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            [],
+        )
+        .is_err());
+
+    // face_references mutually exclusive photo_id vs enrolment image CHECK
+    assert!(conn
+        .execute(
+            "INSERT INTO face_references (id, student_id, photo_id, enrolment_relative_path, enrolment_sha256, enrolment_size_bytes, box_x, box_y, box_w, box_h, added_at)
+             VALUES ('fr-neither', 'stu-1', NULL, NULL, NULL, NULL, 0.1, 0.1, 0.2, 0.2, '2026-03-01T00:00:00Z')",
+            [],
+        )
+        .is_err());
+    assert!(conn
+        .execute(
+            "INSERT INTO face_references (id, student_id, photo_id, enrolment_relative_path, enrolment_sha256, enrolment_size_bytes, box_x, box_y, box_w, box_h, added_at)
+             VALUES ('fr-both', 'stu-1', 'ph-1', 'classroom_photos/enrolments/fr-both/face.jpg', '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 512, 0.1, 0.1, 0.2, 0.2, '2026-03-01T00:00:00Z')",
+            [],
+        )
+        .is_err());
+    conn.execute(
+        "INSERT INTO face_references (id, student_id, photo_id, enrolment_relative_path, enrolment_sha256, enrolment_size_bytes, box_x, box_y, box_w, box_h, added_at)
+         VALUES ('fr-photo', 'stu-1', 'ph-1', NULL, NULL, NULL, 0.1, 0.1, 0.2, 0.2, '2026-03-01T00:00:00Z')",
+        [],
+    )
+    .expect("photo-backed face_reference must succeed");
+    conn.execute(
+        "INSERT INTO face_references (id, student_id, photo_id, enrolment_relative_path, enrolment_sha256, enrolment_size_bytes, box_x, box_y, box_w, box_h, added_at)
+         VALUES ('fr-enrol', 'stu-1', NULL, 'classroom_photos/enrolments/fr-enrol/face.jpg', '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 512, 0.1, 0.1, 0.2, 0.2, '2026-03-01T00:00:00Z')",
+        [],
+    )
+    .expect("enrolment-backed face_reference must succeed");
+}
+
+#[test]
+fn migration_10_upgrades_v9_vault_preserving_existing_data_with_zero_outbox_churn() {
+    let dir = TempDir::new().expect("temp dir");
+    let vault_root = dir.path().join("LegacyV9Vault");
+    fs::create_dir_all(vault_root.join(VAULT_ASSETS_DIRNAME)).expect("mkdir assets");
+    fs::create_dir_all(vault_root.join(VAULT_INBOX_DIRNAME)).expect("mkdir inbox");
+
+    let db_path = vault_root.join(VAULT_DB_FILENAME);
+    let outbox_count_before: i64;
+    let meta_before: (String, String);
+    {
+        let conn = build_v9_database(&db_path);
+        conn.execute(
+            "INSERT INTO themes (id, name, icon, color, sort_order, created_at, updated_at)
+             VALUES ('th-v9', 'Seasons', 'leaf', 'amber', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .expect("seed v9 theme");
+        conn.execute(
+            "INSERT INTO lessons (id, title, aims_markdown, cover_asset_id, created_at, updated_at)
+             VALUES ('ls-v9', 'Autumn Leaves', 'Explore colors', NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .expect("seed v9 lesson");
+        conn.execute(
+            "INSERT INTO calendar_events (id, title, start_date, end_date, start_time, end_time, color, notes, created_at, updated_at)
+             VALUES ('ce-v9', 'Open House', '2026-10-01', '2026-10-01', NULL, NULL, 'blue', NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .expect("seed v9 calendar event");
+        conn.execute(
+            "INSERT INTO sync_peers (peer_device_id, peer_name, last_pulled_seq, last_pushed_seq, last_synced_at, paired_at)
+             VALUES ('peer-ios-v9', 'iPhone', 3, 3, '2026-02-01T00:00:00Z', '2026-01-15T00:00:00Z')",
+            [],
+        )
+        .expect("seed v9 peer");
+        outbox_count_before = conn
+            .query_row("SELECT COUNT(*) FROM sync_outbox", [], |row| row.get(0))
+            .expect("outbox count before");
+        meta_before = conn
+            .query_row("SELECT device_id, vault_id FROM sync_meta WHERE id = 1", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .expect("meta before");
+    }
+
+    let upgraded = Vault::open(&vault_root).expect("upgrade v9 -> v10");
+    assert_eq!(upgraded.migration_version().expect("version"), 10);
+
+    // Zero additional sync_outbox entries from starter learning domain seeding.
+    let outbox_after = upgraded.list_sync_outbox_since(0).expect("outbox after");
+    assert_eq!(
+        outbox_after.len() as i64,
+        outbox_count_before,
+        "v9 -> v10 migration must emit zero outbox ops"
+    );
+
+    // Existing v9 data and sync metadata survive intact.
+    let meta_after = upgraded.sync_meta().expect("meta after");
+    assert_eq!((meta_after.device_id, meta_after.vault_id), meta_before);
+    assert_eq!(upgraded.list_themes().expect("themes").len(), 1);
+    assert!(upgraded.get_lesson("ls-v9").is_ok());
+    assert!(upgraded
+        .get_sync_peer("peer-ios-v9")
+        .expect("peer")
+        .is_some());
+
+    // Upgraded vault starter domain UUIDs match a fresh vault identically.
+    let fresh = Vault::create(&dir.path().join("FreshRef")).expect("fresh ref");
+    let query_domains = |v: &Vault| -> Vec<(String, String)> {
+        v.conn()
+            .prepare("SELECT id, name FROM learning_domains ORDER BY id")
+            .expect("prepare")
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("query")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("collect")
+    };
+    assert_eq!(query_domains(&upgraded), query_domains(&fresh));
+
+    // Persist new Classroom Hub data and verify it survives Vault reopen.
+    upgraded
+        .conn()
+        .execute(
+            "INSERT INTO classes (id, name, academic_year, coverage_radar_target, archived, created_at, updated_at)
+             VALUES ('cls-reopen', 'Nursery Foxes', '2026-27', 4, 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            [],
+        )
+        .expect("insert class");
+    drop(upgraded);
+
+    let reopened = Vault::open(&vault_root).expect("reopen upgraded vault");
+    assert_eq!(reopened.migration_version().expect("version reopened"), 10);
+    let class_name: String = reopened
+        .conn()
+        .query_row("SELECT name FROM classes WHERE id = 'cls-reopen'", [], |row| {
+            row.get(0)
+        })
+        .expect("class persisted across reopen");
+    assert_eq!(class_name, "Nursery Foxes");
 }

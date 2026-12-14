@@ -1,6 +1,6 @@
 //! Conflict-preserving Markdown note merging, Prep Checklist set-union merging,
-//! deterministic UNIQUE `tags` / `print_profiles` canonicalization, and legacy UUIDv4
-//! `timetable_week_rows` reconciliation (`ADR-0015`).
+//! deterministic UNIQUE `tags` / `print_profiles` / `learning_domains` canonicalization,
+//! and legacy UUIDv4 `timetable_week_rows` reconciliation (`ADR-0015`).
 
 use std::collections::BTreeSet;
 
@@ -268,6 +268,107 @@ pub fn reconcile_tag_unique_name(
     tx.execute(
         "INSERT INTO sync_row_clock (table_name, pk_json, hlc, deleted)
          VALUES ('tags', ?1, ?2, 1)
+         ON CONFLICT(table_name, pk_json) DO UPDATE SET
+             hlc = CASE WHEN excluded.hlc > sync_row_clock.hlc THEN excluded.hlc ELSE sync_row_clock.hlc END,
+             deleted = 1",
+        params![local_pk, op_hlc],
+    )?;
+
+    Ok(UniqueNameResolution {
+        canonical_id: incoming_id.to_string(),
+        remapped_loser_id: Some(local_id),
+        local_was_loser: true,
+        loser_local_row: Some(loser_row),
+        loser_local_hlc: local_hlc,
+        migrated_slot_weekdays: Vec::new(),
+        migrated_slot_item_ids: Vec::new(),
+    })
+}
+
+/// Resolves a case-insensitive UNIQUE name collision on `learning_domains` (`LOWER(name)`).
+///
+/// Deterministic winner rule: lexicographically smallest `id` (`min(local_id, incoming_id)`).
+/// When the local row is the loser, remaps `observation_domains` and `report_section_domains`
+/// onto `canonical_id` (using `INSERT OR IGNORE` to avoid composite PK duplicates), removes
+/// the loser `learning_domains` row + tombstones it in `sync_row_clock`, and returns the loser's
+/// pre-delete row snapshot + HLC so LWW metadata (`color_token`, display casing) is preserved.
+pub fn reconcile_learning_domain_unique_name(
+    tx: &Transaction<'_>,
+    incoming_id: &str,
+    incoming_name: &str,
+    op_hlc: &str,
+) -> Result<UniqueNameResolution, VaultError> {
+    let existing: Option<(String, String, String, String)> = tx
+        .query_row(
+            "SELECT id, name, color_token, created_at
+             FROM learning_domains
+             WHERE LOWER(name) = LOWER(?1) AND id != ?2",
+            params![incoming_name, incoming_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+
+    let Some((local_id, local_name, local_color_token, local_created_at)) = existing else {
+        return Ok(UniqueNameResolution::unchanged(incoming_id));
+    };
+
+    if local_id.as_str() < incoming_id {
+        return Ok(UniqueNameResolution::incoming_was_loser(
+            local_id,
+            incoming_id,
+        ));
+    }
+
+    // Incoming ID is lexicographically smaller -> incoming_id wins; remap local_id -> incoming_id.
+    let local_pk = build_single_pk_json("id", Value::String(local_id.clone()));
+    let local_hlc: Option<String> = tx
+        .query_row(
+            "SELECT hlc FROM sync_row_clock WHERE table_name = 'learning_domains' AND pk_json = ?1",
+            params![local_pk],
+            |row| row.get(0),
+        )
+        .optional()?;
+
+    let mut loser_row = Map::new();
+    loser_row.insert("id".to_string(), Value::String(incoming_id.to_string()));
+    loser_row.insert("name".to_string(), Value::String(local_name));
+    loser_row.insert("color_token".to_string(), Value::String(local_color_token));
+    loser_row.insert("created_at".to_string(), Value::String(local_created_at));
+
+    // Remap both join tables BEFORE deleting the loser `learning_domains` row (because
+    // `ON DELETE CASCADE` fires immediately on `DELETE FROM learning_domains`, whereas
+    // `PRAGMA defer_foreign_keys = ON` allows inserting the remapped `incoming_id` links
+    // before `incoming_id` is upserted right after).
+    tx.execute(
+        "INSERT OR IGNORE INTO observation_domains (observation_id, domain_id)
+         SELECT observation_id, ?1 FROM observation_domains WHERE domain_id = ?2",
+        params![incoming_id, local_id],
+    )?;
+    tx.execute(
+        "DELETE FROM observation_domains WHERE domain_id = ?1",
+        params![local_id],
+    )?;
+
+    tx.execute(
+        "INSERT OR IGNORE INTO report_section_domains (section_id, domain_id)
+         SELECT section_id, ?1 FROM report_section_domains WHERE domain_id = ?2",
+        params![incoming_id, local_id],
+    )?;
+    tx.execute(
+        "DELETE FROM report_section_domains WHERE domain_id = ?1",
+        params![local_id],
+    )?;
+
+    // Free the UNIQUE(name COLLATE NOCASE) slot cleanly with all links already moved.
+    tx.execute(
+        "DELETE FROM learning_domains WHERE id = ?1",
+        params![local_id],
+    )?;
+
+    // Tombstone the remapped loser ID so stale references are never resurrected.
+    tx.execute(
+        "INSERT INTO sync_row_clock (table_name, pk_json, hlc, deleted)
+         VALUES ('learning_domains', ?1, ?2, 1)
          ON CONFLICT(table_name, pk_json) DO UPDATE SET
              hlc = CASE WHEN excluded.hlc > sync_row_clock.hlc THEN excluded.hlc ELSE sync_row_clock.hlc END,
              deleted = 1",
