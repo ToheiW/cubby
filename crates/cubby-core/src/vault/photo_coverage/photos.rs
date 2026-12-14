@@ -407,6 +407,11 @@ impl Vault {
         let updated = load_classroom_photo_in_conn(&tx, photo_id)?;
         tx.commit()?;
 
+        if let Some(ref cache_arc) = self.face_cache {
+            let mut cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
+            let _ = cache.clear_photo_cache_entry(photo_id)?;
+        }
+
         Ok(MoveClassroomPhotoResult {
             photo: updated,
             retained_tag_student_ids,
@@ -480,6 +485,11 @@ impl Vault {
         tx.commit()?;
 
         let trashed_file = self.delete_managed_classroom_media(&existing.relative_path)?;
+
+        if let Some(ref cache_arc) = self.face_cache {
+            let mut cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
+            let _ = cache.clear_photo_cache_entry(photo_id)?;
+        }
 
         Ok(DeleteClassroomPhotoResult {
             dropped_selection_student_ids,

@@ -447,6 +447,18 @@ impl Vault {
         if let Some(enrol_path) = existing.enrolment_relative_path {
             let _ = self.delete_managed_classroom_media(&enrol_path)?;
         }
+        if let Some(ref cache_arc) = self.face_cache {
+            let mut cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
+            let _ = cache.delete_enrolment_embedding(reference_id)?;
+            let remaining: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM face_references WHERE student_id = ?1",
+                params![existing.student_id],
+                |row| row.get(0),
+            )?;
+            if remaining == 0 {
+                let _ = cache.purge_student(&existing.student_id)?;
+            }
+        }
         Ok(())
     }
 
@@ -673,6 +685,11 @@ impl Vault {
             self.delete_managed_classroom_media_batch(&tx_out.enrolment_paths)?
                 .permanently_unlinked_count
         };
+
+        if let Some(ref cache_arc) = self.face_cache {
+            let mut cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
+            let _ = cache.purge_student(student_id)?;
+        }
 
         Ok(ForgetFaceDataResult {
             student_id: student_id.to_string(),

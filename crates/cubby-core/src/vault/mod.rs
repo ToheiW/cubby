@@ -5,6 +5,7 @@ mod calendar;
 mod classroom_media;
 mod classroom_roster;
 pub mod config;
+mod face_cache;
 mod fieldnotes;
 mod inbox;
 mod invariants;
@@ -57,6 +58,14 @@ pub use classroom_roster::{
     Class, CreateClassInput, CreateSemesterInput, CreateStudentInput, Semester, Student,
     UpdateClassInput, UpdateSemesterInput, UpdateStudentInput, DEFAULT_COVERAGE_RADAR_TARGET,
     DEFAULT_STUDENT_AVATAR_COLOR,
+};
+pub use face_cache::{
+    ActivityFaceEvaluation, ActivityFaceJobProgress, ActivityFaceSuggestion,
+    ActivityReviewQueueItem, AnalysisResetResult, CachedEnrolmentEmbedding, CachedPhotoFace,
+    CachedPhotoState, DetectedFaceObservation, FaceCache, FaceCachePurgeResult, LocalFaceJob,
+    LocalFaceJobStatus, ModelRebuildResetResult, PhotoFaceState, RecordPhotoAnalysisInput,
+    RecordPhotoAnalysisResult, ReferenceAdmissionResetResult, StoreEnrolmentEmbeddingInput,
+    StoreEnrolmentEmbeddingResult, UpsertLocalFaceJobInput, EMBEDDING_BLOB_BYTES,
 };
 pub use fieldnotes::{
     ClassCoverageRadar, CollationGroup, CollationGroupType, CreateCollationGroupInput,
@@ -287,6 +296,7 @@ pub struct Vault {
     conn: Connection,
     trash: Arc<dyn TrashAdapter>,
     verified_import_originals: Mutex<HashSet<PathBuf>>,
+    face_cache: Option<Arc<Mutex<FaceCache>>>,
 }
 
 impl Vault {
@@ -310,6 +320,7 @@ impl Vault {
             conn,
             trash,
             verified_import_originals: Mutex::new(HashSet::new()),
+            face_cache: None,
         })
     }
 
@@ -335,6 +346,7 @@ impl Vault {
             conn,
             trash,
             verified_import_originals: Mutex::new(HashSet::new()),
+            face_cache: None,
         };
         vault.migrate_legacy_asset_paths()?;
         vault.backfill_missing_asset_sha256()?;
@@ -344,6 +356,44 @@ impl Vault {
     pub fn with_trash_adapter(mut self, trash: Arc<dyn TrashAdapter>) -> Self {
         self.trash = trash;
         self
+    }
+
+    /// Attaches a device-local [`FaceCache`] (strictly outside this Vault's folder and bound to
+    /// the same `vault_id`) so local **Forget face data**, `face_consent = false`, student/class
+    /// deletes, photo deletes/moves, and [`Vault::apply_remote_ops`] automatically purge or
+    /// reconcile cached embeddings.
+    pub fn with_face_cache(
+        mut self,
+        face_cache: Arc<Mutex<FaceCache>>,
+    ) -> Result<Self, VaultError> {
+        self.set_face_cache(Some(face_cache))?;
+        Ok(self)
+    }
+
+    /// Sets or clears the attached device-local [`FaceCache`], validating `vault_id` equality and
+    /// outside-Vault path containment when `Some`.
+    pub fn set_face_cache(
+        &mut self,
+        face_cache: Option<Arc<Mutex<FaceCache>>>,
+    ) -> Result<(), VaultError> {
+        if let Some(ref cache_arc) = face_cache {
+            let expected_vault_id = self.sync_meta()?.vault_id;
+            let cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
+            if cache.vault_id() != expected_vault_id {
+                return Err(VaultError::Validation(format!(
+                    "Cannot attach FaceCache for vault_id '{}' to Vault '{}'.",
+                    cache.vault_id(),
+                    expected_vault_id
+                )));
+            }
+            let _ = face_cache::ensure_outside_vault(cache.db_path(), &self.root)?;
+        }
+        self.face_cache = face_cache;
+        Ok(())
+    }
+
+    pub fn face_cache(&self) -> Option<Arc<Mutex<FaceCache>>> {
+        self.face_cache.clone()
     }
 
     pub fn asset_dir(&self, asset_id: &str) -> PathBuf {

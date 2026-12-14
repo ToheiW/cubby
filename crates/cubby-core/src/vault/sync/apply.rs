@@ -4,7 +4,7 @@
 //! `PRAGMA defer_foreign_keys = ON`, guaranteeing zero echo loops and enforcing
 //! `PRAGMA foreign_key_check` before commit.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -59,8 +59,25 @@ pub struct ApplySyncOpsResult {
     pub trashed_classroom_media_files: usize,
     #[serde(default)]
     pub permanently_unlinked_enrolment_files: usize,
+    #[serde(default)]
+    pub face_purge_student_ids: Vec<String>,
+    #[serde(default)]
+    pub deleted_face_reference_ids: Vec<String>,
+    #[serde(default)]
+    pub face_opt_in_student_ids: Vec<String>,
+    #[serde(default)]
+    pub deleted_classroom_photo_ids: Vec<String>,
     pub converged_ops_emitted: usize,
     pub max_applied_seq: i64,
+}
+
+#[derive(Default)]
+struct RemoteFaceSyncEvents {
+    purge_student_ids: BTreeSet<String>,
+    deleted_face_reference_ids: BTreeSet<String>,
+    ref_deleted_student_ids: BTreeSet<String>,
+    opt_in_student_ids: BTreeSet<String>,
+    deleted_classroom_photo_ids: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -231,6 +248,7 @@ impl Vault {
         });
 
         let mut media_cleanup = RemoteMediaCleanup::default();
+        let mut face_events = RemoteFaceSyncEvents::default();
         let vault_root = self.root.clone();
 
         {
@@ -285,6 +303,7 @@ impl Vault {
                     op,
                     &mut result,
                     &mut media_cleanup,
+                    &mut face_events,
                 )?;
             }
 
@@ -302,6 +321,7 @@ impl Vault {
                     &mut remaps,
                     &mut result,
                     &mut media_cleanup,
+                    &mut face_events,
                 )?;
             }
 
@@ -346,6 +366,27 @@ impl Vault {
             // group_id, print_profile_id, event_id pointing to a deleted/missing row) and remove
             // any child row whose parent was deleted in the same cycle.
             scrub_dangling_foreign_keys(&tx)?;
+
+            // Any student whose synced `face_references` were all deleted (e.g. remote **Forget
+            // face data**) must have their device-local FaceCache purged as well (`ADR-0019`).
+            for student_id in &face_events.ref_deleted_student_ids {
+                let remaining_refs: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM face_references WHERE student_id = ?1",
+                    params![student_id],
+                    |row| row.get(0),
+                )?;
+                if remaining_refs == 0 {
+                    face_events.purge_student_ids.insert(student_id.clone());
+                }
+            }
+            result.face_purge_student_ids = face_events.purge_student_ids.into_iter().collect();
+            result.deleted_face_reference_ids =
+                face_events.deleted_face_reference_ids.into_iter().collect();
+            result.face_opt_in_student_ids = face_events.opt_in_student_ids.into_iter().collect();
+            result.deleted_classroom_photo_ids = face_events
+                .deleted_classroom_photo_ids
+                .into_iter()
+                .collect();
 
             // Phase 4: Verify zero foreign-key violations before commit.
             verify_foreign_keys_in_tx(&tx)?;
@@ -430,6 +471,14 @@ impl Vault {
             }
         }
 
+        // Phase 7: Reconcile attached device-local `FaceCache` post-commit so remote `Forget face
+        // data`, `face_consent = 0`, student/class deletes, and deleted references/photos purge
+        // local embeddings automatically (`ADR-0019`).
+        if let Some(ref cache_arc) = self.face_cache {
+            let mut cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
+            let _ = cache.reconcile_after_sync(self, &result)?;
+        }
+
         Ok(result)
     }
 }
@@ -441,6 +490,7 @@ fn apply_delete_op(
     op: &ParsedOp,
     result: &mut ApplySyncOpsResult,
     media_cleanup: &mut RemoteMediaCleanup,
+    face_events: &mut RemoteFaceSyncEvents,
 ) -> Result<(), VaultError> {
     let local_clock = load_row_clock(tx, schema.name, &op.pk_json)?;
     if let Some((ref local_hlc, _local_deleted)) = local_clock {
@@ -472,6 +522,9 @@ fn apply_delete_op(
         }
         "classroom_photos" => {
             if let Some(photo_id) = pk_map.get("id").and_then(Value::as_str) {
+                face_events
+                    .deleted_classroom_photo_ids
+                    .insert(photo_id.to_string());
                 let rel_path: Option<String> = tx
                     .query_row(
                         "SELECT relative_path FROM classroom_photos WHERE id = ?1",
@@ -486,16 +539,21 @@ fn apply_delete_op(
         }
         "face_references" => {
             if let Some(face_ref_id) = pk_map.get("id").and_then(Value::as_str) {
-                let rel_path: Option<String> = tx
+                face_events
+                    .deleted_face_reference_ids
+                    .insert(face_ref_id.to_string());
+                let ref_row: Option<(String, Option<String>)> = tx
                     .query_row(
-                        "SELECT enrolment_relative_path FROM face_references WHERE id = ?1",
+                        "SELECT student_id, enrolment_relative_path FROM face_references WHERE id = ?1",
                         params![face_ref_id],
-                        |row| row.get::<_, Option<String>>(0),
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
                     )
-                    .optional()?
-                    .flatten();
-                if let Some(rel) = rel_path {
-                    media_cleanup.queue_classroom_media_for_cleanup(vault_root, &rel);
+                    .optional()?;
+                if let Some((student_id, rel_path)) = ref_row {
+                    face_events.ref_deleted_student_ids.insert(student_id);
+                    if let Some(rel) = rel_path {
+                        media_cleanup.queue_classroom_media_for_cleanup(vault_root, &rel);
+                    }
                 }
             }
         }
@@ -516,6 +574,9 @@ fn apply_delete_op(
         }
         "students" => {
             if let Some(student_id) = pk_map.get("id").and_then(Value::as_str) {
+                face_events
+                    .purge_student_ids
+                    .insert(student_id.to_string());
                 let avatar_rel: Option<String> = tx
                     .query_row(
                         "SELECT avatar_relative_path FROM students WHERE id = ?1",
@@ -543,6 +604,15 @@ fn apply_delete_op(
         }
         "classes" => {
             if let Some(class_id) = pk_map.get("id").and_then(Value::as_str) {
+                let mut student_stmt =
+                    tx.prepare("SELECT id FROM students WHERE class_id = ?1")?;
+                let student_ids: Vec<String> = student_stmt
+                    .query_map(params![class_id], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?;
+                for sid in student_ids {
+                    face_events.purge_student_ids.insert(sid);
+                }
+
                 let mut avatar_stmt = tx.prepare(
                     "SELECT avatar_relative_path FROM students
                      WHERE class_id = ?1 AND avatar_relative_path IS NOT NULL",
@@ -634,6 +704,7 @@ fn apply_upsert_op(
     remaps: &mut BatchIdRemaps,
     result: &mut ApplySyncOpsResult,
     media_cleanup: &mut RemoteMediaCleanup,
+    face_events: &mut RemoteFaceSyncEvents,
 ) -> Result<(), VaultError> {
     let raw_row = op.row_json.as_deref().ok_or_else(|| {
         VaultError::Validation(format!(
@@ -1025,6 +1096,32 @@ fn apply_upsert_op(
                 if new_rel != Some(old_rel) {
                     media_cleanup.queue_classroom_media_for_cleanup(vault_root, old_rel);
                 }
+            }
+        }
+    }
+
+    // Track remote student `face_consent` transitions for post-sync FaceCache purge/reset (`ADR-0019`).
+    if schema.name == "students" {
+        if let Some(student_id) = final_row.get("id").and_then(Value::as_str) {
+            let new_consent = final_row
+                .get("face_consent")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                != 0;
+            let old_consent = existing_local_row
+                .as_ref()
+                .and_then(|r| r.get("face_consent"))
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                != 0;
+            if !new_consent {
+                face_events
+                    .purge_student_ids
+                    .insert(student_id.to_string());
+            } else if !old_consent && new_consent {
+                face_events
+                    .opt_in_student_ids
+                    .insert(student_id.to_string());
             }
         }
     }

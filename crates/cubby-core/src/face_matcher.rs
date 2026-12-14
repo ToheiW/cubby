@@ -250,6 +250,7 @@ pub fn reattach_boxes_by_iou(
 /// Admission decision when considering a candidate embedding for a student's
 /// Reference Gallery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum GalleryAdmission {
     Admit,
@@ -332,6 +333,7 @@ pub struct MatchContext<'a> {
 /// A ranked candidate student with their maximum cosine similarity against the
 /// query face embedding.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct MatchCandidate {
     pub student_id: String,
