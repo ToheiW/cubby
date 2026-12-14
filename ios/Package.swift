@@ -20,10 +20,12 @@ let package = Package(
     ],
     products: [
         .library(name: "CubbyClient", targets: ["CubbyClient"]),
+        .library(name: "CubbyFaceCoreML", targets: ["CubbyFaceCoreML"]),
         .library(name: "CubbyShareExtensionCore", targets: ["CubbyShareExtensionCore"]),
         .library(name: "CubbySync", targets: ["CubbySync"]),
         .library(name: "CubbyGemini", targets: ["CubbyGemini"]),
         .library(name: "CubbyAppCore", targets: ["CubbyAppCore"]),
+        .executable(name: "cubby-face-worker", targets: ["CubbyFaceWorker"]),
     ],
     targets: [
         .binaryTarget(
@@ -49,6 +51,21 @@ let package = Package(
             swiftSettings: nonisolatedApproachableSettings
         ),
         .target(
+            name: "CubbyFaceCoreML",
+            dependencies: [],
+            path: "Sources/CubbyFaceCoreML",
+            resources: [
+                .copy("Resources/Models"),
+            ],
+            swiftSettings: nonisolatedApproachableSettings
+        ),
+        .executableTarget(
+            name: "CubbyFaceWorker",
+            dependencies: ["CubbyFaceCoreML"],
+            path: "Sources/CubbyFaceWorker",
+            swiftSettings: nonisolatedApproachableSettings
+        ),
+        .target(
             name: "CubbyShareExtensionCore",
             dependencies: ["CubbyShareStaging"],
             path: "Sources/CubbyShareExtensionCore",
@@ -68,7 +85,7 @@ let package = Package(
         ),
         .target(
             name: "CubbyAppCore",
-            dependencies: ["CubbyClient", "CubbySync", "CubbyGemini"],
+            dependencies: ["CubbyClient", "CubbyFaceCoreML", "CubbySync", "CubbyGemini"],
             path: "Sources/CubbyAppCore",
             swiftSettings: mainActorApproachableSettings
         ),
@@ -95,6 +112,15 @@ let package = Package(
             dependencies: ["CubbyShareExtensionCore", "CubbyShareStaging"],
             path: "Tests/CubbyShareExtensionTests",
             swiftSettings: mainActorApproachableSettings
+        ),
+        .testTarget(
+            name: "CubbyFaceCoreMLTests",
+            dependencies: ["CubbyFaceCoreML"],
+            path: "Tests/CubbyFaceCoreMLTests",
+            resources: [
+                .copy("Fixtures"),
+            ],
+            swiftSettings: nonisolatedApproachableSettings
         ),
         .testTarget(
             name: "CubbyAppCoreTests",

@@ -138,9 +138,9 @@ run_lint() {
     failed=1
   fi
 
-  if rg -n 'import\s+(CubbyCoreFFI|CubbyCoreFFIInternal|CubbyClient|CubbySync|CubbyGemini|CubbyAppCore)' \
+  if rg -n 'import\s+(CubbyCoreFFI|CubbyCoreFFIInternal|CubbyClient|CubbySync|CubbyGemini|CubbyAppCore|CubbyFaceCoreML|CoreML)' \
     ios/Sources/CubbyShareExtensionCore ios/Apps/CubbyShareExtension; then
-    echo "ERROR: CubbyShareExtension must stay pure Swift with zero CubbyCore linkage." >&2
+    echo "ERROR: CubbyShareExtension must stay pure Swift with zero CubbyCore or CoreML linkage." >&2
     failed=1
   fi
 

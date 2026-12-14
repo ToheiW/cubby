@@ -1,0 +1,22 @@
+{
+  "modelId": "yunet2023mar-sface2021dec-coreml-v1",
+  "yunet": {
+    "package": "YuNet.mlpackage",
+    "sourceFilename": "face_detection_yunet_2023mar.onnx",
+    "sourceSha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+    "inputSize": 640,
+    "sizeBytes": 200845,
+    "parity": {
+      "max_score_diff": 0.005650222301483154,
+      "min_bbox_cosine": 0.9999866804256072
+    }
+  },
+  "sface": {
+    "package": "SFace.mlpackage",
+    "sourceFilename": "face_recognition_sface_2021dec.onnx",
+    "sourceSha256": "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+    "inputSize": 112,
+    "sizeBytes": 19345780,
+    "parityMinCosine": 0.9999075250756388
+  }
+}
