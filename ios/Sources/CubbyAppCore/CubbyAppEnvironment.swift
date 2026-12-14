@@ -604,6 +604,35 @@ public final class CubbyAppEnvironment {
         }
     }
 
+    /// Invoked from `Class → Notes`'s **Unsorted Notes** queue sheet (`✨ Triage with Gemini`).
+    /// Switches to the **`Gemini`** tab and pre-populates a Classroom triage draft with the waiting
+    /// **Unsorted Notes** so the teacher never has to copy/paste raw notes manually.
+    public func requestTriageUnsortedNotesWithGemini(_ notes: [MobileUnsortedNote]) {
+        if let customHandler = onTriageUnsortedNotesWithGemini {
+            customHandler(notes)
+            return
+        }
+        Task { [weak self] in
+            await self?.triageUnsortedNotesWithGemini(notes)
+        }
+    }
+
+    /// Async implementation of the `✨ Triage with Gemini` handoff from `Class → Notes`.
+    public func triageUnsortedNotesWithGemini(_ notes: [MobileUnsortedNote]) async {
+        presentedLesson = nil
+        presentedAssetId = nil
+        isLessonGeminiSheetPresented = false
+        activeLessonGeminiOrigin = nil
+        selectedTab = .gemini
+        syncGeminiPresentationMode()
+
+        guard let geminiStore else { return }
+        if !geminiStore.isLoaded {
+            await geminiStore.load()
+        }
+        _ = await geminiStore.openClassroomTriageDraft(notes: notes)
+    }
+
     /// Syncs API key configuration status between `SyncSettingsSheetView` and `GeminiStore`
     /// whenever the Settings sheet closes.
     public func syncKeychainStatusAcrossStores() async {
@@ -682,7 +711,7 @@ public final class CubbyAppEnvironment {
             self?.scheduleLiveRefresh()
         }
         classroom.onRequestTriageWithGemini = { [weak self] notes in
-            self?.onTriageUnsortedNotesWithGemini?(notes)
+            self?.requestTriageUnsortedNotesWithGemini(notes)
         }
         classStore = classroom
 

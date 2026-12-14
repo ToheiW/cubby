@@ -740,8 +740,11 @@ public final class GeminiStore {
         )
 
         appendToolActivity(cancelledActivity, toMessageId: context.assistantMessageId)
+        let cancellationSuffix = pending.toolName == "save_monthly_report_draft"
+            ? "Your manually edited draft was kept unchanged."
+            : "No items were removed."
         appendAssistantText(
-            "Cancelled: \(pending.actionTitle) No items were removed.",
+            "Cancelled: \(pending.actionTitle) \(cancellationSuffix)",
             toMessageId: context.assistantMessageId
         )
         await persistMessage(id: context.assistantMessageId)

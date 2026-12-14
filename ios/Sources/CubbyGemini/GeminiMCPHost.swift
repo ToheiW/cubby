@@ -286,8 +286,11 @@ public nonisolated enum GeminiMCPHost: Sendable {
 
     /// Fail-closed safety classifier:
     /// - Unknown tools are NEVER auto-executed.
-    /// - Tools with `destructiveHint == true` OR `submit_print_batch` MUST pause for explicit confirmation.
-    /// - Only known tools explicitly marked `destructiveHint == false` auto-execute.
+    /// - Tools with `destructiveHint == true`, `submit_print_batch`, `delete_observation`,
+    ///   `dismiss_unsorted_note`, or `save_monthly_report_draft` with
+    ///   `overwrite_teacher_edited == true` MUST pause for explicit confirmation.
+    /// - Only known tools explicitly marked `destructiveHint == false` (and not conditionally
+    ///   gated) auto-execute.
     public static func evaluateSafety(
         for call: GeminiFunctionCall,
         in catalog: GeminiMCPCatalog
@@ -295,10 +298,29 @@ public nonisolated enum GeminiMCPHost: Sendable {
         guard let descriptor = catalog.descriptor(for: call.name) else {
             return .unknownTool(call.name)
         }
-        if descriptor.destructiveHint || descriptor.name == "submit_print_batch" {
+        if descriptor.destructiveHint
+            || descriptor.name == "submit_print_batch"
+            || descriptor.name == "delete_observation"
+            || descriptor.name == "dismiss_unsorted_note"
+            || (descriptor.name == "save_monthly_report_draft"
+                && isMonthlyReportOverwriteRequested(argumentsJSON: call.argumentsJSON))
+        {
             return .requiresConfirmation(descriptor)
         }
         return .autoExecute(descriptor)
+    }
+
+    private static func isMonthlyReportOverwriteRequested(argumentsJSON: String) -> Bool {
+        guard let args = parseJSONObject(argumentsJSON) else {
+            return false
+        }
+        if let value = args["overwrite_teacher_edited"] as? Bool, value {
+            return true
+        }
+        if let value = args["overwriteTeacherEdited"] as? Bool, value {
+            return true
+        }
+        return false
     }
 
     /// Resolves human-readable affected items (looking up titles from the local Vault when only an
@@ -404,6 +426,36 @@ public nonisolated enum GeminiMCPHost: Sendable {
             warningDetail = deleteLinked
                 ? "All Todos linked to this Calendar Event will also be permanently deleted."
                 : "Linked Todos will be kept as standalone Todos."
+
+        case "delete_observation":
+            if let obsId = args["id"] as? String, !obsId.isEmpty {
+                if let summary = await lookupObservationSummary(id: obsId, client: client) {
+                    affectedItems = [summary]
+                } else {
+                    affectedItems = ["Observation (\(obsId))"]
+                }
+            }
+            warningDetail = "This Observation will be permanently deleted from your Vault."
+
+        case "dismiss_unsorted_note":
+            if let noteId = args["id"] as? String, !noteId.isEmpty {
+                if let excerpt = await lookupUnsortedNoteExcerpt(id: noteId, client: client) {
+                    affectedItems = ["Unsorted Note: \"\(excerpt)\""]
+                } else {
+                    affectedItems = ["Unsorted Note (\(noteId))"]
+                }
+            }
+            warningDetail = "This Unsorted Note will be permanently dismissed without converting it into an Observation."
+
+        case "save_monthly_report_draft":
+            if let reportId = args["id"] as? String, !reportId.isEmpty {
+                if let summary = await lookupMonthlyReportSummary(id: reportId, client: client) {
+                    affectedItems = [summary]
+                } else {
+                    affectedItems = ["Monthly Report (\(reportId))"]
+                }
+            }
+            warningDetail = "This Monthly Report was manually edited by you. Confirming will replace your manually edited draft with Gemini's new draft."
 
         default:
             affectedItems = extractGenericAffectedItems(from: args)
@@ -536,6 +588,20 @@ public nonisolated enum GeminiMCPHost: Sendable {
         case "plan_asset_print_batch": return "Planned Print Batch"
         case "submit_print_batch": return "Sent Print Batch"
         case "update_asset_print_settings": return "Updated Asset Print Defaults"
+        case "get_classroom_roster": return "Read Classroom Roster"
+        case "get_coverage_radar": return "Checked Coverage Radar"
+        case "list_observations": return "Read Observations"
+        case "list_unsorted_notes": return "Checked Unsorted Notes"
+        case "list_monthly_reports": return "Read Monthly Reports"
+        case "get_monthly_report": return "Read Monthly Report"
+        case "create_observation": return "Created Observation"
+        case "update_observation": return "Updated Observation"
+        case "capture_unsorted_note": return "Captured Unsorted Note"
+        case "triage_unsorted_note": return "Triaged Unsorted Note"
+        case "upsert_collation_group": return "Updated Collation Group"
+        case "save_monthly_report_draft": return "Saved Report Draft"
+        case "delete_observation": return "Deleted Observation"
+        case "dismiss_unsorted_note": return "Dismissed Unsorted Note"
         case generatePDFToolName, renderHTMLToPDFAssetToolName: return "Generated A4 PDF"
         default:
             return toolName
@@ -551,6 +617,9 @@ public nonisolated enum GeminiMCPHost: Sendable {
         case "trash_inbox_items": return "Move Inbox Items to Trash?"
         case "delete_calendar_event": return "Delete Calendar Event?"
         case "delete_calendar_todo": return "Delete Todo?"
+        case "delete_observation": return "Delete Observation?"
+        case "dismiss_unsorted_note": return "Dismiss Unsorted Note?"
+        case "save_monthly_report_draft": return "Replace Edited Report Draft?"
         default: return "Confirm \(humanLabel(for: toolName))?"
         }
     }
@@ -1381,6 +1450,103 @@ public nonisolated enum GeminiMCPHost: Sendable {
             }
         }
         return nil
+    }
+
+    private static func lookupObservationSummary(id: String, client: CubbyClient) async -> String? {
+        guard let raw = try? await client.mcpCallToolJSON(
+            name: "list_observations",
+            argumentsJSON: #"{"limit":200}"#
+        ),
+            let outer = parseJSONObject(raw),
+            let content = outer["content"] as? [[String: Any]],
+            let text = content.first?["text"] as? String,
+            let payload = parseJSONObject(text),
+            let observations = payload["observations"] as? [[String: Any]]
+        else {
+            return nil
+        }
+
+        for obs in observations where (obs["id"] as? String) == id {
+            let studentNames = (obs["studentNames"] as? [String])?.filter { !$0.isEmpty } ?? []
+            let who = studentNames.isEmpty ? "Whole Class" : studentNames.joined(separator: ", ")
+            let rawText = (obs["rawText"] as? String) ?? ""
+            let excerpt = truncatedExcerpt(rawText, limit: 96)
+            if excerpt.isEmpty {
+                return who
+            }
+            return "\(who): \"\(excerpt)\""
+        }
+        return nil
+    }
+
+    private static func lookupUnsortedNoteExcerpt(id: String, client: CubbyClient) async -> String? {
+        guard let raw = try? await client.mcpCallToolJSON(
+            name: "list_unsorted_notes",
+            argumentsJSON: "{}"
+        ),
+            let outer = parseJSONObject(raw),
+            let content = outer["content"] as? [[String: Any]],
+            let text = content.first?["text"] as? String,
+            let payload = parseJSONObject(text),
+            let notes = payload["unsortedNotes"] as? [[String: Any]]
+        else {
+            return nil
+        }
+
+        for note in notes where (note["id"] as? String) == id {
+            let rawText = (note["rawText"] as? String)
+                ?? (note["raw_text"] as? String)
+                ?? ""
+            let excerpt = truncatedExcerpt(rawText, limit: 100)
+            if !excerpt.isEmpty {
+                return excerpt
+            }
+        }
+        return nil
+    }
+
+    private static func lookupMonthlyReportSummary(id: String, client: CubbyClient) async -> String? {
+        guard let argsJSON = serializeJSONObject(["id": id]),
+            let raw = try? await client.mcpCallToolJSON(
+                name: "get_monthly_report",
+                argumentsJSON: argsJSON
+            ),
+            let outer = parseJSONObject(raw),
+            let content = outer["content"] as? [[String: Any]],
+            let text = content.first?["text"] as? String,
+            let payload = parseJSONObject(text),
+            let report = payload["report"] as? [String: Any]
+        else {
+            return nil
+        }
+
+        let studentName = (report["studentFullName"] as? String)
+            ?? (report["studentShortName"] as? String)
+            ?? "Student"
+        let periodLabel = (report["periodLabel"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let period: String
+        if let periodLabel, !periodLabel.isEmpty {
+            period = periodLabel
+        } else if let start = report["periodStart"] as? String,
+                  let end = report["periodEnd"] as? String
+        {
+            period = "\(start) – \(end)"
+        } else {
+            period = ""
+        }
+        return period.isEmpty
+            ? "Monthly Report: \(studentName)"
+            : "Monthly Report: \(studentName) (\(period))"
+    }
+
+    private static func truncatedExcerpt(_ raw: String, limit: Int) -> String {
+        let collapsed = raw
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard collapsed.count > limit else { return collapsed }
+        return "\(collapsed.prefix(max(1, limit - 1)))…"
     }
 
     private static func extractGenericAffectedItems(from args: [String: Any]) -> [String] {

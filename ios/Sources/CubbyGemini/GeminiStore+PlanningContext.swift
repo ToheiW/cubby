@@ -105,6 +105,43 @@ extension GeminiStore {
         return true
     }
 
+    /// Opens a fresh Classroom triage draft pre-populated with waiting **Unsorted Notes**
+    /// (never leaving the teacher to copy/paste raw notes manually).
+    ///
+    /// Respects active-request conflict detection just like `openGeneralDraft()`.
+    @discardableResult
+    public func openClassroomTriageDraft(notes: [MobileUnsortedNote]) async -> Bool {
+        guard !notes.isEmpty else {
+            return await openGeneralDraft()
+        }
+        let opened = await openGeneralDraft()
+        guard opened else { return false }
+        draftText = Self.classroomTriagePrompt(for: notes)
+        return true
+    }
+
+    /// Formats waiting **Unsorted Notes** into a ready-to-send Classroom triage prompt for Gemini.
+    public static func classroomTriagePrompt(for notes: [MobileUnsortedNote]) -> String {
+        guard !notes.isEmpty else {
+            return "Help me triage my waiting Classroom Unsorted Notes."
+        }
+        let header = notes.count == 1
+            ? "Please triage this waiting Classroom Unsorted Note into structured Observation(s):"
+            : "Please triage these \(notes.count) waiting Classroom Unsorted Notes into structured Observations:"
+        let lines = notes.enumerated().map { index, note -> String in
+            let datePrefix = String(note.capturedAt.prefix(10))
+            let trimmed = note.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            return "\(index + 1). [id: \(note.id) | \(datePrefix)] \(trimmed)"
+        }.joined(separator: "\n")
+        return """
+        \(header)
+
+        \(lines)
+
+        Check my Class roster and Learning Domains first (`get_classroom_roster`), split multi-child notes accurately with `triage_unsorted_note` without guessing ambiguous student names, and ask me before calling `dismiss_unsorted_note` on anything that shouldn't become an Observation.
+        """
+    }
+
     /// Selects an existing thread only after resolving any active request or paused confirmation.
     @discardableResult
     public func requestSelectThread(_ threadId: String) async -> Bool {
