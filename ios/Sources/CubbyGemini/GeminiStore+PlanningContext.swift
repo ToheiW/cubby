@@ -114,20 +114,24 @@ extension GeminiStore {
         guard !notes.isEmpty else {
             return await openGeneralDraft()
         }
-        let opened = await openGeneralDraft()
-        guard opened else { return false }
-        draftText = Self.classroomTriagePrompt(for: notes)
+        let prompt = Self.classroomTriagePrompt(for: notes)
+        if hasActiveRequest {
+            activeRequestConflict = makeConflict(for: .classroomTriage(prompt: prompt))
+            return false
+        }
+        await transitionToDraftScope(.general)
+        draftText = prompt
         return true
     }
 
     /// Formats waiting **Unsorted Notes** into a ready-to-send Classroom triage prompt for Gemini.
     public static func classroomTriagePrompt(for notes: [MobileUnsortedNote]) -> String {
         guard !notes.isEmpty else {
-            return "Help me triage my waiting Classroom Unsorted Notes."
+            return "Help me triage my waiting Class Unsorted Notes."
         }
         let header = notes.count == 1
-            ? "Please triage this waiting Classroom Unsorted Note into structured Observation(s):"
-            : "Please triage these \(notes.count) waiting Classroom Unsorted Notes into structured Observations:"
+            ? "Please triage this waiting Class Unsorted Note into structured Observation(s):"
+            : "Please triage these \(notes.count) waiting Class Unsorted Notes into structured Observations:"
         let lines = notes.enumerated().map { index, note -> String in
             let datePrefix = String(note.capturedAt.prefix(10))
             let trimmed = note.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -138,7 +142,7 @@ extension GeminiStore {
 
         \(lines)
 
-        Check my Class roster and Learning Domains first (`get_classroom_roster`), split multi-child notes accurately with `triage_unsorted_note` without guessing ambiguous student names, and ask me before calling `dismiss_unsorted_note` on anything that shouldn't become an Observation.
+        Check my Class roster and Learning Domains first (`get_classroom_roster`), split multi-Student notes accurately with `triage_unsorted_note` without guessing ambiguous student names, and ask me before calling `dismiss_unsorted_note` on anything that shouldn't become an Observation.
         """
     }
 
@@ -191,6 +195,9 @@ extension GeminiStore {
         switch conflict.pendingDestination {
         case .generalNewChat:
             await transitionToDraftScope(.general)
+        case .classroomTriage(let prompt):
+            await transitionToDraftScope(.general)
+            draftText = prompt
         case .contextualNewChat(let lessonId, let slot):
             await transitionToDraftScope(.lesson(lessonId: lessonId, slot: slot))
         case .selectThread(let threadId):

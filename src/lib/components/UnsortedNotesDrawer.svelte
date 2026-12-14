@@ -8,7 +8,7 @@
     Split,
     Trash2,
   } from 'lucide-svelte';
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { useClassroomStore } from '$lib/context/appContext';
   import {
     formatUnsortedSourceLabel,
@@ -44,6 +44,19 @@
       void tick().then(() => {
         pasteInputEl?.focus();
       });
+    }
+  });
+
+  // Reset paste draft and active triage when switching active Class
+  let lastClassId = untrack(() => classroom.activeClass?.id ?? null);
+  $effect(() => {
+    const nextClassId = classroom.activeClass?.id ?? null;
+    if (nextClassId !== lastClassId) {
+      lastClassId = nextClassId;
+      pasteText = '';
+      pasteError = null;
+      pasteOpen = false;
+      activeTriage = null;
     }
   });
 
@@ -132,7 +145,14 @@
         type="button"
         data-testid="unsorted-drawer-toggle"
         aria-expanded={isExpanded}
-        onclick={() => (collapsedByUser = !collapsedByUser)}
+        onclick={() => {
+          if (isExpanded) {
+            pasteOpen = false;
+            collapsedByUser = true;
+          } else {
+            collapsedByUser = false;
+          }
+        }}
         class="flex min-w-0 flex-1 items-center gap-2.5 text-left"
       >
         <span
@@ -175,7 +195,7 @@
               <ClipboardPaste class="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
               <span>Paste Raw Note</span>
               <span class="font-normal text-slate-500">
-                Save raw text or multi-child brain-dumps to triage later.
+                Save raw text or multi-Student brain-dumps to triage later.
               </span>
             </div>
 
@@ -300,7 +320,7 @@
             {#if isTriaging && activeTriage}
               <UnsortedNoteTriageEditor
                 {note}
-                mode={activeTriage.mode}
+                mode={activeTriage?.mode ?? 'convert'}
                 onClose={() => (activeTriage = null)}
               />
             {/if}

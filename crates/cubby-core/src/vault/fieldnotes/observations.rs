@@ -466,6 +466,32 @@ pub enum QuickCaptureOutcome {
     },
 }
 
+/// Resolves the shortest unambiguous `@Student` mention label for a student against the
+/// class roster by verifying via `parse_quick_capture` that `@short_name` resolves uniquely
+/// to `student_id`; falls back to `full_name` when `short_name` collides with another
+/// student's short name, full name, or alias.
+pub fn resolve_unambiguous_student_mention_label(
+    student_id: &str,
+    short_name: &str,
+    full_name: &str,
+    qc_students: &[QuickCaptureStudent],
+) -> String {
+    let short_trimmed = short_name.trim();
+    if !short_trimmed.is_empty() {
+        let candidate_token =
+            format_autocomplete_token(AutocompleteTriggerKind::Student, short_trimmed);
+        let probe = parse_quick_capture(&candidate_token, qc_students);
+        if probe.ambiguous_mentions.is_empty()
+            && probe.unmatched_mentions.is_empty()
+            && probe.student_ids.len() == 1
+            && probe.student_ids[0] == student_id
+        {
+            return short_trimmed.to_string();
+        }
+    }
+    full_name.trim().to_string()
+}
+
 pub(super) fn validate_timestamp_or_date(
     label: &str,
     value: &str,
@@ -612,7 +638,7 @@ fn insert_observation_in_tx(
 
     let observed_at = match normalize_optional_text(observed_at) {
         Some(ts) => validate_timestamp_or_date("observed_at", &ts)?,
-        None => now.to_string(),
+        None => Local::now().to_rfc3339(),
     };
     let context_text = normalize_optional_text(context_text);
     let id = Uuid::new_v4().to_string();
@@ -1074,7 +1100,7 @@ impl Vault {
         let now = Utc::now().to_rfc3339();
         let captured_at = match normalize_optional_text(input.captured_at) {
             Some(ts) => validate_timestamp_or_date("captured_at", &ts)?,
-            None => now.clone(),
+            None => Local::now().to_rfc3339(),
         };
         let id = Uuid::new_v4().to_string();
 
@@ -1242,7 +1268,15 @@ impl Vault {
         }
     }
 
-    fn resolve_student_window_start(
+    pub(crate) fn open_window_fallback_30_start(today: NaiveDate) -> String {
+        (today - Duration::days(29)).format("%Y-%m-%d").to_string()
+    }
+
+    pub(crate) fn open_window_last_14_start(today: NaiveDate) -> String {
+        (today - Duration::days(13)).format("%Y-%m-%d").to_string()
+    }
+
+    pub(crate) fn resolve_student_window_start(
         &self,
         student_id: &str,
         window: CoverageRadarWindow,
@@ -1250,17 +1284,13 @@ impl Vault {
     ) -> Result<String, VaultError> {
         match window {
             CoverageRadarWindow::SinceLastReport => {
-                let fallback = (today - Duration::days(30)).format("%Y-%m-%d").to_string();
+                let fallback = Self::open_window_fallback_30_start(today);
                 Ok(self
                     .suggest_next_report_period_start(student_id)?
                     .unwrap_or(fallback))
             }
-            CoverageRadarWindow::Last30Days => {
-                Ok((today - Duration::days(30)).format("%Y-%m-%d").to_string())
-            }
-            CoverageRadarWindow::Last14Days => {
-                Ok((today - Duration::days(14)).format("%Y-%m-%d").to_string())
-            }
+            CoverageRadarWindow::Last30Days => Ok(Self::open_window_fallback_30_start(today)),
+            CoverageRadarWindow::Last14Days => Ok(Self::open_window_last_14_start(today)),
         }
     }
 
@@ -1338,13 +1368,9 @@ impl Vault {
         let whole_class_start = match input.window {
             CoverageRadarWindow::SinceLastReport => self
                 .suggest_class_next_report_period_start(&class.id)?
-                .unwrap_or_else(|| (today - Duration::days(30)).format("%Y-%m-%d").to_string()),
-            CoverageRadarWindow::Last30Days => {
-                (today - Duration::days(30)).format("%Y-%m-%d").to_string()
-            }
-            CoverageRadarWindow::Last14Days => {
-                (today - Duration::days(14)).format("%Y-%m-%d").to_string()
-            }
+                .unwrap_or_else(|| Self::open_window_fallback_30_start(today)),
+            CoverageRadarWindow::Last30Days => Self::open_window_fallback_30_start(today),
+            CoverageRadarWindow::Last14Days => Self::open_window_last_14_start(today),
         };
 
         let whole_class_observation_count: usize = self.conn.query_row(
@@ -1510,25 +1536,6 @@ impl Vault {
             }
         }
 
-        // Count active short names so duplicate short names fall back to full_name in completions.
-        let mut short_name_counts: HashMap<String, usize> = HashMap::new();
-        for s in &active_students {
-            *short_name_counts
-                .entry(s.short_name.trim().to_lowercase())
-                .or_insert(0) += 1;
-        }
-        let unambiguous_student_label = |short_name: &str, full_name: &str| -> String {
-            let count = short_name_counts
-                .get(&short_name.trim().to_lowercase())
-                .copied()
-                .unwrap_or(0);
-            if count > 1 {
-                full_name.trim().to_string()
-            } else {
-                short_name.trim().to_string()
-            }
-        };
-
         let ambiguous_items = parse
             .ambiguous_mentions
             .iter()
@@ -1537,7 +1544,12 @@ impl Vault {
                     .candidates
                     .iter()
                     .map(|cand| {
-                        let label = unambiguous_student_label(&cand.short_name, &cand.full_name);
+                        let label = resolve_unambiguous_student_mention_label(
+                            &cand.student_id,
+                            &cand.short_name,
+                            &cand.full_name,
+                            &qc_students,
+                        );
                         let token = format_autocomplete_token(AutocompleteTriggerKind::Student, &label);
                         let resolved_text = replace_mention_token(
                             &input.raw_text,
@@ -1638,8 +1650,12 @@ impl Vault {
                             .then_with(|| a.1.id.cmp(&b.1.id))
                     });
                     for (_, student) in ranked.into_iter().take(8) {
-                        let completion_value =
-                            unambiguous_student_label(&student.short_name, &student.full_name);
+                        let completion_value = resolve_unambiguous_student_mention_label(
+                            &student.id,
+                            &student.short_name,
+                            &student.full_name,
+                            &qc_students,
+                        );
                         let insertion = apply_autocomplete_completion(
                             &input.raw_text,
                             trigger,
@@ -2118,5 +2134,107 @@ mod tests {
             vault.reorder_report_sections(&class.id, &[s1.id.clone(), s1.id.clone(), s2.id.clone()]),
             Err(VaultError::Validation(_))
         ));
+    }
+
+    #[test]
+    fn review_fixes_local_timestamp_canonical_radar_and_alias_disambiguation() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("Vault")).expect("create vault");
+        let class = vault
+            .create_class(CreateClassInput {
+                name: "K2 Bears".into(),
+                academic_year: Some("2026-27".into()),
+                coverage_radar_target: Some(3),
+            })
+            .expect("create class");
+        let leo_a = vault
+            .create_student(CreateStudentInput {
+                class_id: class.id.clone(),
+                full_name: "Leo Anderson".into(),
+                short_name: "Leo".into(),
+                aliases: vec![],
+                pronouns: None,
+                avatar_color: None,
+                face_consent: None,
+            })
+            .expect("create leo_a");
+        let leo_b = vault
+            .create_student(CreateStudentInput {
+                class_id: class.id.clone(),
+                full_name: "Leonard Brooks".into(),
+                short_name: "Lenny".into(),
+                aliases: vec!["Leo".into()],
+                pronouns: None,
+                avatar_color: None,
+                face_consent: None,
+            })
+            .expect("create leo_b");
+
+        // S1: default observed_at & captured_at use local date prefix so today's radar includes them
+        let local_today = Local::now().date_naive().format("%Y-%m-%d").to_string();
+        let obs = vault
+            .create_observation(CreateObservationInput {
+                class_id: class.id.clone(),
+                raw_text: "Built a tall tower".into(),
+                student_ids: vec![leo_a.id.clone()],
+                ..Default::default()
+            })
+            .expect("create default-timestamp obs");
+        assert!(obs.observed_at.starts_with(&local_today));
+        let note = vault
+            .create_unsorted_note(CreateUnsortedNoteInput {
+                class_id: class.id.clone(),
+                raw_text: "Quick evening note".into(),
+                source: UnsortedNoteSource::QuickCapture,
+                captured_at: None,
+            })
+            .expect("create default-timestamp unsorted note");
+        assert!(note.captured_at.starts_with(&local_today));
+
+        // Finding 4: canonical 30-inclusive-day (today - 29) and 14-inclusive-day (today - 13)
+        let radar_30 = vault
+            .get_open_coverage_radar(OpenCoverageRadarInput {
+                class_id: class.id.clone(),
+                window: CoverageRadarWindow::Last30Days,
+                as_of_date: Some("2026-03-30".into()),
+                include_inactive: false,
+            })
+            .expect("radar 30d");
+        assert_eq!(radar_30.students[0].window_start, "2026-03-01");
+        let radar_14 = vault
+            .get_open_coverage_radar(OpenCoverageRadarInput {
+                class_id: class.id.clone(),
+                window: CoverageRadarWindow::Last14Days,
+                as_of_date: Some("2026-03-30".into()),
+                include_inactive: false,
+            })
+            .expect("radar 14d");
+        assert_eq!(radar_14.students[0].window_start, "2026-03-17");
+
+        // S4: short_name "Leo" collides with leo_b's alias "Leo", so disambiguation falls back to full_name
+        let analysis = vault
+            .analyze_quick_capture(QuickCaptureAnalyzeInput {
+                class_id: class.id.clone(),
+                raw_text: "@Leo shared blocks".into(),
+                cursor_utf16: None,
+            })
+            .expect("analyze ambiguous alias collision");
+        assert_eq!(analysis.ambiguous_items.len(), 1);
+        let leo_a_opt = analysis.ambiguous_items[0]
+            .candidates
+            .iter()
+            .find(|c| c.student_id == leo_a.id)
+            .expect("leo_a candidate");
+        assert_eq!(leo_a_opt.resolved_text, "@\"Leo Anderson\" shared blocks");
+        let reparsed = vault
+            .analyze_quick_capture(QuickCaptureAnalyzeInput {
+                class_id: class.id.clone(),
+                raw_text: leo_a_opt.resolved_text.clone(),
+                cursor_utf16: None,
+            })
+            .expect("reparse resolved text");
+        assert!(reparsed.ambiguous_items.is_empty());
+        assert_eq!(reparsed.parse.student_ids, vec![leo_a.id.clone()]);
+        assert_ne!(leo_a.id, leo_b.id);
     }
 }

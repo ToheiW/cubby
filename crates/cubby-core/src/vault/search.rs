@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     format_iso_date, normalize_week_start_date, AssetKind, ListAssetsInput, ListLessonsInput,
-    ListObservationsFilter, Vault, VaultError,
+    Vault, VaultError,
 };
 
 pub const DEFAULT_COMMAND_PALETTE_LIMIT_PER_GROUP: u32 = 5;
@@ -1387,23 +1387,98 @@ impl Vault {
                     ));
                 }
             }
+        }
 
-            let class_observations = self.list_observations(&ListObservationsFilter {
-                class_id: class.id.clone(),
-                ..Default::default()
+        // Bulk-load observations, observation_students, and observation_domains across all
+        // active (non-archived) classes in 3 queries instead of 1 + 3N.
+        if !active_classes.is_empty() {
+            let mut obs_student_ids: HashMap<String, Vec<String>> = HashMap::new();
+            {
+                let mut stmt = self.conn.prepare(
+                    "SELECT os.observation_id, os.student_id
+                     FROM observation_students os
+                     INNER JOIN observations o ON o.id = os.observation_id
+                     INNER JOIN classes c ON c.id = o.class_id
+                     WHERE c.archived = 0
+                     ORDER BY os.observation_id ASC, os.student_id ASC",
+                )?;
+                let rows = stmt.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                for row in rows {
+                    let (obs_id, sid) = row?;
+                    obs_student_ids.entry(obs_id).or_default().push(sid);
+                }
+            }
+
+            let mut obs_domain_ids: HashMap<String, Vec<String>> = HashMap::new();
+            {
+                let mut stmt = self.conn.prepare(
+                    "SELECT od.observation_id, od.domain_id
+                     FROM observation_domains od
+                     INNER JOIN observations o ON o.id = od.observation_id
+                     INNER JOIN classes c ON c.id = o.class_id
+                     WHERE c.archived = 0
+                     ORDER BY od.observation_id ASC, od.domain_id ASC",
+                )?;
+                let rows = stmt.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                for row in rows {
+                    let (obs_id, did) = row?;
+                    obs_domain_ids.entry(obs_id).or_default().push(did);
+                }
+            }
+
+            let mut obs_stmt = self.conn.prepare(
+                "SELECT o.id, o.class_id, o.raw_text, o.is_quote, o.is_milestone,
+                        o.starred, o.context_text, o.observed_at
+                 FROM observations o
+                 INNER JOIN classes c ON c.id = o.class_id
+                 WHERE c.archived = 0
+                 ORDER BY o.observed_at DESC, o.created_at DESC, o.id DESC",
+            )?;
+            let obs_rows = obs_stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)? != 0,
+                    row.get::<_, i64>(4)? != 0,
+                    row.get::<_, i64>(5)? != 0,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, String>(7)?,
+                ))
             })?;
-            for obs in class_observations {
-                let preview_text = truncate_single_line(&obs.raw_text, 120);
-                let student_names: Vec<String> = obs
-                    .student_ids
-                    .iter()
-                    .filter_map(|sid| student_name_by_id.get(sid).cloned())
-                    .collect();
-                let domain_names: Vec<String> = obs
-                    .domain_ids
-                    .iter()
-                    .filter_map(|did| domain_name_by_id.get(did).cloned())
-                    .collect();
+
+            for row in obs_rows {
+                let (
+                    obs_id,
+                    obs_class_id,
+                    raw_text,
+                    is_quote,
+                    is_milestone,
+                    starred,
+                    context_text,
+                    observed_at,
+                ) = row?;
+                let preview_text = truncate_single_line(&raw_text, 120);
+                let student_names: Vec<String> = obs_student_ids
+                    .get(&obs_id)
+                    .map(|ids| {
+                        ids.iter()
+                            .filter_map(|sid| student_name_by_id.get(sid).cloned())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let domain_names: Vec<String> = obs_domain_ids
+                    .get(&obs_id)
+                    .map(|ids| {
+                        ids.iter()
+                            .filter_map(|did| domain_name_by_id.get(did).cloned())
+                            .collect()
+                    })
+                    .unwrap_or_default();
 
                 let mut secondary: Vec<SecondaryField<'_>> = Vec::new();
                 for name in &student_names {
@@ -1420,31 +1495,30 @@ impl Vault {
                         priority: 2,
                     });
                 }
-                if let Some(context) = obs.context_text.as_deref().filter(|s| !s.trim().is_empty())
-                {
+                if let Some(context) = context_text.as_deref().filter(|s| !s.trim().is_empty()) {
                     secondary.push(SecondaryField {
                         text: context,
                         hint: format!("Context: {}", truncate_single_line(context, 40)),
                         priority: 2,
                     });
                 }
-                if obs.is_quote {
+                if is_quote {
                     secondary.push(SecondaryField {
                         text: "quote",
                         hint: "Quote".to_string(),
                         priority: 3,
                     });
                 }
-                if obs.is_milestone {
+                if is_milestone {
                     secondary.push(SecondaryField {
                         text: "milestone",
                         hint: "Milestone".to_string(),
                         priority: 3,
                     });
                 }
-                if obs.raw_text.len() > preview_text.len() {
+                if raw_text.len() > preview_text.len() {
                     secondary.push(SecondaryField {
-                        text: obs.raw_text.as_str(),
+                        text: raw_text.as_str(),
                         hint: "Observation".to_string(),
                         priority: 4,
                     });
@@ -1462,15 +1536,15 @@ impl Vault {
                         eval.tier,
                         eval.title_score,
                         eval.secondary_score,
-                        obs.observed_at.clone(),
+                        observed_at.clone(),
                         CommandPaletteObservationHit {
-                            id: obs.id,
-                            class_id: obs.class_id,
+                            id: obs_id,
+                            class_id: obs_class_id,
                             preview_text,
-                            observed_at: obs.observed_at,
-                            is_quote: obs.is_quote,
-                            is_milestone: obs.is_milestone,
-                            starred: obs.starred,
+                            observed_at,
+                            is_quote,
+                            is_milestone,
+                            starred,
                             student_names,
                             domain_names,
                             title_match_indices: eval.title_match_indices,

@@ -67,7 +67,8 @@ public final class ClassStore {
     public private(set) var parseResult: MobileQuickCaptureParseResult?
     public private(set) var autocompleteState: MobileAutocompleteState?
     public private(set) var isSubmittingCapture = false
-    public private(set) var composerFocusRequestID: Int = 0
+    public private(set) var pendingComposerFocus = false
+    public private(set) var refreshRevision: UInt64 = 0
 
     public var onVaultDidMutate: (@MainActor () -> Void)?
     /// Clean hook point for Ticket 08's `✨ Triage with Gemini` handoff from the Unsorted Notes sheet.
@@ -77,6 +78,7 @@ public final class ClassStore {
     private let defaultTodayOverride: String?
     private var loadGeneration: UInt64 = 0
     private var parseGeneration: UInt64 = 0
+    private var parseTask: Task<Void, Never>?
 
     public init(
         client: CubbyClient,
@@ -90,6 +92,8 @@ public final class ClassStore {
 
     public func attachClient(_ newClient: CubbyClient) {
         self.client = newClient
+        parseTask?.cancel()
+        parseTask = nil
         loadGeneration &+= 1
         parseGeneration &+= 1
         notesView = nil
@@ -101,6 +105,7 @@ public final class ClassStore {
         isQuote = false
         isMilestone = false
         isStarred = false
+        pendingComposerFocus = false
         errorMessage = nil
     }
 
@@ -215,9 +220,13 @@ public final class ClassStore {
     public func selectClass(id: String) async {
         guard id != selectedClassId else { return }
         selectedClassId = id
+        parseTask?.cancel()
+        parseTask = nil
+        parseGeneration &+= 1
         parseResult = nil
         autocompleteState = nil
         await loadClassNotes(requestedClassId: id, showLoading: true)
+        guard selectedClassId == id else { return }
         if !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             await updateDraftText(draftText)
         }
@@ -239,13 +248,14 @@ public final class ClassStore {
             guard generation == loadGeneration else { return }
             notesView = view
             selectedClassId = view.selectedClass?.id
+            refreshRevision &+= 1
             isLoading = false
         } catch {
             guard generation == loadGeneration else { return }
             isLoading = false
             errorMessage = error.localizedDescription
             CubbyLog.ui.error(
-                "ClassStore failed loading Class notes: \(error.localizedDescription, privacy: .public)"
+                "ClassStore failed loading Class notes: \(error.localizedDescription, privacy: .private)"
             )
         }
     }
@@ -273,22 +283,42 @@ public final class ClassStore {
 
     // MARK: - Quick Capture Parser, Autocomplete & Disambiguation
 
-    /// Prefills quick capture with `@Name ` (formatted via Rust) and signals the composer to focus.
-    public func prefillForStudent(_ shortName: String) async {
-        let token = CubbyClient.formatQuickCaptureToken(kind: .student, label: shortName)
-        let prefix = "\(token) "
-        if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            draftText = prefix
-        } else if !draftText.localizedCaseInsensitiveContains(token) {
-            draftText = prefix + draftText
-        }
-        isUnsortedMode = false
-        composerFocusRequestID &+= 1
-        await updateDraftText(draftText)
+    /// Requests composer focus when `Class → Notes` appears or is already visible.
+    public func requestComposerFocus() {
+        pendingComposerFocus = true
     }
 
-    public func updateDraftText(_ newText: String, cursorUTF8Byte: Int? = nil) async {
+    /// Consumes a pending composer focus request once handled by the view.
+    @discardableResult
+    public func consumePendingComposerFocus() -> Bool {
+        guard pendingComposerFocus else { return false }
+        pendingComposerFocus = false
+        return true
+    }
+
+    /// Prefills quick capture with `@Name ` (formatted via Rust) and signals the composer to focus.
+    public func prefillForStudent(_ mentionLabel: String) async {
+        let token = CubbyClient.formatQuickCaptureToken(kind: .student, label: mentionLabel)
+        let prefix = "\(token) "
+        let nextText: String
+        if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            nextText = prefix
+        } else if !draftText.localizedCaseInsensitiveContains(token) {
+            nextText = prefix + draftText
+        } else {
+            nextText = draftText
+        }
+        isUnsortedMode = false
+        pendingComposerFocus = true
+        await updateDraftText(nextText)
+    }
+
+    /// Synchronously updates `draftText` (preserving SwiftUI cursor & IME composition state) and
+    /// schedules a single cancellable background parse + autocomplete query.
+    public func setDraftText(_ newText: String, cursorUTF8Byte: Int? = nil) {
         draftText = newText
+        parseTask?.cancel()
+        parseTask = nil
         parseGeneration &+= 1
         let generation = parseGeneration
 
@@ -307,21 +337,47 @@ public final class ClassStore {
         let utf8Count = newText.utf8.count
         let cursor = UInt32(max(0, min(cursorUTF8Byte ?? utf8Count, utf8Count)))
 
-        do {
-            async let parsed = client.parseQuickCapture(classId: classId, rawText: newText)
-            async let autocomplete = client.quickCaptureAutocomplete(
+        parseTask = Task { [weak self] in
+            guard let self else { return }
+            await self.runParse(
                 classId: classId,
                 text: newText,
+                cursor: cursor,
+                generation: generation
+            )
+        }
+    }
+
+    public func updateDraftText(_ newText: String, cursorUTF8Byte: Int? = nil) async {
+        setDraftText(newText, cursorUTF8Byte: cursorUTF8Byte)
+        await parseTask?.value
+    }
+
+    private func runParse(
+        classId: String,
+        text: String,
+        cursor: UInt32,
+        generation: UInt64
+    ) async {
+        do {
+            async let parsed = client.parseQuickCapture(classId: classId, rawText: text)
+            async let autocomplete = client.quickCaptureAutocomplete(
+                classId: classId,
+                text: text,
                 cursorByte: cursor
             )
             let (resolvedParse, resolvedAutocomplete) = try await (parsed, autocomplete)
-            guard generation == parseGeneration else { return }
+            guard !Task.isCancelled, generation == parseGeneration, selectedClass?.id == classId else {
+                return
+            }
             parseResult = resolvedParse
             autocompleteState = resolvedAutocomplete
+        } catch is CancellationError {
+            return
         } catch {
-            guard generation == parseGeneration else { return }
+            guard !Task.isCancelled, generation == parseGeneration else { return }
             CubbyLog.ui.error(
-                "Quick capture parse failed: \(error.localizedDescription, privacy: .public)"
+                "Quick capture parse failed: \(error.localizedDescription, privacy: .private)"
             )
         }
     }
@@ -341,12 +397,12 @@ public final class ClassStore {
             let insertion = CubbyClient.applyQuickCaptureCompletion(
                 text: draftText,
                 trigger: trigger,
-                completionValue: student.shortName
+                completionValue: student.mentionLabel
             )
             await updateDraftText(insertion.text, cursorUTF8Byte: Int(insertion.cursorByte))
             return
         }
-        let token = CubbyClient.formatQuickCaptureToken(kind: .student, label: student.shortName)
+        let token = CubbyClient.formatQuickCaptureToken(kind: .student, label: student.mentionLabel)
         let appended = appendToken(token, to: draftText)
         await updateDraftText(appended)
     }
@@ -370,26 +426,35 @@ public final class ClassStore {
         _ mention: MobileAmbiguousMention,
         candidate: MobileAmbiguousStudentCandidate
     ) async {
-        let updated = CubbyClient.resolveAmbiguousMention(
-            in: draftText,
-            rawToken: mention.rawToken,
-            studentShortName: candidate.shortName
-        )
+        let updated: String
+        if !candidate.resolvedText.isEmpty, parseResult?.rawText == draftText {
+            updated = candidate.resolvedText
+        } else {
+            updated = CubbyClient.resolveAmbiguousMention(
+                in: draftText,
+                rawToken: mention.rawToken,
+                studentShortName: candidate.fullName
+            )
+        }
         await updateDraftText(updated)
     }
 
     @discardableResult
     public func submitQuickCapture() async throws -> MobileQuickCaptureOutcome {
+        guard !isSubmittingCapture else {
+            throw CubbyFfiError.Validation(message: "A note submission is already in progress.")
+        }
         guard let classId = selectedClass?.id else {
             throw CubbyFfiError.Validation(message: "No active Class is selected.")
         }
         isSubmittingCapture = true
         defer { isSubmittingCapture = false }
 
+        let submittedText = draftText
         let outcome = try await client.captureQuickNote(
             CaptureMobileQuickNoteInput(
                 classId: classId,
-                rawText: draftText,
+                rawText: submittedText,
                 forceUnsorted: isUnsortedMode,
                 isQuote: isQuote,
                 isMilestone: isMilestone,
@@ -399,6 +464,9 @@ public final class ClassStore {
             )
         )
 
+        parseTask?.cancel()
+        parseTask = nil
+        parseGeneration &+= 1
         draftText = ""
         isQuote = false
         isMilestone = false

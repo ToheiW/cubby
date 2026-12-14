@@ -14,6 +14,7 @@ struct ClassGeminiIntegrationTests {
         defer { tempDir.cleanup() }
 
         let env = makeTestEnvironment(rootURL: tempDir.url, transport: StubClassroomGeminiTransport(turns: []))
+        defer { env.stopObservingShareStaging() }
         await env.bootstrapIfNeeded()
 
         let client = try #require(env.client)
@@ -84,6 +85,7 @@ struct ClassGeminiIntegrationTests {
 
         let transport = StubClassroomGeminiTransport(turns: [])
         let env = makeTestEnvironment(rootURL: tempDir.url, transport: transport)
+        defer { env.stopObservingShareStaging() }
         await env.bootstrapIfNeeded()
 
         let client = try #require(env.client)
@@ -183,6 +185,68 @@ struct ClassGeminiIntegrationTests {
             audioPlayback: StubAudioPlaybackPort(),
             todayOverride: "2026-04-20"
         )
+    }
+
+    @Test("Finding 20 & 33: triage handoff preserves prompt under active-request conflict and by-ID lookup works across second active Class")
+    func triageConflictPreservesPromptAndByIdLookupAcrossClasses() async throws {
+        let tempDir = try OperateTestTempDir(prefix: "cubby-gemini-review-fixes")
+        defer { tempDir.cleanup() }
+
+        let env = makeTestEnvironment(rootURL: tempDir.url, transport: StubClassroomGeminiTransport(turns: []))
+        defer { env.stopObservingShareStaging() }
+        await env.bootstrapIfNeeded()
+
+        let client = try #require(env.client)
+        let geminiStore = try #require(env.geminiStore)
+
+        _ = try await client.createClass(
+            CreateMobileClassInput(
+                name: "K1 Cubs",
+                academicYear: "2025-2026",
+                coverageRadarTarget: 3,
+                initialStudentNames: ["Hana Sato"]
+            )
+        )
+        let classB = try await client.createClass(
+            CreateMobileClassInput(
+                name: "K2 Bears",
+                academicYear: "2025-2026",
+                coverageRadarTarget: 3,
+                initialStudentNames: ["Maya Chen"]
+            )
+        )
+        let noteOutcome = try await client.captureQuickNote(
+            CaptureMobileQuickNoteInput(
+                classId: classB.id,
+                rawText: "Maya counted 15 shells in second active class",
+                forceUnsorted: true,
+                isQuote: false,
+                isMilestone: false,
+                starred: false,
+                contextText: nil,
+                observedAt: nil
+            )
+        )
+        guard case .createdUnsortedNote(let note, _, _) = noteOutcome else {
+            Issue.record("Expected unsorted note")
+            return
+        }
+
+        // Finding 33: direct by-ID lookup finds note in second active Class
+        let fetchedNote = try await client.getUnsortedNote(id: note.id)
+        #expect(fetchedNote?.rawText == "Maya counted 15 shells in second active class")
+
+        // Finding 23: GLOSSARY-compliant prompt copy
+        let prompt = GeminiStore.classroomTriagePrompt(for: [note])
+        #expect(prompt.contains("Class Unsorted Note"))
+        #expect(prompt.contains("multi-Student"))
+        #expect(!prompt.contains("multi-child"))
+        #expect(!prompt.contains("Classroom Unsorted"))
+
+        // Finding 20: openClassroomTriageDraft returns true cleanly when idle and sets prompt
+        let opened = await geminiStore.openClassroomTriageDraft(notes: [note])
+        #expect(opened)
+        #expect(geminiStore.draftText == prompt)
     }
 }
 

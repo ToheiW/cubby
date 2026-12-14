@@ -236,4 +236,47 @@ describe('Classroom Unsorted Notes Inline Triage & Atomic Split', () => {
       'Voice note synced from iPhone'
     );
   });
+
+  it('fixes S8 re-analyzing sibling Split drafts when creating an unknown #domain in Draft 1', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { vaultName: 'SplitDomainReviewFixesVault' });
+    const cls = await ctx.bridge.mutate({
+      op: 'createClass',
+      input: { name: 'K2 Bears', academicYear: '2026-27', coverageRadarTarget: 3 },
+    });
+    await ctx.bridge.mutate({
+      op: 'createStudent',
+      input: { classId: cls.id, fullName: 'Maya Chen', shortName: 'Maya' },
+    });
+    await ctx.bridge.mutate({
+      op: 'createStudent',
+      input: { classId: cls.id, fullName: 'Leo Park', shortName: 'Leo' },
+    });
+    const note = await ctx.bridge.mutate({
+      op: 'createUnsortedNote',
+      input: {
+        classId: cls.id,
+        rawText: '@Maya built a robot #Robotics\n@Leo coded the robot #Robotics',
+        source: 'manual_paste',
+      },
+    });
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /classroom/i }));
+
+    await user.click(await screen.findByTestId(`unsorted-split-btn-${note.id}`));
+    const splitEditor = await screen.findByTestId('unsorted-split-editor');
+    const commitBtn = within(splitEditor).getByTestId('unsorted-split-submit');
+    await waitFor(() => {
+      expect(commitBtn).toBeDisabled();
+    });
+
+    // Click "+ Create #Robotics" in Draft 1 -> Draft 2 must re-analyze automatically and unblock Commit!
+    const draft0 = within(splitEditor).getByTestId('triage-draft-card-0');
+    await user.click(await within(draft0).findByTestId('create-unknown-domain-Robotics'));
+
+    await waitFor(() => {
+      expect(commitBtn).toBeEnabled();
+    });
+  });
 });

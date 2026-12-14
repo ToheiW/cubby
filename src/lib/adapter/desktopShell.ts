@@ -63,7 +63,6 @@ export interface DesktopShellAdapter {
   convertFileSrc(filePath: string): string;
   resolveAssetUrl(vaultRoot: string, relativePath: string): string;
   resolveStudentAvatarUrl(vaultRoot: string, relativePath: string): string;
-  getStudentAvatarUrl?(studentId: string): Promise<string | null>;
   getOfficeThumbnailUrl(assetId: string, bucket: ThumbnailBucket): Promise<string | null>;
   getPdfThumbnailUrl?(assetId: string, bucket: ThumbnailBucket): Promise<string | null>;
   openAssetQuickLook(assetId: string, mode?: QuickLookMode): Promise<void>;

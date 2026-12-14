@@ -588,7 +588,7 @@ public nonisolated enum GeminiMCPHost: Sendable {
         case "plan_asset_print_batch": return "Planned Print Batch"
         case "submit_print_batch": return "Sent Print Batch"
         case "update_asset_print_settings": return "Updated Asset Print Defaults"
-        case "get_classroom_roster": return "Read Classroom Roster"
+        case "get_classroom_roster": return "Read Class Roster"
         case "get_coverage_radar": return "Checked Coverage Radar"
         case "list_observations": return "Read Observations"
         case "list_unsorted_notes": return "Checked Unsorted Notes"
@@ -1453,56 +1453,24 @@ public nonisolated enum GeminiMCPHost: Sendable {
     }
 
     private static func lookupObservationSummary(id: String, client: CubbyClient) async -> String? {
-        guard let raw = try? await client.mcpCallToolJSON(
-            name: "list_observations",
-            argumentsJSON: #"{"limit":200}"#
-        ),
-            let outer = parseJSONObject(raw),
-            let content = outer["content"] as? [[String: Any]],
-            let text = content.first?["text"] as? String,
-            let payload = parseJSONObject(text),
-            let observations = payload["observations"] as? [[String: Any]]
-        else {
+        guard let obs = try? await client.getObservation(id: id) else {
             return nil
         }
-
-        for obs in observations where (obs["id"] as? String) == id {
-            let studentNames = (obs["studentNames"] as? [String])?.filter { !$0.isEmpty } ?? []
-            let who = studentNames.isEmpty ? "Whole Class" : studentNames.joined(separator: ", ")
-            let rawText = (obs["rawText"] as? String) ?? ""
-            let excerpt = truncatedExcerpt(rawText, limit: 96)
-            if excerpt.isEmpty {
-                return who
-            }
-            return "\(who): \"\(excerpt)\""
+        let studentNames = obs.studentNames.filter { !$0.isEmpty }
+        let who = studentNames.isEmpty ? "Whole Class" : studentNames.joined(separator: ", ")
+        let excerpt = truncatedExcerpt(obs.rawText, limit: 96)
+        if excerpt.isEmpty {
+            return who
         }
-        return nil
+        return "\(who): \"\(excerpt)\""
     }
 
     private static func lookupUnsortedNoteExcerpt(id: String, client: CubbyClient) async -> String? {
-        guard let raw = try? await client.mcpCallToolJSON(
-            name: "list_unsorted_notes",
-            argumentsJSON: "{}"
-        ),
-            let outer = parseJSONObject(raw),
-            let content = outer["content"] as? [[String: Any]],
-            let text = content.first?["text"] as? String,
-            let payload = parseJSONObject(text),
-            let notes = payload["unsortedNotes"] as? [[String: Any]]
-        else {
+        guard let note = try? await client.getUnsortedNote(id: id) else {
             return nil
         }
-
-        for note in notes where (note["id"] as? String) == id {
-            let rawText = (note["rawText"] as? String)
-                ?? (note["raw_text"] as? String)
-                ?? ""
-            let excerpt = truncatedExcerpt(rawText, limit: 100)
-            if !excerpt.isEmpty {
-                return excerpt
-            }
-        }
-        return nil
+        let excerpt = truncatedExcerpt(note.rawText, limit: 100)
+        return excerpt.isEmpty ? nil : excerpt
     }
 
     private static func lookupMonthlyReportSummary(id: String, client: CubbyClient) async -> String? {

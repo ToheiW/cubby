@@ -103,11 +103,23 @@
   let lastPointerX: number | null = null;
   let lastPointerY: number | null = null;
 
+  let quickCaptureLocked = $state(false);
   const isCommandMode = $derived(rawInput.startsWith('>'));
-  const isQuickCaptureMode = $derived(!isCommandMode && rawInput.startsWith('@'));
+  const isQuickCaptureMode = $derived(
+    !isCommandMode && (rawInput.startsWith('@') || quickCaptureLocked)
+  );
   const currentMode = $derived<PaletteMode>(isCommandMode ? 'command' : 'search');
   const commandQuery = $derived(isCommandMode ? rawInput.slice(1).trimStart() : '');
   const searchQuery = $derived(isCommandMode || isQuickCaptureMode ? '' : rawInput.trim());
+
+  // Lock Quick Capture mode once `@` starts until input is cleared or `>` command mode is entered
+  $effect(() => {
+    if (isCommandMode || rawInput.length === 0) {
+      quickCaptureLocked = false;
+    } else if (rawInput.startsWith('@')) {
+      quickCaptureLocked = true;
+    }
+  });
 
   // Ensure Classroom workspace is hydrated whenever entering leading-@ Quick Capture mode
   $effect(() => {
@@ -116,13 +128,18 @@
     }
   });
 
-  // Sync leading-@ input into Rust-backed QuickCaptureController
+  // Sync Quick Capture input into Rust-backed QuickCaptureController (avoiding duplicate analyzeNow calls)
   $effect(() => {
-    if (isQuickCaptureMode) {
-      if (classroom.activeClass && quickCapture.rawText !== rawInput) {
+    if (
+      isQuickCaptureMode &&
+      classroom.activeClass &&
+      quickCapture.mode === 'observation' &&
+      rawInput.length > 0
+    ) {
+      if (quickCapture.rawText !== rawInput) {
         const cursor = inputEl?.selectionStart ?? rawInput.length;
         quickCapture.updateInput(rawInput, cursor);
-      } else if (classroom.activeClass && rawInput.length > 0 && !quickCapture.analysis) {
+      } else if (!quickCapture.isAnalyzing && quickCapture.lastAnalyzedText !== rawInput) {
         void quickCapture.analyzeNow();
       }
     }
@@ -1239,7 +1256,12 @@
         bind:value={rawInput}
         oninput={(e) => {
           const target = e.currentTarget;
-          if (target.value.startsWith('@')) {
+          if (target.value.length === 0 || target.value.startsWith('>')) {
+            quickCaptureLocked = false;
+          } else if (target.value.startsWith('@')) {
+            quickCaptureLocked = true;
+          }
+          if (!target.value.startsWith('>') && (target.value.startsWith('@') || quickCaptureLocked)) {
             quickCapture.updateInput(target.value, target.selectionStart ?? target.value.length);
           }
         }}
@@ -1265,9 +1287,9 @@
         data-testid="command-palette-input"
         type="text"
         role="combobox"
-        aria-expanded="true"
+        aria-expanded={isQuickCaptureMode ? quickCapture.suggestions.length > 0 : true}
         aria-autocomplete="list"
-        aria-controls="command-palette-listbox"
+        aria-controls={isQuickCaptureMode ? undefined : 'command-palette-listbox'}
         aria-activedescendant={isQuickCaptureMode ? undefined : activeOptionId}
         aria-label={isCommandMode
           ? 'Run a command'
@@ -1288,6 +1310,7 @@
           aria-label="Clear query"
           onclick={() => {
             rawInput = isCommandMode ? '>' : '';
+            quickCaptureLocked = false;
             quickCapture.reset();
             inputEl?.focus();
           }}

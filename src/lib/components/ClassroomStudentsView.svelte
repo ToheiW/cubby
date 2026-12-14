@@ -226,14 +226,18 @@
               {@const isSelected = classroom.inspectedStudentId === student.id}
               <tr
                 data-testid="student-row-{student.id}"
-                class="group transition {isSelected
+                onclick={() => void classroom.openStudentInspector(student.id)}
+                class="group cursor-pointer transition {isSelected
                   ? 'bg-emerald-50/60'
                   : 'hover:bg-slate-50/80'} {!student.active ? 'opacity-70' : ''}"
               >
                 <td class="px-4 py-2.5">
                   <button
                     type="button"
-                    onclick={() => void classroom.openStudentInspector(student.id)}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      void classroom.openStudentInspector(student.id);
+                    }}
                     class="flex w-full items-center gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 rounded-lg"
                   >
                     <StudentAvatar {student} size="md" />
@@ -254,14 +258,9 @@
                   </button>
                 </td>
                 <td class="px-3 py-2.5">
-                  <button
-                    type="button"
-                    tabindex="-1"
-                    onclick={() => void classroom.openStudentInspector(student.id)}
-                    class="font-mono text-xs font-medium text-slate-600"
-                  >
+                  <span class="font-mono text-xs font-medium text-slate-600">
                     @{student.shortName}
-                  </button>
+                  </span>
                 </td>
                 <td class="hidden px-3 py-2.5 text-xs text-slate-500 sm:table-cell">
                   {#if student.aliases.length > 0}
@@ -326,8 +325,9 @@
         <button
           type="button"
           aria-label="Close"
+          disabled={classroom.isMutating}
           onclick={closeAddStudentModal}
-          class="rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
+          class="rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 disabled:opacity-50"
         >
           <X class="h-4 w-4" />
         </button>

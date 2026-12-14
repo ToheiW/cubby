@@ -197,7 +197,7 @@ public struct GeminiTabView: View {
             handlesConflict: { conflict in
                 guard !isSheetPresentation else { return false }
                 switch conflict.pendingDestination {
-                case .generalNewChat, .selectThread:
+                case .generalNewChat, .classroomTriage, .selectThread:
                     return true
                 case .contextualNewChat:
                     return false

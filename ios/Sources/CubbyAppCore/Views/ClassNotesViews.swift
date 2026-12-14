@@ -37,8 +37,15 @@ struct ClassNotesViewContent: View {
         .refreshable {
             await store.refresh()
         }
-        .onChange(of: store.composerFocusRequestID) { _, _ in
-            isComposerFocused = true
+        .onAppear {
+            if store.consumePendingComposerFocus() {
+                isComposerFocused = true
+            }
+        }
+        .onChange(of: store.pendingComposerFocus) { _, pending in
+            if pending && store.consumePendingComposerFocus() {
+                isComposerFocused = true
+            }
         }
         .sheet(isPresented: $isUnsortedSheetPresented) {
             UnsortedNotesQueueSheet(store: store)
@@ -93,7 +100,7 @@ struct ClassNotesViewContent: View {
                     ForEach(store.coverageRadar, id: \.studentId) { item in
                         Button {
                             CubbyTheme.triggerSelectionHaptic()
-                            Task { await store.prefillForStudent(item.shortName) }
+                            Task { await store.prefillForStudent(item.mentionLabel) }
                         } label: {
                             HStack(spacing: 7) {
                                 StudentAvatarView(
@@ -207,7 +214,7 @@ struct ClassNotesViewContent: View {
                 text: Binding(
                     get: { store.draftText },
                     set: { newText in
-                        Task { await store.updateDraftText(newText) }
+                        store.setDraftText(newText)
                     }
                 ),
                 axis: .vertical
@@ -318,7 +325,7 @@ struct ClassNotesViewContent: View {
 
     private func disambiguationBanner(mentions: [MobileAmbiguousMention]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            ForEach(mentions, id: \.rawToken) { mention in
+            ForEach(Array(mentions.enumerated()), id: \.offset) { _, mention in
                 VStack(alignment: .leading, spacing: 5) {
                     Label("Which student is \(mention.rawToken)?", systemImage: "questionmark.circle.fill")
                         .font(.caption.weight(.semibold))
@@ -381,9 +388,15 @@ struct ClassNotesViewContent: View {
     }
 
     private func parsedAttributionPreview(parse: MobileQuickCaptureParseResult) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        var seenStudentIds = Set<String>()
+        let uniqueMentions = parse.matchedMentions.filter { seenStudentIds.insert($0.studentId).inserted }
+        var seenDomains = Set<String>()
+        let uniqueDomains = parse.domainNames.filter { seenDomains.insert($0.lowercased()).inserted }
+        let unmatchedLower = Set(parse.unmatchedDomainNames.map { $0.lowercased() })
+
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                ForEach(parse.matchedMentions, id: \.studentId) { match in
+                ForEach(uniqueMentions, id: \.studentId) { match in
                     Text("@\(match.readableName)")
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 8)
@@ -391,13 +404,29 @@ struct ClassNotesViewContent: View {
                         .background(Capsule().fill(CubbyTheme.emerald.opacity(0.15)))
                         .foregroundStyle(CubbyTheme.accentEmphasis)
                 }
-                ForEach(parse.domainNames, id: \.self) { domainName in
-                    Text("#\(domainName)")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(Color.secondary.opacity(0.14)))
-                        .foregroundStyle(.secondary)
+                ForEach(uniqueDomains, id: \.self) { domainName in
+                    let isUnmatched = unmatchedLower.contains(domainName.lowercased())
+                    if isUnmatched {
+                        Label("#\(domainName) (not in domains)", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(Color.orange.opacity(0.16)))
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(Color.orange.opacity(0.45), lineWidth: 1)
+                            )
+                            .foregroundStyle(.orange)
+                            .accessibilityLabel("Unmatched Learning Domain \(domainName), will not be saved")
+                            .accessibilityIdentifier("cubby.class.unmatchedDomain.\(domainName)")
+                    } else {
+                        Text("#\(domainName)")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }
@@ -582,8 +611,16 @@ struct ObservationRowCard: View {
                             .background(Capsule().fill(Color.secondary.opacity(0.14)))
                             .foregroundStyle(.secondary)
                     } else {
-                        ForEach(observation.studentNames, id: \.self) { name in
-                            Text(name)
+                        let studentPairs: [(id: String, name: String)] =
+                            observation.studentIds.count == observation.studentNames.count
+                            ? Array(zip(observation.studentIds, observation.studentNames)).map {
+                                (id: $0.0, name: $0.1)
+                            }
+                            : observation.studentNames.enumerated().map {
+                                (id: "\($0.offset)-\($0.element)", name: $0.element)
+                            }
+                        ForEach(studentPairs, id: \.id) { student in
+                            Text(student.name)
                                 .font(.caption.weight(.semibold))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)

@@ -43,7 +43,13 @@
   });
 
   $effect(() => {
-    if (classroom.activeClass && controller.rawText.length > 0 && !controller.analysis) {
+    if (
+      classroom.activeClass &&
+      controller.mode === 'observation' &&
+      controller.rawText.length > 0 &&
+      !controller.isAnalyzing &&
+      controller.lastAnalyzedText !== controller.rawText
+    ) {
       void controller.analyzeNow();
     }
   });

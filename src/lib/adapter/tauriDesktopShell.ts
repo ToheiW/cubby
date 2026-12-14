@@ -91,7 +91,6 @@ export interface TauriDesktopShellDeps {
   ) => Promise<Result<QrPairingPayload, string>>;
   listPairedDevices?: () => Promise<Result<PairedDeviceInfo[], string>>;
   revokePairedDevice?: (deviceId: string) => Promise<Result<boolean, string>>;
-  getStudentAvatarPath?: (studentId: string) => Promise<Result<string | null, string>>;
 }
 
 export function createTauriDesktopShellAdapter(
@@ -151,7 +150,6 @@ export function createTauriDesktopShellAdapter(
     deps.regenerateSyncPairingCode ?? commands.regenerateSyncPairingCode;
   const listPairedDevicesCmd = deps.listPairedDevices ?? commands.listPairedDevices;
   const revokePairedDeviceCmd = deps.revokePairedDevice ?? commands.revokePairedDevice;
-  const getStudentAvatarPathCmd = deps.getStudentAvatarPath ?? commands.getStudentAvatarPath;
 
   return {
     async pickFolder(options?: PickFolderOptions): Promise<string | null> {
@@ -229,11 +227,6 @@ export function createTauriDesktopShellAdapter(
         return '';
       }
       return toFileSrc(joinVaultPath(vaultRoot, relativePath));
-    },
-
-    async getStudentAvatarUrl(studentId: string): Promise<string | null> {
-      const resolvedPath = unwrapSpectaResult(await getStudentAvatarPathCmd(studentId));
-      return resolvedPath ? toFileSrc(resolvedPath) : null;
     },
 
     async getOfficeThumbnailUrl(assetId: string, bucket: ThumbnailBucket): Promise<string | null> {

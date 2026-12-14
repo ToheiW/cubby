@@ -239,9 +239,12 @@ export class QuickCaptureController {
   }
 
   async analyzeNow(): Promise<QuickCaptureAnalysis | null> {
-    if (!this.classroom.activeClass || this.mode !== 'observation') {
+    const activeClass = this.classroom.activeClass;
+    if (!activeClass || this.mode !== 'observation') {
       return null;
     }
+    const classId = activeClass.id;
+    const vaultGeneration = this.classroom.getVaultGeneration();
     const targetText = this.rawText;
     const targetCursor = this.cursorUtf16;
     if (targetText.length === 0) {
@@ -256,7 +259,12 @@ export class QuickCaptureController {
     this.isAnalyzing = true;
     try {
       const result = await this.classroom.analyzeQuickCapture(targetText, targetCursor);
-      if (seq !== this.analyzeSeq) {
+      if (
+        seq !== this.analyzeSeq ||
+        vaultGeneration !== this.classroom.getVaultGeneration() ||
+        this.classroom.activeClass?.id !== classId ||
+        this.rawText !== targetText
+      ) {
         return null;
       }
       this.analysis = result;
@@ -345,27 +353,36 @@ export class QuickCaptureController {
       return null;
     }
 
-    const trimmedRaw = this.rawText.trim();
+    const targetText = this.rawText;
+    const trimmedRaw = targetText.trim();
     if (!trimmedRaw) {
       this.errorMessage = 'Type an observation before saving.';
       return null;
     }
 
-    this.errorMessage = null;
+    const classId = activeClass.id;
+    const vaultGeneration = this.classroom.getVaultGeneration();
     const observedAt = buildObservedAtValue(this.observedDate, this.observedTime);
 
-    if (this.mode === 'unsorted') {
-      this.isSaving = true;
-      try {
+    this.errorMessage = null;
+    this.isSaving = true;
+    try {
+      if (this.mode === 'unsorted') {
         const note = await this.classroom.createUnsortedNote(
           {
-            classId: activeClass.id,
+            classId,
             rawText: trimmedRaw,
             source: 'quick_capture',
             capturedAt: observedAt,
           },
           this.toastOnSave ? { toastLabel: 'Saved to Unsorted Notes' } : undefined
         );
+        if (
+          vaultGeneration !== this.classroom.getVaultGeneration() ||
+          this.classroom.activeClass?.id !== classId
+        ) {
+          return note ? { kind: 'unsorted', note } : null;
+        }
         if (!note) {
           if (this.classroom.errorMessage) {
             this.errorMessage = this.classroom.errorMessage;
@@ -373,29 +390,31 @@ export class QuickCaptureController {
           }
           return null;
         }
-        this.reset();
+        if (this.rawText === targetText) {
+          this.reset();
+        }
         return { kind: 'unsorted', note };
-      } finally {
-        this.isSaving = false;
       }
-    }
 
-    const resolved = await this.resolveValidatedObservationDraft();
-    if (!resolved) {
-      return null;
-    }
+      const resolved = await this.resolveValidatedObservationDraft();
+      if (
+        !resolved ||
+        vaultGeneration !== this.classroom.getVaultGeneration() ||
+        this.classroom.activeClass?.id !== classId ||
+        this.rawText !== targetText
+      ) {
+        return null;
+      }
 
-    const { draft, studentNames } = resolved;
-    const toastLabel =
-      studentNames.length > 0
-        ? `Logged observation for ${studentNames.join(', ')}`
-        : 'Logged whole-Class observation';
+      const { draft, studentNames } = resolved;
+      const toastLabel =
+        studentNames.length > 0
+          ? `Logged observation for ${studentNames.join(', ')}`
+          : 'Logged whole-Class observation';
 
-    this.isSaving = true;
-    try {
       const observation = await this.classroom.createObservation(
         {
-          classId: activeClass.id,
+          classId,
           rawText: draft.rawText,
           studentIds: draft.studentIds,
           domainIds: draft.domainIds,
@@ -407,6 +426,12 @@ export class QuickCaptureController {
         },
         this.toastOnSave ? { toastLabel } : undefined
       );
+      if (
+        vaultGeneration !== this.classroom.getVaultGeneration() ||
+        this.classroom.activeClass?.id !== classId
+      ) {
+        return observation ? { kind: 'observation', observation } : null;
+      }
       if (!observation) {
         if (this.classroom.errorMessage) {
           this.errorMessage = this.classroom.errorMessage;
@@ -414,7 +439,9 @@ export class QuickCaptureController {
         }
         return null;
       }
-      this.reset();
+      if (this.rawText === targetText) {
+        this.reset();
+      }
       return { kind: 'observation', observation };
     } finally {
       this.isSaving = false;

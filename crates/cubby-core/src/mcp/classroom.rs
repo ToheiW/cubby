@@ -9,11 +9,11 @@ use crate::mcp::protocol::{
     ToolDefinition,
 };
 use crate::vault::{
-    Class, CollationGroupType, CreateCollationGroupInput, CreateObservationInput,
-    CreateUnsortedNoteInput, LearningDomain, ListMonthlyReportsFilter, ListObservationsFilter,
-    MonthlyReportStatus, Observation, ReportSection, Student, TriageObservationDraft,
-    UnsortedNoteSource, UpdateCollationGroupInput, UpdateMonthlyReportInput,
-    UpdateObservationInput, Vault, VaultError,
+    Class, CollationGroupType, CoverageRadarWindow, CreateCollationGroupInput,
+    CreateObservationInput, CreateUnsortedNoteInput, LearningDomain, ListMonthlyReportsFilter,
+    ListObservationsFilter, MonthlyReportStatus, Observation, OpenCoverageRadarInput,
+    ReportSection, Student, TriageObservationDraft, UnsortedNoteSource, UpdateCollationGroupInput,
+    UpdateMonthlyReportInput, UpdateObservationInput, Vault, VaultError,
 };
 
 pub const CLASSROOM_ROSTER_URI: &str = "vault://classroom/roster";
@@ -170,11 +170,15 @@ pub fn build_classroom_overview_summary(
         });
     };
 
-    let today = Local::now().date_naive();
-    let radar_items =
-        compute_student_coverage_items(vault, &active_class, CoverageWindow::SinceLastReport, None, today, false)?;
-    let active_student_count = radar_items.len();
-    let under_target_student_count = radar_items.iter().filter(|item| item.below_target).count();
+    let today_iso = Local::now().date_naive().format("%Y-%m-%d").to_string();
+    let radar = vault.get_open_coverage_radar(OpenCoverageRadarInput {
+        class_id: active_class.id.clone(),
+        window: CoverageRadarWindow::SinceLastReport,
+        as_of_date: Some(today_iso),
+        include_inactive: false,
+    })?;
+    let active_student_count = radar.students.len();
+    let under_target_student_count = radar.students.iter().filter(|item| item.below_target).count();
     let waiting_unsorted_note_count = vault.list_unsorted_notes(&active_class.id)?.len();
     let open_monthly_report_count = vault
         .list_monthly_reports(&ListMonthlyReportsFilter {
@@ -686,57 +690,99 @@ fn handle_get_coverage_radar(vault: &Vault, arguments: Value) -> ToolCallResult 
         None
     };
 
-    let students = match compute_student_coverage_items(
-        vault,
-        &class,
-        window,
-        custom_date_from,
-        date_to,
-        args.include_inactive,
-    ) {
-        Ok(items) => items,
-        Err(err) => return ToolCallResult::error(format!("Failed to compute coverage radar: {err}")),
-    };
-
     let date_to_iso = date_to.format("%Y-%m-%d").to_string();
-    let whole_class_from = match window {
-        CoverageWindow::Custom => custom_date_from
-            .map(|d| d.format("%Y-%m-%d").to_string())
-            .unwrap_or_else(|| (date_to - Duration::days(29)).format("%Y-%m-%d").to_string()),
-        CoverageWindow::Last14Days => (date_to - Duration::days(13)).format("%Y-%m-%d").to_string(),
-        CoverageWindow::Last30Days => (date_to - Duration::days(29)).format("%Y-%m-%d").to_string(),
-        CoverageWindow::SinceLastReport => students
-            .iter()
-            .map(|s| s.window_start.as_str())
-            .min()
-            .map(ToString::to_string)
-            .unwrap_or_else(|| (date_to - Duration::days(29)).format("%Y-%m-%d").to_string()),
-    };
-
-    let whole_class_observation_count = if whole_class_from > date_to_iso {
-        0
-    } else {
-        match vault.list_observations(&ListObservationsFilter {
-            class_id: class.id.clone(),
-            whole_class_only: true,
-            date_from: Some(whole_class_from.clone()),
-            date_to: Some(date_to_iso.clone()),
-            ..Default::default()
-        }) {
-            Ok(obs) => obs.len(),
-            Err(err) => {
-                return ToolCallResult::error(format!(
-                    "Failed to count whole-class observations: {err}"
-                ));
-            }
+    let (students, whole_class_observation_count, date_from_out) = match window {
+        CoverageWindow::SinceLastReport
+        | CoverageWindow::Last30Days
+        | CoverageWindow::Last14Days => {
+            let core_window = match window {
+                CoverageWindow::SinceLastReport => CoverageRadarWindow::SinceLastReport,
+                CoverageWindow::Last30Days => CoverageRadarWindow::Last30Days,
+                CoverageWindow::Last14Days => CoverageRadarWindow::Last14Days,
+                CoverageWindow::Custom => unreachable!(),
+            };
+            let radar = match vault.get_open_coverage_radar(OpenCoverageRadarInput {
+                class_id: class.id.clone(),
+                window: core_window,
+                as_of_date: Some(date_to_iso.clone()),
+                include_inactive: args.include_inactive,
+            }) {
+                Ok(r) => r,
+                Err(err) => {
+                    return ToolCallResult::error(format!(
+                        "Failed to compute coverage radar: {err}"
+                    ));
+                }
+            };
+            let items: Vec<StudentCoverageRadarItem> = radar
+                .students
+                .into_iter()
+                .map(|s| StudentCoverageRadarItem {
+                    student_id: s.student_id,
+                    short_name: s.short_name,
+                    full_name: s.full_name,
+                    active: s.active,
+                    window_start: s.window_start,
+                    window_end: s.window_end,
+                    observation_count: s.observation_count,
+                    quote_count: s.quote_count,
+                    target: s.target,
+                    below_target: s.below_target,
+                })
+                .collect();
+            let date_from_out = match core_window {
+                CoverageRadarWindow::SinceLastReport => None,
+                CoverageRadarWindow::Last30Days => {
+                    Some((date_to - Duration::days(29)).format("%Y-%m-%d").to_string())
+                }
+                CoverageRadarWindow::Last14Days => {
+                    Some((date_to - Duration::days(13)).format("%Y-%m-%d").to_string())
+                }
+            };
+            (items, radar.whole_class_observation_count, date_from_out)
+        }
+        CoverageWindow::Custom => {
+            let items = match compute_student_coverage_items(
+                vault,
+                &class,
+                window,
+                custom_date_from,
+                date_to,
+                args.include_inactive,
+            ) {
+                Ok(items) => items,
+                Err(err) => {
+                    return ToolCallResult::error(format!(
+                        "Failed to compute coverage radar: {err}"
+                    ));
+                }
+            };
+            let whole_class_from = custom_date_from
+                .map(|d| d.format("%Y-%m-%d").to_string())
+                .unwrap_or_else(|| (date_to - Duration::days(29)).format("%Y-%m-%d").to_string());
+            let whole_class_count = if whole_class_from > date_to_iso {
+                0
+            } else {
+                match vault.list_observations(&ListObservationsFilter {
+                    class_id: class.id.clone(),
+                    whole_class_only: true,
+                    date_from: Some(whole_class_from.clone()),
+                    date_to: Some(date_to_iso.clone()),
+                    ..Default::default()
+                }) {
+                    Ok(obs) => obs.len(),
+                    Err(err) => {
+                        return ToolCallResult::error(format!(
+                            "Failed to count whole-class observations: {err}"
+                        ));
+                    }
+                }
+            };
+            (items, whole_class_count, Some(whole_class_from))
         }
     };
 
     let under_target_count = students.iter().filter(|s| s.below_target).count();
-    let date_from_out = match window {
-        CoverageWindow::SinceLastReport => None,
-        _ => Some(whole_class_from),
-    };
 
     ToolCallResult::json(&json!({
         "classId": class.id,
@@ -954,11 +1000,11 @@ fn list_monthly_reports_tool_definition() -> ToolDefinition {
                 },
                 "period_start": {
                     "type": "string",
-                    "description": "Optional exact or lower-bound period_start filter (YYYY-MM-DD)."
+                    "description": "Optional interval-overlap lower bound (YYYY-MM-DD): returns Monthly Reports with period_end >= period_start."
                 },
                 "period_end": {
                     "type": "string",
-                    "description": "Optional exact or upper-bound period_end filter (YYYY-MM-DD)."
+                    "description": "Optional interval-overlap upper bound (YYYY-MM-DD): returns Monthly Reports with period_start <= period_end."
                 }
             },
             "additionalProperties": false
@@ -999,10 +1045,20 @@ fn handle_list_monthly_reports(vault: &Vault, arguments: Value) -> ToolCallResul
     let effective_class_id = if args.class_id.is_some() || args.student_id.is_some() {
         args.class_id
     } else {
-        vault
-            .list_classes(false)
-            .ok()
-            .and_then(|classes| classes.into_iter().next().map(|c| c.id))
+        match vault.list_classes(false) {
+            Ok(classes) => match classes.into_iter().next() {
+                Some(active) => Some(active.id),
+                None => {
+                    return ToolCallResult::json(&json!({
+                        "totalCount": 0,
+                        "reports": [],
+                    }));
+                }
+            },
+            Err(err) => {
+                return ToolCallResult::error(format!("Failed to list active classes: {err}"));
+            }
+        }
     };
     let filter = ListMonthlyReportsFilter {
         class_id: effective_class_id,
@@ -1095,44 +1151,17 @@ fn handle_get_monthly_report(vault: &Vault, arguments: Value) -> ToolCallResult 
             return ToolCallResult::error(format!("Invalid get_monthly_report arguments: {err}"));
         }
     };
-    let report = match vault.get_monthly_report(&args.id) {
-        Ok(r) => r,
+    let detail = match vault.get_monthly_report_detail(&args.id) {
+        Ok(d) => d,
         Err(err) => return ToolCallResult::error(format!("Failed to load monthly report: {err}")),
     };
-    let student = match vault.get_student(&report.student_id) {
-        Ok(s) => s,
-        Err(err) => return ToolCallResult::error(format!("Failed to load student: {err}")),
-    };
-    let sections = match vault.list_report_sections(&report.class_id) {
-        Ok(s) => s,
-        Err(err) => return ToolCallResult::error(format!("Failed to load report sections: {err}")),
-    };
-    let (student_names, domain_names) = match build_name_maps(vault, &report.class_id) {
+    let (student_names, domain_names) = match build_name_maps(vault, &detail.report.class_id) {
         Ok(maps) => maps,
         Err(err) => return ToolCallResult::error(format!("Failed to load classroom maps: {err}")),
     };
-    let window_observations = match vault.list_observations(&ListObservationsFilter {
-        class_id: report.class_id.clone(),
-        student_id: Some(report.student_id.clone()),
-        date_from: Some(report.period_start.clone()),
-        date_to: Some(report.period_end.clone()),
-        ..Default::default()
-    }) {
-        Ok(obs) => obs,
-        Err(err) => {
-            return ToolCallResult::error(format!("Failed to load window observations: {err}"));
-        }
-    };
-    let collation_groups = match vault.list_collation_groups(&report.id) {
-        Ok(g) => g,
-        Err(err) => return ToolCallResult::error(format!("Failed to load collation groups: {err}")),
-    };
-    let unfolded_observation_ids = match vault.list_collation_observation_overrides(&report.id) {
-        Ok(ids) => ids,
-        Err(err) => return ToolCallResult::error(format!("Failed to load unfold overrides: {err}")),
-    };
     let prior_report_cited_quote_ids =
-        match vault.list_used_quote_observation_ids(&report.student_id, Some(&report.id)) {
+        match vault.list_used_quote_observation_ids(&detail.report.student_id, Some(&detail.report.id))
+        {
             Ok(ids) => ids,
             Err(err) => {
                 return ToolCallResult::error(format!(
@@ -1141,100 +1170,60 @@ fn handle_get_monthly_report(vault: &Vault, arguments: Value) -> ToolCallResult 
             }
         };
 
-    let used_here: HashSet<&str> = report
-        .used_observation_ids
-        .iter()
-        .map(String::as_str)
-        .collect();
-    let prior_quotes: HashSet<&str> = prior_report_cited_quote_ids
-        .iter()
-        .map(String::as_str)
-        .collect();
-    let unfolded_set: HashSet<&str> = unfolded_observation_ids
-        .iter()
-        .map(String::as_str)
-        .collect();
-
-    let mut groups_by_obs: HashMap<&str, Vec<String>> = HashMap::new();
-    for group in &collation_groups {
-        for obs_id in &group.observation_ids {
-            groups_by_obs
-                .entry(obs_id.as_str())
-                .or_default()
-                .push(group.id.clone());
+    let map_item = |item: crate::vault::ReportObservationItem| -> ReportObservationEntry {
+        let hydrated = hydrate_observation(item.observation, &student_names, &domain_names);
+        ReportObservationEntry {
+            id: hydrated.id,
+            raw_text: hydrated.raw_text,
+            student_ids: hydrated.student_ids,
+            student_names: hydrated.student_names,
+            domain_ids: hydrated.domain_ids,
+            domain_names: hydrated.domain_names,
+            is_quote: hydrated.is_quote,
+            is_milestone: hydrated.is_milestone,
+            starred: hydrated.starred,
+            context_text: hydrated.context_text,
+            observed_at: hydrated.observed_at,
+            used_in_this_report: item.cited_in_report,
+            used_in_previous_report: item.used_in_previous_report.is_some(),
+            unfolded_override: item.unfolded,
+            collation_group_ids: item.collation_group_ids,
         }
-    }
+    };
 
-    let entries: Vec<ReportObservationEntry> = window_observations
+    let section_views: Vec<Value> = detail
+        .sections
         .into_iter()
-        .map(|obs| {
-            let hydrated = hydrate_observation(obs, &student_names, &domain_names);
-            let used_in_this_report = used_here.contains(hydrated.id.as_str());
-            let used_in_previous_report =
-                hydrated.is_quote && prior_quotes.contains(hydrated.id.as_str());
-            let unfolded_override = unfolded_set.contains(hydrated.id.as_str());
-            let collation_group_ids = groups_by_obs
-                .get(hydrated.id.as_str())
-                .cloned()
-                .unwrap_or_default();
-            ReportObservationEntry {
-                id: hydrated.id,
-                raw_text: hydrated.raw_text,
-                student_ids: hydrated.student_ids,
-                student_names: hydrated.student_names,
-                domain_ids: hydrated.domain_ids,
-                domain_names: hydrated.domain_names,
-                is_quote: hydrated.is_quote,
-                is_milestone: hydrated.is_milestone,
-                starred: hydrated.starred,
-                context_text: hydrated.context_text,
-                observed_at: hydrated.observed_at,
-                used_in_this_report,
-                used_in_previous_report,
-                unfolded_override,
-                collation_group_ids,
-            }
-        })
-        .collect();
-
-    let mut mapped_obs_ids: HashSet<String> = HashSet::new();
-    let section_views: Vec<Value> = sections
-        .into_iter()
-        .map(|section| {
-            let section_domains: HashSet<&str> =
-                section.domain_ids.iter().map(String::as_str).collect();
-            let section_obs: Vec<&ReportObservationEntry> = entries
-                .iter()
-                .filter(|entry| {
-                    entry
-                        .domain_ids
-                        .iter()
-                        .any(|did| section_domains.contains(did.as_str()))
-                })
-                .collect();
-            for obs in &section_obs {
-                mapped_obs_ids.insert(obs.id.clone());
-            }
-            let mapped_domain_names: Vec<String> = section
+        .map(|sec| {
+            let mapped_domain_names: Vec<String> = sec
+                .section
                 .domain_ids
                 .iter()
                 .filter_map(|id| domain_names.get(id).cloned())
                 .collect();
+            let section_obs: Vec<ReportObservationEntry> =
+                sec.observations.into_iter().map(&map_item).collect();
             json!({
-                "id": section.id,
-                "name": section.name,
-                "sortOrder": section.sort_order,
-                "domainIds": section.domain_ids,
+                "id": sec.section.id,
+                "name": sec.section.name,
+                "sortOrder": sec.section.sort_order,
+                "domainIds": sec.section.domain_ids,
                 "domainNames": mapped_domain_names,
                 "observations": section_obs,
             })
         })
         .collect();
 
-    let unmapped_observations: Vec<&ReportObservationEntry> = entries
-        .iter()
-        .filter(|entry| !mapped_obs_ids.contains(&entry.id))
+    let unmapped_observations: Vec<ReportObservationEntry> = detail
+        .unmapped_observations
+        .into_iter()
+        .map(&map_item)
         .collect();
+
+    let report = detail.report;
+    let student = detail.student;
+    let collation_groups = detail.collation_groups;
+    let unfolded_observation_ids = detail.unfolded_observation_ids;
 
     ToolCallResult::json(&json!({
         "report": {
@@ -1869,20 +1858,18 @@ fn handle_upsert_collation_group(vault: &mut Vault, arguments: Value) -> ToolCal
     };
 
     let mut skipped_unfolded: Vec<String> = Vec::new();
-    let mut cleared_unfolded: Vec<String> = Vec::new();
+    let mut overrides_to_clear: Vec<String> = Vec::new();
     let effective_observation_ids = if let Some(obs_ids) = args.observation_ids {
+        let mut seen = HashSet::new();
         let mut kept = Vec::new();
-        for obs_id in obs_ids {
+        for raw_obs_id in obs_ids {
+            let obs_id = raw_obs_id.trim().to_string();
+            if obs_id.is_empty() || !seen.insert(obs_id.clone()) {
+                continue;
+            }
             if unfolded_ids.contains(&obs_id) {
                 if args.clear_unfold_overrides {
-                    if let Err(err) =
-                        vault.set_collation_observation_override(&report_id, &obs_id, false)
-                    {
-                        return ToolCallResult::error(format!(
-                            "Failed to clear unfold override for '{obs_id}': {err}"
-                        ));
-                    }
-                    cleared_unfolded.push(obs_id.clone());
+                    overrides_to_clear.push(obs_id.clone());
                     kept.push(obs_id);
                 } else {
                     skipped_unfolded.push(obs_id);
@@ -1906,14 +1893,17 @@ fn handle_upsert_collation_group(vault: &mut Vault, arguments: Value) -> ToolCal
                 }));
             }
         }
-        match vault.update_collation_group(UpdateCollationGroupInput {
-            id: group_id,
-            group_type: parsed_type,
-            summary_text: args.summary_text,
-            clear_summary_text: args.clear_summary_text,
-            teacher_edited: None,
-            observation_ids: effective_observation_ids,
-        }) {
+        match vault.update_collation_group_clearing_overrides(
+            UpdateCollationGroupInput {
+                id: group_id,
+                group_type: parsed_type,
+                summary_text: args.summary_text,
+                clear_summary_text: args.clear_summary_text,
+                teacher_edited: None,
+                observation_ids: effective_observation_ids,
+            },
+            &overrides_to_clear,
+        ) {
             Ok(g) => g,
             Err(err) => {
                 return ToolCallResult::error(format!("Failed to update collation group: {err}"));
@@ -1938,13 +1928,16 @@ fn handle_upsert_collation_group(vault: &mut Vault, arguments: Value) -> ToolCal
                 "upsert_collation_group requires at least one observation_id when creating a new group.",
             );
         }
-        match vault.create_collation_group(CreateCollationGroupInput {
-            monthly_report_id: report_id,
-            group_type,
-            summary_text: args.summary_text,
-            teacher_edited: Some(false),
-            observation_ids: obs_ids,
-        }) {
+        match vault.create_collation_group_clearing_overrides(
+            CreateCollationGroupInput {
+                monthly_report_id: report_id,
+                group_type,
+                summary_text: args.summary_text,
+                teacher_edited: Some(false),
+                observation_ids: obs_ids,
+            },
+            &overrides_to_clear,
+        ) {
             Ok(g) => g,
             Err(err) => {
                 return ToolCallResult::error(format!("Failed to create collation group: {err}"));
@@ -1955,7 +1948,7 @@ fn handle_upsert_collation_group(vault: &mut Vault, arguments: Value) -> ToolCal
     ToolCallResult::json(&json!({
         "collationGroup": group,
         "skippedUnfoldedObservationIds": skipped_unfolded,
-        "clearedUnfoldedObservationIds": cleared_unfolded,
+        "clearedUnfoldedObservationIds": overrides_to_clear,
     }))
 }
 
@@ -2951,6 +2944,123 @@ mod tests {
             assert!(instructions.contains("overwrite_teacher_edited"));
             assert!(instructions.contains("delete_observation"));
             assert!(instructions.contains("dismiss_unsorted_note"));
+            assert!(!instructions.contains("Classroom FieldNotes"));
         }
+    }
+
+    #[test]
+    fn review_fixes_atomic_collation_override_archived_reports_and_asc_ordering() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("Vault")).expect("create vault");
+        let class = vault
+            .create_class_with_starter_sections(CreateClassInput {
+                name: "K2 Bears".into(),
+                academic_year: Some("2026-27".into()),
+                coverage_radar_target: Some(3),
+            })
+            .expect("class");
+        let maya = vault
+            .create_student(CreateStudentInput {
+                class_id: class.id.clone(),
+                full_name: "Maya Chen".into(),
+                short_name: "Maya".into(),
+                ..Default::default()
+            })
+            .expect("maya");
+        let social_id = vault
+            .list_learning_domains()
+            .expect("domains")
+            .into_iter()
+            .find(|d| d.name == "Social")
+            .expect("Social")
+            .id;
+
+        let obs_early = vault
+            .create_observation(CreateObservationInput {
+                class_id: class.id.clone(),
+                raw_text: "First observation".into(),
+                student_ids: vec![maya.id.clone()],
+                domain_ids: vec![social_id.clone()],
+                observed_at: Some("2026-04-02T09:00:00Z".into()),
+                ..Default::default()
+            })
+            .expect("obs_early");
+        let obs_late = vault
+            .create_observation(CreateObservationInput {
+                class_id: class.id.clone(),
+                raw_text: "Second observation".into(),
+                student_ids: vec![maya.id.clone()],
+                domain_ids: vec![social_id],
+                observed_at: Some("2026-04-12T09:00:00Z".into()),
+                ..Default::default()
+            })
+            .expect("obs_late");
+        let report = vault
+            .create_monthly_report(CreateMonthlyReportInput {
+                class_id: class.id.clone(),
+                student_id: maya.id.clone(),
+                period_start: "2026-04-01".into(),
+                period_end: "2026-04-30".into(),
+                period_label: Some("April 2026".into()),
+                ..Default::default()
+            })
+            .expect("report");
+
+        // Finding 7: whitespace-padded ID cannot bypass unfold override; failed upsert rolls back override clearing
+        vault
+            .set_collation_observation_override(&report.id, &obs_early.id, true)
+            .expect("set override");
+        let mut server = McpServer::new(vault);
+        let bypass_attempt = server.call_tool(
+            "upsert_collation_group",
+            json!({
+                "monthly_report_id": report.id,
+                "group_type": "progression",
+                "observation_ids": [format!("  {}  ", obs_early.id)]
+            }),
+        );
+        assert!(bypass_attempt.is_error);
+
+        let failed_clear = server.call_tool(
+            "upsert_collation_group",
+            json!({
+                "monthly_report_id": report.id,
+                "observation_ids": [obs_early.id],
+                "clear_unfold_overrides": true
+            }),
+        );
+        assert!(failed_clear.is_error);
+        assert_eq!(
+            server
+                .vault()
+                .list_collation_observation_overrides(&report.id)
+                .expect("overrides still intact"),
+            vec![obs_early.id.clone()]
+        );
+
+        // Finding 25: get_monthly_report returns section observations in ASC chronological order
+        let report_json = extract_tool_json(&server.call_tool(
+            "get_monthly_report",
+            json!({ "id": report.id }),
+        ));
+        let sections = report_json["sections"].as_array().expect("sections");
+        let social_sec = sections
+            .iter()
+            .find(|s| !s["observations"].as_array().unwrap().is_empty())
+            .expect("mapped section");
+        let obs_arr = social_sec["observations"].as_array().expect("obs array");
+        assert_eq!(obs_arr.len(), 2);
+        assert_eq!(obs_arr[0]["id"], obs_early.id);
+        assert_eq!(obs_arr[1]["id"], obs_late.id);
+
+        // Finding 24: list_monthly_reports returns empty when all classes are archived
+        server
+            .vault_mut()
+            .set_class_archived(&class.id, true)
+            .expect("archive class");
+        let archived_reports =
+            extract_tool_json(&server.call_tool("list_monthly_reports", json!({})));
+        assert_eq!(archived_reports["totalCount"], 0);
+        assert!(archived_reports["reports"].as_array().unwrap().is_empty());
     }
 }

@@ -292,6 +292,7 @@ public nonisolated enum GeminiPresentationMode: Equatable, Hashable, Sendable {
 /// Destination requested by the teacher when switching or starting a Gemini chat.
 public nonisolated enum GeminiSessionRequest: Equatable, Hashable, Sendable {
     case generalNewChat
+    case classroomTriage(prompt: String)
     case contextualNewChat(lessonId: String, slot: PlanningSlotOrigin?)
     case selectThread(threadId: String)
 }

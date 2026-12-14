@@ -45,9 +45,6 @@ public final class CubbyAppEnvironment {
     public private(set) var libraryStore: LibraryStore?
     public private(set) var calendarStore: CalendarStore?
 
-    /// Clean hook point for Ticket 08's `✨ Triage with Gemini` handoff from `Class → Notes`.
-    public var onTriageUnsortedNotesWithGemini: (@MainActor ([MobileUnsortedNote]) -> Void)?
-
     // Always-available media & preview coordinators
     public let audioPlayerStore: AudioPlayerStore
     public let quickLookStore: QuickLookPreviewStore
@@ -596,11 +593,12 @@ public final class CubbyAppEnvironment {
     }
 
     /// Switches to `Class → Notes`, prefills `@Name `, and focuses the quick-capture composer.
-    public func startQuickNoteForStudent(_ shortName: String) {
+    public func startQuickNoteForStudent(_ mentionLabel: String) {
+        classStore?.requestComposerFocus()
         selectedTab = .classroom
         selectedClassSegment = .notes
         Task { [weak self] in
-            await self?.classStore?.prefillForStudent(shortName)
+            await self?.classStore?.prefillForStudent(mentionLabel)
         }
     }
 
@@ -608,10 +606,6 @@ public final class CubbyAppEnvironment {
     /// Switches to the **`Gemini`** tab and pre-populates a Classroom triage draft with the waiting
     /// **Unsorted Notes** so the teacher never has to copy/paste raw notes manually.
     public func requestTriageUnsortedNotesWithGemini(_ notes: [MobileUnsortedNote]) {
-        if let customHandler = onTriageUnsortedNotesWithGemini {
-            customHandler(notes)
-            return
-        }
         Task { [weak self] in
             await self?.triageUnsortedNotesWithGemini(notes)
         }

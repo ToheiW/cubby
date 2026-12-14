@@ -62,7 +62,7 @@ pub fn list_prompts() -> Vec<PromptDefinition> {
         },
         PromptDefinition {
             name: TRIAGE_UNSORTED_NOTES_PROMPT.to_string(),
-            description: "Triage waiting Classroom Unsorted Notes into structured Observations: inspect the Class roster and Learning Domains first, split multi-child notes atomically with triage_unsorted_note without guessing ambiguous Student names, and ask for explicit confirmation before calling dismiss_unsorted_note.".to_string(),
+            description: "Triage waiting Classroom Unsorted Notes into structured Observations: inspect the Class roster and Learning Domains first, split multi-Student notes atomically with triage_unsorted_note without guessing ambiguous Student names, and ask for explicit confirmation before calling dismiss_unsorted_note.".to_string(),
             arguments: vec![
                 PromptArgument {
                     name: "class_id".to_string(),
@@ -282,10 +282,10 @@ pub fn get_prompt(
 1. Read `vault://overview` (or call `get_vault_overview`) and `vault://classroom/roster` (or call `get_classroom_roster`) first to inspect the active Class's Students (short names, full names, aliases, IDs) and Vault Learning Domains.\n\
 2. Call `list_unsorted_notes` to inspect all waiting raw Unsorted Notes.\n\
 3. For each Unsorted Note whose Students and meaning are unambiguous:\n\
-   - Split multi-child or multi-moment brain-dumps into 1..N clean, accurate Observations using `triage_unsorted_note` (which atomically creates the Observations and removes the source Unsorted Note).\n\
+   - Split multi-Student or multi-moment brain-dumps into 1..N clean, accurate Observations using `triage_unsorted_note` (which atomically creates the Observations and removes the source Unsorted Note).\n\
    - Attach only existing Learning Domain IDs from the roster; mark verbatim spoken words with `is_quote: true` and notable developmental breakthroughs with `is_milestone: true`.\n\
    - Keep whole-Class notes with an empty `student_ids` array rather than attaching random Students.\n\
-4. Never guess ambiguous Student names (e.g. two children sharing a first initial or nickname) or unrecognizable mentions. Leave ambiguous Unsorted Notes untouched and ask the teacher to clarify which Student(s) they refer to.\n\
+4. Never guess ambiguous Student names (e.g. two Students sharing a first initial or nickname) or unrecognizable mentions. Leave ambiguous Unsorted Notes untouched and ask the teacher to clarify which Student(s) they refer to.\n\
 5. Never call `dismiss_unsorted_note` without asking the teacher for explicit confirmation first. List any duplicate or non-observation scratch notes clearly so the teacher can approve dismissing them.\n\
 6. Finish with a concise summary of: (a) triaged Observations created (grouped by Student/whole-Class), (b) Unsorted Notes left waiting for clarification and why, and (c) suspected duplicates/junk awaiting dismissal confirmation."
             );

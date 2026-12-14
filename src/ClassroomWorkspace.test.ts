@@ -361,4 +361,41 @@ describe('Classroom workspace shell, Students roster, Learning Domains & Report 
     });
     expect(within(inspector).getByLabelText(/full name/i)).toHaveValue('Leo Park Jr.');
   });
+
+  it('fixes S6 full-row Student click and Finding 13 Escape isolation between ManageClassModal and StudentInspectorDrawer', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { vaultName: 'WorkspaceReviewFixesVault' });
+    const cls = await ctx.bridge.mutate({
+      op: 'createClass',
+      input: { name: 'K2 Bears', academicYear: '2026-27', coverageRadarTarget: 3 },
+    });
+    const maya = await ctx.bridge.mutate({
+      op: 'createStudent',
+      input: {
+        classId: cls.id,
+        fullName: 'Maya Chen',
+        shortName: 'Maya',
+        aliases: ['Mimi'],
+        pronouns: 'she/her',
+      },
+    });
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /classroom/i }));
+    await user.click(await screen.findByRole('tab', { name: /students/i }));
+
+    // S6: Clicking the right-side Window Notes badge opens Student Inspector
+    await user.click(await screen.findByTestId(`student-window-count-${maya.id}`));
+    expect(await screen.findByTestId('student-inspector-drawer')).toBeInTheDocument();
+
+    // Finding 13: Opening ManageClassModal over StudentInspectorDrawer -> Escape closes ONLY ManageClassModal
+    await user.click(screen.getByTestId('manage-class-button'));
+    expect(await screen.findByTestId('manage-class-modal')).toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByTestId('manage-class-modal')).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId('student-inspector-drawer')).toBeInTheDocument();
+  });
 });

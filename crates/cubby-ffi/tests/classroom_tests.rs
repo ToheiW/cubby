@@ -439,3 +439,142 @@ async fn student_timeline_exposes_local_avatar_and_read_only_monthly_reports() {
         .draft_text
         .contains("Hana blossomed"));
 }
+
+#[tokio::test]
+async fn review_fixes_symlink_avatar_alias_disambiguation_and_direct_by_id_lookups() {
+    let dir = TempDir::new().expect("temp dir");
+    let (class_b_id, obs_b_id, note_b_id, leo_a_id, symlink_student_id) = {
+        let mut vault = Vault::create(dir.path()).expect("create vault");
+        let class_a = vault
+            .create_class_with_starter_sections(CreateClassInput {
+                name: "K1 Cubs".to_string(),
+                academic_year: Some("2025-2026".to_string()),
+                coverage_radar_target: Some(3),
+            })
+            .expect("class_a");
+        let class_b = vault
+            .create_class_with_starter_sections(CreateClassInput {
+                name: "K2 Bears".to_string(),
+                academic_year: Some("2025-2026".to_string()),
+                coverage_radar_target: Some(3),
+            })
+            .expect("class_b");
+        let leo_a = vault
+            .create_student(CreateStudentInput {
+                class_id: class_b.id.clone(),
+                full_name: "Leo Anderson".to_string(),
+                short_name: "Leo".to_string(),
+                ..Default::default()
+            })
+            .expect("leo_a");
+        let _leo_b = vault
+            .create_student(CreateStudentInput {
+                class_id: class_b.id.clone(),
+                full_name: "Leonard Brooks".to_string(),
+                short_name: "Lenny".to_string(),
+                aliases: vec!["Leo".to_string()],
+                ..Default::default()
+            })
+            .expect("leo_b");
+
+        // Finding 3: symlink avatar inside classroom_photos/avatars/ must be rejected
+        let secret = dir.path().join("outside-secret.png");
+        std::fs::write(&secret, b"\x89PNG\r\n\x1a\nsecret").expect("write secret");
+        let symlink_student = vault
+            .create_student(CreateStudentInput {
+                class_id: class_a.id.clone(),
+                full_name: "Symlink Test".to_string(),
+                short_name: "Sym".to_string(),
+                ..Default::default()
+            })
+            .expect("symlink student");
+        let updated_symlink_student = vault
+            .set_student_avatar_from_bytes(
+                &symlink_student.id,
+                "sym.png",
+                b"\x89PNG\r\n\x1a\nlegit",
+            )
+            .expect("set legit avatar");
+        let managed_avatar_rel = updated_symlink_student
+            .avatar_relative_path
+            .expect("avatar rel path");
+        let managed_avatar_abs = dir.path().join(&managed_avatar_rel);
+        std::fs::remove_file(&managed_avatar_abs).expect("remove real avatar");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&secret, &managed_avatar_abs).expect("replace with symlink");
+
+        let obs_b = vault
+            .create_observation(CreateObservationInput {
+                class_id: class_b.id.clone(),
+                raw_text: "Second-class observation".to_string(),
+                student_ids: vec![leo_a.id.clone()],
+                ..Default::default()
+            })
+            .expect("obs_b");
+        let note_b = vault
+            .create_unsorted_note(cubby_core::vault::CreateUnsortedNoteInput {
+                class_id: class_b.id.clone(),
+                raw_text: "Second-class unsorted note".to_string(),
+                source: cubby_core::vault::UnsortedNoteSource::QuickCapture,
+                captured_at: None,
+            })
+            .expect("note_b");
+        (class_b.id, obs_b.id, note_b.id, leo_a.id, symlink_student.id)
+    };
+
+    let engine = open_or_create_mobile_engine(dir.path().to_string_lossy().into_owned())
+        .await
+        .expect("engine");
+
+    // Finding 3: symlink avatar path is never exposed
+    let timeline = engine
+        .get_student_timeline(symlink_student_id, None)
+        .await
+        .expect("timeline");
+    assert_eq!(timeline.student.avatar_local_path, None);
+
+    // Finding 6: resolve_ambiguous_mention_in_text does not corrupt longer mention prefixes
+    let safe_replaced = resolve_ambiguous_mention_in_text(
+        "@LeoM helped @Leo clean up".to_string(),
+        "@Leo".to_string(),
+        "Leo Anderson".to_string(),
+    );
+    assert_eq!(safe_replaced, "@LeoM helped @\"Leo Anderson\" clean up");
+
+    // Finding 6 + S4: parse_quick_capture provides alias-aware resolved_text
+    let parsed = engine
+        .parse_quick_capture(class_b_id.clone(), "@Leo shared blocks".to_string())
+        .await
+        .expect("parse");
+    assert_eq!(parsed.ambiguous_mentions.len(), 1);
+    let cand = parsed.ambiguous_mentions[0]
+        .candidates
+        .iter()
+        .find(|c| c.student_id == leo_a_id)
+        .expect("leo_a candidate");
+    assert_eq!(cand.resolved_text, "@\"Leo Anderson\" shared blocks");
+
+    // Finding 33: direct by-ID lookup resolves non-first active Class items & returns None for unknown
+    let fetched_obs = engine
+        .get_observation(obs_b_id)
+        .await
+        .expect("get_observation")
+        .expect("some observation");
+    assert_eq!(fetched_obs.raw_text, "Second-class observation");
+    assert_eq!(fetched_obs.student_names, vec!["Leo".to_string()]);
+    assert_eq!(
+        engine.get_observation("missing-id".to_string()).await.expect("none"),
+        None
+    );
+
+    let fetched_note = engine
+        .get_unsorted_note(note_b_id)
+        .await
+        .expect("get_unsorted_note")
+        .expect("some unsorted note");
+    assert_eq!(fetched_note.raw_text, "Second-class unsorted note");
+    assert_eq!(
+        engine.get_unsorted_note("missing-id".to_string()).await.expect("none"),
+        None
+    );
+}

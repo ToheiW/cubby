@@ -3,6 +3,7 @@
   import { useClassroomStore } from '$lib/context/appContext';
   import type { StudentReportWindowOverride } from '$lib/types';
   import { getLocalTodayIsoDate } from '$lib/utils/dailyLogFormat';
+  import { focusTrap } from '$lib/utils/focusTrap';
 
   interface Props {
     onClose: () => void;
@@ -85,9 +86,10 @@
     perStudentEndOverrides = nextEnds;
   }
 
-  function handleWindowKeydown(event: KeyboardEvent) {
+  function handleDialogKeydown(event: KeyboardEvent) {
     if (event.key === 'Escape' && !isSubmitting) {
       event.preventDefault();
+      event.stopPropagation();
       onClose();
     }
   }
@@ -136,14 +138,13 @@
         onClose();
       } else {
         formError = classroom.errorMessage ?? 'Could not start report cycle.';
+        classroom.clearError();
       }
     } finally {
       isSubmitting = false;
     }
   }
 </script>
-
-<svelte:window onkeydown={handleWindowKeydown} />
 
 <div
   class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]"
@@ -155,10 +156,13 @@
   }}
 >
   <div
+    use:focusTrap={{ trap: true }}
     data-testid="start-report-cycle-modal"
     role="dialog"
     aria-modal="true"
     aria-label="Start Report Cycle"
+    tabindex="-1"
+    onkeydown={handleDialogKeydown}
     class="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl"
   >
     <div class="flex items-center justify-between border-b border-slate-200 px-5 py-4">
@@ -204,6 +208,7 @@
             <input
               type="date"
               required
+              data-autofocus
               bind:value={periodEnd}
               class="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
             />

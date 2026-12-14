@@ -24,6 +24,7 @@
   import { extractIsoDate, formatShortWindowRange } from '$lib/utils/dailyLogFormat';
 
   interface Props {
+    reportId: string;
     sectionKey: string;
     observations: ReportObservationItem[];
     collationGroups: CollationGroup[];
@@ -34,13 +35,14 @@
       groupType: CollationGroupType,
       observationIds: string[],
       summaryText?: string
-    ) => Promise<void>;
-    onUpdateGroupSummary: (groupId: string, summaryText: string) => Promise<void>;
+    ) => Promise<boolean>;
+    onUpdateGroupSummary: (groupId: string, summaryText: string) => Promise<boolean>;
     onDeleteGroup: (groupId: string) => Promise<void>;
     onSetUnfolded: (observationId: string, unfolded: boolean) => Promise<void>;
   }
 
   let {
+    reportId,
     sectionKey,
     observations,
     collationGroups,
@@ -59,6 +61,20 @@
   let expandedClusterIds = $state<Record<string, boolean>>({});
   let editingGroupId = $state<string | null>(null);
   let editingSummaryDraft = $state('');
+
+  let lastReportId = '';
+  $effect(() => {
+    const currentReportId = reportId;
+    if (lastReportId && currentReportId !== lastReportId) {
+      selectedIds = [];
+      pendingGroupType = null;
+      newProgressionSummary = '';
+      expandedClusterIds = {};
+      editingGroupId = null;
+      editingSummaryDraft = '';
+    }
+    lastReportId = currentReportId;
+  });
 
   const itemById = $derived.by(() => {
     const map = new Map<string, ReportObservationItem>();
@@ -111,12 +127,15 @@
     if (validSelectedIds.length < 2) {
       return;
     }
-    await onCreateGroup(
+    const targetReportId = reportId;
+    const ok = await onCreateGroup(
       groupType,
       validSelectedIds,
       groupType === 'progression' ? newProgressionSummary.trim() || undefined : undefined
     );
-    clearSelection();
+    if (ok && reportId === targetReportId) {
+      clearSelection();
+    }
   }
 
   function startEditSummary(group: CollationGroup) {
@@ -125,9 +144,12 @@
   }
 
   async function saveEditSummary(groupId: string) {
-    await onUpdateGroupSummary(groupId, editingSummaryDraft);
-    editingGroupId = null;
-    editingSummaryDraft = '';
+    const targetReportId = reportId;
+    const ok = await onUpdateGroupSummary(groupId, editingSummaryDraft);
+    if (ok && reportId === targetReportId && editingGroupId === groupId) {
+      editingGroupId = null;
+      editingSummaryDraft = '';
+    }
   }
 
   function formatPreviousPeriod(item: ReportObservationItem): string {
@@ -328,6 +350,19 @@
             aria-label="Progression growth summary"
             placeholder="Optional growth summary (e.g., Grew from needing help to leading peers)…"
             bind:value={newProgressionSummary}
+            onkeydown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                if (!isMutating) {
+                  void confirmCreateGroup('progression');
+                }
+              } else if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                pendingGroupType = null;
+                newProgressionSummary = '';
+              }
+            }}
             class="min-w-0 flex-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
           />
           <button
@@ -362,6 +397,7 @@
           {:else}
             <button
               type="button"
+              aria-expanded={isClusterExpanded}
               onclick={() =>
                 (expandedClusterIds = {
                   ...expandedClusterIds,
@@ -410,6 +446,19 @@
               type="text"
               aria-label="Edit progression growth summary"
               bind:value={editingSummaryDraft}
+              onkeydown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  if (!isMutating) {
+                    void saveEditSummary(row.group.id);
+                  }
+                } else if (event.key === 'Escape') {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  editingGroupId = null;
+                  editingSummaryDraft = '';
+                }
+              }}
               class="min-w-0 flex-1 rounded-lg border border-indigo-300 bg-white px-2.5 py-1 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
             />
             <button

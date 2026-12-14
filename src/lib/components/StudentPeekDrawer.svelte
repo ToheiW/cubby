@@ -6,6 +6,7 @@
     formatRadarWindowLabel,
     formatShortWindowRange,
   } from '$lib/utils/dailyLogFormat';
+  import { focusTrap } from '$lib/utils/focusTrap';
   import ObservationCard from './ObservationCard.svelte';
   import StudentAvatar from './StudentAvatar.svelte';
 
@@ -37,6 +38,7 @@
 </script>
 
 <div
+  use:focusTrap={{ trap: false }}
   data-testid="student-peek-drawer"
   role="dialog"
   aria-modal="false"

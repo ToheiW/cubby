@@ -141,9 +141,9 @@ export class ClassroomStore {
   hasLoaded = $state<boolean>(false);
   isLoading = $state<boolean>(false);
   isLoadingInspector = $state<boolean>(false);
-  isMutating = $state<boolean>(false);
+  private mutatingCount = $state<number>(0);
+  isMutating = $derived(this.mutatingCount > 0);
   errorMessage = $state<string | null>(null);
-  externalSyncCounter = $state<number>(0);
 
   private loadSeq = 0;
   private inspectorSeq = 0;
@@ -154,6 +154,8 @@ export class ClassroomStore {
   private reportDetailSeq = 0;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private boundVaultPath: string | null = null;
+  private suppressNextSnapshotReload = false;
+  private reportDraftFlusher: (() => Promise<boolean>) | null = null;
 
   activeClasses = $derived(this.classes.filter((c) => !c.archived));
   archivedClasses = $derived(this.classes.filter((c) => c.archived));
@@ -293,7 +295,24 @@ export class ClassroomStore {
     }
   }
 
+  getVaultGeneration(): number {
+    return this.deps.getVaultGeneration();
+  }
+
+  registerReportDraftFlusher(flusher: (() => Promise<boolean>) | null): void {
+    this.reportDraftFlusher = flusher;
+  }
+
+  consumeInlineComposerPrefill(seq: number): void {
+    if (this.inlineComposerPrefill?.seq === seq) {
+      this.inlineComposerPrefill = null;
+    }
+  }
+
   setActiveTab(tab: ClassroomTab): void {
+    if (this.activeTab === 'reports' && tab !== 'reports' && this.isReportEditorDirty) {
+      void this.reportDraftFlusher?.();
+    }
     this.activeTab = tab;
     if (tab !== 'students') {
       this.inspectedStudentId = null;
@@ -363,9 +382,35 @@ export class ClassroomStore {
   ): void {
     this.sidebarUnsortedNotesCount = unsortedNotesCount;
     this.ensureVaultBound();
+    if (this.suppressNextSnapshotReload && !options?.external) {
+      this.suppressNextSnapshotReload = false;
+      return;
+    }
     if (this.deps.isClassroomNavActive()) {
       void this.loadWorkspace(options);
     }
+  }
+
+  private resetPerClassTransientState(): void {
+    this.inspectedStudentId = null;
+    this.inspectedStudentDetail = null;
+    this.peekedStudentId = null;
+    this.peekedStudentDetail = null;
+    this.studentSearchQuery = '';
+    this.radarFilter = 'all';
+    this.logSearchQuery = '';
+    this.logStudentId = null;
+    this.logWholeClassOnly = false;
+    this.logDomainId = null;
+    this.logQuotesOnly = false;
+    this.logMilestonesOnly = false;
+    this.logStarredOnly = false;
+    this.highlightedObservationId = null;
+    this.selectedCycleKey = null;
+    this.selectedReportId = null;
+    this.activeReportDetail = null;
+    this.isReportEditorDirty = false;
+    this.hasExternalReportUpdate = false;
   }
 
   async loadWorkspace(options?: { external?: boolean }): Promise<void> {
@@ -388,14 +433,15 @@ export class ClassroomStore {
         return;
       }
 
-      const prevStudents = this.students;
-      const prevClasses = this.classes;
-      const prevSections = this.reportSections;
-      const prevDomains = this.learningDomains;
+      const prevActiveClassId = this.activeClass?.id ?? null;
+      const resolvedActiveId = workspace.activeClass?.id ?? null;
 
       this.classes = reconcileListByKey(this.classes, workspace.classes, (c) => c.id);
       if (!structuralEqual(this.activeClass, workspace.activeClass)) {
         this.activeClass = workspace.activeClass;
+      }
+      if (prevActiveClassId !== null && prevActiveClassId !== resolvedActiveId) {
+        this.resetPerClassTransientState();
       }
       this.students = reconcileListByKey(this.students, workspace.students, (s) => s.id);
       this.studentWindowCounts = reconcileListByKey(
@@ -416,7 +462,6 @@ export class ClassroomStore {
       this.unsortedNotesCount = workspace.unsortedNotesCount;
       this.hasLoaded = true;
 
-      const resolvedActiveId = workspace.activeClass?.id ?? null;
       this.preferredClassId = resolvedActiveId;
       this.persistPreferredClassIfNeeded(resolvedActiveId);
 
@@ -443,7 +488,7 @@ export class ClassroomStore {
       }
 
       if (workspace.activeClass && (this.activeTab === 'dailyLog' || this.hasLoadedDailyLog)) {
-        followUps.push(this.loadDailyLog(options));
+        followUps.push(this.loadDailyLog());
       } else if (!workspace.activeClass) {
         this.coverageRadar = null;
         this.observations = [];
@@ -464,16 +509,9 @@ export class ClassroomStore {
 
       if (followUps.length > 0) {
         await Promise.all(followUps);
-      }
-
-      if (
-        options?.external &&
-        (!structuralEqual(prevStudents, this.students) ||
-          !structuralEqual(prevClasses, this.classes) ||
-          !structuralEqual(prevSections, this.reportSections) ||
-          !structuralEqual(prevDomains, this.learningDomains))
-      ) {
-        this.externalSyncCounter += 1;
+        if (generation !== this.deps.getVaultGeneration() || seq !== this.loadSeq) {
+          return;
+        }
       }
     } catch (err) {
       if (generation !== this.deps.getVaultGeneration() || seq !== this.loadSeq) {
@@ -488,24 +526,16 @@ export class ClassroomStore {
   }
 
   async selectActiveClass(classId: string): Promise<void> {
+    if (this.activeTab === 'reports' && this.isReportEditorDirty) {
+      await this.reportDraftFlusher?.();
+    }
     this.preferredClassId = classId;
-    this.inspectedStudentId = null;
-    this.inspectedStudentDetail = null;
-    this.peekedStudentId = null;
-    this.peekedStudentDetail = null;
-    this.logStudentId = null;
-    this.logWholeClassOnly = false;
-    this.highlightedObservationId = null;
-    this.selectedCycleKey = null;
-    this.selectedReportId = null;
-    this.activeReportDetail = null;
-    this.isReportEditorDirty = false;
-    this.hasExternalReportUpdate = false;
+    this.resetPerClassTransientState();
     this.persistPreferredClassIfNeeded(classId);
     await this.loadWorkspace();
   }
 
-  async loadDailyLog(options?: { external?: boolean }): Promise<void> {
+  async loadDailyLog(): Promise<void> {
     const activeClass = this.activeClass;
     if (!activeClass) {
       this.coverageRadar = null;
@@ -561,25 +591,12 @@ export class ClassroomStore {
         return;
       }
 
-      const prevRadar = this.coverageRadar;
-      const prevObs = this.observations;
-      const prevUnsorted = this.unsortedNotes;
-
       if (!structuralEqual(this.coverageRadar, radar)) {
         this.coverageRadar = radar;
       }
       this.observations = reconcileListByKey(this.observations, obs, (o) => o.id);
       this.unsortedNotes = reconcileListByKey(this.unsortedNotes, unsorted, (n) => n.id);
       this.hasLoadedDailyLog = true;
-
-      if (
-        options?.external &&
-        (!structuralEqual(prevRadar, this.coverageRadar) ||
-          !structuralEqual(prevObs, this.observations) ||
-          !structuralEqual(prevUnsorted, this.unsortedNotes))
-      ) {
-        this.externalSyncCounter += 1;
-      }
     } catch (err) {
       if (generation !== this.deps.getVaultGeneration() || seq !== this.dailyLogSeq) {
         return;
@@ -700,10 +717,18 @@ export class ClassroomStore {
   }
 
   async prefillDailyLogForStudent(student: Student): Promise<void> {
+    const generation = this.deps.getVaultGeneration();
+    const classId = this.activeClass?.id ?? null;
     let prefillText = `@${student.shortName} `;
-    if (this.activeClass) {
+    if (classId) {
       const probe = `@"${student.shortName}`;
       const analysis = await this.analyzeQuickCapture(probe, probe.length);
+      if (
+        generation !== this.deps.getVaultGeneration() ||
+        this.activeClass?.id !== classId
+      ) {
+        return;
+      }
       const match = analysis?.autocompleteSuggestions.find(
         (s) => s.kind === 'student' && s.id === student.id
       );
@@ -725,20 +750,28 @@ export class ClassroomStore {
   }
 
   async openStudentFromPalette(studentId: string, classId: string): Promise<void> {
+    const generation = this.deps.getVaultGeneration();
     if (!this.hasLoaded || this.activeClass?.id !== classId) {
       this.preferredClassId = classId;
       this.persistPreferredClassIfNeeded(classId);
       await this.loadWorkspace();
+      if (generation !== this.deps.getVaultGeneration()) {
+        return;
+      }
     }
     this.activeTab = 'dailyLog';
     await Promise.all([this.loadDailyLog(), this.openStudentPeek(studentId)]);
   }
 
   async openObservationFromPalette(observationId: string, classId: string): Promise<void> {
+    const generation = this.deps.getVaultGeneration();
     if (!this.hasLoaded || this.activeClass?.id !== classId) {
       this.preferredClassId = classId;
       this.persistPreferredClassIfNeeded(classId);
       await this.loadWorkspace();
+      if (generation !== this.deps.getVaultGeneration()) {
+        return;
+      }
     }
     this.logSearchQuery = '';
     this.logStudentId = null;
@@ -759,6 +792,7 @@ export class ClassroomStore {
     if (!this.activeClass) {
       return null;
     }
+    const generation = this.deps.getVaultGeneration();
     const classId = this.activeClass.id;
     try {
       return await this.deps.vault.query({
@@ -770,7 +804,9 @@ export class ClassroomStore {
         },
       });
     } catch (err) {
-      this.errorMessage = formatError(err);
+      if (generation === this.deps.getVaultGeneration()) {
+        this.errorMessage = formatError(err);
+      }
       return null;
     }
   }
@@ -907,7 +943,7 @@ export class ClassroomStore {
 
   private async runMutation<T>(fn: () => Promise<T>): Promise<T | null> {
     this.errorMessage = null;
-    this.isMutating = true;
+    this.mutatingCount += 1;
     const generation = this.deps.getVaultGeneration();
     try {
       const result = await fn();
@@ -915,7 +951,12 @@ export class ClassroomStore {
         return result;
       }
       await this.loadWorkspace();
-      await this.deps.syncSnapshot();
+      this.suppressNextSnapshotReload = true;
+      try {
+        await this.deps.syncSnapshot();
+      } finally {
+        this.suppressNextSnapshotReload = false;
+      }
       return result;
     } catch (err) {
       if (generation === this.deps.getVaultGeneration()) {
@@ -923,9 +964,7 @@ export class ClassroomStore {
       }
       return null;
     } finally {
-      if (generation === this.deps.getVaultGeneration()) {
-        this.isMutating = false;
-      }
+      this.mutatingCount = Math.max(0, this.mutatingCount - 1);
     }
   }
 
@@ -1006,10 +1045,17 @@ export class ClassroomStore {
   }
 
   async pickAndUploadStudentAvatar(studentId: string): Promise<Student | null> {
+    const generation = this.deps.getVaultGeneration();
+    const classId = this.activeClass?.id ?? null;
     const sourcePath = await this.deps.shell.pickImageFile({
       title: 'Choose Student Avatar Photo',
     });
-    if (!sourcePath) {
+    if (
+      !sourcePath ||
+      generation !== this.deps.getVaultGeneration() ||
+      this.activeClass?.id !== classId ||
+      !this.students.some((s) => s.id === studentId)
+    ) {
       return null;
     }
     return this.runMutation(() =>
@@ -1178,7 +1224,6 @@ export class ClassroomStore {
         return;
       }
 
-      const prevCycles = this.reportCycles;
       this.reportCycles = reconcileListByKey(
         this.reportCycles,
         response.cycles,
@@ -1228,10 +1273,6 @@ export class ClassroomStore {
           external: options?.external,
         });
       }
-
-      if (options?.external && !structuralEqual(prevCycles, this.reportCycles)) {
-        this.externalSyncCounter += 1;
-      }
     } catch (err) {
       if (generation !== this.deps.getVaultGeneration() || seq !== this.reportsSeq) {
         return;
@@ -1277,7 +1318,6 @@ export class ClassroomStore {
       ) {
         if (!structuralEqual(this.activeReportDetail, detail)) {
           this.hasExternalReportUpdate = true;
-          this.externalSyncCounter += 1;
         }
         return;
       }
@@ -1285,9 +1325,6 @@ export class ClassroomStore {
       const prevDetail = this.activeReportDetail;
       if (!structuralEqual(this.activeReportDetail, detail)) {
         this.activeReportDetail = detail;
-        if (options?.external) {
-          this.externalSyncCounter += 1;
-        }
       }
       if (options?.forceResetBuffer) {
         this.isReportEditorDirty = false;
@@ -1364,7 +1401,13 @@ export class ClassroomStore {
         input,
       });
       this.selectedCycleKey = result.cycleKey;
-      this.selectedReportId = result.reports[0]?.id ?? null;
+      const preferredReport =
+        result.reports.find(
+          (r) =>
+            (r.periodLabel && `label:${r.periodLabel.trim().toLowerCase()}` === result.cycleKey) ||
+            `end:${r.periodEnd}` === result.cycleKey
+        ) ?? result.reports[0];
+      this.selectedReportId = preferredReport?.id ?? null;
       this.isReportEditorDirty = false;
       this.hasExternalReportUpdate = false;
       this.reportReloadSeq += 1;
@@ -1372,16 +1415,29 @@ export class ClassroomStore {
     });
   }
 
-  private async runReportMutation<T>(fn: () => Promise<T>): Promise<T | null> {
+  private async runReportMutation<T>(
+    fn: () => Promise<T>,
+    options?: { refreshWorkspace?: boolean }
+  ): Promise<T | null> {
     this.errorMessage = null;
-    this.isMutating = true;
+    this.mutatingCount += 1;
     const generation = this.deps.getVaultGeneration();
     try {
       const result = await fn();
       if (generation !== this.deps.getVaultGeneration()) {
         return result;
       }
-      await this.loadReportCycles();
+      if (options?.refreshWorkspace) {
+        await this.loadWorkspace();
+        this.suppressNextSnapshotReload = true;
+        try {
+          await this.deps.syncSnapshot();
+        } finally {
+          this.suppressNextSnapshotReload = false;
+        }
+      } else {
+        await this.loadReportCycles();
+      }
       return result;
     } catch (err) {
       if (generation === this.deps.getVaultGeneration()) {
@@ -1389,9 +1445,7 @@ export class ClassroomStore {
       }
       return null;
     } finally {
-      if (generation === this.deps.getVaultGeneration()) {
-        this.isMutating = false;
-      }
+      this.mutatingCount = Math.max(0, this.mutatingCount - 1);
     }
   }
 
@@ -1399,11 +1453,17 @@ export class ClassroomStore {
     input: UpdateMonthlyReportInput,
     options?: { resetBuffer?: boolean }
   ): Promise<MonthlyReport | null> {
-    const updated = await this.runReportMutation(() =>
-      this.deps.vault.mutate({
-        op: 'updateMonthlyReport',
-        input,
-      })
+    const affectsWindowCounts =
+      input.periodStart !== undefined ||
+      input.periodEnd !== undefined ||
+      input.status !== undefined;
+    const updated = await this.runReportMutation(
+      () =>
+        this.deps.vault.mutate({
+          op: 'updateMonthlyReport',
+          input,
+        }),
+      { refreshWorkspace: affectsWindowCounts }
     );
     if (updated && options?.resetBuffer) {
       this.isReportEditorDirty = false;
@@ -1536,7 +1596,9 @@ export class ClassroomStore {
     this.hasLoaded = false;
     this.isLoading = false;
     this.isLoadingInspector = false;
-    this.isMutating = false;
+    this.mutatingCount = 0;
+    this.suppressNextSnapshotReload = false;
+    this.reportDraftFlusher = null;
     this.errorMessage = null;
   }
 }

@@ -426,4 +426,66 @@ describe('Classroom Report Studio (real Rust stdio bridge)', () => {
       expect(screen.queryByTestId('report-external-update-banner')).not.toBeInTheDocument();
     });
   });
+
+  it('fixes S7 flushing dirty draft on tab switch and S2 moving deleted section prose to Unsectioned', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { vaultName: 'ReportStudioReviewFixesVault' });
+
+    const created = await ctx.bridge.mutate({
+      op: 'createClassWithStudents',
+      input: {
+        name: 'K2 Bears',
+        academicYear: '2026-27',
+        coverageRadarTarget: 3,
+        initialStudents: [{ fullName: 'Maya Chen', shortName: 'Maya', pronouns: 'she/her' }],
+      },
+    });
+    const maya = created.students[0];
+    const motorSection = created.reportSections.find((s) => s.name === 'Motor Skills')!;
+
+    const report = await ctx.bridge.mutate({
+      op: 'createMonthlyReport',
+      input: {
+        classId: created.class.id,
+        studentId: maya.id,
+        periodStart: '2026-10-01',
+        periodEnd: '2026-10-31',
+        periodLabel: 'October 2026',
+        status: 'draft',
+        draftText: '### Motor Skills\n\nMaya holds scissors smoothly.',
+      },
+    });
+
+    await openClassroomReports(user);
+    const motorEditor = await screen.findByTestId(`section-editor-${motorSection.id}`);
+    expect(motorEditor).toHaveValue('Maya holds scissors smoothly.');
+
+    // S7: Dirty edits are flushed automatically when switching to Daily Log tab
+    await user.type(motorEditor, ' Cuts along curves.');
+    await user.click(screen.getByRole('tab', { name: /daily log/i }));
+    await screen.findByTestId('classroom-daily-log-view');
+
+    await waitFor(async () => {
+      const detail = await ctx.bridge.query({
+        op: 'getMonthlyReportDetail',
+        reportId: report.id,
+      });
+      expect(detail.report.draftText).toContain('Cuts along curves.');
+    });
+
+    // Return to Reports tab, then delete Motor Skills section -> S2 moves prose to Unsectioned
+    await user.click(screen.getByRole('tab', { name: /reports/i }));
+    await screen.findByTestId(`section-editor-${motorSection.id}`);
+
+    await ctx.bridge.mutate({
+      op: 'deleteReportSection',
+      sectionId: motorSection.id,
+    });
+    ctx.shell.emitVaultChanged();
+
+    const unsectioned = await screen.findByTestId('section-editor-unsectioned');
+    await waitFor(() => {
+      expect(unsectioned).toHaveValue('### Motor Skills\n\nMaya holds scissors smoothly. Cuts along curves.');
+    });
+  });
 });
