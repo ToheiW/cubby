@@ -103,7 +103,7 @@ TARGETS=(
 echo "==> Building cubby-ffi ($PROFILE) for ${#TARGETS[@]} Apple slices..."
 for target in "${TARGETS[@]}"; do
   echo "    -> cargo build -p cubby-ffi --lib --target $target (${PROFILE})"
-  cargo build "${CARGO_EXTRA_ARGS[@]}" -p cubby-ffi --lib --target "$target" "${CARGO_PROFILE_ARGS[@]}"
+  cargo build ${CARGO_EXTRA_ARGS[@]+"${CARGO_EXTRA_ARGS[@]}"} -p cubby-ffi --lib --target "$target" ${CARGO_PROFILE_ARGS[@]+"${CARGO_PROFILE_ARGS[@]}"}
 done
 
 DARWIN_LIB="$TARGET_DIR/aarch64-apple-darwin/$PROFILE/libcubby_ffi.a"
@@ -125,7 +125,7 @@ HEADERS_DIR="$STAGING_DIR/headers"
 mkdir -p "$BINDINGS_DIR" "$HEADERS_DIR"
 
 echo "==> Building uniffi-bindgen host CLI..."
-cargo build "${CARGO_EXTRA_ARGS[@]}" \
+cargo build ${CARGO_EXTRA_ARGS[@]+"${CARGO_EXTRA_ARGS[@]}"} \
   --package cubby-ffi \
   --features bindgen-cli \
   --bin uniffi-bindgen
