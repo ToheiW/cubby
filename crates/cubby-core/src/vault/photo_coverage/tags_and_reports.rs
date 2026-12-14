@@ -328,6 +328,67 @@ impl Vault {
         load_photo_tag_in_conn(&self.conn, photo_id, student_id)
     }
 
+    /// Atomically applies all IoU face re-attachments and demotions computed during photo
+    /// re-analysis inside a single `BEGIN IMMEDIATE` transaction without re-validating
+    /// `activity_rosters` membership (so preserved tags for students removed from a roster
+    /// re-attach cleanly instead of aborting re-analysis).
+    pub(crate) fn apply_face_tag_reattachments(
+        &mut self,
+        photo_id: &str,
+        reattached: &[(String, NormalizedFaceBox)],
+        demoted: &[String],
+    ) -> Result<(), VaultError> {
+        if reattached.is_empty() && demoted.is_empty() {
+            return Ok(());
+        }
+        for (_, face_box) in reattached {
+            face_box.validate()?;
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        for (student_id, face_box) in reattached {
+            tx.execute(
+                "UPDATE photo_tags
+                 SET face_box_x = ?3,
+                     face_box_y = ?4,
+                     face_box_w = ?5,
+                     face_box_h = ?6,
+                     updated_at = ?7
+                 WHERE photo_id = ?1 AND student_id = ?2",
+                params![
+                    photo_id,
+                    student_id,
+                    face_box.x,
+                    face_box.y,
+                    face_box.w,
+                    face_box.h,
+                    now
+                ],
+            )?;
+        }
+
+        for student_id in demoted {
+            tx.execute(
+                "UPDATE photo_tags
+                 SET source = 'was a face tag',
+                     face_box_x = NULL,
+                     face_box_y = NULL,
+                     face_box_w = NULL,
+                     face_box_h = NULL,
+                     updated_at = ?3
+                 WHERE photo_id = ?1 AND student_id = ?2",
+                params![photo_id, student_id, now],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn list_photo_tags_for_photo(&self, photo_id: &str) -> Result<Vec<PhotoTag>, VaultError> {
         let _ = self.get_classroom_photo(photo_id)?;
         let mut stmt = self.conn.prepare(

@@ -215,7 +215,7 @@ fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
-fn resolve_existing_contained_blob(
+pub(in crate::vault::sync) fn resolve_existing_contained_blob(
     vault_root: &Path,
     allowed_root: &Path,
     expected_kind: BlobKind,
@@ -460,6 +460,15 @@ impl Vault {
                 }
             };
             if !matches {
+                let mut entry = entry;
+                if entry.kind == BlobKind::ClassroomPhoto
+                    && matches!(
+                        validate_classroom_photo_relative_path(&entry.relative_path),
+                        Ok((ClassroomMediaKind::Avatar | ClassroomMediaKind::Cover, _))
+                    )
+                {
+                    entry.size_bytes = 0;
+                }
                 missing.push(entry);
             }
         }

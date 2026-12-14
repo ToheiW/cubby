@@ -297,7 +297,8 @@ impl FaceCache {
                  analysed_model = NULL,
                  updated_at = ?3
              WHERE vault_id = ?1
-               AND (face_state != 'pending' OR analysed_model IS NULL OR analysed_model != ?2)",
+               AND face_state != 'pending'
+               AND (analysed_model IS NULL OR analysed_model != ?2)",
             params![self.vault_id, new_model_id, now],
         )?;
         let reset_job_count = tx.execute(

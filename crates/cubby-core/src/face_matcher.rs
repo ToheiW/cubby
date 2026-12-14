@@ -256,6 +256,7 @@ pub enum GalleryAdmission {
     Admit,
     SkipDuplicate,
     SkipGalleryFull,
+    SkipInvalidEmbedding,
 }
 
 /// Returns `true` when `candidate` has cosine similarity `>= DUPLICATE_SIMILARITY`
@@ -273,6 +274,9 @@ pub fn evaluate_gallery_admission<E: AsRef<[f32]>>(
     candidate: &[f32],
     existing_gallery: &[E],
 ) -> GalleryAdmission {
+    if l2_normalize(candidate).is_none() {
+        return GalleryAdmission::SkipInvalidEmbedding;
+    }
     if existing_gallery.len() >= GALLERY_CAP {
         return GalleryAdmission::SkipGalleryFull;
     }
@@ -372,7 +376,8 @@ pub fn score_against_gallery(
     galleries: &[StudentGallery],
     context: &MatchContext<'_>,
 ) -> Vec<MatchCandidate> {
-    let mut scored: Vec<MatchCandidate> = Vec::new();
+    let mut best_by_student: std::collections::BTreeMap<String, f32> =
+        std::collections::BTreeMap::new();
 
     for gallery in galleries {
         if !gallery.consented || gallery.embeddings.is_empty() {
@@ -399,12 +404,21 @@ pub fn score_against_gallery(
             .fold(f32::NEG_INFINITY, f32::max);
 
         if best_score.is_finite() {
-            scored.push(MatchCandidate {
-                student_id: gallery.student_id.clone(),
-                score: best_score,
-            });
+            best_by_student
+                .entry(gallery.student_id.clone())
+                .and_modify(|existing| {
+                    if best_score > *existing {
+                        *existing = best_score;
+                    }
+                })
+                .or_insert(best_score);
         }
     }
+
+    let mut scored: Vec<MatchCandidate> = best_by_student
+        .into_iter()
+        .map(|(student_id, score)| MatchCandidate { student_id, score })
+        .collect();
 
     scored.sort_by(|a, b| {
         b.score
@@ -1462,5 +1476,48 @@ mod tests {
 
         assert_eq!(select_enrolment_face(&candidates), Some(5));
         assert_eq!(select_enrolment_face(&candidates[..4]), None);
+    }
+
+    #[test]
+    fn evaluate_gallery_admission_rejects_zero_norm_and_nan_embeddings() {
+        let existing: Vec<Vec<f32>> = vec![];
+        assert_eq!(
+            evaluate_gallery_admission(&[0.0, 0.0, 0.0], &existing),
+            GalleryAdmission::SkipInvalidEmbedding
+        );
+        assert_eq!(
+            evaluate_gallery_admission(&[f32::NAN, 1.0, 0.0], &existing),
+            GalleryAdmission::SkipInvalidEmbedding
+        );
+        assert_eq!(
+            evaluate_gallery_admission(&[], &existing),
+            GalleryAdmission::SkipInvalidEmbedding
+        );
+    }
+
+    #[test]
+    fn score_against_gallery_merges_duplicate_student_entries_by_max_similarity() {
+        let query = vec![1.0, 0.0, 0.0];
+        let galleries = vec![
+            StudentGallery {
+                student_id: "s1".into(),
+                consented: true,
+                embeddings: vec![vec![0.5, 0.8660254, 0.0]],
+            },
+            StudentGallery {
+                student_id: "s1".into(),
+                consented: true,
+                embeddings: vec![vec![0.95, 0.3122499, 0.0]],
+            },
+        ];
+        let candidates = score_against_gallery(
+            FaceBox::new(0.1, 0.1, 0.2, 0.2),
+            &query,
+            &galleries,
+            &MatchContext::default(),
+        );
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].student_id, "s1");
+        assert!((candidates[0].score - 0.95).abs() < 1e-4);
     }
 }

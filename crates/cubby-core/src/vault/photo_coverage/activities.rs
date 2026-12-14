@@ -849,6 +849,15 @@ impl Vault {
             None
         };
 
+        // Collect affected photo IDs before unassigning so FaceCache can reset non-reference
+        // photo entries and clear the deleted activity's local_face_jobs post-commit.
+        let unassigned_photo_ids: Vec<String> = {
+            let mut stmt =
+                tx.prepare("SELECT id FROM classroom_photos WHERE activity_id = ?1")?;
+            let rows = stmt.query_map(params![activity_id], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+
         // Explicitly unassign photos BEFORE deleting the activity so sync update triggers fire cleanly.
         let unassigned_photo_count = tx.execute(
             "UPDATE classroom_photos
@@ -863,6 +872,14 @@ impl Vault {
         // Trash only the activity's own cover file (if any); classroom photo files stay untouched!
         if let Some(cover_rel) = activity.cover_relative_path {
             let _ = self.delete_managed_classroom_media(&cover_rel)?;
+        }
+
+        if let Some(ref cache_arc) = self.face_cache {
+            let mut cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
+            let _ = cache.delete_activity_face_job(activity_id)?;
+            for photo_id in &unassigned_photo_ids {
+                cache.reset_photo_after_activity_change(photo_id, true)?;
+            }
         }
 
         Ok(DeletePhotoActivityResult {

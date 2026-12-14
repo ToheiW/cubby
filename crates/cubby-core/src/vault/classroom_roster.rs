@@ -219,11 +219,16 @@ pub(crate) fn normalize_optional_text(value: Option<String>) -> Option<String> {
 
 pub(crate) fn validate_iso_date(label: &str, value: &str) -> Result<String, VaultError> {
     let trimmed = value.trim();
-    NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").map_err(|_| {
+    let parsed = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").map_err(|_| {
         VaultError::Validation(format!(
             "{label} must be an ISO date (YYYY-MM-DD), got '{trimmed}'."
         ))
     })?;
+    if parsed.format("%Y-%m-%d").to_string() != trimmed {
+        return Err(VaultError::Validation(format!(
+            "{label} must be a canonical 10-character ISO date (YYYY-MM-DD), got '{trimmed}'."
+        )));
+    }
     Ok(trimmed.to_string())
 }
 
@@ -348,6 +353,30 @@ impl Vault {
     // Classes
     // ========================================================================
 
+    /// Returns `true` if this Vault contains any Classroom Hub user data (any Class, Semester,
+    /// Classroom Photo, Photo Report Notice, or non-starter Learning Domain).
+    pub fn has_classroom_hub_data(&self) -> Result<bool, VaultError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT
+                (SELECT COUNT(*) FROM classes)
+                + (SELECT COUNT(*) FROM semesters)
+                + (SELECT COUNT(*) FROM classroom_photos)
+                + (SELECT COUNT(*) FROM photo_report_notices)
+                + (SELECT COUNT(*) FROM learning_domains
+                   WHERE id NOT IN (
+                       '5f537db0-0c29-5563-8456-6cda29b3ed8a',
+                       '5805aa54-5897-5ae9-8eb3-113501d1e441',
+                       '3753e9ee-a2a0-5690-bfdc-e5e00c0d731a',
+                       'a9862a85-2085-585c-9df7-d4165a7f718d',
+                       '42125dc2-8947-5a05-ad23-a18a4bfec547',
+                       '763eda1b-1f76-59d8-a136-92abe6c7d7e8'
+                   ))",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
     pub fn create_class(&mut self, input: CreateClassInput) -> Result<Class, VaultError> {
         let name = normalize_required_text("Class name", &input.name)?;
         let academic_year = normalize_optional_text(input.academic_year);
@@ -448,11 +477,23 @@ impl Vault {
     }
 
     pub fn delete_class(&mut self, class_id: &str) -> Result<(), VaultError> {
-        let _ = self.get_class(class_id)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let exists: Option<String> = tx
+            .query_row(
+                "SELECT id FROM classes WHERE id = ?1",
+                params![class_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(VaultError::NotFound(format!("Class not found: {class_id}")));
+        }
 
         let mut media_paths = Vec::new();
         {
-            let mut stmt = self.conn.prepare(
+            let mut stmt = tx.prepare(
                 "SELECT avatar_relative_path FROM students
                  WHERE class_id = ?1 AND avatar_relative_path IS NOT NULL",
             )?;
@@ -461,7 +502,7 @@ impl Vault {
             }
         }
         {
-            let mut stmt = self.conn.prepare(
+            let mut stmt = tx.prepare(
                 "SELECT cover_relative_path FROM photo_activities
                  WHERE class_id = ?1 AND cover_relative_path IS NOT NULL",
             )?;
@@ -470,7 +511,7 @@ impl Vault {
             }
         }
         {
-            let mut stmt = self.conn.prepare(
+            let mut stmt = tx.prepare(
                 "SELECT fr.enrolment_relative_path
                  FROM face_references fr
                  INNER JOIN students s ON s.id = fr.student_id
@@ -483,17 +524,12 @@ impl Vault {
 
         let mut student_ids = Vec::new();
         {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT id FROM students WHERE class_id = ?1")?;
+            let mut stmt = tx.prepare("SELECT id FROM students WHERE class_id = ?1")?;
             for row in stmt.query_map(params![class_id], |r| r.get::<_, String>(0))? {
                 student_ids.push(row?);
             }
         }
 
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM classes WHERE id = ?1", params![class_id])?;
         tx.commit()?;
 
@@ -795,14 +831,28 @@ impl Vault {
     }
 
     pub fn delete_student(&mut self, student_id: &str) -> Result<(), VaultError> {
-        let existing = self.get_student(student_id)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let avatar_opt: Option<Option<String>> = tx
+            .query_row(
+                "SELECT avatar_relative_path FROM students WHERE id = ?1",
+                params![student_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(avatar) = avatar_opt else {
+            return Err(VaultError::NotFound(format!(
+                "Student not found: {student_id}"
+            )));
+        };
 
         let mut media_paths = Vec::new();
-        if let Some(avatar) = existing.avatar_relative_path {
+        if let Some(avatar) = avatar {
             media_paths.push(avatar);
         }
         {
-            let mut stmt = self.conn.prepare(
+            let mut stmt = tx.prepare(
                 "SELECT enrolment_relative_path FROM face_references
                  WHERE student_id = ?1 AND enrolment_relative_path IS NOT NULL",
             )?;
@@ -811,9 +861,6 @@ impl Vault {
             }
         }
 
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM students WHERE id = ?1", params![student_id])?;
         tx.commit()?;
 

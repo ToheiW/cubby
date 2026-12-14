@@ -184,17 +184,42 @@ fn starts_with_ignore_case(haystack: &str, needle: &str) -> Option<usize> {
     Some(matched_end)
 }
 
-fn is_sigil_preceded_by_boundary(text: &str, sigil_byte: usize) -> bool {
+fn is_cjk_char(ch: char) -> bool {
+    let cp = ch as u32;
+    matches!(
+        cp,
+        0x1100..=0x11FF // Hangul Jamo
+        | 0x3040..=0x309F // Hiragana
+        | 0x30A0..=0x30FF // Katakana
+        | 0x3130..=0x318F // Hangul Compatibility Jamo
+        | 0x31F0..=0x31FF // Katakana Phonetic Extensions
+        | 0x3400..=0x4DBF // CJK Unified Ideographs Extension A
+        | 0x4E00..=0x9FFF // CJK Unified Ideographs
+        | 0xAC00..=0xD7AF // Hangul Syllables
+        | 0xF900..=0xFAFF // CJK Compatibility Ideographs
+        | 0xFF65..=0xFF9F // Halfwidth Katakana
+        | 0x20000..=0x2EBEF // CJK Unified Ideographs Extensions B-F
+        | 0x2F800..=0x2FA1F // CJK Compatibility Ideographs Supplement
+        | 0x30000..=0x323AF // CJK Unified Ideographs Extensions G-H
+    )
+}
+
+fn is_sigil_preceded_by_boundary(text: &str, sigil_byte: usize, sigil: char) -> bool {
     match text[..sigil_byte].chars().next_back() {
         None => true,
-        Some(prev) => !prev.is_alphanumeric() && prev != '_',
+        Some('#') if sigil == '#' => false,
+        Some(prev) => !prev.is_alphanumeric() && prev != '_' || is_cjk_char(prev),
     }
 }
 
 fn is_end_boundary(rest: &str, byte_len: usize) -> bool {
     match rest[byte_len..].chars().next() {
         None => true,
-        Some(next) => !next.is_alphanumeric() && next != '_',
+        Some(next) => {
+            (!next.is_alphanumeric() && next != '_')
+                || is_cjk_char(next)
+                || rest[..byte_len].chars().next_back().is_some_and(is_cjk_char)
+        }
     }
 }
 
@@ -229,7 +254,7 @@ fn extract_unquoted_token(after_sigil: &str) -> usize {
     while let Some((idx, ch)) = chars.next() {
         if ch.is_alphanumeric() || ch == '_' {
             end = idx + ch.len_utf8();
-        } else if ch == '-' {
+        } else if matches!(ch, '-' | '\'' | '’') && end > 0 {
             if let Some(&(_, next_ch)) = chars.peek() {
                 if next_ch.is_alphanumeric() {
                     end = idx + ch.len_utf8();
@@ -458,7 +483,22 @@ fn is_leading_connector_gap(
 ) -> bool {
     let stripped = slice_without_domains(raw_text, start, end, domains);
     let trimmed = stripped.trim();
-    trimmed.is_empty() || trimmed == "," || trimmed == "&"
+    trimmed.is_empty()
+        || trimmed == ","
+        || trimmed == "&"
+        || trimmed
+            .strip_prefix(',')
+            .is_some_and(|rest| rest.trim() == "&")
+}
+
+fn starts_with_and_conjunction(s: &str) -> bool {
+    if s.len() < 3 || !s.is_char_boundary(3) || !s[..3].eq_ignore_ascii_case("and") {
+        return false;
+    }
+    match s[3..].chars().next() {
+        None => true,
+        Some(next) => !next.is_alphanumeric() && next != '_',
+    }
 }
 
 fn is_leading_trailing_punctuation(ch: char) -> bool {
@@ -496,7 +536,13 @@ fn compute_leading_prefix(
 
     let last = &mentions[leading_count - 1];
     let after_last = slice_without_domains(raw_text, last.end, raw_text.len(), domains);
-    if after_last.trim_start().starts_with('&') {
+    let after_trimmed = after_last.trim_start();
+    if after_trimmed.starts_with('&')
+        || after_trimmed
+            .strip_prefix(',')
+            .is_some_and(|rest| rest.trim_start().starts_with('&'))
+        || starts_with_and_conjunction(after_trimmed)
+    {
         return (0, 0);
     }
 
@@ -592,7 +638,7 @@ fn scan_mentions_and_domains<'a>(
 
     while idx < raw_text.len() {
         let ch = raw_text[idx..].chars().next().expect("valid char");
-        if ch == '@' && is_sigil_preceded_by_boundary(raw_text, idx) {
+        if ch == '@' && is_sigil_preceded_by_boundary(raw_text, idx, '@') {
             if let Some((consumed, outcome)) = match_mention_at(&raw_text[idx + 1..], variants) {
                 let end = idx + 1 + consumed;
                 mentions.push(ScannedMention {
@@ -604,7 +650,7 @@ fn scan_mentions_and_domains<'a>(
                 idx = end;
                 continue;
             }
-        } else if ch == '#' && is_sigil_preceded_by_boundary(raw_text, idx) {
+        } else if ch == '#' && is_sigil_preceded_by_boundary(raw_text, idx, '#') {
             if let Some((consumed, name)) = match_domain_at(&raw_text[idx + 1..]) {
                 let end = idx + 1 + consumed;
                 domains.push(ScannedDomain {
@@ -802,7 +848,7 @@ pub fn detect_autocomplete_trigger(
             _ => None,
         };
         if let Some(kind) = kind {
-            if is_sigil_preceded_by_boundary(text, abs_idx) {
+            if is_sigil_preceded_by_boundary(text, abs_idx, ch) {
                 let next_is_quote = iter.peek().is_some_and(|&(_, next_ch)| next_ch == '"');
                 if next_is_quote {
                     iter.next();
@@ -830,15 +876,8 @@ pub fn format_autocomplete_token(kind: AutocompleteTriggerKind, label: &str) -> 
     };
     let trimmed = label.trim();
     let needs_quotes = trimmed.is_empty()
-        || trimmed.ends_with('.')
-        || trimmed.ends_with('-')
-        || trimmed.chars().any(|c| {
-            c.is_whitespace()
-                || matches!(
-                    c,
-                    '"' | ',' | '&' | ':' | ';' | '!' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '@' | '#' | '—' | '–'
-                )
-        });
+        || extract_unquoted_token(trimmed) != trimmed.len()
+        || (kind == AutocompleteTriggerKind::Domain && !trimmed.chars().any(char::is_alphabetic));
     if needs_quotes {
         let sanitized = trimmed.replace('"', "");
         format!("{sigil}\"{sanitized}\"")
@@ -1229,5 +1268,108 @@ mod tests {
         let t_bare = detect_autocomplete_trigger(bare, 1).expect("bare @");
         assert_eq!(t_bare.query, "");
         assert_eq!(detect_autocomplete_trigger(bare, 0), None);
+    }
+
+    #[test]
+    fn cjk_mentions_and_autocomplete_work_without_spaces() {
+        let roster = vec![
+            student("s-xm", "小明", "小明", &[]),
+            student("s-xme", "小美", "小美", &[]),
+            student("s-mia", "Mia", "Mia Wong", &[]),
+        ];
+
+        // Leading CJK mention followed immediately by CJK prose
+        let r1 = parse_quick_capture("@小明今天自己穿鞋", &roster);
+        assert_eq!(r1.student_ids, vec!["s-xm"]);
+        assert_eq!(r1.body, "今天自己穿鞋");
+
+        // Inline CJK mention preceded and followed by CJK text
+        let r2 = parse_quick_capture("帮@小美折纸", &roster);
+        assert_eq!(r2.student_ids, vec!["s-xme"]);
+        assert_eq!(r2.body, "帮小美折纸");
+
+        // Inline Latin mention surrounded by CJK text
+        let r3 = parse_quick_capture("今天@Mia画画", &roster);
+        assert_eq!(r3.student_ids, vec!["s-mia"]);
+        assert_eq!(r3.body, "今天Mia画画");
+
+        // Autocomplete trigger immediately after CJK character without space
+        let input = "今天@小";
+        let trig = detect_autocomplete_trigger(input, input.len()).expect("cjk autocomplete trigger");
+        assert_eq!(trig.kind, AutocompleteTriggerKind::Student);
+        assert_eq!(trig.query, "小");
+
+        // Email address must still NOT trigger @mention
+        let email = parse_quick_capture("Email parent@example.com about @Mia", &roster);
+        assert_eq!(email.student_ids, vec!["s-mia"]);
+        assert!(email.unmatched_mentions.is_empty());
+    }
+
+    #[test]
+    fn leading_and_conjunction_and_oxford_ampersand_prose_handling() {
+        let roster = vec![
+            student("s-andy", "Andy", "Andy Kim", &[]),
+            student("s-leo", "Leo", "Leo Chen", &[]),
+            student("s-mia", "Mia", "Mia Wong", &[]),
+            student("s-max", "Max", "Max Lee", &[]),
+        ];
+
+        // Leading "@Andy and @Leo shared trains" stays natural prose
+        let r1 = parse_quick_capture("@Andy and @Leo shared trains", &roster);
+        assert_eq!(r1.student_ids, vec!["s-andy", "s-leo"]);
+        assert_eq!(r1.body, "Andy and Leo shared trains");
+
+        // Leading "@Andy and his friend..." stays natural prose
+        let r2 = parse_quick_capture("@Andy and his friend built a tower", &roster);
+        assert_eq!(r2.student_ids, vec!["s-andy"]);
+        assert_eq!(r2.body, "Andy and his friend built a tower");
+
+        // Oxford comma + ampersand header strips cleanly
+        let r3 = parse_quick_capture("@Mia, @Leo, & @Max: shared blocks", &roster);
+        assert_eq!(r3.student_ids, vec!["s-mia", "s-leo", "s-max"]);
+        assert_eq!(r3.body, "shared blocks");
+
+        // Explicit header delimiter before "and" still strips header
+        let r4 = parse_quick_capture("@Andy: and then he smiled", &roster);
+        assert_eq!(r4.student_ids, vec!["s-andy"]);
+        assert_eq!(r4.body, "and then he smiled");
+    }
+
+    #[test]
+    fn autocomplete_quotes_parser_breaking_tokens_and_edge_cases() {
+        assert_eq!(
+            format_autocomplete_token(AutocompleteTriggerKind::Domain, "Social/Emotional"),
+            "#\"Social/Emotional\""
+        );
+        assert_eq!(
+            format_autocomplete_token(AutocompleteTriggerKind::Domain, "2026"),
+            "#\"2026\""
+        );
+        assert_eq!(
+            format_autocomplete_token(AutocompleteTriggerKind::Domain, "A+B"),
+            "#\"A+B\""
+        );
+        assert_eq!(
+            format_autocomplete_token(AutocompleteTriggerKind::Student, "Dr.Kim"),
+            "@\"Dr.Kim\""
+        );
+        assert_eq!(
+            format_autocomplete_token(AutocompleteTriggerKind::Student, "-Leading"),
+            "@\"-Leading\""
+        );
+        assert_eq!(
+            format_autocomplete_token(AutocompleteTriggerKind::Student, "A--B"),
+            "@\"A--B\""
+        );
+
+        // Interior apostrophe prefix match & markdown ##Heading exclusion
+        let roster = vec![student("s-oc", "O'Connor", "O'Connor", &[])];
+        let r_apostrophe = parse_quick_capture("@O'Con painted a tree", &roster);
+        assert_eq!(r_apostrophe.student_ids, vec!["s-oc"]);
+        assert!(r_apostrophe.unmatched_mentions.is_empty());
+
+        let r_heading = parse_quick_capture("##Heading\n@O'Connor shared #Literacy", &roster);
+        assert_eq!(r_heading.domain_names, vec!["Literacy"]);
+        assert!(r_heading.body.contains("##Heading"));
     }
 }

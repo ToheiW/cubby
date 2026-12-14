@@ -15,7 +15,8 @@ use serde_json::{Map, Value};
 
 use crate::vault::classroom_media::prune_empty_classroom_media_dirs;
 use crate::vault::sync::blobs::{
-    validate_classroom_photo_relative_path, verify_ancestors_no_symlinks, ClassroomMediaKind,
+    resolve_existing_contained_blob, validate_classroom_photo_relative_path,
+    verify_ancestors_no_symlinks, BlobKind, ClassroomMediaKind,
 };
 use crate::vault::sync::conflicts::{
     merge_concurrent_markdown_notes, merge_prep_completed_steps_json,
@@ -67,6 +68,8 @@ pub struct ApplySyncOpsResult {
     pub face_opt_in_student_ids: Vec<String>,
     #[serde(default)]
     pub deleted_classroom_photo_ids: Vec<String>,
+    #[serde(default)]
+    pub moved_classroom_photo_ids: Vec<(String, bool)>,
     pub converged_ops_emitted: usize,
     pub max_applied_seq: i64,
 }
@@ -78,6 +81,8 @@ struct RemoteFaceSyncEvents {
     ref_deleted_student_ids: BTreeSet<String>,
     opt_in_student_ids: BTreeSet<String>,
     deleted_classroom_photo_ids: BTreeSet<String>,
+    moved_classroom_photo_ids: BTreeMap<String, bool>,
+    unconsented_check_student_ids: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -367,6 +372,19 @@ impl Vault {
             // any child row whose parent was deleted in the same cycle.
             scrub_dangling_foreign_keys(&tx)?;
 
+            // Enforce `face_consent = 0` invariant for concurrent offline revocations vs remote
+            // `face_references` or face-bound `photo_tags` (`ADR-0019`): delete any remaining
+            // `face_references`, queue enrolment files for permanent unlink, demote face-bound
+            // `photo_tags` to `was a face tag`, and emit converged outbox ops.
+            enforce_revoked_face_consent_in_tx(
+                &tx,
+                &vault_root,
+                &mut face_events,
+                &mut media_cleanup,
+                &mut hlc_clock,
+                &mut result,
+            )?;
+
             // Any student whose synced `face_references` were all deleted (e.g. remote **Forget
             // face data**) must have their device-local FaceCache purged as well (`ADR-0019`).
             for student_id in &face_events.ref_deleted_student_ids {
@@ -387,6 +405,10 @@ impl Vault {
                 .deleted_classroom_photo_ids
                 .into_iter()
                 .collect();
+            result.moved_classroom_photo_ids = face_events
+                .moved_classroom_photo_ids
+                .into_iter()
+                .collect();
 
             // Phase 4: Verify zero foreign-key violations before commit.
             verify_foreign_keys_in_tx(&tx)?;
@@ -405,10 +427,26 @@ impl Vault {
         }
 
         // Phase 6: Post-commit file cleanup:
+        // - Permanently unlink remotely deleted `face_references` enrolment files (`enrolments/`)
+        //   FIRST, without EVER passing them to `TrashAdapter` (`ADR-0019`), so a Trash error on
+        //   routine media cannot prevent biometric file deletion.
         // - Route remotely deleted Asset files and routine Classroom Hub media (`photos/`,
         //   `avatars/`, `covers/`) through `TrashAdapter` (reversible Trash).
-        // - Permanently unlink remotely deleted `face_references` enrolment files (`enrolments/`)
-        //   without EVER passing them to `TrashAdapter` (`ADR-0019`).
+        for (enrol_path, maybe_dir) in media_cleanup.enrolment_files_to_unlink {
+            match fs::remove_file(&enrol_path) {
+                Ok(()) => result.permanently_unlinked_enrolment_files += 1,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(VaultError::Io(err)),
+            }
+            if let Some(dir) = maybe_dir {
+                prune_empty_classroom_media_dirs(
+                    &vault_root,
+                    ClassroomMediaKind::Enrolment,
+                    &dir,
+                );
+            }
+        }
+
         if !media_cleanup.asset_files_to_trash.is_empty()
             || !media_cleanup.classroom_files_to_trash.is_empty()
         {
@@ -453,21 +491,6 @@ impl Vault {
                 if let Some(dir) = maybe_dir {
                     prune_empty_classroom_media_dirs(&vault_root, media_kind, &dir);
                 }
-            }
-        }
-
-        for (enrol_path, maybe_dir) in media_cleanup.enrolment_files_to_unlink {
-            match fs::remove_file(&enrol_path) {
-                Ok(()) => result.permanently_unlinked_enrolment_files += 1,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => return Err(VaultError::Io(err)),
-            }
-            if let Some(dir) = maybe_dir {
-                prune_empty_classroom_media_dirs(
-                    &vault_root,
-                    ClassroomMediaKind::Enrolment,
-                    &dir,
-                );
             }
         }
 
@@ -809,6 +832,11 @@ fn apply_upsert_op(
                         remapped_loser_override = Some((loser_row, resolution.loser_local_hlc));
                     }
                 } else {
+                    if resolution.incoming_loser_existed_locally {
+                        remaps
+                            .deferred_learning_domain_remaps
+                            .push((resolution.canonical_id.clone(), loser_id.clone()));
+                    }
                     row_map.insert("id".to_string(), Value::String(resolution.canonical_id));
                     let loser_pk = build_single_pk_json("id", Value::String(loser_id));
                     upsert_row_clock(tx, "learning_domains", &loser_pk, &op.hlc_raw, true)?;
@@ -1100,7 +1128,8 @@ fn apply_upsert_op(
         }
     }
 
-    // Track remote student `face_consent` transitions for post-sync FaceCache purge/reset (`ADR-0019`).
+    // Track remote student `face_consent` transitions and concurrent unconsented artifacts for
+    // post-sync FaceCache purge/reset (`ADR-0019`).
     if schema.name == "students" {
         if let Some(student_id) = final_row.get("id").and_then(Value::as_str) {
             let new_consent = final_row
@@ -1114,7 +1143,7 @@ fn apply_upsert_op(
                 .and_then(Value::as_i64)
                 .unwrap_or(0)
                 != 0;
-            if !new_consent {
+            if old_consent && !new_consent {
                 face_events
                     .purge_student_ids
                     .insert(student_id.to_string());
@@ -1122,6 +1151,29 @@ fn apply_upsert_op(
                 face_events
                     .opt_in_student_ids
                     .insert(student_id.to_string());
+            }
+            if !new_consent {
+                face_events
+                    .unconsented_check_student_ids
+                    .insert(student_id.to_string());
+            }
+        }
+    } else if matches!(schema.name, "face_references" | "photo_tags") {
+        if let Some(student_id) = final_row.get("student_id").and_then(Value::as_str) {
+            face_events
+                .unconsented_check_student_ids
+                .insert(student_id.to_string());
+        }
+    } else if schema.name == "classroom_photos" {
+        if let (Some(ref local_row), Some(photo_id)) =
+            (&existing_local_row, final_row.get("id").and_then(Value::as_str))
+        {
+            let old_activity = local_row.get("activity_id").and_then(Value::as_str);
+            let new_activity = final_row.get("activity_id").and_then(Value::as_str);
+            if old_activity != new_activity {
+                face_events
+                    .moved_classroom_photo_ids
+                    .insert(photo_id.to_string(), new_activity.is_none());
             }
         }
     }
@@ -1704,25 +1756,133 @@ fn validate_contained_classroom_media_path(
     vault_root: &Path,
     relative_path: &str,
 ) -> Option<(ClassroomMediaKind, PathBuf)> {
-    let (media_kind, clean) = validate_classroom_photo_relative_path(relative_path).ok()?;
-    if verify_ancestors_no_symlinks(vault_root, &clean).is_err() {
-        return None;
-    }
-
+    let (media_kind, _) = validate_classroom_photo_relative_path(relative_path).ok()?;
     let classroom_root = vault_root.join(VAULT_CLASSROOM_PHOTOS_DIRNAME);
-    let candidate = vault_root.join(&clean);
-    let leaf_meta = fs::symlink_metadata(&candidate).ok()?;
-    if leaf_meta.file_type().is_symlink() || !leaf_meta.is_file() {
-        return None;
+    let canonical_candidate = resolve_existing_contained_blob(
+        vault_root,
+        &classroom_root,
+        BlobKind::ClassroomPhoto,
+        relative_path,
+    )?;
+    Some((media_kind, canonical_candidate))
+}
+
+fn enforce_revoked_face_consent_in_tx(
+    tx: &Transaction<'_>,
+    vault_root: &Path,
+    face_events: &mut RemoteFaceSyncEvents,
+    media_cleanup: &mut RemoteMediaCleanup,
+    hlc_clock: &mut HlcClock,
+    result: &mut ApplySyncOpsResult,
+) -> Result<(), VaultError> {
+    if face_events.unconsented_check_student_ids.is_empty() {
+        return Ok(());
+    }
+    let photo_tags_schema = table_schema("photo_tags").expect("photo_tags schema");
+    let check_ids: Vec<String> = face_events
+        .unconsented_check_student_ids
+        .iter()
+        .cloned()
+        .collect();
+
+    for student_id in check_ids {
+        let consent: Option<i64> = tx
+            .query_row(
+                "SELECT face_consent FROM students WHERE id = ?1",
+                params![student_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if consent != Some(0) {
+            continue;
+        }
+
+        // 1. Delete any remaining `face_references`, queue enrolment files for permanent unlink,
+        //    and emit converged delete ops.
+        let refs: Vec<(String, Option<String>)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, enrolment_relative_path FROM face_references WHERE student_id = ?1",
+            )?;
+            let rows = stmt.query_map(params![student_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for (ref_id, maybe_enrol_rel) in refs {
+            if let Some(rel) = maybe_enrol_rel {
+                media_cleanup.queue_classroom_media_for_cleanup(vault_root, &rel);
+            }
+            tx.execute(
+                "DELETE FROM face_references WHERE id = ?1",
+                params![ref_id],
+            )?;
+            let ref_pk = build_single_pk_json("id", Value::String(ref_id.clone()));
+            let del_hlc = hlc_clock.tick().to_string();
+            upsert_row_clock(tx, "face_references", &ref_pk, &del_hlc, true)?;
+            tx.execute(
+                "INSERT INTO sync_outbox (table_name, pk_json, op, row_json, hlc)
+                 VALUES ('face_references', ?1, 'delete', NULL, ?2)",
+                params![ref_pk, del_hlc],
+            )?;
+            result.converged_ops_emitted += 1;
+            face_events.deleted_face_reference_ids.insert(ref_id);
+            face_events.purge_student_ids.insert(student_id.clone());
+        }
+
+        // 2. Demote any remaining face-bound `photo_tags` to `was a face tag` and emit converged
+        //    update ops.
+        let face_tag_photo_ids: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT photo_id FROM photo_tags
+                 WHERE student_id = ?1
+                   AND (source IN ('face chip', 'review queue', 'backfill')
+                        OR face_box_x IS NOT NULL
+                        OR face_box_y IS NOT NULL
+                        OR face_box_w IS NOT NULL
+                        OR face_box_h IS NOT NULL)",
+            )?;
+            let rows = stmt.query_map(params![student_id], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        if !face_tag_photo_ids.is_empty() {
+            let now = chrono::Utc::now().to_rfc3339();
+            for photo_id in face_tag_photo_ids {
+                tx.execute(
+                    "UPDATE photo_tags
+                     SET source = 'was a face tag',
+                         face_box_x = NULL,
+                         face_box_y = NULL,
+                         face_box_w = NULL,
+                         face_box_h = NULL,
+                         updated_at = ?3
+                     WHERE photo_id = ?1 AND student_id = ?2",
+                    params![photo_id, student_id, now],
+                )?;
+                let mut pk_map = Map::new();
+                pk_map.insert("photo_id".to_string(), Value::String(photo_id));
+                pk_map.insert("student_id".to_string(), Value::String(student_id.clone()));
+                if let Some(updated_row) = load_existing_row(tx, photo_tags_schema, &pk_map)? {
+                    let pk_json = build_canonical_pk_json(photo_tags_schema, &updated_row)
+                        .expect("photo_tags pk_json");
+                    let upd_hlc = hlc_clock.tick().to_string();
+                    upsert_row_clock(tx, "photo_tags", &pk_json, &upd_hlc, false)?;
+                    tx.execute(
+                        "INSERT INTO sync_outbox (table_name, pk_json, op, row_json, hlc)
+                         VALUES ('photo_tags', ?1, 'update', ?2, ?3)",
+                        params![
+                            pk_json,
+                            serde_json::to_string(&Value::Object(updated_row))?,
+                            upd_hlc
+                        ],
+                    )?;
+                    result.converged_ops_emitted += 1;
+                }
+            }
+            face_events.purge_student_ids.insert(student_id.clone());
+        }
     }
 
-    let canonical_root = fs::canonicalize(&classroom_root).ok()?;
-    let canonical_candidate = fs::canonicalize(&candidate).ok()?;
-    if canonical_candidate.starts_with(&canonical_root) && canonical_candidate != canonical_root {
-        Some((media_kind, canonical_candidate))
-    } else {
-        None
-    }
+    Ok(())
 }
 
 /// Helper to build a deterministic `BTreeMap` of canonical PK JSONs for testing/diagnostics.

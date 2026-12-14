@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashSet};
 
+use chrono::Utc;
 use rusqlite::{params, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
@@ -26,16 +27,43 @@ impl FaceCache {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let deleted_photo_face_count = tx.execute(
+        // 1. Delete any cached_photo_faces row where `student_id` holds a photo-backed Reference
+        //    Gallery link (`reference_id IS NOT NULL`) AND no other student holds a `reference_id
+        //    IS NOT NULL` link on that face.
+        let deleted_ref_faces = tx.execute(
             "DELETE FROM cached_photo_faces
              WHERE vault_id = ?1
                AND id IN (
                    SELECT face_id
                    FROM cached_photo_face_students
-                   WHERE vault_id = ?1 AND student_id = ?2
+                   WHERE vault_id = ?1 AND student_id = ?2 AND reference_id IS NOT NULL
+               )
+               AND id NOT IN (
+                   SELECT face_id
+                   FROM cached_photo_face_students
+                   WHERE vault_id = ?1 AND student_id != ?2 AND reference_id IS NOT NULL
                )",
             params![self.vault_id, student_id],
         )?;
+        // 2. Remove all student links for `student_id` (tentative matches and any shared ref links).
+        let deleted_links = tx.execute(
+            "DELETE FROM cached_photo_face_students
+             WHERE vault_id = ?1 AND student_id = ?2",
+            params![self.vault_id, student_id],
+        )?;
+        // 3. Delete only `cached_photo_faces` rows in this vault that now have zero remaining
+        //    `cached_photo_face_students` links, preserving other opted-in students' embeddings.
+        let deleted_orphan_faces = tx.execute(
+            "DELETE FROM cached_photo_faces
+             WHERE vault_id = ?1
+               AND id NOT IN (
+                   SELECT DISTINCT face_id
+                   FROM cached_photo_face_students
+                   WHERE vault_id = ?1
+               )",
+            params![self.vault_id],
+        )?;
+        let deleted_photo_face_count = deleted_ref_faces + deleted_orphan_faces;
         let deleted_enrolment_embedding_count = tx.execute(
             "DELETE FROM cached_enrolment_embeddings
              WHERE vault_id = ?1 AND student_id = ?2",
@@ -43,12 +71,14 @@ impl FaceCache {
         )?;
         tx.commit()?;
 
-        let purged_student_ids =
-            if deleted_photo_face_count > 0 || deleted_enrolment_embedding_count > 0 {
-                vec![student_id.to_string()]
-            } else {
-                Vec::new()
-            };
+        let purged_student_ids = if deleted_photo_face_count > 0
+            || deleted_links > 0
+            || deleted_enrolment_embedding_count > 0
+        {
+            vec![student_id.to_string()]
+        } else {
+            Vec::new()
+        };
 
         Ok(FaceCachePurgeResult {
             purged_student_ids,
@@ -67,6 +97,102 @@ impl FaceCache {
             "DELETE FROM cached_enrolment_embeddings
              WHERE vault_id = ?1 AND face_reference_id = ?2",
             params![self.vault_id, face_reference_id],
+        )?;
+        Ok(deleted > 0)
+    }
+
+    /// Removes `cached_photo_face_students` links referencing a deleted photo-backed
+    /// `FaceReference` and prunes any `cached_photo_faces` rows left with zero remaining links.
+    pub fn delete_photo_reference_link(
+        &mut self,
+        face_reference_id: &str,
+    ) -> Result<usize, VaultError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let deleted_links = tx.execute(
+            "DELETE FROM cached_photo_face_students
+             WHERE vault_id = ?1 AND reference_id = ?2",
+            params![self.vault_id, face_reference_id],
+        )?;
+        let deleted_faces = if deleted_links > 0 {
+            tx.execute(
+                "DELETE FROM cached_photo_faces
+                 WHERE vault_id = ?1
+                   AND id NOT IN (
+                       SELECT DISTINCT face_id
+                       FROM cached_photo_face_students
+                       WHERE vault_id = ?1
+                   )",
+                params![self.vault_id],
+            )?
+        } else {
+            0
+        };
+        tx.commit()?;
+        Ok(deleted_faces)
+    }
+
+    /// Resets a photo's cached analysis after its `activity_id` changes (move or activity delete),
+    /// while preserving `cached_photo_faces` rows that back an accepted photo-backed
+    /// **Reference Gallery** entry (`reference_id IS NOT NULL`).
+    pub fn reset_photo_after_activity_change(
+        &mut self,
+        photo_id: &str,
+        is_unassigned: bool,
+    ) -> Result<(), VaultError> {
+        let now = Utc::now().to_rfc3339();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM cached_photo_face_students
+             WHERE vault_id = ?1
+               AND reference_id IS NULL
+               AND face_id IN (
+                   SELECT id FROM cached_photo_faces
+                   WHERE vault_id = ?1 AND photo_id = ?2
+               )",
+            params![self.vault_id, photo_id],
+        )?;
+        tx.execute(
+            "DELETE FROM cached_photo_faces
+             WHERE vault_id = ?1
+               AND photo_id = ?2
+               AND id NOT IN (
+                   SELECT DISTINCT face_id
+                   FROM cached_photo_face_students
+                   WHERE vault_id = ?1
+               )",
+            params![self.vault_id, photo_id],
+        )?;
+        if is_unassigned {
+            tx.execute(
+                "DELETE FROM cached_photo_state
+                 WHERE vault_id = ?1 AND photo_id = ?2",
+                params![self.vault_id, photo_id],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE cached_photo_state
+                 SET face_state = 'pending',
+                     unreadable_reason = NULL,
+                     analysed_model = NULL,
+                     updated_at = ?3
+                 WHERE vault_id = ?1 AND photo_id = ?2",
+                params![self.vault_id, photo_id, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Deletes the device-local face job entry for a deleted `PhotoActivity`.
+    pub fn delete_activity_face_job(&mut self, activity_id: &str) -> Result<bool, VaultError> {
+        let deleted = self.conn.execute(
+            "DELETE FROM local_face_jobs
+             WHERE vault_id = ?1 AND activity_id = ?2",
+            params![self.vault_id, activity_id],
         )?;
         Ok(deleted > 0)
     }
@@ -102,12 +228,17 @@ impl FaceCache {
             if self.delete_enrolment_embedding(ref_id)? {
                 deleted_enrolment_embedding_count += 1;
             }
+            deleted_photo_face_count += self.delete_photo_reference_link(ref_id)?;
         }
 
         for photo_id in &apply_result.deleted_classroom_photo_ids {
             let (faces_del, states_del) = self.delete_photo_cache_rows_counted(photo_id)?;
             deleted_photo_face_count += faces_del;
             deleted_orphaned_photo_state_count += states_del;
+        }
+
+        for (photo_id, is_unassigned) in &apply_result.moved_classroom_photo_ids {
+            self.reset_photo_after_activity_change(photo_id, *is_unassigned)?;
         }
 
         let sweep = self.reconcile_privacy_with_vault(vault)?;
@@ -166,19 +297,33 @@ impl FaceCache {
             }
         }
 
-        // Remove any enrolment embedding whose face_reference_id no longer exists in Vault.
-        let cached_ref_ids: Vec<String> = {
+        // Remove any enrolment embedding or photo-reference link whose face_reference_id no
+        // longer exists in Vault.
+        let cached_enrol_ref_ids: Vec<String> = {
             let mut stmt = self.conn.prepare(
                 "SELECT face_reference_id FROM cached_enrolment_embeddings WHERE vault_id = ?1",
             )?;
             let rows = stmt.query_map(params![self.vault_id], |r| r.get::<_, String>(0))?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
-        if !cached_ref_ids.is_empty() {
+        let cached_photo_ref_ids: Vec<String> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT DISTINCT reference_id FROM cached_photo_face_students
+                 WHERE vault_id = ?1 AND reference_id IS NOT NULL",
+            )?;
+            let rows = stmt.query_map(params![self.vault_id], |r| r.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        if !cached_enrol_ref_ids.is_empty() || !cached_photo_ref_ids.is_empty() {
             let live_refs = list_all_vault_face_reference_ids(vault)?;
-            for ref_id in cached_ref_ids {
+            for ref_id in cached_enrol_ref_ids {
                 if !live_refs.contains(&ref_id) && self.delete_enrolment_embedding(&ref_id)? {
                     deleted_enrolment_embedding_count += 1;
+                }
+            }
+            for ref_id in cached_photo_ref_ids {
+                if !live_refs.contains(&ref_id) {
+                    deleted_photo_face_count += self.delete_photo_reference_link(&ref_id)?;
                 }
             }
         }
@@ -192,6 +337,24 @@ impl FaceCache {
                     let (faces_del, states_del) = self.delete_photo_cache_rows_counted(&photo_id)?;
                     deleted_photo_face_count += faces_del;
                     deleted_orphaned_photo_state_count += states_del;
+                }
+            }
+        }
+
+        // Prune orphaned `local_face_jobs` whose `photo_activities` row was deleted (e.g. via
+        // `delete_photo_activity`, `delete_class`, or remote sync).
+        let cached_job_activity_ids: Vec<String> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT activity_id FROM local_face_jobs WHERE vault_id = ?1",
+            )?;
+            let rows = stmt.query_map(params![self.vault_id], |r| r.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        if !cached_job_activity_ids.is_empty() {
+            let live_activities = list_all_vault_activity_ids(vault)?;
+            for activity_id in cached_job_activity_ids {
+                if !live_activities.contains(&activity_id) {
+                    let _ = self.delete_activity_face_job(&activity_id)?;
                 }
             }
         }
@@ -280,6 +443,13 @@ fn list_all_vault_face_reference_ids(vault: &Vault) -> Result<HashSet<String>, V
 
 fn list_all_vault_photo_ids(vault: &Vault) -> Result<HashSet<String>, VaultError> {
     let mut stmt = vault.conn.prepare("SELECT id FROM classroom_photos")?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    rows.collect::<Result<HashSet<_>, _>>()
+        .map_err(VaultError::from)
+}
+
+fn list_all_vault_activity_ids(vault: &Vault) -> Result<HashSet<String>, VaultError> {
+    let mut stmt = vault.conn.prepare("SELECT id FROM photo_activities")?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
     rows.collect::<Result<HashSet<_>, _>>()
         .map_err(VaultError::from)

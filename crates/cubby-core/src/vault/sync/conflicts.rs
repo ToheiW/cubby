@@ -149,6 +149,9 @@ pub struct UniqueNameResolution {
     pub remapped_loser_id: Option<String>,
     /// True if the local DB had a colliding row under a different ID that was replaced/remapped.
     pub local_was_loser: bool,
+    /// True if the incoming row was the loser AND `incoming_id` also existed as a distinct local
+    /// row whose join-table links were remapped into `canonical_id` and deleted locally.
+    pub incoming_loser_existed_locally: bool,
     /// Original local row snapshot before deletion (populated when `local_was_loser == true`),
     /// allowing the caller to preserve newer local metadata under LWW.
     pub loser_local_row: Option<Map<String, Value>>,
@@ -167,6 +170,7 @@ impl UniqueNameResolution {
             canonical_id: id.to_string(),
             remapped_loser_id: None,
             local_was_loser: false,
+            incoming_loser_existed_locally: false,
             loser_local_row: None,
             loser_local_hlc: None,
             migrated_slot_weekdays: Vec::new(),
@@ -179,6 +183,7 @@ impl UniqueNameResolution {
             canonical_id: canonical_local_id,
             remapped_loser_id: Some(incoming_loser_id.to_string()),
             local_was_loser: false,
+            incoming_loser_existed_locally: false,
             loser_local_row: None,
             loser_local_hlc: None,
             migrated_slot_weekdays: Vec::new(),
@@ -213,10 +218,33 @@ pub fn reconcile_tag_unique_name(
     };
 
     if local_id.as_str() < incoming_id {
-        return Ok(UniqueNameResolution::incoming_was_loser(
-            local_id,
-            incoming_id,
-        ));
+        let incoming_exists_locally: bool = tx
+            .query_row(
+                "SELECT 1 FROM learning_domains WHERE id = ?1",
+                params![incoming_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        let mut res = UniqueNameResolution::incoming_was_loser(local_id.clone(), incoming_id);
+        if incoming_exists_locally {
+            tx.execute(
+                "INSERT OR IGNORE INTO observation_domains (observation_id, domain_id)
+                 SELECT observation_id, ?1 FROM observation_domains WHERE domain_id = ?2",
+                params![local_id, incoming_id],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO report_section_domains (section_id, domain_id)
+                 SELECT section_id, ?1 FROM report_section_domains WHERE domain_id = ?2",
+                params![local_id, incoming_id],
+            )?;
+            tx.execute(
+                "DELETE FROM learning_domains WHERE id = ?1",
+                params![incoming_id],
+            )?;
+            res.incoming_loser_existed_locally = true;
+        }
+        return Ok(res);
     }
 
     // Incoming ID is lexicographically smaller -> incoming_id wins; remap local_id -> incoming_id.
@@ -278,6 +306,7 @@ pub fn reconcile_tag_unique_name(
         canonical_id: incoming_id.to_string(),
         remapped_loser_id: Some(local_id),
         local_was_loser: true,
+        incoming_loser_existed_locally: false,
         loser_local_row: Some(loser_row),
         loser_local_hlc: local_hlc,
         migrated_slot_weekdays: Vec::new(),
@@ -313,10 +342,33 @@ pub fn reconcile_learning_domain_unique_name(
     };
 
     if local_id.as_str() < incoming_id {
-        return Ok(UniqueNameResolution::incoming_was_loser(
-            local_id,
-            incoming_id,
-        ));
+        let incoming_exists_locally: bool = tx
+            .query_row(
+                "SELECT 1 FROM learning_domains WHERE id = ?1",
+                params![incoming_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        let mut res = UniqueNameResolution::incoming_was_loser(local_id.clone(), incoming_id);
+        if incoming_exists_locally {
+            tx.execute(
+                "INSERT OR IGNORE INTO observation_domains (observation_id, domain_id)
+                 SELECT observation_id, ?1 FROM observation_domains WHERE domain_id = ?2",
+                params![local_id, incoming_id],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO report_section_domains (section_id, domain_id)
+                 SELECT section_id, ?1 FROM report_section_domains WHERE domain_id = ?2",
+                params![local_id, incoming_id],
+            )?;
+            tx.execute(
+                "DELETE FROM learning_domains WHERE id = ?1",
+                params![incoming_id],
+            )?;
+            res.incoming_loser_existed_locally = true;
+        }
+        return Ok(res);
     }
 
     // Incoming ID is lexicographically smaller -> incoming_id wins; remap local_id -> incoming_id.
@@ -379,6 +431,7 @@ pub fn reconcile_learning_domain_unique_name(
         canonical_id: incoming_id.to_string(),
         remapped_loser_id: Some(local_id),
         local_was_loser: true,
+        incoming_loser_existed_locally: false,
         loser_local_row: Some(loser_row),
         loser_local_hlc: local_hlc,
         migrated_slot_weekdays: Vec::new(),
@@ -410,10 +463,33 @@ pub fn reconcile_print_profile_unique_name(
     };
 
     if local_id.as_str() < incoming_id {
-        return Ok(UniqueNameResolution::incoming_was_loser(
-            local_id,
-            incoming_id,
-        ));
+        let incoming_exists_locally: bool = tx
+            .query_row(
+                "SELECT 1 FROM learning_domains WHERE id = ?1",
+                params![incoming_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        let mut res = UniqueNameResolution::incoming_was_loser(local_id.clone(), incoming_id);
+        if incoming_exists_locally {
+            tx.execute(
+                "INSERT OR IGNORE INTO observation_domains (observation_id, domain_id)
+                 SELECT observation_id, ?1 FROM observation_domains WHERE domain_id = ?2",
+                params![local_id, incoming_id],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO report_section_domains (section_id, domain_id)
+                 SELECT section_id, ?1 FROM report_section_domains WHERE domain_id = ?2",
+                params![local_id, incoming_id],
+            )?;
+            tx.execute(
+                "DELETE FROM learning_domains WHERE id = ?1",
+                params![incoming_id],
+            )?;
+            res.incoming_loser_existed_locally = true;
+        }
+        return Ok(res);
     }
 
     let local_pk = build_single_pk_json("id", Value::String(local_id.clone()));
@@ -450,6 +526,7 @@ pub fn reconcile_print_profile_unique_name(
         canonical_id: incoming_id.to_string(),
         remapped_loser_id: Some(local_id),
         local_was_loser: true,
+        incoming_loser_existed_locally: false,
         loser_local_row: loser_row,
         loser_local_hlc: local_hlc,
         migrated_slot_weekdays: Vec::new(),
@@ -623,6 +700,7 @@ pub fn reconcile_timetable_week_row_identity(
         canonical_id: incoming_id.to_string(),
         remapped_loser_id: Some(local_id),
         local_was_loser: true,
+        incoming_loser_existed_locally: false,
         loser_local_row: loser_row,
         loser_local_hlc: local_hlc,
         migrated_slot_weekdays,

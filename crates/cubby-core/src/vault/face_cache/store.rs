@@ -13,7 +13,7 @@ use crate::face_matcher::{
 use crate::vault::face_cache::{
     decode_embedding, encode_normalized_embedding, FaceCache, LocalFaceJobStatus, PhotoFaceState,
 };
-use crate::vault::photo_coverage::{FaceReference, NormalizedFaceBox, UpsertPhotoTagInput};
+use crate::vault::photo_coverage::{FaceReference, NormalizedFaceBox};
 use crate::vault::{Vault, VaultError};
 
 /// A cached face detection + 128-d L2-normalized embedding stored in device-local `FaceCache`.
@@ -259,6 +259,9 @@ impl FaceCache {
 
         let (normalized, blob) = encode_normalized_embedding(&input.embedding)?;
 
+        // Enforce single global model_id consistency across the entire FaceCache before storing.
+        self.ensure_model_compatible_with_cache(&model_id)?;
+
         // Check existing Reference Gallery embeddings for this student (excluding this reference_id)
         // to enforce single-model compatibility and near-duplicate admission gating.
         let existing_refs = vault.list_face_references_for_student(&student.id)?;
@@ -337,6 +340,50 @@ impl FaceCache {
         })
     }
 
+    pub(crate) fn ensure_model_compatible_with_cache(
+        &self,
+        model_id: &str,
+    ) -> Result<(), VaultError> {
+        if let Some(active) = self.active_model_id()? {
+            if !models_compatible(&active, model_id) {
+                return Err(VaultError::Validation(format!(
+                    "FaceCache active model '{active}' is incompatible with '{model_id}'; run reset_for_model_version first."
+                )));
+            }
+        }
+        let incompatible_enrol: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT model_id FROM cached_enrolment_embeddings
+                 WHERE vault_id = ?1 AND model_id != ?2
+                 LIMIT 1",
+                params![self.vault_id, model_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(other) = incompatible_enrol {
+            return Err(VaultError::Validation(format!(
+                "FaceCache contains enrolment embeddings for model '{other}', incompatible with '{model_id}'; run reset_for_model_version first."
+            )));
+        }
+        let incompatible_face: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT model_id FROM cached_photo_faces
+                 WHERE vault_id = ?1 AND model_id != ?2
+                 LIMIT 1",
+                params![self.vault_id, model_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(other) = incompatible_face {
+            return Err(VaultError::Validation(format!(
+                "FaceCache contains photo face embeddings for model '{other}', incompatible with '{model_id}'; run reset_for_model_version first."
+            )));
+        }
+        Ok(())
+    }
+
     /// Lists all cached enrolment embeddings for `student_id` in this `vault_id`.
     pub fn list_cached_enrolment_embeddings_for_student(
         &self,
@@ -372,6 +419,9 @@ impl FaceCache {
     ) -> Result<RecordPhotoAnalysisResult, VaultError> {
         let model_id = validate_model_id(&input.model_id)?.to_string();
         let photo = vault.get_classroom_photo(&input.photo_id)?;
+
+        // Enforce single global model_id consistency even when `galleries` is empty.
+        self.ensure_model_compatible_with_cache(&model_id)?;
 
         // Validate and L2-normalize all incoming detections up front before mutating anything.
         let mut prepared_faces: Vec<(&DetectedFaceObservation, FaceBox, Vec<f32>, Vec<u8>)> =
@@ -415,7 +465,11 @@ impl FaceCache {
         }
 
         // IoU-based face re-attachment for existing face-bound Photo Tags on this photo.
+        // Compute all re-attachments and demotions up front, then apply them atomically in a
+        // single Vault transaction (without re-validating `activity_rosters` membership so
+        // preserved tags for removed students do not abort re-analysis).
         let existing_tags = vault.list_photo_tags_for_photo(&photo.id)?;
+        let mut reattached_tag_updates: Vec<(String, NormalizedFaceBox)> = Vec::new();
         let mut reattached_tag_student_ids = Vec::new();
         let mut demoted_tag_student_ids = Vec::new();
 
@@ -432,7 +486,6 @@ impl FaceCache {
         }
 
         for tag in unboxed_face_tags {
-            let _ = vault.demote_photo_tag_to_was_face_tag(&photo.id, &tag.student_id)?;
             demoted_tag_student_ids.push(tag.student_id);
         }
 
@@ -442,19 +495,19 @@ impl FaceCache {
             for ((tag, _), maybe_match) in boxed_face_tags.into_iter().zip(reattachments) {
                 if let Some(m) = maybe_match {
                     let new_box = prepared_faces[m.detected_index].0.face_box;
-                    let _ = vault.upsert_photo_tag(UpsertPhotoTagInput {
-                        photo_id: photo.id.clone(),
-                        student_id: tag.student_id.clone(),
-                        source: tag.source,
-                        face_box: Some(new_box),
-                    })?;
+                    reattached_tag_updates.push((tag.student_id.clone(), new_box));
                     reattached_tag_student_ids.push(tag.student_id);
                 } else {
-                    let _ = vault.demote_photo_tag_to_was_face_tag(&photo.id, &tag.student_id)?;
                     demoted_tag_student_ids.push(tag.student_id);
                 }
             }
         }
+
+        vault.apply_face_tag_reattachments(
+            &photo.id,
+            &reattached_tag_updates,
+            &demoted_tag_student_ids,
+        )?;
 
         // Consent-scoped retention: keep ONLY faces matching an opted-in student above FLOOR
         // (0.60) OR backing an accepted Reference Gallery entry on this photo.
