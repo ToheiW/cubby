@@ -3011,3 +3011,406 @@ fn fieldnotes_domain_ops_converge_across_two_vaults_with_markdown_merges_and_dom
         ios.get_collation_group(&group.id).unwrap().observation_ids
     );
 }
+
+#[test]
+fn photo_coverage_domain_ops_reports_gallery_and_forget_face_data_converge_across_peers() {
+    use crate::vault::{
+        ActivityCategory, AddFaceDismissalInput, AddFaceRejectionInput, AddPhotoFaceReferenceInput,
+        CreateClassInput, CreatePhotoActivityInput, CreateSemesterInput, CreateStudentInput,
+        ImportClassroomPhotoBytesInput, NormalizedFaceBox, PhotoReportStatus, PhotoTagSource,
+        SelectPhotoForReportInput, UpsertPhotoTagInput,
+    };
+
+    let dir = TempDir::new().expect("temp dir");
+    let mac_root = dir.path().join("MacVault");
+    let ios_root = dir.path().join("IosVault");
+    let mac_trash = Arc::new(FakeTrashAdapter::default());
+    let ios_trash = Arc::new(FakeTrashAdapter::default());
+
+    let mut mac = Vault::create(&mac_root)
+        .expect("mac vault")
+        .with_trash_adapter(mac_trash.clone());
+
+    // 1. Seed Photo Coverage workflow on MacBook.
+    let class = mac
+        .create_class(CreateClassInput {
+            name: "K2 Bears".to_string(),
+            academic_year: Some("2026-27".to_string()),
+            ..Default::default()
+        })
+        .expect("class");
+    let sem = mac
+        .create_semester(CreateSemesterInput {
+            name: "2026-27 Fall".to_string(),
+            start_date: Some("2026-09-01".to_string()),
+            end_date: Some("2027-01-31".to_string()),
+        })
+        .expect("sem");
+    let mia = mac
+        .create_student(CreateStudentInput {
+            class_id: class.id.clone(),
+            full_name: "Mia Chen".to_string(),
+            short_name: "Mia".to_string(),
+            face_consent: Some(true),
+            ..Default::default()
+        })
+        .expect("mia");
+    let leo = mac
+        .create_student(CreateStudentInput {
+            class_id: class.id.clone(),
+            full_name: "Leo Park".to_string(),
+            short_name: "Leo".to_string(),
+            face_consent: Some(true),
+            ..Default::default()
+        })
+        .expect("leo");
+
+    let eng = mac
+        .create_photo_activity(CreatePhotoActivityInput {
+            class_id: class.id.clone(),
+            semester_id: sem.id.clone(),
+            name: "Story Circle".to_string(),
+            activity_date: "2026-10-01".to_string(),
+            category: Some(ActivityCategory::English),
+            ..Default::default()
+        })
+        .expect("eng");
+    let eng = mac
+        .set_photo_activity_cover_from_bytes(&eng.id, "story_cover.jpg", b"story-cover-bytes")
+        .expect("eng cover");
+    let ib = mac
+        .create_photo_activity(CreatePhotoActivityInput {
+            class_id: class.id.clone(),
+            semester_id: sem.id.clone(),
+            name: "Sink or Float".to_string(),
+            activity_date: "2026-10-03".to_string(),
+            category: Some(ActivityCategory::Ib),
+            ..Default::default()
+        })
+        .expect("ib");
+    let art = mac
+        .create_photo_activity(CreatePhotoActivityInput {
+            class_id: class.id.clone(),
+            semester_id: sem.id.clone(),
+            name: "Leaf Prints".to_string(),
+            activity_date: "2026-10-05".to_string(),
+            category: Some(ActivityCategory::Art),
+            ..Default::default()
+        })
+        .expect("art");
+    let art = mac
+        .set_photo_activity_cover_from_bytes(&art.id, "leaf_cover.jpg", b"leaf-cover-bytes")
+        .expect("art cover");
+    let art_cover_rel = art.cover_relative_path.clone().expect("art cover rel");
+
+    let e1 = mac
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            filename: "e1.jpg".to_string(),
+            bytes: b"eng-photo-1".to_vec(),
+            activity_id: Some(eng.id.clone()),
+            captured_at: Some("2026-10-01T09:00:00Z".to_string()),
+        })
+        .expect("e1");
+    let e2 = mac
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            filename: "e2.jpg".to_string(),
+            bytes: b"eng-photo-2".to_vec(),
+            activity_id: Some(eng.id.clone()),
+            captured_at: Some("2026-10-01T09:05:00Z".to_string()),
+        })
+        .expect("e2");
+    let i1 = mac
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            filename: "i1.jpg".to_string(),
+            bytes: b"ib-photo-1".to_vec(),
+            activity_id: Some(ib.id.clone()),
+            captured_at: None,
+        })
+        .expect("i1");
+    let i2 = mac
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            filename: "i2.jpg".to_string(),
+            bytes: b"ib-photo-2".to_vec(),
+            activity_id: Some(ib.id.clone()),
+            captured_at: None,
+        })
+        .expect("i2");
+    let a1 = mac
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            filename: "a1.jpg".to_string(),
+            bytes: b"art-photo-1".to_vec(),
+            activity_id: Some(art.id.clone()),
+            captured_at: None,
+        })
+        .expect("a1");
+    let a2 = mac
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            filename: "a2.jpg".to_string(),
+            bytes: b"art-photo-2".to_vec(),
+            activity_id: Some(art.id.clone()),
+            captured_at: None,
+        })
+        .expect("a2");
+    let u1 = mac
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            filename: "u1.jpg".to_string(),
+            bytes: b"unassigned-delete-me".to_vec(),
+            activity_id: None,
+            captured_at: None,
+        })
+        .expect("u1");
+
+    // Tags (face-bound + manual), manual counts & upward-only Sync count.
+    mac.upsert_photo_tag(UpsertPhotoTagInput {
+        photo_id: e1.id.clone(),
+        student_id: mia.id.clone(),
+        source: PhotoTagSource::FaceChip,
+        face_box: Some(NormalizedFaceBox::new(0.1, 0.2, 0.2, 0.25)),
+    })
+    .expect("tag mia e1");
+    mac.upsert_photo_tag(UpsertPhotoTagInput {
+        photo_id: e2.id.clone(),
+        student_id: mia.id.clone(),
+        source: PhotoTagSource::Manual,
+        face_box: None,
+    })
+    .expect("tag mia e2");
+    mac.upsert_photo_tag(UpsertPhotoTagInput {
+        photo_id: i1.id.clone(),
+        student_id: mia.id.clone(),
+        source: PhotoTagSource::Backfill,
+        face_box: Some(NormalizedFaceBox::new(0.3, 0.15, 0.2, 0.2)),
+    })
+    .expect("tag mia i1");
+    mac.upsert_photo_tag(UpsertPhotoTagInput {
+        photo_id: e1.id.clone(),
+        student_id: leo.id.clone(),
+        source: PhotoTagSource::ReviewQueue,
+        face_box: Some(NormalizedFaceBox::new(0.55, 0.2, 0.2, 0.25)),
+    })
+    .expect("tag leo e1");
+
+    mac.set_photo_count(&eng.id, &mia.id, 4)
+        .expect("set eng mia 4");
+    mac.apply_tag_counts(&eng.id).expect("sync eng");
+    mac.apply_tag_counts(&ib.id).expect("sync ib");
+
+    // Semester report selections + Done sign-off for Mia.
+    for pid in [&e1.id, &e2.id, &i1.id, &i2.id] {
+        mac.select_photo_for_report(SelectPhotoForReportInput {
+            student_id: mia.id.clone(),
+            photo_id: pid.clone(),
+            confirm_fourth_photo: false,
+        })
+        .expect("select report photo");
+    }
+    mac.set_photo_report_done(&mia.id, &sem.id, true)
+        .expect("mia report done");
+
+    // Reference Gallery (photo-backed + managed enrolment images) + rejections & dismissals.
+    let _mia_photo_ref = mac
+        .add_photo_face_reference(AddPhotoFaceReferenceInput {
+            student_id: mia.id.clone(),
+            photo_id: e1.id.clone(),
+            face_box: NormalizedFaceBox::new(0.1, 0.2, 0.2, 0.25),
+        })
+        .expect("mia photo ref");
+    let mia_enrol = mac
+        .add_enrolment_face_reference_from_bytes(
+            &mia.id,
+            "mia_enrol.jpg",
+            b"mia-enrolment-bytes",
+            NormalizedFaceBox::new(0.1, 0.1, 0.6, 0.6),
+        )
+        .expect("mia enrol");
+    let mia_enrol_rel = mia_enrol.enrolment_relative_path.clone().expect("mia enrol rel");
+    let leo_enrol = mac
+        .add_enrolment_face_reference_from_bytes(
+            &leo.id,
+            "leo_enrol.jpg",
+            b"leo-enrolment-bytes",
+            NormalizedFaceBox::new(0.1, 0.1, 0.6, 0.6),
+        )
+        .expect("leo enrol");
+    let leo_enrol_rel = leo_enrol.enrolment_relative_path.clone().expect("leo enrol rel");
+
+    mac.add_face_rejection(AddFaceRejectionInput {
+        photo_id: e1.id.clone(),
+        student_id: leo.id.clone(),
+        face_box: NormalizedFaceBox::new(0.1, 0.2, 0.2, 0.25),
+    })
+    .expect("rejection");
+    mac.add_face_dismissal(AddFaceDismissalInput {
+        photo_id: e1.id.clone(),
+        face_box: NormalizedFaceBox::new(0.75, 0.1, 0.15, 0.2),
+    })
+    .expect("dismissal");
+
+    // 2. Bootstrap iPhone from MacBook and sync blobs.
+    let snap_db_path = dir.path().join("photo_bootstrap.db");
+    let bootstrap_snap = mac
+        .create_bootstrap_snapshot(&snap_db_path)
+        .expect("bootstrap snapshot");
+    let mut ios = install_bootstrap_snapshot_with_trash(
+        &ios_root,
+        &snap_db_path,
+        &bootstrap_snap.source_device_id,
+        "MacBook",
+        bootstrap_snap.outbox_seq,
+        ios_trash.clone(),
+    )
+    .expect("install bootstrap");
+    let sync0 = sync_pair(&mut mac, &mut ios);
+    assert!(sync0.blobs_copied_to_ios >= 10);
+    assert!(ios.missing_blob_entries().unwrap().is_empty());
+    assert!(ios_root.join(&mia_enrol_rel).is_file());
+    assert!(ios_root.join(&leo_enrol_rel).is_file());
+    assert!(ios_root.join(&art_cover_rel).is_file());
+    assert!(ios_root.join(eng.cover_relative_path.as_ref().unwrap()).is_file());
+
+    // Verify identical tags, coverage, report selections, references, rejections, dismissals post-bootstrap.
+    assert_eq!(
+        mac.list_photo_tags_for_activity(&eng.id).unwrap(),
+        ios.list_photo_tags_for_activity(&eng.id).unwrap()
+    );
+    assert_eq!(
+        mac.get_semester_coverage(&class.id, &sem.id).unwrap(),
+        ios.get_semester_coverage(&class.id, &sem.id).unwrap()
+    );
+    assert_eq!(
+        mac.get_student_semester_photo_report(&mia.id, &sem.id).unwrap(),
+        ios.get_student_semester_photo_report(&mia.id, &sem.id).unwrap()
+    );
+    assert_eq!(
+        mac.list_face_references_for_class(&class.id).unwrap(),
+        ios.list_face_references_for_class(&class.id).unwrap()
+    );
+    assert_eq!(
+        mac.list_face_rejections_for_activity(&eng.id).unwrap(),
+        ios.list_face_rejections_for_activity(&eng.id).unwrap()
+    );
+    assert_eq!(
+        mac.list_face_dismissals_for_activity(&eng.id).unwrap(),
+        ios.list_face_dismissals_for_activity(&eng.id).unwrap()
+    );
+
+    // 3. Offline mutations on BOTH devices:
+    //    - iPhone runs Forget face data for Mia AND disables face_consent on Leo.
+    //    - Mac moves a1 to Unassigned, deletes `art` activity (non-destructive for a2, trashes art cover),
+    //      and deletes u1 (routine photo delete -> Trash).
+    let ios_forgot = ios
+        .forget_student_face_data(&mia.id)
+        .expect("ios forget mia");
+    assert_eq!(ios_forgot.permanently_unlinked_enrolment_count, 1);
+    assert_eq!(ios_forgot.demoted_tag_count, 2);
+    ios.set_student_face_consent(&leo.id, false)
+        .expect("ios revoke leo consent");
+    assert!(
+        ios_trash.recorded_paths().is_empty(),
+        "Forget face data & consent revocation on iPhone must NEVER touch TrashAdapter"
+    );
+
+    mac.move_classroom_photo(&a1.id, None)
+        .expect("mac move a1 unassigned");
+    let mac_del_art = mac
+        .delete_photo_activity(&art.id)
+        .expect("mac delete art activity");
+    assert_eq!(mac_del_art.unassigned_photo_count, 1);
+    mac.delete_classroom_photo(&u1.id)
+        .expect("mac delete u1");
+
+    // 4. Bidirectional sync + settle pass (confirming zero echo loops).
+    let _ = sync_pair(&mut mac, &mut ios);
+    let settle = sync_pair(&mut mac, &mut ios);
+    assert_eq!(settle.mac_ops_sent, 0);
+    assert_eq!(settle.ios_ops_sent, 0);
+
+    // 5. Verify ADR-0019 deletion hygiene on BOTH devices:
+    //    - Enrolment files are permanently unlinked on BOTH peers and NEVER hit FakeTrashAdapter!
+    assert!(!mac_root.join(&mia_enrol_rel).exists());
+    assert!(!mac_root.join(&leo_enrol_rel).exists());
+    assert!(!ios_root.join(&mia_enrol_rel).exists());
+    assert!(!ios_root.join(&leo_enrol_rel).exists());
+    assert!(
+        !mac_trash
+            .recorded_paths()
+            .iter()
+            .any(|p| p.to_string_lossy().contains("enrolments")),
+        "Mac TrashAdapter must NEVER receive enrolment files"
+    );
+    assert!(
+        !ios_trash
+            .recorded_paths()
+            .iter()
+            .any(|p| p.to_string_lossy().contains("enrolments")),
+        "iOS TrashAdapter must NEVER receive enrolment files"
+    );
+
+    //    - Routine deletes (`u1.jpg` and `leaf_cover.jpg`) DID route to TrashAdapter on BOTH peers!
+    assert!(mac_trash.recorded_paths().iter().any(|p| p.ends_with("u1.jpg")));
+    assert!(mac_trash
+        .recorded_paths()
+        .iter()
+        .any(|p| p.ends_with("leaf_cover.jpg")));
+    assert!(ios_trash.recorded_paths().iter().any(|p| p.ends_with("u1.jpg")));
+    assert!(ios_trash
+        .recorded_paths()
+        .iter()
+        .any(|p| p.ends_with("leaf_cover.jpg")));
+
+    //    - Non-destructive activity delete kept a1 & a2 on disk as Unassigned on BOTH peers!
+    assert!(mac_root.join(&a1.relative_path).is_file());
+    assert!(mac_root.join(&a2.relative_path).is_file());
+    assert!(ios_root.join(&a1.relative_path).is_file());
+    assert!(ios_root.join(&a2.relative_path).is_file());
+    assert_eq!(
+        mac.list_unassigned_classroom_photos().unwrap().len(),
+        2
+    );
+    assert_eq!(
+        ios.list_unassigned_classroom_photos().unwrap().len(),
+        2
+    );
+
+    // 6. Verify full converged domain state across Mac & iPhone:
+    assert!(mac.list_face_references_for_class(&class.id).unwrap().is_empty());
+    assert!(ios.list_face_references_for_class(&class.id).unwrap().is_empty());
+    assert!(!mac.get_student(&leo.id).unwrap().face_consent);
+    assert!(!ios.get_student(&leo.id).unwrap().face_consent);
+
+    let mac_eng_tags = mac.list_photo_tags_for_activity(&eng.id).unwrap();
+    let ios_eng_tags = ios.list_photo_tags_for_activity(&eng.id).unwrap();
+    assert_eq!(mac_eng_tags, ios_eng_tags);
+    let mac_e1_mia = mac_eng_tags
+        .iter()
+        .find(|t| t.photo_id == e1.id && t.student_id == mia.id)
+        .unwrap();
+    assert_eq!(mac_e1_mia.source, PhotoTagSource::WasAFaceTag);
+    assert!(mac_e1_mia.face_box.is_none());
+    let mac_e2_mia = mac_eng_tags
+        .iter()
+        .find(|t| t.photo_id == e2.id && t.student_id == mia.id)
+        .unwrap();
+    assert_eq!(mac_e2_mia.source, PhotoTagSource::Manual);
+
+    assert_eq!(
+        mac.get_semester_coverage(&class.id, &sem.id).unwrap(),
+        ios.get_semester_coverage(&class.id, &sem.id).unwrap()
+    );
+    let mac_mia_rep = mac
+        .get_student_semester_photo_report(&mia.id, &sem.id)
+        .unwrap();
+    let ios_mia_rep = ios
+        .get_student_semester_photo_report(&mia.id, &sem.id)
+        .unwrap();
+    assert_eq!(mac_mia_rep, ios_mia_rep);
+    assert_eq!(mac_mia_rep.status, PhotoReportStatus::Done);
+    assert_eq!(
+        mac.list_face_rejections_for_activity(&eng.id).unwrap(),
+        ios.list_face_rejections_for_activity(&eng.id).unwrap()
+    );
+    assert_eq!(
+        mac.list_face_dismissals_for_activity(&eng.id).unwrap(),
+        ios.list_face_dismissals_for_activity(&eng.id).unwrap()
+    );
+}

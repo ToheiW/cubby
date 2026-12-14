@@ -286,7 +286,7 @@ fn map_class_row(row: &Row<'_>) -> rusqlite::Result<Class> {
     })
 }
 
-fn map_student_row(row: &Row<'_>) -> rusqlite::Result<Student> {
+pub(crate) fn map_student_row(row: &Row<'_>) -> rusqlite::Result<Student> {
     let aliases_json: String = row.get(4)?;
     let aliases: Vec<String> = serde_json::from_str(&aliases_json).unwrap_or_default();
     Ok(Student {
@@ -609,6 +609,7 @@ impl Vault {
         };
         let active = input.active.unwrap_or(existing.active);
         let face_consent = input.face_consent.unwrap_or(existing.face_consent);
+        let disabling_face_consent = input.face_consent == Some(false);
         let now = Utc::now().to_rfc3339();
 
         let tx = self
@@ -632,7 +633,17 @@ impl Vault {
                 now
             ],
         )?;
+        let enrol_paths_to_unlink = if disabling_face_consent {
+            crate::vault::photo_coverage::forget_student_face_data_in_tx(&tx, &existing.id, &now)?
+                .enrolment_paths
+        } else {
+            Vec::new()
+        };
         tx.commit()?;
+
+        if !enrol_paths_to_unlink.is_empty() {
+            let _ = self.delete_managed_classroom_media_batch(&enrol_paths_to_unlink)?;
+        }
 
         self.get_student(&existing.id)
     }
