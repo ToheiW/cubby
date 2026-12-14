@@ -28,17 +28,22 @@ function formatLocalTzOffset(date: Date): string {
   return `${sign}${hh}:${mm}`;
 }
 
+function isUtcTimestamp(value: string): boolean {
+  return /T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|\+00:00)$/i.test(value.trim());
+}
+
 /**
  * Combines a `YYYY-MM-DD` date and optional `HH:MM` time into a canonical RFC 3339
  * timestamp (preserving the local calendar date in `substr(observed_at, 1, 10)`)
  * or a canonical `YYYY-MM-DD` date string when time is empty.
+ * When `timeStr` is provided without `dateStr`, defaults the date to local today.
  */
 export function buildObservedAtValue(dateStr: string, timeStr: string): string | null {
-  const trimmedDate = dateStr.trim();
+  const trimmedTime = timeStr.trim();
+  const trimmedDate = dateStr.trim() || (trimmedTime ? getLocalTodayIsoDate() : '');
   if (!trimmedDate) {
     return null;
   }
-  const trimmedTime = timeStr.trim();
   if (!trimmedTime) {
     return trimmedDate;
   }
@@ -48,11 +53,27 @@ export function buildObservedAtValue(dateStr: string, timeStr: string): string |
 }
 
 export function extractIsoDate(observedAt: string): string {
-  return observedAt.slice(0, 10);
+  const trimmed = observedAt.trim();
+  if (isUtcTimestamp(trimmed)) {
+    const parsed = new Date(trimmed);
+    if (!Number.isNaN(parsed.getTime())) {
+      return getLocalTodayIsoDate(parsed);
+    }
+  }
+  return trimmed.slice(0, 10);
 }
 
 export function splitObservedAtForEditor(observedAt: string): { date: string; time: string } {
   const trimmed = observedAt.trim();
+  if (isUtcTimestamp(trimmed)) {
+    const parsed = new Date(trimmed);
+    if (!Number.isNaN(parsed.getTime())) {
+      return {
+        date: getLocalTodayIsoDate(parsed),
+        time: getLocalTimeHHMM(parsed),
+      };
+    }
+  }
   const date = trimmed.slice(0, 10);
   const timeMatch = trimmed.match(/T(\d{2}:\d{2})/);
   return {
@@ -62,14 +83,26 @@ export function splitObservedAtForEditor(observedAt: string): { date: string; ti
 }
 
 export function formatObservationTime(observedAt: string): string {
-  const timeMatch = observedAt.match(/T(\d{2}):(\d{2})/);
-  if (!timeMatch) {
-    return '';
-  }
-  const hours = Number(timeMatch[1]);
-  const minutes = timeMatch[2];
-  if (Number.isNaN(hours)) {
-    return '';
+  const trimmed = observedAt.trim();
+  let hours: number;
+  let minutes: string;
+  if (isUtcTimestamp(trimmed)) {
+    const parsed = new Date(trimmed);
+    if (Number.isNaN(parsed.getTime())) {
+      return '';
+    }
+    hours = parsed.getHours();
+    minutes = String(parsed.getMinutes()).padStart(2, '0');
+  } else {
+    const timeMatch = trimmed.match(/T(\d{2}):(\d{2})/);
+    if (!timeMatch) {
+      return '';
+    }
+    hours = Number(timeMatch[1]);
+    minutes = timeMatch[2];
+    if (Number.isNaN(hours)) {
+      return '';
+    }
   }
   const suffix = hours >= 12 ? 'PM' : 'AM';
   const hour12 = hours % 12 === 0 ? 12 : hours % 12;

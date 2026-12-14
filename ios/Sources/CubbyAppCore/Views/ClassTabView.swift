@@ -56,6 +56,21 @@ public struct ClassTabView: View {
                 ProgressView("Loading Class…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(CubbyTheme.groupedBackground)
+            } else if store.notesView == nil, let errorMessage = store.errorMessage {
+                ContentUnavailableView {
+                    Label("Couldn’t Load Class", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(errorMessage)
+                } actions: {
+                    Button("Try Again") {
+                        Task { await store.load() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(CubbyTheme.emerald)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(CubbyTheme.groupedBackground)
+                .accessibilityIdentifier("cubby.class.errorState")
             } else if store.hasNoClasses {
                 emptyClassSetupPrompt
             } else {

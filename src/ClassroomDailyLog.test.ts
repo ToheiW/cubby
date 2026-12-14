@@ -367,4 +367,65 @@ describe('Classroom Daily Log, Triple-Entry Quick Capture, Coverage Radar & Stud
     await user.click(within(peek).getByTestId('student-peek-open-report-button'));
     await screen.findByTestId('classroom-report-studio-view');
   });
+
+  it('fixes S1 time-only observedAt, Finding 11 consumable prefill, S3 sticky Cmd+K quick capture, and Finding 17 Escape in ObservationCard', async () => {
+    const { buildObservedAtValue, extractIsoDate, formatObservationTime, getLocalTodayIsoDate } =
+      await import('./lib/utils/dailyLogFormat');
+
+    // S1: time-only buildObservedAtValue defaults date to local today
+    const timeOnly = buildObservedAtValue('', '14:30');
+    expect(timeOnly).not.toBeNull();
+    expect(timeOnly!.startsWith(`${getLocalTodayIsoDate()}T14:30:00`)).toBe(true);
+    // S1: UTC timestamp converts to local date/time rather than slicing raw UTC
+    const utcSample = '2026-04-15T23:45:00Z';
+    const localSample = new Date(utcSample);
+    expect(extractIsoDate(utcSample)).toBe(getLocalTodayIsoDate(localSample));
+    expect(formatObservationTime(utcSample)).not.toBe('');
+
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { vaultName: 'DailyLogReviewFixesVault' });
+    const createdClass = await ctx.bridge.mutate({
+      op: 'createClass',
+      input: { name: 'K2 Bears', academicYear: '2026-27', coverageRadarTarget: 2 },
+    });
+    const maya = await ctx.bridge.mutate({
+      op: 'createStudent',
+      input: { classId: createdClass.id, fullName: 'Maya Chen', shortName: 'Maya' },
+    });
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /classroom/i }));
+    await screen.findByTestId('classroom-daily-log-view');
+
+    // S3: Clicking "Keep as plain text" on leading unknown @mention inside Cmd+K keeps Quick Capture mode
+    await user.keyboard('{Meta>}k{/Meta}');
+    const palette = await screen.findByTestId('command-palette-modal');
+    const paletteInput = within(palette).getByTestId('command-palette-input');
+    await user.type(paletteInput, '@Ghost arrived early');
+    const keepPlainBtn = await within(palette).findByTestId('unmatched-mention-plain-text');
+    await user.click(keepPlainBtn);
+    await waitFor(() => {
+      expect(palette).toHaveAttribute('data-palette-mode', 'quickCapture');
+      expect(paletteInput).toHaveValue('Ghost arrived early');
+    });
+    await user.keyboard('{Escape}');
+
+    // Finding 11: Student Peek prefill is consumed once and does NOT re-expand after leaving & returning to Daily Log
+    await user.click(await screen.findByTestId(`radar-student-pill-${maya.id}`));
+    const peek = await screen.findByTestId('student-peek-drawer');
+    await user.click(within(peek).getByTestId('student-peek-log-button'));
+    const bar = screen.getByTestId('daily-log-quick-capture');
+    await waitFor(() => {
+      expect(bar).toHaveAttribute('data-expanded', 'true');
+    });
+    await user.click(within(bar).getByRole('button', { name: /^cancel$/i }));
+    expect(bar).toHaveAttribute('data-expanded', 'false');
+
+    // Switch to Students tab and back to Daily Log -> bar stays collapsed!
+    await user.click(screen.getByRole('tab', { name: /students/i }));
+    await screen.findByTestId('classroom-students-view');
+    await user.click(screen.getByRole('tab', { name: /daily log/i }));
+    const barReturned = await screen.findByTestId('daily-log-quick-capture');
+    expect(barReturned).toHaveAttribute('data-expanded', 'false');
+  });
 });

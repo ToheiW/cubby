@@ -397,6 +397,14 @@ public struct CubbyClient: Sendable {
         try await engine.deleteObservation(observationId: observationId)
     }
 
+    public func getObservation(id: String) async throws -> MobileObservation? {
+        try await engine.getObservation(observationId: id)
+    }
+
+    public func getUnsortedNote(id: String) async throws -> MobileUnsortedNote? {
+        try await engine.getUnsortedNote(noteId: id)
+    }
+
     public func captureQuickNote(
         _ input: CaptureMobileQuickNoteInput
     ) async throws -> MobileQuickCaptureOutcome {

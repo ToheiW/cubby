@@ -910,10 +910,21 @@ impl Vault {
         &mut self,
         input: CreateCollationGroupInput,
     ) -> Result<CollationGroup, VaultError> {
+        self.create_collation_group_clearing_overrides(input, &[])
+    }
+
+    /// Creates a **Collation Group** and clears the specified durable teacher unfold overrides
+    /// inside a single atomic `IMMEDIATE` SQLite transaction.
+    pub fn create_collation_group_clearing_overrides(
+        &mut self,
+        input: CreateCollationGroupInput,
+        clear_override_observation_ids: &[String],
+    ) -> Result<CollationGroup, VaultError> {
         let report = self.get_monthly_report(&input.monthly_report_id)?;
         let summary_text = normalize_optional_text(input.summary_text);
         let teacher_edited = input.teacher_edited.unwrap_or(false);
         let obs_ids = dedupe_ids(&input.observation_ids);
+        let clear_ids = dedupe_ids(clear_override_observation_ids);
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
 
@@ -921,6 +932,15 @@ impl Vault {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         validate_observations_belong_to_class(&tx, &report.class_id, &obs_ids)?;
+        validate_observations_belong_to_class(&tx, &report.class_id, &clear_ids)?;
+
+        for obs_id in &clear_ids {
+            tx.execute(
+                "DELETE FROM collation_observation_overrides
+                 WHERE monthly_report_id = ?1 AND observation_id = ?2",
+                params![report.id, obs_id],
+            )?;
+        }
 
         tx.execute(
             "INSERT INTO collation_groups (
@@ -978,6 +998,16 @@ impl Vault {
         &mut self,
         input: UpdateCollationGroupInput,
     ) -> Result<CollationGroup, VaultError> {
+        self.update_collation_group_clearing_overrides(input, &[])
+    }
+
+    /// Updates a **Collation Group** and clears the specified durable teacher unfold overrides
+    /// inside a single atomic `IMMEDIATE` SQLite transaction.
+    pub fn update_collation_group_clearing_overrides(
+        &mut self,
+        input: UpdateCollationGroupInput,
+        clear_override_observation_ids: &[String],
+    ) -> Result<CollationGroup, VaultError> {
         let existing = self.get_collation_group(&input.id)?;
         let report = self.get_monthly_report(&existing.monthly_report_id)?;
         let group_type = input.group_type.unwrap_or(existing.group_type);
@@ -989,11 +1019,13 @@ impl Vault {
             existing.summary_text
         };
         let teacher_edited = input.teacher_edited.unwrap_or(existing.teacher_edited);
+        let clear_ids = dedupe_ids(clear_override_observation_ids);
         let now = Utc::now().to_rfc3339();
 
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        validate_observations_belong_to_class(&tx, &report.class_id, &clear_ids)?;
         if let Some(ref new_obs) = input.observation_ids {
             let deduped = dedupe_ids(new_obs);
             validate_observations_belong_to_class(&tx, &report.class_id, &deduped)?;
@@ -1007,6 +1039,13 @@ impl Vault {
                     params![existing.id, obs_id],
                 )?;
             }
+        }
+        for obs_id in &clear_ids {
+            tx.execute(
+                "DELETE FROM collation_observation_overrides
+                 WHERE monthly_report_id = ?1 AND observation_id = ?2",
+                params![report.id, obs_id],
+            )?;
         }
         tx.execute(
             "UPDATE collation_groups
@@ -1249,7 +1288,12 @@ impl Vault {
             }
             _ => None,
         };
-        let period_label = normalize_optional_text(input.period_label);
+        let period_label = normalize_optional_text(input.period_label).or_else(|| {
+            let fallback = NaiveDate::parse_from_str(&default_period_end, "%Y-%m-%d")
+                .map(|d| d.format("%b %-d, %Y").to_string())
+                .unwrap_or_else(|_| default_period_end.clone());
+            Some(fallback)
+        });
 
         let active_students = self.list_students(&input.class_id, false)?;
         if active_students.is_empty() {
@@ -1311,13 +1355,14 @@ impl Vault {
                 }
             };
 
-            let (period_start, period_end) =
-                validate_period_window(&raw_start, raw_end).map_err(|_| {
-                    VaultError::Validation(format!(
-                        "Invalid report window for {}: period_end ({raw_end}) cannot be earlier than period_start ({raw_start}). Adjust the cutoff date or override this Student's window.",
-                        student.full_name
-                    ))
-                })?;
+            let period_start = validate_iso_date("period_start", &raw_start)?;
+            let period_end = validate_iso_date("period_end", raw_end)?;
+            if period_end < period_start {
+                return Err(VaultError::Validation(format!(
+                    "Invalid report window for {}: period_end ({period_end}) cannot be earlier than period_start ({period_start}). Adjust the cutoff date or override this Student's window.",
+                    student.full_name
+                )));
+            }
 
             if period_end > latest_end_for_key {
                 latest_end_for_key = period_end.clone();
@@ -1460,6 +1505,7 @@ impl Vault {
         // Map observations into configured Report Sections by domain_ids;
         // any observation matching zero sections lands in Unmapped / General.
         let mut mapped_obs_ids: HashSet<String> = HashSet::new();
+        let mut placed_group_ids: HashSet<String> = HashSet::new();
         let mut sections: Vec<ReportSectionCollation> = Vec::with_capacity(report_sections.len());
 
         for section in report_sections {
@@ -1483,7 +1529,7 @@ impl Vault {
                 }
             }
 
-            let section_groups = collation_groups
+            let section_groups: Vec<CollationGroup> = collation_groups
                 .iter()
                 .filter(|group| {
                     group
@@ -1493,6 +1539,9 @@ impl Vault {
                 })
                 .cloned()
                 .collect();
+            for group in &section_groups {
+                placed_group_ids.insert(group.id.clone());
+            }
 
             sections.push(ReportSectionCollation {
                 section,
@@ -1517,6 +1566,7 @@ impl Vault {
                     .observation_ids
                     .iter()
                     .any(|oid| unmapped_obs_ids.contains(oid.as_str()))
+                    || !placed_group_ids.contains(&group.id)
             })
             .cloned()
             .collect();
@@ -1731,5 +1781,109 @@ mod tests {
             .list_collation_observation_overrides(&sep_report.id)
             .expect("empty overrides")
             .is_empty());
+    }
+
+    #[test]
+    fn review_fixes_report_cycle_validation_unlabeled_grouping_and_out_of_window_groups() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("Vault")).expect("create vault");
+        let class = vault
+            .create_class_with_starter_sections(CreateClassInput {
+                name: "K2 Bears".into(),
+                academic_year: Some("2026-27".into()),
+                coverage_radar_target: Some(3),
+            })
+            .expect("create class");
+        let mia = vault
+            .create_student(CreateStudentInput {
+                class_id: class.id.clone(),
+                full_name: "Mia Chen".into(),
+                short_name: "Mia".into(),
+                ..Default::default()
+            })
+            .expect("create mia");
+        let leo = vault
+            .create_student(CreateStudentInput {
+                class_id: class.id.clone(),
+                full_name: "Leo Park".into(),
+                short_name: "Leo".into(),
+                ..Default::default()
+            })
+            .expect("create leo");
+
+        // Finding 26: invalid ISO date in student override returns date-format error, not inverted-window error
+        let bad_date = vault.start_report_cycle(StartReportCycleInput {
+            class_id: class.id.clone(),
+            period_end: "2026-04-30".into(),
+            period_label: None,
+            default_first_period_start: Some("2026-04-01".into()),
+            student_overrides: vec![StudentReportWindowOverride {
+                student_id: mia.id.clone(),
+                period_start: Some("2026-02-30".into()),
+                period_end: None,
+            }],
+        });
+        let bad_msg = format!("{}", bad_date.expect_err("expected validation error"));
+        assert!(
+            !bad_msg.contains("cannot be earlier"),
+            "invalid ISO date should not report inverted window: {bad_msg}"
+        );
+
+        // S5: unlabeled report cycle with per-student period_end override stays in ONE cycle
+        let started = vault
+            .start_report_cycle(StartReportCycleInput {
+                class_id: class.id.clone(),
+                period_end: "2026-04-30".into(),
+                period_label: None,
+                default_first_period_start: Some("2026-04-01".into()),
+                student_overrides: vec![StudentReportWindowOverride {
+                    student_id: leo.id.clone(),
+                    period_start: None,
+                    period_end: Some("2026-04-28".into()),
+                }],
+            })
+            .expect("start unlabeled cycle");
+        assert_eq!(started.reports.len(), 2);
+        assert!(started.reports[0].period_label.is_some());
+        assert_eq!(started.reports[0].period_label, started.reports[1].period_label);
+
+        let cycles = vault
+            .list_class_report_cycles(&class.id)
+            .expect("list cycles");
+        assert_eq!(cycles.cycles.len(), 1);
+        assert_eq!(cycles.cycles[0].cycle_key, started.cycle_key);
+        assert_eq!(cycles.cycles[0].entries.len(), 2);
+
+        // Finding 28: out-of-window CollationGroup remains visible in unmapped_collation_groups
+        let mia_report = started
+            .reports
+            .iter()
+            .find(|r| r.student_id == mia.id)
+            .expect("mia report");
+        let old_obs = vault
+            .create_observation(CreateObservationInput {
+                class_id: class.id.clone(),
+                raw_text: "March observation outside April window".into(),
+                student_ids: vec![mia.id.clone()],
+                observed_at: Some("2026-03-10T09:00:00Z".into()),
+                ..Default::default()
+            })
+            .expect("old obs");
+        let out_of_window_group = vault
+            .create_collation_group(CreateCollationGroupInput {
+                monthly_report_id: mia_report.id.clone(),
+                group_type: CollationGroupType::Progression,
+                summary_text: Some("Historical growth".into()),
+                teacher_edited: Some(true),
+                observation_ids: vec![old_obs.id.clone()],
+            })
+            .expect("create out-of-window group");
+        let detail = vault
+            .get_monthly_report_detail(&mia_report.id)
+            .expect("detail");
+        assert!(detail
+            .unmapped_collation_groups
+            .iter()
+            .any(|g| g.id == out_of_window_group.id));
     }
 }

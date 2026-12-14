@@ -15,8 +15,8 @@ use serde_json::{json, Value};
 use crate::classroom::{
     self, CaptureMobileQuickNoteInput, ClassNotesView, CreateMobileClassInput,
     CreateMobileObservationInput, MobileAutocompleteState, MobileClassSummary, MobileObservation,
-    MobileQuickCaptureOutcome, MobileQuickCaptureParseResult, PromoteMobileUnsortedNoteInput,
-    StudentTimelineView, UpdateMobileObservationInput,
+    MobileQuickCaptureOutcome, MobileQuickCaptureParseResult, MobileUnsortedNote,
+    PromoteMobileUnsortedNoteInput, StudentTimelineView, UpdateMobileObservationInput,
 };
 use crate::error::CubbyFfiError;
 use crate::{create_mobile_vault, init_process_hygiene, open_mobile_vault};
@@ -553,6 +553,22 @@ impl CubbyMobileEngine {
             )
         })
         .await
+    }
+
+    pub async fn get_observation(
+        &self,
+        observation_id: String,
+    ) -> Result<Option<MobileObservation>, CubbyFfiError> {
+        self.run_blocking(move |server| classroom::get_observation(server.vault(), &observation_id))
+            .await
+    }
+
+    pub async fn get_unsorted_note(
+        &self,
+        note_id: String,
+    ) -> Result<Option<MobileUnsortedNote>, CubbyFfiError> {
+        self.run_blocking(move |server| classroom::get_unsorted_note(server.vault(), &note_id))
+            .await
     }
 
     pub async fn parse_quick_capture(

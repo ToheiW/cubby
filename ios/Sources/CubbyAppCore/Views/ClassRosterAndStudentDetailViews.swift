@@ -1,4 +1,6 @@
 import CubbyClient
+import Foundation
+import ImageIO
 import SwiftUI
 
 #if canImport(UIKit)
@@ -7,6 +9,59 @@ import UIKit
 import AppKit
 #endif
 
+/// Off-MainActor bounded cache that decodes and downsamples student avatar images via ImageIO
+/// so scrolling and keystrokes never perform synchronous disk I/O on `@MainActor`.
+actor StudentAvatarImageCache {
+    static let shared = StudentAvatarImageCache()
+
+    private struct CacheKey: Hashable, Sendable {
+        let path: String
+        let maxPixelSize: Int
+    }
+
+    private var entries: [CacheKey: CGImage] = [:]
+    private var insertionOrder: [CacheKey] = []
+    private let maxEntries = 128
+
+    func image(forPath path: String, maxPixelSize: Int) async -> CGImage? {
+        let clampedPixels = max(16, maxPixelSize)
+        let key = CacheKey(path: path, maxPixelSize: clampedPixels)
+        if let cached = entries[key] {
+            return cached
+        }
+
+        let decoded: CGImage? = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let url = URL(fileURLWithPath: path)
+                let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+                guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let thumbOptions: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceShouldCacheImmediately: true,
+                    kCGImageSourceThumbnailMaxPixelSize: clampedPixels,
+                ]
+                let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
+                continuation.resume(returning: cgImage)
+            }
+        }
+
+        guard let decoded else { return nil }
+        if entries[key] == nil {
+            if insertionOrder.count >= maxEntries, let oldest = insertionOrder.first {
+                insertionOrder.removeFirst()
+                entries.removeValue(forKey: oldest)
+            }
+            insertionOrder.append(key)
+        }
+        entries[key] = decoded
+        return decoded
+    }
+}
+
 /// Renders a synced local student avatar photo when present on disk, falling back cleanly to a
 /// colored initial swatch (`ADR-0019`, Phase 2 Ticket 07).
 struct StudentAvatarView: View {
@@ -14,6 +69,18 @@ struct StudentAvatarView: View {
     let colorToken: String
     let localImagePath: String?
     let size: CGFloat
+
+    @Environment(\.displayScale) private var displayScale
+    @State private var loadedCGImage: CGImage?
+
+    private struct LoadKey: Equatable {
+        let path: String?
+        let pixelSize: Int
+    }
+
+    private var loadKey: LoadKey {
+        LoadKey(path: localImagePath, pixelSize: Int(ceil(size * max(1, displayScale))))
+    }
 
     private var initials: String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -26,8 +93,8 @@ struct StudentAvatarView: View {
 
     var body: some View {
         Group {
-            if let image = loadPlatformImage() {
-                image
+            if let loadedCGImage {
+                Image(decorative: loadedCGImage, scale: max(1, displayScale))
                     .resizable()
                     .scaledToFill()
             } else {
@@ -42,19 +109,18 @@ struct StudentAvatarView: View {
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
-    }
-
-    private func loadPlatformImage() -> Image? {
-        guard let localImagePath, !localImagePath.isEmpty else { return nil }
-        #if canImport(UIKit)
-        guard let uiImage = UIImage(contentsOfFile: localImagePath) else { return nil }
-        return Image(uiImage: uiImage)
-        #elseif canImport(AppKit)
-        guard let nsImage = NSImage(contentsOfFile: localImagePath) else { return nil }
-        return Image(nsImage: nsImage)
-        #else
-        return nil
-        #endif
+        .task(id: loadKey) {
+            guard let path = loadKey.path, !path.isEmpty else {
+                loadedCGImage = nil
+                return
+            }
+            let decoded = await StudentAvatarImageCache.shared.image(
+                forPath: path,
+                maxPixelSize: loadKey.pixelSize
+            )
+            guard !Task.isCancelled else { return }
+            loadedCGImage = decoded
+        }
     }
 }
 
@@ -158,6 +224,7 @@ public struct StudentDetailView: View {
     @State private var observationFilter: StudentObservationFilter = .all
     @State private var editingObservation: MobileObservation?
     @State private var copiedReportId: String?
+    @State private var loadGeneration: UInt64 = 0
 
     public init(
         student: MobileStudentSummary,
@@ -203,7 +270,7 @@ public struct StudentDetailView: View {
         .refreshable {
             await loadTimeline()
         }
-        .task(id: student.id) {
+        .task(id: "\(student.id)-\(store.refreshRevision)") {
             await loadTimeline()
         }
         .sheet(item: $editingObservation) { obs in
@@ -253,7 +320,7 @@ public struct StudentDetailView: View {
             Button {
                 CubbyTheme.triggerLightImpactHaptic()
                 dismiss()
-                environment.startQuickNoteForStudent(activeStudent.shortName)
+                environment.startQuickNoteForStudent(activeStudent.mentionLabel)
             } label: {
                 Label("Log Note for @\(activeStudent.shortName)", systemImage: "plus.bubble.fill")
                     .font(.subheadline.weight(.semibold))
@@ -434,13 +501,23 @@ public struct StudentDetailView: View {
     }
 
     private func loadTimeline() async {
+        loadGeneration &+= 1
+        let generation = loadGeneration
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
         do {
-            timeline = try await store.loadStudentTimeline(studentId: student.id)
+            let loaded = try await store.loadStudentTimeline(studentId: student.id)
+            guard generation == loadGeneration && !Task.isCancelled else { return }
+            timeline = loaded
+            isLoading = false
+        } catch is CancellationError {
+            if generation == loadGeneration {
+                isLoading = false
+            }
         } catch {
+            guard generation == loadGeneration && !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
+            isLoading = false
         }
     }
 }

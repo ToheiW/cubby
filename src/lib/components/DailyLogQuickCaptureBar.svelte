@@ -23,6 +23,7 @@
       return;
     }
     lastPrefillSeq = prefill.seq;
+    classroom.consumeInlineComposerPrefill(prefill.seq);
     expanded = true;
     controller.updateInput(prefill.text, prefill.text.length);
     void tick().then(() => {

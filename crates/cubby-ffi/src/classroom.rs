@@ -3,18 +3,19 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{Duration, Local, NaiveDate};
+use chrono::{Local, NaiveDate};
 use cubby_core::quick_capture::{
-    apply_autocomplete_completion, detect_autocomplete_trigger, format_autocomplete_token,
-    AutocompleteInsertion, AutocompleteTrigger, AutocompleteTriggerKind, QuickCaptureParseResult,
-    StudentMatchSource,
+    apply_autocomplete_completion, format_autocomplete_token, replace_mention_token,
+    utf8_byte_to_utf16_offset, AutocompleteInsertion, AutocompleteTrigger,
+    AutocompleteTriggerKind, QuickCaptureStudent, StudentMatchSource,
 };
-use cubby_core::vault::sync::{validate_classroom_photo_relative_path, ClassroomMediaKind};
 use cubby_core::vault::{
-    Class, CreateClassInput, CreateObservationInput, CreateReportSectionInput, CreateStudentInput,
-    CreateUnsortedNoteInput, LearningDomain, ListMonthlyReportsFilter, ListObservationsFilter,
-    MonthlyReport, MonthlyReportStatus, Observation, Student, TriageObservationDraft, UnsortedNote,
-    UnsortedNoteSource, UpdateObservationInput, Vault,
+    resolve_unambiguous_student_mention_label, Class, CoverageRadarWindow,
+    CreateClassWithStudentsInput, CreateObservationInput, CreateUnsortedNoteInput,
+    InitialStudentDraft, LearningDomain, ListMonthlyReportsFilter, ListObservationsFilter,
+    MonthlyReport, MonthlyReportStatus, Observation, OpenCoverageRadarInput, QuickCaptureAnalysis,
+    QuickCaptureAnalyzeInput, Student, StudentPeekInput, TriageObservationDraft, UnsortedNote,
+    UnsortedNoteSource, UpdateObservationInput, Vault, VaultError,
 };
 
 use crate::error::CubbyFfiError;
@@ -40,16 +41,11 @@ fn parse_or_today_date(date_override: Option<&str>) -> Result<NaiveDate, CubbyFf
 
 fn resolve_student_avatar_local_path(vault: &Vault, student: &Student) -> Option<String> {
     let rel = student.avatar_relative_path.as_deref()?;
-    let (kind, normalized_rel) = validate_classroom_photo_relative_path(rel).ok()?;
-    if kind != ClassroomMediaKind::Avatar {
-        return None;
-    }
-    let abs = vault.root().join(&normalized_rel);
-    if abs.is_file() {
-        Some(abs.to_string_lossy().into_owned())
-    } else {
-        None
-    }
+    vault
+        .resolve_classroom_avatar_path(rel)
+        .ok()
+        .flatten()
+        .map(|p| p.to_string_lossy().into_owned())
 }
 
 fn observed_date_prefix(observed_at: &str) -> String {
@@ -83,6 +79,8 @@ pub struct MobileStudentSummary {
     pub class_id: String,
     pub full_name: String,
     pub short_name: String,
+    /// Unambiguous `@Student` mention label (falls back to `full_name` when `short_name` collides).
+    pub mention_label: String,
     pub aliases: Vec<String>,
     pub pronouns: Option<String>,
     pub avatar_color: String,
@@ -101,6 +99,8 @@ pub struct MobileCoverageRadarItem {
     pub student_id: String,
     pub short_name: String,
     pub full_name: String,
+    /// Unambiguous `@Student` mention label (falls back to `full_name` when `short_name` collides).
+    pub mention_label: String,
     pub avatar_color: String,
     pub avatar_local_path: Option<String>,
     pub observation_count: u32,
@@ -249,6 +249,7 @@ pub struct MobileAmbiguousStudentCandidate {
     pub student_id: String,
     pub short_name: String,
     pub full_name: String,
+    pub resolved_text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -470,15 +471,7 @@ pub fn resolve_ambiguous_mention_in_text(
         return text;
     }
     let replacement = format_autocomplete_token(AutocompleteTriggerKind::Student, &student_short_name);
-    if let Some(pos) = text.find(&raw_token) {
-        let mut out = String::with_capacity(text.len() + replacement.len());
-        out.push_str(&text[..pos]);
-        out.push_str(&replacement);
-        out.push_str(&text[pos + raw_token.len()..]);
-        out
-    } else {
-        text
-    }
+    replace_mention_token(&text, &[], &raw_token, &replacement)
 }
 
 // ---------------------------------------------------------------------------
@@ -598,25 +591,13 @@ fn build_lookup_maps(
     Ok((student_names_by_id, domains_by_id, domains))
 }
 
-fn map_parse_result(
-    parse: QuickCaptureParseResult,
-    domains: &[MobileLearningDomain],
-) -> MobileQuickCaptureParseResult {
-    let domain_by_lower: HashMap<String, String> = domains
-        .iter()
-        .map(|d| (d.name.trim().to_lowercase(), d.id.clone()))
+fn map_analysis_to_parse_result(analysis: QuickCaptureAnalysis) -> MobileQuickCaptureParseResult {
+    let parse = analysis.parse;
+    let unmatched_domain_names: Vec<String> = analysis
+        .unknown_domains
+        .into_iter()
+        .map(|u| u.name)
         .collect();
-    let mut resolved_domain_ids = Vec::new();
-    let mut unmatched_domain_names = Vec::new();
-    for name in &parse.domain_names {
-        if let Some(id) = domain_by_lower.get(&name.trim().to_lowercase()) {
-            if !resolved_domain_ids.contains(id) {
-                resolved_domain_ids.push(id.clone());
-            }
-        } else {
-            unmatched_domain_names.push(name.clone());
-        }
-    }
 
     MobileQuickCaptureParseResult {
         raw_text: parse.raw_text,
@@ -635,8 +616,8 @@ fn map_parse_result(
                 is_leading: m.is_leading,
             })
             .collect(),
-        ambiguous_mentions: parse
-            .ambiguous_mentions
+        ambiguous_mentions: analysis
+            .ambiguous_items
             .into_iter()
             .map(|a| MobileAmbiguousMention {
                 raw_token: a.raw_token,
@@ -648,6 +629,7 @@ fn map_parse_result(
                         student_id: c.student_id,
                         short_name: c.short_name,
                         full_name: c.full_name,
+                        resolved_text: c.resolved_text,
                     })
                     .collect(),
             })
@@ -661,48 +643,9 @@ fn map_parse_result(
             })
             .collect(),
         domain_names: parse.domain_names,
-        resolved_domain_ids,
+        resolved_domain_ids: analysis.resolved_domain_ids,
         unmatched_domain_names,
     }
-}
-
-struct OpenWindowStats {
-    window_start_date: String,
-    observation_count: u32,
-    quote_count: u32,
-}
-
-fn compute_student_open_window_stats(
-    vault: &Vault,
-    student_id: &str,
-    all_student_observations: &[Observation],
-    today_date: NaiveDate,
-    today_iso: &str,
-) -> Result<OpenWindowStats, CubbyFfiError> {
-    let fallback_start = (today_date - Duration::days(29))
-        .format("%Y-%m-%d")
-        .to_string();
-    let window_start_date = vault
-        .suggest_next_report_period_start(student_id)?
-        .unwrap_or(fallback_start);
-
-    let mut observation_count = 0usize;
-    let mut quote_count = 0usize;
-    for obs in all_student_observations {
-        let obs_date = observed_date_prefix(&obs.observed_at);
-        if obs_date.as_str() >= window_start_date.as_str() && obs_date.as_str() <= today_iso {
-            observation_count += 1;
-            if obs.is_quote {
-                quote_count += 1;
-            }
-        }
-    }
-
-    Ok(OpenWindowStats {
-        window_start_date,
-        observation_count: u32_saturating(observation_count),
-        quote_count: u32_saturating(quote_count),
-    })
 }
 
 // ---------------------------------------------------------------------------
@@ -748,82 +691,103 @@ pub fn build_class_notes_view(
     };
 
     let (student_names_by_id, domains_by_id, _) = build_lookup_maps(vault, &selected.id)?;
-    let active_students = vault.list_students(&selected.id, false)?;
+    let all_class_students = vault.list_students(&selected.id, true)?;
+    let qc_students: Vec<QuickCaptureStudent> = all_class_students
+        .iter()
+        .map(Student::to_quick_capture_student)
+        .collect();
+    let active_students: Vec<Student> = all_class_students
+        .into_iter()
+        .filter(|s| s.active)
+        .collect();
     let raw_observations = vault.list_observations(&ListObservationsFilter {
         class_id: selected.id.clone(),
         ..Default::default()
     })?;
 
-    // Group observations by student_id for fast per-student open-window stats
-    let mut obs_by_student: HashMap<String, Vec<Observation>> = HashMap::new();
-    for obs in &raw_observations {
-        for sid in &obs.student_ids {
-            obs_by_student
-                .entry(sid.clone())
-                .or_default()
-                .push(obs.clone());
-        }
-    }
+    let radar = vault.get_open_coverage_radar(OpenCoverageRadarInput {
+        class_id: selected.id.clone(),
+        window: CoverageRadarWindow::SinceLastReport,
+        as_of_date: Some(today_iso.clone()),
+        include_inactive: false,
+    })?;
+    let radar_by_student_id: HashMap<&str, &cubby_core::vault::OpenStudentCoverageEntry> = radar
+        .students
+        .iter()
+        .map(|entry| (entry.student_id.as_str(), entry))
+        .collect();
+    let student_by_id: HashMap<&str, &Student> = active_students
+        .iter()
+        .map(|s| (s.id.as_str(), s))
+        .collect();
 
-    let target = selected.coverage_radar_target.max(1);
-    let mut students = Vec::with_capacity(active_students.len());
-    let mut coverage_radar = Vec::with_capacity(active_students.len());
+    let target = u32_saturating(radar.target);
+    let coverage_radar: Vec<MobileCoverageRadarItem> = radar
+        .students
+        .iter()
+        .map(|entry| {
+            let avatar_local_path = student_by_id
+                .get(entry.student_id.as_str())
+                .and_then(|s| resolve_student_avatar_local_path(vault, s));
+            let mention_label = resolve_unambiguous_student_mention_label(
+                &entry.student_id,
+                &entry.short_name,
+                &entry.full_name,
+                &qc_students,
+            );
+            MobileCoverageRadarItem {
+                student_id: entry.student_id.clone(),
+                short_name: entry.short_name.clone(),
+                full_name: entry.full_name.clone(),
+                mention_label,
+                avatar_color: entry.avatar_color.clone(),
+                avatar_local_path,
+                observation_count: u32_saturating(entry.observation_count),
+                quote_count: u32_saturating(entry.quote_count),
+                target,
+                below_target: entry.below_target,
+                window_start_date: entry.window_start.clone(),
+                window_end_date: entry.window_end.clone(),
+            }
+        })
+        .collect();
 
-    for student in active_students {
-        let student_obs = obs_by_student
-            .get(&student.id)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let stats = compute_student_open_window_stats(
-            vault,
-            &student.id,
-            student_obs,
-            today_date,
-            &today_iso,
-        )?;
-        let avatar_local_path = resolve_student_avatar_local_path(vault, &student);
-        let below_target = stats.observation_count < target;
-
-        coverage_radar.push(MobileCoverageRadarItem {
-            student_id: student.id.clone(),
-            short_name: student.short_name.clone(),
-            full_name: student.full_name.clone(),
-            avatar_color: student.avatar_color.clone(),
-            avatar_local_path: avatar_local_path.clone(),
-            observation_count: stats.observation_count,
-            quote_count: stats.quote_count,
-            target,
-            below_target,
-            window_start_date: stats.window_start_date.clone(),
-            window_end_date: today_iso.clone(),
-        });
-
-        students.push(MobileStudentSummary {
-            id: student.id,
-            class_id: student.class_id,
-            full_name: student.full_name,
-            short_name: student.short_name,
-            aliases: student.aliases,
-            pronouns: student.pronouns,
-            avatar_color: student.avatar_color,
-            avatar_local_path,
-            active: student.active,
-            window_observation_count: stats.observation_count,
-            window_quote_count: stats.quote_count,
-            window_target: target,
-            below_target,
-            window_start_date: stats.window_start_date,
-        });
-    }
-
-    // Surface under-target students first, then lowest count ascending, then short_name ascending.
-    coverage_radar.sort_by(|a, b| {
-        b.below_target
-            .cmp(&a.below_target)
-            .then_with(|| a.observation_count.cmp(&b.observation_count))
-            .then_with(|| a.short_name.to_lowercase().cmp(&b.short_name.to_lowercase()))
-            .then_with(|| a.student_id.cmp(&b.student_id))
-    });
+    let students: Vec<MobileStudentSummary> = active_students
+        .iter()
+        .map(|student| {
+            let stats = radar_by_student_id.get(student.id.as_str());
+            let observation_count = stats.map(|s| u32_saturating(s.observation_count)).unwrap_or(0);
+            let quote_count = stats.map(|s| u32_saturating(s.quote_count)).unwrap_or(0);
+            let below_target = stats.map(|s| s.below_target).unwrap_or(true);
+            let window_start_date = stats
+                .map(|s| s.window_start.clone())
+                .unwrap_or_else(|| today_iso.clone());
+            let avatar_local_path = resolve_student_avatar_local_path(vault, student);
+            let mention_label = resolve_unambiguous_student_mention_label(
+                &student.id,
+                &student.short_name,
+                &student.full_name,
+                &qc_students,
+            );
+            MobileStudentSummary {
+                id: student.id.clone(),
+                class_id: student.class_id.clone(),
+                full_name: student.full_name.clone(),
+                short_name: student.short_name.clone(),
+                mention_label,
+                aliases: student.aliases.clone(),
+                pronouns: student.pronouns.clone(),
+                avatar_color: student.avatar_color.clone(),
+                avatar_local_path,
+                active: student.active,
+                window_observation_count: observation_count,
+                window_quote_count: quote_count,
+                window_target: target,
+                below_target,
+                window_start_date,
+            }
+        })
+        .collect();
 
     let unsorted_notes: Vec<MobileUnsortedNote> = vault
         .list_unsorted_notes(&selected.id)?
@@ -859,10 +823,13 @@ pub fn build_student_timeline_view(
     let today_iso = today_date.format("%Y-%m-%d").to_string();
 
     let student = vault.get_student(student_id)?;
-    let class = vault.get_class(&student.class_id)?;
-    let target = u32::try_from(class.coverage_radar_target.max(1)).unwrap_or(3);
     let (student_names_by_id, domains_by_id, domains) =
         build_lookup_maps(vault, &student.class_id)?;
+    let all_class_students = vault.list_students(&student.class_id, true)?;
+    let qc_students: Vec<QuickCaptureStudent> = all_class_students
+        .iter()
+        .map(Student::to_quick_capture_student)
+        .collect();
 
     let raw_observations = vault.list_observations(&ListObservationsFilter {
         class_id: student.class_id.clone(),
@@ -870,30 +837,38 @@ pub fn build_student_timeline_view(
         ..Default::default()
     })?;
 
-    let stats = compute_student_open_window_stats(
-        vault,
-        &student.id,
-        &raw_observations,
-        today_date,
-        &today_iso,
-    )?;
+    let peek = vault.get_student_peek_detail(StudentPeekInput {
+        student_id: student.id.clone(),
+        window: CoverageRadarWindow::SinceLastReport,
+        as_of_date: Some(today_iso),
+    })?;
+    let target = u32_saturating(peek.target);
+    let window_observation_count = u32_saturating(peek.window_observation_count);
+    let window_quote_count = u32_saturating(peek.window_quote_count);
     let avatar_local_path = resolve_student_avatar_local_path(vault, &student);
+    let mention_label = resolve_unambiguous_student_mention_label(
+        &student.id,
+        &student.short_name,
+        &student.full_name,
+        &qc_students,
+    );
 
     let student_summary = MobileStudentSummary {
         id: student.id.clone(),
         class_id: student.class_id.clone(),
         full_name: student.full_name,
         short_name: student.short_name,
+        mention_label,
         aliases: student.aliases,
         pronouns: student.pronouns,
         avatar_color: student.avatar_color,
         avatar_local_path,
         active: student.active,
-        window_observation_count: stats.observation_count,
-        window_quote_count: stats.quote_count,
+        window_observation_count,
+        window_quote_count,
         window_target: target,
-        below_target: stats.observation_count < target,
-        window_start_date: stats.window_start_date,
+        below_target: window_observation_count < target,
+        window_start_date: peek.window_start,
     };
 
     let observations = raw_observations
@@ -918,6 +893,31 @@ pub fn build_student_timeline_view(
     })
 }
 
+pub fn get_observation(
+    vault: &Vault,
+    observation_id: &str,
+) -> Result<Option<MobileObservation>, CubbyFfiError> {
+    let obs = match vault.get_observation(observation_id) {
+        Ok(obs) => obs,
+        Err(VaultError::NotFound(_)) => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    let (student_names_by_id, domains_by_id, _) = build_lookup_maps(vault, &obs.class_id)?;
+    Ok(Some(map_observation(obs, &student_names_by_id, &domains_by_id)))
+}
+
+pub fn get_unsorted_note(
+    vault: &Vault,
+    note_id: &str,
+) -> Result<Option<MobileUnsortedNote>, CubbyFfiError> {
+    let note = match vault.get_unsorted_note(note_id) {
+        Ok(note) => note,
+        Err(VaultError::NotFound(_)) => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    Ok(Some(map_unsorted_note(note)))
+}
+
 // ---------------------------------------------------------------------------
 // Quick-Capture Parser & Autocomplete Queries
 // ---------------------------------------------------------------------------
@@ -927,13 +927,12 @@ pub fn parse_quick_capture_view(
     class_id: &str,
     raw_text: &str,
 ) -> Result<MobileQuickCaptureParseResult, CubbyFfiError> {
-    let parse = vault.parse_quick_capture_for_class(class_id, raw_text)?;
-    let domains: Vec<MobileLearningDomain> = vault
-        .list_learning_domains()?
-        .into_iter()
-        .map(map_domain)
-        .collect();
-    Ok(map_parse_result(parse, &domains))
+    let analysis = vault.analyze_quick_capture(QuickCaptureAnalyzeInput {
+        class_id: class_id.to_string(),
+        raw_text: raw_text.to_string(),
+        cursor_utf16: None,
+    })?;
+    Ok(map_analysis_to_parse_result(analysis))
 }
 
 pub fn build_quick_capture_autocomplete(
@@ -942,92 +941,30 @@ pub fn build_quick_capture_autocomplete(
     text: &str,
     cursor_byte: u32,
 ) -> Result<MobileAutocompleteState, CubbyFfiError> {
-    let Some(trigger) = detect_autocomplete_trigger(text, cursor_byte as usize) else {
+    let cursor_utf16 = utf8_byte_to_utf16_offset(text, cursor_byte as usize);
+    let analysis = vault.analyze_quick_capture(QuickCaptureAnalyzeInput {
+        class_id: class_id.to_string(),
+        raw_text: text.to_string(),
+        cursor_utf16: Some(cursor_utf16),
+    })?;
+    let Some(trigger) = analysis.autocomplete_trigger else {
         return Ok(MobileAutocompleteState {
             trigger: None,
             suggestions: vec![],
         });
     };
 
-    let needle = trigger.query.trim().to_lowercase();
-    let suggestions = match trigger.kind {
-        AutocompleteTriggerKind::Student => {
-            let students = vault.list_students(class_id, false)?;
-            let mut scored: Vec<(u8, String, MobileAutocompleteSuggestion)> = Vec::new();
-            for s in students {
-                let short_lower = s.short_name.to_lowercase();
-                let full_lower = s.full_name.to_lowercase();
-                let alias_match = s.aliases.iter().find_map(|a| {
-                    let al = a.to_lowercase();
-                    if needle.is_empty() || al.starts_with(&needle) {
-                        Some((1u8, a.clone()))
-                    } else if al.contains(&needle) {
-                        Some((2u8, a.clone()))
-                    } else {
-                        None
-                    }
-                });
-
-                let rank = if needle.is_empty() {
-                    0u8
-                } else if short_lower.starts_with(&needle) || full_lower.starts_with(&needle) {
-                    0u8
-                } else if let Some((r, _)) = &alias_match {
-                    *r
-                } else if short_lower.contains(&needle) || full_lower.contains(&needle) {
-                    2u8
-                } else {
-                    continue;
-                };
-
-                let subtitle = if s.full_name.eq_ignore_ascii_case(&s.short_name) {
-                    None
-                } else {
-                    Some(s.full_name.clone())
-                };
-                scored.push((
-                    rank,
-                    short_lower,
-                    MobileAutocompleteSuggestion {
-                        id: s.id,
-                        label: s.short_name.clone(),
-                        subtitle,
-                        completion_value: s.short_name,
-                        color: Some(s.avatar_color),
-                    },
-                ));
-            }
-            scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-            scored.into_iter().map(|(_, _, item)| item).collect()
-        }
-        AutocompleteTriggerKind::Domain => {
-            let domains = vault.list_learning_domains()?;
-            let mut scored: Vec<(u8, String, MobileAutocompleteSuggestion)> = Vec::new();
-            for d in domains {
-                let lower = d.name.to_lowercase();
-                let rank = if needle.is_empty() || lower.starts_with(&needle) {
-                    0u8
-                } else if lower.contains(&needle) {
-                    1u8
-                } else {
-                    continue;
-                };
-                scored.push((
-                    rank,
-                    lower,
-                    MobileAutocompleteSuggestion {
-                        id: d.id,
-                        label: d.name.clone(),
-                        subtitle: None,
-                        completion_value: d.name,
-                        color: Some(d.color_token),
-                    },
-                ));
-            }
-            scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-            scored.into_iter().map(|(_, _, item)| item).collect()
-        }
-    };
+    let suggestions = analysis
+        .autocomplete_suggestions
+        .into_iter()
+        .map(|item| MobileAutocompleteSuggestion {
+            id: item.id,
+            label: item.label,
+            subtitle: item.secondary_label,
+            completion_value: item.completion_value,
+            color: Some(item.color),
+        })
+        .collect();
 
     Ok(MobileAutocompleteState {
         trigger: Some(trigger.into()),
@@ -1065,58 +1002,12 @@ fn derive_unique_short_name(full_name: &str, used_lower: &mut HashSet<String>) -
     unreachable!("unbounded disambiguation counter")
 }
 
-fn seed_starter_report_sections(vault: &mut Vault, class_id: &str) -> Result<(), CubbyFfiError> {
-    let domains = vault.list_learning_domains()?;
-    let matching_ids = |keywords: &[&str]| -> Vec<String> {
-        domains
-            .iter()
-            .filter(|d| {
-                let lower = d.name.to_lowercase();
-                keywords.iter().any(|kw| lower.contains(kw))
-            })
-            .map(|d| d.id.clone())
-            .collect()
-    };
-
-    let starters: [(&str, &[&str]); 4] = [
-        ("Overview", &[]),
-        ("Social & Self-Help", &["social", "self-help", "self help"]),
-        ("Motor Skills", &["motor"]),
-        (
-            "Language & Inquiry",
-            &["language", "inquiry", "numeracy", "reading", "phonics"],
-        ),
-    ];
-
-    for (idx, (name, keywords)) in starters.iter().enumerate() {
-        let domain_ids = if keywords.is_empty() {
-            vec![]
-        } else {
-            matching_ids(keywords)
-        };
-        vault.create_report_section(CreateReportSectionInput {
-            class_id: class_id.to_string(),
-            name: (*name).to_string(),
-            sort_order: Some(idx as i64),
-            domain_ids,
-        })?;
-    }
-    Ok(())
-}
-
 pub fn create_class(
     vault: &mut Vault,
     input: CreateMobileClassInput,
 ) -> Result<MobileClassSummary, CubbyFfiError> {
-    let class = vault.create_class(CreateClassInput {
-        name: input.name,
-        academic_year: input.academic_year,
-        coverage_radar_target: input.coverage_radar_target.map(i64::from),
-    })?;
-
-    seed_starter_report_sections(vault, &class.id)?;
-
     let mut used_short_names = HashSet::new();
+    let mut initial_students = Vec::new();
     for (idx, raw_name) in input.initial_student_names.into_iter().enumerate() {
         let trimmed = raw_name.trim();
         if trimmed.is_empty() {
@@ -1124,18 +1015,22 @@ pub fn create_class(
         }
         let short_name = derive_unique_short_name(trimmed, &mut used_short_names);
         let color = STARTER_AVATAR_COLORS[idx % STARTER_AVATAR_COLORS.len()].to_string();
-        vault.create_student(CreateStudentInput {
-            class_id: class.id.clone(),
+        initial_students.push(InitialStudentDraft {
             full_name: trimmed.to_string(),
             short_name,
-            aliases: vec![],
             pronouns: None,
             avatar_color: Some(color),
-            face_consent: Some(false),
-        })?;
+        });
     }
 
-    map_class_summary(vault, class)
+    let created = vault.create_class_with_students(CreateClassWithStudentsInput {
+        name: input.name,
+        academic_year: input.academic_year,
+        coverage_radar_target: input.coverage_radar_target.map(i64::from),
+        initial_students,
+    })?;
+
+    map_class_summary(vault, created.class)
 }
 
 pub fn create_observation(

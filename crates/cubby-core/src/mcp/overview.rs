@@ -188,12 +188,12 @@ pub fn overview_tool_definition_for_mode_and_mobile(
         let names = printing_tool_names_for_mode_and_mobile(mode, has_mobile_printing);
         if names.len() > 1 {
             format!(
-                "and available Timetable, Calendar, and Printing tool names ({})",
+                "and available Timetable, Calendar, Classroom, and Printing tool names ({})",
                 names.join(", ")
             )
         } else {
             format!(
-                "and available Timetable, Calendar, and Print Profile tool names ({})",
+                "and available Timetable, Calendar, Classroom, and Print Profile tool names ({})",
                 names.join(", ")
             )
         }
@@ -201,7 +201,7 @@ pub fn overview_tool_definition_for_mode_and_mobile(
     ToolDefinition {
         name: "get_vault_overview".to_string(),
         description: format!(
-            "Return the active Vault overview: Vault name, item counts (Themes, Lessons, Assets, Inbox, Print Profiles), all Themes (id, name, icon, color), all Tags (id, name), a lightweight Timetable summary (currentWeekStartDate, plannedWeekCount, hasScheduleTemplate), a Calendar summary (upcoming Calendar Events in the next 30 days plus open, overdue, and due-today non-prep Todo counts), a Classroom summary (activeClassId, activeClassName, activeClassCount, activeStudentCount, underTargetStudentCount, waitingUnsortedNoteCount, openMonthlyReportCount), {printing_tools_clause}. This overview does NOT include individual Timetable Slots—call get_timetable_week to read a week's daily Slots, times, labels, notes, and scheduled Lessons/Assets/Asset Groups, get_schedule_template to read the default weekly Slot template, list_timetable_weeks to browse planned weeks, list_calendar_events / list_calendar_todos to inspect full School Calendar Events and Todos, or vault://classroom/roster / get_classroom_roster / get_coverage_radar / list_observations / list_unsorted_notes / list_monthly_reports to inspect Classroom FieldNotes."
+            "Return the active Vault overview: Vault name, item counts (Themes, Lessons, Assets, Inbox, Print Profiles), all Themes (id, name, icon, color), all Tags (id, name), a lightweight Timetable summary (currentWeekStartDate, plannedWeekCount, hasScheduleTemplate), a Calendar summary (upcoming Calendar Events in the next 30 days plus open, overdue, and due-today non-prep Todo counts), a Classroom summary (activeClassId, activeClassName, activeClassCount, activeStudentCount, underTargetStudentCount, waitingUnsortedNoteCount, openMonthlyReportCount), {printing_tools_clause}. This overview does NOT include individual Timetable Slots—call get_timetable_week to read a week's daily Slots, times, labels, notes, and scheduled Lessons/Assets/Asset Groups, get_schedule_template to read the default weekly Slot template, list_timetable_weeks to browse planned weeks, list_calendar_events / list_calendar_todos to inspect full School Calendar Events and Todos, or vault://classroom/roster / get_classroom_roster / get_coverage_radar / list_observations / list_unsorted_notes / list_monthly_reports to inspect Classroom Observations, Coverage Radar, Unsorted Notes, and Monthly Reports."
         ),
         input_schema: json!({
             "type": "object",

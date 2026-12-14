@@ -24,9 +24,16 @@
   const classroom = useClassroomStore();
 
   let nextDraftKey = 1;
+  let isDestroyed = false;
   let textareaEls = $state<Record<number, HTMLTextAreaElement | null>>({});
   let isSubmitting = $state(false);
   let submitError = $state<string | null>(null);
+
+  $effect(() => {
+    return () => {
+      isDestroyed = true;
+    };
+  });
 
   function createDraftEntry(initialText: string): DraftEntry {
     const controller = new QuickCaptureController({
@@ -65,6 +72,22 @@
         mode === 'convert'
           ? [createDraftEntry(note.rawText)]
           : suggestSplitLines(note.rawText).map((line) => createDraftEntry(line));
+    }
+  });
+
+  // Re-analyze all Split/Convert drafts whenever Learning Domains change (e.g. creating an unknown #domain in one Split draft unblocks sibling drafts)
+  let lastDomainSignature = untrack(() =>
+    classroom.learningDomains.map((d) => `${d.id}:${d.name}`).join('\0')
+  );
+  $effect(() => {
+    const nextSignature = classroom.learningDomains.map((d) => `${d.id}:${d.name}`).join('\0');
+    if (nextSignature !== lastDomainSignature) {
+      lastDomainSignature = nextSignature;
+      for (const entry of untrack(() => drafts)) {
+        if (entry.controller.rawText.trim().length > 0 && classroom.activeClass) {
+          void entry.controller.analyzeNow();
+        }
+      }
     }
   });
 
@@ -181,15 +204,27 @@
       return;
     }
 
+    const targetNoteId = note.id;
+    const targetMode = mode;
+    const generation = classroom.getVaultGeneration();
     submitError = null;
     isSubmitting = true;
     try {
+      const snapshotDrafts = [...drafts];
       const payloadDrafts: TriageObservationDraft[] = [];
-      for (let i = 0; i < drafts.length; i += 1) {
-        const resolved = await drafts[i].controller.resolveValidatedObservationDraft();
+      for (let i = 0; i < snapshotDrafts.length; i += 1) {
+        const resolved = await snapshotDrafts[i].controller.resolveValidatedObservationDraft();
+        if (
+          isDestroyed ||
+          note.id !== targetNoteId ||
+          mode !== targetMode ||
+          classroom.getVaultGeneration() !== generation
+        ) {
+          return;
+        }
         if (!resolved) {
           submitError =
-            drafts[i].controller.errorMessage ??
+            snapshotDrafts[i].controller.errorMessage ??
             `Draft ${i + 1} is incomplete or has unresolved mentions.`;
           return;
         }
@@ -197,11 +232,21 @@
       }
 
       const toastLabel =
-        mode === 'convert'
+        targetMode === 'convert'
           ? 'Converted Unsorted Note to Observation'
           : `Split Unsorted Note into ${payloadDrafts.length} Observations`;
 
-      const created = await classroom.triageUnsortedNote(note.id, payloadDrafts, { toastLabel });
+      const created = await classroom.triageUnsortedNote(targetNoteId, payloadDrafts, {
+        toastLabel,
+      });
+      if (
+        isDestroyed ||
+        note.id !== targetNoteId ||
+        mode !== targetMode ||
+        classroom.getVaultGeneration() !== generation
+      ) {
+        return;
+      }
       if (!created) {
         if (classroom.errorMessage) {
           submitError = classroom.errorMessage;

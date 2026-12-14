@@ -3703,7 +3703,7 @@ mod tests {
         assert_eq!(radar_since.target, 2);
         assert_eq!(radar_since.whole_class_observation_count, 1);
         assert_eq!(radar_since.students.len(), 3); // archived student excluded
-        // Under-target first: Leo M. (0/2, 0 quotes), Maya (1/2, 1 quote, window 2026-03-01..), then Leo C. (2/2, 0 quotes, 30d fallback 2026-02-13..)
+        // Under-target first: Leo M. (0/2, 0 quotes), Maya (1/2, 1 quote, window 2026-03-01..), then Leo C. (2/2, 0 quotes, 30-day inclusive fallback 2026-02-14..)
         assert_eq!(radar_since.students[0].student_id, leo_m.id);
         assert_eq!(radar_since.students[0].observation_count, 0);
         assert!(radar_since.students[0].below_target);
@@ -3715,7 +3715,7 @@ mod tests {
         assert_eq!(radar_since.students[2].student_id, leo_c.id);
         assert_eq!(radar_since.students[2].observation_count, 2);
         assert_eq!(radar_since.students[2].quote_count, 0);
-        assert_eq!(radar_since.students[2].window_start, "2026-02-13");
+        assert_eq!(radar_since.students[2].window_start, "2026-02-14");
         assert!(!radar_since.students[2].below_target);
 
         // Last 14 days: Leo C. drops to 1/2 (below target), Maya stays 1/2

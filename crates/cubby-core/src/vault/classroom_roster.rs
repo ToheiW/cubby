@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use chrono::{Duration, Local, NaiveDate, Utc};
+use chrono::{Local, NaiveDate, Utc};
 use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -599,10 +599,11 @@ impl Vault {
         today: NaiveDate,
     ) -> Result<StudentWindowCount, VaultError> {
         let window_end = today.format("%Y-%m-%d").to_string();
-        let fallback_start = (today - Duration::days(30)).format("%Y-%m-%d").to_string();
-        let window_start = self
-            .suggest_next_report_period_start(student_id)?
-            .unwrap_or(fallback_start);
+        let window_start = self.resolve_student_window_start(
+            student_id,
+            crate::vault::CoverageRadarWindow::SinceLastReport,
+            today,
+        )?;
 
         let count: i64 = self.conn.query_row(
             "SELECT COUNT(DISTINCT o.id)

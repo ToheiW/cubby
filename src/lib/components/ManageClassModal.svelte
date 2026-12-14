@@ -45,6 +45,7 @@
   let editClassName = $state('');
   let editAcademicYear = $state('');
   let editRadarTarget = $state(3);
+  let isClassSettingsDirty = $state(false);
   let classSaveNotice = $state<string | null>(null);
   let newClassName = $state('');
   let newClassYear = $state('');
@@ -69,13 +70,21 @@
   $effect(() => {
     const active = classroom.activeClass;
     const nextId = active?.id ?? null;
+    const nextName = active?.name ?? '';
+    const nextYear = active?.academicYear ?? '';
+    const nextTarget = active?.coverageRadarTarget ?? 3;
     if (nextId !== lastClassId) {
       lastClassId = nextId;
-      editClassName = active?.name ?? '';
-      editAcademicYear = active?.academicYear ?? '';
-      editRadarTarget = active?.coverageRadarTarget ?? 3;
+      editClassName = nextName;
+      editAcademicYear = nextYear;
+      editRadarTarget = nextTarget;
+      isClassSettingsDirty = false;
       classSaveNotice = null;
       editingSectionId = null;
+    } else if (!isClassSettingsDirty) {
+      editClassName = nextName;
+      editAcademicYear = nextYear;
+      editRadarTarget = nextTarget;
     }
   });
 
@@ -103,11 +112,24 @@
   }
 
   function handleWindowKeydown(event: KeyboardEvent) {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      onClose();
+    if (event.key !== 'Escape' || event.defaultPrevented) {
+      return;
     }
+    event.preventDefault();
+    event.stopPropagation();
+    if (editingSectionId !== null) {
+      editingSectionId = null;
+      return;
+    }
+    if (editingDomainId !== null) {
+      editingDomainId = null;
+      return;
+    }
+    if (showNewClassForm) {
+      showNewClassForm = false;
+      return;
+    }
+    onClose();
   }
 
   function captureStoreError() {
@@ -133,6 +155,7 @@
       coverageRadarTarget: Math.max(1, Math.floor(Number(editRadarTarget) || 3)),
     });
     if (updated) {
+      isClassSettingsDirty = false;
       classSaveNotice = 'Class settings saved.';
     } else {
       captureStoreError();
@@ -326,6 +349,7 @@
     aria-modal="true"
     aria-labelledby="manage-class-modal-title"
     data-testid="manage-class-modal"
+    tabindex="-1"
     class="lv-modal-enter flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
   >
     <!-- Header -->
@@ -445,6 +469,10 @@
                     type="text"
                     required
                     bind:value={editClassName}
+                    oninput={() => {
+                      isClassSettingsDirty = true;
+                      classSaveNotice = null;
+                    }}
                     class="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
                   />
                 </div>
@@ -460,6 +488,10 @@
                     type="text"
                     placeholder="2026–27"
                     bind:value={editAcademicYear}
+                    oninput={() => {
+                      isClassSettingsDirty = true;
+                      classSaveNotice = null;
+                    }}
                     class="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
                   />
                 </div>
@@ -479,6 +511,10 @@
                     min="1"
                     max="50"
                     bind:value={editRadarTarget}
+                    oninput={() => {
+                      isClassSettingsDirty = true;
+                      classSaveNotice = null;
+                    }}
                     class="mt-1 w-24 rounded-xl border border-slate-200 px-3 py-1.5 text-sm tabular-nums text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
                   />
                 </div>

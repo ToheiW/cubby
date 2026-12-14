@@ -9,6 +9,7 @@
     Trophy,
     Users,
   } from 'lucide-svelte';
+  import { tick } from 'svelte';
   import { useClassroomStore } from '$lib/context/appContext';
   import type { Observation } from '$lib/types';
   import { getClassroomColorOption } from '$lib/types/classroomCatalog';
@@ -47,6 +48,9 @@
   let draftDomainIds = $state<string[]>([]);
   let editError = $state<string | null>(null);
   let isSaving = $state(false);
+  let isTogglingStar = $state(false);
+  let editButtonEl = $state<HTMLButtonElement | null>(null);
+  let deleteButtonEl = $state<HTMLButtonElement | null>(null);
 
   const students = $derived(
     observation.studentIds
@@ -78,9 +82,38 @@
     editing = true;
   }
 
-  function cancelEditing() {
+  function cancelEditing(restoreFocus: boolean = false) {
     editing = false;
     editError = null;
+    if (restoreFocus) {
+      void tick().then(() => {
+        editButtonEl?.focus();
+      });
+    }
+  }
+
+  function cancelDeleteConfirm(restoreFocus: boolean = false) {
+    confirmDelete = false;
+    if (restoreFocus) {
+      void tick().then(() => {
+        deleteButtonEl?.focus();
+      });
+    }
+  }
+
+  function handleCardKeydown(event: KeyboardEvent) {
+    if (event.key !== 'Escape') {
+      return;
+    }
+    if (editing) {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelEditing(true);
+    } else if (confirmDelete) {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelDeleteConfirm(true);
+    }
   }
 
   function toggleDraftStudent(studentId: string) {
@@ -135,10 +168,18 @@
   }
 
   async function handleQuickToggleStar() {
-    await classroom.updateObservation({
-      id: observation.id,
-      starred: !observation.starred,
-    });
+    if (isTogglingStar) {
+      return;
+    }
+    isTogglingStar = true;
+    try {
+      await classroom.updateObservation({
+        id: observation.id,
+        starred: !observation.starred,
+      });
+    } finally {
+      isTogglingStar = false;
+    }
   }
 
   async function handleConfirmDelete() {
@@ -152,8 +193,10 @@
   }
 </script>
 
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <article
   data-testid={`observation-card-${observation.id}`}
+  onkeydown={handleCardKeydown}
   class="group rounded-2xl border bg-white transition {highlighted
     ? 'border-emerald-400 ring-2 ring-emerald-500/20'
     : 'border-slate-200/90 hover:border-slate-300'} {compact ? 'p-3' : 'px-4 py-3.5'}"
@@ -289,7 +332,7 @@
       <div class="flex items-center justify-end gap-2 pt-1">
         <button
           type="button"
-          onclick={cancelEditing}
+          onclick={() => cancelEditing(true)}
           class="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50"
         >
           Cancel
@@ -375,8 +418,9 @@
           type="button"
           aria-label={observation.starred ? 'Unstar observation' : 'Star observation'}
           aria-pressed={observation.starred}
+          disabled={isTogglingStar}
           onclick={() => void handleQuickToggleStar()}
-          class="rounded-md p-1 transition {observation.starred
+          class="rounded-md p-1 transition disabled:opacity-60 {observation.starred
             ? 'text-amber-500 hover:bg-amber-50'
             : 'text-slate-300 opacity-0 hover:bg-slate-100 hover:text-slate-600 group-hover:opacity-100 focus:opacity-100'}"
         >
@@ -387,6 +431,7 @@
         </button>
 
         <button
+          bind:this={editButtonEl}
           type="button"
           data-testid={`edit-observation-button-${observation.id}`}
           aria-label="Edit observation"
@@ -397,6 +442,7 @@
         </button>
 
         <button
+          bind:this={deleteButtonEl}
           type="button"
           data-testid={`delete-observation-button-${observation.id}`}
           aria-label="Delete observation"
@@ -435,7 +481,7 @@
         <div class="flex items-center gap-1.5">
           <button
             type="button"
-            onclick={() => (confirmDelete = false)}
+            onclick={() => cancelDeleteConfirm(true)}
             class="rounded-lg border border-rose-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
           >
             Cancel

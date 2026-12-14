@@ -12,14 +12,15 @@ pub use domains::{
     UpdateLearningDomainInput, UpdateReportSectionInput, DEFAULT_LEARNING_DOMAIN_COLOR,
 };
 pub use observations::{
-    ClassCoverageRadar, CoverageRadarWindow, CreateObservationInput, CreateUnsortedNoteInput,
-    ListObservationsFilter, Observation, OpenClassCoverageRadar, OpenCoverageRadarInput,
-    OpenStudentCoverageEntry, QuickCaptureAmbiguousItem, QuickCaptureAnalysis,
-    QuickCaptureAnalyzeInput, QuickCaptureAutocompleteSuggestion,
-    QuickCaptureDisambiguationOption, QuickCaptureInput, QuickCaptureOutcome,
-    QuickCaptureUnknownDomainItem, QuickCaptureUnmatchedMentionItem, StudentCoverageEntry,
-    StudentPeekDetail, StudentPeekInput, StudentPeekQuote, TriageObservationDraft, UnsortedNote,
-    UnsortedNoteSource, UpdateObservationInput, UpdateUnsortedNoteInput,
+    resolve_unambiguous_student_mention_label, ClassCoverageRadar, CoverageRadarWindow,
+    CreateObservationInput, CreateUnsortedNoteInput, ListObservationsFilter, Observation,
+    OpenClassCoverageRadar, OpenCoverageRadarInput, OpenStudentCoverageEntry,
+    QuickCaptureAmbiguousItem, QuickCaptureAnalysis, QuickCaptureAnalyzeInput,
+    QuickCaptureAutocompleteSuggestion, QuickCaptureDisambiguationOption, QuickCaptureInput,
+    QuickCaptureOutcome, QuickCaptureUnknownDomainItem, QuickCaptureUnmatchedMentionItem,
+    StudentCoverageEntry, StudentPeekDetail, StudentPeekInput, StudentPeekQuote,
+    TriageObservationDraft, UnsortedNote, UnsortedNoteSource, UpdateObservationInput,
+    UpdateUnsortedNoteInput,
 };
 pub use reports::{
     ClassReportCycles, CollationGroup, CollationGroupType, CreateCollationGroupInput,

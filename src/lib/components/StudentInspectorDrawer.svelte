@@ -8,6 +8,7 @@
     Trash2,
     X,
   } from 'lucide-svelte';
+  import { hasBlockingModalOpen } from '$lib/commands/shortcuts';
   import { useClassroomStore } from '$lib/context/appContext';
   import type { Student } from '$lib/types';
   import { CLASSROOM_COLORS, parseAliasesInput } from '$lib/types/classroomCatalog';
@@ -100,9 +101,11 @@
       return;
     }
 
+    const targetStudentId = student.id;
+    const generation = classroom.getVaultGeneration();
     const trimmedPronouns = pronouns.trim();
     const updated = await classroom.updateStudent({
-      id: student.id,
+      id: targetStudentId,
       fullName: trimmedFull,
       shortName: trimmedShort,
       aliases: parseAliasesInput(aliasesText),
@@ -110,6 +113,9 @@
       clearPronouns: trimmedPronouns.length === 0,
       avatarColor,
     });
+    if (student.id !== targetStudentId || classroom.getVaultGeneration() !== generation) {
+      return;
+    }
 
     if (updated) {
       isDirty = false;
@@ -122,7 +128,12 @@
 
   async function handleUploadAvatar() {
     saveError = null;
-    const updated = await classroom.pickAndUploadStudentAvatar(student.id);
+    const targetStudentId = student.id;
+    const generation = classroom.getVaultGeneration();
+    const updated = await classroom.pickAndUploadStudentAvatar(targetStudentId);
+    if (student.id !== targetStudentId || classroom.getVaultGeneration() !== generation) {
+      return;
+    }
     if (!updated && classroom.errorMessage) {
       saveError = classroom.errorMessage;
       classroom.clearError();
@@ -131,7 +142,12 @@
 
   async function handleClearAvatar() {
     saveError = null;
-    const updated = await classroom.clearStudentAvatar(student.id);
+    const targetStudentId = student.id;
+    const generation = classroom.getVaultGeneration();
+    const updated = await classroom.clearStudentAvatar(targetStudentId);
+    if (student.id !== targetStudentId || classroom.getVaultGeneration() !== generation) {
+      return;
+    }
     if (!updated && classroom.errorMessage) {
       saveError = classroom.errorMessage;
       classroom.clearError();
@@ -140,7 +156,12 @@
 
   async function handleToggleActive() {
     saveError = null;
-    const updated = await classroom.setStudentActive(student.id, !student.active);
+    const targetStudentId = student.id;
+    const generation = classroom.getVaultGeneration();
+    const updated = await classroom.setStudentActive(targetStudentId, !student.active);
+    if (student.id !== targetStudentId || classroom.getVaultGeneration() !== generation) {
+      return;
+    }
     if (!updated && classroom.errorMessage) {
       saveError = classroom.errorMessage;
       classroom.clearError();
@@ -148,11 +169,16 @@
   }
 
   async function handleConfirmPermanentDelete() {
-    const deleted = await classroom.deleteStudent(student.id);
+    const targetStudentId = student.id;
+    const generation = classroom.getVaultGeneration();
+    const deleted = await classroom.deleteStudent(targetStudentId);
+    if (classroom.getVaultGeneration() !== generation) {
+      return;
+    }
     if (deleted) {
       deleteConfirmOpen = false;
       onClose();
-    } else if (classroom.errorMessage) {
+    } else if (student.id === targetStudentId && classroom.errorMessage) {
       saveError = classroom.errorMessage;
       classroom.clearError();
       deleteConfirmOpen = false;
@@ -160,13 +186,16 @@
   }
 
   function handleWindowKeydown(event: KeyboardEvent) {
-    if (event.key !== 'Escape') {
+    if (event.key !== 'Escape' || event.defaultPrevented) {
       return;
     }
     if (deleteConfirmOpen) {
       event.preventDefault();
       event.stopPropagation();
       deleteConfirmOpen = false;
+      return;
+    }
+    if (hasBlockingModalOpen()) {
       return;
     }
     event.preventDefault();

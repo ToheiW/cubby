@@ -142,9 +142,11 @@ struct ClassStoreTests {
         #expect(store.coverageRadar[2].observationCount == 2)
 
         // Tap chip prefills @Name
-        await store.prefillForStudent(leo.shortName)
+        await store.prefillForStudent(leo.mentionLabel)
         #expect(store.draftText == "@Leo ")
-        #expect(store.composerFocusRequestID > 0)
+        #expect(store.pendingComposerFocus)
+        #expect(store.consumePendingComposerFocus())
+        #expect(!store.pendingComposerFocus)
     }
 
     @Test("Rust-backed quick capture handles autocomplete, inline disambiguation, flags, edit, and delete")
@@ -425,6 +427,51 @@ struct ClassStoreTests {
         #expect(!classStore.hasNoClasses)
         #expect(classStore.selectedClass?.id == created.id)
         #expect(classStore.unsortedBadgeCount == 1)
+    }
+
+    @Test("Synchronous setDraftText, alias-colliding disambiguation, and refreshRevision tracking")
+    func synchronousDraftTextAndAliasCollisionDisambiguation() async throws {
+        let tempDir = try OperateTestTempDir(prefix: "cubby-class-review-fixes")
+        defer { tempDir.cleanup() }
+
+        let client = try await CubbyClient.openOrCreate(at: tempDir.url)
+        let cls = try await client.createClass(
+            CreateMobileClassInput(
+                name: "K2 Bears",
+                academicYear: "2025-2026",
+                coverageRadarTarget: 3,
+                initialStudentNames: ["Leo Anderson", "Leonard Brooks"]
+            )
+        )
+        // Give Leonard Brooks the alias "Leo" so "@Leo" collides with Leo Anderson's short_name
+        try executeSQLite(
+            vaultURL: tempDir.url,
+            sql: "UPDATE students SET short_name = 'Lenny', aliases_json = '[\"Leo\"]' WHERE full_name = 'Leonard Brooks';"
+        )
+
+        let store = ClassStore(client: client, todayOverride: "2026-04-20")
+        let revBefore = store.refreshRevision
+        await store.load()
+        #expect(store.refreshRevision > revBefore)
+
+        // Finding 1: setDraftText updates draftText synchronously before async parse finishes
+        store.setDraftText("@Leo shared paint #UnknownDomain")
+        #expect(store.draftText == "@Leo shared paint #UnknownDomain")
+
+        // Wait for async parse via updateDraftText
+        await store.updateDraftText("@Leo shared paint #UnknownDomain")
+        #expect(store.hasBlockingAmbiguities)
+        #expect(store.parseResult?.unmatchedDomainNames == ["UnknownDomain"])
+
+        let leoA = try #require(store.students.first(where: { $0.fullName == "Leo Anderson" }))
+        #expect(leoA.mentionLabel == "Leo Anderson")
+
+        let mention = try #require(store.parseResult?.ambiguousMentions.first)
+        let candidate = try #require(mention.candidates.first(where: { $0.studentId == leoA.id }))
+        await store.resolveAmbiguousMention(mention, candidate: candidate)
+        #expect(store.draftText == "@\"Leo Anderson\" shared paint #UnknownDomain")
+        #expect(!store.hasBlockingAmbiguities)
+        #expect(cls.id == store.selectedClass?.id)
     }
 }
 

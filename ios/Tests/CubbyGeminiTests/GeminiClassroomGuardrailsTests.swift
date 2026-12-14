@@ -14,7 +14,7 @@ struct GeminiClassroomGuardrailsTests {
         let instructions = GeminiMCPHost.augmentedSystemInstruction(from: workspace.client)
 
         let expectedLabels: [String: String] = [
-            "get_classroom_roster": "Read Classroom Roster",
+            "get_classroom_roster": "Read Class Roster",
             "get_coverage_radar": "Checked Coverage Radar",
             "list_observations": "Read Observations",
             "list_unsorted_notes": "Checked Unsorted Notes",
