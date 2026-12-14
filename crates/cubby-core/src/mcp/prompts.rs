@@ -9,6 +9,8 @@ pub const TRIAGE_INBOX_PROMPT: &str = "triage-inbox";
 pub const SAVE_TO_VAULT_PROMPT: &str = "save-to-vault";
 pub const PLAN_WEEK_PROMPT: &str = "plan-week";
 pub const PRINT_BATCH_PROMPT: &str = "print-batch";
+pub const TRIAGE_UNSORTED_NOTES_PROMPT: &str = "triage-unsorted-notes";
+pub const DRAFT_MONTHLY_REPORT_PROMPT: &str = "draft-monthly-report";
 
 pub fn list_prompts() -> Vec<PromptDefinition> {
     vec![
@@ -57,6 +59,41 @@ pub fn list_prompts() -> Vec<PromptDefinition> {
                 description: "Optional description of what to print (e.g. a date like '2026-12-10', 'this week', an Asset title/ID, or local file paths).".to_string(),
                 required: false,
             }],
+        },
+        PromptDefinition {
+            name: TRIAGE_UNSORTED_NOTES_PROMPT.to_string(),
+            description: "Triage waiting Classroom Unsorted Notes into structured Observations: inspect the Class roster and Learning Domains first, split multi-child notes atomically with triage_unsorted_note without guessing ambiguous Student names, and ask for explicit confirmation before calling dismiss_unsorted_note.".to_string(),
+            arguments: vec![
+                PromptArgument {
+                    name: "class_id".to_string(),
+                    description: "Optional Class ID to triage (defaults to the active Class)."
+                        .to_string(),
+                    required: false,
+                },
+                PromptArgument {
+                    name: "focus".to_string(),
+                    description: "Optional subset or topic of Unsorted Notes to focus on."
+                        .to_string(),
+                    required: false,
+                },
+            ],
+        },
+        PromptDefinition {
+            name: DRAFT_MONTHLY_REPORT_PROMPT.to_string(),
+            description: "Draft a Student's Monthly Report narrative from collated Classroom Observations: read get_monthly_report, organize prose under the Class's Report Sections, avoid reusing Quotes already cited in earlier Monthly Reports, optionally maintain Collation Groups while respecting teacher unfold overrides, and never overwrite teacher_edited drafts without explicit confirmation.".to_string(),
+            arguments: vec![
+                PromptArgument {
+                    name: "report_id".to_string(),
+                    description: "Optional Monthly Report ID to draft.".to_string(),
+                    required: false,
+                },
+                PromptArgument {
+                    name: "student_name".to_string(),
+                    description: "Optional Student name when report_id is not yet known."
+                        .to_string(),
+                    required: false,
+                },
+            ],
         },
     ]
 }
@@ -224,6 +261,78 @@ pub fn get_prompt(
                 }],
             })
         }
+        TRIAGE_UNSORTED_NOTES_PROMPT => {
+            let class_id = optional_string_arg(&arguments, "class_id")?;
+            let focus = optional_string_arg(&arguments, "focus")?;
+
+            let mut context_lines = String::new();
+            if let Some(cid) = class_id {
+                context_lines.push_str(&format!("\nTarget Class ID: {cid}"));
+            }
+            if let Some(f) = focus {
+                context_lines.push_str(&format!("\nFocus area requested by the teacher: {f}"));
+            }
+            if !context_lines.is_empty() {
+                context_lines.push('\n');
+            }
+
+            let text = format!(
+                "Triage waiting Classroom Unsorted Notes in the Vault \"{vault_name}\" following these exact rules:\n\
+{context_lines}\n\
+1. Read `vault://overview` (or call `get_vault_overview`) and `vault://classroom/roster` (or call `get_classroom_roster`) first to inspect the active Class's Students (short names, full names, aliases, IDs) and Vault Learning Domains.\n\
+2. Call `list_unsorted_notes` to inspect all waiting raw Unsorted Notes.\n\
+3. For each Unsorted Note whose Students and meaning are unambiguous:\n\
+   - Split multi-child or multi-moment brain-dumps into 1..N clean, accurate Observations using `triage_unsorted_note` (which atomically creates the Observations and removes the source Unsorted Note).\n\
+   - Attach only existing Learning Domain IDs from the roster; mark verbatim spoken words with `is_quote: true` and notable developmental breakthroughs with `is_milestone: true`.\n\
+   - Keep whole-Class notes with an empty `student_ids` array rather than attaching random Students.\n\
+4. Never guess ambiguous Student names (e.g. two children sharing a first initial or nickname) or unrecognizable mentions. Leave ambiguous Unsorted Notes untouched and ask the teacher to clarify which Student(s) they refer to.\n\
+5. Never call `dismiss_unsorted_note` without asking the teacher for explicit confirmation first. List any duplicate or non-observation scratch notes clearly so the teacher can approve dismissing them.\n\
+6. Finish with a concise summary of: (a) triaged Observations created (grouped by Student/whole-Class), (b) Unsorted Notes left waiting for clarification and why, and (c) suspected duplicates/junk awaiting dismissal confirmation."
+            );
+
+            Ok(GetPromptResult {
+                description: "Workflow prompt for safely triaging Classroom Unsorted Notes into structured Observations.".to_string(),
+                messages: vec![PromptMessage {
+                    role: "user".to_string(),
+                    content: PromptContent::Text { text },
+                }],
+            })
+        }
+        DRAFT_MONTHLY_REPORT_PROMPT => {
+            let report_id = optional_string_arg(&arguments, "report_id")?;
+            let student_name = optional_string_arg(&arguments, "student_name")?;
+
+            let mut context_lines = String::new();
+            if let Some(rid) = report_id {
+                context_lines.push_str(&format!("\nTarget Monthly Report ID: {rid}"));
+            }
+            if let Some(name) = student_name {
+                context_lines.push_str(&format!("\nTarget Student: {name}"));
+            }
+            if !context_lines.is_empty() {
+                context_lines.push('\n');
+            }
+
+            let text = format!(
+                "Draft a Classroom Monthly Report in the Vault \"{vault_name}\" following these exact rules:\n\
+{context_lines}\n\
+1. Read `vault://overview` and `vault://classroom/roster` (or call `get_classroom_roster`) and, if `report_id` was not supplied, call `list_monthly_reports` to locate the target Student's Monthly Report.\n\
+2. Call `get_monthly_report` with the report's `id` to inspect its reporting window (`periodStart`..`periodEnd`), status, existing `draftText`, `teacherEdited` flag, ordered Class Report Sections with their mapped Observations, `unmappedObservations`, `collationGroups`, `unfoldedObservationIds`, and `priorReportCitedQuoteIds`.\n\
+3. If `teacherEdited` is `true`, STOP before saving any replacement draft: show your suggested edits to the teacher and NEVER call `save_monthly_report_draft` with `overwrite_teacher_edited: true` until the teacher explicitly confirms replacing their manually edited wording.\n\
+4. Organize the narrative prose under `### <Section Name>` Markdown headings matching the Class's ordered Report Sections, weaving in concrete evidence from both section-mapped and relevant `unmappedObservations`.\n\
+5. Never reuse any Quote whose Observation ID appears in `priorReportCitedQuoteIds` (already cited in an earlier Monthly Report). Prefer unused Quotes from the current window.\n\
+6. Optionally organize related Observations into `progression` or `duplicate_cluster` Collation Groups using `upsert_collation_group`, always respecting durable teacher unfold overrides (`unfoldedObservationIds`) unless the teacher explicitly asks to re-group them.\n\
+7. Save the draft with `save_monthly_report_draft` (passing `used_observation_ids` for all cited Observations and Quotes) and summarize the drafted sections, cited Quotes, and any evidence gaps."
+            );
+
+            Ok(GetPromptResult {
+                description: "Workflow prompt for drafting a Student's Monthly Report under Class Report Sections while protecting Quotes and teacher edits.".to_string(),
+                messages: vec![PromptMessage {
+                    role: "user".to_string(),
+                    content: PromptContent::Text { text },
+                }],
+            })
+        }
         _ => Err(JsonRpcError::invalid_params(format!(
             "Unknown prompt: {name}"
         ))),
@@ -287,7 +396,14 @@ mod tests {
 
         assert_eq!(
             names,
-            vec!["triage-inbox", "save-to-vault", "plan-week", "print-batch"]
+            vec![
+                "triage-inbox",
+                "save-to-vault",
+                "plan-week",
+                "print-batch",
+                "triage-unsorted-notes",
+                "draft-monthly-report",
+            ]
         );
         for prompt in prompts {
             assert!(
@@ -623,5 +739,143 @@ mod tests {
             .as_str()
             .expect("guided text");
         assert!(guided_text.contains("Thursday worksheets"));
+    }
+
+    #[test]
+    fn prompts_get_triage_unsorted_notes_guides_safe_splitting_and_confirmation() {
+        let temp = TempDir::new().expect("tempdir");
+        let vault = Vault::create(&temp.path().join("TriageUnsortedPromptVault")).expect("vault");
+
+        let responses = run_mcp(
+            vault,
+            &[
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "prompts/get",
+                    "params": { "name": "triage-unsorted-notes" }
+                }),
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "prompts/get",
+                    "params": {
+                        "name": "triage-unsorted-notes",
+                        "arguments": { "focus": "morning block area notes" }
+                    }
+                }),
+            ],
+        );
+
+        assert!(responses[0].get("error").is_none());
+        let text = responses[0]["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .expect("prompt text");
+        let registered_tools: HashSet<String> =
+            list_tools().into_iter().map(|t| t.name).collect();
+        let registered_resources: HashSet<String> =
+            list_resources().into_iter().map(|r| r.uri).collect();
+
+        for required_tool in [
+            "get_vault_overview",
+            "get_classroom_roster",
+            "list_unsorted_notes",
+            "triage_unsorted_note",
+            "dismiss_unsorted_note",
+        ] {
+            assert!(
+                registered_tools.contains(required_tool),
+                "expected {required_tool} to be registered"
+            );
+            assert!(
+                text.contains(required_tool),
+                "triage-unsorted-notes prompt must reference {required_tool}"
+            );
+        }
+
+        for required_resource in ["vault://overview", "vault://classroom/roster"] {
+            assert!(registered_resources.contains(required_resource));
+            assert!(text.contains(required_resource));
+        }
+
+        assert!(text.contains("ambiguous"));
+        assert!(text.contains("confirmation"));
+
+        let guided_text = responses[1]["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .expect("guided text");
+        assert!(guided_text.contains("morning block area notes"));
+    }
+
+    #[test]
+    fn prompts_get_draft_monthly_report_guides_sections_quotes_and_teacher_edited_guardrail() {
+        let temp = TempDir::new().expect("tempdir");
+        let vault = Vault::create(&temp.path().join("DraftReportPromptVault")).expect("vault");
+
+        let responses = run_mcp(
+            vault,
+            &[
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "prompts/get",
+                    "params": { "name": "draft-monthly-report" }
+                }),
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "prompts/get",
+                    "params": {
+                        "name": "draft-monthly-report",
+                        "arguments": {
+                            "report_id": "rep-123",
+                            "student_name": "Mia Chen"
+                        }
+                    }
+                }),
+            ],
+        );
+
+        assert!(responses[0].get("error").is_none());
+        let text = responses[0]["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .expect("prompt text");
+        let registered_tools: HashSet<String> =
+            list_tools().into_iter().map(|t| t.name).collect();
+        let registered_resources: HashSet<String> =
+            list_resources().into_iter().map(|r| r.uri).collect();
+
+        for required_tool in [
+            "get_classroom_roster",
+            "list_monthly_reports",
+            "get_monthly_report",
+            "upsert_collation_group",
+            "save_monthly_report_draft",
+        ] {
+            assert!(
+                registered_tools.contains(required_tool),
+                "expected {required_tool} to be registered"
+            );
+            assert!(
+                text.contains(required_tool),
+                "draft-monthly-report prompt must reference {required_tool}"
+            );
+        }
+
+        for required_resource in ["vault://overview", "vault://classroom/roster"] {
+            assert!(registered_resources.contains(required_resource));
+            assert!(text.contains(required_resource));
+        }
+
+        assert!(text.contains("Report Sections"));
+        assert!(text.contains("priorReportCitedQuoteIds"));
+        assert!(text.contains("teacherEdited"));
+        assert!(text.contains("overwrite_teacher_edited"));
+
+        let guided_text = responses[1]["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .expect("guided text");
+        assert!(guided_text.contains("rep-123"));
+        assert!(guided_text.contains("Mia Chen"));
     }
 }
