@@ -210,9 +210,11 @@ struct AudioQuickLookAndCrossTabTests {
         await libraryStore.load()
         let oldTheme = try #require(libraryStore.themes.first(where: { $0.name == "Old Theme" }))
 
+        let prepStore = try #require(env.prepStore)
         libraryStore.selectedThemeId = oldTheme.id
         await libraryStore.updateSearchQuery("Old")
-        timetableStore.isPrepSheetPresented = true
+        prepStore.selectedFilter = .weekday(3)
+        prepStore.hideReady = true
         calendarStore.selectedDateISO = "2026-04-22"
 
         // Start a concurrent refresh, then immediately trigger Vault reset.
@@ -226,7 +228,8 @@ struct AudioQuickLookAndCrossTabTests {
         #expect(libraryStore.searchQuery.isEmpty)
         #expect(libraryStore.searchView == nil)
         #expect(libraryStore.themes.isEmpty)
-        #expect(!timetableStore.isPrepSheetPresented)
+        #expect(prepStore.selectedFilter == .all)
+        #expect(!prepStore.hideReady)
         #expect(calendarStore.selectedDateISO == nil)
         #expect(
             reopenedClient.vaultURL.resolvingSymlinksInPath().path

@@ -29,6 +29,7 @@ public typealias MobileMorningProp = CubbyCoreFFI.MobileMorningProp
 public typealias MobileOversizedInboxWarning = CubbyCoreFFI.MobileOversizedInboxWarning
 public typealias MobilePairResult = CubbyCoreFFI.MobilePairResult
 public typealias MobilePrepChecklistItem = CubbyCoreFFI.MobilePrepChecklistItem
+public typealias MobilePrepChecklistPlacement = CubbyCoreFFI.MobilePrepChecklistPlacement
 public typealias MobilePrepStepState = CubbyCoreFFI.MobilePrepStepState
 public typealias MobilePropItem = CubbyCoreFFI.MobilePropItem
 public typealias MobileSearchAssetGroupHit = CubbyCoreFFI.MobileSearchAssetGroupHit

@@ -8,9 +8,10 @@ import UIKit
 import AppKit
 #endif
 
-/// Primary navigation tabs for the 4-tab Cubby iOS Operate UI (`ADR-0016`, Ticket 10).
+/// Primary navigation tabs for the 5-tab Cubby iOS Operate UI (`ADR-0016`).
 public nonisolated enum CubbyTab: String, CaseIterable, Identifiable, Hashable, Sendable {
     case timetable
+    case prep
     case gemini
     case library
     case calendar
@@ -20,6 +21,7 @@ public nonisolated enum CubbyTab: String, CaseIterable, Identifiable, Hashable, 
     public var title: String {
         switch self {
         case .timetable: "Timetable"
+        case .prep: "Prep"
         case .gemini: "Gemini"
         case .library: "Library"
         case .calendar: "Calendar"
@@ -29,6 +31,7 @@ public nonisolated enum CubbyTab: String, CaseIterable, Identifiable, Hashable, 
     public var systemImage: String {
         switch self {
         case .timetable: "calendar.day.timeline.left"
+        case .prep: "checklist"
         case .gemini: "sparkles"
         case .library: "books.vertical"
         case .calendar: "calendar"
@@ -343,6 +346,52 @@ public nonisolated enum CubbyISODate: Sendable {
         let newYear = Int32(floor(Double(totalMonths) / 12.0))
         let newMonthZeroBased = ((totalMonths % 12) + 12) % 12
         return (newYear, UInt32(newMonthZeroBased + 1))
+    }
+
+    public static func shiftDays(_ isoDate: String, by days: Int) -> String {
+        guard let base = date(from: isoDate) else { return isoDate }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        guard let shifted = calendar.date(byAdding: .day, value: days, to: base) else {
+            return isoDate
+        }
+        let components = calendar.dateComponents([.year, .month, .day], from: shifted)
+        return format(
+            year: components.year ?? 2026,
+            month: components.month ?? 1,
+            day: components.day ?? 1
+        )
+    }
+
+    public static func mondayOfWeek(containing isoDate: String) -> String {
+        guard let parsed = parse(isoDate) else { return isoDate }
+        let weekday = isoWeekday(year: parsed.year, month: parsed.month, day: parsed.day)
+        return shiftDays(isoDate, by: -(weekday - 1))
+    }
+
+    public static func fullWeekdayLabel(for weekday: UInt8) -> String {
+        switch weekday {
+        case 1: "Monday"
+        case 2: "Tuesday"
+        case 3: "Wednesday"
+        case 4: "Thursday"
+        case 5: "Friday"
+        case 6: "Saturday"
+        case 7: "Sunday"
+        default: ""
+        }
+    }
+
+    public static func weekdayRangeLabel(weekStartISO: String) -> String {
+        let fridayISO = shiftDays(weekStartISO, by: 4)
+        guard let start = parse(weekStartISO), let end = parse(fridayISO) else {
+            return weekStartISO
+        }
+        let startReadable = readableDateLabel(from: weekStartISO)
+        if start.month == end.month {
+            return "\(startReadable) – \(end.day)"
+        }
+        return "\(startReadable) – \(readableDateLabel(from: fridayISO))"
     }
 
     public static func formatByteCount(_ bytes: Int64) -> String {

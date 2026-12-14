@@ -40,6 +40,7 @@ public final class CubbyAppEnvironment {
     public private(set) var syncStore: SyncStore?
     public private(set) var geminiStore: GeminiStore?
     public private(set) var timetableStore: TimetableStore?
+    public private(set) var prepStore: PrepStore?
     public private(set) var libraryStore: LibraryStore?
     public private(set) var calendarStore: CalendarStore?
 
@@ -348,6 +349,10 @@ public final class CubbyAppEnvironment {
                     await timetable.refresh()
                 }
                 if self.isResettingVault || self.client == nil || Task.isCancelled { break }
+                if let prep = self.prepStore {
+                    await prep.refresh()
+                }
+                if self.isResettingVault || self.client == nil || Task.isCancelled { break }
                 if let library = self.libraryStore {
                     await library.refresh()
                 }
@@ -642,6 +647,14 @@ public final class CubbyAppEnvironment {
         }
         timetableStore = timetable
 
+        let prep = PrepStore(
+            client: activeClient,
+            defaultTodayOverride: todayOverride
+        ) { [weak self] in
+            self?.scheduleLiveRefresh()
+        }
+        prepStore = prep
+
         let library = LibraryStore(
             client: activeClient,
             defaultTodayOverride: todayOverride
@@ -664,6 +677,7 @@ public final class CubbyAppEnvironment {
     private func rebindStoresAfterVaultReset(with freshClient: CubbyClient) {
         syncStore?.attachClient(freshClient)
         timetableStore?.attachClient(freshClient)
+        prepStore?.attachClient(freshClient)
         libraryStore?.attachClient(freshClient)
         calendarStore?.attachClient(freshClient)
         geminiStore = makeGeminiStore(with: freshClient)

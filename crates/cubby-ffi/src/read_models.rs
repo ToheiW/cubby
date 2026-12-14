@@ -17,7 +17,8 @@ use crate::models::{
     MobileAssetGroupSummary, MobileAssetSummary, MobileCalendarDayMarker,
     MobileCalendarEvent, MobileCalendarTodo, MobileDayReadiness, MobileInboxItem,
     MobileLessonSummary, MobileMorningProp, MobileOversizedInboxWarning, MobilePrepChecklistItem,
-    MobilePrepStepState, MobilePropItem, MobileSearchAssetGroupHit, MobileSearchAssetHit,
+    MobilePrepChecklistPlacement, MobilePrepStepState, MobilePropItem, MobileSearchAssetGroupHit,
+    MobileSearchAssetHit,
     MobileSearchCalendarEventHit, MobileSearchInboxHit, MobileSearchLessonHit, MobileSearchTagHit,
     MobileSearchThemeHit, MobileSearchTimetableWeekHit, MobileSearchTodoHit, MobileSyncPeerInfo,
     MobileTag, MobileTheme, MobileTimetableDay, MobileTimetableItemKind,
@@ -614,6 +615,20 @@ pub fn build_prep_checklist_view(
                     source_titles.push(p.source_title.clone());
                 }
             }
+            let placements = item
+                .placements
+                .into_iter()
+                .map(|p| MobilePrepChecklistPlacement {
+                    placement_id: p.placement_id,
+                    weekday: p.weekday,
+                    day_name: p.day_name,
+                    time_label: p.time_label,
+                    slot_label: p.slot_label,
+                    source_kind: p.source_kind.into(),
+                    source_id: p.source_id,
+                    source_title: p.source_title,
+                })
+                .collect();
             MobilePrepChecklistItem {
                 asset_id: item.asset_id,
                 title: item.title,
@@ -643,6 +658,7 @@ pub fn build_prep_checklist_view(
                 scheduled_weekdays: item.scheduled_weekdays,
                 in_unscheduled_tray: item.in_unscheduled_tray,
                 source_titles,
+                placements,
             }
         })
         .collect();

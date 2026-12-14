@@ -185,6 +185,12 @@ async fn coarse_read_models_cover_today_weekend_day_off_prep_calendar_search_and
     assert_eq!(prep_before.items[0].asset_id, pdf_id);
     assert!(!prep_before.items[0].is_ready);
     assert!(prep_before.items[0].local_file_path.is_some());
+    assert_eq!(prep_before.items[0].placements.len(), 1);
+    assert_eq!(prep_before.items[0].placements[0].weekday, Some(1));
+    assert_eq!(
+        prep_before.items[0].placements[0].source_title,
+        "Raindrop Rhythm 雨滴节奏"
+    );
 
     let prep_after = engine
         .toggle_prep_step(

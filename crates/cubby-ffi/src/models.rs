@@ -315,6 +315,18 @@ pub struct MobilePrepStepState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MobilePrepChecklistPlacement {
+    pub placement_id: String,
+    pub weekday: Option<u8>,
+    pub day_name: Option<String>,
+    pub time_label: Option<String>,
+    pub slot_label: Option<String>,
+    pub source_kind: MobileTimetableItemKind,
+    pub source_id: String,
+    pub source_title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct MobilePrepChecklistItem {
     pub asset_id: String,
     pub title: String,
@@ -333,6 +345,7 @@ pub struct MobilePrepChecklistItem {
     pub scheduled_weekdays: Vec<u8>,
     pub in_unscheduled_tray: bool,
     pub source_titles: Vec<String>,
+    pub placements: Vec<MobilePrepChecklistPlacement>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

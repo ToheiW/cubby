@@ -22,32 +22,24 @@ nonisolated final class CubbyAppSmokeUITests: XCTestCase {
 
         // 1. Default launch tab is Timetable (Today view).
         let tabBar = app.tabBars.firstMatch
-        XCTAssertTrue(tabBar.waitForExistence(timeout: 10), "Expected 4-tab bar after Vault boot")
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 10), "Expected 5-tab bar after Vault boot")
 
         let timetableTab = tabBar.buttons["Timetable"]
+        let prepTab = tabBar.buttons["Prep"]
         let geminiTab = tabBar.buttons["Gemini"]
         let libraryTab = tabBar.buttons["Library"]
         let calendarTab = tabBar.buttons["Calendar"]
 
         XCTAssertTrue(timetableTab.exists)
+        XCTAssertTrue(prepTab.exists)
         XCTAssertTrue(geminiTab.exists)
         XCTAssertTrue(libraryTab.exists)
         XCTAssertTrue(calendarTab.exists)
         XCTAssertTrue(app.navigationBars["Timetable"].waitForExistence(timeout: 5))
 
-        // 2. Open & dismiss Prep Checklist detent sheet.
-        let prepPill = app.buttons["cubby.timetable.prepPill"]
-        XCTAssertTrue(prepPill.waitForExistence(timeout: 5), "Expected Prep Checklist pill on Timetable")
-        prepPill.tap()
-
-        XCTAssertTrue(app.navigationBars["Prep Checklist"].waitForExistence(timeout: 5))
-        let prepDone = app.buttons["cubby.prepSheet.done"]
-        if prepDone.exists {
-            prepDone.tap()
-        } else {
-            app.buttons["Done"].firstMatch.tap()
-        }
-        XCTAssertTrue(app.navigationBars["Timetable"].waitForExistence(timeout: 5))
+        // 2. Switch to dedicated Prep tab.
+        prepTab.tap()
+        XCTAssertTrue(app.navigationBars["Prep"].waitForExistence(timeout: 5))
 
         // 3. Switch to Gemini tab.
         geminiTab.tap()

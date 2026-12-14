@@ -249,34 +249,43 @@ struct TimetableAndLessonDetailTests {
         )
 
         var mutationCallbacks = 0
-        let store = TimetableStore(
+        let prepStore = PrepStore(
             client: client,
             defaultTodayOverride: "2026-04-20",
             onVaultDidMutate: { mutationCallbacks += 1 }
         )
-        await store.load()
-        await store.openPrepChecklist()
+        await prepStore.load()
 
-        let initialItem = try #require(store.prepChecklist?.items.first(where: { $0.assetId == pdf.id }))
+        let initialItem = try #require(prepStore.checklist?.items.first(where: { $0.assetId == pdf.id }))
         #expect(initialItem.remainingStepCount == 3)
         #expect(!initialItem.alreadyMade)
+        #expect(!initialItem.placements.isEmpty)
+        #expect(prepStore.remainingBadgeCount == 3)
+        #expect(prepStore.sections.count == 1)
+        #expect(prepStore.sections[0].filter == .weekday(1))
+        #expect(prepStore.sections[0].rows.first?.sourceTitle == "Weather Wheel")
+        #expect(prepStore.sections[0].rows.first?.slotTimePrefix == "09:00 · Craft")
 
         // Check off Print step -> persists through real CubbyClient.
-        await store.togglePrepStep(assetId: pdf.id, step: "print")
-        let afterPrint = try #require(store.prepChecklist?.items.first(where: { $0.assetId == pdf.id }))
+        await prepStore.togglePrepStep(assetId: pdf.id, step: "print")
+        let afterPrint = try #require(prepStore.checklist?.items.first(where: { $0.assetId == pdf.id }))
         #expect(afterPrint.remainingStepCount == 2)
         #expect(afterPrint.steps.first(where: { $0.step == "print" })?.isCompleted == true)
+        #expect(prepStore.remainingBadgeCount == 2)
 
-        // Toggle Already Made -> satisfies all remaining steps!
-        await store.setAssetAlreadyMade(assetId: pdf.id, alreadyMade: true)
+        // Toggle Already Made -> satisfies all remaining steps and hides when hideReady is enabled!
+        await prepStore.setAssetAlreadyMade(assetId: pdf.id, alreadyMade: true)
         let afterAlreadyMade = try #require(
-            store.prepChecklist?.items.first(where: { $0.assetId == pdf.id })
+            prepStore.checklist?.items.first(where: { $0.assetId == pdf.id })
         )
         #expect(afterAlreadyMade.alreadyMade)
         #expect(afterAlreadyMade.isReady)
         #expect(afterAlreadyMade.remainingStepCount == 0)
-        #expect(store.todayView?.prepRemainingCount == 0)
+        #expect(prepStore.remainingBadgeCount == 0)
         #expect(mutationCallbacks == 2)
+
+        prepStore.hideReady = true
+        #expect(prepStore.sections.isEmpty)
 
         // Re-read fresh from Rust Vault to verify durable persistence.
         let persistedAsset = try await client.assetDetail(assetId: pdf.id)

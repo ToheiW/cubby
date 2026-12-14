@@ -152,7 +152,7 @@ public struct CubbyRootView: View {
         }
     }
 
-    // MARK: - 4-Tab Operate UI
+    // MARK: - 5-Tab Operate UI
 
     private var operateTabShell: some View {
         TabView(selection: $environment.selectedTab) {
@@ -161,6 +161,13 @@ public struct CubbyRootView: View {
                     Label(CubbyTab.timetable.title, systemImage: CubbyTab.timetable.systemImage)
                 }
                 .tag(CubbyTab.timetable)
+
+            prepTab
+                .tabItem {
+                    Label(CubbyTab.prep.title, systemImage: CubbyTab.prep.systemImage)
+                }
+                .badge(environment.prepStore?.remainingBadgeCount ?? 0)
+                .tag(CubbyTab.prep)
 
             geminiTab
                 .tabItem {
@@ -205,6 +212,22 @@ public struct CubbyRootView: View {
             Group {
                 if let timetableStore = environment.timetableStore {
                     TimetableTabView(store: timetableStore, environment: environment)
+                } else {
+                    ProgressView()
+                }
+            }
+            .toolbar {
+                trailingSyncAndSettingsToolbar
+            }
+        }
+        .audioMiniPlayer(environment.audioPlayerStore)
+    }
+
+    private var prepTab: some View {
+        NavigationStack {
+            Group {
+                if let prepStore = environment.prepStore {
+                    PrepTabView(store: prepStore, environment: environment)
                 } else {
                     ProgressView()
                 }
