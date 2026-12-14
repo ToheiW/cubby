@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { ArchiveRestore, BookOpenText, Plus, SlidersHorizontal } from 'lucide-svelte';
+  import { ArchiveRestore, Plus } from 'lucide-svelte';
   import { useClassroomStore } from '$lib/context/appContext';
   import ClassroomDailyLogView from './ClassroomDailyLogView.svelte';
   import ClassroomHeader from './ClassroomHeader.svelte';
+  import ClassroomReportStudioView from './ClassroomReportStudioView.svelte';
   import ClassroomSetupCard from './ClassroomSetupCard.svelte';
   import ClassroomStudentsView from './ClassroomStudentsView.svelte';
   import ManageClassModal from './ManageClassModal.svelte';
@@ -98,35 +99,7 @@
       {#if classroom.activeTab === 'students'}
         <ClassroomStudentsView />
       {:else if classroom.activeTab === 'reports'}
-        <!-- Lightweight placeholder until Ticket 04 (Report Studio) lands -->
-        <div
-          data-testid="classroom-reports-placeholder"
-          class="flex flex-1 items-center justify-center p-6"
-        >
-          <div class="max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xs">
-            <div
-              class="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600"
-            >
-              <BookOpenText class="h-5 w-5" aria-hidden="true" />
-            </div>
-            <h2 class="mt-3 text-base font-semibold text-slate-900">Report Studio</h2>
-            <p class="mt-1 text-sm text-slate-600">
-              {classroom.reportSections.length} Report
-              {classroom.reportSections.length === 1 ? 'Section' : 'Sections'} configured for this
-              Class. Monthly narrative drafting arrives next.
-            </p>
-            <div class="mt-4 flex justify-center">
-              <button
-                type="button"
-                onclick={() => classroom.openManageClass('reportSections')}
-                class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
-              >
-                <SlidersHorizontal class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                <span>Configure Sections</span>
-              </button>
-            </div>
-          </div>
-        </div>
+        <ClassroomReportStudioView />
       {:else}
         <ClassroomDailyLogView />
       {/if}

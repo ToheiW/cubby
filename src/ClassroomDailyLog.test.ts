@@ -134,7 +134,7 @@ describe('Classroom Daily Log, Triple-Entry Quick Capture, Coverage Radar & Stud
 
     await fireEvent.keyDown(window, { key: 'g' });
     await fireEvent.keyDown(window, { key: 'r' });
-    await screen.findByTestId('classroom-reports-placeholder');
+    await screen.findByTestId('classroom-report-studio-view');
 
     await fireEvent.keyDown(window, { key: 'g' });
     await fireEvent.keyDown(window, { key: 'l' });
@@ -365,6 +365,6 @@ describe('Classroom Daily Log, Triple-Entry Quick Capture, Coverage Radar & Stud
 
     // "Open Monthly Report →" switches cleanly to Reports tab
     await user.click(within(peek).getByTestId('student-peek-open-report-button'));
-    await screen.findByTestId('classroom-reports-placeholder');
+    await screen.findByTestId('classroom-report-studio-view');
   });
 });

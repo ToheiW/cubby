@@ -192,6 +192,12 @@ impl VaultSession {
             VaultQuery::ListUnsortedNotes { class_id } => self
                 .with_vault(|vault| vault.list_unsorted_notes(&class_id))
                 .map(|data| VaultQueryReply::ListUnsortedNotes { data }),
+            VaultQuery::ListReportCycles { class_id } => self
+                .with_vault(|vault| vault.list_class_report_cycles(&class_id))
+                .map(|data| VaultQueryReply::ListReportCycles { data }),
+            VaultQuery::GetMonthlyReportDetail { report_id } => self
+                .with_vault(|vault| vault.get_monthly_report_detail(&report_id))
+                .map(|data| VaultQueryReply::GetMonthlyReportDetail { data }),
         }
     }
 
@@ -577,6 +583,41 @@ impl VaultSession {
             VaultMutation::DismissUnsortedNote { note_id } => self
                 .with_vault_mut(|vault| vault.dismiss_unsorted_note(&note_id))
                 .map(|data| VaultMutationReply::DismissUnsortedNote { data }),
+            VaultMutation::StartReportCycle { input } => self
+                .with_vault_mut(|vault| vault.start_report_cycle(input))
+                .map(|data| VaultMutationReply::StartReportCycle { data }),
+            VaultMutation::CreateMonthlyReport { input } => self
+                .with_vault_mut(|vault| vault.create_monthly_report(input))
+                .map(|data| VaultMutationReply::CreateMonthlyReport { data }),
+            VaultMutation::UpdateMonthlyReport { input } => self
+                .with_vault_mut(|vault| vault.update_monthly_report(input))
+                .map(|data| VaultMutationReply::UpdateMonthlyReport { data }),
+            VaultMutation::DeleteMonthlyReport { report_id } => self
+                .with_vault_mut(|vault| vault.delete_monthly_report(&report_id))
+                .map(|data| VaultMutationReply::DeleteMonthlyReport { data }),
+            VaultMutation::CreateCollationGroup { input } => self
+                .with_vault_mut(|vault| vault.create_collation_group(input))
+                .map(|data| VaultMutationReply::CreateCollationGroup { data }),
+            VaultMutation::UpdateCollationGroup { input } => self
+                .with_vault_mut(|vault| vault.update_collation_group(input))
+                .map(|data| VaultMutationReply::UpdateCollationGroup { data }),
+            VaultMutation::DeleteCollationGroup { group_id } => self
+                .with_vault_mut(|vault| vault.delete_collation_group(&group_id))
+                .map(|data| VaultMutationReply::DeleteCollationGroup { data }),
+            VaultMutation::SetCollationObservationOverride {
+                monthly_report_id,
+                observation_id,
+                unfolded,
+            } => self
+                .with_vault_mut(|vault| {
+                    vault.set_collation_observation_override(
+                        &monthly_report_id,
+                        &observation_id,
+                        unfolded,
+                    )?;
+                    vault.list_collation_observation_overrides(&monthly_report_id)
+                })
+                .map(|data| VaultMutationReply::SetCollationObservationOverride { data }),
         }
     }
 
@@ -3803,6 +3844,486 @@ mod tests {
                 observation_id: whole_class_obs.id.clone(),
             }))
             .expect("delete obs");
+    }
+
+    #[test]
+    fn report_studio_cycle_chaining_collation_overrides_and_quote_reuse() {
+        use crate::vault::{
+            CollationGroupType, CreateClassInput, CreateCollationGroupInput,
+            CreateMonthlyReportInput, CreateObservationInput, CreateStudentInput,
+            MonthlyReportStatus, StartReportCycleInput, StudentReportWindowOverride,
+            UpdateCollationGroupInput, UpdateMonthlyReportInput,
+        };
+
+        let dir = TempDir::new().expect("temp dir");
+        let (session, _, _) = open_fresh_vault(&dir, "ReportStudioSessionVault");
+
+        let class = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateClass {
+                input: CreateClassInput {
+                    name: "K2 Bears".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("create class")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateClass { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        // Load seeded starter domains & report sections via ClassroomWorkspace
+        let workspace = match session
+            .execute(VaultRequest::Query(VaultQuery::GetClassroomWorkspace {
+                input: Default::default(),
+            }))
+            .expect("workspace")
+        {
+            VaultReply::Query(VaultQueryReply::GetClassroomWorkspace { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let social_domain = workspace
+            .learning_domains
+            .iter()
+            .find(|d| d.name == "Social")
+            .expect("Social domain")
+            .clone();
+        let motor_domain = workspace
+            .learning_domains
+            .iter()
+            .find(|d| d.name == "Motor")
+            .expect("Motor domain")
+            .clone();
+
+        let maya = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateStudent {
+                input: CreateStudentInput {
+                    class_id: class.id.clone(),
+                    full_name: "Maya Chen".to_string(),
+                    short_name: "Maya".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("create Maya")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateStudent { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let leo = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateStudent {
+                input: CreateStudentInput {
+                    class_id: class.id.clone(),
+                    full_name: "Leo Park".to_string(),
+                    short_name: "Leo".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("create Leo")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateStudent { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let archived_student = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateStudent {
+                input: CreateStudentInput {
+                    class_id: class.id.clone(),
+                    full_name: "Zoe Inactive".to_string(),
+                    short_name: "Zoe".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("create Zoe")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateStudent { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::SetStudentActive {
+                student_id: archived_student.id.clone(),
+                active: false,
+            }))
+            .expect("archive Zoe");
+
+        // Observations for Maya across Sep & Oct:
+        // - prev_quote on Sep 20 (will be cited in September report, then also included if Oct window is widened)
+        // - oct_social_1 & oct_social_2 in Social domain
+        // - oct_motor_quote in Motor domain (unused quote)
+        // - oct_untagged (no domain -> Unmapped / General)
+        let prev_quote = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateObservation {
+                input: CreateObservationInput {
+                    class_id: class.id.clone(),
+                    raw_text: "\"We can build a bridge together!\"".to_string(),
+                    student_ids: vec![maya.id.clone()],
+                    domain_ids: vec![social_domain.id.clone()],
+                    is_quote: true,
+                    observed_at: Some("2026-09-20T09:15:00Z".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("prev quote")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateObservation { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let oct_social_1 = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateObservation {
+                input: CreateObservationInput {
+                    class_id: class.id.clone(),
+                    raw_text: "Invited a shy classmate to share the sensory bin.".to_string(),
+                    student_ids: vec![maya.id.clone()],
+                    domain_ids: vec![social_domain.id.clone()],
+                    observed_at: Some("2026-10-05T10:00:00Z".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("oct social 1")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateObservation { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let oct_social_2 = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateObservation {
+                input: CreateObservationInput {
+                    class_id: class.id.clone(),
+                    raw_text: "Led turn-taking calmly during block cleanup.".to_string(),
+                    student_ids: vec![maya.id.clone()],
+                    domain_ids: vec![social_domain.id.clone()],
+                    observed_at: Some("2026-10-18T11:30:00Z".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("oct social 2")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateObservation { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let oct_motor_quote = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateObservation {
+                input: CreateObservationInput {
+                    class_id: class.id.clone(),
+                    raw_text: "\"Look, I cut all the way around the star!\"".to_string(),
+                    student_ids: vec![maya.id.clone()],
+                    domain_ids: vec![motor_domain.id.clone()],
+                    is_quote: true,
+                    observed_at: Some("2026-10-22T14:00:00Z".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("oct motor quote")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateObservation { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let oct_untagged = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateObservation {
+                input: CreateObservationInput {
+                    class_id: class.id.clone(),
+                    raw_text: "Arrived smiling and greeted every teacher at drop-off.".to_string(),
+                    student_ids: vec![maya.id.clone()],
+                    domain_ids: vec![],
+                    observed_at: Some("2026-10-24T08:30:00Z".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("oct untagged")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateObservation { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        // 1. Seed a prior September Monthly Report for Maya ONLY (period_end = 2026-09-29),
+        //    citing prev_quote. Leo has no prior report.
+        let sep_maya = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateMonthlyReport {
+                input: CreateMonthlyReportInput {
+                    class_id: class.id.clone(),
+                    student_id: maya.id.clone(),
+                    period_start: "2026-09-01".to_string(),
+                    period_end: "2026-09-29".to_string(),
+                    period_label: Some("September 2026".to_string()),
+                    status: Some(MonthlyReportStatus::Done),
+                    draft_text: Some("### Overview\nStrong September start.".to_string()),
+                    teacher_edited: Some(true),
+                    used_observation_ids: vec![prev_quote.id.clone()],
+                },
+            }))
+            .expect("create sep maya report")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateMonthlyReport { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        // Check suggested starts before October cycle: Maya chains to 2026-09-30, Leo is None.
+        let pre_cycles = match session
+            .execute(VaultRequest::Query(VaultQuery::ListReportCycles {
+                class_id: class.id.clone(),
+            }))
+            .expect("list cycles before oct")
+        {
+            VaultReply::Query(VaultQueryReply::ListReportCycles { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(pre_cycles.cycles.len(), 1);
+        assert_eq!(pre_cycles.suggested_student_starts.len(), 2); // excludes archived Zoe
+        let maya_suggest = pre_cycles
+            .suggested_student_starts
+            .iter()
+            .find(|s| s.student_id == maya.id)
+            .expect("maya suggest");
+        assert_eq!(maya_suggest.last_period_end.as_deref(), Some("2026-09-29"));
+        assert_eq!(
+            maya_suggest.suggested_period_start.as_deref(),
+            Some("2026-09-30")
+        );
+        let leo_suggest = pre_cycles
+            .suggested_student_starts
+            .iter()
+            .find(|s| s.student_id == leo.id)
+            .expect("leo suggest");
+        assert!(leo_suggest.suggested_period_start.is_none());
+
+        // 2. Invalid per-student override rolls back atomically (zero reports created)
+        let bad_cycle = session.execute(VaultRequest::Mutate(VaultMutation::StartReportCycle {
+            input: StartReportCycleInput {
+                class_id: class.id.clone(),
+                period_end: "2026-10-31".to_string(),
+                period_label: Some("October 2026".to_string()),
+                default_first_period_start: Some("2026-10-01".to_string()),
+                student_overrides: vec![StudentReportWindowOverride {
+                    student_id: leo.id.clone(),
+                    period_start: Some("2026-11-05".to_string()),
+                    period_end: None,
+                }],
+            },
+        }));
+        assert!(matches!(bad_cycle, Err(VaultError::Validation(_))));
+        let cycles_after_fail = match session
+            .execute(VaultRequest::Query(VaultQuery::ListReportCycles {
+                class_id: class.id.clone(),
+            }))
+            .expect("cycles after rollback")
+        {
+            VaultReply::Query(VaultQueryReply::ListReportCycles { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(cycles_after_fail.cycles.len(), 1);
+
+        // 3. Start October 2026 report cycle:
+        //    - Maya auto-chains to 2026-09-30..2026-10-31
+        //    - Leo uses override 2026-10-03..2026-10-31 (instead of default 2026-10-01)
+        let oct_result = match session
+            .execute(VaultRequest::Mutate(VaultMutation::StartReportCycle {
+                input: StartReportCycleInput {
+                    class_id: class.id.clone(),
+                    period_end: "2026-10-31".to_string(),
+                    period_label: Some("October 2026".to_string()),
+                    default_first_period_start: Some("2026-10-01".to_string()),
+                    student_overrides: vec![StudentReportWindowOverride {
+                        student_id: leo.id.clone(),
+                        period_start: Some("2026-10-03".to_string()),
+                        period_end: None,
+                    }],
+                },
+            }))
+            .expect("start oct cycle")
+        {
+            VaultReply::Mutate(VaultMutationReply::StartReportCycle { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(oct_result.reports.len(), 2);
+        let oct_maya = oct_result
+            .reports
+            .iter()
+            .find(|r| r.student_id == maya.id)
+            .expect("oct maya")
+            .clone();
+        let oct_leo = oct_result
+            .reports
+            .iter()
+            .find(|r| r.student_id == leo.id)
+            .expect("oct leo")
+            .clone();
+        assert_eq!(oct_maya.period_start, "2026-09-30");
+        assert_eq!(oct_maya.period_end, "2026-10-31");
+        assert_eq!(oct_leo.period_start, "2026-10-03");
+        assert_eq!(oct_leo.period_end, "2026-10-31");
+
+        // ListReportCycles now returns October 2026 first, then September 2026
+        let cycles = match session
+            .execute(VaultRequest::Query(VaultQuery::ListReportCycles {
+                class_id: class.id.clone(),
+            }))
+            .expect("list cycles")
+        {
+            VaultReply::Query(VaultQueryReply::ListReportCycles { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(cycles.cycles.len(), 2);
+        assert_eq!(
+            cycles.cycles[0].period_label.as_deref(),
+            Some("October 2026")
+        );
+        assert_eq!(cycles.cycles[0].todo_count, 2);
+        assert_eq!(cycles.cycles[0].entries[0].student_full_name, "Leo Park");
+        assert_eq!(cycles.cycles[0].entries[1].student_full_name, "Maya Chen");
+
+        // 4. Hydrated MonthlyReportDetail: sections + unmapped + CollationGroup + Unfold + Quote reuse
+        //    Widen Maya's Oct window back to 2026-09-15 so prev_quote also enters the window and gets flagged.
+        let updated_maya = match session
+            .execute(VaultRequest::Mutate(VaultMutation::UpdateMonthlyReport {
+                input: UpdateMonthlyReportInput {
+                    id: oct_maya.id.clone(),
+                    period_start: Some("2026-09-15".to_string()),
+                    draft_text: Some("### Social & Self-Help\nMaya led cleanup calmly.".to_string()),
+                    teacher_edited: Some(true),
+                    status: Some(MonthlyReportStatus::Draft),
+                    used_observation_ids: Some(vec![oct_social_1.id.clone(), oct_motor_quote.id.clone()]),
+                    ..Default::default()
+                },
+            }))
+            .expect("update maya report")
+        {
+            VaultReply::Mutate(VaultMutationReply::UpdateMonthlyReport { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(updated_maya.teacher_edited);
+        assert_eq!(updated_maya.status, MonthlyReportStatus::Draft);
+
+        // Create a Progression group on Social observations + unfold one observation
+        let prog_group = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateCollationGroup {
+                input: CreateCollationGroupInput {
+                    monthly_report_id: oct_maya.id.clone(),
+                    group_type: CollationGroupType::Progression,
+                    summary_text: Some("Growing confidence leading peers.".to_string()),
+                    teacher_edited: Some(true),
+                    observation_ids: vec![oct_social_1.id.clone(), oct_social_2.id.clone()],
+                },
+            }))
+            .expect("create progression")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateCollationGroup { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let prog_group = match session
+            .execute(VaultRequest::Mutate(VaultMutation::UpdateCollationGroup {
+                input: UpdateCollationGroupInput {
+                    id: prog_group.id.clone(),
+                    summary_text: Some("From inviting one peer to leading group cleanup.".to_string()),
+                    teacher_edited: Some(true),
+                    ..Default::default()
+                },
+            }))
+            .expect("update progression")
+        {
+            VaultReply::Mutate(VaultMutationReply::UpdateCollationGroup { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(
+            prog_group.summary_text.as_deref(),
+            Some("From inviting one peer to leading group cleanup.")
+        );
+
+        let overrides = match session
+            .execute(VaultRequest::Mutate(
+                VaultMutation::SetCollationObservationOverride {
+                    monthly_report_id: oct_maya.id.clone(),
+                    observation_id: oct_social_2.id.clone(),
+                    unfolded: true,
+                },
+            ))
+            .expect("set unfold override")
+        {
+            VaultReply::Mutate(VaultMutationReply::SetCollationObservationOverride { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(overrides, vec![oct_social_2.id.clone()]);
+
+        let detail = match session
+            .execute(VaultRequest::Query(VaultQuery::GetMonthlyReportDetail {
+                report_id: oct_maya.id.clone(),
+            }))
+            .expect("get detail")
+        {
+            VaultReply::Query(VaultQueryReply::GetMonthlyReportDetail { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        assert_eq!(detail.student.id, maya.id);
+        assert_eq!(detail.all_observations.len(), 5);
+        assert_eq!(detail.unmapped_observations.len(), 1);
+        assert_eq!(detail.unmapped_observations[0].observation.id, oct_untagged.id);
+
+        let social_section = detail
+            .sections
+            .iter()
+            .find(|s| s.section.name == "Social & Self-Help")
+            .expect("Social & Self-Help section");
+        assert_eq!(social_section.observations.len(), 3);
+        assert_eq!(social_section.collation_groups.len(), 1);
+        assert_eq!(social_section.collation_groups[0].id, prog_group.id);
+
+        // prev_quote is flagged with used_in_previous_report pointing to September 2026!
+        let prev_quote_item = social_section
+            .observations
+            .iter()
+            .find(|i| i.observation.id == prev_quote.id)
+            .expect("prev_quote in Social section");
+        let prev_usage = prev_quote_item
+            .used_in_previous_report
+            .as_ref()
+            .expect("prev_quote flagged as used in previous report");
+        assert_eq!(prev_usage.report_id, sep_maya.id);
+        assert_eq!(prev_usage.period_label.as_deref(), Some("September 2026"));
+
+        // oct_social_1 is cited & folded; oct_social_2 is unfolded
+        let social_1_item = social_section
+            .observations
+            .iter()
+            .find(|i| i.observation.id == oct_social_1.id)
+            .expect("social 1");
+        assert!(social_1_item.cited_in_report);
+        assert!(!social_1_item.unfolded);
+        assert_eq!(social_1_item.collation_group_ids, vec![prog_group.id.clone()]);
+
+        let social_2_item = social_section
+            .observations
+            .iter()
+            .find(|i| i.observation.id == oct_social_2.id)
+            .expect("social 2");
+        assert!(!social_2_item.cited_in_report);
+        assert!(social_2_item.unfolded);
+
+        // oct_motor_quote is cited in THIS report only -> NOT flagged as used_in_previous_report
+        let motor_section = detail
+            .sections
+            .iter()
+            .find(|s| s.section.name == "Motor Skills")
+            .expect("Motor Skills section");
+        assert_eq!(motor_section.observations.len(), 1);
+        assert!(motor_section.observations[0].cited_in_report);
+        assert!(motor_section.observations[0].used_in_previous_report.is_none());
+
+        // Delete collation group & clear override
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::DeleteCollationGroup {
+                group_id: prog_group.id.clone(),
+            }))
+            .expect("delete collation group");
+        let cleared = match session
+            .execute(VaultRequest::Mutate(
+                VaultMutation::SetCollationObservationOverride {
+                    monthly_report_id: oct_maya.id.clone(),
+                    observation_id: oct_social_2.id.clone(),
+                    unfolded: false,
+                },
+            ))
+            .expect("clear override")
+        {
+            VaultReply::Mutate(VaultMutationReply::SetCollationObservationOverride { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(cleared.is_empty());
     }
 
     #[test]

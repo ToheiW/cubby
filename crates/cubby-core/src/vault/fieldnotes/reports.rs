@@ -1,11 +1,15 @@
+use std::collections::{HashMap, HashSet};
+
 use chrono::{Duration, NaiveDate, Utc};
 use rusqlite::{params, params_from_iter, types::Value, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::vault::classroom_roster::{normalize_optional_text, validate_iso_date};
-use crate::vault::fieldnotes::domains::dedupe_ids;
-use crate::vault::fieldnotes::observations::{load_observation_by_id, Observation};
+use crate::vault::classroom_roster::{normalize_optional_text, validate_iso_date, Student};
+use crate::vault::fieldnotes::domains::{dedupe_ids, ReportSection};
+use crate::vault::fieldnotes::observations::{
+    load_observation_by_id, ListObservationsFilter, Observation,
+};
 use crate::vault::{Vault, VaultError};
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -215,6 +219,142 @@ pub struct UpdateCollationGroupInput {
     pub observation_ids: Option<Vec<String>>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct ReportCycleEntry {
+    pub report_id: String,
+    pub student_id: String,
+    pub student_full_name: String,
+    pub student_short_name: String,
+    pub student_avatar_color: String,
+    pub student_avatar_relative_path: Option<String>,
+    pub student_active: bool,
+    pub period_start: String,
+    pub period_end: String,
+    pub period_label: Option<String>,
+    pub status: MonthlyReportStatus,
+    pub teacher_edited: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct ReportCycleSummary {
+    pub cycle_key: String,
+    pub period_label: Option<String>,
+    pub period_end: String,
+    pub earliest_period_start: String,
+    pub latest_period_end: String,
+    pub todo_count: u32,
+    pub draft_count: u32,
+    pub done_count: u32,
+    pub entries: Vec<ReportCycleEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct StudentSuggestedReportStart {
+    pub student_id: String,
+    pub student_full_name: String,
+    pub student_short_name: String,
+    pub last_period_end: Option<String>,
+    pub suggested_period_start: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct ClassReportCycles {
+    pub class_id: String,
+    pub cycles: Vec<ReportCycleSummary>,
+    pub suggested_student_starts: Vec<StudentSuggestedReportStart>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct StudentReportWindowOverride {
+    pub student_id: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub period_start: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub period_end: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct StartReportCycleInput {
+    pub class_id: String,
+    pub period_end: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub period_label: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub default_first_period_start: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub student_overrides: Vec<StudentReportWindowOverride>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct StartReportCycleResult {
+    pub cycle_key: String,
+    pub reports: Vec<MonthlyReport>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct QuotePreviousUsage {
+    pub report_id: String,
+    pub period_label: Option<String>,
+    pub period_start: String,
+    pub period_end: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct ReportObservationItem {
+    pub observation: Observation,
+    pub cited_in_report: bool,
+    pub unfolded: bool,
+    pub collation_group_ids: Vec<String>,
+    pub used_in_previous_report: Option<QuotePreviousUsage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct ReportSectionCollation {
+    pub section: ReportSection,
+    pub observations: Vec<ReportObservationItem>,
+    pub collation_groups: Vec<CollationGroup>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct MonthlyReportDetail {
+    pub report: MonthlyReport,
+    pub student: Student,
+    pub sections: Vec<ReportSectionCollation>,
+    pub unmapped_observations: Vec<ReportObservationItem>,
+    pub unmapped_collation_groups: Vec<CollationGroup>,
+    pub all_observations: Vec<ReportObservationItem>,
+    pub collation_groups: Vec<CollationGroup>,
+    pub unfolded_observation_ids: Vec<String>,
+}
+
 fn validate_period_window(start: &str, end: &str) -> Result<(String, String), VaultError> {
     let start_iso = validate_iso_date("period_start", start)?;
     let end_iso = validate_iso_date("period_end", end)?;
@@ -379,6 +519,23 @@ fn next_day_iso(iso_date: &str) -> Result<String, VaultError> {
     Ok((parsed + Duration::days(1))
         .format("%Y-%m-%d")
         .to_string())
+}
+
+fn subtract_days_iso(iso_date: &str, days: i64) -> Result<String, VaultError> {
+    let parsed = NaiveDate::parse_from_str(iso_date, "%Y-%m-%d").map_err(|_| {
+        VaultError::Validation(format!("Invalid ISO date: '{iso_date}'."))
+    })?;
+    Ok((parsed - Duration::days(days))
+        .format("%Y-%m-%d")
+        .to_string())
+}
+
+fn report_cycle_key(period_label: Option<&str>, period_end: &str) -> String {
+    if let Some(label) = period_label.map(str::trim).filter(|s| !s.is_empty()) {
+        format!("label:{}", label.to_lowercase())
+    } else {
+        format!("end:{period_end}")
+    }
 }
 
 impl Vault {
@@ -921,6 +1078,459 @@ impl Vault {
         let rows = stmt.query_map(params![monthly_report_id], |row| row.get::<_, String>(0))?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(VaultError::from)
+    }
+
+    // ========================================================================
+    // Report Studio Read Models & Batch Cycle Initialization
+    // ========================================================================
+
+    /// Lists report cycles/history for a Class (grouped newest-first) together with
+    /// each active Student's suggested next `period_start` (auto-chained to the day
+    /// after their latest Monthly Report's `period_end`).
+    pub fn list_class_report_cycles(&self, class_id: &str) -> Result<ClassReportCycles, VaultError> {
+        let _ = self.get_class(class_id)?;
+        let all_students = self.list_students(class_id, true)?;
+        let student_by_id: HashMap<String, Student> = all_students
+            .iter()
+            .cloned()
+            .map(|student| (student.id.clone(), student))
+            .collect();
+
+        let reports = self.list_monthly_reports(&ListMonthlyReportsFilter {
+            class_id: Some(class_id.to_string()),
+            ..Default::default()
+        })?;
+
+        let mut latest_end_by_student: HashMap<String, String> = HashMap::new();
+        for report in &reports {
+            latest_end_by_student
+                .entry(report.student_id.clone())
+                .and_modify(|existing| {
+                    if report.period_end > *existing {
+                        *existing = report.period_end.clone();
+                    }
+                })
+                .or_insert_with(|| report.period_end.clone());
+        }
+
+        let mut suggested_student_starts = Vec::new();
+        for student in all_students.iter().filter(|s| s.active) {
+            let last_period_end = latest_end_by_student.get(&student.id).cloned();
+            let suggested_period_start = match last_period_end.as_deref() {
+                Some(end) => Some(next_day_iso(end)?),
+                None => None,
+            };
+            suggested_student_starts.push(StudentSuggestedReportStart {
+                student_id: student.id.clone(),
+                student_full_name: student.full_name.clone(),
+                student_short_name: student.short_name.clone(),
+                last_period_end,
+                suggested_period_start,
+            });
+        }
+
+        struct CycleBucket {
+            cycle_key: String,
+            period_label: Option<String>,
+            earliest_period_start: String,
+            latest_period_end: String,
+            latest_updated_at: String,
+            todo_count: u32,
+            draft_count: u32,
+            done_count: u32,
+            entries: Vec<ReportCycleEntry>,
+        }
+
+        let mut buckets: HashMap<String, CycleBucket> = HashMap::new();
+        for report in reports {
+            let Some(student) = student_by_id.get(&report.student_id) else {
+                continue;
+            };
+            let key = report_cycle_key(report.period_label.as_deref(), &report.period_end);
+            let entry = ReportCycleEntry {
+                report_id: report.id.clone(),
+                student_id: student.id.clone(),
+                student_full_name: student.full_name.clone(),
+                student_short_name: student.short_name.clone(),
+                student_avatar_color: student.avatar_color.clone(),
+                student_avatar_relative_path: student.avatar_relative_path.clone(),
+                student_active: student.active,
+                period_start: report.period_start.clone(),
+                period_end: report.period_end.clone(),
+                period_label: report.period_label.clone(),
+                status: report.status,
+                teacher_edited: report.teacher_edited,
+                updated_at: report.updated_at.clone(),
+            };
+            let bucket = buckets.entry(key.clone()).or_insert_with(|| CycleBucket {
+                cycle_key: key,
+                period_label: report.period_label.clone(),
+                earliest_period_start: report.period_start.clone(),
+                latest_period_end: report.period_end.clone(),
+                latest_updated_at: report.updated_at.clone(),
+                todo_count: 0,
+                draft_count: 0,
+                done_count: 0,
+                entries: Vec::new(),
+            });
+            if bucket.period_label.is_none() && report.period_label.is_some() {
+                bucket.period_label = report.period_label.clone();
+            }
+            if report.period_start < bucket.earliest_period_start {
+                bucket.earliest_period_start = report.period_start.clone();
+            }
+            if report.period_end > bucket.latest_period_end {
+                bucket.latest_period_end = report.period_end.clone();
+            }
+            if report.updated_at > bucket.latest_updated_at {
+                bucket.latest_updated_at = report.updated_at.clone();
+            }
+            match report.status {
+                MonthlyReportStatus::Todo => bucket.todo_count += 1,
+                MonthlyReportStatus::Draft => bucket.draft_count += 1,
+                MonthlyReportStatus::Done => bucket.done_count += 1,
+            }
+            bucket.entries.push(entry);
+        }
+
+        let mut cycle_buckets: Vec<CycleBucket> = buckets.into_values().collect();
+        cycle_buckets.sort_by(|a, b| {
+            b.latest_period_end
+                .cmp(&a.latest_period_end)
+                .then_with(|| b.latest_updated_at.cmp(&a.latest_updated_at))
+                .then_with(|| a.cycle_key.cmp(&b.cycle_key))
+        });
+
+        let cycles = cycle_buckets
+            .into_iter()
+            .map(|mut bucket| {
+                bucket.entries.sort_by(|a, b| {
+                    a.student_full_name
+                        .to_lowercase()
+                        .cmp(&b.student_full_name.to_lowercase())
+                        .then_with(|| a.student_id.cmp(&b.student_id))
+                        .then_with(|| b.period_end.cmp(&a.period_end))
+                });
+                ReportCycleSummary {
+                    cycle_key: bucket.cycle_key,
+                    period_label: bucket.period_label,
+                    period_end: bucket.latest_period_end.clone(),
+                    earliest_period_start: bucket.earliest_period_start,
+                    latest_period_end: bucket.latest_period_end,
+                    todo_count: bucket.todo_count,
+                    draft_count: bucket.draft_count,
+                    done_count: bucket.done_count,
+                    entries: bucket.entries,
+                }
+            })
+            .collect();
+
+        Ok(ClassReportCycles {
+            class_id: class_id.to_string(),
+            cycles,
+            suggested_student_starts,
+        })
+    }
+
+    /// Batch-initializes a **Monthly Report** cycle for all active Students in a Class
+    /// inside a single atomic SQLite transaction, auto-chaining each Student's
+    /// `period_start` to the day after their previous Monthly Report's `period_end`
+    /// (or `default_first_period_start` for first-ever reports) while honoring optional
+    /// per-student date overrides.
+    pub fn start_report_cycle(
+        &mut self,
+        input: StartReportCycleInput,
+    ) -> Result<StartReportCycleResult, VaultError> {
+        let _ = self.get_class(&input.class_id)?;
+        let default_period_end = validate_iso_date("period_end", &input.period_end)?;
+        let default_first_start = match input.default_first_period_start {
+            Some(ref raw) if !raw.trim().is_empty() => {
+                Some(validate_iso_date("default_first_period_start", raw)?)
+            }
+            _ => None,
+        };
+        let period_label = normalize_optional_text(input.period_label);
+
+        let active_students = self.list_students(&input.class_id, false)?;
+        if active_students.is_empty() {
+            return Err(VaultError::Validation(
+                "Add at least one active Student before starting a report cycle.".to_string(),
+            ));
+        }
+        let active_student_ids: HashSet<&str> =
+            active_students.iter().map(|s| s.id.as_str()).collect();
+
+        let mut override_map: HashMap<String, StudentReportWindowOverride> = HashMap::new();
+        for item in input.student_overrides {
+            if !active_student_ids.contains(item.student_id.as_str()) {
+                return Err(VaultError::Validation(format!(
+                    "Student '{}' is not an active Student in class '{}'.",
+                    item.student_id, input.class_id
+                )));
+            }
+            override_map.insert(item.student_id.clone(), item);
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        let mut created_ids = Vec::with_capacity(active_students.len());
+        let mut latest_end_for_key = default_period_end.clone();
+
+        for student in &active_students {
+            let student_override = override_map.get(&student.id);
+            let raw_end = student_override
+                .and_then(|o| o.period_end.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(default_period_end.as_str());
+
+            let raw_start = if let Some(custom_start) = student_override
+                .and_then(|o| o.period_start.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                custom_start.to_string()
+            } else {
+                let latest_prev_end: Option<String> = tx
+                    .query_row(
+                        "SELECT MAX(period_end) FROM monthly_reports WHERE student_id = ?1",
+                        params![student.id],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                match latest_prev_end {
+                    Some(prev_end) => next_day_iso(&prev_end)?,
+                    None => match default_first_start {
+                        Some(ref start) => start.clone(),
+                        None => subtract_days_iso(raw_end, 29)?,
+                    },
+                }
+            };
+
+            let (period_start, period_end) =
+                validate_period_window(&raw_start, raw_end).map_err(|_| {
+                    VaultError::Validation(format!(
+                        "Invalid report window for {}: period_end ({raw_end}) cannot be earlier than period_start ({raw_start}). Adjust the cutoff date or override this Student's window.",
+                        student.full_name
+                    ))
+                })?;
+
+            if period_end > latest_end_for_key {
+                latest_end_for_key = period_end.clone();
+            }
+
+            let id = Uuid::new_v4().to_string();
+            tx.execute(
+                "INSERT INTO monthly_reports (
+                    id, class_id, student_id, period_start, period_end, period_label,
+                    status, draft_text, teacher_edited, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    id,
+                    input.class_id,
+                    student.id,
+                    period_start,
+                    period_end,
+                    period_label,
+                    MonthlyReportStatus::Todo.as_str(),
+                    "",
+                    0,
+                    now,
+                    now
+                ],
+            )?;
+            created_ids.push(id);
+        }
+
+        tx.commit()?;
+
+        let mut reports = Vec::with_capacity(created_ids.len());
+        for id in created_ids {
+            reports.push(load_monthly_report_by_id(&self.conn, &id)?);
+        }
+
+        let cycle_key = report_cycle_key(period_label.as_deref(), &latest_end_for_key);
+        Ok(StartReportCycleResult { cycle_key, reports })
+    }
+
+    /// Returns a fully hydrated **Monthly Report** detail for **Report Studio**:
+    /// report metadata & draft, Student, observations in the report window collated
+    /// under configured **Report Sections** plus an **Unmapped / General** bucket,
+    /// **Collation Groups**, durable unfold overrides, cited `report_observations`,
+    /// and `used_in_previous_report` warnings for every previously cited **Quote**.
+    pub fn get_monthly_report_detail(
+        &self,
+        report_id: &str,
+    ) -> Result<MonthlyReportDetail, VaultError> {
+        let report = self.get_monthly_report(report_id)?;
+        let student = self.get_student(&report.student_id)?;
+        let report_sections = self.list_report_sections(&report.class_id)?;
+        let collation_groups = self.list_collation_groups(&report.id)?;
+        let unfolded_observation_ids = self.list_collation_observation_overrides(&report.id)?;
+
+        // Load all observations for this Student inside [period_start, period_end], chronological order.
+        let mut window_observations = self.list_observations(&ListObservationsFilter {
+            class_id: report.class_id.clone(),
+            student_id: Some(report.student_id.clone()),
+            date_from: Some(report.period_start.clone()),
+            date_to: Some(report.period_end.clone()),
+            ..Default::default()
+        })?;
+        window_observations
+            .sort_by(|a, b| a.observed_at.cmp(&b.observed_at).then_with(|| a.id.cmp(&b.id)));
+
+        let cited_set: HashSet<&str> = report
+            .used_observation_ids
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let unfolded_set: HashSet<&str> = unfolded_observation_ids
+            .iter()
+            .map(String::as_str)
+            .collect();
+
+        let mut group_ids_by_obs: HashMap<String, Vec<String>> = HashMap::new();
+        for group in &collation_groups {
+            for obs_id in &group.observation_ids {
+                group_ids_by_obs
+                    .entry(obs_id.clone())
+                    .or_default()
+                    .push(group.id.clone());
+            }
+        }
+
+        // Previous Quote usage across OTHER Monthly Reports for this student.
+        let mut quote_prev_usage: HashMap<String, QuotePreviousUsage> = HashMap::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT ro.observation_id, mr.id, mr.period_label, mr.period_start, mr.period_end
+                 FROM report_observations ro
+                 INNER JOIN monthly_reports mr ON mr.id = ro.report_id
+                 INNER JOIN observations o ON o.id = ro.observation_id
+                 WHERE mr.student_id = ?1
+                   AND mr.id != ?2
+                   AND o.is_quote = 1
+                 ORDER BY mr.period_end DESC, mr.created_at DESC, mr.id DESC",
+            )?;
+            let rows = stmt.query_map(params![report.student_id, report.id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    QuotePreviousUsage {
+                        report_id: row.get::<_, String>(1)?,
+                        period_label: row.get::<_, Option<String>>(2)?,
+                        period_start: row.get::<_, String>(3)?,
+                        period_end: row.get::<_, String>(4)?,
+                    },
+                ))
+            })?;
+            for row in rows {
+                let (obs_id, usage) = row?;
+                quote_prev_usage.entry(obs_id).or_insert(usage);
+            }
+        }
+
+        let all_observations: Vec<ReportObservationItem> = window_observations
+            .into_iter()
+            .map(|observation| {
+                let cited_in_report = cited_set.contains(observation.id.as_str());
+                let unfolded = unfolded_set.contains(observation.id.as_str());
+                let obs_group_ids = group_ids_by_obs
+                    .get(&observation.id)
+                    .cloned()
+                    .unwrap_or_default();
+                let used_in_previous_report = if observation.is_quote {
+                    quote_prev_usage.get(&observation.id).cloned()
+                } else {
+                    None
+                };
+                ReportObservationItem {
+                    observation,
+                    cited_in_report,
+                    unfolded,
+                    collation_group_ids: obs_group_ids,
+                    used_in_previous_report,
+                }
+            })
+            .collect();
+
+        // Map observations into configured Report Sections by domain_ids;
+        // any observation matching zero sections lands in Unmapped / General.
+        let mut mapped_obs_ids: HashSet<String> = HashSet::new();
+        let mut sections: Vec<ReportSectionCollation> = Vec::with_capacity(report_sections.len());
+
+        for section in report_sections {
+            let section_domains: HashSet<&str> =
+                section.domain_ids.iter().map(String::as_str).collect();
+            let mut section_obs = Vec::new();
+            let mut section_obs_ids: HashSet<&str> = HashSet::new();
+
+            if !section_domains.is_empty() {
+                for item in &all_observations {
+                    if item
+                        .observation
+                        .domain_ids
+                        .iter()
+                        .any(|did| section_domains.contains(did.as_str()))
+                    {
+                        mapped_obs_ids.insert(item.observation.id.clone());
+                        section_obs_ids.insert(item.observation.id.as_str());
+                        section_obs.push(item.clone());
+                    }
+                }
+            }
+
+            let section_groups = collation_groups
+                .iter()
+                .filter(|group| {
+                    group
+                        .observation_ids
+                        .iter()
+                        .any(|oid| section_obs_ids.contains(oid.as_str()))
+                })
+                .cloned()
+                .collect();
+
+            sections.push(ReportSectionCollation {
+                section,
+                observations: section_obs,
+                collation_groups: section_groups,
+            });
+        }
+
+        let unmapped_observations: Vec<ReportObservationItem> = all_observations
+            .iter()
+            .filter(|item| !mapped_obs_ids.contains(&item.observation.id))
+            .cloned()
+            .collect();
+        let unmapped_obs_ids: HashSet<&str> = unmapped_observations
+            .iter()
+            .map(|item| item.observation.id.as_str())
+            .collect();
+        let unmapped_collation_groups: Vec<CollationGroup> = collation_groups
+            .iter()
+            .filter(|group| {
+                group
+                    .observation_ids
+                    .iter()
+                    .any(|oid| unmapped_obs_ids.contains(oid.as_str()))
+            })
+            .cloned()
+            .collect();
+
+        Ok(MonthlyReportDetail {
+            report,
+            student,
+            sections,
+            unmapped_observations,
+            unmapped_collation_groups,
+            all_observations,
+            collation_groups,
+            unfolded_observation_ids,
+        })
     }
 }
 

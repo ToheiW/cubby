@@ -22,7 +22,10 @@ pub use observations::{
     UnsortedNoteSource, UpdateObservationInput, UpdateUnsortedNoteInput,
 };
 pub use reports::{
-    CollationGroup, CollationGroupType, CreateCollationGroupInput, CreateMonthlyReportInput,
-    ListMonthlyReportsFilter, MonthlyReport, MonthlyReportStatus, UpdateCollationGroupInput,
+    ClassReportCycles, CollationGroup, CollationGroupType, CreateCollationGroupInput,
+    CreateMonthlyReportInput, ListMonthlyReportsFilter, MonthlyReport, MonthlyReportDetail,
+    MonthlyReportStatus, QuotePreviousUsage, ReportCycleEntry, ReportCycleSummary,
+    ReportObservationItem, ReportSectionCollation, StartReportCycleInput, StartReportCycleResult,
+    StudentReportWindowOverride, StudentSuggestedReportStart, UpdateCollationGroupInput,
     UpdateMonthlyReportInput,
 };
