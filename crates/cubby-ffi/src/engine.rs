@@ -28,6 +28,13 @@ use crate::models::{
     UpdateMobileTodoInput,
 };
 use crate::mutations;
+use crate::photo_coverage::{
+    self, ClassPhotosView, CreateMobilePhotoActivityInput, CreateMobileSemesterInput,
+    ImportMobileClassroomPhotoBytesInput, ImportMobileClassroomPhotoInput, MobileClassroomPhoto,
+    MobileDeselectPhotoForReportResult, MobileMoveClassroomPhotosResult,
+    MobilePhotoActivitySummary, MobileSelectPhotoForReportOutcome, MobileSemester,
+    MobileSyncTagCountsResult, PhotoActivityDetailView, UpdateMobilePhotoActivityInput,
+};
 use crate::printing::{
     self, FfiDirectJobSubmission, FfiMobilePrintBackend, FfiPrintBatchTarget, FfiPrintProfile,
     FfiPrintSettings, FfiPrintSettingsPatch, FfiPrinterStatus, FfiProvisionedPrinter,
@@ -649,6 +656,256 @@ impl CubbyMobileEngine {
     pub async fn dismiss_unsorted_note(&self, note_id: String) -> Result<(), CubbyFfiError> {
         self.run_blocking(move |server| {
             classroom::dismiss_unsorted_note(server.vault_mut(), note_id)
+        })
+        .await
+    }
+
+    // -----------------------------------------------------------------------
+    // Classroom Photo Coverage (`Class → Photos`, Phase 3 Ticket 04)
+    // -----------------------------------------------------------------------
+
+    pub async fn get_class_photos(
+        &self,
+        class_id: Option<String>,
+        semester_id: Option<String>,
+        today_override: Option<String>,
+    ) -> Result<ClassPhotosView, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            photo_coverage::build_class_photos_view(
+                server.vault(),
+                class_id.as_deref(),
+                semester_id.as_deref(),
+                today_override.as_deref(),
+            )
+        })
+        .await
+    }
+
+    pub async fn create_semester(
+        &self,
+        input: CreateMobileSemesterInput,
+    ) -> Result<MobileSemester, CubbyFfiError> {
+        self.run_blocking(move |server| photo_coverage::create_semester(server.vault_mut(), input))
+            .await
+    }
+
+    pub async fn get_photo_activity_detail(
+        &self,
+        activity_id: String,
+    ) -> Result<PhotoActivityDetailView, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            photo_coverage::build_photo_activity_detail_view(server.vault(), &activity_id)
+        })
+        .await
+    }
+
+    pub async fn create_photo_activity(
+        &self,
+        input: CreateMobilePhotoActivityInput,
+    ) -> Result<MobilePhotoActivitySummary, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            photo_coverage::create_photo_activity(server.vault_mut(), input)
+        })
+        .await
+    }
+
+    pub async fn update_photo_activity(
+        &self,
+        input: UpdateMobilePhotoActivityInput,
+    ) -> Result<MobilePhotoActivitySummary, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            photo_coverage::update_photo_activity(server.vault_mut(), input)
+        })
+        .await
+    }
+
+    pub async fn set_photo_activity_cover_from_photo(
+        &self,
+        activity_id: String,
+        photo_id: String,
+    ) -> Result<MobilePhotoActivitySummary, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            photo_coverage::set_photo_activity_cover_from_photo(
+                server.vault_mut(),
+                activity_id,
+                photo_id,
+            )
+        })
+        .await
+    }
+
+    pub async fn set_photo_activity_cover_from_file(
+        &self,
+        activity_id: String,
+        source_path: String,
+    ) -> Result<MobilePhotoActivitySummary, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            photo_coverage::set_photo_activity_cover_from_file(
+                server.vault_mut(),
+                activity_id,
+                source_path,
+            )
+        })
+        .await
+    }
+
+    pub async fn set_photo_activity_cover_from_bytes(
+        &self,
+        activity_id: String,
+        filename: String,
+        bytes: Vec<u8>,
+    ) -> Result<MobilePhotoActivitySummary, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            photo_coverage::set_photo_activity_cover_from_bytes(
+                server.vault_mut(),
+                activity_id,
+                filename,
+                bytes,
+            )
+        })
+        .await
+    }
+
+    pub async fn clear_photo_activity_cover(
+        &self,
+        activity_id: String,
+    ) -> Result<MobilePhotoActivitySummary, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            photo_coverage::clear_photo_activity_cover(server.vault_mut(), activity_id)
+        })
+        .await
+    }
+
+    pub async fn import_classroom_photos_from_files(
+        &self,
+        activity_id: Option<String>,
+        items: Vec<ImportMobileClassroomPhotoInput>,
+    ) -> Result<Vec<MobileClassroomPhoto>, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            photo_coverage::import_classroom_photos_from_files(
+                server.vault_mut(),
+                activity_id,
+                items,
+            )
+        })
+        .await
+    }
+
+    pub async fn import_classroom_photos_from_bytes(
+        &self,
+        activity_id: Option<String>,
+        items: Vec<ImportMobileClassroomPhotoBytesInput>,
+    ) -> Result<Vec<MobileClassroomPhoto>, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            photo_coverage::import_classroom_photos_from_bytes(
+                server.vault_mut(),
+                activity_id,
+                items,
+            )
+        })
+        .await
+    }
+
+    pub async fn get_unassigned_classroom_photos(
+        &self,
+    ) -> Result<Vec<MobileClassroomPhoto>, CubbyFfiError> {
+        self.run_blocking(|server| photo_coverage::list_unassigned_classroom_photos(server.vault()))
+            .await
+    }
+
+    pub async fn move_classroom_photos(
+        &self,
+        photo_ids: Vec<String>,
+        destination_activity_id: Option<String>,
+    ) -> Result<MobileMoveClassroomPhotosResult, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            photo_coverage::move_classroom_photos(
+                server.vault_mut(),
+                photo_ids,
+                destination_activity_id,
+            )
+        })
+        .await
+    }
+
+    pub async fn delete_classroom_photos(
+        &self,
+        photo_ids: Vec<String>,
+    ) -> Result<u32, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            photo_coverage::delete_classroom_photos(server.vault_mut(), photo_ids)
+        })
+        .await
+    }
+
+    pub async fn set_activity_student_photo_count(
+        &self,
+        activity_id: String,
+        student_id: String,
+        photo_count: u32,
+    ) -> Result<PhotoActivityDetailView, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            photo_coverage::set_activity_student_photo_count(
+                server.vault_mut(),
+                activity_id,
+                student_id,
+                photo_count,
+            )
+        })
+        .await
+    }
+
+    pub async fn sync_activity_tag_counts(
+        &self,
+        activity_id: String,
+    ) -> Result<MobileSyncTagCountsResult, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            photo_coverage::sync_activity_tag_counts(server.vault_mut(), activity_id)
+        })
+        .await
+    }
+
+    pub async fn set_classroom_photo_tag(
+        &self,
+        photo_id: String,
+        student_id: String,
+        tagged: bool,
+    ) -> Result<MobileClassroomPhoto, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            photo_coverage::set_classroom_photo_tag(
+                server.vault_mut(),
+                photo_id,
+                student_id,
+                tagged,
+            )
+        })
+        .await
+    }
+
+    pub async fn select_photo_for_report(
+        &self,
+        student_id: String,
+        photo_id: String,
+        confirm_fourth_photo: bool,
+    ) -> Result<MobileSelectPhotoForReportOutcome, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            photo_coverage::select_photo_for_report(
+                server.vault_mut(),
+                student_id,
+                photo_id,
+                confirm_fourth_photo,
+            )
+        })
+        .await
+    }
+
+    pub async fn deselect_photo_for_report(
+        &self,
+        student_id: String,
+        photo_id: String,
+    ) -> Result<MobileDeselectPhotoForReportResult, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            photo_coverage::deselect_photo_for_report(server.vault_mut(), student_id, photo_id)
         })
         .await
     }

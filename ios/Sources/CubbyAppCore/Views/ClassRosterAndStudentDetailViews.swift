@@ -249,6 +249,10 @@ public struct StudentDetailView: View {
             LazyVStack(alignment: .leading, spacing: 18) {
                 headerCard
 
+                if let photoSummary = timeline?.photoSummary {
+                    photoCoverageSummaryCard(photoSummary)
+                }
+
                 if let errorMessage {
                     Text(errorMessage)
                         .font(.footnote)
@@ -335,6 +339,97 @@ public struct StudentDetailView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(CubbyTheme.secondaryGroupedBackground)
         )
+    }
+
+    private func photoCoverageSummaryCard(_ summary: MobileStudentPhotoSummary) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Face matching", systemImage: "faceid")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if summary.faceConsent {
+                    let refLabel = summary.faceReferenceCount == 1 ? "1 ref" : "\(summary.faceReferenceCount) refs"
+                    Text("Enrolled · \(refLabel)")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(CubbyTheme.emerald.opacity(0.16)))
+                        .foregroundStyle(CubbyTheme.emerald)
+                } else {
+                    Text("Off")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(CubbyTheme.tertiaryGroupedBackground))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityIdentifier("cubby.class.studentDetail.faceMatchingStatus")
+
+            if let semesterName = summary.semesterName {
+                Divider()
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("\(semesterName) Photos")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if let status = summary.reportStatus, status != .notReady {
+                            let label = status == .done ? "Report Done" : "Report Ready"
+                            Text(label)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(CubbyTheme.emerald.opacity(0.16)))
+                                .foregroundStyle(CubbyTheme.emerald)
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        categoryCountPill(
+                            label: "English",
+                            count: summary.englishPhotographedCount,
+                            colorToken: MobileActivityCategory.english.colorToken
+                        )
+                        categoryCountPill(
+                            label: "IB",
+                            count: summary.ibPhotographedCount,
+                            colorToken: MobileActivityCategory.ib.colorToken
+                        )
+                        categoryCountPill(
+                            label: "Art",
+                            count: summary.artPhotographedCount,
+                            colorToken: MobileActivityCategory.art.colorToken
+                        )
+                    }
+                }
+                .accessibilityIdentifier("cubby.class.studentDetail.semesterPhotoCounts")
+            }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(CubbyTheme.secondaryGroupedBackground)
+        )
+    }
+
+    private func categoryCountPill(label: String, count: UInt32, colorToken: String) -> some View {
+        let tint = count > 0 ? CubbyTheme.color(for: colorToken) : Color.secondary
+        return HStack(spacing: 4) {
+            Text(label)
+                .font(.caption.weight(.medium))
+            Text("\(count)")
+                .font(.caption.weight(.bold))
+                .monospacedDigit()
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(count > 0 ? tint.opacity(0.14) : CubbyTheme.tertiaryGroupedBackground)
+        )
+        .foregroundStyle(tint)
     }
 
     private var observationsSection: some View {

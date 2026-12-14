@@ -1,11 +1,11 @@
 import CubbyClient
 import SwiftUI
 
-/// Tab 2 — **Class** (`Notes | Roster`, with **no Class name displayed in headers**).
+/// Tab 2 — **Class** (`Notes | Photos | Roster`, with **no Class name displayed in headers**).
 ///
 /// Silently loads the active **Class**, shows a gentle setup/pair prompt when an unpaired iPhone
 /// has zero **Classes**, and surfaces `Switch Class` inside `Roster`'s `⋯` toolbar menu *only*
-/// when more than one active **Class** exists (`ADR-0016`, Phase 2 Ticket 07).
+/// when more than one active **Class** exists (`ADR-0016`, Phase 2 Ticket 07, Phase 3 Ticket 04).
 public struct ClassTabView: View {
     @Bindable public var environment: CubbyAppEnvironment
     @State private var isCreateClassSheetPresented = false
@@ -77,6 +77,17 @@ public struct ClassTabView: View {
                 switch environment.selectedClassSegment {
                 case .notes:
                     ClassNotesViewContent(store: store)
+                case .photos:
+                    if let photosStore = environment.classPhotosStore {
+                        ClassPhotosViewContent(
+                            store: photosStore,
+                            classStore: store,
+                            environment: environment
+                        )
+                    } else {
+                        ProgressView()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 case .roster:
                     ClassRosterViewContent(store: store, environment: environment)
                 }
@@ -104,7 +115,10 @@ public struct ClassTabView: View {
                 ForEach(store.activeClasses, id: \.id) { cls in
                     Button {
                         CubbyTheme.triggerSelectionHaptic()
-                        Task { await store.selectClass(id: cls.id) }
+                        Task {
+                            await store.selectClass(id: cls.id)
+                            await environment.classPhotosStore?.syncSelectedClassId(cls.id)
+                        }
                     } label: {
                         if cls.id == store.selectedClass?.id {
                             Label(cls.name, systemImage: "checkmark")
