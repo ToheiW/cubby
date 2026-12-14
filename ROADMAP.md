@@ -66,6 +66,29 @@ When an item is ready to be scoped and built, expand it into a full spec under `
   - Add replacement support in the Rust **Vault** and verify that the revised file syncs between devices under the same **Asset** ID.
 - **Open question:** How should replacement affect **Already Made** and completed **Prep Steps** when physical copies may be out of date?
 
+### 8. Unified Classroom Hub (Observations, Photo Coverage & Reporting)
+- **Status:** Planned (`needs-triage`)
+- **Goal:** Merge daily student observation journaling (FieldNotes) and classroom photo coverage + ML face tagging (Photo Coverage) into **Cubby** under a single shared student roster, reusing **Cubby**'s LAN peer-to-peer sync, UniFFI iOS companion, Share Extension, and embedded Gemini MCP across macOS and iPhone.
+- **UI Shape:**
+  - **macOS Desktop:** New **Classroom** sidebar section below **Prep** (`Daily Log`, `Photo Activities`, `Students`, `Reports` with Monthly Narrative + Semester Photo sub-tabs).
+  - **iPhone Companion:** Fold weekly `Prep` into a top segment inside `Timetable` (`Plan`) to keep a clean 5-tab bar with a dedicated **Class** tab (`Notes`, `Photos`, `Roster`), plus embedded **Gemini** MCP support for triaging unsorted notes and drafting reports.
+- **Phased Delivery:**
+  - **Phase 1 — Unified Data Model, Sync & Blob Foundation (`cubby-core`):** [Feature spec](.scratch/unified-classroom-hub-phase-1/spec.md) (`ready-for-agent`).
+    - Add UUID-keyed SQLite migration (`0010_classroom_hub.sql`) with HLC insert/update/delete triggers registered in `SYNC_DOMAIN_TABLES` and `TABLE_SCHEMAS` for shared **Classes**, **Students** (unified roster + opt-in `face_consent`), **Semesters** (with Phase 4 `archived` flag), **Learning Domains**, **Observations** (with **Quotes**, **Milestones**, starred, context), **Unsorted Notes**, **Report Sections**, **Monthly Reports** (explicit date windows), **Collation Groups** (**Progressions** & **Duplicate Clusters**), **Photo Activities**, **Activity Rosters**, **Classroom Photos**, **Photo Tags**, **Reference Gallery** pointers, box-keyed face rejections/dismissals, and **Photo Report Selections**.
+    - Extend content-addressed SHA-256 blob sync (`BlobKind::ClassroomPhoto`) under `<vault>/classroom_photos/` (`photos/`, `avatars/`, `covers/`, `enrolments/`) so classroom photos sync over LAN separately from curriculum `assets/` and `inbox/`.
+    - Port pure-Rust `@Student`/`#domain` quick-capture parsing and Photo Coverage's face-gallery cosine matching (`FLOOR = 0.60`, `MARGIN = 0.30`, `GALLERY_CAP = 20`, `DUPLICATE_SIMILARITY = 0.97`, `IOU_MATCH = 0.5`) into `cubby-core`, with a device-local SQLite face cache stored outside `vault.db` (`ADR-0019`).
+  - **Phase 2 — FieldNotes on Desktop, iPhone & Embedded MCP:**
+    - Wire Roster and FieldNotes operations through the desktop session protocol, `cubby-ffi` UniFFI bridge, and `cubby-core` MCP server (both desktop stdio MCP and iOS `McpMode::EmbeddedMobile` with safety guardrails).
+    - Build Svelte 5 desktop views for **Students**, **Daily Log** (`⌘K` Quick Note, **Coverage Radar**, **Unsorted** triage), and **Monthly Narrative Report Studio**.
+    - Build the iPhone **Class → Notes & Roster** views with Coverage Radar, quick `@Student #domain` capture, and **Unsorted Notes** capture synced to Mac.
+  - **Phase 3 — Photo Coverage + On-Device CoreML Face Tagging:**
+    - Convert `yunet.onnx` and `sface.onnx` once to CoreML (`YuNet.mlpackage` + `SFace.mlpackage`) and run the same CoreML inference stack on **both** macOS desktop and iPhone behind a thin `FaceInferencePort` so both devices run on-device face detection/embeddings on the Apple Neural Engine with identical embeddings (`ADR-0019`).
+    - Build iPhone **Class → Photos** with `PhotosPicker` multi-select import, Share Extension routing to Classroom Photos, inline one-tap `Name ✓` face-suggestion chips, compact review queue, and roster coverage counts.
+    - Build Svelte 5 **Photo Activities**, **Student Face Enrolment**, and **Semester Photo Reports** (2 categories from `English`/`IB`/`Art`, 2–3 photos per student, folder export) into **Cubby** desktop, matching Photo Coverage's exact UX rules.
+  - **Phase 4 — Legacy Data Import & Storage Hygiene:**
+    - Add an optional one-time desktop importer for existing `fieldnotes.db` and Photo Coverage `vault.db` + `assets/` folders (with student-merge preview and SHA-256 photo verification).
+    - Add **Classroom Storage** management and semester photo archiving/pruning controls so multi-year classroom photo archives don't fill up iPhone storage.
+
 ---
 
 ## iPhone classroom priorities
@@ -99,6 +122,5 @@ Defer full **Timetable** and template editors, full **Lesson** creation forms, *
 
 ## Explicit Scope Boundaries
 
-- **No photo management:** Classroom photo organization stays in a separate photos app.
-- **No student/child records:** Individual student notes, rosters, attendance, and observations stay in a separate notes app.
-- **Offline & local-first:** Keep the **Vault**, saved materials and classroom reference features available offline. Store data in the local **Vault** or device-local storage as appropriate. Optional Gemini requests require network access. Teachers can still open saved worksheets and **Lesson** notes without Gemini.
+- **Biometric & PII separation inside the Vault:** Keep classroom photos in their own `<vault>/classroom_photos/` namespace (separate from reusable curriculum `assets/` and `inbox/`), keep student face matching strictly opt-in per child, and store raw face embedding vectors only in device-local caches outside `vault.db` (never synced over the network or included in backups).
+- **Offline & local-first:** Keep the **Vault**, saved materials, classroom observations, photos, face matching, and reference features available offline. Store data in the local **Vault** or device-local storage as appropriate. Optional Gemini requests require network access. Teachers can still open saved worksheets, **Lesson** notes, observations, and classroom photos without Gemini.

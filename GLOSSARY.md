@@ -101,3 +101,85 @@ The details of the **Lesson**, **Slot**, **Asset** or **Timetable Week** a teach
 
 **Temporary Preview**:
 A generated resource that belongs to a **Planning Chat** until the chat is deleted. The teacher can review, print or share it without saving it as an **Asset**.
+
+### Classroom
+
+**Class**:
+A group of **Students** taught together across one or more **Semesters** (such as *K2 Bears*), which can continue into the next school year or be archived when the teacher moves to a new group.
+_Avoid_: Classroom, cohort, section, homeroom
+
+**Student**:
+An individual child enrolled in a **Class**, with an active or archived status and an explicit opt-in consent flag for on-device face matching.
+_Avoid_: Child, pupil, learner, kid
+
+**Semester**:
+A **Vault**-level school reporting period (two per school year, such as *2026–27 Fall*) used to organize **Photo Activities**, semester photo reports, and photo storage archiving across **Classes**.
+_Avoid_: Term, quarter, academic period
+
+**Learning Domain**:
+A developmental or skill label attached to **Observations** (such as *Social*, *Fine Motor*, *Phonics*, or *Reading*), distinct from curriculum **Tags** on **Lessons** and **Assets**.
+_Avoid_: Domain tag, skill tag, category
+
+**Observation**:
+A dated classroom note on a **Class** recording an observed moment—linked to one or more **Students** (or left whole-**Class**) and optional **Learning Domains**—surfaced in the **Daily Log**, **Coverage Radar**, and **Monthly Reports**.
+_Avoid_: Field note, journal entry, log entry
+
+**Daily Log**:
+The chronological classroom workspace displaying **Observations**, the **Coverage Radar**, and waiting **Unsorted Notes** for the active **Class**.
+_Avoid_: Feed, journal, stream
+
+**Coverage Radar**:
+A per-**Class** overview comparing each active **Student**'s **Observation** count against the **Class**'s target for the open reporting window (since their previous **Monthly Report** cutoff, or the last 30 days if none), surfacing children who need closer observation before report week.
+_Avoid_: Observation tracker, coverage dashboard, balance meter
+
+**Unsorted Note**:
+A raw, unattributed classroom note captured quickly for later triage into one or more **Observations** (or dismissal), distinct from the file-staging **Inbox**.
+_Avoid_: Observation inbox item, inbox note, draft note
+
+**Quote**:
+An **Observation** recording a **Student**'s verbatim spoken words, tracked via **Monthly Reports** so it is not reused across reports.
+_Avoid_: Speech snippet, utterance
+
+**Milestone**:
+A flag on an **Observation** marking a notable developmental first or breakthrough.
+_Avoid_: Achievement, badge
+
+**Report Section**:
+A configurable heading on a **Class** (such as *Overview*, *Social Skills*, *Motor Skills*, *Phonics*, or *Reading & Writing*) that maps one or more **Learning Domains** into structured sections for **Monthly Reports** according to the class level.
+_Avoid_: Report template, rubric, section group
+
+**Collation Group**:
+A per-**Student** grouping of related **Observations** within a reporting window—either a chronological **Progression** (with a brief growth summary) or a collapsed **Duplicate Cluster**—that keeps all underlying **Observations** intact.
+_Avoid_: Merged note, observation bundle
+
+**Monthly Report**:
+A **Student**'s written narrative report covering an explicit date window—from the end of the previous report to the current cutoff date—drafted from collated **Observations** under the **Class**'s **Report Sections**.
+_Avoid_: Narrative report, progress report, monthly summary
+
+**Report Studio**:
+The desktop workspace for collating a **Student**'s **Observations** into **Report Sections** and **Collation Groups**, flagging previously used **Quotes**, and drafting **Monthly Reports**.
+_Avoid_: Report editor, report writer, narrative workspace
+
+**Photo Activity**:
+A dated classroom event scoped to a **Class** and **Semester** with an optional fixed category (*English*, *IB*, or *Art*), tracking which **Students** have been photographed.
+_Avoid_: Album, shoot, event
+
+**Activity Roster**:
+The snapshot of **Students** attached to one **Photo Activity**, carrying one manual photo count per **Student** (a **Student** is *photographed* when their count is above zero; tags never raise the count automatically).
+_Avoid_: Attendance list, attendees
+
+**Classroom Photo**:
+A managed photograph stored inside the **Vault** separately from curriculum **Assets** and the **Inbox**, belonging either to one **Photo Activity** or held unassigned until filed.
+_Avoid_: Asset photo, picture, snapshot
+
+**Photo Tag**:
+A link marking a **Student** in a **Classroom Photo**, optionally bound to a detected face region with provenance tracking, distinct from curriculum **Tags**.
+_Avoid_: Label, face label
+
+**Reference Gallery**:
+The deduplicated, capped collection of **Face References** (accepted face tags and managed **Enrolment Faces**) for an opted-in **Student**, synced as image/box pointers while raw face embedding vectors stay strictly in the device-local face cache.
+_Avoid_: Training set, face profile, biometric model
+
+**Photo Report Selection**:
+A **Classroom Photo** chosen for a **Student**'s semester photo report, where a report is *Ready* once it holds two **Photo Activities** from different categories with two or three selected photos each, and *Done* upon manual sign-off.
+_Avoid_: Shortlist, export pick, report photo
