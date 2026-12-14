@@ -7,6 +7,7 @@ import type { AssetInspector } from '$lib/store/assetInspector.svelte';
 import type { AssetSelection } from '$lib/store/assetSelection.svelte';
 import type { BundleQueue } from '$lib/store/bundleQueue.svelte';
 import type { CalendarStore } from '$lib/store/calendar.svelte';
+import type { ClassroomStore } from '$lib/store/classroom.svelte';
 import type { InboxStore } from '$lib/store/inbox.svelte';
 import type { LessonEditor } from '$lib/store/lessonEditor.svelte';
 import type { Sharing } from '$lib/store/sharing.svelte';
@@ -72,6 +73,10 @@ export function useTimetableStore(): TimetableStore {
 
 export function useCalendarStore(): CalendarStore {
   return requireAppContext('useCalendarStore').store.calendar;
+}
+
+export function useClassroomStore(): ClassroomStore {
+  return requireAppContext('useClassroomStore').store.classroom;
 }
 
 export function useDesktopShell(): DesktopShellAdapter {

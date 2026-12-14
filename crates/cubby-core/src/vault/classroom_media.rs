@@ -239,6 +239,61 @@ impl Vault {
         )
     }
 
+    /// Resolves a managed student avatar path strictly inside `<vault>/classroom_photos/avatars/`.
+    /// Rejects `enrolments/`, `photos/`, `covers/`, path traversal, and symlinks (`ADR-0019`).
+    /// Returns `Ok(None)` when the path is structurally valid under `avatars/` but the file is absent.
+    pub fn resolve_classroom_avatar_path(
+        &self,
+        relative_path: &str,
+    ) -> Result<Option<PathBuf>, VaultError> {
+        let (media_kind, clean_rel) = validate_classroom_photo_relative_path(relative_path)?;
+        if media_kind != ClassroomMediaKind::Avatar {
+            return Err(VaultError::Validation(format!(
+                "Refusing to serve non-avatar classroom media path: '{relative_path}'"
+            )));
+        }
+        verify_ancestors_no_symlinks(&self.root, &clean_rel)?;
+
+        let candidate = self.root.join(&clean_rel);
+        let meta = match fs::symlink_metadata(&candidate) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(VaultError::Io(err)),
+        };
+        if meta.file_type().is_symlink() {
+            return Err(VaultError::Validation(format!(
+                "Refusing to serve symlink avatar path: '{relative_path}'"
+            )));
+        }
+        if !meta.is_file() {
+            return Ok(None);
+        }
+
+        let avatars_root = classroom_media_subspace_root(&self.root, ClassroomMediaKind::Avatar);
+        let canon_root = fs::canonicalize(&avatars_root)?;
+        let canon_file = fs::canonicalize(&candidate)?;
+        if !canon_file.starts_with(&canon_root) || canon_file == canon_root {
+            return Err(VaultError::Validation(format!(
+                "Avatar path escapes classroom_photos/avatars/: '{relative_path}'"
+            )));
+        }
+
+        Ok(Some(canon_file))
+    }
+
+    /// Resolves the managed avatar file on disk for `student_id`, strictly bounded inside
+    /// `<vault>/classroom_photos/avatars/` (never exposing `enrolments/`).
+    pub fn resolve_student_avatar_path(
+        &self,
+        student_id: &str,
+    ) -> Result<Option<PathBuf>, VaultError> {
+        let student = self.get_student(student_id)?;
+        let Some(relative_path) = student.avatar_relative_path else {
+            return Ok(None);
+        };
+        self.resolve_classroom_avatar_path(&relative_path)
+    }
+
     /// Removes a newly staged (uncommitted) classroom media file and prunes any empty parent
     /// directories strictly inside its `classroom_photos/<subspace>/` root.
     pub fn rollback_classroom_media(&self, relative_path: &str) -> Result<(), VaultError> {

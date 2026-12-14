@@ -81,6 +81,17 @@ impl VaultSession {
         self.with_vault(|vault| vault.resolve_inbox_office_file_path(relative_path))
     }
 
+    pub fn resolve_student_avatar_path(&self, student_id: &str) -> Result<Option<PathBuf>, VaultError> {
+        self.with_vault(|vault| vault.resolve_student_avatar_path(student_id))
+    }
+
+    pub fn resolve_classroom_avatar_path(
+        &self,
+        relative_path: &str,
+    ) -> Result<Option<PathBuf>, VaultError> {
+        self.with_vault(|vault| vault.resolve_classroom_avatar_path(relative_path))
+    }
+
     pub fn list_asset_group_member_ids(&self, group_id: &str) -> Result<Vec<String>, VaultError> {
         self.with_vault(|vault| vault.list_asset_group_member_ids(group_id))
     }
@@ -155,6 +166,17 @@ impl VaultSession {
             VaultQuery::SearchCommandPalette { input } => self
                 .with_vault(|vault| vault.search_command_palette(input))
                 .map(|data| VaultQueryReply::SearchCommandPalette { data }),
+            VaultQuery::GetClassroomWorkspace { input } => self
+                .with_vault(|vault| vault.get_classroom_workspace(input))
+                .map(|data| VaultQueryReply::GetClassroomWorkspace { data }),
+            VaultQuery::GetStudentInspectorDetail {
+                student_id,
+                as_of_date,
+            } => self
+                .with_vault(|vault| {
+                    vault.get_student_inspector_detail(&student_id, as_of_date.as_deref())
+                })
+                .map(|data| VaultQueryReply::GetStudentInspectorDetail { data }),
         }
     }
 
@@ -451,6 +473,77 @@ impl VaultSession {
             VaultMutation::ClearCompletedCalendarTodos => self
                 .with_vault(|vault| vault.clear_completed_calendar_todos())
                 .map(|data| VaultMutationReply::ClearCompletedCalendarTodos { data }),
+
+            VaultMutation::CreateClass { input } => self
+                .with_vault_mut(|vault| vault.create_class_with_starter_sections(input))
+                .map(|data| VaultMutationReply::CreateClass { data }),
+            VaultMutation::CreateClassWithStudents { input } => self
+                .with_vault_mut(|vault| vault.create_class_with_students(input))
+                .map(|data| VaultMutationReply::CreateClassWithStudents { data }),
+            VaultMutation::UpdateClass { input } => self
+                .with_vault_mut(|vault| vault.update_class(input))
+                .map(|data| VaultMutationReply::UpdateClass { data }),
+            VaultMutation::SetClassArchived { class_id, archived } => self
+                .with_vault_mut(|vault| vault.set_class_archived(&class_id, archived))
+                .map(|data| VaultMutationReply::SetClassArchived { data }),
+            VaultMutation::DeleteClass { class_id } => self
+                .with_vault_mut(|vault| vault.delete_class(&class_id))
+                .map(|data| VaultMutationReply::DeleteClass { data }),
+            VaultMutation::CreateStudent { input } => self
+                .with_vault_mut(|vault| vault.create_student(input))
+                .map(|data| VaultMutationReply::CreateStudent { data }),
+            VaultMutation::UpdateStudent { input } => self
+                .with_vault_mut(|vault| vault.update_student(input))
+                .map(|data| VaultMutationReply::UpdateStudent { data }),
+            VaultMutation::SetStudentActive { student_id, active } => self
+                .with_vault_mut(|vault| vault.set_student_active(&student_id, active))
+                .map(|data| VaultMutationReply::SetStudentActive { data }),
+            VaultMutation::SetStudentAvatarFromFile {
+                student_id,
+                source_path,
+            } => self
+                .with_vault_mut(|vault| {
+                    vault.set_student_avatar_from_file(&student_id, std::path::Path::new(&source_path))
+                })
+                .map(|data| VaultMutationReply::SetStudentAvatarFromFile { data }),
+            VaultMutation::ClearStudentAvatar { student_id } => self
+                .with_vault_mut(|vault| vault.clear_student_avatar(&student_id))
+                .map(|data| VaultMutationReply::ClearStudentAvatar { data }),
+            VaultMutation::DeleteStudent { student_id } => self
+                .with_vault_mut(|vault| vault.delete_student(&student_id))
+                .map(|data| VaultMutationReply::DeleteStudent { data }),
+            VaultMutation::CreateLearningDomain { input } => self
+                .with_vault_mut(|vault| vault.create_learning_domain(input))
+                .map(|data| VaultMutationReply::CreateLearningDomain { data }),
+            VaultMutation::UpdateLearningDomain { input } => self
+                .with_vault_mut(|vault| vault.update_learning_domain(input))
+                .map(|data| VaultMutationReply::UpdateLearningDomain { data }),
+            VaultMutation::DeleteLearningDomain { domain_id } => self
+                .with_vault_mut(|vault| vault.delete_learning_domain(&domain_id))
+                .map(|data| VaultMutationReply::DeleteLearningDomain { data }),
+            VaultMutation::CreateReportSection { input } => self
+                .with_vault_mut(|vault| vault.create_report_section(input))
+                .map(|data| VaultMutationReply::CreateReportSection { data }),
+            VaultMutation::UpdateReportSection { input } => self
+                .with_vault_mut(|vault| vault.update_report_section(input))
+                .map(|data| VaultMutationReply::UpdateReportSection { data }),
+            VaultMutation::SetReportSectionDomains {
+                section_id,
+                domain_ids,
+            } => self
+                .with_vault_mut(|vault| vault.set_report_section_domains(&section_id, &domain_ids))
+                .map(|data| VaultMutationReply::SetReportSectionDomains { data }),
+            VaultMutation::ReorderReportSections {
+                class_id,
+                ordered_section_ids,
+            } => self
+                .with_vault_mut(|vault| {
+                    vault.reorder_report_sections(&class_id, &ordered_section_ids)
+                })
+                .map(|data| VaultMutationReply::ReorderReportSections { data }),
+            VaultMutation::DeleteReportSection { section_id } => self
+                .with_vault_mut(|vault| vault.delete_report_section(&section_id))
+                .map(|data| VaultMutationReply::DeleteReportSection { data }),
         }
     }
 
@@ -2661,5 +2754,542 @@ mod tests {
         assert_eq!(reply.lessons.len(), 1);
         assert_eq!(reply.lessons[0].title, "Senses Flashcards Lesson");
         assert!(!reply.lessons[0].title_match_indices.is_empty());
+    }
+
+    #[test]
+    fn classroom_workspace_silent_class_selection_starter_sections_and_atomic_setup() {
+        use crate::vault::{
+            ClassroomWorkspaceInput, CreateClassInput, CreateClassWithStudentsInput,
+            InitialStudentDraft, UpdateClassInput,
+        };
+
+        let dir = TempDir::new().expect("temp dir");
+        let (session, _trash, _root) = open_fresh_vault(&dir, "ClassroomShellVault");
+
+        // 0 classes -> active_class is None, 6 pre-seeded learning domains present
+        let empty_ws = match session
+            .execute(VaultRequest::Query(VaultQuery::GetClassroomWorkspace {
+                input: ClassroomWorkspaceInput::default(),
+            }))
+            .expect("empty workspace")
+        {
+            VaultReply::Query(VaultQueryReply::GetClassroomWorkspace { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(empty_ws.active_class.is_none());
+        assert!(empty_ws.classes.is_empty());
+        assert_eq!(empty_ws.learning_domains.len(), 6);
+        assert!(empty_ws.report_sections.is_empty());
+
+        // Atomic rollback when CreateClassWithStudents has colliding short_names
+        let err = session
+            .execute(VaultRequest::Mutate(
+                VaultMutation::CreateClassWithStudents {
+                    input: CreateClassWithStudentsInput {
+                        name: "K2 Bears".to_string(),
+                        academic_year: Some("2026-27".to_string()),
+                        coverage_radar_target: Some(4),
+                        initial_students: vec![
+                            InitialStudentDraft {
+                                full_name: "Maya Chen".to_string(),
+                                short_name: "Maya".to_string(),
+                                pronouns: Some("she/her".to_string()),
+                                avatar_color: Some("rose".to_string()),
+                            },
+                            InitialStudentDraft {
+                                full_name: "Maya Lin".to_string(),
+                                short_name: "maya".to_string(),
+                                pronouns: None,
+                                avatar_color: None,
+                            },
+                        ],
+                    },
+                },
+            ))
+            .expect_err("duplicate short_name should roll back");
+        assert!(matches!(err, VaultError::Validation(_)));
+
+        let after_rollback = match session
+            .execute(VaultRequest::Query(VaultQuery::GetClassroomWorkspace {
+                input: ClassroomWorkspaceInput::default(),
+            }))
+            .expect("workspace after rollback")
+        {
+            VaultReply::Query(VaultQueryReply::GetClassroomWorkspace { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(after_rollback.classes.is_empty());
+
+        // Atomic setup succeeds and seeds the 4 starter Report Sections mapped to pre-seeded domains
+        let created = match session
+            .execute(VaultRequest::Mutate(
+                VaultMutation::CreateClassWithStudents {
+                    input: CreateClassWithStudentsInput {
+                        name: "K2 Bears".to_string(),
+                        academic_year: Some("2026-27".to_string()),
+                        coverage_radar_target: Some(4),
+                        initial_students: vec![
+                            InitialStudentDraft {
+                                full_name: "Maya Chen".to_string(),
+                                short_name: "Maya".to_string(),
+                                pronouns: Some("she/her".to_string()),
+                                avatar_color: Some("rose".to_string()),
+                            },
+                            InitialStudentDraft {
+                                full_name: "Leo Park".to_string(),
+                                short_name: "Leo".to_string(),
+                                pronouns: Some("he/him".to_string()),
+                                avatar_color: Some("blue".to_string()),
+                            },
+                        ],
+                    },
+                },
+            ))
+            .expect("create class with students")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateClassWithStudents { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(created.class.name, "K2 Bears");
+        assert_eq!(created.class.coverage_radar_target, 4);
+        assert_eq!(created.students.len(), 2);
+
+        let section_names: Vec<&str> = created
+            .report_sections
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(
+            section_names,
+            vec![
+                "Overview",
+                "Social & Self-Help",
+                "Motor Skills",
+                "Language & Inquiry",
+            ]
+        );
+        let domain_name_by_id: std::collections::HashMap<String, String> = empty_ws
+            .learning_domains
+            .iter()
+            .map(|d| (d.id.clone(), d.name.clone()))
+            .collect();
+        let mapped_names = |idx: usize| -> Vec<String> {
+            created.report_sections[idx]
+                .domain_ids
+                .iter()
+                .map(|id| domain_name_by_id[id].clone())
+                .collect()
+        };
+        assert!(mapped_names(0).is_empty());
+        assert_eq!(mapped_names(1), vec!["Self-Help", "Social"]);
+        assert_eq!(mapped_names(2), vec!["Motor"]);
+        assert_eq!(mapped_names(3), vec!["Inquiry", "Language", "Numeracy"]);
+
+        // Silent single active class auto-selection
+        let ws1 = match session
+            .execute(VaultRequest::Query(VaultQuery::GetClassroomWorkspace {
+                input: ClassroomWorkspaceInput::default(),
+            }))
+            .expect("ws1")
+        {
+            VaultReply::Query(VaultQueryReply::GetClassroomWorkspace { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(
+            ws1.active_class.as_ref().map(|c| c.id.as_str()),
+            Some(created.class.id.as_str())
+        );
+
+        // Create second class via CreateClass -> also seeds starter sections, preferred_class_id switches
+        let class_b = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateClass {
+                input: CreateClassInput {
+                    name: "K1 Foxes".to_string(),
+                    academic_year: Some("2026-27".to_string()),
+                    coverage_radar_target: None,
+                },
+            }))
+            .expect("create second class")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateClass { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let ws_b = match session
+            .execute(VaultRequest::Query(VaultQuery::GetClassroomWorkspace {
+                input: ClassroomWorkspaceInput {
+                    preferred_class_id: Some(class_b.id.clone()),
+                    as_of_date: None,
+                },
+            }))
+            .expect("ws_b")
+        {
+            VaultReply::Query(VaultQueryReply::GetClassroomWorkspace { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(
+            ws_b.active_class.as_ref().map(|c| c.id.as_str()),
+            Some(class_b.id.as_str())
+        );
+        assert_eq!(ws_b.report_sections.len(), 4);
+
+        // Update class & archive class_b -> preferred_class_id falls back to active class_a
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::UpdateClass {
+                input: UpdateClassInput {
+                    id: created.class.id.clone(),
+                    name: Some("K2 Sunbears".to_string()),
+                    coverage_radar_target: Some(5),
+                    ..Default::default()
+                },
+            }))
+            .expect("update class");
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::SetClassArchived {
+                class_id: class_b.id.clone(),
+                archived: true,
+            }))
+            .expect("archive class_b");
+
+        let ws_fallback = match session
+            .execute(VaultRequest::Query(VaultQuery::GetClassroomWorkspace {
+                input: ClassroomWorkspaceInput {
+                    preferred_class_id: Some(class_b.id.clone()),
+                    as_of_date: None,
+                },
+            }))
+            .expect("ws fallback")
+        {
+            VaultReply::Query(VaultQueryReply::GetClassroomWorkspace { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(
+            ws_fallback.active_class.as_ref().map(|c| c.name.as_str()),
+            Some("K2 Sunbears")
+        );
+        assert_eq!(ws_fallback.classes.len(), 2);
+
+        // NavSelection::Classroom round-trips through GetVaultSnapshot
+        let snap = match session
+            .execute(VaultRequest::Query(VaultQuery::GetVaultSnapshot {
+                input: VaultSnapshotInput {
+                    nav_selection: NavSelection::Classroom,
+                    ..Default::default()
+                },
+            }))
+            .expect("classroom snapshot")
+        {
+            VaultReply::Query(VaultQueryReply::GetVaultSnapshot { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(snap.effective_nav_selection, NavSelection::Classroom);
+        assert_eq!(snap.classroom_unsorted_notes_count, 0);
+    }
+
+    #[test]
+    fn classroom_students_avatars_domains_sections_and_window_counts_roundtrip() {
+        use crate::vault::{
+            ClassroomWorkspaceInput, CreateClassInput, CreateLearningDomainInput,
+            CreateMonthlyReportInput, CreateObservationInput, CreateReportSectionInput,
+            CreateStudentInput, CreateUnsortedNoteInput, UpdateLearningDomainInput,
+            UpdateReportSectionInput, UpdateStudentInput,
+        };
+
+        let dir = TempDir::new().expect("temp dir");
+        let (session, trash, vault_root) = open_fresh_vault(&dir, "ClassroomRosterVault");
+
+        let class = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateClass {
+                input: CreateClassInput {
+                    name: "K2 Owls".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("create class")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateClass { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let maya = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateStudent {
+                input: CreateStudentInput {
+                    class_id: class.id.clone(),
+                    full_name: "Maya Chen".to_string(),
+                    short_name: "Maya".to_string(),
+                    aliases: vec!["Mimi".to_string()],
+                    pronouns: Some("she/her".to_string()),
+                    avatar_color: Some("violet".to_string()),
+                    face_consent: None,
+                },
+            }))
+            .expect("create maya")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateStudent { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        // Upload managed avatar via session op and verify safe path resolution
+        let avatar_src = dir.path().join("maya.png");
+        fs::write(&avatar_src, b"\x89PNG\r\n\x1a\nmaya-avatar").expect("write png");
+        let maya = match session
+            .execute(VaultRequest::Mutate(
+                VaultMutation::SetStudentAvatarFromFile {
+                    student_id: maya.id.clone(),
+                    source_path: avatar_src.to_string_lossy().into_owned(),
+                },
+            ))
+            .expect("set avatar")
+        {
+            VaultReply::Mutate(VaultMutationReply::SetStudentAvatarFromFile { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let avatar_rel = maya
+            .avatar_relative_path
+            .as_deref()
+            .expect("avatar_relative_path");
+        assert!(avatar_rel.starts_with("classroom_photos/avatars/"));
+
+        let resolved_avatar = session
+            .resolve_student_avatar_path(&maya.id)
+            .expect("resolve avatar")
+            .expect("avatar file exists");
+        assert!(resolved_avatar.is_file());
+
+        // Enrolments path is strictly rejected by resolve_classroom_avatar_path
+        let enrol_dir = Path::new(&vault_root)
+            .join("classroom_photos")
+            .join("enrolments")
+            .join("ref-1");
+        fs::create_dir_all(&enrol_dir).expect("mkdir enrolments");
+        fs::write(enrol_dir.join("face.jpg"), b"biometric").expect("write enrol");
+        let enrol_err = session
+            .resolve_classroom_avatar_path("classroom_photos/enrolments/ref-1/face.jpg")
+            .expect_err("enrolments must never be served as avatar");
+        assert!(matches!(enrol_err, VaultError::Validation(_)));
+
+        // Clear avatar routes old file to Trash
+        let cleared = match session
+            .execute(VaultRequest::Mutate(VaultMutation::ClearStudentAvatar {
+                student_id: maya.id.clone(),
+            }))
+            .expect("clear avatar")
+        {
+            VaultReply::Mutate(VaultMutationReply::ClearStudentAvatar { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(cleared.avatar_relative_path.is_none());
+        assert_eq!(trash.trashed_paths().len(), 1);
+        assert!(session
+            .resolve_student_avatar_path(&maya.id)
+            .expect("resolve cleared")
+            .is_none());
+
+        // Seed observations + a prior monthly report + an unsorted note directly on the vault
+        session
+            .with_vault_mut(|vault| {
+                vault.create_monthly_report(CreateMonthlyReportInput {
+                    class_id: class.id.clone(),
+                    student_id: maya.id.clone(),
+                    period_start: "2026-02-01".to_string(),
+                    period_end: "2026-02-28".to_string(),
+                    period_label: Some("Feb 2026".to_string()),
+                    ..Default::default()
+                })?;
+                // Before open window (in Feb)
+                vault.create_observation(CreateObservationInput {
+                    class_id: class.id.clone(),
+                    raw_text: "Old note from February".to_string(),
+                    student_ids: vec![maya.id.clone()],
+                    observed_at: Some("2026-02-20T09:00:00Z".to_string()),
+                    ..Default::default()
+                })?;
+                // Inside open window (2026-03-01..=2026-03-15)
+                vault.create_observation(CreateObservationInput {
+                    class_id: class.id.clone(),
+                    raw_text: "Shared blocks with Leo during free play".to_string(),
+                    student_ids: vec![maya.id.clone()],
+                    observed_at: Some("2026-03-05T10:15:00Z".to_string()),
+                    ..Default::default()
+                })?;
+                vault.create_unsorted_note(CreateUnsortedNoteInput {
+                    class_id: class.id.clone(),
+                    raw_text: "Raw hallway note".to_string(),
+                    ..Default::default()
+                })?;
+                Ok(())
+            })
+            .expect("seed fieldnotes");
+
+        // Workspace open-window count reflects only post-Feb-28 observations + unsorted count = 1
+        let ws = match session
+            .execute(VaultRequest::Query(VaultQuery::GetClassroomWorkspace {
+                input: ClassroomWorkspaceInput {
+                    preferred_class_id: None,
+                    as_of_date: Some("2026-03-15".to_string()),
+                },
+            }))
+            .expect("ws with counts")
+        {
+            VaultReply::Query(VaultQueryReply::GetClassroomWorkspace { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(ws.unsorted_notes_count, 1);
+        assert_eq!(ws.student_window_counts.len(), 1);
+        assert_eq!(ws.student_window_counts[0].student_id, maya.id);
+        assert_eq!(ws.student_window_counts[0].observation_count, 1);
+        assert_eq!(ws.student_window_counts[0].window_start, "2026-03-01");
+        assert_eq!(ws.student_window_counts[0].window_end, "2026-03-15");
+
+        // VaultSnapshot surfaces classroom_unsorted_notes_count for sidebar badge
+        let snap = match session
+            .execute(VaultRequest::Query(VaultQuery::GetVaultSnapshot {
+                input: VaultSnapshotInput::default(),
+            }))
+            .expect("snap")
+        {
+            VaultReply::Query(VaultQueryReply::GetVaultSnapshot { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(snap.classroom_unsorted_notes_count, 1);
+
+        // StudentInspectorDetail returns full observation & monthly report history
+        let detail = match session
+            .execute(VaultRequest::Query(VaultQuery::GetStudentInspectorDetail {
+                student_id: maya.id.clone(),
+                as_of_date: Some("2026-03-15".to_string()),
+            }))
+            .expect("inspector detail")
+        {
+            VaultReply::Query(VaultQueryReply::GetStudentInspectorDetail { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(detail.observations.len(), 2);
+        assert_eq!(detail.monthly_reports.len(), 1);
+        assert_eq!(detail.window_observation_count, 1);
+
+        // Learning Domains & Report Sections CRUD + reorder + domain remap
+        let phonics = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateLearningDomain {
+                input: CreateLearningDomainInput {
+                    name: "Phonics".to_string(),
+                    color_token: Some("indigo".to_string()),
+                },
+            }))
+            .expect("create domain")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateLearningDomain { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let phonics = match session
+            .execute(VaultRequest::Mutate(VaultMutation::UpdateLearningDomain {
+                input: UpdateLearningDomainInput {
+                    id: phonics.id.clone(),
+                    name: Some("Phonics & Reading".to_string()),
+                    color_token: Some("sky".to_string()),
+                },
+            }))
+            .expect("update domain")
+        {
+            VaultReply::Mutate(VaultMutationReply::UpdateLearningDomain { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(phonics.name, "Phonics & Reading");
+
+        let custom_sec = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateReportSection {
+                input: CreateReportSectionInput {
+                    class_id: class.id.clone(),
+                    name: "Literacy".to_string(),
+                    sort_order: None,
+                    domain_ids: vec![phonics.id.clone()],
+                },
+            }))
+            .expect("create section")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateReportSection { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(custom_sec.domain_ids, vec![phonics.id.clone()]);
+
+        let updated_sec = match session
+            .execute(VaultRequest::Mutate(VaultMutation::UpdateReportSection {
+                input: UpdateReportSectionInput {
+                    id: custom_sec.id.clone(),
+                    name: Some("Early Literacy".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("rename section")
+        {
+            VaultReply::Mutate(VaultMutationReply::UpdateReportSection { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(updated_sec.name, "Early Literacy");
+
+        let mut all_section_ids: Vec<String> = ws.report_sections.iter().map(|s| s.id.clone()).collect();
+        all_section_ids.insert(0, custom_sec.id.clone());
+        let reordered = match session
+            .execute(VaultRequest::Mutate(VaultMutation::ReorderReportSections {
+                class_id: class.id.clone(),
+                ordered_section_ids: all_section_ids,
+            }))
+            .expect("reorder sections")
+        {
+            VaultReply::Mutate(VaultMutationReply::ReorderReportSections { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(reordered[0].id, custom_sec.id);
+
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::SetReportSectionDomains {
+                section_id: custom_sec.id.clone(),
+                domain_ids: vec![],
+            }))
+            .expect("clear section domains");
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::DeleteReportSection {
+                section_id: custom_sec.id.clone(),
+            }))
+            .expect("delete section");
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::DeleteLearningDomain {
+                domain_id: phonics.id.clone(),
+            }))
+            .expect("delete domain");
+
+        // Archive / restore / update / delete student
+        let updated_maya = match session
+            .execute(VaultRequest::Mutate(VaultMutation::UpdateStudent {
+                input: UpdateStudentInput {
+                    id: maya.id.clone(),
+                    full_name: Some("Maya Chen-Wu".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("update student")
+        {
+            VaultReply::Mutate(VaultMutationReply::UpdateStudent { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(updated_maya.full_name, "Maya Chen-Wu");
+
+        let archived_maya = match session
+            .execute(VaultRequest::Mutate(VaultMutation::SetStudentActive {
+                student_id: maya.id.clone(),
+                active: false,
+            }))
+            .expect("archive student")
+        {
+            VaultReply::Mutate(VaultMutationReply::SetStudentActive { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(!archived_maya.active);
+
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::DeleteStudent {
+                student_id: maya.id.clone(),
+            }))
+            .expect("delete student");
     }
 }

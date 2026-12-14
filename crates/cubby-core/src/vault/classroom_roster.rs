@@ -5,12 +5,16 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use chrono::{NaiveDate, Utc};
+use chrono::{Duration, Local, NaiveDate, Utc};
 use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::quick_capture::QuickCaptureStudent;
+use crate::vault::fieldnotes::{
+    seed_starter_report_sections_in_tx, LearningDomain, ListMonthlyReportsFilter,
+    ListObservationsFilter, MonthlyReport, Observation, ReportSection,
+};
 use crate::vault::{Vault, VaultError};
 
 pub const DEFAULT_COVERAGE_RADAR_TARGET: i64 = 3;
@@ -196,6 +200,92 @@ pub struct UpdateSemesterInput {
     #[serde(default)]
     #[cfg_attr(feature = "specta", specta(optional))]
     pub archived: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct InitialStudentDraft {
+    pub full_name: String,
+    pub short_name: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub pronouns: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub avatar_color: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct CreateClassWithStudentsInput {
+    pub name: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub academic_year: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub coverage_radar_target: Option<i64>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub initial_students: Vec<InitialStudentDraft>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct CreateClassWithStudentsResult {
+    pub class: Class,
+    pub students: Vec<Student>,
+    pub report_sections: Vec<ReportSection>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct ClassroomWorkspaceInput {
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub preferred_class_id: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub as_of_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct StudentWindowCount {
+    pub student_id: String,
+    pub observation_count: usize,
+    pub window_start: String,
+    pub window_end: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct ClassroomWorkspace {
+    pub classes: Vec<Class>,
+    pub active_class: Option<Class>,
+    pub students: Vec<Student>,
+    pub student_window_counts: Vec<StudentWindowCount>,
+    pub learning_domains: Vec<LearningDomain>,
+    pub report_sections: Vec<ReportSection>,
+    pub unsorted_notes_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct StudentInspectorDetail {
+    pub student: Student,
+    pub observations: Vec<Observation>,
+    pub monthly_reports: Vec<MonthlyReport>,
+    pub window_observation_count: usize,
+    pub window_start: String,
+    pub window_end: String,
 }
 
 pub(crate) fn normalize_required_text(label: &str, value: &str) -> Result<String, VaultError> {
@@ -395,6 +485,229 @@ impl Vault {
         )?;
 
         self.get_class(&id)
+    }
+
+    /// Creates a **Class** and atomically seeds its editable starter **Report Sections**
+    /// mapped to the pre-seeded **Learning Domains** so **Report Studio** works out of the box.
+    pub fn create_class_with_starter_sections(
+        &mut self,
+        input: CreateClassInput,
+    ) -> Result<Class, VaultError> {
+        let result = self.create_class_with_students(CreateClassWithStudentsInput {
+            name: input.name,
+            academic_year: input.academic_year,
+            coverage_radar_target: input.coverage_radar_target,
+            initial_students: Vec::new(),
+        })?;
+        Ok(result.class)
+    }
+
+    /// Atomically creates a **Class**, seeds starter **Report Sections**, and creates any
+    /// initial **Students** in a single transaction (rolling back cleanly on validation errors).
+    pub fn create_class_with_students(
+        &mut self,
+        input: CreateClassWithStudentsInput,
+    ) -> Result<CreateClassWithStudentsResult, VaultError> {
+        let name = normalize_required_text("Class name", &input.name)?;
+        let academic_year = normalize_optional_text(input.academic_year);
+        let target = validate_coverage_radar_target(
+            input
+                .coverage_radar_target
+                .unwrap_or(DEFAULT_COVERAGE_RADAR_TARGET),
+        )?;
+
+        let class_id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO classes (id, name, academic_year, coverage_radar_target, archived, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
+            params![class_id, name, academic_year, target, now, now],
+        )?;
+        seed_starter_report_sections_in_tx(&tx, &class_id, &now)?;
+
+        for student in input.initial_students {
+            let full_name = normalize_required_text("Student full name", &student.full_name)?;
+            let short_name = normalize_required_text("Student short name", &student.short_name)?;
+            let pronouns = normalize_optional_text(student.pronouns);
+            let avatar_color = normalize_optional_text(student.avatar_color)
+                .unwrap_or_else(|| DEFAULT_STUDENT_AVATAR_COLOR.to_string());
+            let student_id = Uuid::new_v4().to_string();
+            ensure_unique_student_short_name(&tx, &class_id, &short_name, None)?;
+            tx.execute(
+                "INSERT INTO students (
+                    id, class_id, full_name, short_name, aliases_json, pronouns,
+                    avatar_color, avatar_relative_path, avatar_sha256,
+                    active, face_consent, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, '[]', ?5, ?6, NULL, NULL, 1, 0, ?7, ?8)",
+                params![
+                    student_id,
+                    class_id,
+                    full_name,
+                    short_name,
+                    pronouns,
+                    avatar_color,
+                    now,
+                    now
+                ],
+            )?;
+        }
+
+        tx.commit()?;
+
+        let class = self.get_class(&class_id)?;
+        let students = self.list_students(&class_id, true)?;
+        let report_sections = self.list_report_sections(&class_id)?;
+        Ok(CreateClassWithStudentsResult {
+            class,
+            students,
+            report_sections,
+        })
+    }
+
+    pub fn count_active_classroom_unsorted_notes(&self) -> Result<usize, VaultError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*)
+             FROM unsorted_notes un
+             INNER JOIN classes c ON c.id = un.class_id
+             WHERE c.archived = 0",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    }
+
+    fn resolve_as_of_date(as_of_date: Option<&str>) -> Result<NaiveDate, VaultError> {
+        match as_of_date.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => {
+                let iso = validate_iso_date("as_of_date", raw)?;
+                NaiveDate::parse_from_str(&iso, "%Y-%m-%d").map_err(|_| {
+                    VaultError::Validation(format!("Invalid ISO date: '{raw}'."))
+                })
+            }
+            None => Ok(Local::now().date_naive()),
+        }
+    }
+
+    fn compute_student_open_window_count(
+        &self,
+        class_id: &str,
+        student_id: &str,
+        today: NaiveDate,
+    ) -> Result<StudentWindowCount, VaultError> {
+        let window_end = today.format("%Y-%m-%d").to_string();
+        let fallback_start = (today - Duration::days(30)).format("%Y-%m-%d").to_string();
+        let window_start = self
+            .suggest_next_report_period_start(student_id)?
+            .unwrap_or(fallback_start);
+
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(DISTINCT o.id)
+             FROM observations o
+             INNER JOIN observation_students os ON os.observation_id = o.id
+             WHERE o.class_id = ?1
+               AND os.student_id = ?2
+               AND substr(o.observed_at, 1, 10) >= ?3
+               AND substr(o.observed_at, 1, 10) <= ?4",
+            params![class_id, student_id, window_start, window_end],
+            |row| row.get(0),
+        )?;
+
+        Ok(StudentWindowCount {
+            student_id: student_id.to_string(),
+            observation_count: count.max(0) as usize,
+            window_start,
+            window_end,
+        })
+    }
+
+    /// Loads the desktop **Classroom** workspace state with silent active-**Class** auto-selection
+    /// (picking `preferred_class_id` when active, otherwise the first active non-archived Class).
+    pub fn get_classroom_workspace(
+        &self,
+        input: ClassroomWorkspaceInput,
+    ) -> Result<ClassroomWorkspace, VaultError> {
+        let today = Self::resolve_as_of_date(input.as_of_date.as_deref())?;
+        let classes = self.list_classes(true)?;
+        let learning_domains = self.list_learning_domains()?;
+
+        let active_class = input
+            .preferred_class_id
+            .as_deref()
+            .and_then(|pref| classes.iter().find(|c| !c.archived && c.id == pref))
+            .or_else(|| classes.iter().find(|c| !c.archived))
+            .cloned();
+
+        let Some(ref active) = active_class else {
+            return Ok(ClassroomWorkspace {
+                classes,
+                active_class: None,
+                students: Vec::new(),
+                student_window_counts: Vec::new(),
+                learning_domains,
+                report_sections: Vec::new(),
+                unsorted_notes_count: 0,
+            });
+        };
+
+        let students = self.list_students(&active.id, true)?;
+        let mut student_window_counts = Vec::with_capacity(students.len());
+        for student in &students {
+            student_window_counts.push(self.compute_student_open_window_count(
+                &active.id,
+                &student.id,
+                today,
+            )?);
+        }
+        let report_sections = self.list_report_sections(&active.id)?;
+        let unsorted_count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM unsorted_notes WHERE class_id = ?1",
+            params![active.id],
+            |row| row.get(0),
+        )?;
+
+        Ok(ClassroomWorkspace {
+            classes,
+            active_class,
+            students,
+            student_window_counts,
+            learning_domains,
+            report_sections,
+            unsorted_notes_count: unsorted_count.max(0) as usize,
+        })
+    }
+
+    /// Loads hydrated **Student Inspector** history: profile, full **Observation** history,
+    /// full **Monthly Report** history, and current open-window observation count.
+    pub fn get_student_inspector_detail(
+        &self,
+        student_id: &str,
+        as_of_date: Option<&str>,
+    ) -> Result<StudentInspectorDetail, VaultError> {
+        let today = Self::resolve_as_of_date(as_of_date)?;
+        let student = self.get_student(student_id)?;
+        let observations = self.list_observations(&ListObservationsFilter {
+            class_id: student.class_id.clone(),
+            student_id: Some(student.id.clone()),
+            ..Default::default()
+        })?;
+        let monthly_reports = self.list_monthly_reports(&ListMonthlyReportsFilter {
+            student_id: Some(student.id.clone()),
+            ..Default::default()
+        })?;
+        let window = self.compute_student_open_window_count(&student.class_id, &student.id, today)?;
+
+        Ok(StudentInspectorDetail {
+            student,
+            observations,
+            monthly_reports,
+            window_observation_count: window.observation_count,
+            window_start: window.window_start,
+            window_end: window.window_end,
+        })
     }
 
     pub fn get_class(&self, class_id: &str) -> Result<Class, VaultError> {

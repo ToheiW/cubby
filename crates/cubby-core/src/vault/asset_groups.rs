@@ -1124,7 +1124,10 @@ impl Vault {
 
         match input.filter {
             NavSelection::All => {}
-            NavSelection::Inbox | NavSelection::Timetable | NavSelection::Calendar => {
+            NavSelection::Inbox
+            | NavSelection::Timetable
+            | NavSelection::Calendar
+            | NavSelection::Classroom => {
                 return Ok(Vec::new())
             }
             NavSelection::Unassigned => {
