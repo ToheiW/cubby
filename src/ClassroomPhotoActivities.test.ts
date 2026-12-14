@@ -1,0 +1,389 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { screen, waitFor, within } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it } from 'vitest';
+import App from './App.svelte';
+import { isSafeClassroomPhotoMediaPath } from './lib/types/classroomCatalog';
+import { StdioVaultClient } from './test/stdioVaultClient';
+import { renderApp } from './test/testVaultHarness';
+
+describe('Classroom Photo Activities, Semesters, Unassigned Filing & Pick for Parents', () => {
+  it('supports zero-Semester setup, quiet single-Semester chrome, Manage Class -> Semesters CRUD with non-empty delete guard, and Vim g p navigation', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { vaultName: 'PhotoSemestersUiVault' });
+
+    const createdClass = await ctx.bridge.mutate({
+      op: 'createClass',
+      input: { name: 'K2 Bears', academicYear: '2026-27', coverageRadarTarget: 3 },
+    });
+    await ctx.bridge.mutate({
+      op: 'createStudent',
+      input: {
+        classId: createdClass.id,
+        fullName: 'Maya Chen',
+        shortName: 'Maya',
+      },
+    });
+
+    // Navigate via Vim `g p` chord straight to Classroom → Photo Activities
+    await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.keyboard('g');
+    await user.keyboard('p');
+
+    const firstRunCard = await screen.findByTestId('semester-first-run-card');
+    expect(firstRunCard).toBeInTheDocument();
+
+    // Header stays calm: zero Class name clutter
+    const header = screen.getByTestId('classroom-header');
+    expect(within(header).queryByText(/K2 Bears/i)).not.toBeInTheDocument();
+    expect(
+      within(header).getByRole('tab', { name: /photo activities/i })
+    ).toHaveAttribute('aria-selected', 'true');
+
+    // First-run card pre-fills a smart date-derived Semester name and creates in one click
+    const semNameInput = within(firstRunCard).getByLabelText(/semester name/i) as HTMLInputElement;
+    expect(semNameInput.value.length).toBeGreaterThan(4);
+    await user.clear(semNameInput);
+    await user.type(semNameInput, '2026–27 Fall');
+    await user.click(within(firstRunCard).getByRole('button', { name: /create semester/i }));
+
+    // With 1 active Semester: no Semester switcher chrome, no Unassigned banner when 0 unassigned
+    await waitFor(() => {
+      expect(screen.queryByTestId('semester-first-run-card')).not.toBeInTheDocument();
+      expect(screen.getByTestId('new-photo-activity-button')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('semester-switcher')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('unassigned-bucket-banner')).not.toBeInTheDocument();
+
+    // Create one Photo Activity inside 2026–27 Fall
+    await user.click(screen.getByTestId('new-photo-activity-button'));
+    const actModal = await screen.findByTestId('photo-activity-form-modal');
+    await user.type(within(actModal).getByLabelText(/activity name/i), 'Autumn Walk');
+    await user.selectOptions(within(actModal).getByLabelText(/category/i), 'ib');
+    await user.click(within(actModal).getByRole('button', { name: /^create activity$/i }));
+
+    // Lands in two-pane workspace; go back to list
+    await screen.findByTestId('photo-activity-workspace');
+    await user.click(screen.getByTestId('back-to-activities-button'));
+    await screen.findByTestId('photo-activities-grid');
+
+    // Open Students -> Manage Class -> Semesters
+    await user.click(within(header).getByRole('tab', { name: /students/i }));
+    await user.click(await screen.findByTestId('manage-class-button'));
+    const modal = await screen.findByTestId('manage-class-modal');
+    await user.click(within(modal).getByRole('tab', { name: /^semesters$/i }));
+
+    const semestersPanel = await within(modal).findByTestId('manage-semesters-panel');
+    expect(semestersPanel).toHaveTextContent('2026–27 Fall');
+
+    // Attempt to delete Fall while Autumn Walk exists -> refused by Rust validation!
+    await user.click(
+      within(semestersPanel).getByRole('button', { name: /delete semester 2026–27 fall/i })
+    );
+    expect(await within(modal).findByRole('alert')).toHaveTextContent(/photo activity/i);
+
+    // Add a second active Semester: 2026–27 Spring
+    const newSemInput = within(semestersPanel).getByLabelText(/semester name/i);
+    await user.clear(newSemInput);
+    await user.type(newSemInput, '2026–27 Spring');
+    await user.click(within(semestersPanel).getByRole('button', { name: /add semester/i }));
+
+    await waitFor(() => {
+      expect(within(semestersPanel).getByText('2026–27 Spring')).toBeInTheDocument();
+    });
+
+    // Close modal -> switch back to Photo Activities -> subtle Semester switcher now appears (>1 active)
+    await user.click(within(modal).getByRole('button', { name: /close manage class/i }));
+    await user.click(within(header).getByRole('tab', { name: /photo activities/i }));
+
+    const switcher = await screen.findByTestId('semester-switcher');
+    expect(switcher).toBeInTheDocument();
+    expect(within(switcher).getByRole('option', { name: /manage semesters/i })).toBeInTheDocument();
+
+    // Re-open Manage Semesters from the bottom of the subtle Semester switcher and delete empty Spring
+    await user.selectOptions(switcher, '__manage_semesters__');
+    const modal2 = await screen.findByTestId('manage-class-modal');
+    const panel2 = await within(modal2).findByTestId('manage-semesters-panel');
+    await user.click(
+      within(panel2).getByRole('button', { name: /delete semester 2026–27 spring/i })
+    );
+    await waitFor(() => {
+      expect(within(panel2).queryByText('2026–27 Spring')).not.toBeInTheDocument();
+    });
+  });
+
+  it('runs the full two-pane Activity workflow, Lightbox tagging/cover, upward-only Sync count, Unassigned filing, Pick for Parents export + clipboard, and vault-changed refresh', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { vaultName: 'PhotoWorkflowUiVault' });
+    const vaultRoot = ctx.vaultInfo!.path;
+
+    // Seed Class, Semester, 3 Students, and 1 Activity via real Rust bridge
+    const cls = await ctx.bridge.mutate({
+      op: 'createClass',
+      input: { name: 'K2 Owls', academicYear: '2026-27', coverageRadarTarget: 3 },
+    });
+    const sem = await ctx.bridge.mutate({
+      op: 'createSemester',
+      input: { name: '2026–27 Fall', startDate: '2026-09-01', endDate: '2027-01-31' },
+    });
+    const maya = await ctx.bridge.mutate({
+      op: 'createStudent',
+      input: { classId: cls.id, fullName: 'Maya Chen', shortName: 'Maya' },
+    });
+    const leo = await ctx.bridge.mutate({
+      op: 'createStudent',
+      input: { classId: cls.id, fullName: 'Leo Park', shortName: 'Leo' },
+    });
+    const zoe = await ctx.bridge.mutate({
+      op: 'createStudent',
+      input: { classId: cls.id, fullName: 'Zoe Lin', shortName: 'Zoe' },
+    });
+    const act = await ctx.bridge.mutate({
+      op: 'createPhotoActivity',
+      input: {
+        classId: cls.id,
+        semesterId: sem.id,
+        name: 'Leaf Rubbings',
+        activityDate: '2026-10-12',
+        category: 'art',
+      },
+    });
+
+    // Create 3 local fixture images (including two with identical filenames in different folders to test copy_into -2 collision!)
+    const groupPhotoPath = await ctx.createFixtureFile('batch-a/IMG_001.jpg', {
+      content: 'group-photo-maya-leo',
+    });
+    const zoePhotoPath = await ctx.createFixtureFile('batch-b/IMG_001.jpg', {
+      content: 'solo-photo-zoe',
+    });
+    const extraPhotoPath = await ctx.createFixtureFile('batch-b/classroom_art.png', {
+      content: 'extra-art-photo',
+    });
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /classroom/i }));
+    const header = await screen.findByTestId('classroom-header');
+    await user.click(await within(header).findByRole('tab', { name: /photo activities/i }));
+
+    // Open Leaf Rubbings activity
+    await user.click(await screen.findByTestId(`photo-activity-card-${act.id}`));
+    await screen.findByTestId('photo-activity-workspace');
+
+    // Import 2 photos via file picker and 1 via drag-and-drop FileDropOverlay
+    ctx.shell.queueImageFilesResponse([groupPhotoPath, zoePhotoPath]);
+    await user.click(screen.getByTestId('import-activity-photos-button'));
+
+    await waitFor(async () => {
+      const grid = screen.getByTestId('activity-photo-grid');
+      expect(within(grid).getAllByRole('img')).toHaveLength(2);
+    });
+
+    ctx.shell.emitFileDrop({ type: 'drop', paths: [extraPhotoPath] });
+    await waitFor(() => {
+      const grid = screen.getByTestId('activity-photo-grid');
+      expect(within(grid).getAllByRole('img')).toHaveLength(3);
+    });
+
+    const detailAfterImport = await ctx.bridge.query({
+      op: 'getPhotoActivityDetail',
+      activityId: act.id,
+    });
+    expect(detailAfterImport.photos).toHaveLength(3);
+    const groupPhoto = detailAfterImport.photos.find((p) => p.sizeBytes === 'group-photo-maya-leo'.length)!;
+    const zoePhoto = detailAfterImport.photos.find((p) => p.sizeBytes === 'solo-photo-zoe'.length)!;
+    const extraPhoto = detailAfterImport.photos.find((p) => p.originalFilename === 'classroom_art.png')!;
+
+    // Verify safe media URLs (never enrolments)
+    expect(isSafeClassroomPhotoMediaPath(groupPhoto.relativePath)).toBe(true);
+    expect(isSafeClassroomPhotoMediaPath('classroom_photos/enrolments/f1/face.jpg')).toBe(false);
+    expect(isSafeClassroomPhotoMediaPath('classroom_photos/photos/../enrolments/f1/face.jpg')).toBe(false);
+
+    // Open Lightbox on groupPhoto: tag Maya + Leo manually, Set as Cover
+    await user.click(
+      within(screen.getByTestId(`activity-photo-card-${groupPhoto.id}`)).getByRole('button')
+    );
+    const lightbox = await screen.findByTestId('classroom-photo-lightbox');
+    await user.click(within(lightbox).getByTestId(`lightbox-tag-toggle-${maya.id}`));
+    await waitFor(() => {
+      expect(within(lightbox).getByTestId(`lightbox-tag-toggle-${maya.id}`)).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+    });
+    await user.click(within(lightbox).getByTestId(`lightbox-tag-toggle-${leo.id}`));
+    await waitFor(() => {
+      expect(within(lightbox).getByTestId(`lightbox-tag-toggle-${leo.id}`)).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+    });
+    await user.click(within(lightbox).getByTestId('lightbox-set-cover-button'));
+
+    // Close lightbox via Escape
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByTestId('classroom-photo-lightbox')).not.toBeInTheDocument();
+    });
+
+    // Open Lightbox on zoePhoto: tag Zoe
+    await user.click(
+      within(screen.getByTestId(`activity-photo-card-${zoePhoto.id}`)).getByRole('button')
+    );
+    const lightbox2 = await screen.findByTestId('classroom-photo-lightbox');
+    await user.click(within(lightbox2).getByTestId(`lightbox-tag-toggle-${zoe.id}`));
+    await waitFor(() => {
+      expect(within(lightbox2).getByTestId(`lightbox-tag-toggle-${zoe.id}`)).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+    });
+    await user.keyboard('{Escape}');
+
+    // Verify tagging NEVER auto-bumped manual photo_count (all still 0!)
+    expect(screen.getByTestId(`roster-photo-count-${maya.id}`)).toHaveTextContent('0');
+    expect(screen.getByTestId(`roster-photo-count-${leo.id}`)).toHaveTextContent('0');
+    expect(screen.getByTestId(`roster-photo-count-${zoe.id}`)).toHaveTextContent('0');
+
+    // Manual stepper raises Leo to 3; Missing only hides Leo; Sync count ↑ raises Maya & Zoe 0->1 while keeping Leo at 3
+    const incLeo = screen.getByRole('button', { name: /increase photo count for leo/i });
+    await user.click(incLeo);
+    await waitFor(() => expect(screen.getByTestId(`roster-photo-count-${leo.id}`)).toHaveTextContent('1'));
+    await user.click(incLeo);
+    await waitFor(() => expect(screen.getByTestId(`roster-photo-count-${leo.id}`)).toHaveTextContent('2'));
+    await user.click(incLeo);
+    await waitFor(() => expect(screen.getByTestId(`roster-photo-count-${leo.id}`)).toHaveTextContent('3'));
+
+    await user.click(screen.getByTestId('roster-missing-only-toggle'));
+    expect(screen.queryByTestId(`roster-row-${leo.id}`)).not.toBeInTheDocument();
+    expect(screen.getByTestId(`roster-row-${maya.id}`)).toBeInTheDocument();
+    await user.click(screen.getByTestId('roster-missing-only-toggle'));
+
+    await user.click(screen.getByTestId('sync-tag-counts-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId(`roster-photo-count-${maya.id}`)).toHaveTextContent('1');
+      expect(screen.getByTestId(`roster-photo-count-${zoe.id}`)).toHaveTextContent('1');
+      expect(screen.getByTestId(`roster-photo-count-${leo.id}`)).toHaveTextContent('3');
+    });
+
+    // ── Ephemeral "Pick for Parents" single-album selection ──
+    await user.click(screen.getByTestId('pick-for-parents-toggle'));
+    expect(await screen.findByTestId('parent-picks-coverage-banner')).toHaveTextContent(
+      'Album picks: 0 / 3 kids covered'
+    );
+
+    // Checking the group photo (Maya + Leo) marks BOTH covered immediately, leaving Zoe highlighted as "Needs pick"
+    await user.click(
+      within(screen.getByTestId(`activity-photo-card-${groupPhoto.id}`)).getByRole('button', {
+        name: /IMG_001\.jpg/i,
+      })
+    );
+    expect(screen.getByTestId('parent-picks-coverage-banner')).toHaveTextContent(
+      'Album picks: 2 / 3 kids covered'
+    );
+    expect(screen.getByTestId(`roster-covered-badge-${maya.id}`)).toBeInTheDocument();
+    expect(screen.getByTestId(`roster-covered-badge-${leo.id}`)).toBeInTheDocument();
+    expect(screen.getByTestId(`roster-uncovered-badge-${zoe.id}`)).toBeInTheDocument();
+
+    // Clicking Zoe on the roster jumps straight to Zoe's photos
+    await user.click(screen.getByTestId(`roster-filter-student-${zoe.id}`));
+    expect(await screen.findByTestId('active-student-photo-filter-bar')).toHaveTextContent('Zoe');
+    expect(within(screen.getByTestId('activity-photo-grid')).getAllByRole('img')).toHaveLength(1);
+
+    // Check Zoe's photo -> 3 / 3 kids covered!
+    await user.click(
+      within(screen.getByTestId(`activity-photo-card-${zoePhoto.id}`)).getByRole('button', {
+        name: /IMG_001\.jpg/i,
+      })
+    );
+    expect(screen.getByTestId('parent-picks-coverage-banner')).toHaveTextContent(
+      'Album picks: 3 / 3 kids covered'
+    );
+
+    // Export Selected to Folder (copy_into with -2 collision suffix) + Reveal in Finder
+    const exportDir = path.join(ctx.paths.exportsDir, 'ParentAlbumOut');
+    ctx.shell.queueFolderResponse(exportDir);
+    await user.click(screen.getByTestId('export-parent-picks-folder-button'));
+
+    const revealBtn = await screen.findByTestId('reveal-parent-export-button');
+    expect(fs.existsSync(path.join(exportDir, 'IMG_001.jpg'))).toBe(true);
+    expect(fs.existsSync(path.join(exportDir, 'IMG_001-2.jpg'))).toBe(true);
+
+    await user.click(revealBtn);
+    expect(ctx.shell.getRevealedPaths()).toHaveLength(1);
+    expect(ctx.shell.getRevealedPaths()[0]).toContain('ParentAlbumOut');
+
+    // Copy Files to Clipboard (NSPasteboard command seam)
+    await user.click(screen.getByTestId('copy-parent-picks-clipboard-button'));
+    await waitFor(() => {
+      const batches = ctx.shell.getCopiedClassroomPhotoBatches();
+      expect(batches).toHaveLength(1);
+      expect(batches[0]).toEqual([groupPhoto.id, zoePhoto.id]);
+    });
+
+    // Exit Pick for Parents and clear filter
+    await user.click(screen.getByTestId('pick-for-parents-toggle'));
+    await user.click(screen.getByRole('button', { name: /show all/i }));
+
+    // Non-destructive Activity Delete -> moves all 3 photos to Unassigned without trashing photo files!
+    await user.click(screen.getByTestId('delete-activity-button'));
+    const delDialog = await screen.findByRole('alertdialog');
+    expect(delDialog).toHaveTextContent(/Unassigned/i);
+    await user.click(within(delDialog).getByTestId('confirm-delete-activity-button'));
+
+    // Unassigned (3) banner appears at the top of Photo Activities!
+    const unassignedBanner = await screen.findByTestId('unassigned-bucket-banner');
+    expect(unassignedBanner).toHaveTextContent('Unassigned (3)');
+    // Only the activity cover was trashed, never the 3 photo files
+    expect((await ctx.trashedPaths()).length).toBe(1);
+
+    // Open Unassigned bucket: multi-select extraPhoto and Trash it; select remaining 2 and move to a New Activity!
+    await user.click(unassignedBanner);
+    await screen.findByTestId('unassigned-photos-view');
+
+    await user.click(screen.getByTestId(`unassigned-photo-card-${extraPhoto.id}`));
+    await user.click(screen.getByTestId('unassigned-delete-selected-button'));
+    const confirmTrash = await screen.findByRole('alertdialog');
+    await user.click(within(confirmTrash).getByTestId('confirm-delete-unassigned-button'));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId(`unassigned-photo-card-${extraPhoto.id}`)).not.toBeInTheDocument();
+    });
+    expect((await ctx.trashedPaths()).length).toBe(2);
+
+    // Select remaining 2 and create a New Activity to file them into
+    await user.click(screen.getByRole('button', { name: /^select all$/i }));
+    await user.click(screen.getByTestId('unassigned-move-to-new-activity-button'));
+    const newActModal = await screen.findByTestId('photo-activity-form-modal');
+    await user.type(within(newActModal).getByLabelText(/activity name/i), 'Watercolour Collage');
+    await user.click(within(newActModal).getByRole('button', { name: /^create activity$/i }));
+
+    // All unassigned filed -> automatically returns to Activities list with zero Unassigned banner
+    await waitFor(() => {
+      expect(screen.queryByTestId('unassigned-photos-view')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('unassigned-bucket-banner')).not.toBeInTheDocument();
+      expect(screen.getByText('Watercolour Collage')).toBeInTheDocument();
+    });
+
+    // External sync / vault_db_watcher live refresh brings in a newly synced Activity automatically!
+    const externalClient = new StdioVaultClient();
+    try {
+      await externalClient.session({ op: 'openVault', path: vaultRoot });
+      await externalClient.mutate({
+        op: 'createPhotoActivity',
+        input: {
+          classId: cls.id,
+          semesterId: sem.id,
+          name: 'Synced From iPhone',
+          activityDate: '2026-10-14',
+          category: 'english',
+        },
+      });
+    } finally {
+      await externalClient.close();
+    }
+
+    ctx.shell.emitVaultChanged();
+    expect(await screen.findByText('Synced From iPhone')).toBeInTheDocument();
+  });
+});

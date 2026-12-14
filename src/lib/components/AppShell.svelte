@@ -429,7 +429,7 @@
     class="pointer-events-none fixed bottom-4 right-4 z-40 flex items-center gap-2 rounded-xl border border-slate-700/80 bg-[#1e232a]/95 px-3 py-1.5 text-xs text-slate-200 shadow-lg backdrop-blur-xs"
   >
     <kbd class="rounded border border-white/20 bg-white/10 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white">g</kbd>
-    <span class="text-slate-400">i Inbox · t Timetable · c Calendar · l Daily Log · s Students · r Reports · a All · n No Theme</span>
+    <span class="text-slate-400">i Inbox · t Timetable · c Calendar · l Daily Log · p Photos · s Students · r Reports · a All · n No Theme</span>
   </div>
 {/if}
 

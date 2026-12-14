@@ -1,35 +1,40 @@
 use serde::{Deserialize, Serialize};
 
 use crate::vault::{
-    AddTimetableSlotItemInput, AddTimetableUnscheduledItemInput, AddToInboxInput, Asset,
-    AssetGroup, BulkUpdateAssetMetadataInput, BundleExportResult, CalendarEvent,
-    CalendarRangeFilter, CalendarTodo, Class, ClassReportCycles, ClassroomWorkspace,
-    ClassroomWorkspaceInput, CollationGroup, CommandPaletteSearchInput, CommandPaletteSearchResult,
+    ActivityRosterEntry, AddTimetableSlotItemInput, AddTimetableUnscheduledItemInput,
+    AddToInboxInput, Asset, AssetGroup, BulkUpdateAssetMetadataInput, BundleExportResult,
+    CalendarEvent, CalendarRangeFilter, CalendarTodo, Class, ClassReportCycles,
+    ClassroomWorkspace, ClassroomWorkspaceInput, CollationGroup, CommandPaletteSearchInput,
+    CommandPaletteSearchResult, CopyPhotosIntoFolderInput, CopyPhotosIntoFolderResult,
     CreateAssetGroupInput, CreateCalendarEventInput, CreateCalendarTodoInput, CreateClassInput,
     CreateClassWithStudentsInput, CreateClassWithStudentsResult, CreateCollationGroupInput,
     CreateLearningDomainInput, CreateLessonFromAssetsInput, CreateLessonInput,
-    CreateMonthlyReportInput, CreateObservationInput, CreatePrintProfileInput,
-    CreateReportSectionInput, CreateStudentInput, CreateTextAssetInput, CreateThemeInput,
-    CreateUnsortedNoteInput, DeleteCalendarEventInput, FileInboxItemsInput, FileInboxItemsResult,
-    HideTimetableWeekRowInput, ImportAssetsResult, ImportFileAssetsInput, InboxIntakeResult,
-    LearningDomain, LessonDetail, LessonSummary, ListAssetsInput, ListCalendarTodosFilter,
-    ListLessonsInput, ListObservationsFilter, MarkWeekAssetsPrintedInput, MonthlyReport,
-    MonthlyReportDetail, MoveTimetableItemInput, Observation, OpenClassCoverageRadar,
-    OpenCoverageRadarInput, PrintProfile, PropItem, QuickCaptureAnalysis, QuickCaptureAnalyzeInput,
-    ReorderCalendarTodosInput, ReorderTimetableWeekRowsInput, ReportSection, ResolvePrintBatchInput,
-    ResolvedVaultPrintBatch, RestoreTimetableWeekRowInput, SaveScheduleTemplateInput,
-    ScheduleTemplate, SetCalendarTodoCompletedInput, SetTimetableDayOffInput,
-    SetTimetableWeekNoteInput, SetWeekAssetPrepStepInput, SetWeekAssetPrepStepsBatchInput,
-    StartReportCycleInput, StartReportCycleResult, Student, StudentInspectorDetail,
-    StudentPeekDetail, StudentPeekInput, Theme, TimetableLibraryInput, TimetableLibraryResult,
-    TimetableWeek, TimetableWeekPrepChecklist, ToggleTimetableExtraDayInput,
-    ToggleWeekAssetPrepStepInput, TriageObservationDraft, UnsortedNote, UpdateAssetGroupInput,
-    UpdateAssetInput, UpdateAssetPrepConfigInput, UpdateAssetPrintSettingsInput,
-    UpdateCalendarEventInput, UpdateCalendarTodoInput, UpdateClassInput, UpdateCollationGroupInput,
-    UpdateLearningDomainInput, UpdateLessonInput, UpdateMonthlyReportInput, UpdateObservationInput,
-    UpdatePrintProfileInput, UpdateReportSectionInput, UpdateStudentInput, UpdateThemeInput,
-    UpdateTimetableSlotInput, UpdateWeekAssetPrepStepsInput, UpsertTimetableWeekRowInput,
-    VaultInfo,
+    CreateMonthlyReportInput, CreateObservationInput, CreatePhotoActivityInput,
+    CreatePrintProfileInput, CreateReportSectionInput, CreateSemesterInput, CreateStudentInput,
+    CreateTextAssetInput, CreateThemeInput, CreateUnsortedNoteInput, DeleteCalendarEventInput,
+    DeleteClassroomPhotoResult, DeletePhotoActivityResult, FileInboxItemsInput,
+    FileInboxItemsResult, HideTimetableWeekRowInput, ImportAssetsResult,
+    ImportClassroomPhotosResult, ImportFileAssetsInput, InboxIntakeResult, LearningDomain,
+    LessonDetail, LessonSummary, ListAssetsInput, ListCalendarTodosFilter, ListLessonsInput,
+    ListObservationsFilter, MarkWeekAssetsPrintedInput, MonthlyReport, MonthlyReportDetail,
+    MoveClassroomPhotoResult, MoveTimetableItemInput, Observation, OpenClassCoverageRadar,
+    OpenCoverageRadarInput, PhotoActivitiesOverview, PhotoActivitiesOverviewInput, PhotoActivity,
+    PhotoActivityDetail, PhotoTag, PrintProfile, PropItem, QuickCaptureAnalysis,
+    QuickCaptureAnalyzeInput, ReorderCalendarTodosInput, ReorderTimetableWeekRowsInput,
+    ReportSection, ResolvePrintBatchInput, ResolvedVaultPrintBatch, RestoreTimetableWeekRowInput,
+    SaveScheduleTemplateInput, ScheduleTemplate, Semester, SetCalendarTodoCompletedInput,
+    SetTimetableDayOffInput, SetTimetableWeekNoteInput, SetWeekAssetPrepStepInput,
+    SetWeekAssetPrepStepsBatchInput, StartReportCycleInput, StartReportCycleResult, Student,
+    StudentInspectorDetail, StudentPeekDetail, StudentPeekInput, SyncTagCountsResult, Theme,
+    TimetableLibraryInput, TimetableLibraryResult, TimetableWeek, TimetableWeekPrepChecklist,
+    ToggleTimetableExtraDayInput, ToggleWeekAssetPrepStepInput, TriageObservationDraft,
+    UnsortedNote, UpdateAssetGroupInput, UpdateAssetInput, UpdateAssetPrepConfigInput,
+    UpdateAssetPrintSettingsInput, UpdateCalendarEventInput, UpdateCalendarTodoInput,
+    UpdateClassInput, UpdateCollationGroupInput, UpdateLearningDomainInput, UpdateLessonInput,
+    UpdateMonthlyReportInput, UpdateObservationInput, UpdatePhotoActivityInput,
+    UpdatePrintProfileInput, UpdateReportSectionInput, UpdateSemesterInput, UpdateStudentInput,
+    UpdateThemeInput, UpdateTimetableSlotInput, UpdateWeekAssetPrepStepsInput, UpsertPhotoTagInput,
+    UpsertTimetableWeekRowInput, VaultInfo,
 };
 pub use crate::vault::{
     AssetPickerInput, AssetPickerResult, VaultSnapshot, VaultSnapshotInput,
@@ -59,7 +64,7 @@ pub enum StartupVaultState {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "channel", content = "payload", rename_all = "camelCase")]
 pub enum VaultRequest {
@@ -68,7 +73,7 @@ pub enum VaultRequest {
     Mutate(VaultMutation),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "channel", content = "payload", rename_all = "camelCase")]
 pub enum VaultReply {
@@ -222,9 +227,23 @@ pub enum VaultQuery {
     GetMonthlyReportDetail {
         report_id: String,
     },
+    #[serde(rename_all = "camelCase")]
+    ListSemesters {
+        #[serde(default)]
+        #[cfg_attr(feature = "specta", specta(optional))]
+        include_archived: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetPhotoActivitiesOverview {
+        input: PhotoActivitiesOverviewInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetPhotoActivityDetail {
+        activity_id: String,
+    },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum VaultQueryReply {
@@ -316,9 +335,21 @@ pub enum VaultQueryReply {
     GetMonthlyReportDetail {
         data: MonthlyReportDetail,
     },
+    #[serde(rename_all = "camelCase")]
+    ListSemesters {
+        data: Vec<Semester>,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetPhotoActivitiesOverview {
+        data: PhotoActivitiesOverview,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetPhotoActivityDetail {
+        data: PhotoActivityDetail,
+    },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum VaultMutation {
@@ -836,9 +867,100 @@ pub enum VaultMutation {
         observation_id: String,
         unfolded: bool,
     },
+
+    // Classroom — Semesters, Photo Activities, Classroom Photos, Tags & Parent Batch Export (19)
+    #[serde(rename_all = "camelCase")]
+    CreateSemester {
+        input: CreateSemesterInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateSemester {
+        input: UpdateSemesterInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetSemesterArchived {
+        semester_id: String,
+        archived: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteSemester {
+        semester_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    CreatePhotoActivity {
+        input: CreatePhotoActivityInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdatePhotoActivity {
+        input: UpdatePhotoActivityInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeletePhotoActivity {
+        activity_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetPhotoActivityCoverFromFile {
+        activity_id: String,
+        source_path: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetPhotoActivityCoverFromPhoto {
+        activity_id: String,
+        photo_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ClearPhotoActivityCover {
+        activity_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateActivityRoster {
+        activity_id: String,
+        student_ids: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetActivityPhotoCount {
+        activity_id: String,
+        student_id: String,
+        photo_count: i64,
+    },
+    #[serde(rename_all = "camelCase")]
+    SyncActivityTagCounts {
+        activity_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ImportClassroomPhotos {
+        source_paths: Vec<String>,
+        #[serde(default)]
+        #[cfg_attr(feature = "specta", specta(optional))]
+        activity_id: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    MoveClassroomPhotos {
+        photo_ids: Vec<String>,
+        #[serde(default)]
+        #[cfg_attr(feature = "specta", specta(optional))]
+        destination_activity_id: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteClassroomPhotos {
+        photo_ids: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpsertPhotoTag {
+        input: UpsertPhotoTagInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    RemovePhotoTag {
+        photo_id: String,
+        student_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    CopyClassroomPhotosIntoFolder {
+        input: CopyPhotosIntoFolderInput,
+    },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum VaultMutationReply {
@@ -1322,5 +1444,83 @@ pub enum VaultMutationReply {
     #[serde(rename_all = "camelCase")]
     SetCollationObservationOverride {
         data: Vec<String>,
+    },
+
+    // Classroom — Semesters, Photo Activities, Classroom Photos, Tags & Parent Batch Export (19)
+    #[serde(rename_all = "camelCase")]
+    CreateSemester {
+        data: Semester,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateSemester {
+        data: Semester,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetSemesterArchived {
+        data: Semester,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteSemester {
+        data: (),
+    },
+    #[serde(rename_all = "camelCase")]
+    CreatePhotoActivity {
+        data: PhotoActivity,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdatePhotoActivity {
+        data: PhotoActivity,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeletePhotoActivity {
+        data: DeletePhotoActivityResult,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetPhotoActivityCoverFromFile {
+        data: PhotoActivity,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetPhotoActivityCoverFromPhoto {
+        data: PhotoActivity,
+    },
+    #[serde(rename_all = "camelCase")]
+    ClearPhotoActivityCover {
+        data: PhotoActivity,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateActivityRoster {
+        data: Vec<ActivityRosterEntry>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetActivityPhotoCount {
+        data: ActivityRosterEntry,
+    },
+    #[serde(rename_all = "camelCase")]
+    SyncActivityTagCounts {
+        data: SyncTagCountsResult,
+    },
+    #[serde(rename_all = "camelCase")]
+    ImportClassroomPhotos {
+        data: ImportClassroomPhotosResult,
+    },
+    #[serde(rename_all = "camelCase")]
+    MoveClassroomPhotos {
+        data: Vec<MoveClassroomPhotoResult>,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteClassroomPhotos {
+        data: Vec<DeleteClassroomPhotoResult>,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpsertPhotoTag {
+        data: PhotoTag,
+    },
+    #[serde(rename_all = "camelCase")]
+    RemovePhotoTag {
+        data: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    CopyClassroomPhotosIntoFolder {
+        data: CopyPhotosIntoFolderResult,
     },
 }

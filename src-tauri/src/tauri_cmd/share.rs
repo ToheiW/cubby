@@ -161,6 +161,36 @@ pub fn resolve_asset_group_share_payload(
     Err("This Asset Group has no available files or text to share.".to_string())
 }
 
+pub fn resolve_classroom_photos_share_payload(
+    session: &VaultSession,
+    photo_ids: &[String],
+) -> Result<SharePayload, String> {
+    if photo_ids.is_empty() {
+        return Err("Select at least one photo to copy.".to_string());
+    }
+
+    let mut file_paths = Vec::new();
+    let mut skipped_missing_count: u32 = 0;
+
+    for photo_id in photo_ids {
+        match session.resolve_classroom_photo_path(photo_id) {
+            Ok(Some(path)) => file_paths.push(path),
+            Ok(None) => skipped_missing_count += 1,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+
+    if file_paths.is_empty() {
+        return Err("None of the selected photo files are available on disk.".to_string());
+    }
+
+    Ok(SharePayload::Files {
+        paths: file_paths,
+        skipped_text_count: 0,
+        skipped_missing_count,
+    })
+}
+
 #[cfg(target_os = "macos")]
 mod macos_ffi {
     use std::ffi::{c_char, c_void, CString};
@@ -412,6 +442,21 @@ pub async fn share_asset_group(
     })
     .await?;
     dispatch_share_payload(app, window, payload, anchor).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn copy_classroom_photos_to_clipboard(
+    app: AppHandle,
+    photo_ids: Vec<String>,
+) -> Result<ShareOutcome, String> {
+    let app_for_task = app.clone();
+    let payload = super::run_vault_blocking(move || {
+        let session = app_for_task.state::<VaultSession>();
+        resolve_classroom_photos_share_payload(&session, &photo_ids)
+    })
+    .await?;
+    dispatch_copy_payload(app, payload).await
 }
 
 #[cfg(test)]
@@ -686,5 +731,102 @@ mod tests {
         let lost_path = harness.session.resolve_asset_path(&lost.id).expect("path");
         fs::remove_file(&lost_path).expect("delete");
         assert!(resolve_asset_group_share_payload(&harness.session, &missing_group.id).is_err());
+    }
+
+    #[test]
+    fn classroom_photos_share_payload_resolves_paths_and_tracks_missing() {
+        use crate::vault::{CreateClassInput, CreatePhotoActivityInput, CreateSemesterInput};
+
+        let harness = TestSessionHarness::new();
+        let class = match harness
+            .session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateClass {
+                input: CreateClassInput {
+                    name: "K2 Bears".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("class")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateClass { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let sem = match harness
+            .session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateSemester {
+                input: CreateSemesterInput {
+                    name: "2026-27 Fall".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("sem")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateSemester { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let act = match harness
+            .session
+            .execute(VaultRequest::Mutate(VaultMutation::CreatePhotoActivity {
+                input: CreatePhotoActivityInput {
+                    class_id: class.id,
+                    semester_id: sem.id,
+                    name: "Story Time".to_string(),
+                    activity_date: "2026-10-12".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("act")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreatePhotoActivity { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let p1_src = harness.source_dir.join("p1.jpg");
+        let p2_src = harness.source_dir.join("p2.jpg");
+        fs::write(&p1_src, b"photo-1").expect("write p1");
+        fs::write(&p2_src, b"photo-2").expect("write p2");
+
+        let imported = match harness
+            .session
+            .execute(VaultRequest::Mutate(VaultMutation::ImportClassroomPhotos {
+                source_paths: vec![
+                    p1_src.to_string_lossy().into_owned(),
+                    p2_src.to_string_lossy().into_owned(),
+                ],
+                activity_id: Some(act.id),
+            }))
+            .expect("import")
+        {
+            VaultReply::Mutate(VaultMutationReply::ImportClassroomPhotos { data }) => data.imported,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let p1_path = harness
+            .session
+            .resolve_classroom_photo_path(&imported[0].id)
+            .expect("p1 path")
+            .expect("some p1");
+        let p2_path = harness
+            .session
+            .resolve_classroom_photo_path(&imported[1].id)
+            .expect("p2 path")
+            .expect("some p2");
+        fs::remove_file(&p2_path).expect("remove p2 on disk");
+
+        assert!(resolve_classroom_photos_share_payload(&harness.session, &[]).is_err());
+
+        let payload = resolve_classroom_photos_share_payload(
+            &harness.session,
+            &[imported[0].id.clone(), imported[1].id.clone()],
+        )
+        .expect("payload");
+        assert_eq!(
+            payload,
+            SharePayload::Files {
+                paths: vec![p1_path],
+                skipped_text_count: 0,
+                skipped_missing_count: 1,
+            }
+        );
     }
 }

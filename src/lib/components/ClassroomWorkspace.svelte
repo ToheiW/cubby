@@ -3,6 +3,7 @@
   import { useClassroomStore } from '$lib/context/appContext';
   import ClassroomDailyLogView from './ClassroomDailyLogView.svelte';
   import ClassroomHeader from './ClassroomHeader.svelte';
+  import ClassroomPhotoActivitiesView from './ClassroomPhotoActivitiesView.svelte';
   import ClassroomReportStudioView from './ClassroomReportStudioView.svelte';
   import ClassroomSetupCard from './ClassroomSetupCard.svelte';
   import ClassroomStudentsView from './ClassroomStudentsView.svelte';
@@ -96,7 +97,9 @@
     </div>
   {:else}
     <div class="flex min-h-0 flex-1 overflow-hidden">
-      {#if classroom.activeTab === 'students'}
+      {#if classroom.activeTab === 'photoActivities'}
+        <ClassroomPhotoActivitiesView />
+      {:else if classroom.activeTab === 'students'}
         <ClassroomStudentsView />
       {:else if classroom.activeTab === 'reports'}
         <ClassroomReportStudioView />

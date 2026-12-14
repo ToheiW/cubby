@@ -20,7 +20,10 @@ import {
   type SubmitPrintBatchInput,
   type ThumbnailBucket,
 } from '$lib/adapter/desktopShell';
-import { isSafeAvatarRelativePath } from '$lib/types/classroomCatalog';
+import {
+  isSafeAvatarRelativePath,
+  isSafeClassroomPhotoMediaPath,
+} from '$lib/types/classroomCatalog';
 import type { DockFilesDroppedEvent, FileDropEvent } from '$lib/types';
 
 export type OfficeThumbnailResolver = (
@@ -67,6 +70,7 @@ export interface MockDesktopShellOptions {
   folderResponses?: Array<string | null>;
   fileResponses?: string[][];
   imageFileResponses?: Array<string | null>;
+  imageFilesResponses?: string[][];
   commandKeyPressed?: boolean;
   officeThumbnailUrls?: Record<
     string,
@@ -111,6 +115,7 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
   private readonly folderQueue: Array<string | null>;
   private readonly fileQueue: string[][];
   private readonly imageFileQueue: Array<string | null>;
+  private readonly imageFilesQueue: string[][];
   private readonly dropHandlers = new Set<(event: FileDropEvent) => void>();
   private readonly inboxChangedHandlers = new Set<() => void>();
   private readonly vaultChangedHandlers = new Set<() => void>();
@@ -122,6 +127,7 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
   private readonly sharedAssetCalls: ShareAssetCall[] = [];
   private readonly copiedAssetGroupIds: string[] = [];
   private readonly sharedAssetGroupCalls: ShareAssetGroupCall[] = [];
+  private readonly copiedClassroomPhotoBatches: string[][] = [];
   private readonly shareOutcomes = new Map<string, ShareOutcome>();
   private readonly shareErrors = new Map<string, string>();
   private defaultShareError: string | null = null;
@@ -168,6 +174,7 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     this.folderQueue = [...(options.folderResponses ?? [])];
     this.fileQueue = (options.fileResponses ?? []).map((batch) => [...batch]);
     this.imageFileQueue = [...(options.imageFileResponses ?? [])];
+    this.imageFilesQueue = (options.imageFilesResponses ?? []).map((batch) => [...batch]);
     this.pendingDockDrops = [...(options.pendingDockDrops ?? [])];
     this.commandKeyPressed = options.commandKeyPressed ?? false;
     this.officeThumbnailResolver = options.officeThumbnailResolver ?? null;
@@ -240,6 +247,16 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
 
   queueImageFileResponse(...paths: Array<string | null>): void {
     this.imageFileQueue.push(...paths);
+  }
+
+  queueImageFilesResponse(...batches: string[][]): void {
+    for (const batch of batches) {
+      this.imageFilesQueue.push([...batch]);
+    }
+  }
+
+  getCopiedClassroomPhotoBatches(): string[][] {
+    return this.copiedClassroomPhotoBatches.map((batch) => [...batch]);
   }
 
   emitFileDrop(event: FileDropEvent): void {
@@ -526,6 +543,13 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     return this.imageFileQueue.shift() ?? null;
   }
 
+  async pickImageFiles(_options?: PickImageFileOptions): Promise<string[]> {
+    if (this.imageFilesQueue.length === 0) {
+      return [];
+    }
+    return [...(this.imageFilesQueue.shift() ?? [])];
+  }
+
   async onFileDrop(handler: (event: FileDropEvent) => void): Promise<() => void> {
     this.dropHandlers.add(handler);
     return () => {
@@ -550,6 +574,13 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
 
   resolveStudentAvatarUrl(vaultRoot: string, relativePath: string): string {
     if (!vaultRoot || !isSafeAvatarRelativePath(relativePath)) {
+      return '';
+    }
+    return this.convertFileSrc(joinVaultPath(vaultRoot, relativePath));
+  }
+
+  resolveClassroomPhotoUrl(vaultRoot: string, relativePath: string): string {
+    if (!vaultRoot || !isSafeClassroomPhotoMediaPath(relativePath)) {
       return '';
     }
     return this.convertFileSrc(joinVaultPath(vaultRoot, relativePath));
@@ -633,6 +664,19 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
   async shareAssetGroup(groupId: string, anchor: ShareAnchorRect): Promise<ShareOutcome> {
     this.sharedAssetGroupCalls.push({ groupId, anchor: { ...anchor } });
     return this.resolveMockShareOutcome(groupId);
+  }
+
+  async copyClassroomPhotosToClipboard(photoIds: string[]): Promise<ShareOutcome> {
+    if (this.defaultShareError !== null) {
+      throw new Error(this.defaultShareError);
+    }
+    this.copiedClassroomPhotoBatches.push([...photoIds]);
+    return {
+      kind: 'files',
+      itemCount: photoIds.length,
+      skippedTextCount: 0,
+      skippedMissingCount: 0,
+    };
   }
 
   async revealPathInFinder(filePath: string): Promise<void> {

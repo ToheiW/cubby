@@ -92,6 +92,27 @@ impl VaultSession {
         self.with_vault(|vault| vault.resolve_classroom_avatar_path(relative_path))
     }
 
+    pub fn resolve_classroom_photo_media_path(
+        &self,
+        relative_path: &str,
+    ) -> Result<Option<PathBuf>, VaultError> {
+        self.with_vault(|vault| vault.resolve_classroom_photo_media_path(relative_path))
+    }
+
+    pub fn resolve_classroom_photo_path(
+        &self,
+        photo_id: &str,
+    ) -> Result<Option<PathBuf>, VaultError> {
+        self.with_vault(|vault| vault.resolve_classroom_photo_path(photo_id))
+    }
+
+    pub fn resolve_photo_activity_cover_path(
+        &self,
+        activity_id: &str,
+    ) -> Result<Option<PathBuf>, VaultError> {
+        self.with_vault(|vault| vault.resolve_photo_activity_cover_path(activity_id))
+    }
+
     pub fn list_asset_group_member_ids(&self, group_id: &str) -> Result<Vec<String>, VaultError> {
         self.with_vault(|vault| vault.list_asset_group_member_ids(group_id))
     }
@@ -198,6 +219,15 @@ impl VaultSession {
             VaultQuery::GetMonthlyReportDetail { report_id } => self
                 .with_vault(|vault| vault.get_monthly_report_detail(&report_id))
                 .map(|data| VaultQueryReply::GetMonthlyReportDetail { data }),
+            VaultQuery::ListSemesters { include_archived } => self
+                .with_vault(|vault| vault.list_semesters(include_archived))
+                .map(|data| VaultQueryReply::ListSemesters { data }),
+            VaultQuery::GetPhotoActivitiesOverview { input } => self
+                .with_vault(|vault| vault.get_photo_activities_overview(input))
+                .map(|data| VaultQueryReply::GetPhotoActivitiesOverview { data }),
+            VaultQuery::GetPhotoActivityDetail { activity_id } => self
+                .with_vault(|vault| vault.get_photo_activity_detail(&activity_id))
+                .map(|data| VaultQueryReply::GetPhotoActivityDetail { data }),
         }
     }
 
@@ -618,6 +648,110 @@ impl VaultSession {
                     vault.list_collation_observation_overrides(&monthly_report_id)
                 })
                 .map(|data| VaultMutationReply::SetCollationObservationOverride { data }),
+
+            VaultMutation::CreateSemester { input } => self
+                .with_vault_mut(|vault| vault.create_semester(input))
+                .map(|data| VaultMutationReply::CreateSemester { data }),
+            VaultMutation::UpdateSemester { input } => self
+                .with_vault_mut(|vault| vault.update_semester(input))
+                .map(|data| VaultMutationReply::UpdateSemester { data }),
+            VaultMutation::SetSemesterArchived {
+                semester_id,
+                archived,
+            } => self
+                .with_vault_mut(|vault| vault.set_semester_archived(&semester_id, archived))
+                .map(|data| VaultMutationReply::SetSemesterArchived { data }),
+            VaultMutation::DeleteSemester { semester_id } => self
+                .with_vault_mut(|vault| vault.delete_semester(&semester_id))
+                .map(|data| VaultMutationReply::DeleteSemester { data }),
+
+            VaultMutation::CreatePhotoActivity { input } => self
+                .with_vault_mut(|vault| vault.create_photo_activity(input))
+                .map(|data| VaultMutationReply::CreatePhotoActivity { data }),
+            VaultMutation::UpdatePhotoActivity { input } => self
+                .with_vault_mut(|vault| vault.update_photo_activity(input))
+                .map(|data| VaultMutationReply::UpdatePhotoActivity { data }),
+            VaultMutation::DeletePhotoActivity { activity_id } => self
+                .with_vault_mut(|vault| vault.delete_photo_activity(&activity_id))
+                .map(|data| VaultMutationReply::DeletePhotoActivity { data }),
+            VaultMutation::SetPhotoActivityCoverFromFile {
+                activity_id,
+                source_path,
+            } => self
+                .with_vault_mut(|vault| {
+                    vault.set_photo_activity_cover_from_file(
+                        &activity_id,
+                        std::path::Path::new(&source_path),
+                    )
+                })
+                .map(|data| VaultMutationReply::SetPhotoActivityCoverFromFile { data }),
+            VaultMutation::SetPhotoActivityCoverFromPhoto {
+                activity_id,
+                photo_id,
+            } => self
+                .with_vault_mut(|vault| {
+                    vault.set_photo_activity_cover_from_photo(&activity_id, &photo_id)
+                })
+                .map(|data| VaultMutationReply::SetPhotoActivityCoverFromPhoto { data }),
+            VaultMutation::ClearPhotoActivityCover { activity_id } => self
+                .with_vault_mut(|vault| vault.clear_photo_activity_cover(&activity_id))
+                .map(|data| VaultMutationReply::ClearPhotoActivityCover { data }),
+            VaultMutation::UpdateActivityRoster {
+                activity_id,
+                student_ids,
+            } => self
+                .with_vault_mut(|vault| vault.update_activity_roster(&activity_id, &student_ids))
+                .map(|data| VaultMutationReply::UpdateActivityRoster { data }),
+            VaultMutation::SetActivityPhotoCount {
+                activity_id,
+                student_id,
+                photo_count,
+            } => self
+                .with_vault_mut(|vault| {
+                    vault.set_photo_count(&activity_id, &student_id, photo_count)
+                })
+                .map(|data| VaultMutationReply::SetActivityPhotoCount { data }),
+            VaultMutation::SyncActivityTagCounts { activity_id } => self
+                .with_vault_mut(|vault| vault.apply_tag_counts(&activity_id))
+                .map(|data| VaultMutationReply::SyncActivityTagCounts { data }),
+            VaultMutation::ImportClassroomPhotos {
+                source_paths,
+                activity_id,
+            } => {
+                let path_bufs: Vec<PathBuf> = source_paths.iter().map(PathBuf::from).collect();
+                self.with_vault_mut(|vault| {
+                    vault.import_classroom_photos_from_files(&path_bufs, activity_id.as_deref())
+                })
+                .map(|data| VaultMutationReply::ImportClassroomPhotos { data })
+            }
+            VaultMutation::MoveClassroomPhotos {
+                photo_ids,
+                destination_activity_id,
+            } => self
+                .with_vault_mut(|vault| {
+                    vault.move_classroom_photos(&photo_ids, destination_activity_id.as_deref())
+                })
+                .map(|data| VaultMutationReply::MoveClassroomPhotos { data }),
+            VaultMutation::DeleteClassroomPhotos { photo_ids } => self
+                .with_vault_mut(|vault| vault.delete_classroom_photos(&photo_ids))
+                .map(|data| VaultMutationReply::DeleteClassroomPhotos { data }),
+            VaultMutation::UpsertPhotoTag { input } => self
+                .with_vault_mut(|vault| vault.upsert_photo_tag(input))
+                .map(|data| VaultMutationReply::UpsertPhotoTag { data }),
+            VaultMutation::RemovePhotoTag {
+                photo_id,
+                student_id,
+            } => self
+                .with_vault_mut(|vault| vault.remove_photo_tag(&photo_id, &student_id))
+                .map(|data| VaultMutationReply::RemovePhotoTag { data }),
+            VaultMutation::CopyClassroomPhotosIntoFolder { input } => self
+                .with_vault(|vault| {
+                    vault.copy_classroom_photos_into_folder(
+                        &input.photo_ids,
+                        std::path::Path::new(&input.destination_dir),
+                    )
+                })
+                .map(|data| VaultMutationReply::CopyClassroomPhotosIntoFolder { data }),
         }
     }
 
@@ -4604,5 +4738,311 @@ mod tests {
             other => panic!("unexpected: {other:?}"),
         };
         assert_eq!(snap.classroom_unsorted_notes_count, 0);
+    }
+
+    #[test]
+    fn desktop_session_photo_coverage_semesters_activities_tags_sync_count_and_copy_into() {
+        use crate::vault::{
+            ActivityCategory, CopyPhotosIntoFolderInput, CreateClassInput,
+            CreatePhotoActivityInput, CreateSemesterInput, CreateStudentInput,
+            PhotoActivitiesOverviewInput, PhotoTagSource, UpdatePhotoActivityInput,
+            UpsertPhotoTagInput,
+        };
+
+        let dir = TempDir::new().expect("temp dir");
+        let (session, trash, _root) = open_fresh_vault(&dir, "PhotoCoverageSessionVault");
+        let src_dir = dir.path().join("IncomingPhotos");
+        let export_dir = dir.path().join("ParentAlbum");
+        fs::create_dir_all(&src_dir).expect("mkdir src");
+        fs::create_dir_all(&export_dir).expect("mkdir export");
+
+        let class = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateClass {
+                input: CreateClassInput {
+                    name: "K2 Bears".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("create class")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateClass { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let mia = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateStudent {
+                input: CreateStudentInput {
+                    class_id: class.id.clone(),
+                    full_name: "Mia Chen".to_string(),
+                    short_name: "Mia".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("mia")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateStudent { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let leo = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateStudent {
+                input: CreateStudentInput {
+                    class_id: class.id.clone(),
+                    full_name: "Leo Park".to_string(),
+                    short_name: "Leo".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("leo")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateStudent { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        // Zero semesters initially
+        let empty_overview = match session
+            .execute(VaultRequest::Query(VaultQuery::GetPhotoActivitiesOverview {
+                input: PhotoActivitiesOverviewInput {
+                    class_id: class.id.clone(),
+                    as_of_date: Some("2026-10-12".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("empty overview")
+        {
+            VaultReply::Query(VaultQueryReply::GetPhotoActivitiesOverview { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(empty_overview.semesters.is_empty());
+        assert!(empty_overview.active_semester.is_none());
+
+        // Create two semesters and verify quiet date-based auto-selection
+        let fall = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateSemester {
+                input: CreateSemesterInput {
+                    name: "2026-27 Fall".to_string(),
+                    start_date: Some("2026-09-01".to_string()),
+                    end_date: Some("2027-01-20".to_string()),
+                },
+            }))
+            .expect("fall")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateSemester { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let spring = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateSemester {
+                input: CreateSemesterInput {
+                    name: "2026-27 Spring".to_string(),
+                    start_date: Some("2027-02-01".to_string()),
+                    end_date: Some("2027-06-30".to_string()),
+                },
+            }))
+            .expect("spring")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateSemester { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let oct_overview = match session
+            .execute(VaultRequest::Query(VaultQuery::GetPhotoActivitiesOverview {
+                input: PhotoActivitiesOverviewInput {
+                    class_id: class.id.clone(),
+                    as_of_date: Some("2026-10-12".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("oct overview")
+        {
+            VaultReply::Query(VaultQueryReply::GetPhotoActivitiesOverview { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(
+            oct_overview.active_semester.as_ref().map(|s| s.id.as_str()),
+            Some(fall.id.as_str())
+        );
+
+        // Create Activity -> snapshots active students at photo_count = 0; Semester delete refused
+        let act = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreatePhotoActivity {
+                input: CreatePhotoActivityInput {
+                    class_id: class.id.clone(),
+                    semester_id: fall.id.clone(),
+                    name: "Leaf Rubbings".to_string(),
+                    activity_date: "2026-10-12".to_string(),
+                    category: Some(ActivityCategory::Art),
+                    ..Default::default()
+                },
+            }))
+            .expect("create activity")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreatePhotoActivity { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(session
+            .execute(VaultRequest::Mutate(VaultMutation::DeleteSemester {
+                semester_id: fall.id.clone(),
+            }))
+            .is_err());
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::DeleteSemester {
+                semester_id: spring.id.clone(),
+            }))
+            .expect("empty spring semester deletes cleanly");
+
+        // Batch import 2 photos (plus 1 unsupported txt skipped)
+        let img1 = src_dir.join("IMG_100.jpg");
+        let img2 = src_dir.join("IMG_101.png");
+        let txt = src_dir.join("notes.txt");
+        fs::write(&img1, b"jpeg-bytes-1").expect("write img1");
+        fs::write(&img2, b"png-bytes-2").expect("write img2");
+        fs::write(&txt, b"ignore me").expect("write txt");
+
+        let imported = match session
+            .execute(VaultRequest::Mutate(VaultMutation::ImportClassroomPhotos {
+                source_paths: vec![
+                    img1.to_string_lossy().into_owned(),
+                    img2.to_string_lossy().into_owned(),
+                    txt.to_string_lossy().into_owned(),
+                ],
+                activity_id: Some(act.id.clone()),
+            }))
+            .expect("import photos")
+        {
+            VaultReply::Mutate(VaultMutationReply::ImportClassroomPhotos { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(imported.imported.len(), 2);
+        assert_eq!(imported.skipped.len(), 1);
+        let p1 = &imported.imported[0];
+        let p2 = &imported.imported[1];
+
+        // Manual tags NEVER auto-bump photo_count
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::UpsertPhotoTag {
+                input: UpsertPhotoTagInput {
+                    photo_id: p1.id.clone(),
+                    student_id: mia.id.clone(),
+                    source: PhotoTagSource::Manual,
+                    face_box: None,
+                },
+            }))
+            .expect("tag mia p1");
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::UpsertPhotoTag {
+                input: UpsertPhotoTagInput {
+                    photo_id: p2.id.clone(),
+                    student_id: mia.id.clone(),
+                    source: PhotoTagSource::Manual,
+                    face_box: None,
+                },
+            }))
+            .expect("tag mia p2");
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::SetActivityPhotoCount {
+                activity_id: act.id.clone(),
+                student_id: leo.id.clone(),
+                photo_count: 5,
+            }))
+            .expect("manual leo count = 5");
+
+        let detail = match session
+            .execute(VaultRequest::Query(VaultQuery::GetPhotoActivityDetail {
+                activity_id: act.id.clone(),
+            }))
+            .expect("detail")
+        {
+            VaultReply::Query(VaultQueryReply::GetPhotoActivityDetail { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let mia_row = detail.roster.iter().find(|r| r.student_id == mia.id).unwrap();
+        assert_eq!(mia_row.photo_count, 0, "tags must never auto-bump manual count");
+        assert_eq!(mia_row.tagged_photo_count, 2);
+
+        // Upward-only Sync count raises Mia 0 -> 2 and preserves Leo at 5
+        let synced = match session
+            .execute(VaultRequest::Mutate(VaultMutation::SyncActivityTagCounts {
+                activity_id: act.id.clone(),
+            }))
+            .expect("sync counts")
+        {
+            VaultReply::Mutate(VaultMutationReply::SyncActivityTagCounts { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(synced.updated_student_count, 1);
+        assert_eq!(
+            synced.roster.iter().find(|r| r.student_id == mia.id).unwrap().photo_count,
+            2
+        );
+        assert_eq!(
+            synced.roster.iter().find(|r| r.student_id == leo.id).unwrap().photo_count,
+            5
+        );
+
+        // Set as Cover from existing photo copies into covers/
+        let covered = match session
+            .execute(VaultRequest::Mutate(
+                VaultMutation::SetPhotoActivityCoverFromPhoto {
+                    activity_id: act.id.clone(),
+                    photo_id: p1.id.clone(),
+                },
+            ))
+            .expect("set cover from photo")
+        {
+            VaultReply::Mutate(VaultMutationReply::SetPhotoActivityCoverFromPhoto { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(covered
+            .cover_relative_path
+            .as_deref()
+            .unwrap()
+            .starts_with("classroom_photos/covers/"));
+
+        // Export Parent Album batch via copy_into
+        let exported = match session
+            .execute(VaultRequest::Mutate(
+                VaultMutation::CopyClassroomPhotosIntoFolder {
+                    input: CopyPhotosIntoFolderInput {
+                        photo_ids: vec![p1.id.clone(), p2.id.clone()],
+                        destination_dir: export_dir.to_string_lossy().into_owned(),
+                    },
+                },
+            ))
+            .expect("copy_into")
+        {
+            VaultReply::Mutate(VaultMutationReply::CopyClassroomPhotosIntoFolder { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(exported.copied_count, 2);
+        assert!(export_dir.join("IMG_100.jpg").is_file());
+        assert!(export_dir.join("IMG_101.png").is_file());
+
+        // Non-destructive Activity Delete moves photos to Unassigned without trashing photos
+        let del_act = match session
+            .execute(VaultRequest::Mutate(VaultMutation::DeletePhotoActivity {
+                activity_id: act.id.clone(),
+            }))
+            .expect("delete activity")
+        {
+            VaultReply::Mutate(VaultMutationReply::DeletePhotoActivity { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(del_act.unassigned_photo_count, 2);
+        assert_eq!(trash.trashed_paths().len(), 1, "only cover trashed, not photos");
+
+        // Update & verify Unassigned delete routes photos to Trash
+        let _ = UpdatePhotoActivityInput::default();
+        let del_photos = match session
+            .execute(VaultRequest::Mutate(VaultMutation::DeleteClassroomPhotos {
+                photo_ids: vec![p1.id.clone()],
+            }))
+            .expect("delete photo")
+        {
+            VaultReply::Mutate(VaultMutationReply::DeleteClassroomPhotos { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(del_photos.len(), 1);
+        assert!(del_photos[0].trashed_file);
+        assert_eq!(trash.trashed_paths().len(), 2);
     }
 }

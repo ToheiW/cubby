@@ -42,10 +42,11 @@ describe('Classroom workspace shell, Students roster, Learning Domains & Report 
     expect(within(header).queryByText(/K2 Bears/i)).not.toBeInTheDocument();
     expect(within(header).queryByRole('combobox')).not.toBeInTheDocument();
 
-    // Top workspace tabs: Daily Log | Students | Reports + keyboard Arrow navigation
+    // Top workspace tabs: Daily Log | Photo Activities | Students | Reports + keyboard Arrow navigation
     const studentsTab = within(header).getByRole('tab', { name: /students/i });
     const reportsTab = within(header).getByRole('tab', { name: /reports/i });
     const dailyLogTab = within(header).getByRole('tab', { name: /daily log/i });
+    const photoActivitiesTab = within(header).getByRole('tab', { name: /photo activities/i });
     expect(studentsTab).toHaveAttribute('aria-selected', 'true');
 
     studentsTab.focus();
@@ -56,6 +57,10 @@ describe('Classroom workspace shell, Students roster, Learning Domains & Report 
     await user.keyboard('{ArrowRight}');
     expect(dailyLogTab).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByTestId('classroom-daily-log-view')).toBeInTheDocument();
+
+    await user.keyboard('{ArrowRight}');
+    expect(photoActivitiesTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('classroom-photo-activities-view')).toBeInTheDocument();
 
     await user.click(reportsTab);
     // Reports placeholder exposes Configure Sections shortcut straight to Manage Class → Report Sections
@@ -89,10 +94,10 @@ describe('Classroom workspace shell, Students roster, Learning Domains & Report 
       within(sectionItems[3]).getByRole('button', { name: /^numeracy$/i })
     ).toHaveAttribute('aria-pressed', 'true');
 
-    // Zero Phase 3 biometric or Semester UI
+    // Semesters tab is tucked quietly inside Manage Class; biometric UI remains out of this modal
+    expect(within(modal).getByRole('tab', { name: /^semesters$/i })).toBeInTheDocument();
     expect(screen.queryByText(/face consent/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/face enrolment/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/semesters/i)).not.toBeInTheDocument();
   });
 
   it('manages Students roster, short_name uniqueness, slide-over Inspector, managed avatar upload/remove, archive/restore, and confirmed permanent delete', async () => {

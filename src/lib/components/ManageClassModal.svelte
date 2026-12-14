@@ -5,6 +5,7 @@
     ArrowDown,
     ArrowUp,
     BookOpen,
+    CalendarRange,
     Check,
     Plus,
     Settings2,
@@ -19,6 +20,7 @@
     CLASSROOM_COLORS,
     DEFAULT_LEARNING_DOMAIN_COLOR,
     getClassroomColorOption,
+    suggestDefaultSemesterDefaults,
   } from '$lib/types/classroomCatalog';
   import { focusTrap } from '$lib/utils/focusTrap';
 
@@ -33,6 +35,7 @@
 
   const TAB_ORDER: readonly ManageClassTab[] = [
     'classSettings',
+    'semesters',
     'reportSections',
     'learningDomains',
   ];
@@ -65,7 +68,23 @@
   let editingDomainName = $state('');
   let editingDomainColor = $state(DEFAULT_LEARNING_DOMAIN_COLOR);
 
+  // Semester drafts
+  const initialSemesterSuggestion = suggestDefaultSemesterDefaults();
+  let newSemesterName = $state(initialSemesterSuggestion.name);
+  let newSemesterStartDate = $state('');
+  let newSemesterEndDate = $state('');
+  let editingSemesterId = $state<string | null>(null);
+  let editingSemesterName = $state('');
+  let editingSemesterStartDate = $state('');
+  let editingSemesterEndDate = $state('');
+
   let modalError = $state<string | null>(null);
+
+  $effect(() => {
+    if (activeTab === 'semesters' && !classroom.photos.hasLoaded && !classroom.photos.isLoading) {
+      void classroom.photos.loadOverview();
+    }
+  });
 
   $effect(() => {
     const active = classroom.activeClass;
@@ -123,6 +142,10 @@
     }
     if (editingDomainId !== null) {
       editingDomainId = null;
+      return;
+    }
+    if (editingSemesterId !== null) {
+      editingSemesterId = null;
       return;
     }
     if (showNewClassForm) {
@@ -336,6 +359,88 @@
       captureStoreError();
     }
   }
+
+  function capturePhotosError() {
+    if (classroom.photos.errorMessage) {
+      modalError = classroom.photos.errorMessage;
+      classroom.photos.clearError();
+    }
+  }
+
+  async function handleCreateSemester(event: SubmitEvent) {
+    event.preventDefault();
+    modalError = null;
+    const name = newSemesterName.trim();
+    if (!name) {
+      modalError = 'Semester name cannot be empty.';
+      return;
+    }
+    const created = await classroom.photos.createSemester({
+      name,
+      startDate: newSemesterStartDate.trim() || null,
+      endDate: newSemesterEndDate.trim() || null,
+    });
+    if (created) {
+      newSemesterName = '';
+      newSemesterStartDate = '';
+      newSemesterEndDate = '';
+    } else {
+      capturePhotosError();
+    }
+  }
+
+  function startEditSemester(
+    semesterId: string,
+    name: string,
+    startDate: string | null,
+    endDate: string | null
+  ) {
+    modalError = null;
+    editingSemesterId = semesterId;
+    editingSemesterName = name;
+    editingSemesterStartDate = startDate ?? '';
+    editingSemesterEndDate = endDate ?? '';
+  }
+
+  async function handleSaveSemesterEdit(semesterId: string) {
+    modalError = null;
+    const name = editingSemesterName.trim();
+    if (!name) {
+      modalError = 'Semester name cannot be empty.';
+      return;
+    }
+    const startTrimmed = editingSemesterStartDate.trim();
+    const endTrimmed = editingSemesterEndDate.trim();
+    const updated = await classroom.photos.updateSemester({
+      id: semesterId,
+      name,
+      startDate: startTrimmed || null,
+      clearStartDate: startTrimmed.length === 0,
+      endDate: endTrimmed || null,
+      clearEndDate: endTrimmed.length === 0,
+    });
+    if (updated) {
+      editingSemesterId = null;
+    } else {
+      capturePhotosError();
+    }
+  }
+
+  async function handleToggleArchiveSemester(semesterId: string, archived: boolean) {
+    modalError = null;
+    const updated = await classroom.photos.setSemesterArchived(semesterId, archived);
+    if (!updated) {
+      capturePhotosError();
+    }
+  }
+
+  async function handleDeleteSemester(semesterId: string) {
+    modalError = null;
+    const ok = await classroom.photos.deleteSemester(semesterId);
+    if (!ok) {
+      capturePhotosError();
+    }
+  }
 </script>
 
 <svelte:window onkeydown={handleWindowKeydown} />
@@ -389,6 +494,21 @@
       >
         <Settings2 class="h-3.5 w-3.5" aria-hidden="true" />
         <span>Class Settings</span>
+      </button>
+      <button
+        bind:this={tabRefs.semesters}
+        type="button"
+        role="tab"
+        aria-selected={activeTab === 'semesters'}
+        tabindex={activeTab === 'semesters' ? 0 : -1}
+        onclick={() => (activeTab = 'semesters')}
+        class="inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition {activeTab ===
+        'semesters'
+          ? 'border-emerald-600 text-slate-900'
+          : 'border-transparent text-slate-500 hover:text-slate-800'}"
+      >
+        <CalendarRange class="h-3.5 w-3.5" aria-hidden="true" />
+        <span>Semesters</span>
       </button>
       <button
         bind:this={tabRefs.reportSections}
@@ -648,6 +768,196 @@
               </ul>
             </div>
           {/if}
+        </div>
+      {:else if activeTab === 'semesters'}
+        <!-- Semesters (Vault-level) -->
+        <div data-testid="manage-semesters-panel" class="space-y-5">
+          <p class="text-xs text-slate-600">
+            <strong>Semesters</strong> organize Photo Activities and Semester Photo Reports across
+            your Vault. Cubby quietly selects the active Semester matching today’s date.
+          </p>
+
+          {#if classroom.photos.semesters.length > 0}
+            <ul
+              data-testid="semesters-list"
+              class="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white"
+            >
+              {#each classroom.photos.semesters as sem (sem.id)}
+                {@const isActive = classroom.photos.activeSemester?.id === sem.id}
+                <li
+                  data-testid="semester-item-{sem.id}"
+                  class="px-3.5 py-2.5 {sem.archived ? 'bg-slate-50/70 opacity-75' : ''}"
+                >
+                  {#if editingSemesterId === sem.id}
+                    <div class="space-y-2.5">
+                      <input
+                        type="text"
+                        aria-label="Edit Semester name"
+                        bind:value={editingSemesterName}
+                        class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900"
+                      />
+                      <div class="grid grid-cols-2 gap-2">
+                        <label class="text-[11px] font-medium text-slate-600">
+                          <span>Start date</span>
+                          <input
+                            type="date"
+                            aria-label="Edit Semester start date"
+                            bind:value={editingSemesterStartDate}
+                            class="mt-0.5 w-full rounded-lg border border-slate-300 px-2 py-1 text-xs text-slate-900"
+                          />
+                        </label>
+                        <label class="text-[11px] font-medium text-slate-600">
+                          <span>End date</span>
+                          <input
+                            type="date"
+                            aria-label="Edit Semester end date"
+                            bind:value={editingSemesterEndDate}
+                            class="mt-0.5 w-full rounded-lg border border-slate-300 px-2 py-1 text-xs text-slate-900"
+                          />
+                        </label>
+                      </div>
+                      <div class="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onclick={() => (editingSemesterId = null)}
+                          class="rounded-lg px-2.5 py-1 text-xs text-slate-500 hover:bg-slate-100"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={classroom.photos.isMutating}
+                          onclick={() => void handleSaveSemesterEdit(sem.id)}
+                          class="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-60"
+                        >
+                          <Check class="h-3 w-3" />
+                          Save
+                        </button>
+                      </div>
+                    </div>
+                  {:else}
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <div class="min-w-0">
+                        <div class="flex items-center gap-2">
+                          <span class="truncate text-sm font-semibold text-slate-900">
+                            {sem.name}
+                          </span>
+                          {#if isActive && !sem.archived}
+                            <span
+                              class="inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700"
+                            >
+                              Active
+                            </span>
+                          {/if}
+                          {#if sem.archived}
+                            <span
+                              class="inline-flex items-center rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-600"
+                            >
+                              Archived
+                            </span>
+                          {/if}
+                        </div>
+                        {#if sem.startDate || sem.endDate}
+                          <div class="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+                            {sem.startDate ?? 'Open'} – {sem.endDate ?? 'Open'}
+                          </div>
+                        {/if}
+                      </div>
+
+                      <div class="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onclick={() =>
+                            startEditSemester(sem.id, sem.name, sem.startDate, sem.endDate)}
+                          class="rounded-md px-2 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          disabled={classroom.photos.isMutating}
+                          onclick={() => void handleToggleArchiveSemester(sem.id, !sem.archived)}
+                          class="rounded-md px-2 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+                        >
+                          {sem.archived ? 'Restore' : 'Archive'}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Delete semester {sem.name}"
+                          disabled={classroom.photos.isMutating}
+                          onclick={() => void handleDeleteSemester(sem.id)}
+                          class="rounded-md p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+                        >
+                          <Trash2 class="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-4 text-xs text-slate-500">
+              No Semesters yet. Create one below to start organizing Photo Activities.
+            </p>
+          {/if}
+
+          <form
+            onsubmit={handleCreateSemester}
+            class="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5"
+          >
+            <div class="text-xs font-semibold text-slate-800">New Semester</div>
+            <div>
+              <label for="new-semester-name" class="block text-[11px] font-medium text-slate-600">
+                Semester name
+              </label>
+              <input
+                id="new-semester-name"
+                type="text"
+                required
+                placeholder="e.g. 2026–27 Fall"
+                bind:value={newSemesterName}
+                class="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+              />
+            </div>
+            <div class="grid grid-cols-2 gap-2.5">
+              <div>
+                <label
+                  for="new-semester-start"
+                  class="block text-[11px] font-medium text-slate-600"
+                >
+                  Start date <span class="font-normal text-slate-400">(optional)</span>
+                </label>
+                <input
+                  id="new-semester-start"
+                  type="date"
+                  bind:value={newSemesterStartDate}
+                  class="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                />
+              </div>
+              <div>
+                <label for="new-semester-end" class="block text-[11px] font-medium text-slate-600">
+                  End date <span class="font-normal text-slate-400">(optional)</span>
+                </label>
+                <input
+                  id="new-semester-end"
+                  type="date"
+                  bind:value={newSemesterEndDate}
+                  class="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                />
+              </div>
+            </div>
+            <div class="flex justify-end">
+              <button
+                type="submit"
+                disabled={classroom.photos.isMutating}
+                class="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+              >
+                <Plus class="h-3.5 w-3.5" />
+                <span>Add Semester</span>
+              </button>
+            </div>
+          </form>
         </div>
       {:else if activeTab === 'reportSections'}
         <div class="space-y-5">
