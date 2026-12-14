@@ -273,6 +273,8 @@ fn dispatch_core_tool(
         | "list_unsorted_notes"
         | "list_monthly_reports"
         | "get_monthly_report"
+        | "list_photo_activities"
+        | "get_semester_photo_report_summary"
         | "create_observation"
         | "update_observation"
         | "capture_unsorted_note"

@@ -594,6 +594,8 @@ public nonisolated enum GeminiMCPHost: Sendable {
         case "list_unsorted_notes": return "Checked Unsorted Notes"
         case "list_monthly_reports": return "Read Monthly Reports"
         case "get_monthly_report": return "Read Monthly Report"
+        case "list_photo_activities": return "Checked Photo Activities"
+        case "get_semester_photo_report_summary": return "Checked Photo Report Coverage"
         case "create_observation": return "Created Observation"
         case "update_observation": return "Updated Observation"
         case "capture_unsorted_note": return "Captured Unsorted Note"

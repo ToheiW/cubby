@@ -7,6 +7,9 @@ use crate::mcp::calendar::{
 use crate::mcp::classroom::{
     build_classroom_overview_summary, ClassroomOverviewSummary, CLASSROOM_TOOL_NAMES,
 };
+use crate::mcp::photo_coverage::{
+    build_photo_coverage_overview_summary, PhotoCoverageOverviewSummary,
+};
 use crate::mcp::printing::printing_tool_names_for_mode_and_mobile;
 use crate::mcp::protocol::{
     JsonRpcError, ResourceContents, ResourceDefinition, ToolAnnotations, ToolCallResult,
@@ -51,6 +54,7 @@ pub struct VaultOverview {
     pub calendar_tools: Vec<String>,
     pub classroom: ClassroomOverviewSummary,
     pub classroom_tools: Vec<String>,
+    pub photo_coverage: PhotoCoverageOverviewSummary,
     pub printing_tools: Vec<String>,
 }
 
@@ -92,6 +96,7 @@ pub fn build_vault_overview_for_mode_and_mobile(
     let timetable = vault.get_timetable_overview_summary()?;
     let calendar = build_calendar_overview_summary(vault)?;
     let classroom = build_classroom_overview_summary(vault)?;
+    let photo_coverage = build_photo_coverage_overview_summary(vault)?;
     let print_profile_count = vault.list_print_profiles()?.len();
 
     Ok(VaultOverview {
@@ -118,6 +123,7 @@ pub fn build_vault_overview_for_mode_and_mobile(
             .iter()
             .map(|name| (*name).to_string())
             .collect(),
+        photo_coverage,
         printing_tools: printing_tool_names_for_mode_and_mobile(mode, has_mobile_printing)
             .iter()
             .map(|name| (*name).to_string())
@@ -129,7 +135,7 @@ pub fn resource_definitions() -> Vec<ResourceDefinition> {
     vec![ResourceDefinition {
         uri: VAULT_OVERVIEW_URI.to_string(),
         name: "Vault Overview".to_string(),
-        description: "Summary of the active Vault including name, Theme/Lesson/Asset/Inbox/Print Profile counts, all Themes, all Tags, a lightweight Timetable summary, a Calendar summary (upcoming Calendar Events in the next 30 days plus open/overdue/due-today Todo counts), a Classroom summary (active Class ID/name, active Student count, under-target count, waiting Unsorted Notes count, open/draft Monthly Reports count), and available Timetable, Calendar, Classroom, and Printing tool names.".to_string(),
+        description: "Summary of the active Vault including name, Theme/Lesson/Asset/Inbox/Print Profile counts, all Themes, all Tags, a lightweight Timetable summary, a Calendar summary (upcoming Calendar Events in the next 30 days plus open/overdue/due-today Todo counts), a Classroom summary (active Class ID/name, active Student count, under-target count, waiting Unsorted Notes count, open/draft Monthly Reports count), a non-biometric Photo Coverage summary (active Semester, Photo Activity count, Unassigned photo count, Ready/Done report counts), and available Timetable, Calendar, Classroom, and Printing tool names.".to_string(),
         mime_type: "application/json".to_string(),
     }]
 }
@@ -201,7 +207,7 @@ pub fn overview_tool_definition_for_mode_and_mobile(
     ToolDefinition {
         name: "get_vault_overview".to_string(),
         description: format!(
-            "Return the active Vault overview: Vault name, item counts (Themes, Lessons, Assets, Inbox, Print Profiles), all Themes (id, name, icon, color), all Tags (id, name), a lightweight Timetable summary (currentWeekStartDate, plannedWeekCount, hasScheduleTemplate), a Calendar summary (upcoming Calendar Events in the next 30 days plus open, overdue, and due-today non-prep Todo counts), a Classroom summary (activeClassId, activeClassName, activeClassCount, activeStudentCount, underTargetStudentCount, waitingUnsortedNoteCount, openMonthlyReportCount), {printing_tools_clause}. This overview does NOT include individual Timetable Slots—call get_timetable_week to read a week's daily Slots, times, labels, notes, and scheduled Lessons/Assets/Asset Groups, get_schedule_template to read the default weekly Slot template, list_timetable_weeks to browse planned weeks, list_calendar_events / list_calendar_todos to inspect full School Calendar Events and Todos, or vault://classroom/roster / get_classroom_roster / get_coverage_radar / list_observations / list_unsorted_notes / list_monthly_reports to inspect Classroom Observations, Coverage Radar, Unsorted Notes, and Monthly Reports."
+            "Return the active Vault overview: Vault name, item counts (Themes, Lessons, Assets, Inbox, Print Profiles), all Themes (id, name, icon, color), all Tags (id, name), a lightweight Timetable summary (currentWeekStartDate, plannedWeekCount, hasScheduleTemplate), a Calendar summary (upcoming Calendar Events in the next 30 days plus open, overdue, and due-today non-prep Todo counts), a Classroom summary (activeClassId, activeClassName, activeClassCount, activeStudentCount, underTargetStudentCount, waitingUnsortedNoteCount, openMonthlyReportCount), a non-biometric Photo Coverage summary (activeSemesterId, activeSemesterName, photoActivityCount, unassignedPhotoCount, readyReportCount, doneReportCount), {printing_tools_clause}. This overview does NOT include individual Timetable Slots—call get_timetable_week to read a week's daily Slots, times, labels, notes, and scheduled Lessons/Assets/Asset Groups, get_schedule_template to read the default weekly Slot template, list_timetable_weeks to browse planned weeks, list_calendar_events / list_calendar_todos to inspect full School Calendar Events and Todos, or vault://classroom/roster / get_classroom_roster / get_coverage_radar / list_observations / list_unsorted_notes / list_monthly_reports / list_photo_activities / get_semester_photo_report_summary to inspect Classroom Observations, Coverage Radar, Unsorted Notes, Monthly Reports, and non-biometric Photo Coverage."
         ),
         input_schema: json!({
             "type": "object",
