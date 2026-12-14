@@ -1,0 +1,648 @@
+import CubbyClient
+import Foundation
+import Observation
+import os
+
+/// In-memory photo payload staged by `PhotosPicker` (or test fixtures) prior to copying into
+/// `classroom_photos/photos/` via `CubbyClient` with SHA-256 verification.
+public nonisolated struct StagedPhotoPayload: Equatable, Sendable {
+    public let filename: String
+    public let data: Data
+    public let capturedAt: String?
+
+    public init(filename: String, data: Data, capturedAt: String? = nil) {
+        self.filename = filename
+        self.data = data
+        self.capturedAt = capturedAt
+    }
+}
+
+/// Ephemeral single-album "Pick for Parents" coverage snapshot computed purely in memory
+/// (never persisted or synced to `vault.db`).
+public nonisolated struct ParentAlbumCoverageSummary: Equatable, Sendable {
+    /// IDs of selected photos in display order.
+    public let selectedPhotoIds: [String]
+    /// Rostered student IDs who appear in at least one tagged photo in this Activity.
+    public let taggedStudentIds: Set<String>
+    /// Student IDs covered by at least one currently selected photo (including multi-student group shots).
+    public let coveredStudentIds: Set<String>
+    /// Rostered student IDs who have tagged photos in this Activity but are not yet covered by any pick.
+    public let uncoveredTaggedStudentIds: [String]
+    /// Ready-to-share local file URLs (in grid order) for `UIActivityViewController`.
+    public let shareFileURLs: [URL]
+
+    public var selectedPhotoCount: Int { selectedPhotoIds.count }
+    public var coveredTaggedCount: Int { coveredStudentIds.intersection(taggedStudentIds).count }
+    public var totalTaggedCount: Int { taggedStudentIds.count }
+    public var allTaggedStudentsCovered: Bool {
+        totalTaggedCount > 0 && uncoveredTaggedStudentIds.isEmpty
+    }
+
+    public init(
+        selectedPhotoIds: [String],
+        taggedStudentIds: Set<String>,
+        coveredStudentIds: Set<String>,
+        uncoveredTaggedStudentIds: [String],
+        shareFileURLs: [URL]
+    ) {
+        self.selectedPhotoIds = selectedPhotoIds
+        self.taggedStudentIds = taggedStudentIds
+        self.coveredStudentIds = coveredStudentIds
+        self.uncoveredTaggedStudentIds = uncoveredTaggedStudentIds
+        self.shareFileURLs = shareFileURLs
+    }
+}
+
+/// Pure value-type ephemeral selection state for **"Pick for Parents"** single-album sharing.
+///
+/// Checking any photo (including group photos tagged with multiple students) immediately marks
+/// every tagged child covered on the Activity Roster so no child is missed before opening the
+/// native iOS Share Sheet (`UIActivityViewController`).
+public nonisolated struct ParentAlbumSelection: Equatable, Sendable {
+    public private(set) var isActive: Bool
+    public private(set) var selectedPhotoIds: Set<String>
+
+    public init(isActive: Bool = false, selectedPhotoIds: Set<String> = []) {
+        self.isActive = isActive
+        self.selectedPhotoIds = selectedPhotoIds
+    }
+
+    public mutating func begin() {
+        isActive = true
+    }
+
+    public mutating func end() {
+        isActive = false
+        selectedPhotoIds.removeAll()
+    }
+
+    public mutating func toggle(photoId: String) {
+        if !isActive {
+            isActive = true
+        }
+        if selectedPhotoIds.contains(photoId) {
+            selectedPhotoIds.remove(photoId)
+        } else {
+            selectedPhotoIds.insert(photoId)
+        }
+    }
+
+    public mutating func clearSelection() {
+        selectedPhotoIds.removeAll()
+    }
+
+    /// Prunes IDs that no longer exist after a refresh/delete.
+    public mutating func prune(validPhotoIds: Set<String>) {
+        selectedPhotoIds.formIntersection(validPhotoIds)
+    }
+
+    public func isSelected(_ photoId: String) -> Bool {
+        selectedPhotoIds.contains(photoId)
+    }
+
+    /// Computes live student coverage across all selected photos (including group photos).
+    public func coverage(
+        photos: [MobileClassroomPhoto],
+        roster: [MobileActivityRosterStudent]
+    ) -> ParentAlbumCoverageSummary {
+        var taggedStudentIds: Set<String> = []
+        var coveredStudentIds: Set<String> = []
+        var orderedSelectedIds: [String] = []
+        var shareURLs: [URL] = []
+
+        for photo in photos {
+            for tag in photo.tags {
+                taggedStudentIds.insert(tag.studentId)
+            }
+            if selectedPhotoIds.contains(photo.id) {
+                orderedSelectedIds.append(photo.id)
+                for tag in photo.tags {
+                    coveredStudentIds.insert(tag.studentId)
+                }
+                if let path = photo.localFilePath, !path.isEmpty, !photo.isMissing {
+                    shareURLs.append(URL(fileURLWithPath: path))
+                }
+            }
+        }
+
+        let uncoveredTaggedStudentIds = roster
+            .map(\.studentId)
+            .filter { taggedStudentIds.contains($0) && !coveredStudentIds.contains($0) }
+
+        return ParentAlbumCoverageSummary(
+            selectedPhotoIds: orderedSelectedIds,
+            taggedStudentIds: taggedStudentIds,
+            coveredStudentIds: coveredStudentIds,
+            uncoveredTaggedStudentIds: uncoveredTaggedStudentIds,
+            shareFileURLs: shareURLs
+        )
+    }
+}
+
+/// `@Observable` `@MainActor` store powering Tab 2's **`Class → Photos`** segment (`ADR-0016`,
+/// Phase 3 Ticket 04).
+///
+/// Manages quiet active-**Semester** auto-selection (surfacing a switcher only when >1 unarchived
+/// Semester exists), `Unassigned (N)` filing (surfaced only when `N > 0`), **Photo Activity**
+/// CRUD + **Set as Cover**, multi-select `PhotosPicker` file staging, manual coverage + upward-only
+/// **`Sync count ↑`**, manual **Photo Tag** toggles, and optional **`★ Report`** selections.
+@Observable
+public final class ClassPhotosStore {
+    public private(set) var photosView: ClassPhotosView?
+    public private(set) var selectedClassId: String?
+    public private(set) var selectedSemesterId: String?
+    public var categoryFilter: MobileActivityCategory?
+    public private(set) var isLoading = false
+    public private(set) var isImporting = false
+    public private(set) var errorMessage: String?
+    public private(set) var refreshRevision: UInt64 = 0
+
+    public var onVaultDidMutate: (@MainActor () -> Void)?
+
+    private var client: CubbyClient
+    private let defaultTodayOverride: String?
+    private var loadGeneration: UInt64 = 0
+
+    public init(
+        client: CubbyClient,
+        todayOverride: String? = nil,
+        onVaultDidMutate: (@MainActor () -> Void)? = nil
+    ) {
+        self.client = client
+        self.defaultTodayOverride = todayOverride
+        self.onVaultDidMutate = onVaultDidMutate
+    }
+
+    public func attachClient(_ newClient: CubbyClient) {
+        self.client = newClient
+        loadGeneration &+= 1
+        photosView = nil
+        selectedClassId = nil
+        selectedSemesterId = nil
+        categoryFilter = nil
+        isLoading = false
+        isImporting = false
+        errorMessage = nil
+    }
+
+    // MARK: - Derived Read Models
+
+    public var activeClasses: [MobileClassSummary] {
+        photosView?.activeClasses ?? []
+    }
+
+    public var selectedClass: MobileClassSummary? {
+        photosView?.selectedClass
+    }
+
+    public var hasNoClasses: Bool {
+        photosView != nil && activeClasses.isEmpty
+    }
+
+    public var effectiveTodayISO: String {
+        photosView?.today ?? defaultTodayOverride ?? CubbyISODate.todayISO()
+    }
+
+    public var suggestedSemesterName: String {
+        photosView?.suggestedSemesterName ?? "2026–27 Fall"
+    }
+
+    public var semesters: [MobileSemester] {
+        photosView?.semesters ?? []
+    }
+
+    public var selectedSemester: MobileSemester? {
+        photosView?.selectedSemester
+    }
+
+    public var hasNoSemesters: Bool {
+        photosView != nil && semesters.isEmpty
+    }
+
+    /// True only when >1 unarchived Semester exists (controls visibility of the quiet Semester switcher).
+    public var hasMultipleSemesters: Bool {
+        semesters.count > 1
+    }
+
+    public var activities: [MobilePhotoActivitySummary] {
+        photosView?.activities ?? []
+    }
+
+    public var filteredActivities: [MobilePhotoActivitySummary] {
+        guard let filter = categoryFilter else {
+            return activities
+        }
+        return activities.filter { $0.category == filter }
+    }
+
+    public var unassignedPhotos: [MobileClassroomPhoto] {
+        photosView?.unassignedPhotos ?? []
+    }
+
+    public var unassignedCount: Int {
+        Int(photosView?.unassignedCount ?? 0)
+    }
+
+    /// `Unassigned (N)` is surfaced only when `N > 0`.
+    public var hasUnassignedPhotos: Bool {
+        unassignedCount > 0
+    }
+
+    // MARK: - Loading, Silent Semester Resolution & Class Sync
+
+    public func load() async {
+        await loadClassPhotos(
+            requestedClassId: selectedClassId,
+            requestedSemesterId: selectedSemesterId,
+            showLoading: photosView == nil
+        )
+    }
+
+    public func refresh() async {
+        await loadClassPhotos(
+            requestedClassId: selectedClassId,
+            requestedSemesterId: selectedSemesterId,
+            showLoading: false
+        )
+    }
+
+    public func syncSelectedClassId(_ classId: String?) async {
+        guard classId != selectedClassId else { return }
+        selectedClassId = classId
+        await loadClassPhotos(
+            requestedClassId: classId,
+            requestedSemesterId: selectedSemesterId,
+            showLoading: photosView == nil
+        )
+    }
+
+    public func selectSemester(id: String) async {
+        guard id != selectedSemesterId else { return }
+        selectedSemesterId = id
+        await loadClassPhotos(
+            requestedClassId: selectedClassId,
+            requestedSemesterId: id,
+            showLoading: true
+        )
+    }
+
+    private func loadClassPhotos(
+        requestedClassId: String?,
+        requestedSemesterId: String?,
+        showLoading: Bool
+    ) async {
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        if showLoading {
+            isLoading = true
+        }
+        errorMessage = nil
+
+        do {
+            let view = try await client.classPhotos(
+                classId: requestedClassId,
+                semesterId: requestedSemesterId,
+                todayOverride: defaultTodayOverride
+            )
+            guard generation == loadGeneration else { return }
+            photosView = view
+            selectedClassId = view.selectedClass?.id
+            selectedSemesterId = view.selectedSemester?.id
+            refreshRevision &+= 1
+            isLoading = false
+        } catch {
+            guard generation == loadGeneration else { return }
+            isLoading = false
+            errorMessage = error.localizedDescription
+            CubbyLog.ui.error(
+                "ClassPhotosStore failed loading Class photos: \(error.localizedDescription, privacy: .private)"
+            )
+        }
+    }
+
+    // MARK: - Minimal Zero-Semester Creation
+
+    @discardableResult
+    public func createSemester(
+        name: String,
+        startDate: String? = nil,
+        endDate: String? = nil
+    ) async throws -> MobileSemester {
+        let created = try await client.createSemester(
+            CreateMobileSemesterInput(
+                name: name,
+                startDate: startDate?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                endDate: endDate?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            )
+        )
+        selectedSemesterId = created.id
+        await refresh()
+        onVaultDidMutate?()
+        return created
+    }
+
+    // MARK: - Photo Activity CRUD & Set as Cover
+
+    @discardableResult
+    public func createPhotoActivity(
+        name: String,
+        activityDate: String? = nil,
+        category: MobileActivityCategory? = nil,
+        description: String? = nil
+    ) async throws -> MobilePhotoActivitySummary {
+        guard let classId = selectedClass?.id else {
+            throw CubbyFfiError.Validation(message: "No active Class is selected.")
+        }
+        guard let semesterId = selectedSemester?.id else {
+            throw CubbyFfiError.Validation(message: "Create a Semester before adding a Photo Activity.")
+        }
+        let date = activityDate?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            ?? effectiveTodayISO
+        let created = try await client.createPhotoActivity(
+            CreateMobilePhotoActivityInput(
+                classId: classId,
+                semesterId: semesterId,
+                name: name,
+                activityDate: date,
+                description: description?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                category: category
+            )
+        )
+        await refresh()
+        onVaultDidMutate?()
+        return created
+    }
+
+    @discardableResult
+    public func updatePhotoActivity(
+        id: String,
+        name: String? = nil,
+        activityDate: String? = nil,
+        category: MobileActivityCategory? = nil,
+        clearCategory: Bool = false
+    ) async throws -> MobilePhotoActivitySummary {
+        let updated = try await client.updatePhotoActivity(
+            UpdateMobilePhotoActivityInput(
+                id: id,
+                name: name,
+                activityDate: activityDate,
+                category: clearCategory ? nil : category,
+                clearCategory: clearCategory
+            )
+        )
+        await refresh()
+        onVaultDidMutate?()
+        return updated
+    }
+
+    @discardableResult
+    public func setActivityCover(
+        activityId: String,
+        fromPhotoId photoId: String
+    ) async throws -> MobilePhotoActivitySummary {
+        let updated = try await client.setPhotoActivityCover(
+            activityId: activityId,
+            fromPhotoId: photoId
+        )
+        await refresh()
+        onVaultDidMutate?()
+        return updated
+    }
+
+    @discardableResult
+    public func setActivityCover(
+        activityId: String,
+        fromFileURL fileURL: URL
+    ) async throws -> MobilePhotoActivitySummary {
+        let updated = try await client.setPhotoActivityCover(
+            activityId: activityId,
+            fromFilePath: fileURL.path
+        )
+        await refresh()
+        onVaultDidMutate?()
+        return updated
+    }
+
+    @discardableResult
+    public func setActivityCover(
+        activityId: String,
+        filename: String,
+        data: Data
+    ) async throws -> MobilePhotoActivitySummary {
+        let updated = try await client.setPhotoActivityCover(
+            activityId: activityId,
+            filename: filename,
+            bytes: data
+        )
+        await refresh()
+        onVaultDidMutate?()
+        return updated
+    }
+
+    @discardableResult
+    public func clearActivityCover(activityId: String) async throws -> MobilePhotoActivitySummary {
+        let updated = try await client.clearPhotoActivityCover(activityId: activityId)
+        await refresh()
+        onVaultDidMutate?()
+        return updated
+    }
+
+    // MARK: - Activity Detail, Import Staging, Unassigned Filing & Coverage
+
+    public func loadActivityDetail(activityId: String) async throws -> PhotoActivityDetailView {
+        try await client.photoActivityDetail(activityId: activityId)
+    }
+
+    /// Imports already-staged local files (e.g. from `PhotosPicker` `FileRepresentation`) into
+    /// `classroom_photos/photos/` for `activityId` (or `nil` for **Unassigned**).
+    @discardableResult
+    public func importStagedPhotoFiles(
+        activityId: String?,
+        fileURLs: [URL],
+        capturedAtByPath: [String: String] = [:]
+    ) async throws -> [MobileClassroomPhoto] {
+        guard !fileURLs.isEmpty else { return [] }
+        isImporting = true
+        defer { isImporting = false }
+
+        let inputs = fileURLs.map { url in
+            ImportMobileClassroomPhotoInput(
+                sourcePath: url.path,
+                capturedAt: capturedAtByPath[url.path]
+            )
+        }
+        let imported = try await client.importClassroomPhotos(
+            activityId: activityId,
+            files: inputs
+        )
+        await refresh()
+        onVaultDidMutate?()
+        return imported
+    }
+
+    /// Stages in-memory `StagedPhotoPayload` items into an isolated temporary directory, copies
+    /// and SHA-256-verifies them into `classroom_photos/photos/`, and cleans up the staging dir.
+    @discardableResult
+    public func stageAndImportPhotos(
+        activityId: String?,
+        payloads: [StagedPhotoPayload]
+    ) async throws -> [MobileClassroomPhoto] {
+        guard !payloads.isEmpty else { return [] }
+        isImporting = true
+        defer { isImporting = false }
+
+        let stageDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cubby-photo-import-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: stageDir)
+        }
+
+        var inputs: [ImportMobileClassroomPhotoInput] = []
+        inputs.reserveCapacity(payloads.count)
+
+        for (idx, payload) in payloads.enumerated() {
+            let safeName = sanitizedStagingFilename(payload.filename, index: idx)
+            let itemDir = stageDir.appendingPathComponent("item-\(idx)", isDirectory: true)
+            try FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
+            let destURL = itemDir.appendingPathComponent(safeName)
+            try payload.data.write(to: destURL, options: .atomic)
+            inputs.append(
+                ImportMobileClassroomPhotoInput(
+                    sourcePath: destURL.path,
+                    capturedAt: payload.capturedAt
+                )
+            )
+        }
+
+        let imported = try await client.importClassroomPhotos(
+            activityId: activityId,
+            files: inputs
+        )
+        await refresh()
+        onVaultDidMutate?()
+        return imported
+    }
+
+    @discardableResult
+    public func movePhotos(
+        photoIds: [String],
+        toActivityId destinationActivityId: String?
+    ) async throws -> MobileMoveClassroomPhotosResult {
+        guard !photoIds.isEmpty else {
+            return MobileMoveClassroomPhotosResult(
+                movedCount: 0,
+                retainedTagCount: 0,
+                demotedTagCount: 0,
+                removedTagCount: 0,
+                droppedSelectionCount: 0
+            )
+        }
+        let result = try await client.moveClassroomPhotos(
+            photoIds: photoIds,
+            toActivityId: destinationActivityId
+        )
+        await refresh()
+        onVaultDidMutate?()
+        return result
+    }
+
+    @discardableResult
+    public func deletePhotos(photoIds: [String]) async throws -> UInt32 {
+        guard !photoIds.isEmpty else { return 0 }
+        let deleted = try await client.deleteClassroomPhotos(photoIds: photoIds)
+        await refresh()
+        onVaultDidMutate?()
+        return deleted
+    }
+
+    @discardableResult
+    public func setStudentPhotoCount(
+        activityId: String,
+        studentId: String,
+        photoCount: UInt32
+    ) async throws -> PhotoActivityDetailView {
+        let updated = try await client.setActivityStudentPhotoCount(
+            activityId: activityId,
+            studentId: studentId,
+            photoCount: photoCount
+        )
+        await refresh()
+        onVaultDidMutate?()
+        return updated
+    }
+
+    @discardableResult
+    public func syncTagCounts(activityId: String) async throws -> MobileSyncTagCountsResult {
+        let result = try await client.syncActivityTagCounts(activityId: activityId)
+        await refresh()
+        onVaultDidMutate?()
+        return result
+    }
+
+    @discardableResult
+    public func setPhotoTag(
+        photoId: String,
+        studentId: String,
+        tagged: Bool
+    ) async throws -> MobileClassroomPhoto {
+        let updated = try await client.setClassroomPhotoTag(
+            photoId: photoId,
+            studentId: studentId,
+            tagged: tagged
+        )
+        await refresh()
+        onVaultDidMutate?()
+        return updated
+    }
+
+    @discardableResult
+    public func selectPhotoForReport(
+        studentId: String,
+        photoId: String,
+        confirmFourthPhoto: Bool = false
+    ) async throws -> MobileSelectPhotoForReportOutcome {
+        let outcome = try await client.selectPhotoForReport(
+            studentId: studentId,
+            photoId: photoId,
+            confirmFourthPhoto: confirmFourthPhoto
+        )
+        await refresh()
+        onVaultDidMutate?()
+        return outcome
+    }
+
+    @discardableResult
+    public func deselectPhotoForReport(
+        studentId: String,
+        photoId: String
+    ) async throws -> MobileDeselectPhotoForReportResult {
+        let result = try await client.deselectPhotoForReport(
+            studentId: studentId,
+            photoId: photoId
+        )
+        await refresh()
+        onVaultDidMutate?()
+        return result
+    }
+
+    // MARK: - Private Helpers
+
+    private func sanitizedStagingFilename(_ raw: String, index: Int) -> String {
+        let leaf = (raw as NSString).lastPathComponent
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .replacingOccurrences(of: "\0", with: "")
+        if leaf.isEmpty || leaf == "." || leaf == ".." {
+            return "photo-\(index + 1).jpg"
+        }
+        return leaf
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? {
+        isEmpty ? nil : self
+    }
+}
