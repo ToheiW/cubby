@@ -23,6 +23,7 @@ import type {
   StudentInspectorDetail,
   StudentPeekDetail,
   StudentWindowCount,
+  TriageObservationDraft,
   UnsortedNote,
   UpdateClassInput,
   UpdateLearningDomainInput,
@@ -93,6 +94,7 @@ export class ClassroomStore {
   radarFilter = $state<CoverageRadarFilter>('all');
   coverageRadar = $state<OpenClassCoverageRadar | null>(null);
   observations = $state<Observation[]>([]);
+  unsortedNotes = $state<UnsortedNote[]>([]);
   hasLoadedDailyLog = $state<boolean>(false);
   isLoadingDailyLog = $state<boolean>(false);
 
@@ -395,6 +397,7 @@ export class ClassroomStore {
       } else if (!workspace.activeClass) {
         this.coverageRadar = null;
         this.observations = [];
+        this.unsortedNotes = [];
       }
 
       if (followUps.length > 0) {
@@ -440,6 +443,7 @@ export class ClassroomStore {
     if (!activeClass) {
       this.coverageRadar = null;
       this.observations = [];
+      this.unsortedNotes = [];
       return;
     }
 
@@ -454,7 +458,7 @@ export class ClassroomStore {
     const searchQuery = this.logSearchQuery.trim();
 
     try {
-      const [radar, obs] = await Promise.all([
+      const [radar, obs, unsorted] = await Promise.all([
         this.deps.vault.query({
           op: 'getOpenCoverageRadar',
           input: {
@@ -476,6 +480,10 @@ export class ClassroomStore {
             searchQuery: searchQuery.length > 0 ? searchQuery : null,
           },
         }),
+        this.deps.vault.query({
+          op: 'listUnsortedNotes',
+          classId,
+        }),
       ]);
 
       if (
@@ -488,17 +496,20 @@ export class ClassroomStore {
 
       const prevRadar = this.coverageRadar;
       const prevObs = this.observations;
+      const prevUnsorted = this.unsortedNotes;
 
       if (!structuralEqual(this.coverageRadar, radar)) {
         this.coverageRadar = radar;
       }
       this.observations = reconcileListByKey(this.observations, obs, (o) => o.id);
+      this.unsortedNotes = reconcileListByKey(this.unsortedNotes, unsorted, (n) => n.id);
       this.hasLoadedDailyLog = true;
 
       if (
         options?.external &&
         (!structuralEqual(prevRadar, this.coverageRadar) ||
-          !structuralEqual(prevObs, this.observations))
+          !structuralEqual(prevObs, this.observations) ||
+          !structuralEqual(prevUnsorted, this.unsortedNotes))
       ) {
         this.externalSyncCounter += 1;
       }
@@ -750,6 +761,35 @@ export class ClassroomStore {
       this.showCaptureToast(options.toastLabel);
     }
     return created;
+  }
+
+  async triageUnsortedNote(
+    noteId: string,
+    drafts: TriageObservationDraft[],
+    options?: { toastLabel?: string }
+  ): Promise<Observation[] | null> {
+    const created = await this.runMutation(() =>
+      this.deps.vault.mutate({
+        op: 'triageUnsortedNote',
+        noteId,
+        drafts,
+      })
+    );
+    if (created && options?.toastLabel) {
+      this.showCaptureToast(options.toastLabel);
+    }
+    return created;
+  }
+
+  async dismissUnsortedNote(noteId: string): Promise<boolean> {
+    const result = await this.runMutation(async () => {
+      await this.deps.vault.mutate({
+        op: 'dismissUnsortedNote',
+        noteId,
+      });
+      return true;
+    });
+    return result === true;
   }
 
   async openStudentInspector(studentId: string): Promise<void> {
@@ -1048,6 +1088,7 @@ export class ClassroomStore {
     this.radarFilter = 'all';
     this.coverageRadar = null;
     this.observations = [];
+    this.unsortedNotes = [];
     this.hasLoadedDailyLog = false;
     this.isLoadingDailyLog = false;
     this.logSearchQuery = '';

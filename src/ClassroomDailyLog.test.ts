@@ -159,8 +159,8 @@ describe('Classroom Daily Log, Triple-Entry Quick Capture, Coverage Radar & Stud
     expect(screen.getByTestId('daily-log-composer-submit')).toBeDisabled();
 
     // Unknown #Drama and #Playday show explicit prompts
-    expect(screen.getByTestId('create-unknown-domain-Drama')).toBeInTheDocument();
-    expect(screen.getByTestId('plain-text-unknown-domain-Playday')).toBeInTheDocument();
+    expect(await screen.findByTestId('create-unknown-domain-Drama')).toBeInTheDocument();
+    expect(await screen.findByTestId('plain-text-unknown-domain-Playday')).toBeInTheDocument();
 
     // Resolve @Leo -> Leo C. with 1 click
     await user.click(within(ambigBox).getByTestId(`disambiguate-candidate-${leoC.id}`));

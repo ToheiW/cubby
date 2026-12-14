@@ -3,6 +3,7 @@ import type {
   Observation,
   QuickCaptureAnalysis,
   QuickCaptureAutocompleteSuggestion,
+  TriageObservationDraft,
   UnsortedNote,
 } from '$lib/types';
 import { buildObservedAtValue } from '$lib/utils/dailyLogFormat';
@@ -271,6 +272,73 @@ export class QuickCaptureController {
     }
   }
 
+  /**
+   * Validates the current observation draft against the Rust parser and returns
+   * a structured draft payload (shared by direct Observation capture and Unsorted triage).
+   */
+  async resolveValidatedObservationDraft(): Promise<{
+    draft: TriageObservationDraft;
+    studentNames: string[];
+  } | null> {
+    const activeClass = this.classroom.activeClass;
+    if (!activeClass) {
+      return null;
+    }
+
+    const trimmedRaw = this.rawText.trim();
+    if (!trimmedRaw) {
+      this.errorMessage = 'Type an observation before saving.';
+      return null;
+    }
+
+    // Ensure Rust analysis is strictly up-to-date with current rawText before saving
+    let currentAnalysis = this.analysis;
+    if (!currentAnalysis || this.lastAnalyzedText !== this.rawText) {
+      currentAnalysis = await this.analyzeNow();
+    }
+    if (!currentAnalysis) {
+      this.errorMessage = 'Could not parse observation.';
+      return null;
+    }
+
+    if (currentAnalysis.ambiguousItems.length > 0) {
+      this.errorMessage = 'Resolve ambiguous @mentions or keep them as plain text before saving.';
+      return null;
+    }
+    if (currentAnalysis.unmatchedMentions.length > 0) {
+      this.errorMessage = 'Resolve unknown @mentions or keep them as plain text before saving.';
+      return null;
+    }
+    if (currentAnalysis.unknownDomains.length > 0) {
+      this.errorMessage = 'Create or keep unknown #domains as plain text before saving.';
+      return null;
+    }
+
+    const body = currentAnalysis.parse.body.trim();
+    if (!body) {
+      this.errorMessage = 'Add a note about what you observed.';
+      return null;
+    }
+
+    const studentNames = currentAnalysis.parse.studentIds
+      .map((id) => this.classroom.studentById.get(id)?.shortName)
+      .filter((name): name is string => Boolean(name));
+
+    return {
+      draft: {
+        rawText: body,
+        studentIds: currentAnalysis.parse.studentIds,
+        domainIds: currentAnalysis.resolvedDomainIds,
+        isQuote: this.isQuote,
+        isMilestone: this.isMilestone,
+        starred: this.starred,
+        contextText: this.contextText.trim() || null,
+        observedAt: buildObservedAtValue(this.observedDate, this.observedTime),
+      },
+      studentNames,
+    };
+  }
+
   async submit(): Promise<QuickCaptureSubmitResult | null> {
     const activeClass = this.classroom.activeClass;
     if (!activeClass || this.isSaving) {
@@ -312,38 +380,12 @@ export class QuickCaptureController {
       }
     }
 
-    // Ensure Rust analysis is strictly up-to-date with current rawText before saving
-    let currentAnalysis = this.analysis;
-    if (!currentAnalysis || this.lastAnalyzedText !== this.rawText) {
-      currentAnalysis = await this.analyzeNow();
-    }
-    if (!currentAnalysis) {
-      this.errorMessage = 'Could not parse observation.';
+    const resolved = await this.resolveValidatedObservationDraft();
+    if (!resolved) {
       return null;
     }
 
-    if (currentAnalysis.ambiguousItems.length > 0) {
-      this.errorMessage = 'Resolve ambiguous @mentions or keep them as plain text before saving.';
-      return null;
-    }
-    if (currentAnalysis.unmatchedMentions.length > 0) {
-      this.errorMessage = 'Resolve unknown @mentions or keep them as plain text before saving.';
-      return null;
-    }
-    if (currentAnalysis.unknownDomains.length > 0) {
-      this.errorMessage = 'Create or keep unknown #domains as plain text before saving.';
-      return null;
-    }
-
-    const body = currentAnalysis.parse.body.trim();
-    if (!body) {
-      this.errorMessage = 'Add a note about what you observed.';
-      return null;
-    }
-
-    const studentNames = currentAnalysis.parse.studentIds
-      .map((id) => this.classroom.studentById.get(id)?.shortName)
-      .filter((name): name is string => Boolean(name));
+    const { draft, studentNames } = resolved;
     const toastLabel =
       studentNames.length > 0
         ? `Logged observation for ${studentNames.join(', ')}`
@@ -354,14 +396,14 @@ export class QuickCaptureController {
       const observation = await this.classroom.createObservation(
         {
           classId: activeClass.id,
-          rawText: body,
-          studentIds: currentAnalysis.parse.studentIds,
-          domainIds: currentAnalysis.resolvedDomainIds,
-          isQuote: this.isQuote,
-          isMilestone: this.isMilestone,
-          starred: this.starred,
-          contextText: this.contextText.trim() || null,
-          observedAt,
+          rawText: draft.rawText,
+          studentIds: draft.studentIds,
+          domainIds: draft.domainIds,
+          isQuote: draft.isQuote,
+          isMilestone: draft.isMilestone,
+          starred: draft.starred,
+          contextText: draft.contextText,
+          observedAt: draft.observedAt,
         },
         this.toastOnSave ? { toastLabel } : undefined
       );

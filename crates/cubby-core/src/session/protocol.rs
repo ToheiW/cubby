@@ -22,12 +22,12 @@ use crate::vault::{
     SetWeekAssetPrepStepsBatchInput, Student, StudentInspectorDetail, StudentPeekDetail,
     StudentPeekInput, Theme, TimetableLibraryInput, TimetableLibraryResult, TimetableWeek,
     TimetableWeekPrepChecklist, ToggleTimetableExtraDayInput, ToggleWeekAssetPrepStepInput,
-    UnsortedNote, UpdateAssetGroupInput, UpdateAssetInput, UpdateAssetPrepConfigInput,
-    UpdateAssetPrintSettingsInput, UpdateCalendarEventInput, UpdateCalendarTodoInput,
-    UpdateClassInput, UpdateLearningDomainInput, UpdateLessonInput, UpdateObservationInput,
-    UpdatePrintProfileInput, UpdateReportSectionInput, UpdateStudentInput, UpdateThemeInput,
-    UpdateTimetableSlotInput, UpdateWeekAssetPrepStepsInput, UpsertTimetableWeekRowInput,
-    VaultInfo,
+    TriageObservationDraft, UnsortedNote, UpdateAssetGroupInput, UpdateAssetInput,
+    UpdateAssetPrepConfigInput, UpdateAssetPrintSettingsInput, UpdateCalendarEventInput,
+    UpdateCalendarTodoInput, UpdateClassInput, UpdateLearningDomainInput, UpdateLessonInput,
+    UpdateObservationInput, UpdatePrintProfileInput, UpdateReportSectionInput, UpdateStudentInput,
+    UpdateThemeInput, UpdateTimetableSlotInput, UpdateWeekAssetPrepStepsInput,
+    UpsertTimetableWeekRowInput, VaultInfo,
 };
 pub use crate::vault::{
     AssetPickerInput, AssetPickerResult, VaultSnapshot, VaultSnapshotInput,
@@ -208,6 +208,10 @@ pub enum VaultQuery {
     AnalyzeQuickCapture {
         input: QuickCaptureAnalyzeInput,
     },
+    #[serde(rename_all = "camelCase")]
+    ListUnsortedNotes {
+        class_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -289,6 +293,10 @@ pub enum VaultQueryReply {
     #[serde(rename_all = "camelCase")]
     AnalyzeQuickCapture {
         data: QuickCaptureAnalysis,
+    },
+    #[serde(rename_all = "camelCase")]
+    ListUnsortedNotes {
+        data: Vec<UnsortedNote>,
     },
 }
 
@@ -748,7 +756,7 @@ pub enum VaultMutation {
         section_id: String,
     },
 
-    // Classroom — Observations & Quick Capture (4)
+    // Classroom — Observations, Quick Capture & Unsorted Triage (6)
     #[serde(rename_all = "camelCase")]
     CreateObservation {
         input: CreateObservationInput,
@@ -764,6 +772,15 @@ pub enum VaultMutation {
     #[serde(rename_all = "camelCase")]
     CreateUnsortedNote {
         input: CreateUnsortedNoteInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    TriageUnsortedNote {
+        note_id: String,
+        drafts: Vec<TriageObservationDraft>,
+    },
+    #[serde(rename_all = "camelCase")]
+    DismissUnsortedNote {
+        note_id: String,
     },
 }
 
@@ -1193,7 +1210,7 @@ pub enum VaultMutationReply {
         data: (),
     },
 
-    // Classroom — Observations & Quick Capture (4)
+    // Classroom — Observations, Quick Capture & Unsorted Triage (6)
     #[serde(rename_all = "camelCase")]
     CreateObservation {
         data: Observation,
@@ -1209,5 +1226,13 @@ pub enum VaultMutationReply {
     #[serde(rename_all = "camelCase")]
     CreateUnsortedNote {
         data: UnsortedNote,
+    },
+    #[serde(rename_all = "camelCase")]
+    TriageUnsortedNote {
+        data: Vec<Observation>,
+    },
+    #[serde(rename_all = "camelCase")]
+    DismissUnsortedNote {
+        data: (),
     },
 }
