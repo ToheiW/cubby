@@ -511,13 +511,26 @@ impl Vault {
             sql.push_str(" AND status = ?");
             bound.push(Value::from(status.as_str().to_string()));
         }
-        if let Some(ref period_start) = filter.period_start {
-            let start = validate_iso_date("period_start", period_start)?;
+        let start = match filter.period_start {
+            Some(ref period_start) => Some(validate_iso_date("period_start", period_start)?),
+            None => None,
+        };
+        let end = match filter.period_end {
+            Some(ref period_end) => Some(validate_iso_date("period_end", period_end)?),
+            None => None,
+        };
+        if let (Some(ref s), Some(ref e)) = (&start, &end) {
+            if e < s {
+                return Err(VaultError::Validation(format!(
+                    "period_end ({e}) must be on or after period_start ({s})."
+                )));
+            }
+        }
+        if let Some(start) = start {
             sql.push_str(" AND period_end >= ?");
             bound.push(Value::from(start));
         }
-        if let Some(ref period_end) = filter.period_end {
-            let end = validate_iso_date("period_end", period_end)?;
+        if let Some(end) = end {
             sql.push_str(" AND period_start <= ?");
             bound.push(Value::from(end));
         }
@@ -1090,6 +1103,17 @@ mod tests {
                 .expect("list overrides after reopen"),
             vec![obs3.id.clone()]
         );
+
+        // Inverted date window in list_monthly_reports must return Validation error
+        assert!(matches!(
+            reopened.list_monthly_reports(&ListMonthlyReportsFilter {
+                class_id: Some(class.id.clone()),
+                period_start: Some("2026-09-25".to_string()),
+                period_end: Some("2026-09-10".to_string()),
+                ..Default::default()
+            }),
+            Err(VaultError::Validation(_))
+        ));
         reopened
             .set_collation_observation_override(&sep_report.id, &obs3.id, false)
             .expect("clear override");

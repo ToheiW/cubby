@@ -295,13 +295,16 @@ pub(super) fn validate_timestamp_or_date(
     if trimmed.is_empty() {
         return Err(VaultError::Validation(format!("{label} cannot be empty.")));
     }
-    if DateTime::parse_from_rfc3339(trimmed).is_ok()
-        || NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").is_ok()
-    {
+    if DateTime::parse_from_rfc3339(trimmed).is_ok() {
         return Ok(trimmed.to_string());
     }
+    if let Ok(parsed) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+        if parsed.format("%Y-%m-%d").to_string() == trimmed {
+            return Ok(trimmed.to_string());
+        }
+    }
     Err(VaultError::Validation(format!(
-        "{label} must be an ISO date (YYYY-MM-DD) or RFC 3339 timestamp, got '{trimmed}'."
+        "{label} must be a canonical ISO date (YYYY-MM-DD) or RFC 3339 timestamp, got '{trimmed}'."
     )))
 }
 
@@ -1001,8 +1004,7 @@ impl Vault {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut created_ids = Vec::with_capacity(drafts.len());
         for draft in drafts {
-            let observed_at = draft
-                .observed_at
+            let observed_at = normalize_optional_text(draft.observed_at)
                 .or_else(|| Some(note.captured_at.clone()));
             let obs_id = insert_observation_in_tx(
                 &tx,
@@ -1350,5 +1352,97 @@ mod tests {
             .dismiss_unsorted_note(&mcp_note.id)
             .expect("dismiss unsorted note");
         assert!(vault.list_unsorted_notes(&class.id).expect("queue empty").is_empty());
+    }
+
+    #[test]
+    fn rejects_unpadded_iso_dates_and_falls_back_on_blank_triage_observed_at() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut vault = Vault::create(dir.path()).expect("create vault");
+        let class = vault
+            .create_class(CreateClassInput {
+                name: "Room C".into(),
+                academic_year: None,
+                coverage_radar_target: None,
+            })
+            .expect("create class");
+        let student = vault
+            .create_student(CreateStudentInput {
+                class_id: class.id.clone(),
+                full_name: "Mia Wong".into(),
+                short_name: "Mia".into(),
+                aliases: vec![],
+                pronouns: None,
+                avatar_color: None,
+                face_consent: None,
+            })
+            .expect("create student");
+
+        // Unpadded ISO dates must be rejected on semesters and observations
+        assert!(matches!(
+            vault.create_semester(crate::vault::CreateSemesterInput {
+                name: "Fall".into(),
+                start_date: Some("2026-9-1".into()),
+                end_date: Some("2026-12-15".into()),
+            }),
+            Err(VaultError::Validation(_))
+        ));
+        assert!(matches!(
+            vault.create_observation(CreateObservationInput {
+                class_id: class.id.clone(),
+                raw_text: "Counted blocks".into(),
+                student_ids: vec![student.id.clone()],
+                domain_ids: vec![],
+                is_quote: false,
+                is_milestone: false,
+                starred: false,
+                context_text: None,
+                observed_at: Some("2026-9-1".into()),
+            }),
+            Err(VaultError::Validation(_))
+        ));
+
+        // Whitespace-only draft.observed_at must fall back to note.captured_at
+        let note = vault
+            .create_unsorted_note(CreateUnsortedNoteInput {
+                class_id: class.id.clone(),
+                raw_text: "Mia painted a sun.".into(),
+                source: UnsortedNoteSource::QuickCapture,
+                captured_at: Some("2026-09-05T10:15:00Z".into()),
+            })
+            .expect("create unsorted note");
+        let triaged = vault
+            .triage_unsorted_note(
+                &note.id,
+                vec![TriageObservationDraft {
+                    raw_text: "Mia painted a sun.".into(),
+                    student_ids: vec![student.id.clone()],
+                    observed_at: Some("   ".into()),
+                    ..Default::default()
+                }],
+            )
+            .expect("triage note");
+        assert_eq!(triaged[0].observed_at, "2026-09-05T10:15:00Z");
+
+        // Duplicate section IDs in reorder_report_sections must be rejected
+        let s1 = vault
+            .create_report_section(crate::vault::CreateReportSectionInput {
+                class_id: class.id.clone(),
+                name: "Literacy".into(),
+                sort_order: None,
+                domain_ids: vec![],
+            })
+            .expect("s1");
+        let s2 = vault
+            .create_report_section(crate::vault::CreateReportSectionInput {
+                class_id: class.id.clone(),
+                name: "Math".into(),
+                sort_order: None,
+                domain_ids: vec![],
+            })
+            .expect("s2");
+        assert!(matches!(
+            vault.reorder_report_sections(&class.id, &[s1.id.clone(), s1.id.clone(), s2.id.clone()]),
+            Err(VaultError::Validation(_))
+        ));
     }
 }

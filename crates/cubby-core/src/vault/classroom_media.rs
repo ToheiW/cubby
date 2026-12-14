@@ -326,17 +326,8 @@ impl Vault {
 
         let mut summary = ClassroomMediaDeleteSummary::default();
 
-        if !trash_targets.is_empty() {
-            let paths: Vec<PathBuf> = trash_targets.iter().map(|(_, p, _)| p.clone()).collect();
-            self.trash.trash_paths(&paths)?;
-            summary.trashed_count = paths.len();
-            for (kind, _, parent) in trash_targets {
-                if let Some(dir) = parent {
-                    prune_empty_classroom_media_dirs(&self.root, kind, &dir);
-                }
-            }
-        }
-
+        // Always permanently unlink biometric enrolment files BEFORE calling `trash_paths` on
+        // routine media so a Trash error cannot prevent biometric file deletion (`ADR-0019`).
         for (kind, path, parent) in unlink_targets {
             match fs::remove_file(&path) {
                 Ok(()) => summary.permanently_unlinked_count += 1,
@@ -345,6 +336,17 @@ impl Vault {
             }
             if let Some(dir) = parent {
                 prune_empty_classroom_media_dirs(&self.root, kind, &dir);
+            }
+        }
+
+        if !trash_targets.is_empty() {
+            let paths: Vec<PathBuf> = trash_targets.iter().map(|(_, p, _)| p.clone()).collect();
+            self.trash.trash_paths(&paths)?;
+            summary.trashed_count = paths.len();
+            for (kind, _, parent) in trash_targets {
+                if let Some(dir) = parent {
+                    prune_empty_classroom_media_dirs(&self.root, kind, &dir);
+                }
             }
         }
 
@@ -410,6 +412,16 @@ impl Vault {
 
         let (relative_path, media_kind, dest_path) =
             self.prepare_classroom_media_dest(target, &original_filename)?;
+        if let (Ok(canon_src), Ok(canon_dst)) =
+            (fs::canonicalize(source_path), fs::canonicalize(&dest_path))
+        {
+            if canon_src == canon_dst {
+                return Err(VaultError::Validation(format!(
+                    "Refusing to copy classroom media onto itself: '{}'",
+                    source_path.display()
+                )));
+            }
+        }
         let cleanup = |path: &Path| {
             let _ = fs::remove_file(path);
             if let Some(parent) = path.parent() {
@@ -804,5 +816,68 @@ mod tests {
             assert!(sym_res.is_err(), "symlinked leaf must be rejected on delete");
             assert!(outside_secret.is_file(), "outside file must never be trashed");
         }
+    }
+
+    #[test]
+    fn mixed_delete_unlinks_enrolment_before_trash_error_and_guards_self_copy() {
+        use crate::vault::trash::{TrashAdapter, TrashError};
+
+        struct FailingTrash;
+        impl TrashAdapter for FailingTrash {
+            fn trash_paths(&self, paths: &[PathBuf]) -> Result<(), TrashError> {
+                Err(TrashError::Failed {
+                    path: paths.first().cloned().unwrap_or_default(),
+                    message: "simulated trash error".to_string(),
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault_root = dir.path().join("vault");
+        let mut vault = Vault::create(&vault_root)
+            .expect("create")
+            .with_trash_adapter(Arc::new(FailingTrash));
+
+        let (photo, ()) = vault
+            .write_and_verify_classroom_media_bytes_with_rollback(
+                "p.jpg",
+                b"photo-bytes",
+                ClassroomMediaTarget::Photo {
+                    photo_id: "p-mix".to_string(),
+                },
+                |_v, _| Ok(()),
+            )
+            .expect("stage photo");
+        let (enrol, ()) = vault
+            .write_and_verify_classroom_media_bytes_with_rollback(
+                "e.jpg",
+                b"enrol-bytes",
+                ClassroomMediaTarget::Enrolment {
+                    face_ref_id: "e-mix".to_string(),
+                },
+                |_v, _| Ok(()),
+            )
+            .expect("stage enrol");
+
+        // Spec #18: self-copy onto the same managed destination must be rejected.
+        let self_copy = vault.stage_classroom_media_from_file(
+            &photo.absolute_path,
+            &ClassroomMediaTarget::Photo {
+                photo_id: "p-mix".to_string(),
+            },
+        );
+        assert!(matches!(self_copy, Err(VaultError::Validation(_))));
+
+        // Spec #12: even when TrashAdapter errors on routine media, biometric enrolment file
+        // MUST already have been permanently unlinked.
+        let res = vault.delete_managed_classroom_media_batch(&[
+            photo.relative_path.clone(),
+            enrol.relative_path.clone(),
+        ]);
+        assert!(res.is_err(), "trash error should still propagate");
+        assert!(
+            !enrol.absolute_path.exists(),
+            "enrolment file must be permanently unlinked even if TrashAdapter fails"
+        );
     }
 }

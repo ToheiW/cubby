@@ -450,6 +450,7 @@ impl Vault {
         if let Some(ref cache_arc) = self.face_cache {
             let mut cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
             let _ = cache.delete_enrolment_embedding(reference_id)?;
+            let _ = cache.delete_photo_reference_link(reference_id)?;
             let remaining: i64 = self.conn.query_row(
                 "SELECT COUNT(*) FROM face_references WHERE student_id = ?1",
                 params![existing.student_id],

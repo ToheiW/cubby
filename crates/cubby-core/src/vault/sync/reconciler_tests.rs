@@ -3414,3 +3414,227 @@ fn photo_coverage_domain_ops_reports_gallery_and_forget_face_data_converge_acros
         ios.list_face_dismissals_for_activity(&eng.id).unwrap()
     );
 }
+
+#[test]
+fn review_regressions_corrupted_avatar_size_concurrent_consent_revocation_and_domain_rename() {
+    use crate::vault::photo_coverage::{
+        CreatePhotoActivityInput, ImportClassroomPhotoBytesInput, NormalizedFaceBox,
+        PhotoTagSource, UpsertPhotoTagInput,
+    };
+    use crate::vault::sync::hlc::HlcTimestamp;
+    use crate::vault::{
+        install_bootstrap_snapshot, CreateClassInput, CreateSemesterInput, CreateStudentInput,
+        UpdateStudentInput,
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mac_root = dir.path().join("mac");
+    let ios_root = dir.path().join("ios");
+    let mut mac = Vault::create(&mac_root).expect("mac vault");
+    let mac_meta = mac.sync_meta().expect("mac meta");
+    let snap = dir.path().join("init.db");
+    let snap_manifest = mac.create_bootstrap_snapshot(&snap).expect("bootstrap snap");
+    let mut ios = install_bootstrap_snapshot(
+        &ios_root,
+        &snap,
+        &mac_meta.device_id,
+        "MacBook",
+        snap_manifest.outbox_seq,
+    )
+    .expect("ios vault");
+
+    let class = mac
+        .create_class(CreateClassInput {
+            name: "Oak".into(),
+            academic_year: None,
+            coverage_radar_target: None,
+        })
+        .expect("class");
+    let sem = mac
+        .create_semester(CreateSemesterInput {
+            name: "Fall".into(),
+            start_date: Some("2026-09-01".into()),
+            end_date: Some("2026-12-15".into()),
+        })
+        .expect("sem");
+    let leo = mac
+        .create_student(CreateStudentInput {
+            class_id: class.id.clone(),
+            full_name: "Leo Chen".into(),
+            short_name: "Leo".into(),
+            aliases: vec![],
+            pronouns: None,
+            avatar_color: None,
+            face_consent: Some(true),
+        })
+        .expect("leo");
+    // Unconsented student created on Mac -> Spec #16: syncing to iOS must NOT add to face_purge_student_ids.
+    let no_consent = mac
+        .create_student(CreateStudentInput {
+            class_id: class.id.clone(),
+            full_name: "Sam Park".into(),
+            short_name: "Sam".into(),
+            aliases: vec![],
+            pronouns: None,
+            avatar_color: None,
+            face_consent: Some(false),
+        })
+        .expect("sam");
+
+    // Attach an avatar to Leo on Mac and verify Spec #4 (corrupted local avatar -> size_bytes == 0).
+    let leo_with_avatar = mac
+        .set_student_avatar_from_bytes(&leo.id, "leo.png", &vec![42u8; 500])
+        .expect("set avatar");
+    let avatar_rel = leo_with_avatar
+        .avatar_relative_path
+        .as_ref()
+        .expect("avatar rel");
+    std::fs::write(mac.root().join(avatar_rel), b"short").expect("corrupt avatar");
+    let missing = mac.missing_blob_entries().expect("missing blobs");
+    let avatar_missing = missing
+        .iter()
+        .find(|e| e.relative_path == *avatar_rel)
+        .expect("corrupted avatar detected");
+    assert_eq!(
+        avatar_missing.size_bytes, 0,
+        "corrupted local avatar must report size_bytes = 0 for self-healing"
+    );
+    // Restore valid avatar bytes before syncing.
+    std::fs::write(mac.root().join(avatar_rel), vec![42u8; 500]).expect("restore avatar");
+
+    let act = mac
+        .create_photo_activity(CreatePhotoActivityInput {
+            class_id: class.id.clone(),
+            semester_id: sem.id.clone(),
+            name: "Garden".into(),
+            activity_date: "2026-09-12".into(),
+            ..Default::default()
+        })
+        .expect("act");
+    let photo = mac
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            activity_id: Some(act.id.clone()),
+            filename: "g1.jpg".into(),
+            bytes: b"garden-photo".to_vec(),
+            captured_at: None,
+        })
+        .expect("photo");
+
+    // Create two pre-existing learning domains for Spec #19.
+    mac.conn
+        .execute_batch(
+            "INSERT INTO learning_domains (id, name, color_token, created_at)
+             VALUES ('ld-aaa', 'Alpha', 'blue', '2026-09-01T00:00:00Z'),
+                    ('ld-zzz', 'Beta', 'amber', '2026-09-01T00:00:00Z');",
+        )
+        .expect("insert two domains");
+
+    let initial = sync_pair(&mut mac, &mut ios);
+    assert!(
+        !initial
+            .ios_apply
+            .face_purge_student_ids
+            .contains(&no_consent.id),
+        "newly synced unconsented student must not be added to face_purge_student_ids"
+    );
+
+    // Spec #11: Concurrent offline `face_consent = 0` revocation on Mac (higher HLC) vs
+    // new enrolment reference + face-bound photo tag on iOS.
+    let ios_enrol = ios
+        .add_enrolment_face_reference_from_bytes(
+            &leo.id,
+            "leo_ios.jpg",
+            b"ios-enrol-bytes",
+            NormalizedFaceBox {
+                x: 0.1,
+                y: 0.1,
+                w: 0.2,
+                h: 0.2,
+            },
+        )
+        .expect("ios enrol");
+    let ios_enrol_abs = ios
+        .root()
+        .join(ios_enrol.enrolment_relative_path.as_ref().unwrap());
+    assert!(ios_enrol_abs.is_file());
+    ios.upsert_photo_tag(UpsertPhotoTagInput {
+        photo_id: photo.id.clone(),
+        student_id: leo.id.clone(),
+        source: PhotoTagSource::FaceChip,
+        face_box: Some(NormalizedFaceBox {
+            x: 0.1,
+            y: 0.1,
+            w: 0.2,
+            h: 0.2,
+        }),
+    })
+    .expect("ios face tag");
+
+    // Advance Mac HLC above iOS so Mac's revocation wins LWW.
+    let ios_hlc = HlcTimestamp::parse(&ios.sync_meta().unwrap().last_hlc).unwrap();
+    let ahead_mac = HlcTimestamp {
+        wall_ms: ios_hlc.wall_ms + 5000,
+        counter: 0,
+        device_id: mac.sync_meta().unwrap().device_id,
+    };
+    mac.conn
+        .execute(
+            "UPDATE sync_meta SET last_hlc = ?1 WHERE id = 1",
+            params![ahead_mac.to_string()],
+        )
+        .expect("advance mac hlc");
+    mac.update_student(UpdateStudentInput {
+        id: leo.id.clone(),
+        face_consent: Some(false),
+        ..Default::default()
+    })
+    .expect("mac revokes consent");
+
+    // Spec #19: Concurrent rename-into-collision on two pre-existing learning_domains rows.
+    mac.conn
+        .execute(
+            "UPDATE learning_domains SET name = 'MergedDomain' WHERE id = 'ld-aaa'",
+            [],
+        )
+        .expect("mac rename ld-aaa");
+    ios.conn
+        .execute(
+            "UPDATE learning_domains SET name = 'MergedDomain' WHERE id = 'ld-zzz'",
+            [],
+        )
+        .expect("ios rename ld-zzz");
+
+    let _round1 = sync_pair(&mut mac, &mut ios);
+    let _round2 = sync_pair(&mut mac, &mut ios);
+
+    // Both peers must have 0 face_references for Leo, unlinked enrolment file on iOS, and
+    // demoted `was a face tag` photo tag!
+    assert!(mac.list_face_references_for_student(&leo.id).unwrap().is_empty());
+    assert!(ios.list_face_references_for_student(&leo.id).unwrap().is_empty());
+    assert!(
+        !ios_enrol_abs.exists(),
+        "concurrently created enrolment file on iOS must be permanently unlinked after consent revocation sync"
+    );
+    let ios_tags = ios.list_photo_tags_for_photo(&photo.id).unwrap();
+    assert_eq!(ios_tags.len(), 1);
+    assert_eq!(ios_tags[0].source, PhotoTagSource::WasAFaceTag);
+    assert!(ios_tags[0].face_box.is_none());
+
+    // Spec #19: On both peers, `ld-zzz` must be gone and `ld-aaa` must be the canonical winner.
+    let mac_domain_ids: Vec<String> = mac
+        .list_learning_domains()
+        .unwrap()
+        .into_iter()
+        .filter(|d| d.id == "ld-aaa" || d.id == "ld-zzz")
+        .map(|d| d.id)
+        .collect();
+    let ios_domain_ids: Vec<String> = ios
+        .list_learning_domains()
+        .unwrap()
+        .into_iter()
+        .filter(|d| d.id == "ld-aaa" || d.id == "ld-zzz")
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(mac_domain_ids, vec!["ld-aaa"]);
+    assert_eq!(ios_domain_ids, vec!["ld-aaa"]);
+}

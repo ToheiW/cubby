@@ -1570,3 +1570,330 @@ fn standalone_reconcile_photo_ref_admission_and_validation_guards() {
     assert_eq!(orphan_cleanup.deleted_orphaned_photo_state_count, 1);
     assert!(cache.get_cached_photo_state(&p1.id).expect("state").is_none());
 }
+
+#[test]
+fn review_regressions_purge_shared_face_removed_roster_model_consistency_and_lifecycle() {
+    use crate::vault::{PhotoFaceState, PhotoTagSource, UpsertPhotoTagInput};
+    use std::sync::Mutex;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vault_root = dir.path().join("vault");
+    let mut vault = Vault::create(&vault_root).expect("create vault");
+    let cache_path = dir.path().join("face_cache_regressions.db");
+    let cache_arc = Arc::new(Mutex::new(
+        FaceCache::open_for_vault(&cache_path, &vault).expect("open face cache"),
+    ));
+    vault = vault
+        .with_face_cache(cache_arc.clone())
+        .expect("attach face cache");
+
+    // Spec #9: Dangling symlink leaf pointing inside vault_root must be rejected by FaceCache::open.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let dangling_link = dir.path().join("dangling_face_cache.db");
+        symlink(vault_root.join("leaked_cache.db"), &dangling_link).expect("create dangling symlink");
+        assert!(matches!(
+            FaceCache::open_for_vault(&dangling_link, &vault),
+            Err(VaultError::Validation(_))
+        ));
+    }
+
+    let class = vault
+        .create_class(CreateClassInput {
+            name: "Sunbeam".into(),
+            academic_year: None,
+            coverage_radar_target: None,
+        })
+        .expect("class");
+    let sem = vault
+        .create_semester(CreateSemesterInput {
+            name: "Fall".into(),
+            start_date: Some("2026-09-01".into()),
+            end_date: Some("2026-12-15".into()),
+        })
+        .expect("sem");
+    let leo = vault
+        .create_student(CreateStudentInput {
+            class_id: class.id.clone(),
+            full_name: "Leo Chen".into(),
+            short_name: "Leo".into(),
+            aliases: vec![],
+            pronouns: None,
+            avatar_color: None,
+            face_consent: Some(true),
+        })
+        .expect("leo");
+    let mia = vault
+        .create_student(CreateStudentInput {
+            class_id: class.id.clone(),
+            full_name: "Mia Wong".into(),
+            short_name: "Mia".into(),
+            aliases: vec![],
+            pronouns: None,
+            avatar_color: None,
+            face_consent: Some(true),
+        })
+        .expect("mia");
+
+    let act1 = vault
+        .create_photo_activity(CreatePhotoActivityInput {
+            class_id: class.id.clone(),
+            semester_id: sem.id.clone(),
+            name: "Painting".into(),
+            activity_date: "2026-09-10".into(),
+            ..Default::default()
+        })
+        .expect("act1");
+    let act2 = vault
+        .create_photo_activity(CreatePhotoActivityInput {
+            class_id: class.id.clone(),
+            semester_id: sem.id.clone(),
+            name: "Blocks".into(),
+            activity_date: "2026-09-11".into(),
+            ..Default::default()
+        })
+        .expect("act2");
+    vault
+        .update_activity_roster(&act2.id, &[leo.id.clone()])
+        .expect("set act2 roster");
+
+    let p1 = vault
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            activity_id: Some(act1.id.clone()),
+            filename: "p1.jpg".into(),
+            bytes: b"photo-one".to_vec(),
+            captured_at: None,
+        })
+        .expect("p1");
+
+    let box1 = NormalizedFaceBox {
+        x: 0.1,
+        y: 0.1,
+        w: 0.2,
+        h: 0.2,
+    };
+    let leo_ref = vault
+        .add_photo_face_reference(AddPhotoFaceReferenceInput {
+            student_id: leo.id.clone(),
+            photo_id: p1.id.clone(),
+            face_box: box1,
+        })
+        .expect("leo photo ref");
+    let mia_enrol = vault
+        .add_enrolment_face_reference_from_bytes(&mia.id, "mia.jpg", b"mia-face", box1)
+        .expect("mia enrol");
+
+    // Store Mia's enrolment embedding under model_v1 (sets active_model_id = model_v1).
+    let mut shared_vec = vec![0.0_f32; 128];
+    shared_vec[0] = 1.0;
+    let mut mia_vec = vec![0.0_f32; 128];
+    mia_vec[0] = 0.8;
+    mia_vec[1] = 0.6; // cosine 0.8 >= FLOOR (0.60) with shared_vec
+
+    // Pre-create extra fixtures before locking cache_arc (Vault methods lock attached face_cache).
+    let leo_enrol = vault
+        .add_enrolment_face_reference_from_bytes(&leo.id, "leo.jpg", b"leo-face", box1)
+        .expect("leo enrol");
+    let p_unassigned = vault
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            activity_id: None,
+            filename: "unassigned.jpg".into(),
+            bytes: b"unassigned".to_vec(),
+            captured_at: None,
+        })
+        .expect("p_unassigned");
+
+    {
+        let mut cache = cache_arc.lock().unwrap();
+        cache
+            .store_enrolment_embedding(
+                &vault,
+                StoreEnrolmentEmbeddingInput {
+                    face_reference_id: mia_enrol.id.clone(),
+                    model_id: "cubby-face-v1".into(),
+                    embedding: mia_vec.clone(),
+                },
+            )
+            .expect("store mia enrol v1");
+
+        // Spec #3: Storing another student's enrolment under a different model_id must fail.
+        let mismatch = cache.store_enrolment_embedding(
+            &vault,
+            StoreEnrolmentEmbeddingInput {
+                face_reference_id: leo_enrol.id.clone(),
+                model_id: "cubby-face-v2".into(),
+                embedding: shared_vec.clone(),
+            },
+        );
+        assert!(matches!(mismatch, Err(VaultError::Validation(_))));
+
+        // Spec #3: record_photo_analysis with empty galleries and mismatched model_id must fail.
+        let empty_gal_mismatch = cache.record_photo_analysis(
+            &mut vault,
+            RecordPhotoAnalysisInput {
+                photo_id: p_unassigned.id.clone(),
+                model_id: "cubby-face-v2".into(),
+                faces: vec![],
+            },
+        );
+        assert!(matches!(empty_gal_mismatch, Err(VaultError::Validation(_))));
+
+        // Analyse p1: face 0 backs Leo's photo_ref AND tentatively matches Mia (>= 0.60).
+        cache
+            .record_photo_analysis(
+                &mut vault,
+                RecordPhotoAnalysisInput {
+                    photo_id: p1.id.clone(),
+                    model_id: "cubby-face-v1".into(),
+                    faces: vec![DetectedFaceObservation {
+                        face_box: NormalizedFaceBox {
+                            x: 0.1,
+                            y: 0.1,
+                            w: 0.2,
+                            h: 0.2,
+                        },
+                        score: 0.95,
+                        sharpness: 60.0,
+                        frontal: true,
+                        embedding: shared_vec.clone(),
+                    }],
+                },
+            )
+            .expect("analyse p1");
+
+        // Spec #1: Purging Mia must NOT delete Leo's photo-backed Reference Gallery face!
+        let mia_purge = cache.purge_student(&mia.id).expect("purge mia");
+        assert_eq!(mia_purge.purged_student_ids, vec![mia.id.clone()]);
+        let remaining_faces = cache.list_cached_photo_faces(&p1.id).expect("p1 faces");
+        assert_eq!(remaining_faces.len(), 1);
+        assert_eq!(remaining_faces[0].retained_student_ids, vec![leo.id.clone()]);
+    }
+    vault.delete_face_reference(&leo_enrol.id).expect("clean leo enrol");
+    vault.delete_classroom_photo(&p_unassigned.id).expect("del unassigned");
+
+    // Standards #1 & Spec #2: Tag Mia on p1, remove Mia from act1's roster (preserving her tag),
+    // then re-run record_photo_analysis -> must re-attach atomically without Validation error.
+    vault
+        .upsert_photo_tag(UpsertPhotoTagInput {
+            photo_id: p1.id.clone(),
+            student_id: mia.id.clone(),
+            source: PhotoTagSource::FaceChip,
+            face_box: Some(NormalizedFaceBox {
+                x: 0.1,
+                y: 0.1,
+                w: 0.2,
+                h: 0.2,
+            }),
+        })
+        .expect("tag mia");
+    vault
+        .update_activity_roster(&act1.id, &[leo.id.clone()])
+        .expect("remove mia from roster");
+    {
+        let mut cache = cache_arc.lock().unwrap();
+        let reanalysed = cache
+            .record_photo_analysis(
+                &mut vault,
+                RecordPhotoAnalysisInput {
+                    photo_id: p1.id.clone(),
+                    model_id: "cubby-face-v1".into(),
+                    faces: vec![DetectedFaceObservation {
+                        face_box: NormalizedFaceBox {
+                            x: 0.11,
+                            y: 0.11,
+                            w: 0.2,
+                            h: 0.2,
+                        },
+                        score: 0.96,
+                        sharpness: 65.0,
+                        frontal: true,
+                        embedding: shared_vec.clone(),
+                    }],
+                },
+            )
+            .expect("re-analyse p1 after roster removal");
+        assert_eq!(reanalysed.reattached_tag_student_ids, vec![mia.id.clone()]);
+
+        // Spec #15: reset_for_model_version with the SAME model_id must NOT reset photos
+        // already analysed under that model_id.
+        let noop_reset = cache
+            .reset_for_model_version("cubby-face-v1")
+            .expect("noop model reset");
+        assert_eq!(noop_reset.reset_photo_state_count, 0);
+    }
+
+    // Spec #10: Moving p1 to act2 must preserve Leo's photo-backed Reference Gallery face!
+    vault
+        .move_classroom_photo(&p1.id, Some(&act2.id))
+        .expect("move p1 to act2");
+    {
+        let mut cache = cache_arc.lock().unwrap();
+        let faces_after_move = cache.list_cached_photo_faces(&p1.id).expect("faces after move");
+        assert_eq!(faces_after_move.len(), 1);
+        assert_eq!(
+            cache.get_cached_photo_state(&p1.id).expect("state").unwrap().face_state,
+            PhotoFaceState::Pending
+        );
+
+        // Create a local_face_job for act2, then delete act2 -> job must be deleted!
+        cache
+            .upsert_local_face_job(UpsertLocalFaceJobInput {
+                activity_id: act2.id.clone(),
+                status: LocalFaceJobStatus::Running,
+                cursor_photo_id: Some(p1.id.clone()),
+                message: None,
+            })
+            .expect("upsert job");
+    }
+    vault.delete_photo_activity(&act2.id).expect("delete act2");
+    {
+        let cache = cache_arc.lock().unwrap();
+        assert!(cache.get_local_face_job(&act2.id).expect("job gone").is_none());
+        // Leo's photo-backed ref face is still preserved on unassigned p1!
+        assert_eq!(cache.list_cached_photo_faces(&p1.id).expect("faces").len(), 1);
+    }
+
+    // Spec #17: Deleting Leo's photo-backed face_reference cleans up its cached link & orphaned face.
+    let leo_ref2 = vault
+        .add_enrolment_face_reference_from_bytes(&leo.id, "leo2.jpg", b"leo-face-2", box1)
+        .expect("leo enrol 2");
+    vault
+        .delete_face_reference(&leo_ref.id)
+        .expect("delete leo photo ref");
+    {
+        let cache = cache_arc.lock().unwrap();
+        assert!(
+            cache.list_cached_photo_faces(&p1.id).expect("faces").is_empty(),
+            "deleting photo-backed reference must prune its orphaned cached_photo_faces row"
+        );
+    }
+    vault.delete_face_reference(&leo_ref2.id).expect("cleanup leo ref2");
+
+    // Standards #3: Deleting a photo that holds a student's last face_reference purges student.
+    let p2 = vault
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            activity_id: Some(act1.id.clone()),
+            filename: "p2.jpg".into(),
+            bytes: b"photo-two".to_vec(),
+            captured_at: None,
+        })
+        .expect("p2");
+    let _leo_last_ref = vault
+        .add_photo_face_reference(AddPhotoFaceReferenceInput {
+            student_id: leo.id.clone(),
+            photo_id: p2.id.clone(),
+            face_box: NormalizedFaceBox {
+                x: 0.2,
+                y: 0.2,
+                w: 0.2,
+                h: 0.2,
+            },
+        })
+        .expect("leo last ref");
+    vault.delete_classroom_photo(&p2.id).expect("delete p2");
+    assert!(vault
+        .list_face_references_for_student(&leo.id)
+        .expect("refs")
+        .is_empty());
+}

@@ -873,7 +873,8 @@ fn inspect_local_vault_state(
             && info.inbox_count == 0
             && vault.list_inbox_manifest_entries()?.is_empty()
             && vault.list_calendar_events()?.is_empty()
-            && vault.list_calendar_todos()?.is_empty();
+            && vault.list_calendar_todos()?.is_empty()
+            && !vault.has_classroom_hub_data()?;
         if is_virgin_empty {
             return Ok(LocalVaultHandshakeState {
                 handshake_vault_id: None,
@@ -2043,4 +2044,62 @@ fn prepare_verified_blob_paths(
     let tmp_path = canon_parent.join(format!(".cubby-blob-dl-{}.tmp", Uuid::new_v4()));
     let final_path = canon_parent.join(file_name);
     Ok((tmp_path, final_path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cubby_core::vault::{install_bootstrap_snapshot, CreateClassInput, Vault};
+
+    #[test]
+    fn inspect_local_vault_state_does_not_treat_unpaired_classroom_hub_vault_as_virgin_empty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let empty_root = dir.path().join("empty_vault");
+        let _empty = Vault::create(&empty_root).expect("create empty vault");
+
+        // Fresh empty vault with only starter learning domains IS virgin empty.
+        let empty_state = inspect_local_vault_state(&empty_root).expect("inspect empty");
+        assert_eq!(empty_state.handshake_vault_id, None);
+
+        // Create a source Vault with ONLY a Classroom Hub Class, bootstrap it into `target_root`
+        // (which leaves `sync_outbox` empty and `peers` empty, simulating a previously
+        // bootstrapped Classroom-Hub-only Vault that was later unpaired).
+        let source_root = dir.path().join("source_vault");
+        let mut source = Vault::create(&source_root).expect("create source vault");
+        source
+            .create_class(CreateClassInput {
+                name: "Sunbeam".into(),
+                academic_year: None,
+                coverage_radar_target: None,
+            })
+            .expect("create class");
+        let source_meta = source.sync_meta().expect("source meta");
+        let snapshot_path = dir.path().join("bootstrap.db");
+        let manifest = source
+            .create_bootstrap_snapshot(&snapshot_path)
+            .expect("create bootstrap snapshot");
+
+        let target_root = dir.path().join("target_vault");
+        let mut target = install_bootstrap_snapshot(
+            &target_root,
+            &snapshot_path,
+            &source_meta.device_id,
+            "MacBook",
+            manifest.outbox_seq,
+        )
+        .expect("install bootstrap snapshot");
+        target
+            .remove_sync_peer(&source_meta.device_id)
+            .expect("unpair peer");
+        assert_eq!(target.latest_outbox_seq().expect("outbox seq"), 0);
+        assert!(target.list_sync_peers().expect("peers").is_empty());
+        drop(target);
+
+        let non_empty_state = inspect_local_vault_state(&target_root).expect("inspect non-empty");
+        assert_eq!(
+            non_empty_state.handshake_vault_id,
+            Some(source_meta.vault_id),
+            "unpaired Classroom-Hub-only Vault must send its real vault_id to enforce 409 VaultMismatch"
+        );
+    }
 }

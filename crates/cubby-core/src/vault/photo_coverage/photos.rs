@@ -355,61 +355,30 @@ impl Vault {
         )?;
 
         // Drop prior report selections, reset affected Done sign-offs, and write a dismissible notice.
-        let mut dropped_selection_student_ids = Vec::new();
-        let mut reset_done_student_ids = Vec::new();
-        let mut notice_id = None;
-
-        if let Some(ref old_act_id) = existing.activity_id {
-            let old_activity = load_photo_activity_in_conn(&tx, old_act_id)?;
-            let mut sel_stmt = tx.prepare(
-                "SELECT prs.student_id, s.short_name
-                 FROM photo_report_selections prs
-                 INNER JOIN students s ON s.id = prs.student_id
-                 WHERE prs.photo_id = ?1
-                 ORDER BY s.short_name COLLATE NOCASE ASC, prs.student_id ASC",
+        let dest_label = match dest_activity {
+            Some(ref d) => format!("'{}'", d.name),
+            None => "Unassigned".to_string(),
+        };
+        let (dropped_selection_student_ids, reset_done_student_ids, notice_id) =
+            clear_photo_report_selections_in_tx(
+                &tx,
+                photo_id,
+                existing.activity_id.as_deref(),
+                &now,
+                |old_activity_name, names| {
+                    format!(
+                        "Moved '{}' from '{}' to {} (removed photo report selection(s) for {}).",
+                        existing.original_filename, old_activity_name, dest_label, names
+                    )
+                },
             )?;
-            let affected: Vec<(String, String)> = sel_stmt
-                .query_map(params![photo_id], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect::<Result<Vec<_>, _>>()?;
-            drop(sel_stmt);
-
-            if !affected.is_empty() {
-                tx.execute(
-                    "DELETE FROM photo_report_selections WHERE photo_id = ?1",
-                    params![photo_id],
-                )?;
-                for (student_id, _) in &affected {
-                    dropped_selection_student_ids.push(student_id.clone());
-                    let cleared = tx.execute(
-                        "DELETE FROM photo_report_done WHERE student_id = ?1 AND semester_id = ?2",
-                        params![student_id, old_activity.semester_id],
-                    )?;
-                    if cleared > 0 {
-                        reset_done_student_ids.push(student_id.clone());
-                    }
-                }
-                let names: Vec<&str> = affected.iter().map(|(_, n)| n.as_str()).collect();
-                let dest_label = match dest_activity {
-                    Some(ref d) => format!("'{}'", d.name),
-                    None => "Unassigned".to_string(),
-                };
-                let message = format!(
-                    "Moved '{}' from '{}' to {} (removed photo report selection(s) for {}).",
-                    existing.original_filename,
-                    old_activity.name,
-                    dest_label,
-                    names.join(", ")
-                );
-                notice_id = Some(insert_photo_report_notice_in_tx(&tx, &message, &now)?);
-            }
-        }
 
         let updated = load_classroom_photo_in_conn(&tx, photo_id)?;
         tx.commit()?;
 
         if let Some(ref cache_arc) = self.face_cache {
             let mut cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
-            let _ = cache.clear_photo_cache_entry(photo_id)?;
+            cache.reset_photo_after_activity_change(photo_id, updated.activity_id.is_none())?;
         }
 
         Ok(MoveClassroomPhotoResult {
@@ -437,49 +406,30 @@ impl Vault {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-        let mut dropped_selection_student_ids = Vec::new();
-        let mut reset_done_student_ids = Vec::new();
-        let mut notice_id = None;
-
-        if let Some(ref old_act_id) = existing.activity_id {
-            let old_activity = load_photo_activity_in_conn(&tx, old_act_id)?;
-            let mut sel_stmt = tx.prepare(
-                "SELECT prs.student_id, s.short_name
-                 FROM photo_report_selections prs
-                 INNER JOIN students s ON s.id = prs.student_id
-                 WHERE prs.photo_id = ?1
-                 ORDER BY s.short_name COLLATE NOCASE ASC, prs.student_id ASC",
+        let (dropped_selection_student_ids, reset_done_student_ids, notice_id) =
+            clear_photo_report_selections_in_tx(
+                &tx,
+                photo_id,
+                existing.activity_id.as_deref(),
+                &now,
+                |old_activity_name, names| {
+                    format!(
+                        "Deleted photo '{}' from '{}' (removed photo report selection(s) for {}).",
+                        existing.original_filename, old_activity_name, names
+                    )
+                },
             )?;
-            let affected: Vec<(String, String)> = sel_stmt
-                .query_map(params![photo_id], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect::<Result<Vec<_>, _>>()?;
-            drop(sel_stmt);
 
-            if !affected.is_empty() {
-                tx.execute(
-                    "DELETE FROM photo_report_selections WHERE photo_id = ?1",
-                    params![photo_id],
-                )?;
-                for (student_id, _) in &affected {
-                    dropped_selection_student_ids.push(student_id.clone());
-                    let cleared = tx.execute(
-                        "DELETE FROM photo_report_done WHERE student_id = ?1 AND semester_id = ?2",
-                        params![student_id, old_activity.semester_id],
-                    )?;
-                    if cleared > 0 {
-                        reset_done_student_ids.push(student_id.clone());
-                    }
-                }
-                let names: Vec<&str> = affected.iter().map(|(_, n)| n.as_str()).collect();
-                let message = format!(
-                    "Deleted photo '{}' from '{}' (removed photo report selection(s) for {}).",
-                    existing.original_filename,
-                    old_activity.name,
-                    names.join(", ")
-                );
-                notice_id = Some(insert_photo_report_notice_in_tx(&tx, &message, &now)?);
-            }
-        }
+        // Collect students who held photo-backed `face_references` on this photo BEFORE
+        // `ON DELETE CASCADE` removes them, so we can purge any student who ends up with zero
+        // remaining references post-commit.
+        let affected_ref_student_ids: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT student_id FROM face_references WHERE photo_id = ?1",
+            )?;
+            let rows = stmt.query_map(params![photo_id], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
 
         tx.execute("DELETE FROM classroom_photos WHERE id = ?1", params![photo_id])?;
         tx.commit()?;
@@ -489,6 +439,16 @@ impl Vault {
         if let Some(ref cache_arc) = self.face_cache {
             let mut cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
             let _ = cache.clear_photo_cache_entry(photo_id)?;
+            for student_id in &affected_ref_student_ids {
+                let remaining: i64 = self.conn.query_row(
+                    "SELECT COUNT(*) FROM face_references WHERE student_id = ?1",
+                    params![student_id],
+                    |row| row.get(0),
+                )?;
+                if remaining == 0 {
+                    let _ = cache.purge_student(student_id)?;
+                }
+            }
         }
 
         Ok(DeleteClassroomPhotoResult {
@@ -498,6 +458,58 @@ impl Vault {
             trashed_file,
         })
     }
+}
+
+fn clear_photo_report_selections_in_tx<F>(
+    tx: &rusqlite::Transaction<'_>,
+    photo_id: &str,
+    old_activity_id: Option<&str>,
+    now: &str,
+    build_notice_message: F,
+) -> Result<(Vec<String>, Vec<String>, Option<String>), VaultError>
+where
+    F: FnOnce(&str, &str) -> String,
+{
+    let mut dropped_selection_student_ids = Vec::new();
+    let mut reset_done_student_ids = Vec::new();
+    let mut notice_id = None;
+
+    if let Some(old_act_id) = old_activity_id {
+        let old_activity = load_photo_activity_in_conn(tx, old_act_id)?;
+        let mut sel_stmt = tx.prepare(
+            "SELECT prs.student_id, s.short_name
+             FROM photo_report_selections prs
+             INNER JOIN students s ON s.id = prs.student_id
+             WHERE prs.photo_id = ?1
+             ORDER BY s.short_name COLLATE NOCASE ASC, prs.student_id ASC",
+        )?;
+        let affected: Vec<(String, String)> = sel_stmt
+            .query_map(params![photo_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(sel_stmt);
+
+        if !affected.is_empty() {
+            tx.execute(
+                "DELETE FROM photo_report_selections WHERE photo_id = ?1",
+                params![photo_id],
+            )?;
+            for (student_id, _) in &affected {
+                dropped_selection_student_ids.push(student_id.clone());
+                let cleared = tx.execute(
+                    "DELETE FROM photo_report_done WHERE student_id = ?1 AND semester_id = ?2",
+                    params![student_id, old_activity.semester_id],
+                )?;
+                if cleared > 0 {
+                    reset_done_student_ids.push(student_id.clone());
+                }
+            }
+            let names: Vec<&str> = affected.iter().map(|(_, n)| n.as_str()).collect();
+            let message = build_notice_message(&old_activity.name, &names.join(", "));
+            notice_id = Some(insert_photo_report_notice_in_tx(tx, &message, now)?);
+        }
+    }
+
+    Ok((dropped_selection_student_ids, reset_done_student_ids, notice_id))
 }
 
 #[cfg(test)]

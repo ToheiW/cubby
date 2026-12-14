@@ -439,7 +439,8 @@ impl Vault {
         let existing = self.list_report_sections(class_id)?;
         let existing_ids: HashSet<String> = existing.iter().map(|s| s.id.clone()).collect();
         let deduped = dedupe_ids(ordered_section_ids);
-        if deduped.len() != existing_ids.len()
+        if deduped.len() != ordered_section_ids.len()
+            || deduped.len() != existing_ids.len()
             || !deduped.iter().all(|id| existing_ids.contains(id))
         {
             return Err(VaultError::Validation(

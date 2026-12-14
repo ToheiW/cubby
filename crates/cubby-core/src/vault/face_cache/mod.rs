@@ -302,6 +302,19 @@ pub(crate) fn ensure_outside_vault(
     let resolved_vault = resolve_path_for_containment(vault_root)?;
     let resolved_candidate = resolve_path_for_containment(candidate_path)?;
 
+    // Explicitly reject symlink leaves (including dangling symlinks whose target points inside
+    // `vault_root`, which `Path::exists()` would otherwise treat as non-existent).
+    for path_to_check in [candidate_path, resolved_candidate.as_path()] {
+        if let Ok(meta) = fs::symlink_metadata(path_to_check) {
+            if meta.file_type().is_symlink() {
+                return Err(VaultError::Validation(format!(
+                    "FaceCache database path '{}' must not be a symlink (ADR-0019).",
+                    candidate_path.display()
+                )));
+            }
+        }
+    }
+
     if resolved_candidate == resolved_vault || resolved_candidate.starts_with(&resolved_vault) {
         return Err(VaultError::Validation(format!(
             "FaceCache database path '{}' must live strictly outside the Vault folder '{}' (ADR-0019).",
@@ -327,6 +340,14 @@ fn resolve_path_for_containment(path: &Path) -> Result<PathBuf, VaultError> {
     let mut existing = normalized.as_path();
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     while !existing.exists() {
+        if let Ok(meta) = fs::symlink_metadata(existing) {
+            if meta.file_type().is_symlink() {
+                return Err(VaultError::Validation(format!(
+                    "Refusing to traverse dangling symlink in FaceCache path: '{}'.",
+                    existing.display()
+                )));
+            }
+        }
         let Some(name) = existing.file_name() else {
             break;
         };
