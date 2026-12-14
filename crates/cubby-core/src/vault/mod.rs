@@ -10,6 +10,7 @@ mod inbox;
 mod invariants;
 mod lessons;
 mod migrations;
+mod photo_coverage;
 mod prep;
 mod print_batch;
 mod print_profiles;
@@ -80,6 +81,19 @@ pub use inbox::{
 pub use lessons::{
     CreateLessonFromAssetsInput, CreateLessonInput, LessonDetail, LessonSummary, ListLessonsInput,
     UpdateLessonInput,
+};
+pub use photo_coverage::{
+    ActivityCategory, ActivityCoverageSummary, ActivityRosterEntry, AddFaceDismissalInput,
+    AddFaceRejectionInput, AddPhotoFaceReferenceInput, ClassroomPhoto, CreatePhotoActivityInput,
+    DeleteClassroomPhotoResult, DeletePhotoActivityResult, DeselectPhotoForReportResult,
+    FaceDismissal, FaceReference, FaceRejection, ForgetFaceDataResult,
+    ImportClassroomPhotoBytesInput, ImportClassroomPhotoInput, ListPhotoActivitiesFilter,
+    MoveClassroomPhotoResult, NormalizedFaceBox, PhotoActivity, PhotoReportActivityGroup,
+    PhotoReportNotice, PhotoReportStatus, PhotoTag, PhotoTagSource, SelectPhotoForReportInput,
+    SelectPhotoForReportOutcome, SemesterStudentCoverageEntry, StudentSemesterPhotoReport,
+    SyncTagCountsResult, UpdatePhotoActivityInput, UpsertPhotoTagInput,
+    REPORT_MAX_PHOTOS_PER_ACTIVITY, REPORT_MIN_PHOTOS_PER_ACTIVITY,
+    REPORT_REQUIRED_ACTIVITY_COUNT,
 };
 pub use prep::{
     is_built_in_prep_step, is_printable_asset_kind, normalize_prep_step, prep_step_label,

@@ -1,0 +1,778 @@
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use chrono::Utc;
+use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::vault::classroom_roster::normalize_optional_text;
+use crate::vault::photo_coverage::activities::load_photo_activity_in_conn;
+use crate::vault::photo_coverage::tags_and_reports::{
+    insert_photo_report_notice_in_tx, PhotoTagSource,
+};
+use crate::vault::{ClassroomMediaTarget, Vault, VaultError};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct ClassroomPhoto {
+    pub id: String,
+    pub activity_id: Option<String>,
+    pub relative_path: String,
+    pub content_sha256: String,
+    pub size_bytes: i64,
+    pub original_filename: String,
+    pub captured_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct ImportClassroomPhotoInput {
+    pub source_path: PathBuf,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub activity_id: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub captured_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct ImportClassroomPhotoBytesInput {
+    pub filename: String,
+    pub bytes: Vec<u8>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub activity_id: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub captured_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct MoveClassroomPhotoResult {
+    pub photo: ClassroomPhoto,
+    pub retained_tag_student_ids: Vec<String>,
+    pub demoted_tag_student_ids: Vec<String>,
+    pub removed_tag_student_ids: Vec<String>,
+    pub dropped_selection_student_ids: Vec<String>,
+    pub reset_done_student_ids: Vec<String>,
+    pub notice_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteClassroomPhotoResult {
+    pub dropped_selection_student_ids: Vec<String>,
+    pub reset_done_student_ids: Vec<String>,
+    pub notice_id: Option<String>,
+    pub trashed_file: bool,
+}
+
+pub(super) fn map_classroom_photo_row(row: &Row<'_>) -> rusqlite::Result<ClassroomPhoto> {
+    Ok(ClassroomPhoto {
+        id: row.get(0)?,
+        activity_id: row.get(1)?,
+        relative_path: row.get(2)?,
+        content_sha256: row.get(3)?,
+        size_bytes: row.get(4)?,
+        original_filename: row.get(5)?,
+        captured_at: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+    })
+}
+
+pub(super) fn load_classroom_photo_in_conn(
+    conn: &rusqlite::Connection,
+    photo_id: &str,
+) -> Result<ClassroomPhoto, VaultError> {
+    conn.query_row(
+        "SELECT id, activity_id, relative_path, content_sha256, size_bytes,
+                original_filename, captured_at, created_at, updated_at
+         FROM classroom_photos
+         WHERE id = ?1",
+        params![photo_id],
+        map_classroom_photo_row,
+    )
+    .optional()?
+    .ok_or_else(|| VaultError::NotFound(format!("Classroom photo not found: {photo_id}")))
+}
+
+impl Vault {
+    /// Copies and SHA-256-verifies a photo file into `classroom_photos/photos/<photo_id>/<file>`
+    /// attached to a **Photo Activity** or left **Unassigned** (`activity_id: None`).
+    pub fn import_classroom_photo_from_file(
+        &mut self,
+        input: ImportClassroomPhotoInput,
+    ) -> Result<ClassroomPhoto, VaultError> {
+        if let Some(ref act_id) = input.activity_id {
+            let _ = self.get_photo_activity(act_id)?;
+        }
+        let captured_at = normalize_optional_text(input.captured_at);
+        let photo_id = Uuid::new_v4().to_string();
+        let activity_id = input.activity_id;
+
+        let (_media, photo) =
+            self.copy_classroom_photo_with_rollback(&photo_id, &input.source_path, |vault, media| {
+                let now = Utc::now().to_rfc3339();
+                vault.conn.execute(
+                    "INSERT INTO classroom_photos (
+                        id, activity_id, relative_path, content_sha256, size_bytes,
+                        original_filename, captured_at, created_at, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        photo_id,
+                        activity_id,
+                        media.relative_path,
+                        media.sha256,
+                        media.size_bytes,
+                        media.original_filename,
+                        captured_at,
+                        now,
+                        now
+                    ],
+                )?;
+                load_classroom_photo_in_conn(&vault.conn, &photo_id)
+            })?;
+
+        Ok(photo)
+    }
+
+    /// Writes and SHA-256-verifies photo bytes into `classroom_photos/photos/<photo_id>/<file>`
+    /// attached to a **Photo Activity** or left **Unassigned** (`activity_id: None`).
+    pub fn import_classroom_photo_from_bytes(
+        &mut self,
+        input: ImportClassroomPhotoBytesInput,
+    ) -> Result<ClassroomPhoto, VaultError> {
+        if let Some(ref act_id) = input.activity_id {
+            let _ = self.get_photo_activity(act_id)?;
+        }
+        let captured_at = normalize_optional_text(input.captured_at);
+        let photo_id = Uuid::new_v4().to_string();
+        let activity_id = input.activity_id;
+        let target = ClassroomMediaTarget::Photo {
+            photo_id: photo_id.clone(),
+        };
+
+        let (_media, photo) = self.write_and_verify_classroom_media_bytes_with_rollback(
+            &input.filename,
+            &input.bytes,
+            target,
+            |vault, media| {
+                let now = Utc::now().to_rfc3339();
+                vault.conn.execute(
+                    "INSERT INTO classroom_photos (
+                        id, activity_id, relative_path, content_sha256, size_bytes,
+                        original_filename, captured_at, created_at, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        photo_id,
+                        activity_id,
+                        media.relative_path,
+                        media.sha256,
+                        media.size_bytes,
+                        media.original_filename,
+                        captured_at,
+                        now,
+                        now
+                    ],
+                )?;
+                load_classroom_photo_in_conn(&vault.conn, &photo_id)
+            },
+        )?;
+
+        Ok(photo)
+    }
+
+    pub fn get_classroom_photo(&self, photo_id: &str) -> Result<ClassroomPhoto, VaultError> {
+        load_classroom_photo_in_conn(&self.conn, photo_id)
+    }
+
+    pub fn list_classroom_photos_for_activity(
+        &self,
+        activity_id: &str,
+    ) -> Result<Vec<ClassroomPhoto>, VaultError> {
+        let _ = self.get_photo_activity(activity_id)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, activity_id, relative_path, content_sha256, size_bytes,
+                    original_filename, captured_at, created_at, updated_at
+             FROM classroom_photos
+             WHERE activity_id = ?1
+             ORDER BY COALESCE(captured_at, created_at) ASC, created_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![activity_id], map_classroom_photo_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(VaultError::from)
+    }
+
+    pub fn list_unassigned_classroom_photos(&self) -> Result<Vec<ClassroomPhoto>, VaultError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, activity_id, relative_path, content_sha256, size_bytes,
+                    original_filename, captured_at, created_at, updated_at
+             FROM classroom_photos
+             WHERE activity_id IS NULL
+             ORDER BY COALESCE(captured_at, created_at) DESC, created_at DESC, id ASC",
+        )?;
+        let rows = stmt.query_map([], map_classroom_photo_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(VaultError::from)
+    }
+
+    pub fn classroom_photo_absolute_path(&self, photo: &ClassroomPhoto) -> PathBuf {
+        self.root.join(Path::new(&photo.relative_path))
+    }
+
+    /// Moves a **Classroom Photo** to another **Photo Activity** or to **Unassigned** (`None`):
+    /// - Leaves the photo file completely untouched on disk.
+    /// - When moving to another activity: retains tags for students on the destination roster
+    ///   (demoting face-bound tags to `was a face tag` and clearing face boxes) and drops tags for
+    ///   students not on the destination roster.
+    /// - When moving to **Unassigned**: clears all tags on the photo.
+    /// - Clears activity-scoped face rejections and dismissals on the photo.
+    /// - Drops any prior **Photo Report Selections**, resets affected **Done** sign-offs, and
+    ///   writes a dismissible report notice.
+    pub fn move_classroom_photo(
+        &mut self,
+        photo_id: &str,
+        destination_activity_id: Option<&str>,
+    ) -> Result<MoveClassroomPhotoResult, VaultError> {
+        let existing = self.get_classroom_photo(photo_id)?;
+        if existing.activity_id.as_deref() == destination_activity_id {
+            return Ok(MoveClassroomPhotoResult {
+                photo: existing,
+                retained_tag_student_ids: Vec::new(),
+                demoted_tag_student_ids: Vec::new(),
+                removed_tag_student_ids: Vec::new(),
+                dropped_selection_student_ids: Vec::new(),
+                reset_done_student_ids: Vec::new(),
+                notice_id: None,
+            });
+        }
+
+        let dest_activity = match destination_activity_id {
+            Some(dest_id) => Some(self.get_photo_activity(dest_id)?),
+            None => None,
+        };
+        let now = Utc::now().to_rfc3339();
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        // Update assignment without touching the managed file on disk.
+        tx.execute(
+            "UPDATE classroom_photos
+             SET activity_id = ?2, updated_at = ?3
+             WHERE id = ?1",
+            params![photo_id, destination_activity_id, now],
+        )?;
+
+        // Reconcile existing tags against destination roster.
+        let mut tags_stmt = tx.prepare(
+            "SELECT student_id, source, face_box_x IS NOT NULL
+             FROM photo_tags
+             WHERE photo_id = ?1
+             ORDER BY student_id ASC",
+        )?;
+        let existing_tags: Vec<(String, String, bool)> = tags_stmt
+            .query_map(params![photo_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)? != 0,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(tags_stmt);
+
+        let mut retained_tag_student_ids = Vec::new();
+        let mut demoted_tag_student_ids = Vec::new();
+        let mut removed_tag_student_ids = Vec::new();
+
+        if let Some(ref dest) = dest_activity {
+            let mut roster_stmt = tx.prepare(
+                "SELECT student_id FROM activity_rosters WHERE activity_id = ?1",
+            )?;
+            let dest_roster: HashSet<String> = roster_stmt
+                .query_map(params![dest.id], |row| row.get::<_, String>(0))?
+                .collect::<Result<HashSet<_>, _>>()?;
+            drop(roster_stmt);
+
+            for (student_id, source_raw, has_face_box) in existing_tags {
+                if dest_roster.contains(&student_id) {
+                    retained_tag_student_ids.push(student_id.clone());
+                    let source = PhotoTagSource::from_db(&source_raw)?;
+                    if source.is_face_bound() || has_face_box {
+                        tx.execute(
+                            "UPDATE photo_tags
+                             SET source = 'was a face tag',
+                                 face_box_x = NULL,
+                                 face_box_y = NULL,
+                                 face_box_w = NULL,
+                                 face_box_h = NULL,
+                                 updated_at = ?3
+                             WHERE photo_id = ?1 AND student_id = ?2",
+                            params![photo_id, student_id, now],
+                        )?;
+                        demoted_tag_student_ids.push(student_id);
+                    }
+                } else {
+                    tx.execute(
+                        "DELETE FROM photo_tags WHERE photo_id = ?1 AND student_id = ?2",
+                        params![photo_id, student_id],
+                    )?;
+                    removed_tag_student_ids.push(student_id);
+                }
+            }
+        } else {
+            for (student_id, _, _) in existing_tags {
+                tx.execute(
+                    "DELETE FROM photo_tags WHERE photo_id = ?1 AND student_id = ?2",
+                    params![photo_id, student_id],
+                )?;
+                removed_tag_student_ids.push(student_id);
+            }
+        }
+
+        // Clear activity-scoped face state.
+        tx.execute(
+            "DELETE FROM face_rejections WHERE photo_id = ?1",
+            params![photo_id],
+        )?;
+        tx.execute(
+            "DELETE FROM face_dismissals WHERE photo_id = ?1",
+            params![photo_id],
+        )?;
+
+        // Drop prior report selections, reset affected Done sign-offs, and write a dismissible notice.
+        let mut dropped_selection_student_ids = Vec::new();
+        let mut reset_done_student_ids = Vec::new();
+        let mut notice_id = None;
+
+        if let Some(ref old_act_id) = existing.activity_id {
+            let old_activity = load_photo_activity_in_conn(&tx, old_act_id)?;
+            let mut sel_stmt = tx.prepare(
+                "SELECT prs.student_id, s.short_name
+                 FROM photo_report_selections prs
+                 INNER JOIN students s ON s.id = prs.student_id
+                 WHERE prs.photo_id = ?1
+                 ORDER BY s.short_name COLLATE NOCASE ASC, prs.student_id ASC",
+            )?;
+            let affected: Vec<(String, String)> = sel_stmt
+                .query_map(params![photo_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(sel_stmt);
+
+            if !affected.is_empty() {
+                tx.execute(
+                    "DELETE FROM photo_report_selections WHERE photo_id = ?1",
+                    params![photo_id],
+                )?;
+                for (student_id, _) in &affected {
+                    dropped_selection_student_ids.push(student_id.clone());
+                    let cleared = tx.execute(
+                        "DELETE FROM photo_report_done WHERE student_id = ?1 AND semester_id = ?2",
+                        params![student_id, old_activity.semester_id],
+                    )?;
+                    if cleared > 0 {
+                        reset_done_student_ids.push(student_id.clone());
+                    }
+                }
+                let names: Vec<&str> = affected.iter().map(|(_, n)| n.as_str()).collect();
+                let dest_label = match dest_activity {
+                    Some(ref d) => format!("'{}'", d.name),
+                    None => "Unassigned".to_string(),
+                };
+                let message = format!(
+                    "Moved '{}' from '{}' to {} (removed photo report selection(s) for {}).",
+                    existing.original_filename,
+                    old_activity.name,
+                    dest_label,
+                    names.join(", ")
+                );
+                notice_id = Some(insert_photo_report_notice_in_tx(&tx, &message, &now)?);
+            }
+        }
+
+        let updated = load_classroom_photo_in_conn(&tx, photo_id)?;
+        tx.commit()?;
+
+        Ok(MoveClassroomPhotoResult {
+            photo: updated,
+            retained_tag_student_ids,
+            demoted_tag_student_ids,
+            removed_tag_student_ids,
+            dropped_selection_student_ids,
+            reset_done_student_ids,
+            notice_id,
+        })
+    }
+
+    /// Deletes a **Classroom Photo** from the **Vault**, cleaning up affected report selections /
+    /// **Done** sign-offs (with a dismissible notice) and routing the managed photo file through
+    /// [`TrashAdapter`] after commit.
+    pub fn delete_classroom_photo(
+        &mut self,
+        photo_id: &str,
+    ) -> Result<DeleteClassroomPhotoResult, VaultError> {
+        let existing = self.get_classroom_photo(photo_id)?;
+        let now = Utc::now().to_rfc3339();
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        let mut dropped_selection_student_ids = Vec::new();
+        let mut reset_done_student_ids = Vec::new();
+        let mut notice_id = None;
+
+        if let Some(ref old_act_id) = existing.activity_id {
+            let old_activity = load_photo_activity_in_conn(&tx, old_act_id)?;
+            let mut sel_stmt = tx.prepare(
+                "SELECT prs.student_id, s.short_name
+                 FROM photo_report_selections prs
+                 INNER JOIN students s ON s.id = prs.student_id
+                 WHERE prs.photo_id = ?1
+                 ORDER BY s.short_name COLLATE NOCASE ASC, prs.student_id ASC",
+            )?;
+            let affected: Vec<(String, String)> = sel_stmt
+                .query_map(params![photo_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(sel_stmt);
+
+            if !affected.is_empty() {
+                tx.execute(
+                    "DELETE FROM photo_report_selections WHERE photo_id = ?1",
+                    params![photo_id],
+                )?;
+                for (student_id, _) in &affected {
+                    dropped_selection_student_ids.push(student_id.clone());
+                    let cleared = tx.execute(
+                        "DELETE FROM photo_report_done WHERE student_id = ?1 AND semester_id = ?2",
+                        params![student_id, old_activity.semester_id],
+                    )?;
+                    if cleared > 0 {
+                        reset_done_student_ids.push(student_id.clone());
+                    }
+                }
+                let names: Vec<&str> = affected.iter().map(|(_, n)| n.as_str()).collect();
+                let message = format!(
+                    "Deleted photo '{}' from '{}' (removed photo report selection(s) for {}).",
+                    existing.original_filename,
+                    old_activity.name,
+                    names.join(", ")
+                );
+                notice_id = Some(insert_photo_report_notice_in_tx(&tx, &message, &now)?);
+            }
+        }
+
+        tx.execute("DELETE FROM classroom_photos WHERE id = ?1", params![photo_id])?;
+        tx.commit()?;
+
+        let trashed_file = self.delete_managed_classroom_media(&existing.relative_path)?;
+
+        Ok(DeleteClassroomPhotoResult {
+            dropped_selection_student_ids,
+            reset_done_student_ids,
+            notice_id,
+            trashed_file,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::vault::trash::FakeTrashAdapter;
+    use crate::vault::{
+        ActivityCategory, CreateClassInput, CreatePhotoActivityInput, CreateSemesterInput,
+        CreateStudentInput, NormalizedFaceBox, PhotoReportStatus, PhotoTagSource,
+        SelectPhotoForReportInput, UpsertPhotoTagInput,
+    };
+
+    #[test]
+    fn non_destructive_activity_delete_photo_moves_and_trash_routed_photo_delete() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("Vault");
+        let trash = Arc::new(FakeTrashAdapter::default());
+        let mut vault = Vault::create(&vault_root)
+            .expect("create vault")
+            .with_trash_adapter(trash.clone());
+
+        let class = vault
+            .create_class(CreateClassInput {
+                name: "K2 Bears".to_string(),
+                ..Default::default()
+            })
+            .expect("class");
+        let sem = vault
+            .create_semester(CreateSemesterInput {
+                name: "2026-27 Fall".to_string(),
+                ..Default::default()
+            })
+            .expect("sem");
+        let mia = vault
+            .create_student(CreateStudentInput {
+                class_id: class.id.clone(),
+                full_name: "Mia Chen".to_string(),
+                short_name: "Mia".to_string(),
+                ..Default::default()
+            })
+            .expect("mia");
+        let leo = vault
+            .create_student(CreateStudentInput {
+                class_id: class.id.clone(),
+                full_name: "Leo Park".to_string(),
+                short_name: "Leo".to_string(),
+                ..Default::default()
+            })
+            .expect("leo");
+        let zoe = vault
+            .create_student(CreateStudentInput {
+                class_id: class.id.clone(),
+                full_name: "Zoe Lin".to_string(),
+                short_name: "Zoe".to_string(),
+                ..Default::default()
+            })
+            .expect("zoe");
+
+        let eng = vault
+            .create_photo_activity(CreatePhotoActivityInput {
+                class_id: class.id.clone(),
+                semester_id: sem.id.clone(),
+                name: "Phonics Circle".to_string(),
+                activity_date: "2026-10-01".to_string(),
+                category: Some(ActivityCategory::English),
+                ..Default::default()
+            })
+            .expect("eng");
+        let ib = vault
+            .create_photo_activity(CreatePhotoActivityInput {
+                class_id: class.id.clone(),
+                semester_id: sem.id.clone(),
+                name: "Magnet Lab".to_string(),
+                activity_date: "2026-10-03".to_string(),
+                category: Some(ActivityCategory::Ib),
+                ..Default::default()
+            })
+            .expect("ib");
+        let art = vault
+            .create_photo_activity(CreatePhotoActivityInput {
+                class_id: class.id.clone(),
+                semester_id: sem.id.clone(),
+                name: "Leaf Prints".to_string(),
+                activity_date: "2026-10-05".to_string(),
+                category: Some(ActivityCategory::Art),
+                ..Default::default()
+            })
+            .expect("art");
+        // Put only Mia & Leo on `art` roster (exclude Zoe) so moving a photo from `eng` -> `art` drops Zoe's tag!
+        vault
+            .update_activity_roster(&art.id, &[mia.id.clone(), leo.id.clone()])
+            .expect("narrow art roster");
+
+        // Add cover to `ib` so we verify deleting `ib` trashes ONLY its cover and NEVER its classroom photos!
+        let ib = vault
+            .set_photo_activity_cover_from_bytes(&ib.id, "magnet_cover.jpg", b"cover-ib")
+            .expect("set ib cover");
+        let ib_cover_rel = ib.cover_relative_path.clone().expect("cover rel");
+
+        let e1 = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                filename: "e1.jpg".to_string(),
+                bytes: b"eng-photo-1".to_vec(),
+                activity_id: Some(eng.id.clone()),
+                captured_at: None,
+            })
+            .expect("e1");
+        let e2 = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                filename: "e2.jpg".to_string(),
+                bytes: b"eng-photo-2".to_vec(),
+                activity_id: Some(eng.id.clone()),
+                captured_at: None,
+            })
+            .expect("e2");
+        let i1 = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                filename: "i1.jpg".to_string(),
+                bytes: b"ib-photo-1".to_vec(),
+                activity_id: Some(ib.id.clone()),
+                captured_at: None,
+            })
+            .expect("i1");
+        let i2 = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                filename: "i2.jpg".to_string(),
+                bytes: b"ib-photo-2".to_vec(),
+                activity_id: Some(ib.id.clone()),
+                captured_at: None,
+            })
+            .expect("i2");
+
+        // Tag e1 with: Mia (face chip + box), Leo (manual), Zoe (review queue + box).
+        vault
+            .upsert_photo_tag(UpsertPhotoTagInput {
+                photo_id: e1.id.clone(),
+                student_id: mia.id.clone(),
+                source: PhotoTagSource::FaceChip,
+                face_box: Some(NormalizedFaceBox::new(0.1, 0.2, 0.2, 0.25)),
+            })
+            .expect("tag mia e1");
+        vault
+            .upsert_photo_tag(UpsertPhotoTagInput {
+                photo_id: e1.id.clone(),
+                student_id: leo.id.clone(),
+                source: PhotoTagSource::Manual,
+                face_box: None,
+            })
+            .expect("tag leo e1");
+        vault
+            .upsert_photo_tag(UpsertPhotoTagInput {
+                photo_id: e1.id.clone(),
+                student_id: zoe.id.clone(),
+                source: PhotoTagSource::ReviewQueue,
+                face_box: Some(NormalizedFaceBox::new(0.5, 0.2, 0.2, 0.25)),
+            })
+            .expect("tag zoe e1");
+        vault
+            .upsert_photo_tag(UpsertPhotoTagInput {
+                photo_id: i1.id.clone(),
+                student_id: mia.id.clone(),
+                source: PhotoTagSource::Backfill,
+                face_box: Some(NormalizedFaceBox::new(0.2, 0.2, 0.2, 0.2)),
+            })
+            .expect("tag mia i1");
+
+        // Make Mia's semester report Ready (2 eng + 2 ib) and sign off Done!
+        for pid in [&e1.id, &e2.id, &i1.id, &i2.id] {
+            vault
+                .select_photo_for_report(SelectPhotoForReportInput {
+                    student_id: mia.id.clone(),
+                    photo_id: pid.clone(),
+                    confirm_fourth_photo: false,
+                })
+                .expect("select report photo");
+        }
+        vault
+            .set_photo_report_done(&mia.id, &sem.id, true)
+            .expect("mark mia done");
+
+        // 1. Move e1 from `eng` -> `art`:
+        //    - File on disk MUST remain completely untouched at the exact same relative path!
+        //    - Mia (on art roster, face chip) retained & demoted to `was a face tag` with face_box cleared.
+        //    - Leo (on art roster, manual) retained as `manual`.
+        //    - Zoe (NOT on art roster) tag dropped.
+        //    - Mia's prior report selection on e1 dropped, Done reset, dismissible notice written.
+        let e1_abs = vault_root.join(&e1.relative_path);
+        let moved = vault
+            .move_classroom_photo(&e1.id, Some(&art.id))
+            .expect("move e1 to art");
+        assert_eq!(moved.photo.activity_id.as_deref(), Some(art.id.as_str()));
+        assert_eq!(moved.photo.relative_path, e1.relative_path);
+        assert!(e1_abs.is_file(), "moving photo must leave file untouched on disk");
+        assert!(trash.trashed_paths().is_empty());
+        assert_eq!(moved.demoted_tag_student_ids, vec![mia.id.clone()]);
+        assert_eq!(moved.removed_tag_student_ids, vec![zoe.id.clone()]);
+        assert_eq!(moved.dropped_selection_student_ids, vec![mia.id.clone()]);
+        assert_eq!(moved.reset_done_student_ids, vec![mia.id.clone()]);
+        let move_notice_id = moved.notice_id.clone().expect("move report notice");
+
+        let e1_tags = vault.list_photo_tags_for_photo(&e1.id).expect("e1 tags");
+        assert_eq!(e1_tags.len(), 2);
+        let mia_e1_tag = e1_tags.iter().find(|t| t.student_id == mia.id).unwrap();
+        assert_eq!(mia_e1_tag.source, PhotoTagSource::WasAFaceTag);
+        assert!(mia_e1_tag.face_box.is_none());
+        let leo_e1_tag = e1_tags.iter().find(|t| t.student_id == leo.id).unwrap();
+        assert_eq!(leo_e1_tag.source, PhotoTagSource::Manual);
+
+        let mia_rep_after_move = vault
+            .get_student_semester_photo_report(&mia.id, &sem.id)
+            .expect("mia rep after move");
+        assert!(!mia_rep_after_move.is_done);
+        assert_eq!(mia_rep_after_move.status, PhotoReportStatus::NotReady);
+        assert_eq!(vault.list_photo_report_notices().expect("notices").len(), 1);
+        assert!(vault.dismiss_photo_report_notice(&move_notice_id).expect("dismiss"));
+        assert!(vault.list_photo_report_notices().expect("notices").is_empty());
+
+        // Move e1 to Unassigned -> file untouched, all tags dropped.
+        let unassigned_move = vault
+            .move_classroom_photo(&e1.id, None)
+            .expect("move e1 to unassigned");
+        assert!(unassigned_move.photo.activity_id.is_none());
+        assert!(e1_abs.is_file());
+        assert!(vault.list_photo_tags_for_photo(&e1.id).expect("no tags").is_empty());
+
+        // Re-ready & sign off Mia (using e2 + another eng photo + i1 + i2) to test non-destructive activity delete!
+        let e3 = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                filename: "e3.jpg".to_string(),
+                bytes: b"eng-photo-3".to_vec(),
+                activity_id: Some(eng.id.clone()),
+                captured_at: None,
+            })
+            .expect("e3");
+        vault
+            .select_photo_for_report(SelectPhotoForReportInput {
+                student_id: mia.id.clone(),
+                photo_id: e3.id.clone(),
+                confirm_fourth_photo: false,
+            })
+            .expect("select e3");
+        vault
+            .set_photo_report_done(&mia.id, &sem.id, true)
+            .expect("mark done before ib delete");
+
+        // 2. Non-destructive delete of `ib` activity:
+        //    - Moves i1 & i2 to Unassigned WITHOUT trashing i1/i2 files!
+        //    - Trashes `ib`'s cover file via TrashAdapter.
+        //    - Clears activity tags on i1/i2.
+        //    - Drops affected report selections, resets Done, writes dismissible notice.
+        let i1_abs = vault_root.join(&i1.relative_path);
+        let i2_abs = vault_root.join(&i2.relative_path);
+        let del_act = vault.delete_photo_activity(&ib.id).expect("delete ib");
+        assert_eq!(del_act.unassigned_photo_count, 2);
+        assert_eq!(del_act.cleared_tag_count, 1);
+        assert_eq!(del_act.dropped_selection_count, 2);
+        assert_eq!(del_act.reset_done_student_ids, vec![mia.id.clone()]);
+        assert!(del_act.notice_id.is_some());
+        assert!(i1_abs.is_file(), "deleting activity must NOT trash photo files");
+        assert!(i2_abs.is_file(), "deleting activity must NOT trash photo files");
+        assert!(!vault_root.join(&ib_cover_rel).exists(), "activity cover trashed");
+        assert_eq!(trash.trashed_paths().len(), 1);
+        assert!(trash.trashed_paths()[0].ends_with("magnet_cover.jpg"));
+        assert!(vault.get_classroom_photo(&i1.id).unwrap().activity_id.is_none());
+        assert!(vault.list_photo_tags_for_photo(&i1.id).unwrap().is_empty());
+        let mia_rep_after_del = vault
+            .get_student_semester_photo_report(&mia.id, &sem.id)
+            .expect("mia rep after ib delete");
+        assert!(!mia_rep_after_del.is_done);
+        assert_eq!(mia_rep_after_del.activities.len(), 1);
+        assert_eq!(vault.list_photo_report_notices().expect("notices").len(), 1);
+
+        // 3. Deleting a Classroom Photo routes its file through TrashAdapter!
+        let del_photo = vault.delete_classroom_photo(&i1.id).expect("delete i1");
+        assert!(del_photo.trashed_file);
+        assert!(!i1_abs.exists());
+        assert_eq!(trash.trashed_paths().len(), 2);
+        assert!(trash.trashed_paths().iter().any(|p| p.ends_with("i1.jpg")));
+        assert!(matches!(
+            vault.get_classroom_photo(&i1.id),
+            Err(VaultError::NotFound(_))
+        ));
+    }
+}
