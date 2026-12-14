@@ -3,11 +3,12 @@ import CubbyGemini
 import CubbySync
 import SwiftUI
 
-/// Root 4-tab SwiftUI Operate shell (`ADR-0016`, Ticket 10):
-/// - **Tab 1 — Timetable** (default launch tab)
-/// - **Tab 2 — Gemini** (embedded MCP co-planner)
-/// - **Tab 3 — Library** (English/CJK search, pinned **Inbox**, **Assets** / **Lessons** / **Themes**)
-/// - **Tab 4 — Calendar** (Mon–Sun month grid, **Calendar Events**, checkable **Todos**)
+/// Root 5-tab SwiftUI Operate shell (`ADR-0016`, Phase 2):
+/// - **Tab 1 — Plan** (default launch tab: `Timetable` | `Prep`)
+/// - **Tab 2 — Class** (`Notes` | `Roster`)
+/// - **Tab 3 — Gemini** (embedded MCP co-planner)
+/// - **Tab 4 — Library** (English/CJK search, pinned **Inbox**, **Assets** / **Lessons** / **Themes**)
+/// - **Tab 5 — Calendar** (Mon–Sun month grid, **Calendar Events**, checkable **Todos**)
 ///
 /// Hosts persistent top-bar **Emerald Sync** pill + **Settings** trigger, compact classroom
 /// `AudioMiniPlayerBar` docked cleanly above the tab bar, offline native Quick Look, and
@@ -156,18 +157,18 @@ public struct CubbyRootView: View {
 
     private var operateTabShell: some View {
         TabView(selection: $environment.selectedTab) {
-            timetableTab
+            planTab
                 .tabItem {
-                    Label(CubbyTab.timetable.title, systemImage: CubbyTab.timetable.systemImage)
-                }
-                .tag(CubbyTab.timetable)
-
-            prepTab
-                .tabItem {
-                    Label(CubbyTab.prep.title, systemImage: CubbyTab.prep.systemImage)
+                    Label(CubbyTab.plan.title, systemImage: CubbyTab.plan.systemImage)
                 }
                 .badge(environment.prepStore?.remainingBadgeCount ?? 0)
-                .tag(CubbyTab.prep)
+                .tag(CubbyTab.plan)
+
+            classroomTab
+                .tabItem {
+                    Label(CubbyTab.classroom.title, systemImage: CubbyTab.classroom.systemImage)
+                }
+                .tag(CubbyTab.classroom)
 
             geminiTab
                 .tabItem {
@@ -207,11 +208,17 @@ public struct CubbyRootView: View {
         }
     }
 
-    private var timetableTab: some View {
+    private var planTab: some View {
         NavigationStack {
             Group {
-                if let timetableStore = environment.timetableStore {
-                    TimetableTabView(store: timetableStore, environment: environment)
+                if let timetableStore = environment.timetableStore,
+                   let prepStore = environment.prepStore
+                {
+                    PlanTabView(
+                        environment: environment,
+                        timetableStore: timetableStore,
+                        prepStore: prepStore
+                    )
                 } else {
                     ProgressView()
                 }
@@ -223,18 +230,12 @@ public struct CubbyRootView: View {
         .audioMiniPlayer(environment.audioPlayerStore)
     }
 
-    private var prepTab: some View {
+    private var classroomTab: some View {
         NavigationStack {
-            Group {
-                if let prepStore = environment.prepStore {
-                    PrepTabView(store: prepStore, environment: environment)
-                } else {
-                    ProgressView()
+            ClassTabView(environment: environment)
+                .toolbar {
+                    trailingSyncAndSettingsToolbar
                 }
-            }
-            .toolbar {
-                trailingSyncAndSettingsToolbar
-            }
         }
         .audioMiniPlayer(environment.audioPlayerStore)
     }

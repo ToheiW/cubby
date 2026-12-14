@@ -8,10 +8,10 @@ import UIKit
 import AppKit
 #endif
 
-/// Primary navigation tabs for the 5-tab Cubby iOS Operate UI (`ADR-0016`).
+/// Primary navigation tabs for the 5-tab Cubby iOS Operate UI (`ADR-0016`, Phase 2).
 public nonisolated enum CubbyTab: String, CaseIterable, Identifiable, Hashable, Sendable {
-    case timetable
-    case prep
+    case plan
+    case classroom
     case gemini
     case library
     case calendar
@@ -20,8 +20,8 @@ public nonisolated enum CubbyTab: String, CaseIterable, Identifiable, Hashable, 
 
     public var title: String {
         switch self {
-        case .timetable: "Timetable"
-        case .prep: "Prep"
+        case .plan: "Plan"
+        case .classroom: "Class"
         case .gemini: "Gemini"
         case .library: "Library"
         case .calendar: "Calendar"
@@ -30,11 +30,43 @@ public nonisolated enum CubbyTab: String, CaseIterable, Identifiable, Hashable, 
 
     public var systemImage: String {
         switch self {
-        case .timetable: "calendar.day.timeline.left"
-        case .prep: "checklist"
+        case .plan: "calendar.day.timeline.left"
+        case .classroom: "person.2"
         case .gemini: "sparkles"
         case .library: "books.vertical"
         case .calendar: "calendar"
+        }
+    }
+}
+
+/// Top segmented control options inside the **Plan** tab (`Timetable` default | `Prep`).
+public nonisolated enum PlanSegment: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case timetable
+    case prep
+
+    public var id: String { rawValue }
+
+    public func segmentTitle(remainingPrepCount: Int) -> String {
+        switch self {
+        case .timetable:
+            return "Timetable"
+        case .prep:
+            return remainingPrepCount > 0 ? "Prep · \(remainingPrepCount)" : "Prep"
+        }
+    }
+}
+
+/// Top segmented control options inside the **Class** tab (`Notes` | `Roster`).
+public nonisolated enum ClassSegment: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case notes
+    case roster
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .notes: "Notes"
+        case .roster: "Roster"
         }
     }
 }

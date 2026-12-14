@@ -7,10 +7,16 @@ import SwiftUI
 public struct PrepTabView: View {
     @Bindable public var store: PrepStore
     public let environment: CubbyAppEnvironment
+    public let showsNavigationTitle: Bool
 
-    public init(store: PrepStore, environment: CubbyAppEnvironment) {
+    public init(
+        store: PrepStore,
+        environment: CubbyAppEnvironment,
+        showsNavigationTitle: Bool = true
+    ) {
         self.store = store
         self.environment = environment
+        self.showsNavigationTitle = showsNavigationTitle
     }
 
     public var body: some View {
@@ -31,7 +37,7 @@ public struct PrepTabView: View {
             }
         }
         .background(CubbyTheme.groupedBackground)
-        .navigationTitle("Prep")
+        .modifier(OptionalNavigationTitleModifier(title: showsNavigationTitle ? "Prep" : nil))
         .task {
             if store.checklist == nil {
                 await store.load()
