@@ -55,9 +55,11 @@ pub use classroom_media::{
     ClassroomMediaDeleteSummary, ClassroomMediaTarget, ManagedClassroomMedia,
 };
 pub use classroom_roster::{
-    Class, CreateClassInput, CreateSemesterInput, CreateStudentInput, Semester, Student,
-    UpdateClassInput, UpdateSemesterInput, UpdateStudentInput, DEFAULT_COVERAGE_RADAR_TARGET,
-    DEFAULT_STUDENT_AVATAR_COLOR,
+    Class, ClassroomWorkspace, ClassroomWorkspaceInput, CreateClassInput,
+    CreateClassWithStudentsInput, CreateClassWithStudentsResult, CreateSemesterInput,
+    CreateStudentInput, InitialStudentDraft, Semester, Student, StudentInspectorDetail,
+    StudentWindowCount, UpdateClassInput, UpdateSemesterInput, UpdateStudentInput,
+    DEFAULT_COVERAGE_RADAR_TARGET, DEFAULT_STUDENT_AVATAR_COLOR,
 };
 pub use face_cache::{
     ActivityFaceEvaluation, ActivityFaceJobProgress, ActivityFaceSuggestion,
@@ -205,6 +207,7 @@ pub enum NavSelection {
     Inbox,
     Timetable,
     Calendar,
+    Classroom,
     Unassigned,
     #[serde(rename_all = "camelCase")]
     Theme {

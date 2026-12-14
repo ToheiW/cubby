@@ -746,7 +746,10 @@ impl Vault {
 
         match input.filter {
             NavSelection::All => {}
-            NavSelection::Inbox | NavSelection::Timetable | NavSelection::Calendar => {
+            NavSelection::Inbox
+            | NavSelection::Timetable
+            | NavSelection::Calendar
+            | NavSelection::Classroom => {
                 return Ok(Vec::new())
             }
             NavSelection::Unassigned => {
@@ -837,7 +840,10 @@ impl Vault {
         include_groups: bool,
     ) -> Result<Vec<Tag>, VaultError> {
         let (standalone_sql, group_sql, bind_values): (&str, &str, Vec<Value>) = match filter {
-            NavSelection::Inbox | NavSelection::Timetable | NavSelection::Calendar => {
+            NavSelection::Inbox
+            | NavSelection::Timetable
+            | NavSelection::Calendar
+            | NavSelection::Classroom => {
                 return Ok(Vec::new())
             }
             NavSelection::All => (

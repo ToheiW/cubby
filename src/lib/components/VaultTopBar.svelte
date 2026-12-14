@@ -51,6 +51,9 @@
   const isCalendarView = $derived(
     !lessonEditor.activeLesson && vaultStore.navSelection.kind === 'calendar'
   );
+  const isClassroomView = $derived(
+    !lessonEditor.activeLesson && vaultStore.navSelection.kind === 'classroom'
+  );
   const isTimetableLessonDetail = $derived(Boolean(lessonEditor.activeLesson) && isTimetableContext);
   const INBOX_FILTER_OPTIONS: ReadonlyArray<{ value: InboxFilterKind; label: string }> = [
     { value: 'all', label: 'All' },
@@ -152,8 +155,8 @@
 </script>
 
 <!-- Top bar -->
-{#if isTimetableView || isCalendarView}
-  <!-- TimetableWorkspace and CalendarWorkspace render their own dedicated 56px headers -->
+{#if isTimetableView || isCalendarView || isClassroomView}
+  <!-- TimetableWorkspace, CalendarWorkspace, and ClassroomWorkspace render their own dedicated 56px headers -->
 {:else if isInboxView}
   <!-- Row 1: Inbox identity & primary actions -->
   <header

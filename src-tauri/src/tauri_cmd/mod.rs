@@ -1,3 +1,4 @@
+pub mod classroom;
 pub mod dock_drop;
 pub mod inbox;
 pub mod inbox_watcher;
@@ -21,6 +22,10 @@ use crate::session::{
 };
 use crate::sync_server::SyncServerManager;
 
+pub use classroom::{
+    get_classroom_avatar_path, get_student_avatar_path, resolve_classroom_avatar_path_for_session,
+    resolve_student_avatar_path_for_session,
+};
 pub use dock_drop::{
     handle_opened_urls, take_pending_dock_drops, DockFilesDroppedPayload, PendingDockDrops,
     DOCK_FILES_DROPPED_EVENT,
@@ -57,9 +62,16 @@ pub use thumbnails::{
 pub use vault_db_watcher::{VaultDbWatcher, VAULT_CHANGED_EVENT};
 
 fn scope_asset_protocol(app: &AppHandle, vault_root: &Path) -> Result<(), String> {
-    app.asset_protocol_scope()
+    let scope = app.asset_protocol_scope();
+    scope
         .allow_directory(vault_root, true)
-        .map_err(|e| format!("Failed to scope asset protocol: {e}"))
+        .map_err(|e| format!("Failed to scope asset protocol: {e}"))?;
+    scope
+        .forbid_directory(
+            vault_root.join("classroom_photos").join("enrolments"),
+            true,
+        )
+        .map_err(|e| format!("Failed to forbid biometric enrolments in asset protocol: {e}"))
 }
 
 pub fn execute_vault_request(
@@ -234,6 +246,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             sync::regenerate_sync_pairing_code,
             sync::list_paired_devices,
             sync::revoke_paired_device,
+            classroom::get_student_avatar_path,
+            classroom::get_classroom_avatar_path,
         ])
         .typ::<dock_drop::DockFilesDroppedPayload>()
 }

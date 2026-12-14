@@ -8,6 +8,7 @@ import {
   type PairedDeviceInfo,
   type PickFilesOptions,
   type PickFolderOptions,
+  type PickImageFileOptions,
   type PreparePrintBatchInput,
   type PrinterConfig,
   type PrinterPreflightDiagnostics,
@@ -19,6 +20,7 @@ import {
   type SubmitPrintBatchInput,
   type ThumbnailBucket,
 } from '$lib/adapter/desktopShell';
+import { isSafeAvatarRelativePath } from '$lib/types/classroomCatalog';
 import type { DockFilesDroppedEvent, FileDropEvent } from '$lib/types';
 
 export type OfficeThumbnailResolver = (
@@ -64,6 +66,7 @@ export interface ShareAssetGroupCall {
 export interface MockDesktopShellOptions {
   folderResponses?: Array<string | null>;
   fileResponses?: string[][];
+  imageFileResponses?: Array<string | null>;
   commandKeyPressed?: boolean;
   officeThumbnailUrls?: Record<
     string,
@@ -107,6 +110,7 @@ export interface LocalSyncBridge {
 export class MockDesktopShellAdapter implements DesktopShellAdapter {
   private readonly folderQueue: Array<string | null>;
   private readonly fileQueue: string[][];
+  private readonly imageFileQueue: Array<string | null>;
   private readonly dropHandlers = new Set<(event: FileDropEvent) => void>();
   private readonly inboxChangedHandlers = new Set<() => void>();
   private readonly vaultChangedHandlers = new Set<() => void>();
@@ -163,6 +167,7 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
   constructor(options: MockDesktopShellOptions = {}) {
     this.folderQueue = [...(options.folderResponses ?? [])];
     this.fileQueue = (options.fileResponses ?? []).map((batch) => [...batch]);
+    this.imageFileQueue = [...(options.imageFileResponses ?? [])];
     this.pendingDockDrops = [...(options.pendingDockDrops ?? [])];
     this.commandKeyPressed = options.commandKeyPressed ?? false;
     this.officeThumbnailResolver = options.officeThumbnailResolver ?? null;
@@ -231,6 +236,10 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     for (const batch of batches) {
       this.fileQueue.push([...batch]);
     }
+  }
+
+  queueImageFileResponse(...paths: Array<string | null>): void {
+    this.imageFileQueue.push(...paths);
   }
 
   emitFileDrop(event: FileDropEvent): void {
@@ -510,6 +519,13 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     return [...(this.fileQueue.shift() ?? [])];
   }
 
+  async pickImageFile(_options?: PickImageFileOptions): Promise<string | null> {
+    if (this.imageFileQueue.length === 0) {
+      return null;
+    }
+    return this.imageFileQueue.shift() ?? null;
+  }
+
   async onFileDrop(handler: (event: FileDropEvent) => void): Promise<() => void> {
     this.dropHandlers.add(handler);
     return () => {
@@ -527,6 +543,13 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
 
   resolveAssetUrl(vaultRoot: string, relativePath: string): string {
     if (!vaultRoot || !relativePath) {
+      return '';
+    }
+    return this.convertFileSrc(joinVaultPath(vaultRoot, relativePath));
+  }
+
+  resolveStudentAvatarUrl(vaultRoot: string, relativePath: string): string {
+    if (!vaultRoot || !isSafeAvatarRelativePath(relativePath)) {
       return '';
     }
     return this.convertFileSrc(joinVaultPath(vaultRoot, relativePath));
