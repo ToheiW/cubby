@@ -1,0 +1,1131 @@
+//! Shared Classroom Hub roster & periods: **Classes**, **Students**, and **Semesters**.
+//!
+//! Used by both FieldNotes (`vault::fieldnotes`) and Photo Coverage (Ticket 06).
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use chrono::{NaiveDate, Utc};
+use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::quick_capture::QuickCaptureStudent;
+use crate::vault::{Vault, VaultError};
+
+pub const DEFAULT_COVERAGE_RADAR_TARGET: i64 = 3;
+pub const DEFAULT_STUDENT_AVATAR_COLOR: &str = "blue";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct Class {
+    pub id: String,
+    pub name: String,
+    pub academic_year: Option<String>,
+    pub coverage_radar_target: i64,
+    pub archived: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct CreateClassInput {
+    pub name: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub academic_year: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub coverage_radar_target: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateClassInput {
+    pub id: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub name: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub academic_year: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub clear_academic_year: bool,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub coverage_radar_target: Option<i64>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub archived: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct Student {
+    pub id: String,
+    pub class_id: String,
+    pub full_name: String,
+    pub short_name: String,
+    pub aliases: Vec<String>,
+    pub pronouns: Option<String>,
+    pub avatar_color: String,
+    pub avatar_relative_path: Option<String>,
+    pub avatar_sha256: Option<String>,
+    pub active: bool,
+    pub face_consent: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl Student {
+    pub fn to_quick_capture_student(&self) -> QuickCaptureStudent {
+        QuickCaptureStudent {
+            id: self.id.clone(),
+            short_name: self.short_name.clone(),
+            full_name: self.full_name.clone(),
+            aliases: self.aliases.clone(),
+            active: self.active,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct CreateStudentInput {
+    pub class_id: String,
+    pub full_name: String,
+    pub short_name: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub pronouns: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub avatar_color: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub face_consent: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStudentInput {
+    pub id: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub full_name: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub short_name: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub aliases: Option<Vec<String>>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub pronouns: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub clear_pronouns: bool,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub avatar_color: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub active: Option<bool>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub face_consent: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct Semester {
+    pub id: String,
+    pub name: String,
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+    pub archived: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct CreateSemesterInput {
+    pub name: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub start_date: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub end_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSemesterInput {
+    pub id: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub name: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub start_date: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub clear_start_date: bool,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub end_date: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub clear_end_date: bool,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub archived: Option<bool>,
+}
+
+pub(crate) fn normalize_required_text(label: &str, value: &str) -> Result<String, VaultError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(VaultError::Validation(format!("{label} cannot be empty.")));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub(crate) fn normalize_optional_text(value: Option<String>) -> Option<String> {
+    value.and_then(|s| {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    })
+}
+
+pub(crate) fn validate_iso_date(label: &str, value: &str) -> Result<String, VaultError> {
+    let trimmed = value.trim();
+    NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").map_err(|_| {
+        VaultError::Validation(format!(
+            "{label} must be an ISO date (YYYY-MM-DD), got '{trimmed}'."
+        ))
+    })?;
+    Ok(trimmed.to_string())
+}
+
+fn validate_optional_date_range(
+    start_date: Option<String>,
+    end_date: Option<String>,
+) -> Result<(Option<String>, Option<String>), VaultError> {
+    let start = match normalize_optional_text(start_date) {
+        Some(raw) => Some(validate_iso_date("Semester start date", &raw)?),
+        None => None,
+    };
+    let end = match normalize_optional_text(end_date) {
+        Some(raw) => Some(validate_iso_date("Semester end date", &raw)?),
+        None => None,
+    };
+    if let (Some(ref s), Some(ref e)) = (&start, &end) {
+        if e < s {
+            return Err(VaultError::Validation(format!(
+                "Semester end date ({e}) cannot be earlier than start date ({s})."
+            )));
+        }
+    }
+    Ok((start, end))
+}
+
+fn validate_coverage_radar_target(target: i64) -> Result<i64, VaultError> {
+    if target < 1 {
+        return Err(VaultError::Validation(format!(
+            "Coverage radar target must be at least 1, got {target}."
+        )));
+    }
+    Ok(target)
+}
+
+fn normalize_aliases(aliases: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut normalized = Vec::new();
+    for raw in aliases {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed.to_lowercase();
+        if seen.insert(key) {
+            normalized.push(trimmed.to_string());
+        }
+    }
+    normalized
+}
+
+fn map_class_row(row: &Row<'_>) -> rusqlite::Result<Class> {
+    Ok(Class {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        academic_year: row.get(2)?,
+        coverage_radar_target: row.get(3)?,
+        archived: row.get::<_, i64>(4)? != 0,
+        created_at: row.get(5)?,
+        updated_at: row.get(6)?,
+    })
+}
+
+fn map_student_row(row: &Row<'_>) -> rusqlite::Result<Student> {
+    let aliases_json: String = row.get(4)?;
+    let aliases: Vec<String> = serde_json::from_str(&aliases_json).unwrap_or_default();
+    Ok(Student {
+        id: row.get(0)?,
+        class_id: row.get(1)?,
+        full_name: row.get(2)?,
+        short_name: row.get(3)?,
+        aliases,
+        pronouns: row.get(5)?,
+        avatar_color: row.get(6)?,
+        avatar_relative_path: row.get(7)?,
+        avatar_sha256: row.get(8)?,
+        active: row.get::<_, i64>(9)? != 0,
+        face_consent: row.get::<_, i64>(10)? != 0,
+        created_at: row.get(11)?,
+        updated_at: row.get(12)?,
+    })
+}
+
+fn map_semester_row(row: &Row<'_>) -> rusqlite::Result<Semester> {
+    Ok(Semester {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        start_date: row.get(2)?,
+        end_date: row.get(3)?,
+        archived: row.get::<_, i64>(4)? != 0,
+        created_at: row.get(5)?,
+        updated_at: row.get(6)?,
+    })
+}
+
+fn ensure_unique_student_short_name(
+    conn: &rusqlite::Connection,
+    class_id: &str,
+    short_name: &str,
+    exclude_student_id: Option<&str>,
+) -> Result<(), VaultError> {
+    let needle = short_name.to_lowercase();
+    let mut stmt = conn.prepare("SELECT id, short_name FROM students WHERE class_id = ?1")?;
+    let rows = stmt.query_map(params![class_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (existing_id, existing_short) = row?;
+        if exclude_student_id.is_some_and(|ex| ex == existing_id) {
+            continue;
+        }
+        if existing_short.trim().to_lowercase() == needle {
+            return Err(VaultError::Validation(format!(
+                "A student with short name '{short_name}' already exists in this class."
+            )));
+        }
+    }
+    Ok(())
+}
+
+impl Vault {
+    // ========================================================================
+    // Classes
+    // ========================================================================
+
+    pub fn create_class(&mut self, input: CreateClassInput) -> Result<Class, VaultError> {
+        let name = normalize_required_text("Class name", &input.name)?;
+        let academic_year = normalize_optional_text(input.academic_year);
+        let target = validate_coverage_radar_target(
+            input
+                .coverage_radar_target
+                .unwrap_or(DEFAULT_COVERAGE_RADAR_TARGET),
+        )?;
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+
+        self.conn.execute(
+            "INSERT INTO classes (id, name, academic_year, coverage_radar_target, archived, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
+            params![id, name, academic_year, target, now, now],
+        )?;
+
+        self.get_class(&id)
+    }
+
+    pub fn get_class(&self, class_id: &str) -> Result<Class, VaultError> {
+        self.conn
+            .query_row(
+                "SELECT id, name, academic_year, coverage_radar_target, archived, created_at, updated_at
+                 FROM classes
+                 WHERE id = ?1",
+                params![class_id],
+                map_class_row,
+            )
+            .optional()?
+            .ok_or_else(|| VaultError::NotFound(format!("Class not found: {class_id}")))
+    }
+
+    pub fn list_classes(&self, include_archived: bool) -> Result<Vec<Class>, VaultError> {
+        let sql = if include_archived {
+            "SELECT id, name, academic_year, coverage_radar_target, archived, created_at, updated_at
+             FROM classes
+             ORDER BY archived ASC, name COLLATE NOCASE ASC, created_at ASC"
+        } else {
+            "SELECT id, name, academic_year, coverage_radar_target, archived, created_at, updated_at
+             FROM classes
+             WHERE archived = 0
+             ORDER BY name COLLATE NOCASE ASC, created_at ASC"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([], map_class_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(VaultError::from)
+    }
+
+    pub fn update_class(&mut self, input: UpdateClassInput) -> Result<Class, VaultError> {
+        let existing = self.get_class(&input.id)?;
+        let name = match input.name {
+            Some(raw) => normalize_required_text("Class name", &raw)?,
+            None => existing.name,
+        };
+        let academic_year = if input.clear_academic_year {
+            None
+        } else if input.academic_year.is_some() {
+            normalize_optional_text(input.academic_year)
+        } else {
+            existing.academic_year
+        };
+        let target = match input.coverage_radar_target {
+            Some(val) => validate_coverage_radar_target(val)?,
+            None => existing.coverage_radar_target,
+        };
+        let archived = input.archived.unwrap_or(existing.archived);
+        let now = Utc::now().to_rfc3339();
+
+        self.conn.execute(
+            "UPDATE classes
+             SET name = ?2, academic_year = ?3, coverage_radar_target = ?4, archived = ?5, updated_at = ?6
+             WHERE id = ?1",
+            params![
+                input.id,
+                name,
+                academic_year,
+                target,
+                if archived { 1 } else { 0 },
+                now
+            ],
+        )?;
+
+        self.get_class(&input.id)
+    }
+
+    pub fn set_class_archived(
+        &mut self,
+        class_id: &str,
+        archived: bool,
+    ) -> Result<Class, VaultError> {
+        self.update_class(UpdateClassInput {
+            id: class_id.to_string(),
+            archived: Some(archived),
+            ..Default::default()
+        })
+    }
+
+    pub fn delete_class(&mut self, class_id: &str) -> Result<(), VaultError> {
+        let _ = self.get_class(class_id)?;
+
+        let mut media_paths = Vec::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT avatar_relative_path FROM students
+                 WHERE class_id = ?1 AND avatar_relative_path IS NOT NULL",
+            )?;
+            for row in stmt.query_map(params![class_id], |r| r.get::<_, String>(0))? {
+                media_paths.push(row?);
+            }
+        }
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT cover_relative_path FROM photo_activities
+                 WHERE class_id = ?1 AND cover_relative_path IS NOT NULL",
+            )?;
+            for row in stmt.query_map(params![class_id], |r| r.get::<_, String>(0))? {
+                media_paths.push(row?);
+            }
+        }
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT fr.enrolment_relative_path
+                 FROM face_references fr
+                 INNER JOIN students s ON s.id = fr.student_id
+                 WHERE s.class_id = ?1 AND fr.enrolment_relative_path IS NOT NULL",
+            )?;
+            for row in stmt.query_map(params![class_id], |r| r.get::<_, String>(0))? {
+                media_paths.push(row?);
+            }
+        }
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM classes WHERE id = ?1", params![class_id])?;
+        tx.commit()?;
+
+        if !media_paths.is_empty() {
+            let _ = self.delete_managed_classroom_media_batch(&media_paths)?;
+        }
+        Ok(())
+    }
+
+    // ========================================================================
+    // Students
+    // ========================================================================
+
+    pub fn create_student(&mut self, input: CreateStudentInput) -> Result<Student, VaultError> {
+        let _ = self.get_class(&input.class_id)?;
+        let full_name = normalize_required_text("Student full name", &input.full_name)?;
+        let short_name = normalize_required_text("Student short name", &input.short_name)?;
+        let aliases = normalize_aliases(input.aliases);
+        let aliases_json = serde_json::to_string(&aliases)?;
+        let pronouns = normalize_optional_text(input.pronouns);
+        let avatar_color = normalize_optional_text(input.avatar_color)
+            .unwrap_or_else(|| DEFAULT_STUDENT_AVATAR_COLOR.to_string());
+        let face_consent = input.face_consent.unwrap_or(false);
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure_unique_student_short_name(&tx, &input.class_id, &short_name, None)?;
+        tx.execute(
+            "INSERT INTO students (
+                id, class_id, full_name, short_name, aliases_json, pronouns,
+                avatar_color, avatar_relative_path, avatar_sha256,
+                active, face_consent, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, 1, ?8, ?9, ?10)",
+            params![
+                id,
+                input.class_id,
+                full_name,
+                short_name,
+                aliases_json,
+                pronouns,
+                avatar_color,
+                if face_consent { 1 } else { 0 },
+                now,
+                now
+            ],
+        )?;
+        tx.commit()?;
+
+        self.get_student(&id)
+    }
+
+    pub fn get_student(&self, student_id: &str) -> Result<Student, VaultError> {
+        self.conn
+            .query_row(
+                "SELECT id, class_id, full_name, short_name, aliases_json, pronouns,
+                        avatar_color, avatar_relative_path, avatar_sha256,
+                        active, face_consent, created_at, updated_at
+                 FROM students
+                 WHERE id = ?1",
+                params![student_id],
+                map_student_row,
+            )
+            .optional()?
+            .ok_or_else(|| VaultError::NotFound(format!("Student not found: {student_id}")))
+    }
+
+    pub fn list_students(
+        &self,
+        class_id: &str,
+        include_inactive: bool,
+    ) -> Result<Vec<Student>, VaultError> {
+        let _ = self.get_class(class_id)?;
+        let sql = if include_inactive {
+            "SELECT id, class_id, full_name, short_name, aliases_json, pronouns,
+                    avatar_color, avatar_relative_path, avatar_sha256,
+                    active, face_consent, created_at, updated_at
+             FROM students
+             WHERE class_id = ?1
+             ORDER BY active DESC, short_name COLLATE NOCASE ASC, full_name COLLATE NOCASE ASC, created_at ASC"
+        } else {
+            "SELECT id, class_id, full_name, short_name, aliases_json, pronouns,
+                    avatar_color, avatar_relative_path, avatar_sha256,
+                    active, face_consent, created_at, updated_at
+             FROM students
+             WHERE class_id = ?1 AND active = 1
+             ORDER BY short_name COLLATE NOCASE ASC, full_name COLLATE NOCASE ASC, created_at ASC"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map(params![class_id], map_student_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(VaultError::from)
+    }
+
+    pub fn update_student(&mut self, input: UpdateStudentInput) -> Result<Student, VaultError> {
+        let existing = self.get_student(&input.id)?;
+        let full_name = match input.full_name {
+            Some(raw) => normalize_required_text("Student full name", &raw)?,
+            None => existing.full_name,
+        };
+        let short_name = match input.short_name {
+            Some(raw) => normalize_required_text("Student short name", &raw)?,
+            None => existing.short_name,
+        };
+        let aliases = match input.aliases {
+            Some(list) => normalize_aliases(list),
+            None => existing.aliases,
+        };
+        let aliases_json = serde_json::to_string(&aliases)?;
+        let pronouns = if input.clear_pronouns {
+            None
+        } else if input.pronouns.is_some() {
+            normalize_optional_text(input.pronouns)
+        } else {
+            existing.pronouns
+        };
+        let avatar_color = match input.avatar_color {
+            Some(raw) => normalize_optional_text(Some(raw))
+                .unwrap_or_else(|| DEFAULT_STUDENT_AVATAR_COLOR.to_string()),
+            None => existing.avatar_color,
+        };
+        let active = input.active.unwrap_or(existing.active);
+        let face_consent = input.face_consent.unwrap_or(existing.face_consent);
+        let now = Utc::now().to_rfc3339();
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure_unique_student_short_name(&tx, &existing.class_id, &short_name, Some(&existing.id))?;
+        tx.execute(
+            "UPDATE students
+             SET full_name = ?2, short_name = ?3, aliases_json = ?4, pronouns = ?5,
+                 avatar_color = ?6, active = ?7, face_consent = ?8, updated_at = ?9
+             WHERE id = ?1",
+            params![
+                existing.id,
+                full_name,
+                short_name,
+                aliases_json,
+                pronouns,
+                avatar_color,
+                if active { 1 } else { 0 },
+                if face_consent { 1 } else { 0 },
+                now
+            ],
+        )?;
+        tx.commit()?;
+
+        self.get_student(&existing.id)
+    }
+
+    pub fn set_student_active(
+        &mut self,
+        student_id: &str,
+        active: bool,
+    ) -> Result<Student, VaultError> {
+        self.update_student(UpdateStudentInput {
+            id: student_id.to_string(),
+            active: Some(active),
+            ..Default::default()
+        })
+    }
+
+    pub fn set_student_face_consent(
+        &mut self,
+        student_id: &str,
+        face_consent: bool,
+    ) -> Result<Student, VaultError> {
+        self.update_student(UpdateStudentInput {
+            id: student_id.to_string(),
+            face_consent: Some(face_consent),
+            ..Default::default()
+        })
+    }
+
+    /// Copies `source_path` into `<vault>/classroom_photos/avatars/<student_id>/<token>/<filename>`,
+    /// verifies its size & SHA-256, updates the student record, and routes any previous avatar
+    /// file through [`TrashAdapter`] after the SQLite transaction commits.
+    pub fn set_student_avatar_from_file(
+        &mut self,
+        student_id: &str,
+        source_path: &Path,
+    ) -> Result<Student, VaultError> {
+        let existing = self.get_student(student_id)?;
+        let old_avatar_path = existing.avatar_relative_path.clone();
+
+        let (_media, updated) =
+            self.copy_student_avatar_with_rollback(student_id, source_path, |vault, media| {
+                let now = Utc::now().to_rfc3339();
+                vault.conn.execute(
+                    "UPDATE students
+                     SET avatar_relative_path = ?2, avatar_sha256 = ?3, updated_at = ?4
+                     WHERE id = ?1",
+                    params![student_id, media.relative_path, media.sha256, now],
+                )?;
+                vault.get_student(student_id)
+            })?;
+
+        if let Some(old_path) = old_avatar_path {
+            if updated.avatar_relative_path.as_deref() != Some(old_path.as_str()) {
+                let _ = self.delete_managed_classroom_media(&old_path)?;
+            }
+        }
+        Ok(updated)
+    }
+
+    /// Writes `bytes` into `<vault>/classroom_photos/avatars/<student_id>/<token>/<filename>`,
+    /// verifies its size & SHA-256, updates the student record, and routes any previous avatar
+    /// file through [`TrashAdapter`] after commit.
+    pub fn set_student_avatar_from_bytes(
+        &mut self,
+        student_id: &str,
+        filename: &str,
+        bytes: &[u8],
+    ) -> Result<Student, VaultError> {
+        let existing = self.get_student(student_id)?;
+        let old_avatar_path = existing.avatar_relative_path.clone();
+        let target = crate::vault::ClassroomMediaTarget::Avatar {
+            student_id: student_id.to_string(),
+            token: Uuid::new_v4().to_string(),
+        };
+
+        let (_media, updated) = self.write_and_verify_classroom_media_bytes_with_rollback(
+            filename,
+            bytes,
+            target,
+            |vault, media| {
+                let now = Utc::now().to_rfc3339();
+                vault.conn.execute(
+                    "UPDATE students
+                     SET avatar_relative_path = ?2, avatar_sha256 = ?3, updated_at = ?4
+                     WHERE id = ?1",
+                    params![student_id, media.relative_path, media.sha256, now],
+                )?;
+                vault.get_student(student_id)
+            },
+        )?;
+
+        if let Some(old_path) = old_avatar_path {
+            if updated.avatar_relative_path.as_deref() != Some(old_path.as_str()) {
+                let _ = self.delete_managed_classroom_media(&old_path)?;
+            }
+        }
+        Ok(updated)
+    }
+
+    /// Clears a student's managed avatar and routes the removed avatar file through [`TrashAdapter`].
+    pub fn clear_student_avatar(&mut self, student_id: &str) -> Result<Student, VaultError> {
+        let existing = self.get_student(student_id)?;
+        let old_avatar_path = existing.avatar_relative_path.clone();
+        if old_avatar_path.is_none() && existing.avatar_sha256.is_none() {
+            return Ok(existing);
+        }
+
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "UPDATE students
+             SET avatar_relative_path = NULL, avatar_sha256 = NULL, updated_at = ?2
+             WHERE id = ?1",
+            params![student_id, now],
+        )?;
+
+        if let Some(old_path) = old_avatar_path {
+            let _ = self.delete_managed_classroom_media(&old_path)?;
+        }
+        self.get_student(student_id)
+    }
+
+    pub fn delete_student(&mut self, student_id: &str) -> Result<(), VaultError> {
+        let existing = self.get_student(student_id)?;
+
+        let mut media_paths = Vec::new();
+        if let Some(avatar) = existing.avatar_relative_path {
+            media_paths.push(avatar);
+        }
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT enrolment_relative_path FROM face_references
+                 WHERE student_id = ?1 AND enrolment_relative_path IS NOT NULL",
+            )?;
+            for row in stmt.query_map(params![student_id], |r| r.get::<_, String>(0))? {
+                media_paths.push(row?);
+            }
+        }
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM students WHERE id = ?1", params![student_id])?;
+        tx.commit()?;
+
+        if !media_paths.is_empty() {
+            let _ = self.delete_managed_classroom_media_batch(&media_paths)?;
+        }
+        Ok(())
+    }
+
+    // ========================================================================
+    // Semesters
+    // ========================================================================
+
+    pub fn create_semester(&mut self, input: CreateSemesterInput) -> Result<Semester, VaultError> {
+        let name = normalize_required_text("Semester name", &input.name)?;
+        let (start_date, end_date) = validate_optional_date_range(input.start_date, input.end_date)?;
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+
+        self.conn.execute(
+            "INSERT INTO semesters (id, name, start_date, end_date, archived, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
+            params![id, name, start_date, end_date, now, now],
+        )?;
+
+        self.get_semester(&id)
+    }
+
+    pub fn get_semester(&self, semester_id: &str) -> Result<Semester, VaultError> {
+        self.conn
+            .query_row(
+                "SELECT id, name, start_date, end_date, archived, created_at, updated_at
+                 FROM semesters
+                 WHERE id = ?1",
+                params![semester_id],
+                map_semester_row,
+            )
+            .optional()?
+            .ok_or_else(|| VaultError::NotFound(format!("Semester not found: {semester_id}")))
+    }
+
+    pub fn list_semesters(&self, include_archived: bool) -> Result<Vec<Semester>, VaultError> {
+        let sql = if include_archived {
+            "SELECT id, name, start_date, end_date, archived, created_at, updated_at
+             FROM semesters
+             ORDER BY archived ASC,
+                      CASE WHEN start_date IS NULL THEN 1 ELSE 0 END ASC,
+                      start_date DESC,
+                      name COLLATE NOCASE ASC,
+                      created_at ASC"
+        } else {
+            "SELECT id, name, start_date, end_date, archived, created_at, updated_at
+             FROM semesters
+             WHERE archived = 0
+             ORDER BY CASE WHEN start_date IS NULL THEN 1 ELSE 0 END ASC,
+                      start_date DESC,
+                      name COLLATE NOCASE ASC,
+                      created_at ASC"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([], map_semester_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(VaultError::from)
+    }
+
+    pub fn update_semester(&mut self, input: UpdateSemesterInput) -> Result<Semester, VaultError> {
+        let existing = self.get_semester(&input.id)?;
+        let name = match input.name {
+            Some(raw) => normalize_required_text("Semester name", &raw)?,
+            None => existing.name,
+        };
+        let raw_start = if input.clear_start_date {
+            None
+        } else if input.start_date.is_some() {
+            input.start_date
+        } else {
+            existing.start_date
+        };
+        let raw_end = if input.clear_end_date {
+            None
+        } else if input.end_date.is_some() {
+            input.end_date
+        } else {
+            existing.end_date
+        };
+        let (start_date, end_date) = validate_optional_date_range(raw_start, raw_end)?;
+        let archived = input.archived.unwrap_or(existing.archived);
+        let now = Utc::now().to_rfc3339();
+
+        self.conn.execute(
+            "UPDATE semesters
+             SET name = ?2, start_date = ?3, end_date = ?4, archived = ?5, updated_at = ?6
+             WHERE id = ?1",
+            params![
+                input.id,
+                name,
+                start_date,
+                end_date,
+                if archived { 1 } else { 0 },
+                now
+            ],
+        )?;
+
+        self.get_semester(&input.id)
+    }
+
+    pub fn set_semester_archived(
+        &mut self,
+        semester_id: &str,
+        archived: bool,
+    ) -> Result<Semester, VaultError> {
+        self.update_semester(UpdateSemesterInput {
+            id: semester_id.to_string(),
+            archived: Some(archived),
+            ..Default::default()
+        })
+    }
+
+    /// Deletes a **Semester**, refusing deletion while any **Photo Activities** belong to it.
+    pub fn delete_semester(&mut self, semester_id: &str) -> Result<(), VaultError> {
+        let _ = self.get_semester(semester_id)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let activity_count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM photo_activities WHERE semester_id = ?1",
+            params![semester_id],
+            |row| row.get(0),
+        )?;
+        if activity_count > 0 {
+            return Err(VaultError::Validation(format!(
+                "Cannot delete semester '{semester_id}' while {activity_count} photo activit{} belong to it.",
+                if activity_count == 1 { "y" } else { "ies" }
+            )));
+        }
+        tx.execute("DELETE FROM semesters WHERE id = ?1", params![semester_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::sync::Arc;
+
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::vault::trash::FakeTrashAdapter;
+    use crate::vault::compute_bytes_sha256;
+
+    #[test]
+    fn classes_students_and_semesters_crud_validation_avatars_and_reopen_persistence() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("Vault");
+        let src_dir = dir.path().join("Sources");
+        fs::create_dir_all(&src_dir).expect("mkdir sources");
+
+        let trash = Arc::new(FakeTrashAdapter::default());
+        let mut vault = Vault::create(&vault_root)
+            .expect("create vault")
+            .with_trash_adapter(trash.clone());
+
+        // 1. Class CRUD + archiving + coverage_radar_target validation
+        assert!(matches!(
+            vault.create_class(CreateClassInput {
+                name: "   ".to_string(),
+                ..Default::default()
+            }),
+            Err(VaultError::Validation(_))
+        ));
+        assert!(matches!(
+            vault.create_class(CreateClassInput {
+                name: "K2 Bears".to_string(),
+                coverage_radar_target: Some(0),
+                ..Default::default()
+            }),
+            Err(VaultError::Validation(_))
+        ));
+
+        let class_a = vault
+            .create_class(CreateClassInput {
+                name: "  K2 Bears  ".to_string(),
+                academic_year: Some("2026-2027".to_string()),
+                coverage_radar_target: None,
+            })
+            .expect("create class A");
+        assert_eq!(class_a.name, "K2 Bears");
+        assert_eq!(class_a.coverage_radar_target, 3);
+        assert!(!class_a.archived);
+
+        let class_b = vault
+            .create_class(CreateClassInput {
+                name: "K1 Cubs".to_string(),
+                academic_year: Some("2025-2026".to_string()),
+                coverage_radar_target: Some(5),
+            })
+            .expect("create class B");
+        let class_b = vault
+            .set_class_archived(&class_b.id, true)
+            .expect("archive class B");
+        assert!(class_b.archived);
+        assert_eq!(vault.list_classes(false).expect("active classes").len(), 1);
+        assert_eq!(vault.list_classes(true).expect("all classes").len(), 2);
+
+        // 2. Student CRUD + per-class case-insensitive short_name uniqueness + aliases + face_consent
+        let mia = vault
+            .create_student(CreateStudentInput {
+                class_id: class_a.id.clone(),
+                full_name: "Mia Chen".to_string(),
+                short_name: "Mia".to_string(),
+                aliases: vec![
+                    "  Mimi ".to_string(),
+                    "mimi".to_string(),
+                    "小美".to_string(),
+                    "".to_string(),
+                ],
+                pronouns: Some("she/her".to_string()),
+                avatar_color: None,
+                face_consent: None,
+            })
+            .expect("create Mia");
+        assert!(mia.active);
+        assert!(!mia.face_consent, "face_consent must default to false (opt-in)");
+        assert_eq!(mia.avatar_color, "blue");
+        assert_eq!(mia.aliases, vec!["Mimi".to_string(), "小美".to_string()]);
+
+        // Duplicate short_name in same class (different case) must fail
+        assert!(matches!(
+            vault.create_student(CreateStudentInput {
+                class_id: class_a.id.clone(),
+                full_name: "Mia Park".to_string(),
+                short_name: "mIa".to_string(),
+                ..Default::default()
+            }),
+            Err(VaultError::Validation(_))
+        ));
+        // Same short_name in a DIFFERENT class is allowed
+        let other_mia = vault
+            .create_student(CreateStudentInput {
+                class_id: class_b.id.clone(),
+                full_name: "Mia Park".to_string(),
+                short_name: "Mia".to_string(),
+                ..Default::default()
+            })
+            .expect("same short_name in another class");
+        assert_eq!(other_mia.short_name, "Mia");
+
+        // Toggle active & face_consent
+        let mia = vault
+            .set_student_face_consent(&mia.id, true)
+            .expect("opt-in consent");
+        assert!(mia.face_consent);
+        let mia = vault
+            .set_student_active(&mia.id, false)
+            .expect("archive student");
+        assert!(!mia.active);
+        assert!(vault.list_students(&class_a.id, false).expect("active").is_empty());
+        assert_eq!(vault.list_students(&class_a.id, true).expect("all").len(), 1);
+        let mia = vault
+            .set_student_active(&mia.id, true)
+            .expect("reactivate student");
+
+        // 3. Managed avatar copy, replace (old -> Trash), clear (-> Trash)
+        let avatar1 = src_dir.join("mia_v1.png");
+        let avatar2 = src_dir.join("mia_v2.png");
+        fs::write(&avatar1, b"avatar-v1-bytes").expect("write avatar1");
+        fs::write(&avatar2, b"avatar-v2-bytes").expect("write avatar2");
+
+        let mia = vault
+            .set_student_avatar_from_file(&mia.id, &avatar1)
+            .expect("set avatar v1");
+        let path1 = mia.avatar_relative_path.clone().expect("avatar1 path");
+        assert!(path1.starts_with(&format!("classroom_photos/avatars/{}/", mia.id)));
+        assert_eq!(
+            mia.avatar_sha256.as_deref(),
+            Some(compute_bytes_sha256(b"avatar-v1-bytes").as_str())
+        );
+        assert!(vault_root.join(&path1).is_file());
+
+        let mia = vault
+            .set_student_avatar_from_file(&mia.id, &avatar2)
+            .expect("replace avatar v2");
+        let path2 = mia.avatar_relative_path.clone().expect("avatar2 path");
+        assert_ne!(path1, path2);
+        assert!(vault_root.join(&path2).is_file());
+        assert!(!vault_root.join(&path1).exists());
+        assert_eq!(trash.trashed_paths().len(), 1);
+
+        let mia = vault.clear_student_avatar(&mia.id).expect("clear avatar");
+        assert!(mia.avatar_relative_path.is_none());
+        assert!(mia.avatar_sha256.is_none());
+        assert!(!vault_root.join(&path2).exists());
+        assert_eq!(trash.trashed_paths().len(), 2);
+
+        // 4. Semesters CRUD + archived + delete guard while photo_activities exist
+        assert!(matches!(
+            vault.create_semester(CreateSemesterInput {
+                name: "Bad Dates".to_string(),
+                start_date: Some("2026-12-01".to_string()),
+                end_date: Some("2026-09-01".to_string()),
+            }),
+            Err(VaultError::Validation(_))
+        ));
+
+        let fall = vault
+            .create_semester(CreateSemesterInput {
+                name: "2026-27 Fall".to_string(),
+                start_date: Some("2026-09-01".to_string()),
+                end_date: Some("2027-01-20".to_string()),
+            })
+            .expect("create fall semester");
+        let spring = vault
+            .create_semester(CreateSemesterInput {
+                name: "2026-27 Spring".to_string(),
+                start_date: Some("2027-02-01".to_string()),
+                end_date: Some("2027-06-30".to_string()),
+            })
+            .expect("create spring semester");
+        let spring = vault
+            .set_semester_archived(&spring.id, true)
+            .expect("archive spring");
+        assert!(spring.archived);
+        assert_eq!(vault.list_semesters(false).expect("active sems").len(), 1);
+        assert_eq!(vault.list_semesters(true).expect("all sems").len(), 2);
+
+        // Attach a photo_activity to `fall` and verify delete_semester refuses deletion
+        vault
+            .conn()
+            .execute(
+                "INSERT INTO photo_activities (id, class_id, semester_id, name, activity_date, created_at, updated_at)
+                 VALUES ('act-1', ?1, ?2, 'Autumn Walk', '2026-10-12', '2026-10-12T00:00:00Z', '2026-10-12T00:00:00Z')",
+                params![class_a.id, fall.id],
+            )
+            .expect("insert activity");
+        assert!(matches!(
+            vault.delete_semester(&fall.id),
+            Err(VaultError::Validation(_))
+        ));
+        // Spring has no photo_activities, so deletion succeeds
+        vault.delete_semester(&spring.id).expect("delete empty semester");
+
+        // 5. Reopen persistence
+        drop(vault);
+        let reopened = Vault::open(&vault_root).expect("reopen vault");
+        assert_eq!(reopened.get_class(&class_a.id).expect("get class").name, "K2 Bears");
+        assert_eq!(reopened.get_student(&mia.id).expect("get student").full_name, "Mia Chen");
+        assert_eq!(reopened.get_semester(&fall.id).expect("get sem").name, "2026-27 Fall");
+        assert!(matches!(
+            reopened.get_semester(&spring.id),
+            Err(VaultError::NotFound(_))
+        ));
+    }
+}
