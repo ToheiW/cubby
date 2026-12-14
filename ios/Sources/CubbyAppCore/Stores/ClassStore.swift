@@ -1,0 +1,484 @@
+import CubbyClient
+import Foundation
+import Observation
+import os
+
+/// One day-grouped section inside the iPhone **Daily Log** feed (`Class → Notes`).
+public nonisolated struct ObservationDaySection: Identifiable, Equatable, Sendable {
+    public var id: String { isoDate }
+    public let isoDate: String
+    public let title: String
+    public let observations: [MobileObservation]
+
+    public init(isoDate: String, title: String, observations: [MobileObservation]) {
+        self.isoDate = isoDate
+        self.title = title
+        self.observations = observations
+    }
+}
+
+/// Filter pills inside **Student Detail** (`All | Quotes | Milestones`).
+public nonisolated enum StudentObservationFilter: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case all
+    case quotes
+    case milestones
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .all: "All"
+        case .quotes: "Quotes"
+        case .milestones: "Milestones"
+        }
+    }
+
+    public func filter(_ observations: [MobileObservation]) -> [MobileObservation] {
+        switch self {
+        case .all:
+            return observations
+        case .quotes:
+            return observations.filter(\.isQuote)
+        case .milestones:
+            return observations.filter(\.isMilestone)
+        }
+    }
+}
+
+/// `@Observable` `@MainActor` store powering Tab 2 (**Class**: `Notes` & `Roster`) via `CubbyClient`
+/// (`ADR-0016`, Phase 2 Ticket 07).
+///
+/// Handles silent single-Class resolution (no Class name in headers), open-window **Coverage Radar**
+/// ordering, Rust-backed `@Student`/`#domain` quick capture with inline disambiguation and 1-tap
+/// **Unsorted** capture, atomic **Unsorted Notes** promote/dismiss, and **Student Detail** timelines.
+@Observable
+public final class ClassStore {
+    public private(set) var notesView: ClassNotesView?
+    public private(set) var selectedClassId: String?
+    public private(set) var isLoading = false
+    public private(set) var errorMessage: String?
+
+    // Quick-capture composer state
+    public var draftText: String = ""
+    public var isUnsortedMode: Bool = false
+    public var isQuote: Bool = false
+    public var isMilestone: Bool = false
+    public var isStarred: Bool = false
+    public private(set) var parseResult: MobileQuickCaptureParseResult?
+    public private(set) var autocompleteState: MobileAutocompleteState?
+    public private(set) var isSubmittingCapture = false
+    public private(set) var composerFocusRequestID: Int = 0
+
+    public var onVaultDidMutate: (@MainActor () -> Void)?
+    /// Clean hook point for Ticket 08's `✨ Triage with Gemini` handoff from the Unsorted Notes sheet.
+    public var onRequestTriageWithGemini: (@MainActor ([MobileUnsortedNote]) -> Void)?
+
+    private var client: CubbyClient
+    private let defaultTodayOverride: String?
+    private var loadGeneration: UInt64 = 0
+    private var parseGeneration: UInt64 = 0
+
+    public init(
+        client: CubbyClient,
+        todayOverride: String? = nil,
+        onVaultDidMutate: (@MainActor () -> Void)? = nil
+    ) {
+        self.client = client
+        self.defaultTodayOverride = todayOverride
+        self.onVaultDidMutate = onVaultDidMutate
+    }
+
+    public func attachClient(_ newClient: CubbyClient) {
+        self.client = newClient
+        loadGeneration &+= 1
+        parseGeneration &+= 1
+        notesView = nil
+        selectedClassId = nil
+        parseResult = nil
+        autocompleteState = nil
+        draftText = ""
+        isUnsortedMode = false
+        isQuote = false
+        isMilestone = false
+        isStarred = false
+        errorMessage = nil
+    }
+
+    // MARK: - Derived Read Models
+
+    public var activeClasses: [MobileClassSummary] {
+        notesView?.activeClasses ?? []
+    }
+
+    public var selectedClass: MobileClassSummary? {
+        notesView?.selectedClass
+    }
+
+    public var hasNoClasses: Bool {
+        notesView != nil && activeClasses.isEmpty
+    }
+
+    public var hasMultipleActiveClasses: Bool {
+        activeClasses.count > 1
+    }
+
+    public var effectiveTodayISO: String {
+        notesView?.today ?? defaultTodayOverride ?? CubbyISODate.todayISO()
+    }
+
+    public var coverageRadar: [MobileCoverageRadarItem] {
+        notesView?.coverageRadar ?? []
+    }
+
+    public var unsortedNotes: [MobileUnsortedNote] {
+        notesView?.unsortedNotes ?? []
+    }
+
+    public var unsortedBadgeCount: Int {
+        Int(notesView?.unsortedCount ?? 0)
+    }
+
+    public var observations: [MobileObservation] {
+        notesView?.observations ?? []
+    }
+
+    public var students: [MobileStudentSummary] {
+        notesView?.students ?? []
+    }
+
+    public var domains: [MobileLearningDomain] {
+        notesView?.domains ?? []
+    }
+
+    public var hasBlockingAmbiguities: Bool {
+        !isUnsortedMode && !(parseResult?.ambiguousMentions.isEmpty ?? true)
+    }
+
+    public var hasUnmatchedMentions: Bool {
+        !isUnsortedMode && !(parseResult?.unmatchedMentions.isEmpty ?? true)
+    }
+
+    public var canSubmitCapture: Bool {
+        !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !isSubmittingCapture
+            && !hasBlockingAmbiguities
+            && !hasUnmatchedMentions
+            && selectedClass != nil
+    }
+
+    /// Day-grouped **Daily Log** feed sorted newest-date first.
+    public var dayGroupedObservations: [ObservationDaySection] {
+        let today = effectiveTodayISO
+        let yesterday = CubbyISODate.shiftDays(today, by: -1)
+
+        var grouped: [String: [MobileObservation]] = [:]
+        var orderedDates: [String] = []
+        for obs in observations {
+            let key = obs.observedDate
+            if grouped[key] == nil {
+                orderedDates.append(key)
+            }
+            grouped[key, default: []].append(obs)
+        }
+
+        return orderedDates.map { iso in
+            let title: String
+            if iso == today {
+                title = "Today"
+            } else if iso == yesterday {
+                title = "Yesterday"
+            } else if let parsed = CubbyISODate.parse(iso) {
+                let weekday = CubbyISODate.isoWeekday(year: parsed.year, month: parsed.month, day: parsed.day)
+                let shortDay = CubbyISODate.shortWeekdayLabel(for: UInt8(weekday))
+                title = "\(shortDay), \(CubbyISODate.readableDateLabel(from: iso))"
+            } else {
+                title = iso
+            }
+            return ObservationDaySection(
+                isoDate: iso,
+                title: title,
+                observations: grouped[iso] ?? []
+            )
+        }
+    }
+
+    // MARK: - Loading & Silent Class Resolution
+
+    public func load() async {
+        await loadClassNotes(requestedClassId: selectedClassId, showLoading: notesView == nil)
+    }
+
+    public func refresh() async {
+        await loadClassNotes(requestedClassId: selectedClassId, showLoading: false)
+    }
+
+    public func selectClass(id: String) async {
+        guard id != selectedClassId else { return }
+        selectedClassId = id
+        parseResult = nil
+        autocompleteState = nil
+        await loadClassNotes(requestedClassId: id, showLoading: true)
+        if !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            await updateDraftText(draftText)
+        }
+    }
+
+    private func loadClassNotes(requestedClassId: String?, showLoading: Bool) async {
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        if showLoading {
+            isLoading = true
+        }
+        errorMessage = nil
+
+        do {
+            let view = try await client.classNotes(
+                classId: requestedClassId,
+                todayOverride: defaultTodayOverride
+            )
+            guard generation == loadGeneration else { return }
+            notesView = view
+            selectedClassId = view.selectedClass?.id
+            isLoading = false
+        } catch {
+            guard generation == loadGeneration else { return }
+            isLoading = false
+            errorMessage = error.localizedDescription
+            CubbyLog.ui.error(
+                "ClassStore failed loading Class notes: \(error.localizedDescription, privacy: .public)"
+            )
+        }
+    }
+
+    // MARK: - Minimal First-Run Class Creation
+
+    public func createInitialClass(
+        name: String,
+        academicYear: String? = nil,
+        coverageRadarTarget: UInt32? = nil,
+        initialStudentNames: [String] = []
+    ) async throws {
+        let created = try await client.createClass(
+            CreateMobileClassInput(
+                name: name,
+                academicYear: academicYear,
+                coverageRadarTarget: coverageRadarTarget,
+                initialStudentNames: initialStudentNames
+            )
+        )
+        selectedClassId = created.id
+        await refresh()
+        onVaultDidMutate?()
+    }
+
+    // MARK: - Quick Capture Parser, Autocomplete & Disambiguation
+
+    /// Prefills quick capture with `@Name ` (formatted via Rust) and signals the composer to focus.
+    public func prefillForStudent(_ shortName: String) async {
+        let token = CubbyClient.formatQuickCaptureToken(kind: .student, label: shortName)
+        let prefix = "\(token) "
+        if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            draftText = prefix
+        } else if !draftText.localizedCaseInsensitiveContains(token) {
+            draftText = prefix + draftText
+        }
+        isUnsortedMode = false
+        composerFocusRequestID &+= 1
+        await updateDraftText(draftText)
+    }
+
+    public func updateDraftText(_ newText: String, cursorUTF8Byte: Int? = nil) async {
+        draftText = newText
+        parseGeneration &+= 1
+        let generation = parseGeneration
+
+        guard let classId = selectedClass?.id else {
+            parseResult = nil
+            autocompleteState = nil
+            return
+        }
+
+        if newText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            parseResult = nil
+            autocompleteState = nil
+            return
+        }
+
+        let utf8Count = newText.utf8.count
+        let cursor = UInt32(max(0, min(cursorUTF8Byte ?? utf8Count, utf8Count)))
+
+        do {
+            async let parsed = client.parseQuickCapture(classId: classId, rawText: newText)
+            async let autocomplete = client.quickCaptureAutocomplete(
+                classId: classId,
+                text: newText,
+                cursorByte: cursor
+            )
+            let (resolvedParse, resolvedAutocomplete) = try await (parsed, autocomplete)
+            guard generation == parseGeneration else { return }
+            parseResult = resolvedParse
+            autocompleteState = resolvedAutocomplete
+        } catch {
+            guard generation == parseGeneration else { return }
+            CubbyLog.ui.error(
+                "Quick capture parse failed: \(error.localizedDescription, privacy: .public)"
+            )
+        }
+    }
+
+    public func applyAutocompleteSuggestion(_ suggestion: MobileAutocompleteSuggestion) async {
+        guard let trigger = autocompleteState?.trigger else { return }
+        let insertion = CubbyClient.applyQuickCaptureCompletion(
+            text: draftText,
+            trigger: trigger,
+            completionValue: suggestion.completionValue
+        )
+        await updateDraftText(insertion.text, cursorUTF8Byte: Int(insertion.cursorByte))
+    }
+
+    public func insertStudentChip(_ student: MobileStudentSummary) async {
+        if let trigger = autocompleteState?.trigger, trigger.kind == .student {
+            let insertion = CubbyClient.applyQuickCaptureCompletion(
+                text: draftText,
+                trigger: trigger,
+                completionValue: student.shortName
+            )
+            await updateDraftText(insertion.text, cursorUTF8Byte: Int(insertion.cursorByte))
+            return
+        }
+        let token = CubbyClient.formatQuickCaptureToken(kind: .student, label: student.shortName)
+        let appended = appendToken(token, to: draftText)
+        await updateDraftText(appended)
+    }
+
+    public func insertDomainChip(_ domain: MobileLearningDomain) async {
+        if let trigger = autocompleteState?.trigger, trigger.kind == .domain {
+            let insertion = CubbyClient.applyQuickCaptureCompletion(
+                text: draftText,
+                trigger: trigger,
+                completionValue: domain.name
+            )
+            await updateDraftText(insertion.text, cursorUTF8Byte: Int(insertion.cursorByte))
+            return
+        }
+        let token = CubbyClient.formatQuickCaptureToken(kind: .domain, label: domain.name)
+        let appended = appendToken(token, to: draftText)
+        await updateDraftText(appended)
+    }
+
+    public func resolveAmbiguousMention(
+        _ mention: MobileAmbiguousMention,
+        candidate: MobileAmbiguousStudentCandidate
+    ) async {
+        let updated = CubbyClient.resolveAmbiguousMention(
+            in: draftText,
+            rawToken: mention.rawToken,
+            studentShortName: candidate.shortName
+        )
+        await updateDraftText(updated)
+    }
+
+    @discardableResult
+    public func submitQuickCapture() async throws -> MobileQuickCaptureOutcome {
+        guard let classId = selectedClass?.id else {
+            throw CubbyFfiError.Validation(message: "No active Class is selected.")
+        }
+        isSubmittingCapture = true
+        defer { isSubmittingCapture = false }
+
+        let outcome = try await client.captureQuickNote(
+            CaptureMobileQuickNoteInput(
+                classId: classId,
+                rawText: draftText,
+                forceUnsorted: isUnsortedMode,
+                isQuote: isQuote,
+                isMilestone: isMilestone,
+                starred: isStarred,
+                contextText: nil,
+                observedAt: nil
+            )
+        )
+
+        draftText = ""
+        isQuote = false
+        isMilestone = false
+        isStarred = false
+        parseResult = nil
+        autocompleteState = nil
+
+        await refresh()
+        onVaultDidMutate?()
+        return outcome
+    }
+
+    // MARK: - Observation Edit & Delete
+
+    @discardableResult
+    public func updateObservation(
+        _ input: UpdateMobileObservationInput
+    ) async throws -> MobileObservation {
+        let updated = try await client.updateObservation(input)
+        await refresh()
+        onVaultDidMutate?()
+        return updated
+    }
+
+    public func deleteObservation(id: String) async throws {
+        try await client.deleteObservation(observationId: id)
+        await refresh()
+        onVaultDidMutate?()
+    }
+
+    // MARK: - Unsorted Notes Triage & Ticket 08 Hook
+
+    public func parseRawTextForActiveClass(_ rawText: String) async throws -> MobileQuickCaptureParseResult {
+        guard let classId = selectedClass?.id else {
+            throw CubbyFfiError.Validation(message: "No active Class is selected.")
+        }
+        return try await client.parseQuickCapture(classId: classId, rawText: rawText)
+    }
+
+    @discardableResult
+    public func promoteUnsortedNote(
+        _ input: PromoteMobileUnsortedNoteInput
+    ) async throws -> MobileObservation {
+        let created = try await client.promoteUnsortedNote(input)
+        await refresh()
+        onVaultDidMutate?()
+        return created
+    }
+
+    public func dismissUnsortedNote(id: String) async throws {
+        try await client.dismissUnsortedNote(noteId: id)
+        await refresh()
+        onVaultDidMutate?()
+    }
+
+    /// Invokes Ticket 08's Gemini triage handoff hook with the currently waiting **Unsorted Notes**.
+    public func requestTriageWithGemini() {
+        let notes = unsortedNotes
+        guard !notes.isEmpty else { return }
+        onRequestTriageWithGemini?(notes)
+    }
+
+    // MARK: - Student Detail Timeline
+
+    public func loadStudentTimeline(studentId: String) async throws -> StudentTimelineView {
+        try await client.studentTimeline(
+            studentId: studentId,
+            todayOverride: defaultTodayOverride
+        )
+    }
+
+    // MARK: - Private Helpers
+
+    private func appendToken(_ token: String, to existing: String) -> String {
+        if existing.isEmpty {
+            return "\(token) "
+        }
+        if existing.hasSuffix(" ") || existing.hasSuffix("\n") {
+            return "\(existing)\(token) "
+        }
+        return "\(existing) \(token) "
+    }
+}

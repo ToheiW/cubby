@@ -1,6 +1,7 @@
 //! UniFFI mobile bridge exposing `cubby-core` (local Vault, embedded `McpServer` in
 //! `McpMode::EmbeddedMobile`) and the pinned-TLS `PeerSyncClient` for Cubby iOS (`ADR-0016`).
 
+pub mod classroom;
 pub mod engine;
 pub mod error;
 pub mod models;
@@ -18,6 +19,7 @@ use cubby_core::vault::Vault;
 
 uniffi::setup_scaffolding!();
 
+pub use classroom::*;
 pub use engine::CubbyMobileEngine;
 pub use error::CubbyFfiError;
 pub use models::*;

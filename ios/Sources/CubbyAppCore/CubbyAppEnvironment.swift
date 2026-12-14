@@ -41,8 +41,12 @@ public final class CubbyAppEnvironment {
     public private(set) var geminiStore: GeminiStore?
     public private(set) var timetableStore: TimetableStore?
     public private(set) var prepStore: PrepStore?
+    public private(set) var classStore: ClassStore?
     public private(set) var libraryStore: LibraryStore?
     public private(set) var calendarStore: CalendarStore?
+
+    /// Clean hook point for Ticket 08's `✨ Triage with Gemini` handoff from `Class → Notes`.
+    public var onTriageUnsortedNotesWithGemini: (@MainActor ([MobileUnsortedNote]) -> Void)?
 
     // Always-available media & preview coordinators
     public let audioPlayerStore: AudioPlayerStore
@@ -355,6 +359,10 @@ public final class CubbyAppEnvironment {
                     await prep.refresh()
                 }
                 if self.isResettingVault || self.client == nil || Task.isCancelled { break }
+                if let classroom = self.classStore {
+                    await classroom.refresh()
+                }
+                if self.isResettingVault || self.client == nil || Task.isCancelled { break }
                 if let library = self.libraryStore {
                     await library.refresh()
                 }
@@ -587,6 +595,15 @@ public final class CubbyAppEnvironment {
         )
     }
 
+    /// Switches to `Class → Notes`, prefills `@Name `, and focuses the quick-capture composer.
+    public func startQuickNoteForStudent(_ shortName: String) {
+        selectedTab = .classroom
+        selectedClassSegment = .notes
+        Task { [weak self] in
+            await self?.classStore?.prefillForStudent(shortName)
+        }
+    }
+
     /// Syncs API key configuration status between `SyncSettingsSheetView` and `GeminiStore`
     /// whenever the Settings sheet closes.
     public func syncKeychainStatusAcrossStores() async {
@@ -658,6 +675,17 @@ public final class CubbyAppEnvironment {
         }
         prepStore = prep
 
+        let classroom = ClassStore(
+            client: activeClient,
+            todayOverride: todayOverride
+        ) { [weak self] in
+            self?.scheduleLiveRefresh()
+        }
+        classroom.onRequestTriageWithGemini = { [weak self] notes in
+            self?.onTriageUnsortedNotesWithGemini?(notes)
+        }
+        classStore = classroom
+
         let library = LibraryStore(
             client: activeClient,
             defaultTodayOverride: todayOverride
@@ -681,6 +709,7 @@ public final class CubbyAppEnvironment {
         syncStore?.attachClient(freshClient)
         timetableStore?.attachClient(freshClient)
         prepStore?.attachClient(freshClient)
+        classStore?.attachClient(freshClient)
         libraryStore?.attachClient(freshClient)
         calendarStore?.attachClient(freshClient)
         geminiStore = makeGeminiStore(with: freshClient)

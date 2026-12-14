@@ -309,6 +309,110 @@ public struct CubbyClient: Sendable {
         try await engine.refreshInboxManifest()
     }
 
+    // MARK: - Classroom Hub (`Class → Notes` & `Class → Roster`, Phase 2)
+
+    public func classNotes(
+        classId: String? = nil,
+        todayOverride: String? = nil
+    ) async throws -> ClassNotesView {
+        try await engine.getClassNotes(classId: classId, todayOverride: todayOverride)
+    }
+
+    public func studentTimeline(
+        studentId: String,
+        todayOverride: String? = nil
+    ) async throws -> StudentTimelineView {
+        try await engine.getStudentTimeline(studentId: studentId, todayOverride: todayOverride)
+    }
+
+    public func parseQuickCapture(
+        classId: String,
+        rawText: String
+    ) async throws -> MobileQuickCaptureParseResult {
+        try await engine.parseQuickCapture(classId: classId, rawText: rawText)
+    }
+
+    public func quickCaptureAutocomplete(
+        classId: String,
+        text: String,
+        cursorByte: UInt32
+    ) async throws -> MobileAutocompleteState {
+        try await engine.getQuickCaptureAutocomplete(
+            classId: classId,
+            text: text,
+            cursorByte: cursorByte
+        )
+    }
+
+    public static func formatQuickCaptureToken(
+        kind: MobileAutocompleteTriggerKind,
+        label: String
+    ) -> String {
+        CubbyCoreFFI.formatQuickCaptureToken(kind: kind, label: label)
+    }
+
+    public static func applyQuickCaptureCompletion(
+        text: String,
+        trigger: MobileAutocompleteTrigger,
+        completionValue: String
+    ) -> MobileAutocompleteInsertion {
+        CubbyCoreFFI.applyQuickCaptureCompletion(
+            text: text,
+            trigger: trigger,
+            completionValue: completionValue
+        )
+    }
+
+    public static func resolveAmbiguousMention(
+        in text: String,
+        rawToken: String,
+        studentShortName: String
+    ) -> String {
+        CubbyCoreFFI.resolveAmbiguousMentionInText(
+            text: text,
+            rawToken: rawToken,
+            studentShortName: studentShortName
+        )
+    }
+
+    public func createClass(
+        _ input: CreateMobileClassInput
+    ) async throws -> MobileClassSummary {
+        try await engine.createClass(input: input)
+    }
+
+    public func createObservation(
+        _ input: CreateMobileObservationInput
+    ) async throws -> MobileObservation {
+        try await engine.createObservation(input: input)
+    }
+
+    public func updateObservation(
+        _ input: UpdateMobileObservationInput
+    ) async throws -> MobileObservation {
+        try await engine.updateObservation(input: input)
+    }
+
+    public func deleteObservation(observationId: String) async throws {
+        try await engine.deleteObservation(observationId: observationId)
+    }
+
+    public func captureQuickNote(
+        _ input: CaptureMobileQuickNoteInput
+    ) async throws -> MobileQuickCaptureOutcome {
+        try await engine.captureQuickNote(input: input)
+    }
+
+    public func promoteUnsortedNote(
+        _ input: PromoteMobileUnsortedNoteInput
+    ) async throws -> MobileObservation {
+        try await engine.promoteUnsortedNote(input: input)
+    }
+
+    public func dismissUnsortedNote(noteId: String) async throws {
+        try await engine.dismissUnsortedNote(noteId: noteId)
+    }
+
     // MARK: - Embedded MCP (`McpMode::EmbeddedMobile`)
 
     public func mcpListToolsJSON() async throws -> String {
