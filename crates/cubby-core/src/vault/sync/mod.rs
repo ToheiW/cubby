@@ -24,8 +24,10 @@ use crate::vault::{Vault, VaultError};
 
 pub use apply::{ApplySyncOpsResult, RemoteApplyContext};
 pub use blobs::{
-    validate_sha256_hex, validate_vault_blob_relative_path, verify_ancestors_no_symlinks, BlobKind,
-    BlobManifestEntry,
+    validate_classroom_photo_relative_path, validate_sha256_hex, validate_vault_blob_relative_path,
+    verify_ancestors_no_symlinks, BlobKind, BlobManifestEntry, ClassroomMediaKind,
+    CLASSROOM_MEDIA_AVATARS_SUBDIR, CLASSROOM_MEDIA_COVERS_SUBDIR,
+    CLASSROOM_MEDIA_ENROLMENTS_SUBDIR, CLASSROOM_MEDIA_PHOTOS_SUBDIR,
 };
 pub use bootstrap::{
     install_bootstrap_snapshot, install_bootstrap_snapshot_for_device_with_trash,

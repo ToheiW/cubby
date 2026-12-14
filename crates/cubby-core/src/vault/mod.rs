@@ -2,6 +2,7 @@ mod asset_groups;
 mod assets;
 mod bundle;
 mod calendar;
+mod classroom_media;
 pub mod config;
 mod inbox;
 mod invariants;
@@ -46,6 +47,9 @@ pub use assets::{
     UpdateAssetInput, MAX_GENERATED_ASSET_BYTES,
 };
 pub use bundle::{BundleExportResult, BundleSizeEstimate, MissingAssetWarning};
+pub use classroom_media::{
+    ClassroomMediaDeleteSummary, ClassroomMediaTarget, ManagedClassroomMedia,
+};
 pub use calendar::{
     CalendarEvent, CalendarRangeFilter, CalendarTodo, CreateCalendarEventInput,
     CreateCalendarTodoInput, DeleteCalendarEventInput, ListCalendarTodosFilter,
@@ -97,9 +101,12 @@ pub use sync::{
     encode_bootstrap_frame_header, format_hlc_utc_date, install_bootstrap_snapshot,
     install_bootstrap_snapshot_for_device_with_trash, install_bootstrap_snapshot_with_trash,
     merge_concurrent_markdown_notes,
-    merge_prep_completed_steps_json, parse_bootstrap_frame_prefix, validate_sha256_hex,
-    validate_vault_blob_relative_path, verify_ancestors_no_symlinks, ApplySyncOpsResult, BlobKind,
-    BlobManifestEntry, BlobUploadResponse, BootstrapManifest, BootstrapSnapshotMetadata,
+    merge_prep_completed_steps_json, parse_bootstrap_frame_prefix,
+    validate_classroom_photo_relative_path, validate_sha256_hex, validate_vault_blob_relative_path,
+    verify_ancestors_no_symlinks, ApplySyncOpsResult, BlobKind, BlobManifestEntry,
+    BlobUploadResponse, BootstrapManifest, BootstrapSnapshotMetadata, ClassroomMediaKind,
+    CLASSROOM_MEDIA_AVATARS_SUBDIR, CLASSROOM_MEDIA_COVERS_SUBDIR,
+    CLASSROOM_MEDIA_ENROLMENTS_SUBDIR, CLASSROOM_MEDIA_PHOTOS_SUBDIR,
     HandshakeRequest, HandshakeResponse, HlcClock, HlcError, HlcTimestamp,
     InboxManifestRefreshResult, InboxReconcileResult, LocalSyncStatus, NeededInboxBlob,
     OversizedInboxWarning, PairRequest, PairResponse, PairedDeviceInfo, QrPairingPayload,
@@ -133,6 +140,7 @@ pub(crate) use timetable::{
 
 pub const VAULT_DB_FILENAME: &str = "vault.db";
 pub const VAULT_ASSETS_DIRNAME: &str = "assets";
+pub const VAULT_CLASSROOM_PHOTOS_DIRNAME: &str = "classroom_photos";
 pub const VAULT_TRASH_DIRNAME: &str = trash::VAULT_TRASH_DIRNAME;
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(5000);
 
@@ -260,6 +268,7 @@ impl Vault {
         fs::create_dir_all(root)?;
         fs::create_dir_all(root.join(VAULT_ASSETS_DIRNAME))?;
         fs::create_dir_all(root.join(VAULT_INBOX_DIRNAME))?;
+        fs::create_dir_all(root.join(VAULT_CLASSROOM_PHOTOS_DIRNAME))?;
 
         let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let conn = open_connection(&canonical_root.join(VAULT_DB_FILENAME))?;
@@ -285,6 +294,7 @@ impl Vault {
 
         fs::create_dir_all(root.join(VAULT_ASSETS_DIRNAME))?;
         fs::create_dir_all(root.join(VAULT_INBOX_DIRNAME))?;
+        fs::create_dir_all(root.join(VAULT_CLASSROOM_PHOTOS_DIRNAME))?;
         let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let conn = open_connection(&canonical_root.join(VAULT_DB_FILENAME))?;
 
@@ -307,6 +317,10 @@ impl Vault {
 
     pub fn asset_dir(&self, asset_id: &str) -> PathBuf {
         self.root.join(VAULT_ASSETS_DIRNAME).join(asset_id)
+    }
+
+    pub fn classroom_photos_dir(&self) -> PathBuf {
+        self.root.join(VAULT_CLASSROOM_PHOTOS_DIRNAME)
     }
 
     pub fn root(&self) -> &Path {

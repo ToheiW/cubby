@@ -13,7 +13,10 @@ use rusqlite::{params, params_from_iter, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::vault::sync::blobs::verify_ancestors_no_symlinks;
+use crate::vault::classroom_media::prune_empty_classroom_media_dirs;
+use crate::vault::sync::blobs::{
+    validate_classroom_photo_relative_path, verify_ancestors_no_symlinks, ClassroomMediaKind,
+};
 use crate::vault::sync::conflicts::{
     merge_concurrent_markdown_notes, merge_prep_completed_steps_json,
     reconcile_learning_domain_unique_name, reconcile_print_profile_unique_name,
@@ -25,7 +28,7 @@ use crate::vault::sync::schema::{
     TableSchema,
 };
 use crate::vault::sync::SyncOutboxEntry;
-use crate::vault::{Vault, VaultError, VAULT_ASSETS_DIRNAME};
+use crate::vault::{Vault, VaultError, VAULT_ASSETS_DIRNAME, VAULT_CLASSROOM_PHOTOS_DIRNAME};
 
 /// Context describing the remote peer whose ops are being applied.
 #[derive(Debug, Clone)]
@@ -52,8 +55,53 @@ pub struct ApplySyncOpsResult {
     pub unique_names_remapped: usize,
     pub week_rows_remapped: usize,
     pub trashed_asset_files: usize,
+    #[serde(default)]
+    pub trashed_classroom_media_files: usize,
+    #[serde(default)]
+    pub permanently_unlinked_enrolment_files: usize,
     pub converged_ops_emitted: usize,
     pub max_applied_seq: i64,
+}
+
+#[derive(Default)]
+struct RemoteMediaCleanup {
+    seen_paths: HashSet<PathBuf>,
+    asset_files_to_trash: Vec<(PathBuf, Option<PathBuf>)>,
+    classroom_files_to_trash: Vec<(ClassroomMediaKind, PathBuf, Option<PathBuf>)>,
+    enrolment_files_to_unlink: Vec<(PathBuf, Option<PathBuf>)>,
+}
+
+impl RemoteMediaCleanup {
+    fn queue_asset_for_trash(&mut self, vault_root: &Path, relative_path: &str) {
+        if let Some(full_path) = validate_contained_asset_path_for_trash(vault_root, relative_path) {
+            if self.seen_paths.insert(full_path.clone()) {
+                let parent_dir = full_path.parent().map(Path::to_path_buf);
+                self.asset_files_to_trash.push((full_path, parent_dir));
+            }
+        }
+    }
+
+    fn queue_classroom_media_for_cleanup(&mut self, vault_root: &Path, relative_path: &str) {
+        if let Some((media_kind, full_path)) =
+            validate_contained_classroom_media_path(vault_root, relative_path)
+        {
+            if self.seen_paths.insert(full_path.clone()) {
+                let parent_dir = full_path.parent().map(Path::to_path_buf);
+                match media_kind {
+                    ClassroomMediaKind::Photo
+                    | ClassroomMediaKind::Avatar
+                    | ClassroomMediaKind::Cover => {
+                        self.classroom_files_to_trash
+                            .push((media_kind, full_path, parent_dir));
+                    }
+                    ClassroomMediaKind::Enrolment => {
+                        self.enrolment_files_to_unlink
+                            .push((full_path, parent_dir));
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -182,7 +230,7 @@ impl Vault {
                 .then_with(|| a.seq.cmp(&b.seq))
         });
 
-        let mut files_to_trash: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+        let mut media_cleanup = RemoteMediaCleanup::default();
         let vault_root = self.root.clone();
 
         {
@@ -236,7 +284,7 @@ impl Vault {
                     schema,
                     op,
                     &mut result,
-                    &mut files_to_trash,
+                    &mut media_cleanup,
                 )?;
             }
 
@@ -245,6 +293,7 @@ impl Vault {
                 let schema = table_schema(&op.table_name).expect("validated table schema");
                 apply_upsert_op(
                     &tx,
+                    &vault_root,
                     schema,
                     op,
                     ctx,
@@ -252,6 +301,7 @@ impl Vault {
                     &mut hlc_clock,
                     &mut remaps,
                     &mut result,
+                    &mut media_cleanup,
                 )?;
             }
 
@@ -313,13 +363,37 @@ impl Vault {
             tx.commit()?;
         }
 
-        // Phase 6: Route remotely deleted Asset files through TrashAdapter AFTER DB commit.
-        if !files_to_trash.is_empty() {
-            let paths: Vec<PathBuf> = files_to_trash.iter().map(|(p, _)| p.clone()).collect();
+        // Phase 6: Post-commit file cleanup:
+        // - Route remotely deleted Asset files and routine Classroom Hub media (`photos/`,
+        //   `avatars/`, `covers/`) through `TrashAdapter` (reversible Trash).
+        // - Permanently unlink remotely deleted `face_references` enrolment files (`enrolments/`)
+        //   without EVER passing them to `TrashAdapter` (`ADR-0019`).
+        if !media_cleanup.asset_files_to_trash.is_empty()
+            || !media_cleanup.classroom_files_to_trash.is_empty()
+        {
+            let mut paths: Vec<PathBuf> = Vec::with_capacity(
+                media_cleanup.asset_files_to_trash.len()
+                    + media_cleanup.classroom_files_to_trash.len(),
+            );
+            paths.extend(
+                media_cleanup
+                    .asset_files_to_trash
+                    .iter()
+                    .map(|(p, _)| p.clone()),
+            );
+            paths.extend(
+                media_cleanup
+                    .classroom_files_to_trash
+                    .iter()
+                    .map(|(_, p, _)| p.clone()),
+            );
+
             self.trash.trash_paths(&paths)?;
-            result.trashed_asset_files = paths.len();
+            result.trashed_asset_files = media_cleanup.asset_files_to_trash.len();
+            result.trashed_classroom_media_files = media_cleanup.classroom_files_to_trash.len();
+
             let canonical_assets = fs::canonicalize(vault_root.join(VAULT_ASSETS_DIRNAME)).ok();
-            for (_, maybe_dir) in files_to_trash {
+            for (_, maybe_dir) in media_cleanup.asset_files_to_trash {
                 if let (Some(dir), Some(ref canon_assets)) = (maybe_dir, &canonical_assets) {
                     if let Ok(canon_dir) = fs::canonicalize(&dir) {
                         // Never remove `<vault_root>/assets` itself; only prune empty subdirectories strictly inside it.
@@ -333,6 +407,27 @@ impl Vault {
                     }
                 }
             }
+
+            for (media_kind, _, maybe_dir) in media_cleanup.classroom_files_to_trash {
+                if let Some(dir) = maybe_dir {
+                    prune_empty_classroom_media_dirs(&vault_root, media_kind, &dir);
+                }
+            }
+        }
+
+        for (enrol_path, maybe_dir) in media_cleanup.enrolment_files_to_unlink {
+            match fs::remove_file(&enrol_path) {
+                Ok(()) => result.permanently_unlinked_enrolment_files += 1,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(VaultError::Io(err)),
+            }
+            if let Some(dir) = maybe_dir {
+                prune_empty_classroom_media_dirs(
+                    &vault_root,
+                    ClassroomMediaKind::Enrolment,
+                    &dir,
+                );
+            }
         }
 
         Ok(result)
@@ -345,7 +440,7 @@ fn apply_delete_op(
     schema: &TableSchema,
     op: &ParsedOp,
     result: &mut ApplySyncOpsResult,
-    files_to_trash: &mut Vec<(PathBuf, Option<PathBuf>)>,
+    media_cleanup: &mut RemoteMediaCleanup,
 ) -> Result<(), VaultError> {
     let local_clock = load_row_clock(tx, schema.name, &op.pk_json)?;
     if let Some((ref local_hlc, _local_deleted)) = local_clock {
@@ -357,26 +452,148 @@ fn apply_delete_op(
 
     let pk_map = parse_json_object(&op.pk_json)?;
 
-    // Capture backing file path before deleting an Asset row so it can be moved to Trash post-commit.
-    if schema.name == "assets" {
-        if let Some(asset_id) = pk_map.get("id").and_then(Value::as_str) {
-            let rel_path: Option<String> = tx
-                .query_row(
-                    "SELECT relative_path FROM assets WHERE id = ?1",
-                    params![asset_id],
-                    |row| row.get::<_, Option<String>>(0),
-                )
-                .optional()?
-                .flatten();
-            if let Some(rel) = rel_path {
-                if let Some(full_path) = validate_contained_asset_path_for_trash(vault_root, &rel) {
-                    if full_path.is_file() {
-                        let parent_dir = full_path.parent().map(Path::to_path_buf);
-                        files_to_trash.push((full_path, parent_dir));
-                    }
+    // Capture backing file path(s) before deleting rows so routine media routes to Trash and
+    // enrolment faces permanently unlink post-commit (`ADR-0015`, `ADR-0019`).
+    match schema.name {
+        "assets" => {
+            if let Some(asset_id) = pk_map.get("id").and_then(Value::as_str) {
+                let rel_path: Option<String> = tx
+                    .query_row(
+                        "SELECT relative_path FROM assets WHERE id = ?1",
+                        params![asset_id],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .optional()?
+                    .flatten();
+                if let Some(rel) = rel_path {
+                    media_cleanup.queue_asset_for_trash(vault_root, &rel);
                 }
             }
         }
+        "classroom_photos" => {
+            if let Some(photo_id) = pk_map.get("id").and_then(Value::as_str) {
+                let rel_path: Option<String> = tx
+                    .query_row(
+                        "SELECT relative_path FROM classroom_photos WHERE id = ?1",
+                        params![photo_id],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()?;
+                if let Some(rel) = rel_path {
+                    media_cleanup.queue_classroom_media_for_cleanup(vault_root, &rel);
+                }
+            }
+        }
+        "face_references" => {
+            if let Some(face_ref_id) = pk_map.get("id").and_then(Value::as_str) {
+                let rel_path: Option<String> = tx
+                    .query_row(
+                        "SELECT enrolment_relative_path FROM face_references WHERE id = ?1",
+                        params![face_ref_id],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .optional()?
+                    .flatten();
+                if let Some(rel) = rel_path {
+                    media_cleanup.queue_classroom_media_for_cleanup(vault_root, &rel);
+                }
+            }
+        }
+        "photo_activities" => {
+            if let Some(activity_id) = pk_map.get("id").and_then(Value::as_str) {
+                let rel_path: Option<String> = tx
+                    .query_row(
+                        "SELECT cover_relative_path FROM photo_activities WHERE id = ?1",
+                        params![activity_id],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .optional()?
+                    .flatten();
+                if let Some(rel) = rel_path {
+                    media_cleanup.queue_classroom_media_for_cleanup(vault_root, &rel);
+                }
+            }
+        }
+        "students" => {
+            if let Some(student_id) = pk_map.get("id").and_then(Value::as_str) {
+                let avatar_rel: Option<String> = tx
+                    .query_row(
+                        "SELECT avatar_relative_path FROM students WHERE id = ?1",
+                        params![student_id],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .optional()?
+                    .flatten();
+                if let Some(rel) = avatar_rel {
+                    media_cleanup.queue_classroom_media_for_cleanup(vault_root, &rel);
+                }
+                // Deleting a student cascades to `face_references` in SQLite; capture enrolment
+                // files so they are permanently unlinked (never trashed) post-commit.
+                let mut stmt = tx.prepare(
+                    "SELECT enrolment_relative_path FROM face_references
+                     WHERE student_id = ?1 AND enrolment_relative_path IS NOT NULL",
+                )?;
+                let enrol_paths: Vec<String> = stmt
+                    .query_map(params![student_id], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?;
+                for rel in enrol_paths {
+                    media_cleanup.queue_classroom_media_for_cleanup(vault_root, &rel);
+                }
+            }
+        }
+        "classes" => {
+            if let Some(class_id) = pk_map.get("id").and_then(Value::as_str) {
+                let mut avatar_stmt = tx.prepare(
+                    "SELECT avatar_relative_path FROM students
+                     WHERE class_id = ?1 AND avatar_relative_path IS NOT NULL",
+                )?;
+                let avatar_paths: Vec<String> = avatar_stmt
+                    .query_map(params![class_id], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?;
+                for rel in avatar_paths {
+                    media_cleanup.queue_classroom_media_for_cleanup(vault_root, &rel);
+                }
+
+                let mut cover_stmt = tx.prepare(
+                    "SELECT cover_relative_path FROM photo_activities
+                     WHERE class_id = ?1 AND cover_relative_path IS NOT NULL",
+                )?;
+                let cover_paths: Vec<String> = cover_stmt
+                    .query_map(params![class_id], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?;
+                for rel in cover_paths {
+                    media_cleanup.queue_classroom_media_for_cleanup(vault_root, &rel);
+                }
+
+                let mut enrol_stmt = tx.prepare(
+                    "SELECT fr.enrolment_relative_path
+                     FROM face_references fr
+                     JOIN students s ON s.id = fr.student_id
+                     WHERE s.class_id = ?1 AND fr.enrolment_relative_path IS NOT NULL",
+                )?;
+                let enrol_paths: Vec<String> = enrol_stmt
+                    .query_map(params![class_id], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?;
+                for rel in enrol_paths {
+                    media_cleanup.queue_classroom_media_for_cleanup(vault_root, &rel);
+                }
+            }
+        }
+        "semesters" => {
+            if let Some(semester_id) = pk_map.get("id").and_then(Value::as_str) {
+                let mut cover_stmt = tx.prepare(
+                    "SELECT cover_relative_path FROM photo_activities
+                     WHERE semester_id = ?1 AND cover_relative_path IS NOT NULL",
+                )?;
+                let cover_paths: Vec<String> = cover_stmt
+                    .query_map(params![semester_id], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?;
+                for rel in cover_paths {
+                    media_cleanup.queue_classroom_media_for_cleanup(vault_root, &rel);
+                }
+            }
+        }
+        _ => {}
     }
 
     // Execute parameterized DELETE by canonical PK columns.
@@ -408,6 +625,7 @@ fn apply_delete_op(
 #[allow(clippy::too_many_arguments)]
 fn apply_upsert_op(
     tx: &Transaction<'_>,
+    vault_root: &Path,
     schema: &TableSchema,
     op: &ParsedOp,
     ctx: &RemoteApplyContext,
@@ -415,6 +633,7 @@ fn apply_upsert_op(
     hlc_clock: &mut HlcClock,
     remaps: &mut BatchIdRemaps,
     result: &mut ApplySyncOpsResult,
+    media_cleanup: &mut RemoteMediaCleanup,
 ) -> Result<(), VaultError> {
     let raw_row = op.row_json.as_deref().ok_or_else(|| {
         VaultError::Validation(format!(
@@ -788,6 +1007,26 @@ fn apply_upsert_op(
     if !incoming_wins_lww && existing_local_row.as_ref() == Some(&final_row) && !emitted_convergence_needed {
         result.skipped_stale += 1;
         return Ok(());
+    }
+
+    // If a winning remote update replaced or cleared a managed Classroom Hub media path
+    // (e.g. avatar/cover swap or removal), clean up the superseded local file post-commit.
+    if let Some(ref local_row) = existing_local_row {
+        let media_col = match schema.name {
+            "students" => Some("avatar_relative_path"),
+            "photo_activities" => Some("cover_relative_path"),
+            "classroom_photos" => Some("relative_path"),
+            "face_references" => Some("enrolment_relative_path"),
+            _ => None,
+        };
+        if let Some(col) = media_col {
+            if let Some(old_rel) = local_row.get(col).and_then(Value::as_str) {
+                let new_rel = final_row.get(col).and_then(Value::as_str);
+                if new_rel != Some(old_rel) {
+                    media_cleanup.queue_classroom_media_for_cleanup(vault_root, old_rel);
+                }
+            }
+        }
     }
 
     // Write the final row via `INSERT INTO ... ON CONFLICT(pk...) DO UPDATE SET ...`.
@@ -1359,6 +1598,31 @@ fn validate_contained_asset_path_for_trash(vault_root: &Path, relative_path: &st
     if canonical_candidate.starts_with(&canonical_assets) && canonical_candidate != canonical_assets
     {
         Some(canonical_candidate)
+    } else {
+        None
+    }
+}
+
+fn validate_contained_classroom_media_path(
+    vault_root: &Path,
+    relative_path: &str,
+) -> Option<(ClassroomMediaKind, PathBuf)> {
+    let (media_kind, clean) = validate_classroom_photo_relative_path(relative_path).ok()?;
+    if verify_ancestors_no_symlinks(vault_root, &clean).is_err() {
+        return None;
+    }
+
+    let classroom_root = vault_root.join(VAULT_CLASSROOM_PHOTOS_DIRNAME);
+    let candidate = vault_root.join(&clean);
+    let leaf_meta = fs::symlink_metadata(&candidate).ok()?;
+    if leaf_meta.file_type().is_symlink() || !leaf_meta.is_file() {
+        return None;
+    }
+
+    let canonical_root = fs::canonicalize(&classroom_root).ok()?;
+    let canonical_candidate = fs::canonicalize(&candidate).ok()?;
+    if canonical_candidate.starts_with(&canonical_root) && canonical_candidate != canonical_root {
+        Some((media_kind, canonical_candidate))
     } else {
         None
     }

@@ -16,12 +16,13 @@ use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::vault::sync::blobs::{BlobKind, BlobManifestEntry};
+use crate::vault::sync::blobs::{query_recorded_blob_manifest, BlobManifestEntry};
 use crate::vault::sync::hlc::{current_wall_ms, HlcClock, HlcTimestamp};
 use crate::vault::sync::inbox::{OversizedInboxWarning, OVERSIZED_INBOX_WARNING_BYTES};
 use crate::vault::trash::TrashAdapter;
 use crate::vault::{
-    Vault, VaultError, VAULT_ASSETS_DIRNAME, VAULT_DB_FILENAME, VAULT_INBOX_DIRNAME,
+    Vault, VaultError, VAULT_ASSETS_DIRNAME, VAULT_CLASSROOM_PHOTOS_DIRNAME, VAULT_DB_FILENAME,
+    VAULT_INBOX_DIRNAME,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,57 +96,7 @@ impl Vault {
             |row| row.get(0),
         )?;
 
-        let mut blobs = Vec::new();
-        {
-            let mut stmt = snap_conn.prepare(
-                "SELECT relative_path, content_sha256, COALESCE(size_bytes, 0)
-                 FROM assets
-                 WHERE kind != 'text'
-                   AND relative_path IS NOT NULL
-                   AND content_sha256 IS NOT NULL
-                 ORDER BY relative_path ASC",
-            )?;
-            let mapped = stmt.query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            })?;
-            for row in mapped {
-                let (relative_path, sha256, size_bytes) = row?;
-                blobs.push(BlobManifestEntry {
-                    sha256,
-                    kind: BlobKind::Asset,
-                    relative_path,
-                    size_bytes: size_bytes.max(0) as u64,
-                });
-            }
-        }
-        {
-            let mut stmt = snap_conn.prepare(
-                "SELECT relative_path, sha256, size_bytes
-                 FROM sync_inbox_manifest
-                 WHERE deleted = 0 AND sha256 IS NOT NULL
-                 ORDER BY relative_path ASC",
-            )?;
-            let mapped = stmt.query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            })?;
-            for row in mapped {
-                let (inbox_rel, sha256, size_bytes) = row?;
-                blobs.push(BlobManifestEntry {
-                    sha256,
-                    kind: BlobKind::Inbox,
-                    relative_path: format!("{VAULT_INBOX_DIRNAME}/{inbox_rel}"),
-                    size_bytes: size_bytes.max(0) as u64,
-                });
-            }
-        }
+        let blobs = query_recorded_blob_manifest(&snap_conn, &self.root)?;
 
         Ok(BootstrapSnapshotMetadata {
             vault_id,
@@ -256,6 +207,7 @@ pub fn install_bootstrap_snapshot_for_device_with_trash(
     fs::create_dir_all(target_vault_root)?;
     fs::create_dir_all(target_vault_root.join(VAULT_ASSETS_DIRNAME))?;
     fs::create_dir_all(target_vault_root.join(VAULT_INBOX_DIRNAME))?;
+    fs::create_dir_all(target_vault_root.join(VAULT_CLASSROOM_PHOTOS_DIRNAME))?;
 
     let dest_db = target_vault_root.join(VAULT_DB_FILENAME);
     let tmp_db = target_vault_root.join(format!(".cubby-bootstrap-{}.db.tmp", Uuid::new_v4()));
