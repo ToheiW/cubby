@@ -1,13 +1,15 @@
 <script lang="ts">
-  import { ClipboardList, Quote, Search, Star, Trophy, X } from 'lucide-svelte';
+  import { ClipboardList, ClipboardPaste, Quote, Search, Star, Trophy, X } from 'lucide-svelte';
   import { useClassroomStore } from '$lib/context/appContext';
   import { groupObservationsByDate } from '$lib/utils/dailyLogFormat';
   import CoverageRadarBar from './CoverageRadarBar.svelte';
   import DailyLogQuickCaptureBar from './DailyLogQuickCaptureBar.svelte';
   import ObservationCard from './ObservationCard.svelte';
   import StudentPeekDrawer from './StudentPeekDrawer.svelte';
+  import UnsortedNotesDrawer from './UnsortedNotesDrawer.svelte';
 
   const classroom = useClassroomStore();
+  let pasteRawNoteOpen = $state(false);
 
   $effect(() => {
     const activeClassId = classroom.activeClass?.id ?? null;
@@ -40,8 +42,27 @@
   <!-- Main Daily Log scroll column -->
   <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-5 py-4">
     <div class="mx-auto flex w-full max-w-4xl flex-col gap-4">
-      <!-- 1. Compact Inline Quick Capture Composer -->
-      <DailyLogQuickCaptureBar />
+      <!-- 1. Collapsible Amber Unsorted Notes Triage Banner / Drawer -->
+      <UnsortedNotesDrawer bind:pasteOpen={pasteRawNoteOpen} />
+
+      <!-- 2. Compact Inline Quick Capture Composer + Paste Raw Note -->
+      <div class="flex items-start gap-2.5">
+        <div class="min-w-0 flex-1">
+          <DailyLogQuickCaptureBar />
+        </div>
+        <button
+          type="button"
+          data-testid="paste-raw-note-button"
+          aria-pressed={pasteRawNoteOpen}
+          onclick={() => (pasteRawNoteOpen = !pasteRawNoteOpen)}
+          class="inline-flex shrink-0 items-center gap-1.5 rounded-2xl border px-3.5 py-3 text-xs font-semibold shadow-2xs transition {pasteRawNoteOpen
+            ? 'border-amber-300 bg-amber-100/80 text-amber-950'
+            : 'border-slate-200 bg-white text-slate-700 hover:border-amber-300 hover:bg-amber-50/70 hover:text-amber-950'}"
+        >
+          <ClipboardPaste class="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
+          <span>Paste Raw Note</span>
+        </button>
+      </div>
 
       <!-- 2. Open-Window Coverage Radar Bar -->
       <CoverageRadarBar />

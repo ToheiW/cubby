@@ -173,6 +173,7 @@ export type {
   TimetableWeekRow,
   ToggleTimetableExtraDayInput,
   ToggleWeekAssetPrepStepInput,
+  TriageObservationDraft,
   UnsortedNote,
   UnsortedNoteSource,
   UpdateAssetGroupInput,

@@ -189,6 +189,9 @@ impl VaultSession {
             VaultQuery::AnalyzeQuickCapture { input } => self
                 .with_vault(|vault| vault.analyze_quick_capture(input))
                 .map(|data| VaultQueryReply::AnalyzeQuickCapture { data }),
+            VaultQuery::ListUnsortedNotes { class_id } => self
+                .with_vault(|vault| vault.list_unsorted_notes(&class_id))
+                .map(|data| VaultQueryReply::ListUnsortedNotes { data }),
         }
     }
 
@@ -568,6 +571,12 @@ impl VaultSession {
             VaultMutation::CreateUnsortedNote { input } => self
                 .with_vault_mut(|vault| vault.create_unsorted_note(input))
                 .map(|data| VaultMutationReply::CreateUnsortedNote { data }),
+            VaultMutation::TriageUnsortedNote { note_id, drafts } => self
+                .with_vault_mut(|vault| vault.triage_unsorted_note(&note_id, drafts))
+                .map(|data| VaultMutationReply::TriageUnsortedNote { data }),
+            VaultMutation::DismissUnsortedNote { note_id } => self
+                .with_vault_mut(|vault| vault.dismiss_unsorted_note(&note_id))
+                .map(|data| VaultMutationReply::DismissUnsortedNote { data }),
         }
     }
 
@@ -3794,5 +3803,285 @@ mod tests {
                 observation_id: whole_class_obs.id.clone(),
             }))
             .expect("delete obs");
+    }
+
+    #[test]
+    fn classroom_unsorted_notes_list_convert_atomic_split_rollback_and_dismiss() {
+        use crate::vault::{
+            ClassroomWorkspaceInput, CreateClassInput, CreateStudentInput,
+            CreateUnsortedNoteInput, ListObservationsFilter, TriageObservationDraft,
+            UnsortedNoteSource, VaultSnapshotInput,
+        };
+
+        let dir = TempDir::new().expect("temp dir");
+        let (session, _, _) = open_fresh_vault(&dir, "ClassroomUnsortedTriageVault");
+
+        let class = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateClass {
+                input: CreateClassInput {
+                    name: "K2 Bears".to_string(),
+                    academic_year: Some("2026-27".to_string()),
+                    coverage_radar_target: Some(3),
+                },
+            }))
+            .expect("create class")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateClass { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let maya = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateStudent {
+                input: CreateStudentInput {
+                    class_id: class.id.clone(),
+                    full_name: "Maya Chen".to_string(),
+                    short_name: "Maya".to_string(),
+                    aliases: vec![],
+                    pronouns: Some("she/her".to_string()),
+                    avatar_color: Some("rose".to_string()),
+                    face_consent: None,
+                },
+            }))
+            .expect("create maya")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateStudent { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let leo = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateStudent {
+                input: CreateStudentInput {
+                    class_id: class.id.clone(),
+                    full_name: "Leo Park".to_string(),
+                    short_name: "Leo".to_string(),
+                    aliases: vec![],
+                    pronouns: Some("he/him".to_string()),
+                    avatar_color: Some("blue".to_string()),
+                    face_consent: None,
+                },
+            }))
+            .expect("create leo")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateStudent { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let workspace = match session
+            .execute(VaultRequest::Query(VaultQuery::GetClassroomWorkspace {
+                input: ClassroomWorkspaceInput::default(),
+            }))
+            .expect("get classroom workspace")
+        {
+            VaultReply::Query(VaultQueryReply::GetClassroomWorkspace { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let social = workspace
+            .learning_domains
+            .into_iter()
+            .find(|d| d.name == "Social")
+            .expect("seeded Social domain");
+
+        // Create 3 Unsorted Notes across sources (QuickCapture, ManualPaste, Mcp)
+        let note_convert = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateUnsortedNote {
+                input: CreateUnsortedNoteInput {
+                    class_id: class.id.clone(),
+                    raw_text: "@Maya helped friend tie shoes".to_string(),
+                    source: UnsortedNoteSource::QuickCapture,
+                    captured_at: Some("2026-11-10T09:30:00Z".to_string()),
+                },
+            }))
+            .expect("create convert note")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateUnsortedNote { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let note_split = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateUnsortedNote {
+                input: CreateUnsortedNoteInput {
+                    class_id: class.id.clone(),
+                    raw_text: "Maya shared blocks; Leo counted to 20".to_string(),
+                    source: UnsortedNoteSource::ManualPaste,
+                    captured_at: Some("2026-11-10T10:15:00Z".to_string()),
+                },
+            }))
+            .expect("create split note")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateUnsortedNote { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let note_dismiss = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateUnsortedNote {
+                input: CreateUnsortedNoteInput {
+                    class_id: class.id.clone(),
+                    raw_text: "Duplicate scratch reminder".to_string(),
+                    source: UnsortedNoteSource::Mcp,
+                    captured_at: Some("2026-11-10T08:00:00Z".to_string()),
+                },
+            }))
+            .expect("create dismiss note")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateUnsortedNote { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        // ListUnsortedNotes returns all 3 waiting notes (newest captured_at first)
+        let listed = match session
+            .execute(VaultRequest::Query(VaultQuery::ListUnsortedNotes {
+                class_id: class.id.clone(),
+            }))
+            .expect("list unsorted")
+        {
+            VaultReply::Query(VaultQueryReply::ListUnsortedNotes { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(listed.len(), 3);
+        assert_eq!(listed[0].id, note_split.id);
+        assert_eq!(listed[1].id, note_convert.id);
+        assert_eq!(listed[2].id, note_dismiss.id);
+
+        // 1. Transactional Convert (1 draft -> creates Observation inheriting captured_at + deletes note)
+        let converted = match session
+            .execute(VaultRequest::Mutate(VaultMutation::TriageUnsortedNote {
+                note_id: note_convert.id.clone(),
+                drafts: vec![TriageObservationDraft {
+                    raw_text: "helped friend tie shoes".to_string(),
+                    student_ids: vec![maya.id.clone()],
+                    domain_ids: vec![social.id.clone()],
+                    is_quote: false,
+                    is_milestone: true,
+                    starred: true,
+                    context_text: Some("Arrival".to_string()),
+                    observed_at: None,
+                }],
+            }))
+            .expect("convert unsorted note")
+        {
+            VaultReply::Mutate(VaultMutationReply::TriageUnsortedNote { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(converted.len(), 1);
+        assert_eq!(converted[0].raw_text, "helped friend tie shoes");
+        assert_eq!(converted[0].student_ids, vec![maya.id.clone()]);
+        assert_eq!(converted[0].domain_ids, vec![social.id.clone()]);
+        assert_eq!(converted[0].observed_at, "2026-11-10T09:30:00Z");
+        assert!(converted[0].is_milestone);
+        assert!(converted[0].starred);
+
+        // 2. Atomic Split rollback check: valid draft 1 + invalid draft 2 must roll back cleanly
+        let split_err = session.execute(VaultRequest::Mutate(VaultMutation::TriageUnsortedNote {
+            note_id: note_split.id.clone(),
+            drafts: vec![
+                TriageObservationDraft {
+                    raw_text: "shared blocks kindly".to_string(),
+                    student_ids: vec![maya.id.clone()],
+                    ..Default::default()
+                },
+                TriageObservationDraft {
+                    raw_text: "   ".to_string(),
+                    student_ids: vec![leo.id.clone()],
+                    ..Default::default()
+                },
+            ],
+        }));
+        assert!(split_err.is_err(), "invalid split draft must fail");
+
+        // Source note is still present and observation count remains 1
+        let still_waiting = match session
+            .execute(VaultRequest::Query(VaultQuery::ListUnsortedNotes {
+                class_id: class.id.clone(),
+            }))
+            .expect("list after rollback")
+        {
+            VaultReply::Query(VaultQueryReply::ListUnsortedNotes { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(still_waiting.len(), 2);
+        assert!(still_waiting.iter().any(|n| n.id == note_split.id));
+
+        let obs_after_rollback = match session
+            .execute(VaultRequest::Query(VaultQuery::ListObservations {
+                filter: ListObservationsFilter {
+                    class_id: class.id.clone(),
+                    ..Default::default()
+                },
+            }))
+            .expect("list obs after rollback")
+        {
+            VaultReply::Query(VaultQueryReply::ListObservations { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(obs_after_rollback.len(), 1);
+
+        // 3. Valid Atomic Split (2 observations + delete source note in 1 tx)
+        let split_obs = match session
+            .execute(VaultRequest::Mutate(VaultMutation::TriageUnsortedNote {
+                note_id: note_split.id.clone(),
+                drafts: vec![
+                    TriageObservationDraft {
+                        raw_text: "shared blocks with classmates".to_string(),
+                        student_ids: vec![maya.id.clone()],
+                        domain_ids: vec![social.id.clone()],
+                        ..Default::default()
+                    },
+                    TriageObservationDraft {
+                        raw_text: "counted wooden blocks to 20".to_string(),
+                        student_ids: vec![leo.id.clone()],
+                        is_quote: true,
+                        ..Default::default()
+                    },
+                ],
+            }))
+            .expect("atomic split")
+        {
+            VaultReply::Mutate(VaultMutationReply::TriageUnsortedNote { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(split_obs.len(), 2);
+
+        // 4. Dismiss removes the remaining Unsorted Note without creating an Observation
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::DismissUnsortedNote {
+                note_id: note_dismiss.id.clone(),
+            }))
+            .expect("dismiss unsorted note");
+
+        let remaining_notes = match session
+            .execute(VaultRequest::Query(VaultQuery::ListUnsortedNotes {
+                class_id: class.id.clone(),
+            }))
+            .expect("list final unsorted")
+        {
+            VaultReply::Query(VaultQueryReply::ListUnsortedNotes { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(remaining_notes.is_empty());
+
+        let final_obs = match session
+            .execute(VaultRequest::Query(VaultQuery::ListObservations {
+                filter: ListObservationsFilter {
+                    class_id: class.id.clone(),
+                    ..Default::default()
+                },
+            }))
+            .expect("list final obs")
+        {
+            VaultReply::Query(VaultQueryReply::ListObservations { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(final_obs.len(), 3);
+
+        let snap = match session
+            .execute(VaultRequest::Query(VaultQuery::GetVaultSnapshot {
+                input: VaultSnapshotInput::default(),
+            }))
+            .expect("snapshot")
+        {
+            VaultReply::Query(VaultQueryReply::GetVaultSnapshot { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(snap.classroom_unsorted_notes_count, 0);
     }
 }

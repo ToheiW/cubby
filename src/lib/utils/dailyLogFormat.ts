@@ -1,4 +1,4 @@
-import type { CoverageRadarWindow, Observation } from '$lib/types';
+import type { CoverageRadarWindow, Observation, UnsortedNoteSource } from '$lib/types';
 
 export interface ObservationDateGroup {
   isoDate: string;
@@ -148,4 +148,48 @@ export function formatShortWindowRange(startIso: string, endIso: string): string
     });
   };
   return `${fmt(startIso)} – ${fmt(endIso)}`;
+}
+
+export function formatUnsortedSourceLabel(source: UnsortedNoteSource): string {
+  switch (source) {
+    case 'quick_capture':
+      return 'Quick Capture';
+    case 'manual_paste':
+      return 'Pasted Note';
+    case 'mcp':
+      return 'MCP / Assistant';
+  }
+}
+
+export function formatUnsortedTimestamp(
+  capturedAt: string,
+  todayIso: string = getLocalTodayIsoDate()
+): string {
+  const isoDate = extractIsoDate(capturedAt);
+  const timeLabel = formatObservationTime(capturedAt);
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) {
+    return capturedAt;
+  }
+  const [ty] = todayIso.split('-').map(Number);
+  const dateLabel =
+    isoDate === todayIso
+      ? 'Today'
+      : new Date(y, m - 1, d).toLocaleDateString('en-US', {
+          month: 'short',
+          day: 'numeric',
+          year: y === ty ? undefined : 'numeric',
+        });
+  return timeLabel ? `${dateLabel} · ${timeLabel}` : dateLabel;
+}
+
+export function suggestSplitLines(rawText: string): string[] {
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (lines.length >= 2) {
+    return lines;
+  }
+  return [rawText.trim(), ''];
 }
