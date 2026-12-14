@@ -481,6 +481,16 @@ impl Vault {
             }
         }
 
+        let mut student_ids = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id FROM students WHERE class_id = ?1")?;
+            for row in stmt.query_map(params![class_id], |r| r.get::<_, String>(0))? {
+                student_ids.push(row?);
+            }
+        }
+
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -489,6 +499,12 @@ impl Vault {
 
         if !media_paths.is_empty() {
             let _ = self.delete_managed_classroom_media_batch(&media_paths)?;
+        }
+        if let Some(ref cache_arc) = self.face_cache {
+            let mut cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
+            for sid in &student_ids {
+                let _ = cache.purge_student(sid)?;
+            }
         }
         Ok(())
     }
@@ -610,6 +626,7 @@ impl Vault {
         let active = input.active.unwrap_or(existing.active);
         let face_consent = input.face_consent.unwrap_or(existing.face_consent);
         let disabling_face_consent = input.face_consent == Some(false);
+        let opting_in_face_consent = !existing.face_consent && face_consent;
         let now = Utc::now().to_rfc3339();
 
         let tx = self
@@ -643,6 +660,18 @@ impl Vault {
 
         if !enrol_paths_to_unlink.is_empty() {
             let _ = self.delete_managed_classroom_media_batch(&enrol_paths_to_unlink)?;
+        }
+        if let Some(ref cache_arc) = self.face_cache {
+            let mut cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
+            if disabling_face_consent {
+                let _ = cache.purge_student(&existing.id)?;
+            } else if opting_in_face_consent {
+                let _ = cache.reset_analysis_for_student_activities(
+                    self,
+                    &existing.id,
+                    Some("Student opted into on-device face matching"),
+                )?;
+            }
         }
 
         self.get_student(&existing.id)
@@ -790,6 +819,10 @@ impl Vault {
 
         if !media_paths.is_empty() {
             let _ = self.delete_managed_classroom_media_batch(&media_paths)?;
+        }
+        if let Some(ref cache_arc) = self.face_cache {
+            let mut cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
+            let _ = cache.purge_student(student_id)?;
         }
         Ok(())
     }
