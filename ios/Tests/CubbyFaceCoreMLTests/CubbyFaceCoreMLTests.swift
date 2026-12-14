@@ -5,6 +5,8 @@ import Testing
 import UniformTypeIdentifiers
 
 struct CubbyFaceCoreMLTests {
+    private static let sharedEngine = CoreMLFaceEngine()
+
     private static func fixtureURL(_ filename: String) throws -> URL {
         let base = try #require(
             Bundle.module.url(forResource: "Fixtures", withExtension: nil),
@@ -19,7 +21,7 @@ struct CubbyFaceCoreMLTests {
     }
 
     @Test func detectsFrontalFaceProducesUnitEmbeddingAndSeparatesIdentities() async throws {
-        let engine = CoreMLFaceEngine()
+        let engine = Self.sharedEngine
         #expect(engine.modelId == FaceModelConstants.modelId)
 
         let a1URL = try Self.fixtureURL("person_a_1.jpg")
@@ -67,7 +69,7 @@ struct CubbyFaceCoreMLTests {
     }
 
     @Test func exifRotatedPortraitMatchesUprightBoxAndEmbedding() async throws {
-        let engine = CoreMLFaceEngine()
+        let engine = Self.sharedEngine
         let upright = try await engine.detectAndEmbedEnrolment(at: Self.fixtureURL("person_a_1.jpg"))
         let rotated = try await engine.detectAndEmbedEnrolment(at: Self.fixtureURL("person_a_1_exif_rot90.jpg"))
 
@@ -83,7 +85,7 @@ struct CubbyFaceCoreMLTests {
     }
 
     @Test func detectsMultipleFacesInGroupPhoto() async throws {
-        let engine = CoreMLFaceEngine()
+        let engine = Self.sharedEngine
         let group = try await engine.detectAndEmbedPhoto(at: Self.fixtureURL("group_two_faces.jpg"))
         #expect(group.faces.count == 2)
 
@@ -97,7 +99,7 @@ struct CubbyFaceCoreMLTests {
     }
 
     @Test func blurryAndUndersizedFixturesFailEnrolmentQualityGates() async throws {
-        let engine = CoreMLFaceEngine()
+        let engine = Self.sharedEngine
 
         let blurry = try await engine.detectAndEmbedEnrolment(at: Self.fixtureURL("person_a_1_blurry.jpg"))
         let blurryFace = try #require(blurry.faces.first, "Blurry face should still be detected so sharpness gate can explain why it failed")
@@ -109,7 +111,7 @@ struct CubbyFaceCoreMLTests {
     }
 
     @Test func structuredUnreadableErrorsForMissingEmptyCorruptAndUnsupportedFiles() async throws {
-        let engine = CoreMLFaceEngine()
+        let engine = Self.sharedEngine
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("cubby-face-unreadable-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -184,7 +186,7 @@ struct CubbyFaceCoreMLTests {
         CGImageDestinationAddImage(pngDest, cgImg, nil)
         #expect(CGImageDestinationFinalize(pngDest))
 
-        let engine = CoreMLFaceEngine()
+        let engine = Self.sharedEngine
         let jpegRes = try await engine.detectAndEmbedPhoto(at: jpegURL)
         let pngRes = try await engine.detectAndEmbedPhoto(at: pngURL)
         let webpRes = try await engine.detectAndEmbedPhoto(at: webpURL)
