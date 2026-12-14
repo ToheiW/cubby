@@ -51,7 +51,9 @@ public final class CubbyAppEnvironment {
     public let printersSettingsStore: PrintersSettingsStore
 
     // Root navigation & sheet state
-    public var selectedTab: CubbyTab = .timetable
+    public var selectedTab: CubbyTab = .plan
+    public var selectedPlanSegment: PlanSegment = .timetable
+    public var selectedClassSegment: ClassSegment = .notes
     public var presentedLesson: PresentedLessonTarget?
     public var presentedLessonId: String? {
         get { presentedLesson?.lessonId }
@@ -403,7 +405,8 @@ public final class CubbyAppEnvironment {
             )
             presentedLessonId = nil
             presentedAssetId = nil
-            selectedTab = .timetable
+            selectedTab = .plan
+            selectedPlanSegment = .timetable
             await timetableStore?.selectDate(isoDate)
         }
     }

@@ -285,7 +285,8 @@ struct AudioQuickLookAndCrossTabTests {
 
         // Boot must NOT start NWBrowser before didBecomeActive!
         await env.bootstrapIfNeeded()
-        #expect(env.selectedTab == .timetable)
+        #expect(env.selectedTab == .plan)
+        #expect(env.selectedPlanSegment == .timetable)
         #expect(peerDiscovery.startCount == 0)
 
         // didBecomeActive starts NWBrowser; didEnterBackground stops it.
@@ -382,9 +383,10 @@ struct AudioQuickLookAndCrossTabTests {
         await env.handleGeminiNavigation(.openLesson(lessonId: createdLesson.id))
         #expect(env.presentedLessonId == createdLesson.id)
 
-        // 3. Gemini result card `.openTimetableDay` switches to Timetable tab and loads that exact day!
+        // 3. Gemini result card `.openTimetableDay` switches to Plan -> Timetable and loads that exact day!
         await env.handleGeminiNavigation(.openTimetableDay(isoDate: "2026-04-22"))
-        #expect(env.selectedTab == .timetable)
+        #expect(env.selectedTab == .plan)
+        #expect(env.selectedPlanSegment == .timetable)
         #expect(timetableStore.todayView?.date == "2026-04-22")
 
         // 4. Post-Sync live refresh: simulate MacBook pushing a new Calendar Todo during sync!
