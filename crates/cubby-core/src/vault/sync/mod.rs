@@ -49,8 +49,8 @@ pub use protocol::{
     QR_PAIRING_SCHEMA_VERSION, SYNC_PROTOCOL_VERSION,
 };
 
-/// Authoritative list of all 27 domain tables captured by SQLite sync triggers (`ADR-0015`),
-/// ordered in parent-before-child foreign-key order for downstream sync reconciliation.
+/// Authoritative list of all 52 domain tables captured by SQLite sync triggers (`ADR-0015`,
+/// `ADR-0019`), ordered in parent-before-child foreign-key order for downstream sync reconciliation.
 pub const SYNC_DOMAIN_TABLES: &[&str] = &[
     "themes",
     "tags",
@@ -79,6 +79,32 @@ pub const SYNC_DOMAIN_TABLES: &[&str] = &[
     "timetable_week_asset_prep",
     "calendar_events",
     "calendar_todos",
+    // Classroom Hub (migration 0010)
+    "classes",
+    "students",
+    "semesters",
+    "learning_domains",
+    "class_report_sections",
+    "report_section_domains",
+    "observations",
+    "observation_students",
+    "observation_domains",
+    "unsorted_notes",
+    "monthly_reports",
+    "report_observations",
+    "collation_groups",
+    "collation_group_observations",
+    "collation_observation_overrides",
+    "photo_activities",
+    "activity_rosters",
+    "classroom_photos",
+    "photo_tags",
+    "face_references",
+    "face_rejections",
+    "face_dismissals",
+    "photo_report_selections",
+    "photo_report_done",
+    "photo_report_notices",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

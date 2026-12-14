@@ -1875,3 +1875,486 @@ fn non_canonical_pk_json_coalesces_and_matches_row_clock_cleanly() {
     assert!(clock.deleted);
     assert_eq!(clock.hlc, "ffffffff00000002-0000-peer");
 }
+
+#[test]
+fn classroom_hub_duplicate_learning_domains_canonicalize_and_remap_foreign_keys() {
+    let dir = TempDir::new().expect("temp dir");
+    let mut mac = Vault::create(&dir.path().join("Mac")).expect("mac");
+
+    // Seed shared Class, Report Sections, and Observations before bootstrap.
+    mac.conn
+        .execute_batch(
+            "INSERT INTO classes (id, name, academic_year, coverage_radar_target, archived, created_at, updated_at)
+             VALUES ('cls-1', 'K2 Bears', '2026-27', 3, 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z');
+             INSERT INTO class_report_sections (id, class_id, name, sort_order, created_at, updated_at)
+             VALUES
+                ('sec-mac', 'cls-1', 'Literacy', 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z'),
+                ('sec-ios', 'cls-1', 'Reading', 1, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z');
+             INSERT INTO observations (id, class_id, raw_text, is_quote, is_milestone, starred, context_text, observed_at, created_at, updated_at)
+             VALUES
+                ('obs-mac', 'cls-1', 'Sounded out cat', 0, 0, 0, NULL, '2026-03-02T09:00:00Z', '2026-03-02T09:00:00Z', '2026-03-02T09:00:00Z'),
+                ('obs-ios', 'cls-1', 'Blended sun', 0, 0, 0, NULL, '2026-03-02T09:05:00Z', '2026-03-02T09:05:00Z', '2026-03-02T09:05:00Z'),
+                ('obs-both', 'cls-1', 'Rhymed hat and bat', 0, 0, 0, NULL, '2026-03-02T09:10:00Z', '2026-03-02T09:10:00Z', '2026-03-02T09:10:00Z');",
+        )
+        .expect("seed shared classroom hub rows");
+
+    let (mut ios, _) = bootstrap_ios_from_mac(&mut mac, &dir.path().join("Ios"), dir.path());
+
+    // Offline collision 1: Mac has smaller UUID ("1111...") -> Mac's ID wins ("Phonics" vs "phonics").
+    let mac_phonics_id = "11111111-1111-4111-8111-111111111111";
+    let ios_phonics_id = "99999999-9999-4999-8999-999999999999";
+    // Offline collision 2: iPhone has smaller UUID ("2222...") -> iPhone's ID wins ("Artistry" vs "artistry").
+    let mac_artistry_id = "88888888-8888-4888-8888-888888888888";
+    let ios_artistry_id = "22222222-2222-4222-8222-222222222222";
+
+    mac.conn
+        .execute(
+            "INSERT INTO learning_domains (id, name, color_token, created_at)
+             VALUES (?1, 'Phonics', 'indigo', '2026-03-03T09:00:00Z'),
+                    (?2, 'Artistry', 'pink', '2026-03-03T09:00:00Z')",
+            params![mac_phonics_id, mac_artistry_id],
+        )
+        .expect("mac domains");
+    mac.conn
+        .execute(
+            "INSERT INTO observation_domains (observation_id, domain_id)
+             VALUES ('obs-mac', ?1), ('obs-both', ?1), ('obs-mac', ?2)",
+            params![mac_phonics_id, mac_artistry_id],
+        )
+        .expect("mac obs domains");
+    mac.conn
+        .execute(
+            "INSERT INTO report_section_domains (section_id, domain_id)
+             VALUES ('sec-mac', ?1), ('sec-mac', ?2)",
+            params![mac_phonics_id, mac_artistry_id],
+        )
+        .expect("mac sec domains");
+
+    ios.conn
+        .execute(
+            "INSERT INTO learning_domains (id, name, color_token, created_at)
+             VALUES (?1, 'phonics', 'cyan', '2026-03-03T09:01:00Z'),
+                    (?2, 'artistry', 'amber', '2026-03-03T09:01:00Z')",
+            params![ios_phonics_id, ios_artistry_id],
+        )
+        .expect("ios domains");
+    ios.conn
+        .execute(
+            "INSERT INTO observation_domains (observation_id, domain_id)
+             VALUES ('obs-ios', ?1), ('obs-both', ?1), ('obs-ios', ?2)",
+            params![ios_phonics_id, ios_artistry_id],
+        )
+        .expect("ios obs domains");
+    ios.conn
+        .execute(
+            "INSERT INTO report_section_domains (section_id, domain_id)
+             VALUES ('sec-ios', ?1), ('sec-ios', ?2)",
+            params![ios_phonics_id, ios_artistry_id],
+        )
+        .expect("ios sec domains");
+
+    let stats = sync_pair(&mut mac, &mut ios);
+    assert!(
+        stats.mac_apply.unique_names_remapped >= 2 && stats.ios_apply.unique_names_remapped >= 2,
+        "expected both devices to canonicalize colliding learning_domains: mac={:?} ios={:?}",
+        stats.mac_apply,
+        stats.ios_apply
+    );
+
+    // Follow-up sync must be a strict zero-echo no-op.
+    let quiet = sync_pair(&mut mac, &mut ios);
+    assert_eq!(quiet.mac_ops_sent, 0);
+    assert_eq!(quiet.ios_ops_sent, 0);
+
+    for (label, vault) in [("mac", &mac), ("ios", &ios)] {
+        let phonics_ids: Vec<String> = vault
+            .conn
+            .prepare("SELECT id FROM learning_domains WHERE LOWER(name) = 'phonics'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            phonics_ids,
+            vec![mac_phonics_id.to_string()],
+            "{label} phonics canonical id"
+        );
+
+        let artistry_ids: Vec<String> = vault
+            .conn
+            .prepare("SELECT id FROM learning_domains WHERE LOWER(name) = 'artistry'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            artistry_ids,
+            vec![ios_artistry_id.to_string()],
+            "{label} artistry canonical id"
+        );
+
+        // All 3 observations linked to phonics on either device must point to mac_phonics_id.
+        let phonics_obs: Vec<String> = vault
+            .conn
+            .prepare("SELECT observation_id FROM observation_domains WHERE domain_id = ?1 ORDER BY observation_id")
+            .unwrap()
+            .query_map(params![mac_phonics_id], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            phonics_obs,
+            vec!["obs-both", "obs-ios", "obs-mac"],
+            "{label} remapped observation_domains for phonics"
+        );
+
+        // Both report sections linked to phonics must point to mac_phonics_id.
+        let phonics_secs: Vec<String> = vault
+            .conn
+            .prepare("SELECT section_id FROM report_section_domains WHERE domain_id = ?1 ORDER BY section_id")
+            .unwrap()
+            .query_map(params![mac_phonics_id], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            phonics_secs,
+            vec!["sec-ios", "sec-mac"],
+            "{label} remapped report_section_domains for phonics"
+        );
+
+        // Both observations & report sections linked to artistry must point to ios_artistry_id.
+        let artistry_obs: Vec<String> = vault
+            .conn
+            .prepare("SELECT observation_id FROM observation_domains WHERE domain_id = ?1 ORDER BY observation_id")
+            .unwrap()
+            .query_map(params![ios_artistry_id], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            artistry_obs,
+            vec!["obs-ios", "obs-mac"],
+            "{label} remapped observation_domains for artistry"
+        );
+
+        let artistry_secs: Vec<String> = vault
+            .conn
+            .prepare("SELECT section_id FROM report_section_domains WHERE domain_id = ?1 ORDER BY section_id")
+            .unwrap()
+            .query_map(params![ios_artistry_id], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            artistry_secs,
+            vec!["sec-ios", "sec-mac"],
+            "{label} remapped report_section_domains for artistry"
+        );
+    }
+}
+
+#[test]
+fn classroom_hub_concurrent_edits_and_markdown_note_merges_converge_identically() {
+    let dir = TempDir::new().expect("temp dir");
+    let mut mac = Vault::create(&dir.path().join("Mac")).expect("mac");
+
+    mac.conn
+        .execute_batch(
+            "INSERT INTO classes (id, name, academic_year, coverage_radar_target, archived, created_at, updated_at)
+             VALUES ('cls-1', 'K2 Bears', '2026-27', 3, 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z');
+             INSERT INTO students (id, class_id, full_name, short_name, aliases_json, pronouns, avatar_color, avatar_relative_path, avatar_sha256, active, face_consent, created_at, updated_at)
+             VALUES ('stu-1', 'cls-1', 'Maya Lin', 'Maya', '[]', 'she/her', 'coral', NULL, NULL, 1, 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z');
+             INSERT INTO semesters (id, name, start_date, end_date, archived, created_at, updated_at)
+             VALUES ('sem-1', '2026-27 Fall', '2026-09-01', '2027-01-31', 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z');
+             INSERT INTO observations (id, class_id, raw_text, is_quote, is_milestone, starred, context_text, observed_at, created_at, updated_at)
+             VALUES ('obs-1', 'cls-1', 'Initial observation', 0, 0, 0, NULL, '2026-03-02T09:00:00Z', '2026-03-02T09:00:00Z', '2026-03-02T09:00:00Z');
+             INSERT INTO unsorted_notes (id, class_id, raw_text, source, captured_at, created_at, updated_at)
+             VALUES ('un-1', 'cls-1', 'Initial unsorted note', 'quick_capture', '2026-03-02T09:00:00Z', '2026-03-02T09:00:00Z', '2026-03-02T09:00:00Z');
+             INSERT INTO monthly_reports (id, class_id, student_id, period_start, period_end, period_label, status, draft_text, teacher_edited, created_at, updated_at)
+             VALUES ('mr-1', 'cls-1', 'stu-1', '2026-03-01', '2026-03-31', 'March', 'draft', 'Initial draft', 0, '2026-03-02T09:00:00Z', '2026-03-02T09:00:00Z');
+             INSERT INTO collation_groups (id, monthly_report_id, student_id, group_type, summary_text, teacher_edited, created_at, updated_at)
+             VALUES ('cg-1', 'mr-1', 'stu-1', 'progression', 'Initial summary', 0, '2026-03-02T09:00:00Z', '2026-03-02T09:00:00Z');
+             INSERT INTO photo_activities (id, class_id, semester_id, name, description, cover_relative_path, cover_sha256, activity_date, category, created_at, updated_at)
+             VALUES ('pa-1', 'cls-1', 'sem-1', 'Clay Sculpting', NULL, NULL, NULL, '2026-03-05', 'art', '2026-03-02T09:00:00Z', '2026-03-02T09:00:00Z');
+             INSERT INTO activity_rosters (activity_id, student_id, photo_count)
+             VALUES ('pa-1', 'stu-1', 0);",
+        )
+        .expect("seed baseline");
+
+    let (mut ios, _) = bootstrap_ios_from_mac(&mut mac, &dir.path().join("Ios"), dir.path());
+
+    // Offline concurrent edits on Mac (earlier wall time) and iPhone (later wall time) across all
+    // 4 note_columns plus scalar fields (`students.face_consent`, `activity_rosters.photo_count`).
+    mac.conn
+        .execute_batch(
+            "UPDATE observations SET raw_text = 'MacBook observed Maya counting to 20', updated_at = '2026-03-03T09:00:00Z' WHERE id = 'obs-1';
+             UPDATE unsorted_notes SET raw_text = 'MacBook quick note: shared blocks', updated_at = '2026-03-03T09:00:00Z' WHERE id = 'un-1';
+             UPDATE monthly_reports SET draft_text = 'MacBook paragraph on phonics growth', updated_at = '2026-03-03T09:00:00Z' WHERE id = 'mr-1';
+             UPDATE collation_groups SET summary_text = 'MacBook progression summary', updated_at = '2026-03-03T09:00:00Z' WHERE id = 'cg-1';
+             UPDATE students SET face_consent = 1, updated_at = '2026-03-03T09:00:00Z' WHERE id = 'stu-1';
+             UPDATE activity_rosters SET photo_count = 2 WHERE activity_id = 'pa-1' AND student_id = 'stu-1';",
+        )
+        .expect("mac concurrent edits");
+
+    // Advance iOS HLC slightly ahead so iOS wins scalar LWW deterministically while note_columns merge.
+    let mac_hlc = crate::vault::sync::HlcTimestamp::parse(&mac.sync_meta().unwrap().last_hlc).unwrap();
+    let ahead_ios = crate::vault::sync::HlcTimestamp::new(
+        mac_hlc.wall_ms + 5_000,
+        0,
+        &ios.sync_meta().unwrap().device_id,
+    )
+    .unwrap();
+    ios.conn
+        .execute(
+            "UPDATE sync_meta SET last_hlc = ?1 WHERE id = 1",
+            params![ahead_ios.to_string()],
+        )
+        .expect("advance ios hlc");
+
+    ios.conn
+        .execute_batch(
+            "UPDATE observations SET raw_text = 'iPhone observed Maya helping Leo tidy up', updated_at = '2026-03-03T09:05:00Z' WHERE id = 'obs-1';
+             UPDATE unsorted_notes SET raw_text = 'iPhone quick note: asked about frogs', updated_at = '2026-03-03T09:05:00Z' WHERE id = 'un-1';
+             UPDATE monthly_reports SET status = 'done', draft_text = 'iPhone paragraph on social confidence', updated_at = '2026-03-03T09:05:00Z' WHERE id = 'mr-1';
+             UPDATE collation_groups SET summary_text = 'iPhone progression summary', updated_at = '2026-03-03T09:05:00Z' WHERE id = 'cg-1';
+             UPDATE activity_rosters SET photo_count = 4 WHERE activity_id = 'pa-1' AND student_id = 'stu-1';",
+        )
+        .expect("ios concurrent edits");
+
+    let stats = sync_pair(&mut mac, &mut ios);
+    assert!(
+        stats.mac_apply.note_conflicts_merged == 4 && stats.ios_apply.note_conflicts_merged == 4,
+        "expected all 4 Classroom Hub note_columns to conflict-merge on both peers: mac={:?} ios={:?}",
+        stats.mac_apply,
+        stats.ios_apply
+    );
+
+    // Follow-up sync must be a strict zero-echo no-op.
+    let quiet = sync_pair(&mut mac, &mut ios);
+    assert_eq!(quiet.mac_ops_sent, 0);
+    assert_eq!(quiet.ios_ops_sent, 0);
+
+    for (table, col, id, mac_snippet, ios_snippet) in [
+        (
+            "observations",
+            "raw_text",
+            "obs-1",
+            "MacBook observed Maya counting to 20",
+            "iPhone observed Maya helping Leo tidy up",
+        ),
+        (
+            "unsorted_notes",
+            "raw_text",
+            "un-1",
+            "MacBook quick note: shared blocks",
+            "iPhone quick note: asked about frogs",
+        ),
+        (
+            "monthly_reports",
+            "draft_text",
+            "mr-1",
+            "MacBook paragraph on phonics growth",
+            "iPhone paragraph on social confidence",
+        ),
+        (
+            "collation_groups",
+            "summary_text",
+            "cg-1",
+            "MacBook progression summary",
+            "iPhone progression summary",
+        ),
+    ] {
+        let sql = format!("SELECT {col} FROM {table} WHERE id = ?1");
+        let mac_val: String = mac.conn.query_row(&sql, params![id], |r| r.get(0)).unwrap();
+        let ios_val: String = ios.conn.query_row(&sql, params![id], |r| r.get(0)).unwrap();
+        assert_eq!(
+            mac_val, ios_val,
+            "{table}.{col} must converge byte-for-byte across devices"
+        );
+        assert!(
+            mac_val.contains(mac_snippet) && mac_val.contains(ios_snippet),
+            "{table}.{col} must preserve both edits; got: {mac_val}"
+        );
+        assert!(
+            mac_val.contains("--- Sync Conflict (MacBook,"),
+            "{table}.{col} must contain conflict header; got: {mac_val}"
+        );
+    }
+
+    // Verify scalar LWW convergence (`photo_count = 4`, `status = 'done'`, `face_consent = 1`).
+    for vault in [&mac, &ios] {
+        let photo_count: i64 = vault
+            .conn
+            .query_row(
+                "SELECT photo_count FROM activity_rosters WHERE activity_id = 'pa-1' AND student_id = 'stu-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(photo_count, 4);
+
+        let status: String = vault
+            .conn
+            .query_row(
+                "SELECT status FROM monthly_reports WHERE id = 'mr-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "done");
+
+        let consent: i64 = vault
+            .conn
+            .query_row(
+                "SELECT face_consent FROM students WHERE id = 'stu-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(consent, 1);
+    }
+}
+
+#[test]
+fn classroom_hub_cascade_and_set_null_deletes_and_dangling_fk_scrub_converge_cleanly() {
+    let dir = TempDir::new().expect("temp dir");
+    let mut mac = Vault::create(&dir.path().join("Mac")).expect("mac");
+
+    mac.conn
+        .execute_batch(
+            "INSERT INTO classes (id, name, academic_year, coverage_radar_target, archived, created_at, updated_at)
+             VALUES ('cls-1', 'K2 Bears', '2026-27', 3, 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z');
+             INSERT INTO students (id, class_id, full_name, short_name, aliases_json, pronouns, avatar_color, avatar_relative_path, avatar_sha256, active, face_consent, created_at, updated_at)
+             VALUES
+                ('stu-keep', 'cls-1', 'Maya Lin', 'Maya', '[]', NULL, 'coral', NULL, NULL, 1, 1, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z'),
+                ('stu-del', 'cls-1', 'Leo Park', 'Leo', '[]', NULL, 'blue', NULL, NULL, 1, 1, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z');
+             INSERT INTO semesters (id, name, start_date, end_date, archived, created_at, updated_at)
+             VALUES ('sem-1', '2026-27 Fall', '2026-09-01', '2027-01-31', 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z');
+             INSERT INTO photo_activities (id, class_id, semester_id, name, description, cover_relative_path, cover_sha256, activity_date, category, created_at, updated_at)
+             VALUES ('pa-del', 'cls-1', 'sem-1', 'Field Trip', NULL, NULL, NULL, '2026-03-10', 'ib', '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z');
+             INSERT INTO activity_rosters (activity_id, student_id, photo_count)
+             VALUES ('pa-del', 'stu-keep', 1), ('pa-del', 'stu-del', 2);
+             INSERT INTO classroom_photos (id, activity_id, relative_path, content_sha256, size_bytes, original_filename, captured_at, created_at, updated_at)
+             VALUES ('cp-1', 'pa-del', 'classroom_photos/photos/cp-1/a.jpg', '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 500, 'a.jpg', NULL, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z');
+             INSERT INTO photo_tags (photo_id, student_id, source, face_box_x, face_box_y, face_box_w, face_box_h, created_at, updated_at)
+             VALUES ('cp-1', 'stu-del', 'manual', NULL, NULL, NULL, NULL, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z');
+             INSERT INTO photo_report_selections (student_id, photo_id, created_at)
+             VALUES ('stu-del', 'cp-1', '2026-03-01T00:00:00Z');
+             INSERT INTO photo_report_done (student_id, semester_id, signed_off_at)
+             VALUES ('stu-del', 'sem-1', '2026-03-01T00:00:00Z');",
+        )
+        .expect("seed baseline");
+
+    let (mut ios, _) = bootstrap_ios_from_mac(&mut mac, &dir.path().join("Ios"), dir.path());
+
+    // Offline on iPhone (earlier HLC): add a new photo under `pa-del` AND a face rejection for `stu-del`.
+    ios.conn
+        .execute_batch(
+            "INSERT INTO classroom_photos (id, activity_id, relative_path, content_sha256, size_bytes, original_filename, captured_at, created_at, updated_at)
+             VALUES ('cp-ios', 'pa-del', 'classroom_photos/photos/cp-ios/b.jpg', 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789', 700, 'b.jpg', NULL, '2026-03-02T09:00:00Z', '2026-03-02T09:00:00Z');
+             INSERT INTO face_rejections (id, photo_id, student_id, box_x, box_y, box_w, box_h, created_at)
+             VALUES ('fj-orphan', 'cp-ios', 'stu-del', 0.1, 0.1, 0.2, 0.2, '2026-03-02T09:00:00Z');",
+        )
+        .expect("ios offline writes");
+
+    // Advance Mac HLC strictly ahead so Mac's deletes win delete-vs-edit and orphan FK guard drops `fj-orphan`.
+    let ios_hlc = crate::vault::sync::HlcTimestamp::parse(&ios.sync_meta().unwrap().last_hlc).unwrap();
+    let ahead_mac = crate::vault::sync::HlcTimestamp::new(
+        ios_hlc.wall_ms + 5_000,
+        0,
+        &mac.sync_meta().unwrap().device_id,
+    )
+    .unwrap();
+    mac.conn
+        .execute(
+            "UPDATE sync_meta SET last_hlc = ?1 WHERE id = 1",
+            params![ahead_mac.to_string()],
+        )
+        .expect("advance mac hlc");
+
+    // Offline on Mac: delete `pa-del` (ON DELETE SET NULL on classroom_photos, CASCADE on activity_rosters)
+    // and delete `stu-del` (CASCADE on photo_tags, photo_report_selections, photo_report_done).
+    mac.conn
+        .execute_batch(
+            "DELETE FROM photo_activities WHERE id = 'pa-del';
+             DELETE FROM students WHERE id = 'stu-del';",
+        )
+        .expect("mac deletes");
+
+    sync_pair(&mut mac, &mut ios);
+
+    for (label, vault) in [("mac", &mac), ("ios", &ios)] {
+        // Both `cp-1` and `cp-ios` survive as Unassigned (`activity_id IS NULL`)!
+        let photos: Vec<(String, Option<String>)> = vault
+            .conn
+            .prepare("SELECT id, activity_id FROM classroom_photos ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            photos,
+            vec![
+                ("cp-1".to_string(), None),
+                ("cp-ios".to_string(), None),
+            ],
+            "{label} classroom_photos must survive as unassigned after activity delete"
+        );
+
+        // `stu-del` and all its cascaded children + orphan `fj-orphan` must be absent.
+        let count_for = |table: &str, where_clause: &str| -> i64 {
+            vault
+                .conn
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE {where_clause}"),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(count_for("students", "id = 'stu-del'"), 0, "{label} stu-del");
+        assert_eq!(count_for("activity_rosters", "activity_id = 'pa-del'"), 0, "{label} rosters");
+        assert_eq!(count_for("photo_tags", "student_id = 'stu-del'"), 0, "{label} photo_tags");
+        assert_eq!(count_for("face_rejections", "id = 'fj-orphan'"), 0, "{label} orphan rejection");
+        assert_eq!(count_for("photo_report_selections", "student_id = 'stu-del'"), 0, "{label} selections");
+        assert_eq!(count_for("photo_report_done", "student_id = 'stu-del'"), 0, "{label} done");
+    }
+
+    // Also verify `scrub_dangling_foreign_keys` nullifies an incoming `classroom_photos.activity_id`
+    // pointing to an unknown/missing `photo_activities` row without failing `PRAGMA foreign_key_check`.
+    let dangling_op = crate::vault::sync::SyncOutboxEntry {
+        seq: 9999,
+        table_name: "classroom_photos".to_string(),
+        pk_json: r#"{"id":"cp-dangling"}"#.to_string(),
+        op: "insert".to_string(),
+        row_json: Some(
+            r#"{"id":"cp-dangling","activity_id":"pa-never-existed","relative_path":"classroom_photos/photos/cp-dangling/c.jpg","content_sha256":"1111111111111111111111111111111111111111111111111111111111111111","size_bytes":123,"original_filename":"c.jpg","captured_at":null,"created_at":"2026-03-03T00:00:00Z","updated_at":"2026-03-03T00:00:00Z"}"#
+                .to_string(),
+        ),
+        hlc: "ffffffff00000010-0000-peer".to_string(),
+    };
+    mac.apply_remote_ops(
+        &RemoteApplyContext {
+            peer_device_id: "peer".to_string(),
+            peer_device_name: "iPhone".to_string(),
+            local_device_name: "MacBook".to_string(),
+            local_pushed_seq_watermark: Some(0),
+        },
+        &[dangling_op],
+    )
+    .expect("dangling classroom_photos.activity_id must scrub to NULL cleanly");
+    let scrubbed_activity: Option<String> = mac
+        .conn
+        .query_row(
+            "SELECT activity_id FROM classroom_photos WHERE id = 'cp-dangling'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(scrubbed_activity, None);
+    assert_foreign_keys_clean(&mac);
+}
