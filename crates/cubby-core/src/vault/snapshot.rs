@@ -85,6 +85,7 @@ pub struct VaultSnapshot {
     pub timetable: Option<TimetableSnapshot>,
     pub calendar_events: Vec<CalendarEvent>,
     pub calendar_todos: Vec<CalendarTodo>,
+    pub classroom_unsorted_notes_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -231,6 +232,7 @@ impl Vault {
 
         let calendar_events = self.list_calendar_events()?;
         let calendar_todos = self.list_calendar_todos()?;
+        let classroom_unsorted_notes_count = self.count_active_classroom_unsorted_notes()?;
 
         tx.commit()?;
 
@@ -257,6 +259,7 @@ impl Vault {
             timetable,
             calendar_events,
             calendar_todos,
+            classroom_unsorted_notes_count,
         })
     }
 

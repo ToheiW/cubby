@@ -26,6 +26,7 @@
   import AssetsCanvas from './AssetsCanvas.svelte';
   import BundleDrawer from './BundleDrawer.svelte';
   import CalendarWorkspace from './CalendarWorkspace.svelte';
+  import ClassroomWorkspace from './ClassroomWorkspace.svelte';
   import CommandPaletteModal from './CommandPaletteModal.svelte';
   import ImportFeedbackToasts from './ImportFeedbackToasts.svelte';
   import InboxWorkspace from './InboxWorkspace.svelte';
@@ -104,6 +105,9 @@
   );
   const isCalendarView = $derived(
     !lessonEditor.activeLesson && vaultStore.navSelection.kind === 'calendar'
+  );
+  const isClassroomView = $derived(
+    !lessonEditor.activeLesson && vaultStore.navSelection.kind === 'classroom'
   );
 
   let themeModalMode = $state<'create' | 'edit' | null>(null);
@@ -286,6 +290,10 @@
         <main class="flex min-h-0 min-w-0 flex-1 overflow-hidden">
           <CalendarWorkspace />
         </main>
+      {:else if isClassroomView}
+        <main class="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+          <ClassroomWorkspace />
+        </main>
       {:else}
         <main class="@container min-w-0 flex-1 overflow-y-auto p-6">
           {#if lessonEditor.activeLesson}
@@ -298,7 +306,7 @@
         </main>
       {/if}
 
-      {#if bundle.drawerOpen && vaultStore.navSelection.kind !== 'timetable' && vaultStore.navSelection.kind !== 'calendar'}
+      {#if bundle.drawerOpen && vaultStore.navSelection.kind !== 'timetable' && vaultStore.navSelection.kind !== 'calendar' && vaultStore.navSelection.kind !== 'classroom'}
         <BundleDrawer />
       {/if}
     </div>

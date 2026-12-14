@@ -10,6 +10,84 @@ use crate::vault::{Vault, VaultError};
 
 pub const DEFAULT_LEARNING_DOMAIN_COLOR: &str = "slate";
 
+pub(crate) const STARTER_DOMAIN_SELF_HELP_ID: &str = "5f537db0-0c29-5563-8456-6cda29b3ed8a";
+pub(crate) const STARTER_DOMAIN_SOCIAL_ID: &str = "5805aa54-5897-5ae9-8eb3-113501d1e441";
+pub(crate) const STARTER_DOMAIN_INQUIRY_ID: &str = "3753e9ee-a2a0-5690-bfdc-e5e00c0d731a";
+pub(crate) const STARTER_DOMAIN_LANGUAGE_ID: &str = "a9862a85-2085-585c-9df7-d4165a7f718d";
+pub(crate) const STARTER_DOMAIN_MOTOR_ID: &str = "42125dc2-8947-5a05-ad23-a18a4bfec547";
+pub(crate) const STARTER_DOMAIN_NUMERACY_ID: &str = "763eda1b-1f76-59d8-a136-92abe6c7d7e8";
+
+const STARTER_REPORT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
+    ("Overview", &[]),
+    (
+        "Social & Self-Help",
+        &[
+            (STARTER_DOMAIN_SOCIAL_ID, "Social"),
+            (STARTER_DOMAIN_SELF_HELP_ID, "Self-Help"),
+        ],
+    ),
+    ("Motor Skills", &[(STARTER_DOMAIN_MOTOR_ID, "Motor")]),
+    (
+        "Language & Inquiry",
+        &[
+            (STARTER_DOMAIN_LANGUAGE_ID, "Language"),
+            (STARTER_DOMAIN_INQUIRY_ID, "Inquiry"),
+            (STARTER_DOMAIN_NUMERACY_ID, "Numeracy"),
+        ],
+    ),
+];
+
+fn resolve_starter_domain_id(
+    conn: &rusqlite::Connection,
+    canonical_id: &str,
+    fallback_name: &str,
+) -> Result<Option<String>, VaultError> {
+    if let Some(id) = conn
+        .query_row(
+            "SELECT id FROM learning_domains WHERE id = ?1",
+            params![canonical_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+    {
+        return Ok(Some(id));
+    }
+    conn.query_row(
+        "SELECT id FROM learning_domains WHERE LOWER(TRIM(name)) = LOWER(?1) LIMIT 1",
+        params![fallback_name],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()
+    .map_err(VaultError::from)
+}
+
+pub(crate) fn seed_starter_report_sections_in_tx(
+    conn: &rusqlite::Connection,
+    class_id: &str,
+    now: &str,
+) -> Result<(), VaultError> {
+    for (idx, (section_name, domain_specs)) in STARTER_REPORT_SECTIONS.iter().enumerate() {
+        let section_id = Uuid::new_v4().to_string();
+        conn.execute(
+            "INSERT INTO class_report_sections (id, class_id, name, sort_order, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![section_id, class_id, section_name, idx as i64, now, now],
+        )?;
+        let mut seen_domains = HashSet::new();
+        for (canonical_id, fallback_name) in *domain_specs {
+            if let Some(domain_id) = resolve_starter_domain_id(conn, canonical_id, fallback_name)? {
+                if seen_domains.insert(domain_id.clone()) {
+                    conn.execute(
+                        "INSERT INTO report_section_domains (section_id, domain_id) VALUES (?1, ?2)",
+                        params![section_id, domain_id],
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]

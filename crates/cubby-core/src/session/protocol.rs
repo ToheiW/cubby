@@ -3,24 +3,28 @@ use serde::{Deserialize, Serialize};
 use crate::vault::{
     AddTimetableSlotItemInput, AddTimetableUnscheduledItemInput, AddToInboxInput, Asset,
     AssetGroup, BulkUpdateAssetMetadataInput, BundleExportResult, CalendarEvent,
-    CalendarRangeFilter, CalendarTodo, CommandPaletteSearchInput, CommandPaletteSearchResult,
-    CreateAssetGroupInput, CreateCalendarEventInput,
-    CreateCalendarTodoInput, CreateLessonFromAssetsInput, CreateLessonInput,
-    CreatePrintProfileInput, CreateTextAssetInput, CreateThemeInput, DeleteCalendarEventInput,
-    FileInboxItemsInput, FileInboxItemsResult, HideTimetableWeekRowInput, ImportAssetsResult,
-    ImportFileAssetsInput, InboxIntakeResult, LessonDetail, LessonSummary, ListAssetsInput,
-    ListCalendarTodosFilter, ListLessonsInput, MarkWeekAssetsPrintedInput, MoveTimetableItemInput,
-    PrintProfile, PropItem, ReorderCalendarTodosInput, ReorderTimetableWeekRowsInput,
+    CalendarRangeFilter, CalendarTodo, Class, ClassroomWorkspace, ClassroomWorkspaceInput,
+    CommandPaletteSearchInput, CommandPaletteSearchResult, CreateAssetGroupInput,
+    CreateCalendarEventInput, CreateCalendarTodoInput, CreateClassInput,
+    CreateClassWithStudentsInput, CreateClassWithStudentsResult, CreateLearningDomainInput,
+    CreateLessonFromAssetsInput, CreateLessonInput, CreatePrintProfileInput,
+    CreateReportSectionInput, CreateStudentInput, CreateTextAssetInput, CreateThemeInput,
+    DeleteCalendarEventInput, FileInboxItemsInput, FileInboxItemsResult,
+    HideTimetableWeekRowInput, ImportAssetsResult, ImportFileAssetsInput, InboxIntakeResult,
+    LearningDomain, LessonDetail, LessonSummary, ListAssetsInput, ListCalendarTodosFilter,
+    ListLessonsInput, MarkWeekAssetsPrintedInput, MoveTimetableItemInput, PrintProfile, PropItem,
+    ReorderCalendarTodosInput, ReorderTimetableWeekRowsInput, ReportSection,
     ResolvePrintBatchInput, ResolvedVaultPrintBatch, RestoreTimetableWeekRowInput,
     SaveScheduleTemplateInput, ScheduleTemplate, SetCalendarTodoCompletedInput,
     SetTimetableDayOffInput, SetTimetableWeekNoteInput, SetWeekAssetPrepStepInput,
-    SetWeekAssetPrepStepsBatchInput, Theme, TimetableLibraryInput, TimetableLibraryResult,
-    TimetableWeek, TimetableWeekPrepChecklist, ToggleTimetableExtraDayInput,
-    ToggleWeekAssetPrepStepInput, UpdateAssetGroupInput, UpdateAssetInput,
-    UpdateAssetPrepConfigInput, UpdateAssetPrintSettingsInput, UpdateCalendarEventInput,
-    UpdateCalendarTodoInput, UpdateLessonInput, UpdatePrintProfileInput, UpdateThemeInput,
-    UpdateTimetableSlotInput, UpdateWeekAssetPrepStepsInput, UpsertTimetableWeekRowInput,
-    VaultInfo,
+    SetWeekAssetPrepStepsBatchInput, Student, StudentInspectorDetail, Theme,
+    TimetableLibraryInput, TimetableLibraryResult, TimetableWeek, TimetableWeekPrepChecklist,
+    ToggleTimetableExtraDayInput, ToggleWeekAssetPrepStepInput, UpdateAssetGroupInput,
+    UpdateAssetInput, UpdateAssetPrepConfigInput, UpdateAssetPrintSettingsInput,
+    UpdateCalendarEventInput, UpdateCalendarTodoInput, UpdateClassInput,
+    UpdateLearningDomainInput, UpdateLessonInput, UpdatePrintProfileInput,
+    UpdateReportSectionInput, UpdateStudentInput, UpdateThemeInput, UpdateTimetableSlotInput,
+    UpdateWeekAssetPrepStepsInput, UpsertTimetableWeekRowInput, VaultInfo,
 };
 pub use crate::vault::{
     AssetPickerInput, AssetPickerResult, VaultSnapshot, VaultSnapshotInput,
@@ -172,6 +176,19 @@ pub enum VaultQuery {
         #[cfg_attr(feature = "specta", specta(optional))]
         input: CommandPaletteSearchInput,
     },
+    #[serde(rename_all = "camelCase")]
+    GetClassroomWorkspace {
+        #[serde(default)]
+        #[cfg_attr(feature = "specta", specta(optional))]
+        input: ClassroomWorkspaceInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetStudentInspectorDetail {
+        student_id: String,
+        #[serde(default)]
+        #[cfg_attr(feature = "specta", specta(optional))]
+        as_of_date: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -229,6 +246,14 @@ pub enum VaultQueryReply {
     #[serde(rename_all = "camelCase")]
     SearchCommandPalette {
         data: CommandPaletteSearchResult,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetClassroomWorkspace {
+        data: ClassroomWorkspace,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetStudentInspectorDetail {
+        data: StudentInspectorDetail,
     },
 }
 
@@ -604,6 +629,89 @@ pub enum VaultMutation {
         id: String,
     },
     ClearCompletedCalendarTodos,
+
+    // Classroom — Classes, Students, Learning Domains & Report Sections (19)
+    #[serde(rename_all = "camelCase")]
+    CreateClass {
+        input: CreateClassInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    CreateClassWithStudents {
+        input: CreateClassWithStudentsInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateClass {
+        input: UpdateClassInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetClassArchived {
+        class_id: String,
+        archived: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteClass {
+        class_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    CreateStudent {
+        input: CreateStudentInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateStudent {
+        input: UpdateStudentInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetStudentActive {
+        student_id: String,
+        active: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetStudentAvatarFromFile {
+        student_id: String,
+        source_path: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ClearStudentAvatar {
+        student_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteStudent {
+        student_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    CreateLearningDomain {
+        input: CreateLearningDomainInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateLearningDomain {
+        input: UpdateLearningDomainInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteLearningDomain {
+        domain_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    CreateReportSection {
+        input: CreateReportSectionInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateReportSection {
+        input: UpdateReportSectionInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetReportSectionDomains {
+        section_id: String,
+        domain_ids: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReorderReportSections {
+        class_id: String,
+        ordered_section_ids: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteReportSection {
+        section_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -952,5 +1060,83 @@ pub enum VaultMutationReply {
     #[serde(rename_all = "camelCase")]
     ClearCompletedCalendarTodos {
         data: usize,
+    },
+
+    // Classroom — Classes, Students, Learning Domains & Report Sections (19)
+    #[serde(rename_all = "camelCase")]
+    CreateClass {
+        data: Class,
+    },
+    #[serde(rename_all = "camelCase")]
+    CreateClassWithStudents {
+        data: CreateClassWithStudentsResult,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateClass {
+        data: Class,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetClassArchived {
+        data: Class,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteClass {
+        data: (),
+    },
+    #[serde(rename_all = "camelCase")]
+    CreateStudent {
+        data: Student,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateStudent {
+        data: Student,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetStudentActive {
+        data: Student,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetStudentAvatarFromFile {
+        data: Student,
+    },
+    #[serde(rename_all = "camelCase")]
+    ClearStudentAvatar {
+        data: Student,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteStudent {
+        data: (),
+    },
+    #[serde(rename_all = "camelCase")]
+    CreateLearningDomain {
+        data: LearningDomain,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateLearningDomain {
+        data: LearningDomain,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteLearningDomain {
+        data: (),
+    },
+    #[serde(rename_all = "camelCase")]
+    CreateReportSection {
+        data: ReportSection,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateReportSection {
+        data: ReportSection,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetReportSectionDomains {
+        data: ReportSection,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReorderReportSections {
+        data: Vec<ReportSection>,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteReportSection {
+        data: (),
     },
 }

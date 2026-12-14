@@ -7,6 +7,7 @@ import { AssetInspector } from '$lib/store/assetInspector.svelte';
 import { AssetSelection } from '$lib/store/assetSelection.svelte';
 import { BundleQueue } from '$lib/store/bundleQueue.svelte';
 import { CalendarStore } from '$lib/store/calendar.svelte';
+import { ClassroomStore } from '$lib/store/classroom.svelte';
 import { InboxStore } from '$lib/store/inbox.svelte';
 import { LessonEditor } from '$lib/store/lessonEditor.svelte';
 import { Sharing } from '$lib/store/sharing.svelte';
@@ -78,6 +79,7 @@ export class VaultStore {
   readonly inspector: AssetInspector;
   readonly timetable: TimetableStore;
   readonly calendar: CalendarStore;
+  readonly classroom: ClassroomStore;
 
   private _vaultGeneration = $state(0);
   private syncSeq = 0;
@@ -202,6 +204,14 @@ export class VaultStore {
         await this.timetable.goToWeek(isoDate);
       },
     });
+    this.classroom = new ClassroomStore({
+      vault: this.vault,
+      shell: this.shell,
+      getVaultPath: () => this.activeVault?.path ?? null,
+      getVaultGeneration: () => this.vaultGeneration,
+      isClassroomNavActive: () => this.navSelection.kind === 'classroom',
+      syncSnapshot: () => this.safeSyncSnapshot(),
+    });
   }
 
   async openCalendarForEvent(eventId: string): Promise<void> {
@@ -299,6 +309,7 @@ export class VaultStore {
 
       this.timetable.applySnapshot(snapshot.timetable, options);
       this.calendar.applySnapshot(snapshot.calendarEvents, snapshot.calendarTodos, options);
+      this.classroom.applyVaultSnapshot(snapshot.classroomUnsortedNotesCount, options);
     } catch (err) {
       if (generation !== this.vaultGeneration || seq !== this.syncSeq) {
         return;
@@ -408,6 +419,7 @@ export class VaultStore {
     this.bundle.reset();
     this.timetable.reset();
     this.calendar.reset();
+    this.classroom.reset();
   }
 
   async initialize(): Promise<void> {

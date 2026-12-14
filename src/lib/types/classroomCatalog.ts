@@ -1,0 +1,167 @@
+export interface ClassroomColorOption {
+  id: string;
+  label: string;
+  swatchClass: string;
+  avatarBgClass: string;
+  avatarTextClass: string;
+  badgeBgClass: string;
+  badgeTextClass: string;
+}
+
+export const CLASSROOM_COLORS: readonly ClassroomColorOption[] = [
+  {
+    id: 'blue',
+    label: 'Blue',
+    swatchClass: 'bg-blue-500',
+    avatarBgClass: 'bg-blue-100',
+    avatarTextClass: 'text-blue-700',
+    badgeBgClass: 'bg-blue-500/15',
+    badgeTextClass: 'text-blue-700',
+  },
+  {
+    id: 'teal',
+    label: 'Teal',
+    swatchClass: 'bg-teal-500',
+    avatarBgClass: 'bg-teal-100',
+    avatarTextClass: 'text-teal-700',
+    badgeBgClass: 'bg-teal-500/15',
+    badgeTextClass: 'text-teal-700',
+  },
+  {
+    id: 'amber',
+    label: 'Amber',
+    swatchClass: 'bg-amber-500',
+    avatarBgClass: 'bg-amber-100',
+    avatarTextClass: 'text-amber-800',
+    badgeBgClass: 'bg-amber-500/15',
+    badgeTextClass: 'text-amber-800',
+  },
+  {
+    id: 'violet',
+    label: 'Violet',
+    swatchClass: 'bg-violet-500',
+    avatarBgClass: 'bg-violet-100',
+    avatarTextClass: 'text-violet-700',
+    badgeBgClass: 'bg-violet-500/15',
+    badgeTextClass: 'text-violet-700',
+  },
+  {
+    id: 'emerald',
+    label: 'Emerald',
+    swatchClass: 'bg-emerald-500',
+    avatarBgClass: 'bg-emerald-100',
+    avatarTextClass: 'text-emerald-700',
+    badgeBgClass: 'bg-emerald-500/15',
+    badgeTextClass: 'text-emerald-700',
+  },
+  {
+    id: 'rose',
+    label: 'Rose',
+    swatchClass: 'bg-rose-500',
+    avatarBgClass: 'bg-rose-100',
+    avatarTextClass: 'text-rose-700',
+    badgeBgClass: 'bg-rose-500/15',
+    badgeTextClass: 'text-rose-700',
+  },
+  {
+    id: 'sky',
+    label: 'Sky',
+    swatchClass: 'bg-sky-500',
+    avatarBgClass: 'bg-sky-100',
+    avatarTextClass: 'text-sky-700',
+    badgeBgClass: 'bg-sky-500/15',
+    badgeTextClass: 'text-sky-700',
+  },
+  {
+    id: 'orange',
+    label: 'Orange',
+    swatchClass: 'bg-orange-500',
+    avatarBgClass: 'bg-orange-100',
+    avatarTextClass: 'text-orange-700',
+    badgeBgClass: 'bg-orange-500/15',
+    badgeTextClass: 'text-orange-700',
+  },
+  {
+    id: 'indigo',
+    label: 'Indigo',
+    swatchClass: 'bg-indigo-500',
+    avatarBgClass: 'bg-indigo-100',
+    avatarTextClass: 'text-indigo-700',
+    badgeBgClass: 'bg-indigo-500/15',
+    badgeTextClass: 'text-indigo-700',
+  },
+  {
+    id: 'pink',
+    label: 'Pink',
+    swatchClass: 'bg-pink-500',
+    avatarBgClass: 'bg-pink-100',
+    avatarTextClass: 'text-pink-700',
+    badgeBgClass: 'bg-pink-500/15',
+    badgeTextClass: 'text-pink-700',
+  },
+  {
+    id: 'slate',
+    label: 'Slate',
+    swatchClass: 'bg-slate-500',
+    avatarBgClass: 'bg-slate-200',
+    avatarTextClass: 'text-slate-700',
+    badgeBgClass: 'bg-slate-500/15',
+    badgeTextClass: 'text-slate-700',
+  },
+] as const;
+
+export const DEFAULT_STUDENT_AVATAR_COLOR = 'blue';
+export const DEFAULT_LEARNING_DOMAIN_COLOR = 'slate';
+
+export function getClassroomColorOption(colorId: string): ClassroomColorOption {
+  return CLASSROOM_COLORS.find((c) => c.id === colorId) ?? CLASSROOM_COLORS[0];
+}
+
+export function getStudentInitials(fullName: string, shortName?: string): string {
+  const parts = fullName
+    .trim()
+    .split(/\s+/)
+    .filter((part) => part.length > 0);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  }
+  const base = (shortName?.trim() || parts[0] || '?').slice(0, 2);
+  return base.toUpperCase();
+}
+
+export function suggestShortName(fullName: string): string {
+  const firstToken = fullName
+    .trim()
+    .split(/\s+/)
+    .find((part) => part.length > 0);
+  return firstToken ?? '';
+}
+
+export function parseAliasesInput(raw: string): string[] {
+  return raw
+    .split(/[,，\n]/)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
+/**
+ * Strictly validates that a managed avatar relative path belongs to
+ * `classroom_photos/avatars/` and never points to `enrolments/` or traversal segments.
+ */
+export function isSafeAvatarRelativePath(relativePath: string | null | undefined): boolean {
+  if (!relativePath) {
+    return false;
+  }
+  const normalized = relativePath.trim();
+  if (!normalized.startsWith('classroom_photos/avatars/')) {
+    return false;
+  }
+  if (normalized.includes('\\') || normalized.includes('\0')) {
+    return false;
+  }
+  const segments = normalized.split('/');
+  if (segments.length < 5) {
+    return false;
+  }
+  return segments.every((segment) => segment.length > 0 && segment !== '.' && segment !== '..');
+}

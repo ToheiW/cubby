@@ -6,6 +6,7 @@ mod domains;
 mod observations;
 mod reports;
 
+pub(crate) use domains::seed_starter_report_sections_in_tx;
 pub use domains::{
     CreateLearningDomainInput, CreateReportSectionInput, LearningDomain, ReportSection,
     UpdateLearningDomainInput, UpdateReportSectionInput, DEFAULT_LEARNING_DOMAIN_COLOR,

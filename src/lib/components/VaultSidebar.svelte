@@ -7,6 +7,7 @@
     CircleDashed,
     FolderOpen,
     FolderPlus,
+    GraduationCap,
     Inbox,
     Layers,
     Pencil,
@@ -227,6 +228,33 @@
             class="inline-flex min-w-[20px] items-center justify-center rounded-full bg-white/15 px-1.5 py-0.5 text-[11px] font-semibold leading-none tabular-nums text-slate-200"
           >
             {vaultStore.calendar.urgentTodoCount}
+          </span>
+        {/if}
+      </button>
+
+      <button
+        type="button"
+        aria-current={vaultStore.navSelection.kind === 'classroom' ? 'page' : undefined}
+        onclick={() => void vaultStore.selectNav({ kind: 'classroom' })}
+        class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-sm font-medium {vaultStore
+          .navSelection.kind === 'classroom'
+          ? 'bg-white/10 text-white'
+          : 'text-slate-300 hover:bg-white/5 hover:text-white'}"
+      >
+        <span class="flex min-w-0 items-center gap-2.5">
+          <GraduationCap class="h-4 w-4 shrink-0 text-slate-400" />
+          <span class="truncate">Classroom</span>
+        </span>
+        {#if vaultStore.classroom.sidebarUnsortedNotesCount > 0}
+          <span
+            data-testid="classroom-unsorted-badge"
+            title="{vaultStore.classroom.sidebarUnsortedNotesCount} Unsorted {vaultStore.classroom
+              .sidebarUnsortedNotesCount === 1
+              ? 'Note'
+              : 'Notes'} waiting"
+            class="inline-flex min-w-[20px] items-center justify-center rounded-full bg-amber-500/90 px-1.5 py-0.5 text-[11px] font-bold leading-none tabular-nums text-slate-950"
+          >
+            {vaultStore.classroom.sidebarUnsortedNotesCount}
           </span>
         {/if}
       </button>

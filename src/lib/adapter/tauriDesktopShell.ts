@@ -4,6 +4,7 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir as tauriRevealItemInDir } from '@tauri-apps/plugin-opener';
 import { commands, type Result } from '$lib/bindings';
+import { isSafeAvatarRelativePath } from '$lib/types/classroomCatalog';
 import type { DockFilesDroppedEvent, FileDropEvent } from '$lib/types';
 import {
   joinVaultPath,
@@ -15,6 +16,7 @@ import {
   type PairedDeviceInfo,
   type PickFilesOptions,
   type PickFolderOptions,
+  type PickImageFileOptions,
   type PreparePrintBatchInput,
   type PrinterConfig,
   type PrinterPreflightDiagnostics,
@@ -89,6 +91,7 @@ export interface TauriDesktopShellDeps {
   ) => Promise<Result<QrPairingPayload, string>>;
   listPairedDevices?: () => Promise<Result<PairedDeviceInfo[], string>>;
   revokePairedDevice?: (deviceId: string) => Promise<Result<boolean, string>>;
+  getStudentAvatarPath?: (studentId: string) => Promise<Result<string | null, string>>;
 }
 
 export function createTauriDesktopShellAdapter(
@@ -148,6 +151,7 @@ export function createTauriDesktopShellAdapter(
     deps.regenerateSyncPairingCode ?? commands.regenerateSyncPairingCode;
   const listPairedDevicesCmd = deps.listPairedDevices ?? commands.listPairedDevices;
   const revokePairedDeviceCmd = deps.revokePairedDevice ?? commands.revokePairedDevice;
+  const getStudentAvatarPathCmd = deps.getStudentAvatarPath ?? commands.getStudentAvatarPath;
 
   return {
     async pickFolder(options?: PickFolderOptions): Promise<string | null> {
@@ -172,6 +176,21 @@ export function createTauriDesktopShellAdapter(
         return [selected];
       }
       return [];
+    },
+
+    async pickImageFile(options?: PickImageFileOptions): Promise<string | null> {
+      const selected = await open({
+        directory: false,
+        multiple: false,
+        title: options?.title ?? 'Choose Student Avatar Photo',
+        filters: [
+          {
+            name: 'Images',
+            extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'heic'],
+          },
+        ],
+      });
+      return typeof selected === 'string' ? selected : null;
     },
 
     async onFileDrop(handler: (event: FileDropEvent) => void): Promise<() => void> {
@@ -203,6 +222,18 @@ export function createTauriDesktopShellAdapter(
         return '';
       }
       return toFileSrc(joinVaultPath(vaultRoot, relativePath));
+    },
+
+    resolveStudentAvatarUrl(vaultRoot: string, relativePath: string): string {
+      if (!vaultRoot || !isSafeAvatarRelativePath(relativePath)) {
+        return '';
+      }
+      return toFileSrc(joinVaultPath(vaultRoot, relativePath));
+    },
+
+    async getStudentAvatarUrl(studentId: string): Promise<string | null> {
+      const resolvedPath = unwrapSpectaResult(await getStudentAvatarPathCmd(studentId));
+      return resolvedPath ? toFileSrc(resolvedPath) : null;
     },
 
     async getOfficeThumbnailUrl(assetId: string, bucket: ThumbnailBucket): Promise<string | null> {

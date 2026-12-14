@@ -17,6 +17,9 @@ export function getSectionHeading(
   if (navSelection.kind === 'calendar') {
     return 'Calendar';
   }
+  if (navSelection.kind === 'classroom') {
+    return 'Classroom';
+  }
   if (navSelection.kind === 'unassigned') {
     return 'No Theme';
   }
