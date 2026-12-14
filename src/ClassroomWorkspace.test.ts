@@ -51,7 +51,7 @@ describe('Classroom workspace shell, Students roster, Learning Domains & Report 
     studentsTab.focus();
     await user.keyboard('{ArrowRight}');
     expect(reportsTab).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByTestId('classroom-reports-placeholder')).toBeInTheDocument();
+    expect(screen.getByTestId('classroom-report-studio-view')).toBeInTheDocument();
 
     await user.keyboard('{ArrowRight}');
     expect(dailyLogTab).toHaveAttribute('aria-selected', 'true');

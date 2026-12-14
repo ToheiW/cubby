@@ -3,28 +3,30 @@ use serde::{Deserialize, Serialize};
 use crate::vault::{
     AddTimetableSlotItemInput, AddTimetableUnscheduledItemInput, AddToInboxInput, Asset,
     AssetGroup, BulkUpdateAssetMetadataInput, BundleExportResult, CalendarEvent,
-    CalendarRangeFilter, CalendarTodo, Class, ClassroomWorkspace, ClassroomWorkspaceInput,
-    CommandPaletteSearchInput, CommandPaletteSearchResult, CreateAssetGroupInput,
-    CreateCalendarEventInput, CreateCalendarTodoInput, CreateClassInput,
-    CreateClassWithStudentsInput, CreateClassWithStudentsResult, CreateLearningDomainInput,
-    CreateLessonFromAssetsInput, CreateLessonInput, CreateObservationInput,
-    CreatePrintProfileInput, CreateReportSectionInput, CreateStudentInput, CreateTextAssetInput,
-    CreateThemeInput, CreateUnsortedNoteInput, DeleteCalendarEventInput, FileInboxItemsInput,
-    FileInboxItemsResult, HideTimetableWeekRowInput, ImportAssetsResult, ImportFileAssetsInput,
-    InboxIntakeResult, LearningDomain, LessonDetail, LessonSummary, ListAssetsInput,
-    ListCalendarTodosFilter, ListLessonsInput, ListObservationsFilter, MarkWeekAssetsPrintedInput,
-    MoveTimetableItemInput, Observation, OpenClassCoverageRadar, OpenCoverageRadarInput,
-    PrintProfile, PropItem, QuickCaptureAnalysis, QuickCaptureAnalyzeInput,
-    ReorderCalendarTodosInput, ReorderTimetableWeekRowsInput, ReportSection,
-    ResolvePrintBatchInput, ResolvedVaultPrintBatch, RestoreTimetableWeekRowInput,
-    SaveScheduleTemplateInput, ScheduleTemplate, SetCalendarTodoCompletedInput,
-    SetTimetableDayOffInput, SetTimetableWeekNoteInput, SetWeekAssetPrepStepInput,
-    SetWeekAssetPrepStepsBatchInput, Student, StudentInspectorDetail, StudentPeekDetail,
-    StudentPeekInput, Theme, TimetableLibraryInput, TimetableLibraryResult, TimetableWeek,
-    TimetableWeekPrepChecklist, ToggleTimetableExtraDayInput, ToggleWeekAssetPrepStepInput,
-    UnsortedNote, UpdateAssetGroupInput, UpdateAssetInput, UpdateAssetPrepConfigInput,
-    UpdateAssetPrintSettingsInput, UpdateCalendarEventInput, UpdateCalendarTodoInput,
-    UpdateClassInput, UpdateLearningDomainInput, UpdateLessonInput, UpdateObservationInput,
+    CalendarRangeFilter, CalendarTodo, Class, ClassReportCycles, ClassroomWorkspace,
+    ClassroomWorkspaceInput, CollationGroup, CommandPaletteSearchInput, CommandPaletteSearchResult,
+    CreateAssetGroupInput, CreateCalendarEventInput, CreateCalendarTodoInput, CreateClassInput,
+    CreateClassWithStudentsInput, CreateClassWithStudentsResult, CreateCollationGroupInput,
+    CreateLearningDomainInput, CreateLessonFromAssetsInput, CreateLessonInput,
+    CreateMonthlyReportInput, CreateObservationInput, CreatePrintProfileInput,
+    CreateReportSectionInput, CreateStudentInput, CreateTextAssetInput, CreateThemeInput,
+    CreateUnsortedNoteInput, DeleteCalendarEventInput, FileInboxItemsInput, FileInboxItemsResult,
+    HideTimetableWeekRowInput, ImportAssetsResult, ImportFileAssetsInput, InboxIntakeResult,
+    LearningDomain, LessonDetail, LessonSummary, ListAssetsInput, ListCalendarTodosFilter,
+    ListLessonsInput, ListObservationsFilter, MarkWeekAssetsPrintedInput, MonthlyReport,
+    MonthlyReportDetail, MoveTimetableItemInput, Observation, OpenClassCoverageRadar,
+    OpenCoverageRadarInput, PrintProfile, PropItem, QuickCaptureAnalysis, QuickCaptureAnalyzeInput,
+    ReorderCalendarTodosInput, ReorderTimetableWeekRowsInput, ReportSection, ResolvePrintBatchInput,
+    ResolvedVaultPrintBatch, RestoreTimetableWeekRowInput, SaveScheduleTemplateInput,
+    ScheduleTemplate, SetCalendarTodoCompletedInput, SetTimetableDayOffInput,
+    SetTimetableWeekNoteInput, SetWeekAssetPrepStepInput, SetWeekAssetPrepStepsBatchInput,
+    StartReportCycleInput, StartReportCycleResult, Student, StudentInspectorDetail,
+    StudentPeekDetail, StudentPeekInput, Theme, TimetableLibraryInput, TimetableLibraryResult,
+    TimetableWeek, TimetableWeekPrepChecklist, ToggleTimetableExtraDayInput,
+    ToggleWeekAssetPrepStepInput, UnsortedNote, UpdateAssetGroupInput, UpdateAssetInput,
+    UpdateAssetPrepConfigInput, UpdateAssetPrintSettingsInput, UpdateCalendarEventInput,
+    UpdateCalendarTodoInput, UpdateClassInput, UpdateCollationGroupInput,
+    UpdateLearningDomainInput, UpdateLessonInput, UpdateMonthlyReportInput, UpdateObservationInput,
     UpdatePrintProfileInput, UpdateReportSectionInput, UpdateStudentInput, UpdateThemeInput,
     UpdateTimetableSlotInput, UpdateWeekAssetPrepStepsInput, UpsertTimetableWeekRowInput,
     VaultInfo,
@@ -208,6 +210,14 @@ pub enum VaultQuery {
     AnalyzeQuickCapture {
         input: QuickCaptureAnalyzeInput,
     },
+    #[serde(rename_all = "camelCase")]
+    ListReportCycles {
+        class_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetMonthlyReportDetail {
+        report_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -289,6 +299,14 @@ pub enum VaultQueryReply {
     #[serde(rename_all = "camelCase")]
     AnalyzeQuickCapture {
         data: QuickCaptureAnalysis,
+    },
+    #[serde(rename_all = "camelCase")]
+    ListReportCycles {
+        data: ClassReportCycles,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetMonthlyReportDetail {
+        data: MonthlyReportDetail,
     },
 }
 
@@ -765,6 +783,42 @@ pub enum VaultMutation {
     CreateUnsortedNote {
         input: CreateUnsortedNoteInput,
     },
+
+    // Classroom — Monthly Reports & Collation Groups (8)
+    #[serde(rename_all = "camelCase")]
+    StartReportCycle {
+        input: StartReportCycleInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    CreateMonthlyReport {
+        input: CreateMonthlyReportInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateMonthlyReport {
+        input: UpdateMonthlyReportInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteMonthlyReport {
+        report_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    CreateCollationGroup {
+        input: CreateCollationGroupInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateCollationGroup {
+        input: UpdateCollationGroupInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteCollationGroup {
+        group_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetCollationObservationOverride {
+        monthly_report_id: String,
+        observation_id: String,
+        unfolded: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1209,5 +1263,39 @@ pub enum VaultMutationReply {
     #[serde(rename_all = "camelCase")]
     CreateUnsortedNote {
         data: UnsortedNote,
+    },
+
+    // Classroom — Monthly Reports & Collation Groups (8)
+    #[serde(rename_all = "camelCase")]
+    StartReportCycle {
+        data: StartReportCycleResult,
+    },
+    #[serde(rename_all = "camelCase")]
+    CreateMonthlyReport {
+        data: MonthlyReport,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateMonthlyReport {
+        data: MonthlyReport,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteMonthlyReport {
+        data: (),
+    },
+    #[serde(rename_all = "camelCase")]
+    CreateCollationGroup {
+        data: CollationGroup,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateCollationGroup {
+        data: CollationGroup,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteCollationGroup {
+        data: (),
+    },
+    #[serde(rename_all = "camelCase")]
+    SetCollationObservationOverride {
+        data: Vec<String>,
     },
 }
