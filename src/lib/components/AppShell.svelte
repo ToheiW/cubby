@@ -16,6 +16,7 @@
   import {
     setShellModals,
     type NewTextAssetContext,
+    type OpenQuickCaptureOptions,
     type OpenSettingsOptions,
     type PrintProfileDraftSeed,
     type ShellModals,
@@ -34,6 +35,7 @@
   import LessonsCanvas from './LessonsCanvas.svelte';
   import NewTextAssetModal from './NewTextAssetModal.svelte';
   import PrintBatchModal from './PrintBatchModal.svelte';
+  import QuickCaptureModal from './QuickCaptureModal.svelte';
   import SettingsModal, { type SettingsTab } from './SettingsModal.svelte';
   import ThemeModal from './ThemeModal.svelte';
   import TimetableWorkspace from './TimetableWorkspace.svelte';
@@ -117,6 +119,7 @@
   let settingsInitialProfileDraft = $state<PrintProfileDraftSeed | null>(null);
   let settingsCloseCount = $state(0);
   let printBatchInput = $state<ResolvePrintBatchInput | null>(null);
+  let quickCaptureOptions = $state<OpenQuickCaptureOptions | null>(null);
   let localSyncRunning = $state(false);
 
   $effect(() => {
@@ -197,6 +200,15 @@
     paletteOpen = false;
   }
 
+  function openQuickCapture(options: OpenQuickCaptureOptions = {}) {
+    paletteOpen = false;
+    quickCaptureOptions = options;
+  }
+
+  function closeQuickCapture() {
+    quickCaptureOptions = null;
+  }
+
   const shellModals: ShellModals = setShellModals({
     openCreateTheme: openCreateThemeModal,
     openEditTheme: openEditThemeModal,
@@ -204,6 +216,7 @@
     openSettings: openSettingsModal,
     openPrintBatch: openPrintBatchModal,
     openCommandPalette,
+    openQuickCapture,
   });
 
   const commandContext: CommandContext = {
@@ -382,6 +395,32 @@
   />
 {/if}
 
+{#if quickCaptureOptions}
+  <QuickCaptureModal
+    initialText={quickCaptureOptions.initialText ?? ''}
+    initialMode={quickCaptureOptions.initialMode ?? 'observation'}
+    onClose={closeQuickCapture}
+  />
+{/if}
+
+{#if vaultStore.classroom.captureToastMessage}
+  <div
+    role="status"
+    aria-live="polite"
+    data-testid="quick-capture-toast"
+    class="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/95 px-3.5 py-2 text-xs font-semibold text-emerald-900 shadow-lg backdrop-blur-xs"
+  >
+    <span>{vaultStore.classroom.captureToastMessage}</span>
+    <button
+      type="button"
+      onclick={() => vaultStore.classroom.dismissCaptureToast()}
+      class="text-emerald-700 hover:text-emerald-950"
+    >
+      Dismiss
+    </button>
+  </div>
+{/if}
+
 {#if pendingChord === 'g'}
   <div
     role="status"
@@ -390,7 +429,7 @@
     class="pointer-events-none fixed bottom-4 right-4 z-40 flex items-center gap-2 rounded-xl border border-slate-700/80 bg-[#1e232a]/95 px-3 py-1.5 text-xs text-slate-200 shadow-lg backdrop-blur-xs"
   >
     <kbd class="rounded border border-white/20 bg-white/10 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white">g</kbd>
-    <span class="text-slate-400">i Inbox · t Timetable · c Calendar · a All · n No Theme</span>
+    <span class="text-slate-400">i Inbox · t Timetable · c Calendar · l Daily Log · s Students · r Reports · a All · n No Theme</span>
   </div>
 {/if}
 

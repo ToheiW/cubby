@@ -7,24 +7,27 @@ use crate::vault::{
     CommandPaletteSearchInput, CommandPaletteSearchResult, CreateAssetGroupInput,
     CreateCalendarEventInput, CreateCalendarTodoInput, CreateClassInput,
     CreateClassWithStudentsInput, CreateClassWithStudentsResult, CreateLearningDomainInput,
-    CreateLessonFromAssetsInput, CreateLessonInput, CreatePrintProfileInput,
-    CreateReportSectionInput, CreateStudentInput, CreateTextAssetInput, CreateThemeInput,
-    DeleteCalendarEventInput, FileInboxItemsInput, FileInboxItemsResult,
-    HideTimetableWeekRowInput, ImportAssetsResult, ImportFileAssetsInput, InboxIntakeResult,
-    LearningDomain, LessonDetail, LessonSummary, ListAssetsInput, ListCalendarTodosFilter,
-    ListLessonsInput, MarkWeekAssetsPrintedInput, MoveTimetableItemInput, PrintProfile, PropItem,
+    CreateLessonFromAssetsInput, CreateLessonInput, CreateObservationInput,
+    CreatePrintProfileInput, CreateReportSectionInput, CreateStudentInput, CreateTextAssetInput,
+    CreateThemeInput, CreateUnsortedNoteInput, DeleteCalendarEventInput, FileInboxItemsInput,
+    FileInboxItemsResult, HideTimetableWeekRowInput, ImportAssetsResult, ImportFileAssetsInput,
+    InboxIntakeResult, LearningDomain, LessonDetail, LessonSummary, ListAssetsInput,
+    ListCalendarTodosFilter, ListLessonsInput, ListObservationsFilter, MarkWeekAssetsPrintedInput,
+    MoveTimetableItemInput, Observation, OpenClassCoverageRadar, OpenCoverageRadarInput,
+    PrintProfile, PropItem, QuickCaptureAnalysis, QuickCaptureAnalyzeInput,
     ReorderCalendarTodosInput, ReorderTimetableWeekRowsInput, ReportSection,
     ResolvePrintBatchInput, ResolvedVaultPrintBatch, RestoreTimetableWeekRowInput,
     SaveScheduleTemplateInput, ScheduleTemplate, SetCalendarTodoCompletedInput,
     SetTimetableDayOffInput, SetTimetableWeekNoteInput, SetWeekAssetPrepStepInput,
-    SetWeekAssetPrepStepsBatchInput, Student, StudentInspectorDetail, Theme,
-    TimetableLibraryInput, TimetableLibraryResult, TimetableWeek, TimetableWeekPrepChecklist,
-    ToggleTimetableExtraDayInput, ToggleWeekAssetPrepStepInput, UpdateAssetGroupInput,
-    UpdateAssetInput, UpdateAssetPrepConfigInput, UpdateAssetPrintSettingsInput,
-    UpdateCalendarEventInput, UpdateCalendarTodoInput, UpdateClassInput,
-    UpdateLearningDomainInput, UpdateLessonInput, UpdatePrintProfileInput,
-    UpdateReportSectionInput, UpdateStudentInput, UpdateThemeInput, UpdateTimetableSlotInput,
-    UpdateWeekAssetPrepStepsInput, UpsertTimetableWeekRowInput, VaultInfo,
+    SetWeekAssetPrepStepsBatchInput, Student, StudentInspectorDetail, StudentPeekDetail,
+    StudentPeekInput, Theme, TimetableLibraryInput, TimetableLibraryResult, TimetableWeek,
+    TimetableWeekPrepChecklist, ToggleTimetableExtraDayInput, ToggleWeekAssetPrepStepInput,
+    UnsortedNote, UpdateAssetGroupInput, UpdateAssetInput, UpdateAssetPrepConfigInput,
+    UpdateAssetPrintSettingsInput, UpdateCalendarEventInput, UpdateCalendarTodoInput,
+    UpdateClassInput, UpdateLearningDomainInput, UpdateLessonInput, UpdateObservationInput,
+    UpdatePrintProfileInput, UpdateReportSectionInput, UpdateStudentInput, UpdateThemeInput,
+    UpdateTimetableSlotInput, UpdateWeekAssetPrepStepsInput, UpsertTimetableWeekRowInput,
+    VaultInfo,
 };
 pub use crate::vault::{
     AssetPickerInput, AssetPickerResult, VaultSnapshot, VaultSnapshotInput,
@@ -189,6 +192,22 @@ pub enum VaultQuery {
         #[cfg_attr(feature = "specta", specta(optional))]
         as_of_date: Option<String>,
     },
+    #[serde(rename_all = "camelCase")]
+    ListObservations {
+        filter: ListObservationsFilter,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetOpenCoverageRadar {
+        input: OpenCoverageRadarInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetStudentPeekDetail {
+        input: StudentPeekInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    AnalyzeQuickCapture {
+        input: QuickCaptureAnalyzeInput,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -254,6 +273,22 @@ pub enum VaultQueryReply {
     #[serde(rename_all = "camelCase")]
     GetStudentInspectorDetail {
         data: StudentInspectorDetail,
+    },
+    #[serde(rename_all = "camelCase")]
+    ListObservations {
+        data: Vec<Observation>,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetOpenCoverageRadar {
+        data: OpenClassCoverageRadar,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetStudentPeekDetail {
+        data: StudentPeekDetail,
+    },
+    #[serde(rename_all = "camelCase")]
+    AnalyzeQuickCapture {
+        data: QuickCaptureAnalysis,
     },
 }
 
@@ -712,6 +747,24 @@ pub enum VaultMutation {
     DeleteReportSection {
         section_id: String,
     },
+
+    // Classroom — Observations & Quick Capture (4)
+    #[serde(rename_all = "camelCase")]
+    CreateObservation {
+        input: CreateObservationInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateObservation {
+        input: UpdateObservationInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteObservation {
+        observation_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    CreateUnsortedNote {
+        input: CreateUnsortedNoteInput,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1138,5 +1191,23 @@ pub enum VaultMutationReply {
     #[serde(rename_all = "camelCase")]
     DeleteReportSection {
         data: (),
+    },
+
+    // Classroom — Observations & Quick Capture (4)
+    #[serde(rename_all = "camelCase")]
+    CreateObservation {
+        data: Observation,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateObservation {
+        data: Observation,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteObservation {
+        data: (),
+    },
+    #[serde(rename_all = "camelCase")]
+    CreateUnsortedNote {
+        data: UnsortedNote,
     },
 }

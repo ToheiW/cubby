@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     format_iso_date, normalize_week_start_date, AssetKind, ListAssetsInput, ListLessonsInput,
-    Vault, VaultError,
+    ListObservationsFilter, Vault, VaultError,
 };
 
 pub const DEFAULT_COMMAND_PALETTE_LIMIT_PER_GROUP: u32 = 5;
@@ -43,6 +43,8 @@ pub struct CommandPaletteSearchResult {
     pub calendar_todos: Vec<CommandPaletteTodoHit>,
     pub inbox_items: Vec<CommandPaletteInboxHit>,
     pub timetable_weeks: Vec<CommandPaletteTimetableWeekHit>,
+    pub students: Vec<CommandPaletteStudentHit>,
+    pub observations: Vec<CommandPaletteObservationHit>,
 }
 
 /// Lesson search hit. `title_match_indices` are 0-based Unicode scalar (`char`) indices into `title`
@@ -172,6 +174,41 @@ pub struct CommandPaletteTimetableWeekHit {
     pub note: Option<String>,
     pub is_materialized: bool,
     pub is_relative_jump: bool,
+    pub title_match_indices: Vec<u32>,
+    pub match_hint: Option<String>,
+}
+
+/// Active Student search hit. `title_match_indices` are 0-based Unicode scalar (`char`) indices into `full_name`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct CommandPaletteStudentHit {
+    pub id: String,
+    pub class_id: String,
+    pub class_name: String,
+    pub full_name: String,
+    pub short_name: String,
+    pub aliases: Vec<String>,
+    pub avatar_color: String,
+    pub avatar_relative_path: Option<String>,
+    pub title_match_indices: Vec<u32>,
+    pub match_hint: Option<String>,
+}
+
+/// Observation search hit. `title_match_indices` are 0-based Unicode scalar (`char`) indices into `preview_text`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct CommandPaletteObservationHit {
+    pub id: String,
+    pub class_id: String,
+    pub preview_text: String,
+    pub observed_at: String,
+    pub is_quote: bool,
+    pub is_milestone: bool,
+    pub starred: bool,
+    pub student_names: Vec<String>,
+    pub domain_names: Vec<String>,
     pub title_match_indices: Vec<u32>,
     pub match_hint: Option<String>,
 }
@@ -597,6 +634,8 @@ impl Vault {
                 calendar_todos: Vec::new(),
                 inbox_items: Vec::new(),
                 timetable_weeks: Vec::new(),
+                students: Vec::new(),
+                observations: Vec::new(),
             });
         }
 
@@ -1282,6 +1321,192 @@ impl Vault {
             .map(|(_, _, _, _, hit)| hit)
             .collect();
 
+        // 10. Active Classroom Students & Observations (non-archived Classes)
+        let active_classes = self.list_classes(false)?;
+        let domains = self.list_learning_domains()?;
+        let domain_name_by_id: HashMap<String, String> = domains
+            .into_iter()
+            .map(|d| (d.id, d.name))
+            .collect();
+
+        let mut student_name_by_id: HashMap<String, String> = HashMap::new();
+        let mut scored_students: Vec<(u8, u32, u32, CommandPaletteStudentHit)> = Vec::new();
+        let mut scored_observations: Vec<(u8, u32, u32, String, CommandPaletteObservationHit)> =
+            Vec::new();
+
+        for class in &active_classes {
+            let class_students = self.list_students(&class.id, true)?;
+            for s in &class_students {
+                student_name_by_id.insert(s.id.clone(), s.short_name.clone());
+            }
+
+            for student in class_students.into_iter().filter(|s| s.active) {
+                let mut secondary: Vec<SecondaryField<'_>> = Vec::new();
+                secondary.push(SecondaryField {
+                    text: student.short_name.as_str(),
+                    hint: format!("@{}", student.short_name),
+                    priority: 1,
+                });
+                for alias in &student.aliases {
+                    secondary.push(SecondaryField {
+                        text: alias.as_str(),
+                        hint: format!("Alias: {alias}"),
+                        priority: 1,
+                    });
+                }
+                secondary.push(SecondaryField {
+                    text: class.name.as_str(),
+                    hint: format!("Class: {}", class.name),
+                    priority: 3,
+                });
+
+                if let Some(eval) = evaluate_candidate(
+                    &compiled,
+                    &student.full_name,
+                    &secondary,
+                    &mut matcher,
+                    &mut utf32_buf,
+                    &mut indices_scratch,
+                ) {
+                    scored_students.push((
+                        eval.tier,
+                        eval.title_score,
+                        eval.secondary_score,
+                        CommandPaletteStudentHit {
+                            id: student.id,
+                            class_id: student.class_id,
+                            class_name: class.name.clone(),
+                            full_name: student.full_name,
+                            short_name: student.short_name,
+                            aliases: student.aliases,
+                            avatar_color: student.avatar_color,
+                            avatar_relative_path: student.avatar_relative_path,
+                            title_match_indices: eval.title_match_indices,
+                            match_hint: eval.match_hint,
+                        },
+                    ));
+                }
+            }
+
+            let class_observations = self.list_observations(&ListObservationsFilter {
+                class_id: class.id.clone(),
+                ..Default::default()
+            })?;
+            for obs in class_observations {
+                let preview_text = truncate_single_line(&obs.raw_text, 120);
+                let student_names: Vec<String> = obs
+                    .student_ids
+                    .iter()
+                    .filter_map(|sid| student_name_by_id.get(sid).cloned())
+                    .collect();
+                let domain_names: Vec<String> = obs
+                    .domain_ids
+                    .iter()
+                    .filter_map(|did| domain_name_by_id.get(did).cloned())
+                    .collect();
+
+                let mut secondary: Vec<SecondaryField<'_>> = Vec::new();
+                for name in &student_names {
+                    secondary.push(SecondaryField {
+                        text: name.as_str(),
+                        hint: format!("Student: {name}"),
+                        priority: 1,
+                    });
+                }
+                for dname in &domain_names {
+                    secondary.push(SecondaryField {
+                        text: dname.as_str(),
+                        hint: format!("Domain: {dname}"),
+                        priority: 2,
+                    });
+                }
+                if let Some(context) = obs.context_text.as_deref().filter(|s| !s.trim().is_empty())
+                {
+                    secondary.push(SecondaryField {
+                        text: context,
+                        hint: format!("Context: {}", truncate_single_line(context, 40)),
+                        priority: 2,
+                    });
+                }
+                if obs.is_quote {
+                    secondary.push(SecondaryField {
+                        text: "quote",
+                        hint: "Quote".to_string(),
+                        priority: 3,
+                    });
+                }
+                if obs.is_milestone {
+                    secondary.push(SecondaryField {
+                        text: "milestone",
+                        hint: "Milestone".to_string(),
+                        priority: 3,
+                    });
+                }
+                if obs.raw_text.len() > preview_text.len() {
+                    secondary.push(SecondaryField {
+                        text: obs.raw_text.as_str(),
+                        hint: "Observation".to_string(),
+                        priority: 4,
+                    });
+                }
+
+                if let Some(eval) = evaluate_candidate(
+                    &compiled,
+                    &preview_text,
+                    &secondary,
+                    &mut matcher,
+                    &mut utf32_buf,
+                    &mut indices_scratch,
+                ) {
+                    scored_observations.push((
+                        eval.tier,
+                        eval.title_score,
+                        eval.secondary_score,
+                        obs.observed_at.clone(),
+                        CommandPaletteObservationHit {
+                            id: obs.id,
+                            class_id: obs.class_id,
+                            preview_text,
+                            observed_at: obs.observed_at,
+                            is_quote: obs.is_quote,
+                            is_milestone: obs.is_milestone,
+                            starred: obs.starred,
+                            student_names,
+                            domain_names,
+                            title_match_indices: eval.title_match_indices,
+                            match_hint: eval.match_hint,
+                        },
+                    ));
+                }
+            }
+        }
+
+        scored_students.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| a.3.short_name.to_lowercase().cmp(&b.3.short_name.to_lowercase()))
+                .then_with(|| a.3.id.cmp(&b.3.id))
+        });
+        let student_hits: Vec<CommandPaletteStudentHit> = scored_students
+            .into_iter()
+            .take(limit)
+            .map(|(_, _, _, hit)| hit)
+            .collect();
+
+        scored_observations.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| b.3.cmp(&a.3))
+                .then_with(|| a.4.id.cmp(&b.4.id))
+        });
+        let observation_hits: Vec<CommandPaletteObservationHit> = scored_observations
+            .into_iter()
+            .take(limit)
+            .map(|(_, _, _, _, hit)| hit)
+            .collect();
+
         Ok(CommandPaletteSearchResult {
             query: compiled.trimmed,
             is_empty_query: false,
@@ -1294,6 +1519,8 @@ impl Vault {
             calendar_todos: todo_hits,
             inbox_items: inbox_hits,
             timetable_weeks: timetable_week_hits,
+            students: student_hits,
+            observations: observation_hits,
         })
     }
 }

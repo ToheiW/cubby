@@ -10,7 +10,9 @@ export type RecentItemKind =
   | 'calendarEvent'
   | 'calendarTodo'
   | 'inboxItem'
-  | 'timetableWeek';
+  | 'timetableWeek'
+  | 'student'
+  | 'observation';
 
 export interface RecentPaletteItem {
   key: string;
@@ -18,6 +20,7 @@ export interface RecentPaletteItem {
   id: string;
   title: string;
   subtitle?: string | null;
+  classId?: string | null;
   assetKind?: AssetKind | null;
   hasFile?: boolean;
   color?: string | null;

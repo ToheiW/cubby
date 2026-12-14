@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { ArchiveRestore, BookOpenText, ClipboardList, Plus, SlidersHorizontal } from 'lucide-svelte';
+  import { ArchiveRestore, BookOpenText, Plus, SlidersHorizontal } from 'lucide-svelte';
   import { useClassroomStore } from '$lib/context/appContext';
+  import ClassroomDailyLogView from './ClassroomDailyLogView.svelte';
   import ClassroomHeader from './ClassroomHeader.svelte';
   import ClassroomSetupCard from './ClassroomSetupCard.svelte';
   import ClassroomStudentsView from './ClassroomStudentsView.svelte';
@@ -127,34 +128,7 @@
           </div>
         </div>
       {:else}
-        <!-- Lightweight placeholder until Ticket 02 (Daily Log) lands -->
-        <div
-          data-testid="classroom-daily-log-placeholder"
-          class="flex flex-1 items-center justify-center p-6"
-        >
-          <div class="max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xs">
-            <div
-              class="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600"
-            >
-              <ClipboardList class="h-5 w-5" aria-hidden="true" />
-            </div>
-            <h2 class="mt-3 text-base font-semibold text-slate-900">Daily Log</h2>
-            <p class="mt-1 text-sm text-slate-600">
-              {classroom.activeStudents.length} active
-              {classroom.activeStudents.length === 1 ? 'Student' : 'Students'} ready for
-              Observations and Coverage Radar.
-            </p>
-            <div class="mt-4 flex justify-center">
-              <button
-                type="button"
-                onclick={() => classroom.setActiveTab('students')}
-                class="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-800"
-              >
-                <span>Open Students Roster</span>
-              </button>
-            </div>
-          </div>
-        </div>
+        <ClassroomDailyLogView />
       {/if}
     </div>
   {/if}

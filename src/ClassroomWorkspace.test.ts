@@ -55,7 +55,7 @@ describe('Classroom workspace shell, Students roster, Learning Domains & Report 
 
     await user.keyboard('{ArrowRight}');
     expect(dailyLogTab).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByTestId('classroom-daily-log-placeholder')).toBeInTheDocument();
+    expect(screen.getByTestId('classroom-daily-log-view')).toBeInTheDocument();
 
     await user.click(reportsTab);
     // Reports placeholder exposes Configure Sections shortcut straight to Manage Class → Report Sections

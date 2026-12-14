@@ -4,19 +4,29 @@ import { formatError, reconcileListByKey, structuralEqual } from '$lib/store/sto
 import type {
   Class,
   ClassroomTab,
+  CoverageRadarFilter,
+  CoverageRadarWindow,
   CreateClassInput,
   CreateClassWithStudentsInput,
   CreateLearningDomainInput,
+  CreateObservationInput,
   CreateReportSectionInput,
   CreateStudentInput,
+  CreateUnsortedNoteInput,
   LearningDomain,
   ManageClassTab,
+  Observation,
+  OpenClassCoverageRadar,
+  QuickCaptureAnalysis,
   ReportSection,
   Student,
   StudentInspectorDetail,
+  StudentPeekDetail,
   StudentWindowCount,
+  UnsortedNote,
   UpdateClassInput,
   UpdateLearningDomainInput,
+  UpdateObservationInput,
   UpdateReportSectionInput,
   UpdateStudentInput,
 } from '$lib/types';
@@ -78,6 +88,31 @@ export class ClassroomStore {
   inspectedStudentDetail = $state<StudentInspectorDetail | null>(null);
   manageClassTab = $state<ManageClassTab | null>(null);
 
+  // Daily Log, Coverage Radar & Student Peek state
+  radarWindow = $state<CoverageRadarWindow>('since_last_report');
+  radarFilter = $state<CoverageRadarFilter>('all');
+  coverageRadar = $state<OpenClassCoverageRadar | null>(null);
+  observations = $state<Observation[]>([]);
+  hasLoadedDailyLog = $state<boolean>(false);
+  isLoadingDailyLog = $state<boolean>(false);
+
+  logSearchQuery = $state<string>('');
+  logStudentId = $state<string | null>(null);
+  logWholeClassOnly = $state<boolean>(false);
+  logDomainId = $state<string | null>(null);
+  logQuotesOnly = $state<boolean>(false);
+  logMilestonesOnly = $state<boolean>(false);
+  logStarredOnly = $state<boolean>(false);
+
+  peekedStudentId = $state<string | null>(null);
+  peekedStudentDetail = $state<StudentPeekDetail | null>(null);
+  isLoadingPeek = $state<boolean>(false);
+
+  inlineComposerPrefill = $state<{ text: string; seq: number } | null>(null);
+  highlightedObservationId = $state<string | null>(null);
+  pendingReportStudentId = $state<string | null>(null);
+  captureToastMessage = $state<string | null>(null);
+
   hasLoaded = $state<boolean>(false);
   isLoading = $state<boolean>(false);
   isLoadingInspector = $state<boolean>(false);
@@ -87,6 +122,10 @@ export class ClassroomStore {
 
   private loadSeq = 0;
   private inspectorSeq = 0;
+  private dailyLogSeq = 0;
+  private peekSeq = 0;
+  private prefillSeq = 0;
+  private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private boundVaultPath: string | null = null;
 
   activeClasses = $derived(this.classes.filter((c) => !c.archived));
@@ -132,11 +171,55 @@ export class ClassroomStore {
     return map;
   });
 
+  studentById = $derived.by(() => {
+    const map = new Map<string, Student>();
+    for (const student of this.students) {
+      map.set(student.id, student);
+    }
+    return map;
+  });
+
   inspectedStudent = $derived.by(() => {
     if (!this.inspectedStudentId) {
       return null;
     }
     return this.students.find((s) => s.id === this.inspectedStudentId) ?? null;
+  });
+
+  peekedStudent = $derived.by(() => {
+    if (!this.peekedStudentId) {
+      return null;
+    }
+    return this.students.find((s) => s.id === this.peekedStudentId) ?? null;
+  });
+
+  hasActiveLogFilters = $derived(
+    this.logSearchQuery.trim().length > 0 ||
+      this.logStudentId !== null ||
+      this.logWholeClassOnly ||
+      this.logDomainId !== null ||
+      this.logQuotesOnly ||
+      this.logMilestonesOnly ||
+      this.logStarredOnly
+  );
+
+  radarNeedsNotesCount = $derived(
+    this.coverageRadar ? this.coverageRadar.students.filter((s) => s.belowTarget).length : 0
+  );
+
+  radarNoQuoteCount = $derived(
+    this.coverageRadar ? this.coverageRadar.students.filter((s) => s.quoteCount === 0).length : 0
+  );
+
+  filteredRadarStudents = $derived.by(() => {
+    const entries = this.coverageRadar?.students ?? [];
+    if (this.radarFilter === 'needs_notes') {
+      return entries.filter((entry) => entry.belowTarget);
+    }
+    if (this.radarFilter === 'no_quote') {
+      return entries.filter((entry) => entry.quoteCount === 0);
+    }
+    return entries;
   });
 
   constructor(private readonly deps: ClassroomStoreDeps) {}
@@ -167,6 +250,31 @@ export class ClassroomStore {
       this.inspectedStudentId = null;
       this.inspectedStudentDetail = null;
     }
+    if (tab !== 'dailyLog') {
+      this.peekedStudentId = null;
+      this.peekedStudentDetail = null;
+    } else if (this.activeClass) {
+      void this.loadDailyLog();
+    }
+  }
+
+  showCaptureToast(message: string): void {
+    if (this.toastTimer !== null) {
+      clearTimeout(this.toastTimer);
+    }
+    this.captureToastMessage = message;
+    this.toastTimer = setTimeout(() => {
+      this.toastTimer = null;
+      this.captureToastMessage = null;
+    }, 3200);
+  }
+
+  dismissCaptureToast(): void {
+    if (this.toastTimer !== null) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    this.captureToastMessage = null;
   }
 
   setShowArchivedStudents(show: boolean): void {
@@ -260,14 +368,37 @@ export class ClassroomStore {
       this.preferredClassId = resolvedActiveId;
       this.persistPreferredClassIfNeeded(resolvedActiveId);
 
+      const followUps: Promise<void>[] = [];
+
       if (this.inspectedStudentId) {
         const stillExists = this.students.some((s) => s.id === this.inspectedStudentId);
         if (!stillExists) {
           this.inspectedStudentId = null;
           this.inspectedStudentDetail = null;
         } else {
-          void this.refreshInspectedStudent(this.inspectedStudentId);
+          followUps.push(this.refreshInspectedStudent(this.inspectedStudentId));
         }
+      }
+
+      if (this.peekedStudentId) {
+        const stillExists = this.students.some((s) => s.id === this.peekedStudentId);
+        if (!stillExists) {
+          this.peekedStudentId = null;
+          this.peekedStudentDetail = null;
+        } else {
+          followUps.push(this.refreshPeekedStudent(this.peekedStudentId));
+        }
+      }
+
+      if (workspace.activeClass && (this.activeTab === 'dailyLog' || this.hasLoadedDailyLog)) {
+        followUps.push(this.loadDailyLog(options));
+      } else if (!workspace.activeClass) {
+        this.coverageRadar = null;
+        this.observations = [];
+      }
+
+      if (followUps.length > 0) {
+        await Promise.all(followUps);
       }
 
       if (
@@ -295,8 +426,330 @@ export class ClassroomStore {
     this.preferredClassId = classId;
     this.inspectedStudentId = null;
     this.inspectedStudentDetail = null;
+    this.peekedStudentId = null;
+    this.peekedStudentDetail = null;
+    this.logStudentId = null;
+    this.logWholeClassOnly = false;
+    this.highlightedObservationId = null;
     this.persistPreferredClassIfNeeded(classId);
     await this.loadWorkspace();
+  }
+
+  async loadDailyLog(options?: { external?: boolean }): Promise<void> {
+    const activeClass = this.activeClass;
+    if (!activeClass) {
+      this.coverageRadar = null;
+      this.observations = [];
+      return;
+    }
+
+    const generation = this.deps.getVaultGeneration();
+    const seq = ++this.dailyLogSeq;
+    if (!this.hasLoadedDailyLog) {
+      this.isLoadingDailyLog = true;
+    }
+
+    const classId = activeClass.id;
+    const window = this.radarWindow;
+    const searchQuery = this.logSearchQuery.trim();
+
+    try {
+      const [radar, obs] = await Promise.all([
+        this.deps.vault.query({
+          op: 'getOpenCoverageRadar',
+          input: {
+            classId,
+            window,
+            includeInactive: false,
+          },
+        }),
+        this.deps.vault.query({
+          op: 'listObservations',
+          filter: {
+            classId,
+            studentId: this.logWholeClassOnly ? null : this.logStudentId,
+            wholeClassOnly: this.logWholeClassOnly,
+            domainId: this.logDomainId,
+            quotesOnly: this.logQuotesOnly,
+            milestonesOnly: this.logMilestonesOnly,
+            starredOnly: this.logStarredOnly,
+            searchQuery: searchQuery.length > 0 ? searchQuery : null,
+          },
+        }),
+      ]);
+
+      if (
+        generation !== this.deps.getVaultGeneration() ||
+        seq !== this.dailyLogSeq ||
+        this.activeClass?.id !== classId
+      ) {
+        return;
+      }
+
+      const prevRadar = this.coverageRadar;
+      const prevObs = this.observations;
+
+      if (!structuralEqual(this.coverageRadar, radar)) {
+        this.coverageRadar = radar;
+      }
+      this.observations = reconcileListByKey(this.observations, obs, (o) => o.id);
+      this.hasLoadedDailyLog = true;
+
+      if (
+        options?.external &&
+        (!structuralEqual(prevRadar, this.coverageRadar) ||
+          !structuralEqual(prevObs, this.observations))
+      ) {
+        this.externalSyncCounter += 1;
+      }
+    } catch (err) {
+      if (generation !== this.deps.getVaultGeneration() || seq !== this.dailyLogSeq) {
+        return;
+      }
+      this.errorMessage = formatError(err);
+    } finally {
+      if (generation === this.deps.getVaultGeneration() && seq === this.dailyLogSeq) {
+        this.isLoadingDailyLog = false;
+      }
+    }
+  }
+
+  setRadarWindow(window: CoverageRadarWindow): void {
+    if (this.radarWindow === window) {
+      return;
+    }
+    this.radarWindow = window;
+    void this.loadDailyLog();
+    if (this.peekedStudentId) {
+      void this.refreshPeekedStudent(this.peekedStudentId);
+    }
+  }
+
+  setRadarFilter(filter: CoverageRadarFilter): void {
+    this.radarFilter = filter;
+  }
+
+  setLogSearchQuery(query: string): void {
+    this.logSearchQuery = query;
+    void this.loadDailyLog();
+  }
+
+  setLogStudentFilter(studentId: string | null, wholeClassOnly: boolean = false): void {
+    this.logWholeClassOnly = wholeClassOnly;
+    this.logStudentId = wholeClassOnly ? null : studentId;
+    void this.loadDailyLog();
+  }
+
+  setLogDomainId(domainId: string | null): void {
+    this.logDomainId = domainId;
+    void this.loadDailyLog();
+  }
+
+  toggleLogQuotesOnly(): void {
+    this.logQuotesOnly = !this.logQuotesOnly;
+    void this.loadDailyLog();
+  }
+
+  toggleLogMilestonesOnly(): void {
+    this.logMilestonesOnly = !this.logMilestonesOnly;
+    void this.loadDailyLog();
+  }
+
+  toggleLogStarredOnly(): void {
+    this.logStarredOnly = !this.logStarredOnly;
+    void this.loadDailyLog();
+  }
+
+  clearLogFilters(): void {
+    this.logSearchQuery = '';
+    this.logStudentId = null;
+    this.logWholeClassOnly = false;
+    this.logDomainId = null;
+    this.logQuotesOnly = false;
+    this.logMilestonesOnly = false;
+    this.logStarredOnly = false;
+    this.highlightedObservationId = null;
+    void this.loadDailyLog();
+  }
+
+  async openStudentPeek(studentId: string): Promise<void> {
+    this.peekedStudentId = studentId;
+    await this.refreshPeekedStudent(studentId);
+  }
+
+  closeStudentPeek(): void {
+    this.peekedStudentId = null;
+    this.peekedStudentDetail = null;
+    this.peekSeq += 1;
+  }
+
+  async refreshPeekedStudent(studentId: string): Promise<void> {
+    const generation = this.deps.getVaultGeneration();
+    const seq = ++this.peekSeq;
+    const isSameStudent = this.peekedStudentDetail?.student.id === studentId;
+    if (!isSameStudent) {
+      this.isLoadingPeek = true;
+    }
+
+    try {
+      const detail = await this.deps.vault.query({
+        op: 'getStudentPeekDetail',
+        input: {
+          studentId,
+          window: this.radarWindow,
+        },
+      });
+      if (
+        generation !== this.deps.getVaultGeneration() ||
+        seq !== this.peekSeq ||
+        this.peekedStudentId !== studentId
+      ) {
+        return;
+      }
+      if (!structuralEqual(this.peekedStudentDetail, detail)) {
+        this.peekedStudentDetail = detail;
+      }
+    } catch (err) {
+      if (generation !== this.deps.getVaultGeneration() || seq !== this.peekSeq) {
+        return;
+      }
+      this.errorMessage = formatError(err);
+    } finally {
+      if (generation === this.deps.getVaultGeneration() && seq === this.peekSeq) {
+        this.isLoadingPeek = false;
+      }
+    }
+  }
+
+  async prefillDailyLogForStudent(student: Student): Promise<void> {
+    let prefillText = `@${student.shortName} `;
+    if (this.activeClass) {
+      const probe = `@"${student.shortName}`;
+      const analysis = await this.analyzeQuickCapture(probe, probe.length);
+      const match = analysis?.autocompleteSuggestions.find(
+        (s) => s.kind === 'student' && s.id === student.id
+      );
+      if (match) {
+        prefillText = match.insertedText;
+      }
+    }
+    this.activeTab = 'dailyLog';
+    this.inlineComposerPrefill = {
+      text: prefillText,
+      seq: ++this.prefillSeq,
+    };
+  }
+
+  openStudentMonthlyReport(studentId: string): void {
+    this.pendingReportStudentId = studentId;
+    this.closeStudentPeek();
+    this.setActiveTab('reports');
+  }
+
+  async openStudentFromPalette(studentId: string, classId: string): Promise<void> {
+    if (!this.hasLoaded || this.activeClass?.id !== classId) {
+      this.preferredClassId = classId;
+      this.persistPreferredClassIfNeeded(classId);
+      await this.loadWorkspace();
+    }
+    this.activeTab = 'dailyLog';
+    await Promise.all([this.loadDailyLog(), this.openStudentPeek(studentId)]);
+  }
+
+  async openObservationFromPalette(observationId: string, classId: string): Promise<void> {
+    if (!this.hasLoaded || this.activeClass?.id !== classId) {
+      this.preferredClassId = classId;
+      this.persistPreferredClassIfNeeded(classId);
+      await this.loadWorkspace();
+    }
+    this.logSearchQuery = '';
+    this.logStudentId = null;
+    this.logWholeClassOnly = false;
+    this.logDomainId = null;
+    this.logQuotesOnly = false;
+    this.logMilestonesOnly = false;
+    this.logStarredOnly = false;
+    this.highlightedObservationId = observationId;
+    this.activeTab = 'dailyLog';
+    await this.loadDailyLog();
+  }
+
+  async analyzeQuickCapture(
+    rawText: string,
+    cursorUtf16?: number
+  ): Promise<QuickCaptureAnalysis | null> {
+    if (!this.activeClass) {
+      return null;
+    }
+    const classId = this.activeClass.id;
+    try {
+      return await this.deps.vault.query({
+        op: 'analyzeQuickCapture',
+        input: {
+          classId,
+          rawText,
+          cursorUtf16: cursorUtf16 ?? rawText.length,
+        },
+      });
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return null;
+    }
+  }
+
+  async createObservation(
+    input: CreateObservationInput,
+    options?: { toastLabel?: string }
+  ): Promise<Observation | null> {
+    const created = await this.runMutation(() =>
+      this.deps.vault.mutate({
+        op: 'createObservation',
+        input,
+      })
+    );
+    if (created && options?.toastLabel) {
+      this.showCaptureToast(options.toastLabel);
+    }
+    return created;
+  }
+
+  async updateObservation(input: UpdateObservationInput): Promise<Observation | null> {
+    return this.runMutation(() =>
+      this.deps.vault.mutate({
+        op: 'updateObservation',
+        input,
+      })
+    );
+  }
+
+  async deleteObservation(observationId: string): Promise<boolean> {
+    const result = await this.runMutation(async () => {
+      await this.deps.vault.mutate({
+        op: 'deleteObservation',
+        observationId,
+      });
+      if (this.highlightedObservationId === observationId) {
+        this.highlightedObservationId = null;
+      }
+      return true;
+    });
+    return result === true;
+  }
+
+  async createUnsortedNote(
+    input: CreateUnsortedNoteInput,
+    options?: { toastLabel?: string }
+  ): Promise<UnsortedNote | null> {
+    const created = await this.runMutation(() =>
+      this.deps.vault.mutate({
+        op: 'createUnsortedNote',
+        input,
+      })
+    );
+    if (created && options?.toastLabel) {
+      this.showCaptureToast(options.toastLabel);
+    }
+    return created;
   }
 
   async openStudentInspector(studentId: string): Promise<void> {
@@ -571,6 +1024,10 @@ export class ClassroomStore {
   reset(): void {
     this.loadSeq += 1;
     this.inspectorSeq += 1;
+    this.dailyLogSeq += 1;
+    this.peekSeq += 1;
+    this.prefillSeq += 1;
+    this.dismissCaptureToast();
     this.boundVaultPath = null;
     this.activeTab = 'dailyLog';
     this.classes = [];
@@ -587,6 +1044,25 @@ export class ClassroomStore {
     this.inspectedStudentId = null;
     this.inspectedStudentDetail = null;
     this.manageClassTab = null;
+    this.radarWindow = 'since_last_report';
+    this.radarFilter = 'all';
+    this.coverageRadar = null;
+    this.observations = [];
+    this.hasLoadedDailyLog = false;
+    this.isLoadingDailyLog = false;
+    this.logSearchQuery = '';
+    this.logStudentId = null;
+    this.logWholeClassOnly = false;
+    this.logDomainId = null;
+    this.logQuotesOnly = false;
+    this.logMilestonesOnly = false;
+    this.logStarredOnly = false;
+    this.peekedStudentId = null;
+    this.peekedStudentDetail = null;
+    this.isLoadingPeek = false;
+    this.inlineComposerPrefill = null;
+    this.highlightedObservationId = null;
+    this.pendingReportStudentId = null;
     this.hasLoaded = false;
     this.isLoading = false;
     this.isLoadingInspector = false;

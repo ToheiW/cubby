@@ -13,6 +13,8 @@ export const CHORD_TIMEOUT_MS = 800;
 const INSPECTOR_DRAWER_TESTIDS = new Set([
   'asset-inspector-drawer',
   'asset-group-inspector-drawer',
+  'student-inspector-drawer',
+  'student-peek-drawer',
 ]);
 
 export function isTextInputElement(target: EventTarget | null): boolean {

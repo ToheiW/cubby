@@ -32,6 +32,11 @@ export interface OpenSettingsOptions {
   initialProfileDraft?: PrintProfileDraftSeed | null;
 }
 
+export interface OpenQuickCaptureOptions {
+  initialText?: string;
+  initialMode?: 'observation' | 'unsorted';
+}
+
 export interface ShellModals {
   openCreateTheme(): void;
   openEditTheme(theme: Theme): void;
@@ -42,6 +47,7 @@ export interface ShellModals {
   ): void;
   openPrintBatch(input: ResolvePrintBatchInput): void;
   openCommandPalette(mode?: 'search' | 'command'): void;
+  openQuickCapture(options?: OpenQuickCaptureOptions): void;
 }
 
 const SHELL_MODALS_KEY = Symbol('lesson-vault:shell-modals');

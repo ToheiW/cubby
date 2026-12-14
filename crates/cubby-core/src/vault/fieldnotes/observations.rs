@@ -1,13 +1,19 @@
 use std::collections::HashMap;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Duration, Local, NaiveDate, Utc};
 use rusqlite::{params, params_from_iter, types::Value, OptionalExtension, Row, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::quick_capture::{parse_quick_capture, QuickCaptureParseResult, QuickCaptureStudent};
-use crate::vault::classroom_roster::{normalize_optional_text, validate_iso_date};
-use crate::vault::fieldnotes::domains::{dedupe_ids, validate_domain_ids_exist};
+use crate::quick_capture::{
+    apply_autocomplete_completion, detect_autocomplete_trigger, dismiss_domain_token_as_plain_text,
+    format_autocomplete_token, parse_quick_capture, replace_mention_token,
+    utf16_offset_to_utf8_byte, utf8_byte_to_utf16_offset, AutocompleteTrigger,
+    AutocompleteTriggerKind, QuickCaptureParseResult, QuickCaptureStudent,
+};
+use crate::vault::classroom_roster::{normalize_optional_text, validate_iso_date, Student};
+use crate::vault::fieldnotes::domains::{dedupe_ids, validate_domain_ids_exist, LearningDomain};
+use crate::vault::fieldnotes::reports::{ListMonthlyReportsFilter, MonthlyReport};
 use crate::vault::lessons::escape_like_pattern;
 use crate::vault::{Vault, VaultError};
 
@@ -149,6 +155,179 @@ pub struct ClassCoverageRadar {
     pub date_to: String,
     pub students: Vec<StudentCoverageEntry>,
     pub whole_class_observation_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum CoverageRadarWindow {
+    #[default]
+    #[serde(rename = "since_last_report")]
+    SinceLastReport,
+    #[serde(rename = "last_30_days")]
+    Last30Days,
+    #[serde(rename = "last_14_days")]
+    Last14Days,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCoverageRadarInput {
+    pub class_id: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub window: CoverageRadarWindow,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub include_inactive: bool,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub as_of_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct OpenStudentCoverageEntry {
+    pub student_id: String,
+    pub short_name: String,
+    pub full_name: String,
+    pub avatar_color: String,
+    pub avatar_relative_path: Option<String>,
+    pub active: bool,
+    pub observation_count: usize,
+    pub quote_count: usize,
+    pub target: usize,
+    pub below_target: bool,
+    pub window_start: String,
+    pub window_end: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct OpenClassCoverageRadar {
+    pub class_id: String,
+    pub window: CoverageRadarWindow,
+    pub target: usize,
+    pub as_of_date: String,
+    pub students: Vec<OpenStudentCoverageEntry>,
+    pub whole_class_observation_count: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct StudentPeekInput {
+    pub student_id: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub window: CoverageRadarWindow,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub as_of_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct StudentPeekQuote {
+    pub observation: Observation,
+    pub used_in_report_id: Option<String>,
+    pub used_in_period_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct StudentPeekDetail {
+    pub student: Student,
+    pub target: usize,
+    pub window: CoverageRadarWindow,
+    pub window_start: String,
+    pub window_end: String,
+    pub window_observation_count: usize,
+    pub window_quote_count: usize,
+    pub quotes: Vec<StudentPeekQuote>,
+    pub recent_observations: Vec<Observation>,
+    pub latest_report: Option<MonthlyReport>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct QuickCaptureAnalyzeInput {
+    pub class_id: String,
+    pub raw_text: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub cursor_utf16: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct QuickCaptureAutocompleteSuggestion {
+    pub kind: AutocompleteTriggerKind,
+    pub id: String,
+    pub label: String,
+    pub secondary_label: Option<String>,
+    pub color: String,
+    pub completion_value: String,
+    pub inserted_text: String,
+    pub inserted_cursor_utf16: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct QuickCaptureDisambiguationOption {
+    pub student_id: String,
+    pub short_name: String,
+    pub full_name: String,
+    pub resolved_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct QuickCaptureAmbiguousItem {
+    pub raw_token: String,
+    pub query: String,
+    pub candidates: Vec<QuickCaptureDisambiguationOption>,
+    pub plain_text_resolved_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct QuickCaptureUnmatchedMentionItem {
+    pub raw_token: String,
+    pub query: String,
+    pub plain_text_resolved_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct QuickCaptureUnknownDomainItem {
+    pub name: String,
+    pub plain_text_resolved_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct QuickCaptureAnalysis {
+    pub parse: QuickCaptureParseResult,
+    pub resolved_domain_ids: Vec<String>,
+    pub resolved_domains: Vec<LearningDomain>,
+    pub ambiguous_items: Vec<QuickCaptureAmbiguousItem>,
+    pub unmatched_mentions: Vec<QuickCaptureUnmatchedMentionItem>,
+    pub unknown_domains: Vec<QuickCaptureUnknownDomainItem>,
+    pub autocomplete_trigger: Option<AutocompleteTrigger>,
+    pub autocomplete_suggestions: Vec<QuickCaptureAutocompleteSuggestion>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1046,6 +1225,501 @@ impl Vault {
             params![note_id],
         )?;
         Ok(())
+    }
+
+    // ========================================================================
+    // Open-Window Coverage Radar, Student Peek & Quick-Capture Analysis
+    // ========================================================================
+
+    fn resolve_radar_as_of_date(as_of_date: Option<&str>) -> Result<NaiveDate, VaultError> {
+        match as_of_date.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => {
+                let iso = validate_iso_date("as_of_date", raw)?;
+                NaiveDate::parse_from_str(&iso, "%Y-%m-%d")
+                    .map_err(|_| VaultError::Validation(format!("Invalid ISO date: '{raw}'.")))
+            }
+            None => Ok(Local::now().date_naive()),
+        }
+    }
+
+    fn resolve_student_window_start(
+        &self,
+        student_id: &str,
+        window: CoverageRadarWindow,
+        today: NaiveDate,
+    ) -> Result<String, VaultError> {
+        match window {
+            CoverageRadarWindow::SinceLastReport => {
+                let fallback = (today - Duration::days(30)).format("%Y-%m-%d").to_string();
+                Ok(self
+                    .suggest_next_report_period_start(student_id)?
+                    .unwrap_or(fallback))
+            }
+            CoverageRadarWindow::Last30Days => {
+                Ok((today - Duration::days(30)).format("%Y-%m-%d").to_string())
+            }
+            CoverageRadarWindow::Last14Days => {
+                Ok((today - Duration::days(14)).format("%Y-%m-%d").to_string())
+            }
+        }
+    }
+
+    fn count_student_observations_and_quotes_in_window(
+        &self,
+        class_id: &str,
+        student_id: &str,
+        window_start: &str,
+        window_end: &str,
+    ) -> Result<(usize, usize), VaultError> {
+        let (obs_count, quote_count): (i64, i64) = self.conn.query_row(
+            "SELECT
+                COUNT(DISTINCT o.id),
+                COUNT(DISTINCT CASE WHEN o.is_quote = 1 THEN o.id END)
+             FROM observations o
+             INNER JOIN observation_students os ON os.observation_id = o.id
+             WHERE o.class_id = ?1
+               AND os.student_id = ?2
+               AND substr(o.observed_at, 1, 10) >= ?3
+               AND substr(o.observed_at, 1, 10) <= ?4",
+            params![class_id, student_id, window_start, window_end],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok((obs_count.max(0) as usize, quote_count.max(0) as usize))
+    }
+
+    /// Computes the open-window **Coverage Radar** for a **Class** (`since_last_report` with
+    /// 30-day fallback per student, `last_30_days`, or `last_14_days`), returning per-student
+    /// observation counts, quote counts, and target status sorted with under-target students first.
+    pub fn get_open_coverage_radar(
+        &self,
+        input: OpenCoverageRadarInput,
+    ) -> Result<OpenClassCoverageRadar, VaultError> {
+        let class = self.get_class(&input.class_id)?;
+        let today = Self::resolve_radar_as_of_date(input.as_of_date.as_deref())?;
+        let window_end = today.format("%Y-%m-%d").to_string();
+        let target = class.coverage_radar_target.max(1) as usize;
+        let students = self.list_students(&class.id, input.include_inactive)?;
+
+        let mut entries = Vec::with_capacity(students.len());
+        for student in students {
+            let window_start =
+                self.resolve_student_window_start(&student.id, input.window, today)?;
+            let (observation_count, quote_count) = self
+                .count_student_observations_and_quotes_in_window(
+                    &class.id,
+                    &student.id,
+                    &window_start,
+                    &window_end,
+                )?;
+            entries.push(OpenStudentCoverageEntry {
+                student_id: student.id,
+                short_name: student.short_name,
+                full_name: student.full_name,
+                avatar_color: student.avatar_color,
+                avatar_relative_path: student.avatar_relative_path,
+                active: student.active,
+                observation_count,
+                quote_count,
+                target,
+                below_target: observation_count < target,
+                window_start,
+                window_end: window_end.clone(),
+            });
+        }
+
+        entries.sort_by(|a, b| {
+            b.below_target
+                .cmp(&a.below_target)
+                .then_with(|| a.observation_count.cmp(&b.observation_count))
+                .then_with(|| a.short_name.to_lowercase().cmp(&b.short_name.to_lowercase()))
+                .then_with(|| a.student_id.cmp(&b.student_id))
+        });
+
+        let whole_class_start = match input.window {
+            CoverageRadarWindow::SinceLastReport => self
+                .suggest_class_next_report_period_start(&class.id)?
+                .unwrap_or_else(|| (today - Duration::days(30)).format("%Y-%m-%d").to_string()),
+            CoverageRadarWindow::Last30Days => {
+                (today - Duration::days(30)).format("%Y-%m-%d").to_string()
+            }
+            CoverageRadarWindow::Last14Days => {
+                (today - Duration::days(14)).format("%Y-%m-%d").to_string()
+            }
+        };
+
+        let whole_class_observation_count: usize = self.conn.query_row(
+            "SELECT COUNT(*)
+             FROM observations o
+             WHERE o.class_id = ?1
+               AND substr(o.observed_at, 1, 10) >= ?2
+               AND substr(o.observed_at, 1, 10) <= ?3
+               AND NOT EXISTS (SELECT 1 FROM observation_students os WHERE os.observation_id = o.id)",
+            params![class.id, whole_class_start, window_end],
+            |row| Ok(row.get::<_, i64>(0)?.max(0) as usize),
+        )?;
+
+        Ok(OpenClassCoverageRadar {
+            class_id: class.id,
+            window: input.window,
+            target,
+            as_of_date: window_end,
+            students: entries,
+            whole_class_observation_count,
+        })
+    }
+
+    /// Loads live **Student Peek** drawer state for **Daily Log**: window counts vs target,
+    /// verbatim **Quotes** tagged with prior **Monthly Report** usage, recent **Observations**,
+    /// and the latest **Monthly Report**.
+    pub fn get_student_peek_detail(
+        &self,
+        input: StudentPeekInput,
+    ) -> Result<StudentPeekDetail, VaultError> {
+        let student = self.get_student(&input.student_id)?;
+        let class = self.get_class(&student.class_id)?;
+        let target = class.coverage_radar_target.max(1) as usize;
+        let today = Self::resolve_radar_as_of_date(input.as_of_date.as_deref())?;
+        let window_end = today.format("%Y-%m-%d").to_string();
+        let window_start = self.resolve_student_window_start(&student.id, input.window, today)?;
+        let (window_observation_count, window_quote_count) = self
+            .count_student_observations_and_quotes_in_window(
+                &class.id,
+                &student.id,
+                &window_start,
+                &window_end,
+            )?;
+
+        let all_observations = self.list_observations(&ListObservationsFilter {
+            class_id: class.id.clone(),
+            student_id: Some(student.id.clone()),
+            ..Default::default()
+        })?;
+
+        // Map each cited quote observation ID to the most recent Monthly Report citing it.
+        let mut quote_usage: HashMap<String, (String, String)> = HashMap::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT ro.observation_id, mr.id, mr.period_label, mr.period_start, mr.period_end
+                 FROM report_observations ro
+                 INNER JOIN monthly_reports mr ON mr.id = ro.report_id
+                 INNER JOIN observations o ON o.id = ro.observation_id
+                 WHERE mr.student_id = ?1
+                   AND o.is_quote = 1
+                 ORDER BY mr.period_end DESC, mr.created_at DESC",
+            )?;
+            let rows = stmt.query_map(params![student.id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })?;
+            for row in rows {
+                let (obs_id, report_id, period_label, period_start, period_end) = row?;
+                quote_usage.entry(obs_id).or_insert_with(|| {
+                    let label = period_label
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| format!("{period_start} – {period_end}"));
+                    (report_id, label)
+                });
+            }
+        }
+
+        let quotes = all_observations
+            .iter()
+            .filter(|obs| obs.is_quote)
+            .map(|obs| {
+                let (used_in_report_id, used_in_period_label) = quote_usage
+                    .get(&obs.id)
+                    .map(|(rid, label)| (Some(rid.clone()), Some(label.clone())))
+                    .unwrap_or((None, None));
+                StudentPeekQuote {
+                    observation: obs.clone(),
+                    used_in_report_id,
+                    used_in_period_label,
+                }
+            })
+            .collect();
+
+        let recent_observations = all_observations.into_iter().take(50).collect();
+
+        let latest_report = self
+            .list_monthly_reports(&ListMonthlyReportsFilter {
+                student_id: Some(student.id.clone()),
+                ..Default::default()
+            })?
+            .into_iter()
+            .next();
+
+        Ok(StudentPeekDetail {
+            student,
+            target,
+            window: input.window,
+            window_start,
+            window_end,
+            window_observation_count,
+            window_quote_count,
+            quotes,
+            recent_observations,
+            latest_report,
+        })
+    }
+
+    /// Runs Phase 1's pure-Rust `@Student`/`#domain` parser and inline autocomplete against
+    /// a **Class**'s active roster and **Vault** **Learning Domains**, returning clean-prose
+    /// preview, disambiguation options, unknown `#` domain resolution paths, and ranked
+    /// autocomplete insertions with JS-compatible UTF-16 cursor positions.
+    pub fn analyze_quick_capture(
+        &self,
+        input: QuickCaptureAnalyzeInput,
+    ) -> Result<QuickCaptureAnalysis, VaultError> {
+        let students = self.list_students(&input.class_id, true)?;
+        let qc_students: Vec<QuickCaptureStudent> =
+            students.iter().map(Student::to_quick_capture_student).collect();
+        let active_students: Vec<&Student> = students.iter().filter(|s| s.active).collect();
+
+        let parse = parse_quick_capture(&input.raw_text, &qc_students);
+        let domains = self.list_learning_domains()?;
+        let domain_by_lower: HashMap<String, &LearningDomain> = domains
+            .iter()
+            .map(|d| (d.name.trim().to_lowercase(), d))
+            .collect();
+
+        let mut resolved_domain_ids = Vec::new();
+        let mut resolved_domains = Vec::new();
+        let mut unknown_domains = Vec::new();
+
+        for name in &parse.domain_names {
+            if let Some(domain) = domain_by_lower.get(&name.trim().to_lowercase()) {
+                if !resolved_domain_ids.contains(&domain.id) {
+                    resolved_domain_ids.push(domain.id.clone());
+                    resolved_domains.push((*domain).clone());
+                }
+            } else {
+                let plain_text_resolved_text =
+                    dismiss_domain_token_as_plain_text(&input.raw_text, &qc_students, name);
+                unknown_domains.push(QuickCaptureUnknownDomainItem {
+                    name: name.clone(),
+                    plain_text_resolved_text,
+                });
+            }
+        }
+
+        // Count active short names so duplicate short names fall back to full_name in completions.
+        let mut short_name_counts: HashMap<String, usize> = HashMap::new();
+        for s in &active_students {
+            *short_name_counts
+                .entry(s.short_name.trim().to_lowercase())
+                .or_insert(0) += 1;
+        }
+        let unambiguous_student_label = |short_name: &str, full_name: &str| -> String {
+            let count = short_name_counts
+                .get(&short_name.trim().to_lowercase())
+                .copied()
+                .unwrap_or(0);
+            if count > 1 {
+                full_name.trim().to_string()
+            } else {
+                short_name.trim().to_string()
+            }
+        };
+
+        let ambiguous_items = parse
+            .ambiguous_mentions
+            .iter()
+            .map(|ambig| {
+                let candidates = ambig
+                    .candidates
+                    .iter()
+                    .map(|cand| {
+                        let label = unambiguous_student_label(&cand.short_name, &cand.full_name);
+                        let token = format_autocomplete_token(AutocompleteTriggerKind::Student, &label);
+                        let resolved_text = replace_mention_token(
+                            &input.raw_text,
+                            &qc_students,
+                            &ambig.raw_token,
+                            &token,
+                        );
+                        QuickCaptureDisambiguationOption {
+                            student_id: cand.student_id.clone(),
+                            short_name: cand.short_name.clone(),
+                            full_name: cand.full_name.clone(),
+                            resolved_text,
+                        }
+                    })
+                    .collect();
+                let plain_text_resolved_text = replace_mention_token(
+                    &input.raw_text,
+                    &qc_students,
+                    &ambig.raw_token,
+                    &ambig.query,
+                );
+                QuickCaptureAmbiguousItem {
+                    raw_token: ambig.raw_token.clone(),
+                    query: ambig.query.clone(),
+                    candidates,
+                    plain_text_resolved_text,
+                }
+            })
+            .collect();
+
+        let unmatched_mentions = parse
+            .unmatched_mentions
+            .iter()
+            .map(|unmatched| {
+                let plain_text_resolved_text = replace_mention_token(
+                    &input.raw_text,
+                    &qc_students,
+                    &unmatched.raw_token,
+                    &unmatched.query,
+                );
+                QuickCaptureUnmatchedMentionItem {
+                    raw_token: unmatched.raw_token.clone(),
+                    query: unmatched.query.clone(),
+                    plain_text_resolved_text,
+                }
+            })
+            .collect();
+
+        let cursor_byte = match input.cursor_utf16 {
+            Some(offset) => utf16_offset_to_utf8_byte(&input.raw_text, offset),
+            None => input.raw_text.len(),
+        };
+        let autocomplete_trigger = detect_autocomplete_trigger(&input.raw_text, cursor_byte);
+        let mut autocomplete_suggestions = Vec::new();
+
+        if let Some(ref trigger) = autocomplete_trigger {
+            let query_lower = trigger.query.trim().to_lowercase();
+            match trigger.kind {
+                AutocompleteTriggerKind::Student => {
+                    let mut ranked: Vec<(u8, &Student)> = Vec::new();
+                    for student in &active_students {
+                        let short_lower = student.short_name.to_lowercase();
+                        let full_lower = student.full_name.to_lowercase();
+                        let tier = if query_lower.is_empty() {
+                            Some(0)
+                        } else if short_lower.starts_with(&query_lower) {
+                            Some(0)
+                        } else if full_lower.starts_with(&query_lower) {
+                            Some(1)
+                        } else if student
+                            .aliases
+                            .iter()
+                            .any(|a| a.to_lowercase().starts_with(&query_lower))
+                        {
+                            Some(2)
+                        } else if short_lower.contains(&query_lower)
+                            || full_lower.contains(&query_lower)
+                            || student
+                                .aliases
+                                .iter()
+                                .any(|a| a.to_lowercase().contains(&query_lower))
+                        {
+                            Some(3)
+                        } else {
+                            None
+                        };
+                        if let Some(t) = tier {
+                            ranked.push((t, student));
+                        }
+                    }
+                    ranked.sort_by(|a, b| {
+                        a.0.cmp(&b.0)
+                            .then_with(|| {
+                                a.1.short_name
+                                    .to_lowercase()
+                                    .cmp(&b.1.short_name.to_lowercase())
+                            })
+                            .then_with(|| a.1.id.cmp(&b.1.id))
+                    });
+                    for (_, student) in ranked.into_iter().take(8) {
+                        let completion_value =
+                            unambiguous_student_label(&student.short_name, &student.full_name);
+                        let insertion = apply_autocomplete_completion(
+                            &input.raw_text,
+                            trigger,
+                            &completion_value,
+                        );
+                        let inserted_cursor_utf16 =
+                            utf8_byte_to_utf16_offset(&insertion.text, insertion.cursor_byte);
+                        let secondary_label = if student.full_name.trim()
+                            != student.short_name.trim()
+                        {
+                            Some(student.full_name.clone())
+                        } else {
+                            None
+                        };
+                        autocomplete_suggestions.push(QuickCaptureAutocompleteSuggestion {
+                            kind: AutocompleteTriggerKind::Student,
+                            id: student.id.clone(),
+                            label: student.short_name.clone(),
+                            secondary_label,
+                            color: student.avatar_color.clone(),
+                            completion_value,
+                            inserted_text: insertion.text,
+                            inserted_cursor_utf16,
+                        });
+                    }
+                }
+                AutocompleteTriggerKind::Domain => {
+                    let mut ranked: Vec<(u8, &LearningDomain)> = Vec::new();
+                    for domain in &domains {
+                        let name_lower = domain.name.to_lowercase();
+                        let tier = if query_lower.is_empty() || name_lower.starts_with(&query_lower)
+                        {
+                            Some(0)
+                        } else if name_lower.contains(&query_lower) {
+                            Some(1)
+                        } else {
+                            None
+                        };
+                        if let Some(t) = tier {
+                            ranked.push((t, domain));
+                        }
+                    }
+                    ranked.sort_by(|a, b| {
+                        a.0.cmp(&b.0)
+                            .then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()))
+                            .then_with(|| a.1.id.cmp(&b.1.id))
+                    });
+                    for (_, domain) in ranked.into_iter().take(8) {
+                        let insertion = apply_autocomplete_completion(
+                            &input.raw_text,
+                            trigger,
+                            &domain.name,
+                        );
+                        let inserted_cursor_utf16 =
+                            utf8_byte_to_utf16_offset(&insertion.text, insertion.cursor_byte);
+                        autocomplete_suggestions.push(QuickCaptureAutocompleteSuggestion {
+                            kind: AutocompleteTriggerKind::Domain,
+                            id: domain.id.clone(),
+                            label: domain.name.clone(),
+                            secondary_label: None,
+                            color: domain.color_token.clone(),
+                            completion_value: domain.name.clone(),
+                            inserted_text: insertion.text,
+                            inserted_cursor_utf16,
+                        });
+                    }
+                }
+            }
+        }
+
+        Ok(QuickCaptureAnalysis {
+            parse,
+            resolved_domain_ids,
+            resolved_domains,
+            ambiguous_items,
+            unmatched_mentions,
+            unknown_domains,
+            autocomplete_trigger,
+            autocomplete_suggestions,
+        })
     }
 }
 

@@ -103,6 +103,10 @@ function isCalendarView(ctx: CommandContext): boolean {
   return !ctx.vaultStore.lessonEditor.activeLesson && ctx.vaultStore.navSelection.kind === 'calendar';
 }
 
+function isClassroomView(ctx: CommandContext): boolean {
+  return !ctx.vaultStore.lessonEditor.activeLesson && ctx.vaultStore.navSelection.kind === 'classroom';
+}
+
 function buildNewTextAssetContext(ctx: CommandContext) {
   const { vaultStore } = ctx;
   const activeLesson = vaultStore.lessonEditor.activeLesson;
@@ -495,6 +499,46 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     },
   },
   {
+    id: 'nav.classroom-daily-log',
+    title: 'Go to Classroom: Daily Log',
+    category: 'navigate',
+    aliases: ['classroom', 'daily log', 'observations', 'fieldnotes', 'coverage radar', 'radar'],
+    subtitle: (ctx) => {
+      const count = ctx.vaultStore.classroom.sidebarUnsortedNotesCount;
+      return count > 0 ? `${count} Unsorted Note${count === 1 ? '' : 's'}` : null;
+    },
+    chord: { prefix: 'g', key: 'l', display: ['g', 'l'] },
+    execute: async (ctx) => {
+      ctx.vaultStore.inspector.close();
+      ctx.vaultStore.classroom.setActiveTab('dailyLog');
+      await ctx.vaultStore.selectNav({ kind: 'classroom' });
+    },
+  },
+  {
+    id: 'nav.classroom-students',
+    title: 'Go to Classroom: Students',
+    category: 'navigate',
+    aliases: ['classroom', 'roster', 'students', 'class list'],
+    chord: { prefix: 'g', key: 's', display: ['g', 's'] },
+    execute: async (ctx) => {
+      ctx.vaultStore.inspector.close();
+      ctx.vaultStore.classroom.setActiveTab('students');
+      await ctx.vaultStore.selectNav({ kind: 'classroom' });
+    },
+  },
+  {
+    id: 'nav.classroom-reports',
+    title: 'Go to Classroom: Reports',
+    category: 'navigate',
+    aliases: ['classroom', 'monthly reports', 'report studio', 'narratives'],
+    chord: { prefix: 'g', key: 'r', display: ['g', 'r'] },
+    execute: async (ctx) => {
+      ctx.vaultStore.inspector.close();
+      ctx.vaultStore.classroom.setActiveTab('reports');
+      await ctx.vaultStore.selectNav({ kind: 'classroom' });
+    },
+  },
+  {
     id: 'nav.open-inbox-finder',
     title: 'Open Inbox Folder in Finder',
     category: 'navigate',
@@ -505,6 +549,24 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
   },
 
   // ── Create & Import ──
+  {
+    id: 'create.observation',
+    title: 'Quick Capture Observation',
+    category: 'create',
+    aliases: [
+      'log observation',
+      'quick capture',
+      'field note',
+      'classroom note',
+      'quote',
+      'milestone',
+      'unsorted note',
+    ],
+    shortcut: { key: 'j', mod: true, display: ['⌘', 'J'] },
+    execute: (ctx) => {
+      ctx.shellModals.openQuickCapture({ initialMode: 'observation' });
+    },
+  },
   {
     id: 'create.lesson',
     title: 'New Lesson',
@@ -699,6 +761,18 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
   },
 
   // ── Settings & Vault ──
+  {
+    id: 'settings.manage-class',
+    title: 'Classroom: Manage Class Settings',
+    category: 'settings',
+    aliases: ['manage class', 'report sections', 'learning domains', 'coverage radar target'],
+    isContextBoosted: (ctx) => isClassroomView(ctx),
+    execute: async (ctx) => {
+      ctx.vaultStore.inspector.close();
+      await ctx.vaultStore.selectNav({ kind: 'classroom' });
+      ctx.vaultStore.classroom.openManageClass('classSettings');
+    },
+  },
   {
     id: 'settings.print-profiles',
     title: 'Open Settings: Print Profiles',
