@@ -1,0 +1,882 @@
+import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
+import type { VaultClient } from '$lib/adapter/vaultClient';
+import { formatError, reconcileListByKey, structuralEqual } from '$lib/store/storeUtils';
+import type {
+  ActivityCategory,
+  ActivityRosterEntry,
+  ClassroomPhoto,
+  CopyPhotosIntoFolderResult,
+  CreatePhotoActivityInput,
+  CreateSemesterInput,
+  DeletePhotoActivityResult,
+  ImportClassroomPhotosResult,
+  PhotoActivity,
+  PhotoActivityDetail,
+  PhotoActivitySummary,
+  PhotoTag,
+  Semester,
+  UpdatePhotoActivityInput,
+  UpdateSemesterInput,
+} from '$lib/types';
+
+export interface ClassroomPhotosStoreDeps {
+  vault: VaultClient;
+  shell: DesktopShellAdapter;
+  getVaultPath: () => string | null;
+  getVaultGeneration: () => number;
+  getActiveClassId: () => string | null;
+  notifyToast: (message: string) => void;
+}
+
+const ACTIVE_SEMESTER_STORAGE_PREFIX = 'cubby:classroom-active-semester:';
+
+function readPreferredSemesterId(vaultPath: string | null): string | null {
+  if (!vaultPath || typeof localStorage === 'undefined') {
+    return null;
+  }
+  try {
+    const raw = localStorage.getItem(`${ACTIVE_SEMESTER_STORAGE_PREFIX}${vaultPath}`);
+    return raw && raw.trim().length > 0 ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function writePreferredSemesterId(vaultPath: string | null, semesterId: string | null): void {
+  if (!vaultPath || typeof localStorage === 'undefined') {
+    return;
+  }
+  const key = `${ACTIVE_SEMESTER_STORAGE_PREFIX}${vaultPath}`;
+  try {
+    if (semesterId) {
+      localStorage.setItem(key, semesterId);
+    } else {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}
+
+export class ClassroomPhotosStore {
+  // Semesters & Overview state
+  semesters = $state<Semester[]>([]);
+  activeSemester = $state<Semester | null>(null);
+  preferredSemesterId = $state<string | null>(null);
+  activities = $state<PhotoActivitySummary[]>([]);
+  unassignedPhotos = $state<ClassroomPhoto[]>([]);
+  categoryFilter = $state<ActivityCategory | null>(null);
+
+  hasLoaded = $state<boolean>(false);
+  isLoading = $state<boolean>(false);
+  isLoadingDetail = $state<boolean>(false);
+  private mutatingCount = $state<number>(0);
+  isMutating = $derived(this.mutatingCount > 0);
+  errorMessage = $state<string | null>(null);
+
+  // Navigation within Photo Activities tab
+  viewingUnassigned = $state<boolean>(false);
+  unassignedSelectedIds = $state<string[]>([]);
+  activeActivityId = $state<string | null>(null);
+  activeActivityDetail = $state<PhotoActivityDetail | null>(null);
+
+  // Two-pane Activity workspace transient state
+  missingOnlyFilter = $state<boolean>(false);
+  filteredStudentId = $state<string | null>(null);
+  lightboxPhotoId = $state<string | null>(null);
+
+  // Ephemeral "Pick for Parents" single-album selection (zero vault.db persistence)
+  parentPickMode = $state<boolean>(false);
+  parentSelectedPhotoIds = $state<string[]>([]);
+  lastParentExportResult = $state<CopyPhotosIntoFolderResult | null>(null);
+
+  private overviewSeq = 0;
+  private detailSeq = 0;
+  private boundVaultPath: string | null = null;
+
+  unarchivedSemesters = $derived(this.semesters.filter((s) => !s.archived));
+  archivedSemesters = $derived(this.semesters.filter((s) => s.archived));
+  hasMultipleActiveSemesters = $derived(this.unarchivedSemesters.length > 1);
+  unassignedCount = $derived(this.unassignedPhotos.length);
+
+  tagsByPhotoId = $derived.by(() => {
+    const map = new Map<string, PhotoTag[]>();
+    for (const tag of this.activeActivityDetail?.tags ?? []) {
+      const existing = map.get(tag.photoId);
+      if (existing) {
+        existing.push(tag);
+      } else {
+        map.set(tag.photoId, [tag]);
+      }
+    }
+    return map;
+  });
+
+  visibleRoster = $derived.by(() => {
+    const roster = this.activeActivityDetail?.roster ?? [];
+    if (this.missingOnlyFilter) {
+      return roster.filter((entry) => entry.photoCount === 0);
+    }
+    return roster;
+  });
+
+  visibleActivityPhotos = $derived.by(() => {
+    const photos = this.activeActivityDetail?.photos ?? [];
+    const studentId = this.filteredStudentId;
+    if (!studentId) {
+      return photos;
+    }
+    return photos.filter((photo) => {
+      const tags = this.tagsByPhotoId.get(photo.id);
+      return tags ? tags.some((t) => t.studentId === studentId) : false;
+    });
+  });
+
+  lightboxPhoto = $derived.by(() => {
+    if (!this.lightboxPhotoId) {
+      return null;
+    }
+    return (
+      this.activeActivityDetail?.photos.find((p) => p.id === this.lightboxPhotoId) ??
+      this.unassignedPhotos.find((p) => p.id === this.lightboxPhotoId) ??
+      null
+    );
+  });
+
+  parentSelectedPhotoIdSet = $derived(new Set(this.parentSelectedPhotoIds));
+
+  /**
+   * Rostered students who have at least one tagged photo in the active Activity,
+   * i.e. the photographed children who can be represented in the parent album.
+   */
+  photographedRosterStudentIds = $derived.by(() => {
+    const ids = new Set<string>();
+    for (const entry of this.activeActivityDetail?.roster ?? []) {
+      if (entry.taggedPhotoCount > 0) {
+        ids.add(entry.studentId);
+      }
+    }
+    return ids;
+  });
+
+  /**
+   * Every student tagged on at least one currently selected "Pick for Parents" photo
+   * (including multi-student group photos).
+   */
+  parentCoveredStudentIds = $derived.by(() => {
+    const covered = new Set<string>();
+    const selected = this.parentSelectedPhotoIdSet;
+    for (const tag of this.activeActivityDetail?.tags ?? []) {
+      if (selected.has(tag.photoId)) {
+        covered.add(tag.studentId);
+      }
+    }
+    return covered;
+  });
+
+  parentCoveredCount = $derived.by(() => {
+    let count = 0;
+    for (const studentId of this.photographedRosterStudentIds) {
+      if (this.parentCoveredStudentIds.has(studentId)) {
+        count += 1;
+      }
+    }
+    return count;
+  });
+
+  parentTotalPhotographedKids = $derived(this.photographedRosterStudentIds.size);
+
+  uncoveredPhotographedStudentIds = $derived.by(() => {
+    const uncovered = new Set<string>();
+    for (const studentId of this.photographedRosterStudentIds) {
+      if (!this.parentCoveredStudentIds.has(studentId)) {
+        uncovered.add(studentId);
+      }
+    }
+    return uncovered;
+  });
+
+  constructor(private readonly deps: ClassroomPhotosStoreDeps) {}
+
+  private ensureVaultBound(): void {
+    const vaultPath = this.deps.getVaultPath();
+    if (vaultPath !== this.boundVaultPath) {
+      this.boundVaultPath = vaultPath;
+      this.preferredSemesterId = readPreferredSemesterId(vaultPath);
+      this.resetAllTransientState();
+    }
+  }
+
+  private persistPreferredSemesterIfNeeded(activeSemesterId: string | null): void {
+    const vaultPath = this.deps.getVaultPath();
+    if (!vaultPath) {
+      return;
+    }
+    if (this.unarchivedSemesters.length > 1 && activeSemesterId) {
+      writePreferredSemesterId(vaultPath, activeSemesterId);
+    } else {
+      writePreferredSemesterId(vaultPath, null);
+    }
+  }
+
+  private async runMutation<T>(fn: () => Promise<T>): Promise<T | null> {
+    this.errorMessage = null;
+    this.mutatingCount += 1;
+    try {
+      return await fn();
+    } catch (err) {
+      this.errorMessage = formatError(err);
+      return null;
+    } finally {
+      this.mutatingCount = Math.max(0, this.mutatingCount - 1);
+    }
+  }
+
+  clearError(): void {
+    this.errorMessage = null;
+  }
+
+  resolveMediaUrl(relativePath: string | null | undefined): string {
+    const vaultRoot = this.deps.getVaultPath();
+    if (!vaultRoot || !relativePath) {
+      return '';
+    }
+    return this.deps.shell.resolveClassroomPhotoUrl(vaultRoot, relativePath);
+  }
+
+  resetAllTransientState(): void {
+    this.viewingUnassigned = false;
+    this.unassignedSelectedIds = [];
+    this.activeActivityId = null;
+    this.activeActivityDetail = null;
+    this.missingOnlyFilter = false;
+    this.filteredStudentId = null;
+    this.lightboxPhotoId = null;
+    this.parentPickMode = false;
+    this.parentSelectedPhotoIds = [];
+    this.lastParentExportResult = null;
+  }
+
+  resetForClassSwitch(): void {
+    this.categoryFilter = null;
+    this.resetAllTransientState();
+    this.activities = [];
+  }
+
+  async loadSemestersOnly(): Promise<void> {
+    this.ensureVaultBound();
+    const generation = this.deps.getVaultGeneration();
+    try {
+      const list = await this.deps.vault.query({
+        op: 'listSemesters',
+        includeArchived: true,
+      });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return;
+      }
+      this.semesters = reconcileListByKey(this.semesters, list, (s) => s.id);
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.errorMessage = formatError(err);
+      }
+    }
+  }
+
+  async loadOverview(): Promise<void> {
+    this.ensureVaultBound();
+    const classId = this.deps.getActiveClassId();
+    if (!classId) {
+      await this.loadSemestersOnly();
+      this.activities = [];
+      this.unassignedPhotos = [];
+      this.activeActivityId = null;
+      this.activeActivityDetail = null;
+      return;
+    }
+
+    const generation = this.deps.getVaultGeneration();
+    const seq = ++this.overviewSeq;
+    if (!this.hasLoaded) {
+      this.isLoading = true;
+    }
+
+    try {
+      const overview = await this.deps.vault.query({
+        op: 'getPhotoActivitiesOverview',
+        input: {
+          classId,
+          preferredSemesterId: this.preferredSemesterId,
+          category: this.categoryFilter,
+        },
+      });
+      if (
+        generation !== this.deps.getVaultGeneration() ||
+        seq !== this.overviewSeq ||
+        this.deps.getActiveClassId() !== classId
+      ) {
+        return;
+      }
+
+      this.semesters = reconcileListByKey(this.semesters, overview.semesters, (s) => s.id);
+      if (!structuralEqual(this.activeSemester, overview.activeSemester)) {
+        this.activeSemester = overview.activeSemester;
+      }
+      this.activities = reconcileListByKey(
+        this.activities,
+        overview.activities,
+        (item) => item.activity.id
+      );
+      this.unassignedPhotos = reconcileListByKey(
+        this.unassignedPhotos,
+        overview.unassignedPhotos,
+        (p) => p.id
+      );
+      const unassignedIdSet = new Set(this.unassignedPhotos.map((p) => p.id));
+      this.unassignedSelectedIds = this.unassignedSelectedIds.filter((id) =>
+        unassignedIdSet.has(id)
+      );
+      if (this.unassignedPhotos.length === 0 && this.viewingUnassigned) {
+        this.viewingUnassigned = false;
+      }
+
+      const resolvedSemId = overview.activeSemester?.id ?? null;
+      this.preferredSemesterId = resolvedSemId;
+      this.persistPreferredSemesterIfNeeded(resolvedSemId);
+      this.hasLoaded = true;
+
+      if (this.activeActivityId) {
+        await this.loadActivityDetail(this.activeActivityId);
+      }
+    } catch (err) {
+      if (generation !== this.deps.getVaultGeneration() || seq !== this.overviewSeq) {
+        return;
+      }
+      this.errorMessage = formatError(err);
+    } finally {
+      if (generation === this.deps.getVaultGeneration() && seq === this.overviewSeq) {
+        this.isLoading = false;
+      }
+    }
+  }
+
+  async loadActivityDetail(activityId: string): Promise<void> {
+    const generation = this.deps.getVaultGeneration();
+    const seq = ++this.detailSeq;
+    const isSame = this.activeActivityDetail?.activity.id === activityId;
+    if (!isSame) {
+      this.isLoadingDetail = true;
+    }
+
+    try {
+      const detail = await this.deps.vault.query({
+        op: 'getPhotoActivityDetail',
+        activityId,
+      });
+      if (
+        generation !== this.deps.getVaultGeneration() ||
+        seq !== this.detailSeq ||
+        this.activeActivityId !== activityId
+      ) {
+        return;
+      }
+      if (!structuralEqual(this.activeActivityDetail, detail)) {
+        this.activeActivityDetail = detail;
+      }
+      // Prune stale ephemeral selections / lightbox / student filters if items were deleted externally
+      const photoIds = new Set(detail.photos.map((p) => p.id));
+      if (this.parentSelectedPhotoIds.some((id) => !photoIds.has(id))) {
+        this.parentSelectedPhotoIds = this.parentSelectedPhotoIds.filter((id) => photoIds.has(id));
+      }
+      if (this.lightboxPhotoId && !photoIds.has(this.lightboxPhotoId)) {
+        this.lightboxPhotoId = null;
+      }
+      if (
+        this.filteredStudentId &&
+        !detail.roster.some((entry) => entry.studentId === this.filteredStudentId)
+      ) {
+        this.filteredStudentId = null;
+      }
+    } catch (err) {
+      if (generation !== this.deps.getVaultGeneration() || seq !== this.detailSeq) {
+        return;
+      }
+      const message = formatError(err);
+      if (message.toLowerCase().includes('not found')) {
+        this.closeActivity();
+      } else {
+        this.errorMessage = message;
+      }
+    } finally {
+      if (generation === this.deps.getVaultGeneration() && seq === this.detailSeq) {
+        this.isLoadingDetail = false;
+      }
+    }
+  }
+
+  async selectSemester(semesterId: string): Promise<void> {
+    this.preferredSemesterId = semesterId;
+    this.persistPreferredSemesterIfNeeded(semesterId);
+    this.closeActivity();
+    this.viewingUnassigned = false;
+    await this.loadOverview();
+  }
+
+  setCategoryFilter(category: ActivityCategory | null): void {
+    this.categoryFilter = category;
+    void this.loadOverview();
+  }
+
+  async openActivity(activityId: string): Promise<void> {
+    this.viewingUnassigned = false;
+    this.unassignedSelectedIds = [];
+    this.activeActivityId = activityId;
+    this.missingOnlyFilter = false;
+    this.filteredStudentId = null;
+    this.lightboxPhotoId = null;
+    this.parentPickMode = false;
+    this.parentSelectedPhotoIds = [];
+    this.lastParentExportResult = null;
+    await this.loadActivityDetail(activityId);
+  }
+
+  closeActivity(): void {
+    this.activeActivityId = null;
+    this.activeActivityDetail = null;
+    this.missingOnlyFilter = false;
+    this.filteredStudentId = null;
+    this.lightboxPhotoId = null;
+    this.parentPickMode = false;
+    this.parentSelectedPhotoIds = [];
+    this.lastParentExportResult = null;
+    this.detailSeq += 1;
+  }
+
+  openUnassigned(): void {
+    this.closeActivity();
+    this.viewingUnassigned = true;
+    this.unassignedSelectedIds = [];
+  }
+
+  closeUnassigned(): void {
+    this.viewingUnassigned = false;
+    this.unassignedSelectedIds = [];
+  }
+
+  toggleUnassignedSelection(photoId: string): void {
+    if (this.unassignedSelectedIds.includes(photoId)) {
+      this.unassignedSelectedIds = this.unassignedSelectedIds.filter((id) => id !== photoId);
+    } else {
+      this.unassignedSelectedIds = [...this.unassignedSelectedIds, photoId];
+    }
+  }
+
+  selectAllUnassigned(): void {
+    this.unassignedSelectedIds = this.unassignedPhotos.map((p) => p.id);
+  }
+
+  clearUnassignedSelection(): void {
+    this.unassignedSelectedIds = [];
+  }
+
+  // ── Semesters CRUD ──
+
+  async createSemester(input: CreateSemesterInput): Promise<Semester | null> {
+    return await this.runMutation(async () => {
+      const created = await this.deps.vault.mutate({ op: 'createSemester', input });
+      this.preferredSemesterId = created.id;
+      await this.loadOverview();
+      return created;
+    });
+  }
+
+  async updateSemester(input: UpdateSemesterInput): Promise<Semester | null> {
+    return await this.runMutation(async () => {
+      const updated = await this.deps.vault.mutate({ op: 'updateSemester', input });
+      await this.loadOverview();
+      return updated;
+    });
+  }
+
+  async setSemesterArchived(semesterId: string, archived: boolean): Promise<Semester | null> {
+    return await this.runMutation(async () => {
+      const updated = await this.deps.vault.mutate({
+        op: 'setSemesterArchived',
+        semesterId,
+        archived,
+      });
+      await this.loadOverview();
+      return updated;
+    });
+  }
+
+  async deleteSemester(semesterId: string): Promise<boolean> {
+    const result = await this.runMutation(async () => {
+      await this.deps.vault.mutate({ op: 'deleteSemester', semesterId });
+      if (this.preferredSemesterId === semesterId) {
+        this.preferredSemesterId = null;
+      }
+      await this.loadOverview();
+      return true;
+    });
+    return result === true;
+  }
+
+  // ── Photo Activities CRUD & Roster ──
+
+  async createActivity(input: CreatePhotoActivityInput): Promise<PhotoActivity | null> {
+    return await this.runMutation(async () => {
+      const created = await this.deps.vault.mutate({ op: 'createPhotoActivity', input });
+      await this.loadOverview();
+      return created;
+    });
+  }
+
+  async updateActivity(input: UpdatePhotoActivityInput): Promise<PhotoActivity | null> {
+    return await this.runMutation(async () => {
+      const updated = await this.deps.vault.mutate({ op: 'updatePhotoActivity', input });
+      await this.loadOverview();
+      return updated;
+    });
+  }
+
+  async deleteActivity(activityId: string): Promise<DeletePhotoActivityResult | null> {
+    return await this.runMutation(async () => {
+      const result = await this.deps.vault.mutate({ op: 'deletePhotoActivity', activityId });
+      if (this.activeActivityId === activityId) {
+        this.closeActivity();
+      }
+      await this.loadOverview();
+      if (result.unassignedPhotoCount > 0) {
+        this.deps.notifyToast(
+          `Activity deleted — moved ${result.unassignedPhotoCount} photo${result.unassignedPhotoCount === 1 ? '' : 's'} to Unassigned.`
+        );
+      } else {
+        this.deps.notifyToast('Photo Activity deleted.');
+      }
+      return result;
+    });
+  }
+
+  async setCoverFromPicker(activityId: string): Promise<PhotoActivity | null> {
+    const chosen = await this.deps.shell.pickImageFile({
+      title: 'Choose Photo Activity Cover',
+    });
+    if (!chosen) {
+      return null;
+    }
+    return await this.runMutation(async () => {
+      const updated = await this.deps.vault.mutate({
+        op: 'setPhotoActivityCoverFromFile',
+        activityId,
+        sourcePath: chosen,
+      });
+      await this.loadOverview();
+      return updated;
+    });
+  }
+
+  async setCoverFromPhoto(activityId: string, photoId: string): Promise<PhotoActivity | null> {
+    return await this.runMutation(async () => {
+      const updated = await this.deps.vault.mutate({
+        op: 'setPhotoActivityCoverFromPhoto',
+        activityId,
+        photoId,
+      });
+      await this.loadOverview();
+      this.deps.notifyToast('Updated Activity cover photo.');
+      return updated;
+    });
+  }
+
+  async clearCover(activityId: string): Promise<PhotoActivity | null> {
+    return await this.runMutation(async () => {
+      const updated = await this.deps.vault.mutate({
+        op: 'clearPhotoActivityCover',
+        activityId,
+      });
+      await this.loadOverview();
+      return updated;
+    });
+  }
+
+  async updateRoster(
+    activityId: string,
+    studentIds: string[]
+  ): Promise<ActivityRosterEntry[] | null> {
+    return await this.runMutation(async () => {
+      const updated = await this.deps.vault.mutate({
+        op: 'updateActivityRoster',
+        activityId,
+        studentIds,
+      });
+      await this.loadOverview();
+      return updated;
+    });
+  }
+
+  async setPhotoCount(
+    activityId: string,
+    studentId: string,
+    photoCount: number
+  ): Promise<ActivityRosterEntry | null> {
+    const clamped = Math.max(0, Math.floor(photoCount));
+    return await this.runMutation(async () => {
+      const updated = await this.deps.vault.mutate({
+        op: 'setActivityPhotoCount',
+        activityId,
+        studentId,
+        photoCount: clamped,
+      });
+      await this.loadOverview();
+      return updated;
+    });
+  }
+
+  async syncTagCounts(activityId: string): Promise<number | null> {
+    return await this.runMutation(async () => {
+      const result = await this.deps.vault.mutate({
+        op: 'syncActivityTagCounts',
+        activityId,
+      });
+      await this.loadOverview();
+      if (result.updatedStudentCount > 0) {
+        this.deps.notifyToast(
+          `Synced counts upward for ${result.updatedStudentCount} student${result.updatedStudentCount === 1 ? '' : 's'}.`
+        );
+      } else {
+        this.deps.notifyToast('All manual counts are already at or above tagged counts.');
+      }
+      return result.updatedStudentCount;
+    });
+  }
+
+  // ── Classroom Photos & Manual Tags ──
+
+  async importPhotos(
+    sourcePaths: string[],
+    activityId: string | null
+  ): Promise<ImportClassroomPhotosResult | null> {
+    if (sourcePaths.length === 0) {
+      return null;
+    }
+    return await this.runMutation(async () => {
+      const result = await this.deps.vault.mutate({
+        op: 'importClassroomPhotos',
+        sourcePaths,
+        activityId,
+      });
+      await this.loadOverview();
+      if (result.imported.length > 0) {
+        const skippedSuffix =
+          result.skipped.length > 0 ? ` (${result.skipped.length} skipped)` : '';
+        this.deps.notifyToast(
+          `Imported ${result.imported.length} photo${result.imported.length === 1 ? '' : 's'}${skippedSuffix}.`
+        );
+      } else if (result.skipped.length > 0) {
+        this.errorMessage = `Could not import ${result.skipped.length} file${result.skipped.length === 1 ? '' : 's'}: ${result.skipped[0].reason}`;
+      }
+      return result;
+    });
+  }
+
+  async pickAndImportPhotos(activityId: string | null): Promise<ImportClassroomPhotosResult | null> {
+    const paths = await this.deps.shell.pickImageFiles({
+      title: activityId ? 'Import Photos into Activity' : 'Import Unassigned Photos',
+    });
+    if (paths.length === 0) {
+      return null;
+    }
+    return await this.importPhotos(paths, activityId);
+  }
+
+  async movePhotos(
+    photoIds: string[],
+    destinationActivityId: string | null
+  ): Promise<boolean> {
+    if (photoIds.length === 0) {
+      return false;
+    }
+    const res = await this.runMutation(async () => {
+      await this.deps.vault.mutate({
+        op: 'moveClassroomPhotos',
+        photoIds,
+        destinationActivityId,
+      });
+      const movedSet = new Set(photoIds);
+      this.unassignedSelectedIds = this.unassignedSelectedIds.filter((id) => !movedSet.has(id));
+      this.parentSelectedPhotoIds = this.parentSelectedPhotoIds.filter((id) => !movedSet.has(id));
+      if (this.lightboxPhotoId && movedSet.has(this.lightboxPhotoId)) {
+        this.lightboxPhotoId = null;
+      }
+      await this.loadOverview();
+      this.deps.notifyToast(
+        destinationActivityId
+          ? `Moved ${photoIds.length} photo${photoIds.length === 1 ? '' : 's'}.`
+          : `Moved ${photoIds.length} photo${photoIds.length === 1 ? '' : 's'} to Unassigned.`
+      );
+      return true;
+    });
+    return res === true;
+  }
+
+  async deletePhotos(photoIds: string[]): Promise<boolean> {
+    if (photoIds.length === 0) {
+      return false;
+    }
+    const res = await this.runMutation(async () => {
+      await this.deps.vault.mutate({
+        op: 'deleteClassroomPhotos',
+        photoIds,
+      });
+      const deletedSet = new Set(photoIds);
+      this.unassignedSelectedIds = this.unassignedSelectedIds.filter((id) => !deletedSet.has(id));
+      this.parentSelectedPhotoIds = this.parentSelectedPhotoIds.filter((id) => !deletedSet.has(id));
+      if (this.lightboxPhotoId && deletedSet.has(this.lightboxPhotoId)) {
+        this.lightboxPhotoId = null;
+      }
+      await this.loadOverview();
+      this.deps.notifyToast(
+        `Moved ${photoIds.length} photo${photoIds.length === 1 ? '' : 's'} to Trash.`
+      );
+      return true;
+    });
+    return res === true;
+  }
+
+  async toggleManualTag(photoId: string, studentId: string): Promise<boolean> {
+    const existing = this.tagsByPhotoId
+      .get(photoId)
+      ?.some((tag) => tag.studentId === studentId);
+
+    const res = await this.runMutation(async () => {
+      if (existing) {
+        await this.deps.vault.mutate({
+          op: 'removePhotoTag',
+          photoId,
+          studentId,
+        });
+      } else {
+        await this.deps.vault.mutate({
+          op: 'upsertPhotoTag',
+          input: {
+            photoId,
+            studentId,
+            source: 'manual',
+          },
+        });
+      }
+      if (this.activeActivityId) {
+        await this.loadActivityDetail(this.activeActivityId);
+      }
+      return true;
+    });
+    return res === true;
+  }
+
+  // ── Two-Pane Filtering & Lightbox ──
+
+  toggleMissingOnlyFilter(): void {
+    this.missingOnlyFilter = !this.missingOnlyFilter;
+  }
+
+  toggleFilteredStudent(studentId: string): void {
+    this.filteredStudentId = this.filteredStudentId === studentId ? null : studentId;
+  }
+
+  clearFilteredStudent(): void {
+    this.filteredStudentId = null;
+  }
+
+  openLightbox(photoId: string): void {
+    this.lightboxPhotoId = photoId;
+  }
+
+  closeLightbox(): void {
+    this.lightboxPhotoId = null;
+  }
+
+  // ── Ephemeral "Pick for Parents" Single-Album Mode ──
+
+  toggleParentPickMode(): void {
+    this.parentPickMode = !this.parentPickMode;
+    this.lastParentExportResult = null;
+    if (!this.parentPickMode) {
+      this.parentSelectedPhotoIds = [];
+    }
+  }
+
+  toggleParentPhotoPick(photoId: string): void {
+    if (this.parentSelectedPhotoIds.includes(photoId)) {
+      this.parentSelectedPhotoIds = this.parentSelectedPhotoIds.filter((id) => id !== photoId);
+    } else {
+      this.parentSelectedPhotoIds = [...this.parentSelectedPhotoIds, photoId];
+    }
+    this.lastParentExportResult = null;
+  }
+
+  clearParentPicks(): void {
+    this.parentSelectedPhotoIds = [];
+    this.lastParentExportResult = null;
+  }
+
+  async exportParentPicksToFolder(): Promise<CopyPhotosIntoFolderResult | null> {
+    if (this.parentSelectedPhotoIds.length === 0) {
+      return null;
+    }
+    const destDir = await this.deps.shell.pickFolder({
+      title: 'Export Selected Photos to Folder',
+    });
+    if (!destDir) {
+      return null;
+    }
+    return await this.runMutation(async () => {
+      const result = await this.deps.vault.mutate({
+        op: 'copyClassroomPhotosIntoFolder',
+        input: {
+          photoIds: [...this.parentSelectedPhotoIds],
+          destinationDir: destDir,
+        },
+      });
+      this.lastParentExportResult = result;
+      const missingNote =
+        result.missingFilenames.length > 0
+          ? ` (${result.missingFilenames.length} missing)`
+          : '';
+      this.deps.notifyToast(
+        `Exported ${result.copiedCount} photo${result.copiedCount === 1 ? '' : 's'} to folder${missingNote}.`
+      );
+      return result;
+    });
+  }
+
+  async revealLastParentExportInFinder(): Promise<void> {
+    const result = this.lastParentExportResult;
+    if (!result) {
+      return;
+    }
+    const targetPath = result.copiedPaths[0] ?? result.destinationDir;
+    try {
+      await this.deps.shell.revealPathInFinder(targetPath);
+    } catch (err) {
+      this.errorMessage = formatError(err);
+    }
+  }
+
+  async copyParentPicksToClipboard(): Promise<boolean> {
+    if (this.parentSelectedPhotoIds.length === 0) {
+      return false;
+    }
+    const res = await this.runMutation(async () => {
+      const outcome = await this.deps.shell.copyClassroomPhotosToClipboard([
+        ...this.parentSelectedPhotoIds,
+      ]);
+      const missingNote =
+        outcome.skippedMissingCount > 0 ? ` (${outcome.skippedMissingCount} missing)` : '';
+      this.deps.notifyToast(
+        `Copied ${outcome.itemCount} photo${outcome.itemCount === 1 ? '' : 's'} to clipboard${missingNote}.`
+      );
+      return true;
+    });
+    return res === true;
+  }
+}

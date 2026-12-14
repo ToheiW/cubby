@@ -58,11 +58,13 @@ export interface DesktopShellAdapter {
   pickFolder(options?: PickFolderOptions): Promise<string | null>;
   pickFiles(options?: PickFilesOptions): Promise<string[]>;
   pickImageFile(options?: PickImageFileOptions): Promise<string | null>;
+  pickImageFiles(options?: PickImageFileOptions): Promise<string[]>;
   onFileDrop(handler: (event: FileDropEvent) => void): Promise<() => void>;
   isCommandKeyPressed(): Promise<boolean>;
   convertFileSrc(filePath: string): string;
   resolveAssetUrl(vaultRoot: string, relativePath: string): string;
   resolveStudentAvatarUrl(vaultRoot: string, relativePath: string): string;
+  resolveClassroomPhotoUrl(vaultRoot: string, relativePath: string): string;
   getOfficeThumbnailUrl(assetId: string, bucket: ThumbnailBucket): Promise<string | null>;
   getPdfThumbnailUrl?(assetId: string, bucket: ThumbnailBucket): Promise<string | null>;
   openAssetQuickLook(assetId: string, mode?: QuickLookMode): Promise<void>;
@@ -73,6 +75,7 @@ export interface DesktopShellAdapter {
   shareAsset(assetId: string, anchor: ShareAnchorRect): Promise<ShareOutcome>;
   copyAssetGroupToClipboard(groupId: string): Promise<ShareOutcome>;
   shareAssetGroup(groupId: string, anchor: ShareAnchorRect): Promise<ShareOutcome>;
+  copyClassroomPhotosToClipboard(photoIds: string[]): Promise<ShareOutcome>;
   revealPathInFinder(filePath: string): Promise<void>;
   openInboxFolderInFinder(): Promise<void>;
   openInboxFileInDefaultApp(relativePath: string): Promise<void>;

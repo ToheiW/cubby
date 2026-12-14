@@ -515,6 +515,22 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     },
   },
   {
+    id: 'nav.classroom-photo-activities',
+    title: 'Go to Classroom: Photo Activities',
+    category: 'navigate',
+    aliases: ['classroom', 'photo activities', 'photos', 'unassigned', 'parent album', 'semesters'],
+    subtitle: (ctx) => {
+      const unassigned = ctx.vaultStore.classroom.photos.unassignedCount;
+      return unassigned > 0 ? `${unassigned} Unassigned photo${unassigned === 1 ? '' : 's'}` : null;
+    },
+    chord: { prefix: 'g', key: 'p', display: ['g', 'p'] },
+    execute: async (ctx) => {
+      ctx.vaultStore.inspector.close();
+      ctx.vaultStore.classroom.setActiveTab('photoActivities');
+      await ctx.vaultStore.selectNav({ kind: 'classroom' });
+    },
+  },
+  {
     id: 'nav.classroom-students',
     title: 'Go to Classroom: Students',
     category: 'navigate',

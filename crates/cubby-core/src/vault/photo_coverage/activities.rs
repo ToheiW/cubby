@@ -137,6 +137,54 @@ pub struct DeletePhotoActivityResult {
     pub notice_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct PhotoActivitySummary {
+    pub activity: PhotoActivity,
+    pub photo_count: usize,
+    pub rostered_count: usize,
+    pub photographed_count: usize,
+    pub missing_count: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct PhotoActivitiesOverviewInput {
+    pub class_id: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub preferred_semester_id: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub category: Option<ActivityCategory>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub as_of_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct PhotoActivitiesOverview {
+    pub semesters: Vec<crate::vault::Semester>,
+    pub active_semester: Option<crate::vault::Semester>,
+    pub activities: Vec<PhotoActivitySummary>,
+    pub unassigned_photos: Vec<crate::vault::ClassroomPhoto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct PhotoActivityDetail {
+    pub activity: PhotoActivity,
+    pub roster: Vec<ActivityRosterEntry>,
+    pub photos: Vec<crate::vault::ClassroomPhoto>,
+    pub tags: Vec<crate::vault::PhotoTag>,
+    pub coverage: ActivityCoverageSummary,
+}
+
 pub(super) fn map_photo_activity_row(row: &Row<'_>) -> rusqlite::Result<PhotoActivity> {
     let category_raw: Option<String> = row.get(8)?;
     let category = match category_raw {
@@ -514,6 +562,100 @@ impl Vault {
             }
         }
         Ok(updated)
+    }
+
+    /// Copies an existing **Classroom Photo**'s managed file into `<vault>/classroom_photos/covers/`
+    /// so deleting or moving the photo later never breaks the activity cover.
+    pub fn set_photo_activity_cover_from_photo(
+        &mut self,
+        activity_id: &str,
+        photo_id: &str,
+    ) -> Result<PhotoActivity, VaultError> {
+        let _ = self.get_photo_activity(activity_id)?;
+        let Some(photo_path) = self.resolve_classroom_photo_path(photo_id)? else {
+            return Err(VaultError::Validation(format!(
+                "Classroom photo file is missing on disk for photo '{photo_id}'."
+            )));
+        };
+        self.set_photo_activity_cover_from_file(activity_id, &photo_path)
+    }
+
+    /// Loads the desktop `Photo Activities` overview: all **Semesters**, the silently auto-selected
+    /// active unarchived **Semester**, summarized **Photo Activities** for `(class_id, active_semester)`,
+    /// and all **Unassigned** **Classroom Photos**.
+    pub fn get_photo_activities_overview(
+        &self,
+        input: PhotoActivitiesOverviewInput,
+    ) -> Result<PhotoActivitiesOverview, VaultError> {
+        let _ = self.get_class(&input.class_id)?;
+        let semesters = self.list_semesters(true)?;
+        let active_semester = self.resolve_active_semester(
+            input.preferred_semester_id.as_deref(),
+            input.as_of_date.as_deref(),
+        )?;
+        let unassigned_photos = self.list_unassigned_classroom_photos()?;
+
+        let Some(ref sem) = active_semester else {
+            return Ok(PhotoActivitiesOverview {
+                semesters,
+                active_semester: None,
+                activities: Vec::new(),
+                unassigned_photos,
+            });
+        };
+
+        let raw_activities = self.list_photo_activities(ListPhotoActivitiesFilter {
+            class_id: input.class_id,
+            semester_id: sem.id.clone(),
+            category: input.category,
+        })?;
+
+        let mut activities = Vec::with_capacity(raw_activities.len());
+        for activity in raw_activities {
+            let photo_count: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM classroom_photos WHERE activity_id = ?1",
+                params![activity.id],
+                |row| row.get(0),
+            )?;
+            let coverage = self.get_activity_coverage(&activity.id)?;
+            let missing_count = coverage
+                .rostered_count
+                .saturating_sub(coverage.photographed_count);
+            activities.push(PhotoActivitySummary {
+                activity,
+                photo_count: photo_count.max(0) as usize,
+                rostered_count: coverage.rostered_count,
+                photographed_count: coverage.photographed_count,
+                missing_count,
+            });
+        }
+
+        Ok(PhotoActivitiesOverview {
+            semesters,
+            active_semester,
+            activities,
+            unassigned_photos,
+        })
+    }
+
+    /// Loads the full two-pane **Photo Activity** workspace state: activity metadata, **Activity Roster**
+    /// with manual and tagged counts, ordered **Classroom Photos**, all **Photo Tags**, and coverage summary.
+    pub fn get_photo_activity_detail(
+        &self,
+        activity_id: &str,
+    ) -> Result<PhotoActivityDetail, VaultError> {
+        let activity = self.get_photo_activity(activity_id)?;
+        let roster = self.list_activity_roster(activity_id)?;
+        let photos = self.list_classroom_photos_for_activity(activity_id)?;
+        let tags = self.list_photo_tags_for_activity(activity_id)?;
+        let coverage = self.get_activity_coverage(activity_id)?;
+        Ok(PhotoActivityDetail {
+            activity,
+            roster,
+            photos,
+            tags,
+            coverage,
+        })
     }
 
     /// Clears a **Photo Activity**'s managed cover and routes the removed file through [`TrashAdapter`].

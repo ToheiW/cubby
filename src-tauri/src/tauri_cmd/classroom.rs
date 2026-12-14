@@ -22,6 +22,36 @@ pub fn resolve_classroom_avatar_path_for_session(
         .map_err(|e| e.to_string())
 }
 
+pub fn resolve_classroom_photo_path_for_session(
+    session: &VaultSession,
+    photo_id: &str,
+) -> Result<Option<String>, String> {
+    session
+        .resolve_classroom_photo_path(photo_id)
+        .map(|opt| opt.map(|p| p.to_string_lossy().into_owned()))
+        .map_err(|e| e.to_string())
+}
+
+pub fn resolve_photo_activity_cover_path_for_session(
+    session: &VaultSession,
+    activity_id: &str,
+) -> Result<Option<String>, String> {
+    session
+        .resolve_photo_activity_cover_path(activity_id)
+        .map(|opt| opt.map(|p| p.to_string_lossy().into_owned()))
+        .map_err(|e| e.to_string())
+}
+
+pub fn resolve_classroom_photo_media_path_for_session(
+    session: &VaultSession,
+    relative_path: &str,
+) -> Result<Option<String>, String> {
+    session
+        .resolve_classroom_photo_media_path(relative_path)
+        .map(|opt| opt.map(|p| p.to_string_lossy().into_owned()))
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_student_avatar_path(
@@ -46,6 +76,48 @@ pub async fn get_classroom_avatar_path(
     super::run_vault_blocking(move || {
         let session = app_for_task.state::<VaultSession>();
         resolve_classroom_avatar_path_for_session(&session, &relative_path)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_classroom_photo_path(
+    app: AppHandle,
+    photo_id: String,
+) -> Result<Option<String>, String> {
+    let app_for_task = app.clone();
+    super::run_vault_blocking(move || {
+        let session = app_for_task.state::<VaultSession>();
+        resolve_classroom_photo_path_for_session(&session, &photo_id)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_photo_activity_cover_path(
+    app: AppHandle,
+    activity_id: String,
+) -> Result<Option<String>, String> {
+    let app_for_task = app.clone();
+    super::run_vault_blocking(move || {
+        let session = app_for_task.state::<VaultSession>();
+        resolve_photo_activity_cover_path_for_session(&session, &activity_id)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_classroom_photo_media_path(
+    app: AppHandle,
+    relative_path: String,
+) -> Result<Option<String>, String> {
+    let app_for_task = app.clone();
+    super::run_vault_blocking(move || {
+        let session = app_for_task.state::<VaultSession>();
+        resolve_classroom_photo_media_path_for_session(&session, &relative_path)
     })
     .await
 }
@@ -166,6 +238,133 @@ mod tests {
         assert!(resolve_classroom_avatar_path_for_session(
             &session,
             "classroom_photos/photos/ph-1/pic.jpg"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn photo_and_cover_path_resolvers_enforce_vault_subspaces_and_block_enrolments() {
+        use crate::vault::{CreatePhotoActivityInput, CreateSemesterInput};
+
+        let dir = TempDir::new().expect("temp dir");
+        let session = VaultSession::new(
+            dir.path().join("config"),
+            dir.path().join("exports"),
+            Arc::new(FakeTrashAdapter::new()),
+        );
+        let vault_path = dir.path().join("PhotoMediaVault");
+        let vault_root = match session
+            .execute(VaultRequest::Session(VaultSessionCmd::CreateVault {
+                path: vault_path.to_string_lossy().into_owned(),
+            }))
+            .expect("create vault")
+        {
+            VaultReply::Session(VaultSessionReply::CreateVault { data }) => data.path,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let class = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateClass {
+                input: CreateClassInput {
+                    name: "K2 Bears".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("class")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateClass { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let sem = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateSemester {
+                input: CreateSemesterInput {
+                    name: "2026-27 Fall".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("sem")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateSemester { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let act = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreatePhotoActivity {
+                input: CreatePhotoActivityInput {
+                    class_id: class.id,
+                    semester_id: sem.id,
+                    name: "Art Studio".to_string(),
+                    activity_date: "2026-10-12".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("act")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreatePhotoActivity { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let src_photo = dir.path().join("painting.jpg");
+        fs::write(&src_photo, b"jpg-bytes").expect("write jpg");
+        let imported = match session
+            .execute(VaultRequest::Mutate(VaultMutation::ImportClassroomPhotos {
+                source_paths: vec![src_photo.to_string_lossy().into_owned()],
+                activity_id: Some(act.id.clone()),
+            }))
+            .expect("import")
+        {
+            VaultReply::Mutate(VaultMutationReply::ImportClassroomPhotos { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let photo = &imported.imported[0];
+
+        let covered = match session
+            .execute(VaultRequest::Mutate(
+                VaultMutation::SetPhotoActivityCoverFromPhoto {
+                    activity_id: act.id.clone(),
+                    photo_id: photo.id.clone(),
+                },
+            ))
+            .expect("set cover")
+        {
+            VaultReply::Mutate(VaultMutationReply::SetPhotoActivityCoverFromPhoto { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let resolved_photo = resolve_classroom_photo_path_for_session(&session, &photo.id)
+            .expect("resolve photo")
+            .expect("some photo");
+        assert!(Path::new(&resolved_photo).is_file());
+        assert_eq!(
+            resolve_classroom_photo_media_path_for_session(&session, &photo.relative_path)
+                .expect("resolve photo media"),
+            Some(resolved_photo)
+        );
+
+        let resolved_cover = resolve_photo_activity_cover_path_for_session(&session, &act.id)
+            .expect("resolve cover")
+            .expect("some cover");
+        assert!(Path::new(&resolved_cover).is_file());
+        assert_eq!(
+            resolve_classroom_photo_media_path_for_session(
+                &session,
+                covered.cover_relative_path.as_deref().unwrap()
+            )
+            .expect("resolve cover media"),
+            Some(resolved_cover)
+        );
+
+        // Enrolments and traversal must be rejected
+        let enrol_dir = Path::new(&vault_root).join("classroom_photos/enrolments/fr-99");
+        fs::create_dir_all(&enrol_dir).expect("mkdir enrol");
+        fs::write(enrol_dir.join("face.jpg"), b"biometric").expect("write face");
+        assert!(resolve_classroom_photo_media_path_for_session(
+            &session,
+            "classroom_photos/enrolments/fr-99/face.jpg"
+        )
+        .is_err());
+        assert!(resolve_classroom_photo_media_path_for_session(
+            &session,
+            "classroom_photos/photos/../enrolments/fr-99/face.jpg"
         )
         .is_err());
     }

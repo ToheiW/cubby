@@ -294,6 +294,86 @@ impl Vault {
         self.resolve_classroom_avatar_path(&relative_path)
     }
 
+    /// Resolves a managed Classroom Photo or Activity Cover file strictly inside
+    /// `<vault>/classroom_photos/photos/` or `<vault>/classroom_photos/covers/`.
+    /// Rejects `enrolments/`, `avatars/`, path traversal, and symlinks (`ADR-0019`).
+    pub fn resolve_classroom_photo_media_path(
+        &self,
+        relative_path: &str,
+    ) -> Result<Option<PathBuf>, VaultError> {
+        let (media_kind, clean_rel) = validate_classroom_photo_relative_path(relative_path)?;
+        if !matches!(
+            media_kind,
+            ClassroomMediaKind::Photo | ClassroomMediaKind::Cover
+        ) {
+            return Err(VaultError::Validation(format!(
+                "Refusing to serve non-photo/cover classroom media path: '{relative_path}'"
+            )));
+        }
+        verify_ancestors_no_symlinks(&self.root, &clean_rel)?;
+
+        let candidate = self.root.join(&clean_rel);
+        let meta = match fs::symlink_metadata(&candidate) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(VaultError::Io(err)),
+        };
+        if meta.file_type().is_symlink() {
+            return Err(VaultError::Validation(format!(
+                "Refusing to serve symlink classroom media path: '{relative_path}'"
+            )));
+        }
+        if !meta.is_file() {
+            return Ok(None);
+        }
+
+        let subspace_root = classroom_media_subspace_root(&self.root, media_kind);
+        let canon_root = fs::canonicalize(&subspace_root)?;
+        let canon_file = fs::canonicalize(&candidate)?;
+        if !canon_file.starts_with(&canon_root) || canon_file == canon_root {
+            return Err(VaultError::Validation(format!(
+                "Classroom media path escapes its subspace: '{relative_path}'"
+            )));
+        }
+
+        Ok(Some(canon_file))
+    }
+
+    /// Resolves a managed Classroom Photo file on disk for `photo_id`, strictly inside
+    /// `<vault>/classroom_photos/photos/`.
+    pub fn resolve_classroom_photo_path(
+        &self,
+        photo_id: &str,
+    ) -> Result<Option<PathBuf>, VaultError> {
+        let photo = self.get_classroom_photo(photo_id)?;
+        let (media_kind, _) = validate_classroom_photo_relative_path(&photo.relative_path)?;
+        if media_kind != ClassroomMediaKind::Photo {
+            return Err(VaultError::Validation(format!(
+                "Classroom photo '{photo_id}' does not reside in classroom_photos/photos/."
+            )));
+        }
+        self.resolve_classroom_photo_media_path(&photo.relative_path)
+    }
+
+    /// Resolves a managed Photo Activity cover file on disk for `activity_id`, strictly inside
+    /// `<vault>/classroom_photos/covers/`.
+    pub fn resolve_photo_activity_cover_path(
+        &self,
+        activity_id: &str,
+    ) -> Result<Option<PathBuf>, VaultError> {
+        let activity = self.get_photo_activity(activity_id)?;
+        let Some(relative_path) = activity.cover_relative_path else {
+            return Ok(None);
+        };
+        let (media_kind, _) = validate_classroom_photo_relative_path(&relative_path)?;
+        if media_kind != ClassroomMediaKind::Cover {
+            return Err(VaultError::Validation(format!(
+                "Activity cover '{activity_id}' does not reside in classroom_photos/covers/."
+            )));
+        }
+        self.resolve_classroom_photo_media_path(&relative_path)
+    }
+
     /// Removes a newly staged (uncommitted) classroom media file and prunes any empty parent
     /// directories strictly inside its `classroom_photos/<subspace>/` root.
     pub fn rollback_classroom_media(&self, relative_path: &str) -> Result<(), VaultError> {
@@ -934,5 +1014,82 @@ mod tests {
             !enrol.absolute_path.exists(),
             "enrolment file must be permanently unlinked even if TrashAdapter fails"
         );
+    }
+
+    #[test]
+    fn photo_media_path_resolver_serves_photos_and_covers_only_and_rejects_enrolments() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("MediaResolveVault");
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+
+        let (photo, ()) = vault
+            .write_and_verify_classroom_media_bytes_with_rollback(
+                "art.jpg",
+                b"photo-bytes",
+                ClassroomMediaTarget::Photo {
+                    photo_id: "ph-1".to_string(),
+                },
+                |_v, _| Ok(()),
+            )
+            .expect("stage photo");
+        let (cover, ()) = vault
+            .write_and_verify_classroom_media_bytes_with_rollback(
+                "cover.png",
+                b"cover-bytes",
+                ClassroomMediaTarget::Cover {
+                    activity_id: "act-1".to_string(),
+                    token: "tok-1".to_string(),
+                },
+                |_v, _| Ok(()),
+            )
+            .expect("stage cover");
+        let (avatar, ()) = vault
+            .write_and_verify_classroom_media_bytes_with_rollback(
+                "av.png",
+                b"avatar-bytes",
+                ClassroomMediaTarget::Avatar {
+                    student_id: "s-1".to_string(),
+                    token: "tok-2".to_string(),
+                },
+                |_v, _| Ok(()),
+            )
+            .expect("stage avatar");
+        let (enrol, ()) = vault
+            .write_and_verify_classroom_media_bytes_with_rollback(
+                "face.jpg",
+                b"enrol-bytes",
+                ClassroomMediaTarget::Enrolment {
+                    face_ref_id: "fr-1".to_string(),
+                },
+                |_v, _| Ok(()),
+            )
+            .expect("stage enrol");
+
+        let resolved_photo = vault
+            .resolve_classroom_photo_media_path(&photo.relative_path)
+            .expect("resolve photo")
+            .expect("some photo");
+        assert_eq!(resolved_photo, fs::canonicalize(&photo.absolute_path).unwrap());
+
+        let resolved_cover = vault
+            .resolve_classroom_photo_media_path(&cover.relative_path)
+            .expect("resolve cover")
+            .expect("some cover");
+        assert_eq!(resolved_cover, fs::canonicalize(&cover.absolute_path).unwrap());
+
+        // Missing file inside photos/ returns Ok(None)
+        assert_eq!(
+            vault
+                .resolve_classroom_photo_media_path("classroom_photos/photos/missing/a.jpg")
+                .expect("missing photo ok none"),
+            None
+        );
+
+        // Enrolments, avatars, and traversal MUST be rejected
+        assert!(vault.resolve_classroom_photo_media_path(&enrol.relative_path).is_err());
+        assert!(vault.resolve_classroom_photo_media_path(&avatar.relative_path).is_err());
+        assert!(vault
+            .resolve_classroom_photo_media_path("classroom_photos/photos/../enrolments/fr-1/face.jpg")
+            .is_err());
     }
 }

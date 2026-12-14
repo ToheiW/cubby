@@ -1244,6 +1244,25 @@ impl Vault {
             .map_err(VaultError::from)
     }
 
+    /// Quietly resolves the active unarchived **Semester**:
+    /// 1. `preferred_semester_id` if it matches an unarchived **Semester**.
+    /// 2. An unarchived **Semester** whose `[start_date, end_date]` range covers `as_of_date`
+    ///    (defaulting to local today), preferring bounded ranges over open-ended ones.
+    /// 3. Fallback to the latest unarchived **Semester** (latest `start_date`, then latest `created_at`).
+    pub fn resolve_active_semester(
+        &self,
+        preferred_semester_id: Option<&str>,
+        as_of_date: Option<&str>,
+    ) -> Result<Option<Semester>, VaultError> {
+        let today = Self::resolve_as_of_date(as_of_date)?;
+        let active_semesters = self.list_semesters(false)?;
+        Ok(resolve_active_semester_from_list(
+            &active_semesters,
+            preferred_semester_id,
+            today,
+        ))
+    }
+
     pub fn update_semester(&mut self, input: UpdateSemesterInput) -> Result<Semester, VaultError> {
         let existing = self.get_semester(&input.id)?;
         let name = match input.name {
@@ -1318,6 +1337,81 @@ impl Vault {
         tx.commit()?;
         Ok(())
     }
+}
+
+pub(in crate::vault) fn resolve_active_semester_from_list(
+    semesters: &[Semester],
+    preferred_semester_id: Option<&str>,
+    today: NaiveDate,
+) -> Option<Semester> {
+    let unarchived: Vec<&Semester> = semesters.iter().filter(|s| !s.archived).collect();
+    if unarchived.is_empty() {
+        return None;
+    }
+
+    if let Some(pref) = preferred_semester_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(found) = unarchived.iter().find(|s| s.id == pref) {
+            return Some((*found).clone());
+        }
+    }
+
+    let today_iso = today.format("%Y-%m-%d").to_string();
+
+    let bounded_match = unarchived
+        .iter()
+        .copied()
+        .filter(|s| {
+            matches!(
+                (&s.start_date, &s.end_date),
+                (Some(start), Some(end)) if start.as_str() <= today_iso.as_str() && today_iso.as_str() <= end.as_str()
+            )
+        })
+        .max_by(|a, b| {
+            a.start_date
+                .cmp(&b.start_date)
+                .then_with(|| a.created_at.cmp(&b.created_at))
+        });
+    if let Some(found) = bounded_match {
+        return Some(found.clone());
+    }
+
+    let open_ended_match = unarchived
+        .iter()
+        .copied()
+        .filter(|s| {
+            let has_bound = s.start_date.is_some() || s.end_date.is_some();
+            let after_start = s
+                .start_date
+                .as_deref()
+                .map_or(true, |start| start <= today_iso.as_str());
+            let before_end = s
+                .end_date
+                .as_deref()
+                .map_or(true, |end| today_iso.as_str() <= end);
+            has_bound && after_start && before_end
+        })
+        .max_by(|a, b| {
+            a.start_date
+                .cmp(&b.start_date)
+                .then_with(|| a.created_at.cmp(&b.created_at))
+        });
+    if let Some(found) = open_ended_match {
+        return Some(found.clone());
+    }
+
+    unarchived
+        .into_iter()
+        .max_by(|a, b| {
+            a.start_date
+                .is_some()
+                .cmp(&b.start_date.is_some())
+                .then_with(|| a.start_date.cmp(&b.start_date))
+                .then_with(|| a.created_at.cmp(&b.created_at))
+        })
+        .cloned()
 }
 
 #[cfg(test)]
@@ -1532,5 +1626,97 @@ mod tests {
             reopened.get_semester(&spring.id),
             Err(VaultError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn resolve_active_semester_picks_date_match_preferred_and_latest_unarchived_fallback() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("SemesterResolveVault");
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+
+        // Zero semesters -> None
+        assert_eq!(
+            vault
+                .resolve_active_semester(None, Some("2026-10-15"))
+                .expect("zero sems"),
+            None
+        );
+
+        let fall = vault
+            .create_semester(CreateSemesterInput {
+                name: "2026-27 Fall".to_string(),
+                start_date: Some("2026-09-01".to_string()),
+                end_date: Some("2027-01-20".to_string()),
+            })
+            .expect("fall");
+        let spring = vault
+            .create_semester(CreateSemesterInput {
+                name: "2026-27 Spring".to_string(),
+                start_date: Some("2027-02-01".to_string()),
+                end_date: Some("2027-06-30".to_string()),
+            })
+            .expect("spring");
+        let archived_fall = vault
+            .create_semester(CreateSemesterInput {
+                name: "2025-26 Fall".to_string(),
+                start_date: Some("2026-09-01".to_string()),
+                end_date: Some("2027-01-20".to_string()),
+            })
+            .expect("archived fall");
+        let archived_fall = vault
+            .set_semester_archived(&archived_fall.id, true)
+            .expect("archive");
+
+        // Date inside Fall -> picks Fall (never archived)
+        assert_eq!(
+            vault
+                .resolve_active_semester(None, Some("2026-10-15"))
+                .expect("fall match")
+                .map(|s| s.id),
+            Some(fall.id.clone())
+        );
+
+        // Date inside Spring -> picks Spring
+        assert_eq!(
+            vault
+                .resolve_active_semester(None, Some("2027-03-10"))
+                .expect("spring match")
+                .map(|s| s.id),
+            Some(spring.id.clone())
+        );
+
+        // Date in summer gap after Spring -> falls back to latest unarchived (Spring)
+        assert_eq!(
+            vault
+                .resolve_active_semester(None, Some("2027-07-15"))
+                .expect("gap fallback")
+                .map(|s| s.id),
+            Some(spring.id.clone())
+        );
+
+        // Preferred unarchived semester wins over date match
+        assert_eq!(
+            vault
+                .resolve_active_semester(Some(&fall.id), Some("2027-03-10"))
+                .expect("preferred")
+                .map(|s| s.id),
+            Some(fall.id.clone())
+        );
+
+        // Archived or unknown preferred semester falls back to date match
+        assert_eq!(
+            vault
+                .resolve_active_semester(Some(&archived_fall.id), Some("2026-10-15"))
+                .expect("archived pref ignored")
+                .map(|s| s.id),
+            Some(fall.id.clone())
+        );
+        assert_eq!(
+            vault
+                .resolve_active_semester(Some("missing-id"), Some("2027-03-10"))
+                .expect("unknown pref ignored")
+                .map(|s| s.id),
+            Some(spring.id.clone())
+        );
     }
 }

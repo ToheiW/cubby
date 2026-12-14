@@ -4,7 +4,10 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir as tauriRevealItemInDir } from '@tauri-apps/plugin-opener';
 import { commands, type Result } from '$lib/bindings';
-import { isSafeAvatarRelativePath } from '$lib/types/classroomCatalog';
+import {
+  isSafeAvatarRelativePath,
+  isSafeClassroomPhotoMediaPath,
+} from '$lib/types/classroomCatalog';
 import type { DockFilesDroppedEvent, FileDropEvent } from '$lib/types';
 import {
   joinVaultPath,
@@ -55,6 +58,7 @@ export interface TauriDesktopShellDeps {
     groupId: string,
     anchor: ShareAnchorRect
   ) => Promise<Result<ShareOutcome, string>>;
+  copyClassroomPhotosToClipboard?: (photoIds: string[]) => Promise<Result<ShareOutcome, string>>;
   revealItemInDir?: (filePath: string) => Promise<void>;
   openInboxFolderInFinder?: () => Promise<Result<null, string>>;
   openInboxFileInDefaultApp?: (relativePath: string) => Promise<Result<null, string>>;
@@ -108,6 +112,8 @@ export function createTauriDesktopShellAdapter(
   const shareAssetCmd = deps.shareAsset ?? commands.shareAsset;
   const copyGroup = deps.copyAssetGroupToClipboard ?? commands.copyAssetGroupToClipboard;
   const shareGroupCmd = deps.shareAssetGroup ?? commands.shareAssetGroup;
+  const copyClassroomPhotosCmd =
+    deps.copyClassroomPhotosToClipboard ?? commands.copyClassroomPhotosToClipboard;
   const revealPath = deps.revealItemInDir ?? tauriRevealItemInDir;
   const openInboxFolder = deps.openInboxFolderInFinder ?? commands.openInboxFolderInFinder;
   const openInboxFile = deps.openInboxFileInDefaultApp ?? commands.openInboxFileInDefaultApp;
@@ -191,6 +197,27 @@ export function createTauriDesktopShellAdapter(
       return typeof selected === 'string' ? selected : null;
     },
 
+    async pickImageFiles(options?: PickImageFileOptions): Promise<string[]> {
+      const selected = await open({
+        directory: false,
+        multiple: true,
+        title: options?.title ?? 'Import Classroom Photos',
+        filters: [
+          {
+            name: 'Images',
+            extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'heic', 'heif', 'bmp', 'tif', 'tiff'],
+          },
+        ],
+      });
+      if (Array.isArray(selected)) {
+        return selected.filter((item): item is string => typeof item === 'string');
+      }
+      if (typeof selected === 'string') {
+        return [selected];
+      }
+      return [];
+    },
+
     async onFileDrop(handler: (event: FileDropEvent) => void): Promise<() => void> {
       const unlisten = await getCurrentWebview().onDragDropEvent((event) => {
         const payload = event.payload;
@@ -224,6 +251,13 @@ export function createTauriDesktopShellAdapter(
 
     resolveStudentAvatarUrl(vaultRoot: string, relativePath: string): string {
       if (!vaultRoot || !isSafeAvatarRelativePath(relativePath)) {
+        return '';
+      }
+      return toFileSrc(joinVaultPath(vaultRoot, relativePath));
+    },
+
+    resolveClassroomPhotoUrl(vaultRoot: string, relativePath: string): string {
+      if (!vaultRoot || !isSafeClassroomPhotoMediaPath(relativePath)) {
         return '';
       }
       return toFileSrc(joinVaultPath(vaultRoot, relativePath));
@@ -269,6 +303,10 @@ export function createTauriDesktopShellAdapter(
 
     async shareAssetGroup(groupId: string, anchor: ShareAnchorRect): Promise<ShareOutcome> {
       return unwrapSpectaResult(await shareGroupCmd(groupId, anchor));
+    },
+
+    async copyClassroomPhotosToClipboard(photoIds: string[]): Promise<ShareOutcome> {
+      return unwrapSpectaResult(await copyClassroomPhotosCmd(photoIds));
     },
 
     async revealPathInFinder(filePath: string): Promise<void> {
