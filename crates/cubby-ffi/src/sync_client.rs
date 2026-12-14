@@ -20,7 +20,8 @@ use cubby_core::vault::{
     BlobKind, BlobManifestEntry, BootstrapManifest, HandshakeRequest, HandshakeResponse,
     OversizedInboxWarning, PairRequest, PairResponse, RemoteApplyContext, SyncErrorResponse,
     SyncOpsPullResponse, SyncOpsPushRequest, SyncOpsPushResponse, MAX_BOOTSTRAP_HEADER_BYTES,
-    OVERSIZED_INBOX_WARNING_BYTES, VAULT_ASSETS_DIRNAME, VAULT_DB_FILENAME, VAULT_INBOX_DIRNAME,
+    OVERSIZED_INBOX_WARNING_BYTES, VAULT_ASSETS_DIRNAME, VAULT_CLASSROOM_PHOTOS_DIRNAME,
+    VAULT_DB_FILENAME, VAULT_INBOX_DIRNAME,
 };
 use futures_util::StreamExt;
 use reqwest::header::CONTENT_LENGTH;
@@ -47,6 +48,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 /// Maximum aggregate size of the out-of-Vault iPhone Office print PDF cache (150 MiB).
 const MAX_OFFICE_PDF_CACHE_BYTES: u64 = 150 * 1024 * 1024;
+/// Upper bound when downloading a ClassroomPhoto blob whose SQLite table omits `size_bytes`
+/// (e.g. unhydrated student avatars or activity covers during incremental sync).
+const MAX_UNKNOWN_SIZE_CLASSROOM_BLOB_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const OFFICE_PDF_MANIFEST_FILENAME: &str = "manifest.json";
 const OFFICE_PDF_SHA_HEADER: &str = "x-cubby-pdf-sha256";
 
@@ -1179,19 +1183,48 @@ impl PeerSyncClient {
             }
         }
 
-        // 3b. Any file-backed Asset created/updated in `ops_to_push`, plus active local Inbox blobs
-        //     not already queued (ensures mid-transfer upload recovery on retry!).
+        // 3b. Any file-backed Asset or Classroom Hub media created/updated in `ops_to_push`, plus
+        //     active local Inbox blobs not already queued (ensures mid-transfer upload recovery on retry!).
         let mut probe_candidates: Vec<BlobUploadItem> = Vec::new();
         let mut asset_shas_from_ops: HashSet<String> = HashSet::new();
+        let mut classroom_shas_from_ops: HashSet<String> = HashSet::new();
         for op in &ops_to_push {
-            if op.table_name == "assets" && op.op != "delete" {
-                if let Some(ref row_json) = op.row_json {
-                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(row_json) {
-                        if let Some(sha) = val.get("content_sha256").and_then(|v| v.as_str()) {
-                            asset_shas_from_ops.insert(sha.to_string());
-                        }
+            if op.op == "delete" {
+                continue;
+            }
+            let Some(ref row_json) = op.row_json else {
+                continue;
+            };
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(row_json) else {
+                continue;
+            };
+            match op.table_name.as_str() {
+                "assets" => {
+                    if let Some(sha) = val.get("content_sha256").and_then(|v| v.as_str()) {
+                        asset_shas_from_ops.insert(sha.to_string());
                     }
                 }
+                "classroom_photos" => {
+                    if let Some(sha) = val.get("content_sha256").and_then(|v| v.as_str()) {
+                        classroom_shas_from_ops.insert(sha.to_string());
+                    }
+                }
+                "students" => {
+                    if let Some(sha) = val.get("avatar_sha256").and_then(|v| v.as_str()) {
+                        classroom_shas_from_ops.insert(sha.to_string());
+                    }
+                }
+                "photo_activities" => {
+                    if let Some(sha) = val.get("cover_sha256").and_then(|v| v.as_str()) {
+                        classroom_shas_from_ops.insert(sha.to_string());
+                    }
+                }
+                "face_references" => {
+                    if let Some(sha) = val.get("enrolment_sha256").and_then(|v| v.as_str()) {
+                        classroom_shas_from_ops.insert(sha.to_string());
+                    }
+                }
+                _ => {}
             }
         }
 
@@ -1199,6 +1232,7 @@ impl PeerSyncClient {
             let should_probe = match entry.kind {
                 BlobKind::Asset => asset_shas_from_ops.contains(&entry.sha256),
                 BlobKind::Inbox => true,
+                BlobKind::ClassroomPhoto => classroom_shas_from_ops.contains(&entry.sha256),
             };
             if !should_probe {
                 continue;
@@ -1645,6 +1679,10 @@ fn filter_unhydrated_blobs(
         let Ok((_, clean_rel)) = validate_vault_blob_relative_path(&entry.relative_path) else {
             continue;
         };
+        if verify_ancestors_no_symlinks(vault_root, &clean_rel).is_err() {
+            missing.push(entry);
+            continue;
+        }
         let full = vault_root.join(&clean_rel);
         let already_valid = match fs::symlink_metadata(&full) {
             Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {
@@ -1810,19 +1848,30 @@ async fn download_and_install_blobs(
         .await?;
 
         let expected_content_len = resp.content_length();
+        // `students` (avatars) and `photo_activities` (covers) do not store a `size_bytes` column
+        // in SQLite, so unhydrated incremental-pull manifest entries report `size_bytes == 0`.
+        // When `size_bytes > 0` (all Assets, Inbox, photos, enrolments, and bootstrap entries),
+        // enforce the exact manifest size bound; otherwise cap at `MAX_UNKNOWN_SIZE_CLASSROOM_BLOB_BYTES`
+        // and rely on `Content-Length` + cryptographic SHA-256 verification.
+        let manifest_size_limit =
+            if blob.kind == BlobKind::ClassroomPhoto && blob.size_bytes == 0 {
+                MAX_UNKNOWN_SIZE_CLASSROOM_BLOB_BYTES
+            } else {
+                blob.size_bytes
+            };
         if let Some(cl) = expected_content_len {
-            if cl > blob.size_bytes {
+            if cl > manifest_size_limit {
                 return Err(CubbyFfiError::IntegrityError {
                     message: format!(
-                        "Blob '{}' Content-Length ({cl} bytes) exceeds manifest size ({} bytes)",
-                        blob.relative_path, blob.size_bytes
+                        "Blob '{}' Content-Length ({cl} bytes) exceeds manifest size ({manifest_size_limit} bytes)",
+                        blob.relative_path
                     ),
                 });
             }
         }
         let max_allowed_bytes = expected_content_len
-            .map(|cl| cl.min(blob.size_bytes))
-            .unwrap_or(blob.size_bytes);
+            .map(|cl| cl.min(manifest_size_limit))
+            .unwrap_or(manifest_size_limit);
 
         let mut tmp_file = tokio::fs::File::create(&tmp_path)
             .await
@@ -1960,6 +2009,7 @@ fn prepare_verified_blob_paths(
     let allowed_root = match kind {
         BlobKind::Asset => vault_root.join(VAULT_ASSETS_DIRNAME),
         BlobKind::Inbox => vault_root.join(VAULT_INBOX_DIRNAME),
+        BlobKind::ClassroomPhoto => vault_root.join(VAULT_CLASSROOM_PHOTOS_DIRNAME),
     };
     fs::create_dir_all(&allowed_root).map_err(|e| CubbyFfiError::Io {
         message: format!("Failed to create blob root directory: {e}"),

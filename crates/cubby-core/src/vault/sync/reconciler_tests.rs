@@ -2223,8 +2223,13 @@ fn classroom_hub_cascade_and_set_null_deletes_and_dangling_fk_scrub_converge_cle
     let dir = TempDir::new().expect("temp dir");
     let mut mac = Vault::create(&dir.path().join("Mac")).expect("mac");
 
+    let cp1_bytes = b"field-trip-photo-a";
+    let cp1_sha = compute_bytes_sha256(cp1_bytes);
+    mac.install_verified_blob("classroom_photos/photos/cp-1/a.jpg", &cp1_sha, cp1_bytes)
+        .expect("install cp-1 blob on mac");
+
     mac.conn
-        .execute_batch(
+        .execute_batch(&format!(
             "INSERT INTO classes (id, name, academic_year, coverage_radar_target, archived, created_at, updated_at)
              VALUES ('cls-1', 'K2 Bears', '2026-27', 3, 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z');
              INSERT INTO students (id, class_id, full_name, short_name, aliases_json, pronouns, avatar_color, avatar_relative_path, avatar_sha256, active, face_consent, created_at, updated_at)
@@ -2238,14 +2243,15 @@ fn classroom_hub_cascade_and_set_null_deletes_and_dangling_fk_scrub_converge_cle
              INSERT INTO activity_rosters (activity_id, student_id, photo_count)
              VALUES ('pa-del', 'stu-keep', 1), ('pa-del', 'stu-del', 2);
              INSERT INTO classroom_photos (id, activity_id, relative_path, content_sha256, size_bytes, original_filename, captured_at, created_at, updated_at)
-             VALUES ('cp-1', 'pa-del', 'classroom_photos/photos/cp-1/a.jpg', '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 500, 'a.jpg', NULL, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z');
+             VALUES ('cp-1', 'pa-del', 'classroom_photos/photos/cp-1/a.jpg', '{cp1_sha}', {}, 'a.jpg', NULL, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z');
              INSERT INTO photo_tags (photo_id, student_id, source, face_box_x, face_box_y, face_box_w, face_box_h, created_at, updated_at)
              VALUES ('cp-1', 'stu-del', 'manual', NULL, NULL, NULL, NULL, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z');
              INSERT INTO photo_report_selections (student_id, photo_id, created_at)
              VALUES ('stu-del', 'cp-1', '2026-03-01T00:00:00Z');
              INSERT INTO photo_report_done (student_id, semester_id, signed_off_at)
              VALUES ('stu-del', 'sem-1', '2026-03-01T00:00:00Z');",
-        )
+            cp1_bytes.len()
+        ))
         .expect("seed baseline");
 
     let (mut ios, _) = bootstrap_ios_from_mac(&mut mac, &dir.path().join("Ios"), dir.path());
@@ -2357,4 +2363,339 @@ fn classroom_hub_cascade_and_set_null_deletes_and_dangling_fk_scrub_converge_cle
         .unwrap();
     assert_eq!(scrubbed_activity, None);
     assert_foreign_keys_clean(&mac);
+}
+
+#[test]
+fn classroom_hub_two_vault_blob_sync_tamper_rejection_and_trash_vs_permanent_unlink() {
+    let dir = TempDir::new().expect("temp dir");
+    let mac_root = dir.path().join("Mac");
+    let ios_root = dir.path().join("Ios");
+    let mac_trash = Arc::new(FakeTrashAdapter::default());
+
+    let mut mac = Vault::create(&mac_root)
+        .expect("mac")
+        .with_trash_adapter(mac_trash.clone());
+
+    // Seed baseline class, semester, two students (each with managed avatar + enrolment),
+    // one activity (with managed cover), and two classroom photos.
+    mac.conn
+        .execute_batch(
+            "INSERT INTO classes (id, name, academic_year, coverage_radar_target, archived, created_at, updated_at)
+             VALUES ('cls-1', 'K2 Bears', '2026-27', 3, 0, '2026-09-01T00:00:00Z', '2026-09-01T00:00:00Z');
+             INSERT INTO semesters (id, name, start_date, end_date, archived, created_at, updated_at)
+             VALUES ('sem-1', '2026-27 Fall', '2026-09-01', '2027-01-31', 0, '2026-09-01T00:00:00Z', '2026-09-01T00:00:00Z');",
+        )
+        .expect("seed class/semester");
+
+    let (avatar1, ()) = mac
+        .write_and_verify_classroom_media_bytes_with_rollback(
+            "mia_v1.png",
+            b"mia-avatar-v1",
+            crate::vault::ClassroomMediaTarget::Avatar {
+                student_id: "stu-1".to_string(),
+                token: "tok-v1".to_string(),
+            },
+            |v, m| {
+                v.conn.execute(
+                    "INSERT INTO students (id, class_id, full_name, short_name, aliases_json, pronouns, avatar_color, avatar_relative_path, avatar_sha256, active, face_consent, created_at, updated_at)
+                     VALUES ('stu-1', 'cls-1', 'Mia Chen', 'Mia', '[]', NULL, 'blue', ?1, ?2, 1, 1, '2026-09-01T00:00:00Z', '2026-09-01T00:00:00Z')",
+                    params![m.relative_path, m.sha256],
+                )?;
+                Ok(())
+            },
+        )
+        .expect("stage stu-1 avatar");
+
+    let (avatar2, ()) = mac
+        .write_and_verify_classroom_media_bytes_with_rollback(
+            "leo_v1.png",
+            b"leo-avatar-v1",
+            crate::vault::ClassroomMediaTarget::Avatar {
+                student_id: "stu-2".to_string(),
+                token: "tok-leo".to_string(),
+            },
+            |v, m| {
+                v.conn.execute(
+                    "INSERT INTO students (id, class_id, full_name, short_name, aliases_json, pronouns, avatar_color, avatar_relative_path, avatar_sha256, active, face_consent, created_at, updated_at)
+                     VALUES ('stu-2', 'cls-1', 'Leo Park', 'Leo', '[]', NULL, 'green', ?1, ?2, 1, 1, '2026-09-01T00:00:00Z', '2026-09-01T00:00:00Z')",
+                    params![m.relative_path, m.sha256],
+                )?;
+                Ok(())
+            },
+        )
+        .expect("stage stu-2 avatar");
+
+    let (cover1, ()) = mac
+        .write_and_verify_classroom_media_bytes_with_rollback(
+            "autumn_cover.webp",
+            b"autumn-cover-bytes",
+            crate::vault::ClassroomMediaTarget::Cover {
+                activity_id: "act-1".to_string(),
+                token: "tok-cov".to_string(),
+            },
+            |v, m| {
+                v.conn.execute(
+                    "INSERT INTO photo_activities (id, class_id, semester_id, name, description, cover_relative_path, cover_sha256, activity_date, category, created_at, updated_at)
+                     VALUES ('act-1', 'cls-1', 'sem-1', 'Autumn Walk', NULL, ?1, ?2, '2026-10-05', 'ib', '2026-10-05T00:00:00Z', '2026-10-05T00:00:00Z')",
+                    params![m.relative_path, m.sha256],
+                )?;
+                Ok(())
+            },
+        )
+        .expect("stage act-1 cover");
+
+    let (photo_del, ()) = mac
+        .write_and_verify_classroom_media_bytes_with_rollback(
+            "delete_me.jpg",
+            b"photo-to-delete",
+            crate::vault::ClassroomMediaTarget::Photo {
+                photo_id: "ph-del".to_string(),
+            },
+            |v, m| {
+                v.conn.execute(
+                    "INSERT INTO classroom_photos (id, activity_id, relative_path, content_sha256, size_bytes, original_filename, captured_at, created_at, updated_at)
+                     VALUES ('ph-del', 'act-1', ?1, ?2, ?3, 'delete_me.jpg', NULL, '2026-10-05T00:00:00Z', '2026-10-05T00:00:00Z')",
+                    params![m.relative_path, m.sha256, m.size_bytes],
+                )?;
+                Ok(())
+            },
+        )
+        .expect("stage ph-del");
+
+    let (photo_keep, ()) = mac
+        .write_and_verify_classroom_media_bytes_with_rollback(
+            "keep_unassigned.jpg",
+            b"photo-survives-activity-delete",
+            crate::vault::ClassroomMediaTarget::Photo {
+                photo_id: "ph-keep".to_string(),
+            },
+            |v, m| {
+                v.conn.execute(
+                    "INSERT INTO classroom_photos (id, activity_id, relative_path, content_sha256, size_bytes, original_filename, captured_at, created_at, updated_at)
+                     VALUES ('ph-keep', 'act-1', ?1, ?2, ?3, 'keep_unassigned.jpg', NULL, '2026-10-05T00:00:00Z', '2026-10-05T00:00:00Z')",
+                    params![m.relative_path, m.sha256, m.size_bytes],
+                )?;
+                Ok(())
+            },
+        )
+        .expect("stage ph-keep");
+
+    let (enrol1, ()) = mac
+        .write_and_verify_classroom_media_bytes_with_rollback(
+            "mia_enrol.jpg",
+            b"mia-biometric-crop",
+            crate::vault::ClassroomMediaTarget::Enrolment {
+                face_ref_id: "fr-mia".to_string(),
+            },
+            |v, m| {
+                v.conn.execute(
+                    "INSERT INTO face_references (id, student_id, photo_id, enrolment_relative_path, enrolment_sha256, enrolment_size_bytes, box_x, box_y, box_w, box_h, added_at)
+                     VALUES ('fr-mia', 'stu-1', NULL, ?1, ?2, ?3, 0.1, 0.1, 0.3, 0.3, '2026-10-05T00:00:00Z')",
+                    params![m.relative_path, m.sha256, m.size_bytes],
+                )?;
+                Ok(())
+            },
+        )
+        .expect("stage fr-mia");
+
+    let (enrol2, ()) = mac
+        .write_and_verify_classroom_media_bytes_with_rollback(
+            "leo_enrol.jpg",
+            b"leo-biometric-crop",
+            crate::vault::ClassroomMediaTarget::Enrolment {
+                face_ref_id: "fr-leo".to_string(),
+            },
+            |v, m| {
+                v.conn.execute(
+                    "INSERT INTO face_references (id, student_id, photo_id, enrolment_relative_path, enrolment_sha256, enrolment_size_bytes, box_x, box_y, box_w, box_h, added_at)
+                     VALUES ('fr-leo', 'stu-2', NULL, ?1, ?2, ?3, 0.1, 0.1, 0.3, 0.3, '2026-10-05T00:00:00Z')",
+                    params![m.relative_path, m.sha256, m.size_bytes],
+                )?;
+                Ok(())
+            },
+        )
+        .expect("stage fr-leo");
+
+    // 1. Bootstrap iPhone from MacBook — all 7 classroom_photos/ blobs must hydrate cleanly!
+    let (mut ios, boot_meta) = bootstrap_ios_from_mac(&mut mac, &ios_root, dir.path());
+    assert_eq!(
+        boot_meta
+            .blobs
+            .iter()
+            .filter(|b| b.kind == crate::vault::BlobKind::ClassroomPhoto)
+            .count(),
+        7
+    );
+    assert!(ios.missing_blob_entries().unwrap().is_empty());
+    assert_eq!(
+        fs::read(ios_root.join(&photo_del.relative_path)).unwrap(),
+        b"photo-to-delete"
+    );
+    assert_eq!(
+        fs::read(ios_root.join(&enrol1.relative_path)).unwrap(),
+        b"mia-biometric-crop"
+    );
+
+    // 2. Tamper & traversal rejection for BlobKind::ClassroomPhoto on iPhone.
+    let bad_sha = compute_bytes_sha256(b"trusted-photo");
+    assert!(ios
+        .install_verified_blob(
+            "classroom_photos/photos/ph-tamper/evil.jpg",
+            &bad_sha,
+            b"corrupted"
+        )
+        .is_err());
+    assert!(!ios_root
+        .join("classroom_photos/photos/ph-tamper/evil.jpg")
+        .exists());
+    assert!(ios
+        .install_verified_blob("classroom_photos/photos/../escape/x.jpg", &bad_sha, b"trusted-photo")
+        .is_err());
+
+    // 3. Offline mutations on iPhone:
+    //    - Delete `ph-del` -> MacBook must route `delete_me.jpg` to FakeTrashAdapter!
+    //    - Delete `act-1` -> MacBook must route `autumn_cover.webp` to FakeTrashAdapter,
+    //      while `ph-keep` stays on disk as Unassigned (`activity_id IS NULL`)!
+    //    - Delete `fr-mia` enrolment -> MacBook must PERMANENTLY UNLINK `mia_enrol.jpg` (NEVER Trash)!
+    //    - Add a new photo `ph-ios` on iPhone -> must sync blob back to MacBook!
+    ios.conn
+        .execute("DELETE FROM classroom_photos WHERE id = 'ph-del'", [])
+        .expect("ios delete ph-del");
+    ios.delete_managed_classroom_media(&photo_del.relative_path)
+        .expect("ios local trash ph-del");
+    ios.conn
+        .execute("DELETE FROM photo_activities WHERE id = 'act-1'", [])
+        .expect("ios delete act-1");
+    ios.delete_managed_classroom_media(&cover1.relative_path)
+        .expect("ios local trash cover1");
+    ios.conn
+        .execute("DELETE FROM face_references WHERE id = 'fr-mia'", [])
+        .expect("ios delete fr-mia");
+    ios.delete_managed_classroom_media(&enrol1.relative_path)
+        .expect("ios local unlink fr-mia");
+
+    let (photo_from_ios, ()) = ios
+        .write_and_verify_classroom_media_bytes_with_rollback(
+            "from_iphone.jpg",
+            b"captured-on-iphone",
+            crate::vault::ClassroomMediaTarget::Photo {
+                photo_id: "ph-ios".to_string(),
+            },
+            |v, m| {
+                v.conn.execute(
+                    "INSERT INTO classroom_photos (id, activity_id, relative_path, content_sha256, size_bytes, original_filename, captured_at, created_at, updated_at)
+                     VALUES ('ph-ios', NULL, ?1, ?2, ?3, 'from_iphone.jpg', NULL, '2026-10-06T00:00:00Z', '2026-10-06T00:00:00Z')",
+                    params![m.relative_path, m.sha256, m.size_bytes],
+                )?;
+                Ok(())
+            },
+        )
+        .expect("ios stage ph-ios");
+
+    // 4. Offline mutations on MacBook:
+    //    - Replace `stu-1`'s avatar with a new token -> iPhone must pull new avatar & trash old `mia_v1.png`!
+    //    - Delete `stu-2` (cascading to `fr-leo`) -> iPhone must trash `leo_v1.png` AND permanently
+    //      unlink `leo_enrol.jpg` without EVER placing `leo_enrol.jpg` in iPhone's `.trash/`!
+    let (avatar1_v2, ()) = mac
+        .write_and_verify_classroom_media_bytes_with_rollback(
+            "mia_v2.png",
+            b"mia-avatar-v2",
+            crate::vault::ClassroomMediaTarget::Avatar {
+                student_id: "stu-1".to_string(),
+                token: "tok-v2".to_string(),
+            },
+            |v, m| {
+                v.conn.execute(
+                    "UPDATE students SET avatar_relative_path = ?1, avatar_sha256 = ?2, updated_at = '2026-10-06T01:00:00Z' WHERE id = 'stu-1'",
+                    params![m.relative_path, m.sha256],
+                )?;
+                Ok(())
+            },
+        )
+        .expect("mac replace stu-1 avatar");
+    mac.delete_managed_classroom_media(&avatar1.relative_path)
+        .expect("mac trash old mia_v1");
+
+    mac.conn
+        .execute("DELETE FROM students WHERE id = 'stu-2'", [])
+        .expect("mac delete stu-2");
+    mac.delete_managed_classroom_media(&avatar2.relative_path)
+        .expect("mac trash leo_v1");
+    mac.delete_managed_classroom_media(&enrol2.relative_path)
+        .expect("mac unlink leo_enrol");
+
+    // Clear MacBook's FakeTrashAdapter log right before sync so we isolate REMOTE-sync trash calls!
+    let mac_trashed_before_sync = mac_trash.recorded_paths().len();
+    assert!(mac_trashed_before_sync >= 2);
+
+    let stats = sync_pair(&mut mac, &mut ios);
+
+    // MacBook applied remote deletes of `ph-del` + `act-1` cover (trashed) and `fr-mia` (unlinked)!
+    assert_eq!(stats.mac_apply.trashed_classroom_media_files, 2);
+    assert_eq!(stats.mac_apply.permanently_unlinked_enrolment_files, 1);
+    assert_eq!(stats.blobs_copied_to_mac, 1);
+    assert_eq!(
+        fs::read(mac_root.join(&photo_from_ios.relative_path)).unwrap(),
+        b"captured-on-iphone"
+    );
+
+    let mac_remote_trashed = &mac_trash.recorded_paths()[mac_trashed_before_sync..];
+    assert!(
+        mac_remote_trashed.iter().any(|p| p.ends_with("delete_me.jpg")),
+        "MacBook must trash remotely deleted photo; got {mac_remote_trashed:?}"
+    );
+    assert!(
+        mac_remote_trashed
+            .iter()
+            .any(|p| p.ends_with("autumn_cover.webp")),
+        "MacBook must trash remotely deleted activity cover; got {mac_remote_trashed:?}"
+    );
+    assert!(
+        !mac_trash
+            .recorded_paths()
+            .iter()
+            .any(|p| p.to_string_lossy().contains("enrol")),
+        "MacBook FakeTrashAdapter must NEVER receive any enrolment face file!"
+    );
+    assert!(!mac_root.join(&photo_del.relative_path).exists());
+    assert!(!mac_root.join(&cover1.relative_path).exists());
+    assert!(!mac_root.join(&enrol1.relative_path).exists());
+    // Non-destructive activity delete: `ph-keep` file survives untouched on MacBook!
+    assert_eq!(
+        fs::read(mac_root.join(&photo_keep.relative_path)).unwrap(),
+        b"photo-survives-activity-delete"
+    );
+
+    // iPhone applied remote avatar replacement (`mia_v1.png` trashed) + `stu-2` delete
+    // (`leo_v1.png` trashed, cascaded `leo_enrol.jpg` permanently unlinked, NEVER in `.trash/`)!
+    assert_eq!(stats.ios_apply.trashed_classroom_media_files, 2);
+    assert_eq!(stats.ios_apply.permanently_unlinked_enrolment_files, 1);
+    assert_eq!(stats.blobs_copied_to_ios, 1);
+    assert_eq!(
+        fs::read(ios_root.join(&avatar1_v2.relative_path)).unwrap(),
+        b"mia-avatar-v2"
+    );
+    assert!(!ios_root.join(&avatar1.relative_path).exists());
+    assert!(!ios_root.join(&avatar2.relative_path).exists());
+    assert!(!ios_root.join(&enrol2.relative_path).exists());
+
+    let ios_trash_names: Vec<String> = fs::read_dir(ios_root.join(".trash"))
+        .expect("read ios .trash")
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        ios_trash_names.iter().any(|n| n.contains("mia_v1")),
+        "iPhone .trash/ must contain replaced mia_v1 avatar; got {ios_trash_names:?}"
+    );
+    assert!(
+        ios_trash_names.iter().any(|n| n.contains("leo_v1")),
+        "iPhone .trash/ must contain deleted leo_v1 avatar; got {ios_trash_names:?}"
+    );
+    assert!(
+        !ios_trash_names.iter().any(|n| n.contains("enrol")),
+        "iPhone .trash/ must NEVER contain enrolment face files; got {ios_trash_names:?}"
+    );
+    assert!(mac.missing_blob_entries().unwrap().is_empty());
+    assert!(ios.missing_blob_entries().unwrap().is_empty());
 }

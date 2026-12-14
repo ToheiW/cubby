@@ -488,6 +488,7 @@ async fn incremental_bidirectional_push_pull_conflict_merge_and_inbox_sync() {
             tag_names: vec!["Phonics".to_string()],
             lesson_id: Some(shared_lesson.summary.id.clone()),
             group_id: None,
+            allow_new_tags: true,
         })
         .await
         .expect("ios generated pdf");
@@ -1062,6 +1063,7 @@ async fn duplicate_content_asset_uploads_to_distinct_path_on_macbook() {
             tag_names: vec![],
             lesson_id: None,
             group_id: None,
+            allow_new_tags: false,
         })
         .await
         .expect("save duplicate pdf");
@@ -1274,4 +1276,368 @@ async fn peer_sync_client_fetches_print_provisioning_and_syncs_office_pdf_cache_
     assert_eq!(second_res.downloaded_count, 0);
     assert_eq!(second_res.pruned_count, 0);
     assert_eq!(second_res.entries.len(), 1);
+}
+
+#[tokio::test]
+async fn peer_sync_client_roundtrips_classroom_hub_ops_and_classroom_photos_blobs_over_pinned_tls() {
+    use cubby_core::vault::trash::FakeTrashAdapter as CoreRecordingTrash;
+    use cubby_core::vault::{
+        compute_bytes_sha256, ClassroomMediaTarget, VAULT_DB_FILENAME,
+    };
+
+    let dir = TempDir::new().expect("temp dir");
+    let mac_root = dir.path().join("MacVault");
+    let ios_root = dir.path().join("IosVault");
+    let config_dir = dir.path().join("Config");
+
+    let mac_trash = Arc::new(CoreRecordingTrash::new());
+    let mut mac_vault = Vault::create(&mac_root)
+        .expect("create mac vault")
+        .with_trash_adapter(mac_trash.clone());
+
+    let open_db = |root: &std::path::Path| -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open(root.join(VAULT_DB_FILENAME)).expect("open db");
+        conn.pragma_update(None, "foreign_keys", "ON")
+            .expect("enable fk");
+        conn
+    };
+
+    // Seed baseline Classroom Hub entities + all 4 managed media types on MacBook.
+    {
+        let conn = open_db(&mac_root);
+        conn.execute_batch(
+            "INSERT INTO classes (id, name, academic_year, coverage_radar_target, archived, created_at, updated_at)
+             VALUES ('cls-loop', 'K2 Bears', '2026-27', 3, 0, '2026-09-01T00:00:00Z', '2026-09-01T00:00:00Z');
+             INSERT INTO semesters (id, name, start_date, end_date, archived, created_at, updated_at)
+             VALUES ('sem-loop', '2026-27 Fall', '2026-09-01', '2027-01-31', 0, '2026-09-01T00:00:00Z', '2026-09-01T00:00:00Z');",
+        )
+        .expect("seed class/semester");
+    }
+
+    let (boot_avatar, ()) = mac_vault
+        .write_and_verify_classroom_media_bytes_with_rollback(
+            "mia_v1.png",
+            b"boot-avatar-mia-v1",
+            ClassroomMediaTarget::Avatar {
+                student_id: "stu-mia".to_string(),
+                token: "tok-mia-1".to_string(),
+            },
+            |_v, m| {
+                let conn = open_db(&mac_root);
+                conn.execute(
+                    "INSERT INTO students (id, class_id, full_name, short_name, aliases_json, pronouns, avatar_color, avatar_relative_path, avatar_sha256, active, face_consent, created_at, updated_at)
+                     VALUES ('stu-mia', 'cls-loop', 'Mia Chen', 'Mia', '[]', NULL, 'blue', ?1, ?2, 1, 1, '2026-09-01T00:00:00Z', '2026-09-01T00:00:00Z')",
+                    rusqlite::params![m.relative_path, m.sha256],
+                )?;
+                Ok(())
+            },
+        )
+        .expect("stage boot avatar");
+
+    let (boot_cover, ()) = mac_vault
+        .write_and_verify_classroom_media_bytes_with_rollback(
+            "leaf_cover.webp",
+            b"boot-cover-leaf",
+            ClassroomMediaTarget::Cover {
+                activity_id: "act-leaf".to_string(),
+                token: "tok-cov-1".to_string(),
+            },
+            |_v, m| {
+                let conn = open_db(&mac_root);
+                conn.execute(
+                    "INSERT INTO photo_activities (id, class_id, semester_id, name, description, cover_relative_path, cover_sha256, activity_date, category, created_at, updated_at)
+                     VALUES ('act-leaf', 'cls-loop', 'sem-loop', 'Leaf Prints', NULL, ?1, ?2, '2026-10-01', 'art', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')",
+                    rusqlite::params![m.relative_path, m.sha256],
+                )?;
+                Ok(())
+            },
+        )
+        .expect("stage boot cover");
+
+    let (boot_photo, ()) = mac_vault
+        .write_and_verify_classroom_media_bytes_with_rollback(
+            "leaf_photo.jpg",
+            b"boot-photo-leaf-001",
+            ClassroomMediaTarget::Photo {
+                photo_id: "ph-boot".to_string(),
+            },
+            |_v, m| {
+                let conn = open_db(&mac_root);
+                conn.execute(
+                    "INSERT INTO classroom_photos (id, activity_id, relative_path, content_sha256, size_bytes, original_filename, captured_at, created_at, updated_at)
+                     VALUES ('ph-boot', 'act-leaf', ?1, ?2, ?3, 'leaf_photo.jpg', NULL, '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')",
+                    rusqlite::params![m.relative_path, m.sha256, m.size_bytes],
+                )?;
+                Ok(())
+            },
+        )
+        .expect("stage boot photo");
+
+    let (boot_enrol, ()) = mac_vault
+        .write_and_verify_classroom_media_bytes_with_rollback(
+            "mia_enrol.jpg",
+            b"boot-enrol-mia-crop",
+            ClassroomMediaTarget::Enrolment {
+                face_ref_id: "fr-boot".to_string(),
+            },
+            |_v, m| {
+                let conn = open_db(&mac_root);
+                conn.execute(
+                    "INSERT INTO face_references (id, student_id, photo_id, enrolment_relative_path, enrolment_sha256, enrolment_size_bytes, box_x, box_y, box_w, box_h, added_at)
+                     VALUES ('fr-boot', 'stu-mia', NULL, ?1, ?2, ?3, 0.1, 0.1, 0.25, 0.25, '2026-10-01T00:00:00Z')",
+                    rusqlite::params![m.relative_path, m.sha256, m.size_bytes],
+                )?;
+                Ok(())
+            },
+        )
+        .expect("stage boot enrol");
+
+    let manager = SyncServerManager::with_options(
+        config_dir,
+        mac_trash.clone(),
+        Arc::new(NoopDiscovery),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        Duration::minutes(5),
+    );
+    let status = manager
+        .enable_for_vault(&mac_root)
+        .expect("start sync server");
+    let qr = status.qr_payload.expect("qr");
+    let port = manager.bound_addr().expect("bound addr").port();
+
+    let client = PeerSyncClient::new();
+    let paired = client
+        .pair(
+            "127.0.0.1".to_string(),
+            port,
+            qr.cert_fingerprint.clone(),
+            qr.pairing_code,
+            "ios-classroom-1".to_string(),
+            "Teacher iPhone".to_string(),
+        )
+        .await
+        .expect("pair");
+
+    let cfg = PeerSyncConfig {
+        host: "127.0.0.1".to_string(),
+        port,
+        cert_fingerprint: qr.cert_fingerprint,
+        bearer_token: paired.bearer_token,
+        device_id: "ios-classroom-1".to_string(),
+        device_name: "Teacher iPhone".to_string(),
+        expected_vault_id: Some(paired.vault_id),
+        oversized_inbox_threshold_bytes: None,
+    };
+
+    // 1. First-time pinned-TLS bootstrap must hydrate all 4 classroom_photos/ blob types on iPhone!
+    let boot = client
+        .sync_with_peer(ios_root.to_string_lossy().into_owned(), cfg.clone(), None, None)
+        .await
+        .expect("bootstrap");
+    assert!(boot.did_bootstrap);
+    assert_eq!(boot.downloaded_blobs, 4);
+
+    assert_eq!(fs::read(ios_root.join(&boot_avatar.relative_path)).unwrap(), b"boot-avatar-mia-v1");
+    assert_eq!(fs::read(ios_root.join(&boot_cover.relative_path)).unwrap(), b"boot-cover-leaf");
+    assert_eq!(fs::read(ios_root.join(&boot_photo.relative_path)).unwrap(), b"boot-photo-leaf-001");
+    assert_eq!(fs::read(ios_root.join(&boot_enrol.relative_path)).unwrap(), b"boot-enrol-mia-crop");
+
+    // 2. Bidirectional incremental sync:
+    //    - iPhone creates a new student avatar, a new classroom photo, a new enrolment face, and an observation.
+    //    - MacBook creates a new activity cover AND replaces Mia's avatar (unhydrated incremental pull of covers/ & avatars/!).
+    let mut ios_vault = Vault::open(&ios_root).expect("open ios vault");
+    let (ios_avatar, ()) = ios_vault
+        .write_and_verify_classroom_media_bytes_with_rollback(
+            "leo_ios.png",
+            b"ios-avatar-leo",
+            ClassroomMediaTarget::Avatar {
+                student_id: "stu-leo".to_string(),
+                token: "tok-leo-ios".to_string(),
+            },
+            |_v, m| {
+                let conn = open_db(&ios_root);
+                conn.execute(
+                    "INSERT INTO students (id, class_id, full_name, short_name, aliases_json, pronouns, avatar_color, avatar_relative_path, avatar_sha256, active, face_consent, created_at, updated_at)
+                     VALUES ('stu-leo', 'cls-loop', 'Leo Park', 'Leo', '[]', NULL, 'green', ?1, ?2, 1, 1, '2026-10-02T00:00:00Z', '2026-10-02T00:00:00Z')",
+                    rusqlite::params![m.relative_path, m.sha256],
+                )?;
+                Ok(())
+            },
+        )
+        .expect("ios stage avatar");
+    let (ios_photo, ()) = ios_vault
+        .write_and_verify_classroom_media_bytes_with_rollback(
+            "playground 操场.jpg",
+            b"ios-photo-playground",
+            ClassroomMediaTarget::Photo {
+                photo_id: "ph-ios-1".to_string(),
+            },
+            |_v, m| {
+                let conn = open_db(&ios_root);
+                conn.execute(
+                    "INSERT INTO classroom_photos (id, activity_id, relative_path, content_sha256, size_bytes, original_filename, captured_at, created_at, updated_at)
+                     VALUES ('ph-ios-1', 'act-leaf', ?1, ?2, ?3, 'playground 操场.jpg', NULL, '2026-10-02T00:00:00Z', '2026-10-02T00:00:00Z')",
+                    rusqlite::params![m.relative_path, m.sha256, m.size_bytes],
+                )?;
+                Ok(())
+            },
+        )
+        .expect("ios stage photo");
+    let (ios_enrol, ()) = ios_vault
+        .write_and_verify_classroom_media_bytes_with_rollback(
+            "leo_crop.jpg",
+            b"ios-enrol-leo-crop",
+            ClassroomMediaTarget::Enrolment {
+                face_ref_id: "fr-leo-ios".to_string(),
+            },
+            |_v, m| {
+                let conn = open_db(&ios_root);
+                conn.execute(
+                    "INSERT INTO face_references (id, student_id, photo_id, enrolment_relative_path, enrolment_sha256, enrolment_size_bytes, box_x, box_y, box_w, box_h, added_at)
+                     VALUES ('fr-leo-ios', 'stu-leo', NULL, ?1, ?2, ?3, 0.2, 0.2, 0.3, 0.3, '2026-10-02T00:00:00Z')",
+                    rusqlite::params![m.relative_path, m.sha256, m.size_bytes],
+                )?;
+                Ok(())
+            },
+        )
+        .expect("ios stage enrol");
+    {
+        let conn = open_db(&ios_root);
+        conn.execute(
+            "INSERT INTO observations (id, class_id, raw_text, is_quote, is_milestone, starred, context_text, observed_at, created_at, updated_at)
+             VALUES ('obs-ios-1', 'cls-loop', 'Leo shared blocks with Mia.', 0, 1, 0, NULL, '2026-10-02T10:00:00Z', '2026-10-02T10:00:00Z', '2026-10-02T10:00:00Z')",
+            [],
+        )
+        .expect("ios insert obs");
+    }
+    drop(ios_vault);
+
+    let (mac_new_cover, ()) = mac_vault
+        .write_and_verify_classroom_media_bytes_with_rollback(
+            "music_cover.webp",
+            b"mac-cover-music-circle",
+            ClassroomMediaTarget::Cover {
+                activity_id: "act-music".to_string(),
+                token: "tok-cov-music".to_string(),
+            },
+            |_v, m| {
+                let conn = open_db(&mac_root);
+                conn.execute(
+                    "INSERT INTO photo_activities (id, class_id, semester_id, name, description, cover_relative_path, cover_sha256, activity_date, category, created_at, updated_at)
+                     VALUES ('act-music', 'cls-loop', 'sem-loop', 'Music Circle', NULL, ?1, ?2, '2026-10-03', 'english', '2026-10-03T00:00:00Z', '2026-10-03T00:00:00Z')",
+                    rusqlite::params![m.relative_path, m.sha256],
+                )?;
+                Ok(())
+            },
+        )
+        .expect("mac stage new cover");
+    let (mac_avatar_v2, ()) = mac_vault
+        .write_and_verify_classroom_media_bytes_with_rollback(
+            "mia_v2.png",
+            b"mac-avatar-mia-v2-updated",
+            ClassroomMediaTarget::Avatar {
+                student_id: "stu-mia".to_string(),
+                token: "tok-mia-2".to_string(),
+            },
+            |_v, m| {
+                let conn = open_db(&mac_root);
+                conn.execute(
+                    "UPDATE students SET avatar_relative_path = ?1, avatar_sha256 = ?2, updated_at = '2026-10-03T01:00:00Z' WHERE id = 'stu-mia'",
+                    rusqlite::params![m.relative_path, m.sha256],
+                )?;
+                Ok(())
+            },
+        )
+        .expect("mac stage mia v2 avatar");
+
+    let inc1 = client
+        .sync_with_peer(ios_root.to_string_lossy().into_owned(), cfg.clone(), None, None)
+        .await
+        .expect("incremental sync 1");
+    assert!(!inc1.did_bootstrap);
+    assert_eq!(inc1.uploaded_blobs, 3, "iPhone must upload avatar, photo, and enrolment");
+    assert_eq!(inc1.downloaded_blobs, 2, "iPhone must download new cover and replacement avatar");
+
+    // Verify all blobs & ops converged on both sides!
+    assert_eq!(fs::read(mac_root.join(&ios_avatar.relative_path)).unwrap(), b"ios-avatar-leo");
+    assert_eq!(fs::read(mac_root.join(&ios_photo.relative_path)).unwrap(), b"ios-photo-playground");
+    assert_eq!(fs::read(mac_root.join(&ios_enrol.relative_path)).unwrap(), b"ios-enrol-leo-crop");
+    assert_eq!(fs::read(ios_root.join(&mac_new_cover.relative_path)).unwrap(), b"mac-cover-music-circle");
+    assert_eq!(fs::read(ios_root.join(&mac_avatar_v2.relative_path)).unwrap(), b"mac-avatar-mia-v2-updated");
+    // Replaced Mia v1 avatar was trashed on iPhone!
+    assert!(!ios_root.join(&boot_avatar.relative_path).exists());
+
+    let mac_obs_text: String = open_db(&mac_root)
+        .query_row("SELECT raw_text FROM observations WHERE id = 'obs-ios-1'", [], |r| r.get(0))
+        .expect("mac has synced observation");
+    assert_eq!(mac_obs_text, "Leo shared blocks with Mia.");
+
+    // 3. Remote delete hygiene over pinned-TLS loopback:
+    //    - iPhone deletes `ph-boot` (routine photo -> MacBook MUST route through FakeTrashAdapter)
+    //    - iPhone deletes `fr-boot` (enrolment face -> MacBook MUST permanently unlink, NEVER Trash)
+    {
+        let conn = open_db(&ios_root);
+        conn.execute("DELETE FROM classroom_photos WHERE id = 'ph-boot'", [])
+            .expect("ios delete ph-boot");
+        conn.execute("DELETE FROM face_references WHERE id = 'fr-boot'", [])
+            .expect("ios delete fr-boot");
+    }
+    let trashed_before = mac_trash.trashed_paths().len();
+
+    let inc2 = client
+        .sync_with_peer(ios_root.to_string_lossy().into_owned(), cfg.clone(), None, None)
+        .await
+        .expect("incremental sync 2 (deletes)");
+    assert!(!inc2.did_bootstrap);
+
+    assert!(!mac_root.join(&boot_photo.relative_path).exists());
+    assert!(!mac_root.join(&boot_enrol.relative_path).exists());
+
+    let mac_trashed_after = mac_trash.trashed_paths();
+    let newly_trashed = &mac_trashed_after[trashed_before..];
+    assert!(
+        newly_trashed.iter().any(|p| p.ends_with("leaf_photo.jpg")),
+        "MacBook sync_server must route remotely deleted classroom photo through TrashAdapter; got {newly_trashed:?}"
+    );
+    assert!(
+        !mac_trashed_after
+            .iter()
+            .any(|p| p.to_string_lossy().contains("enrol")),
+        "MacBook sync_server must NEVER route enrolment face deletes to TrashAdapter; got {mac_trashed_after:?}"
+    );
+
+    // 4. Direct HTTP check against Mac sync_server: tampered bytes and invalid classroom_photos/
+    //    path shapes are rejected cleanly with 400 and leave zero files on disk.
+    let valid_sha = compute_bytes_sha256(b"trusted-classroom-bytes");
+    let tls_cfg =
+        lesson_vault_lib::sync_server::tls::build_pinned_client_config(&cfg.cert_fingerprint)
+            .expect("pinned client tls config");
+    let http_client = reqwest::Client::builder()
+        .use_preconfigured_tls(tls_cfg)
+        .no_proxy()
+        .build()
+        .expect("test http client");
+    let tamper_resp = http_client
+        .put(format!(
+            "https://127.0.0.1:{port}/sync/blobs/{valid_sha}?path=classroom_photos/photos/ph-bad/tamper.jpg"
+        ))
+        .bearer_auth(&cfg.bearer_token)
+        .body(b"tampered-bytes".to_vec())
+        .send()
+        .await
+        .expect("send tamper put");
+    assert_eq!(tamper_resp.status(), StatusCode::BAD_REQUEST);
+    assert!(!mac_root.join("classroom_photos/photos/ph-bad/tamper.jpg").exists());
+
+    let bad_shape_resp = http_client
+        .put(format!(
+            "https://127.0.0.1:{port}/sync/blobs/{valid_sha}?path=classroom_photos/unknown/id/bad.jpg"
+        ))
+        .bearer_auth(&cfg.bearer_token)
+        .body(b"trusted-classroom-bytes".to_vec())
+        .send()
+        .await
+        .expect("send bad shape put");
+    assert_eq!(bad_shape_resp.status(), StatusCode::BAD_REQUEST);
+    assert!(!mac_root.join("classroom_photos/unknown/id/bad.jpg").exists());
 }

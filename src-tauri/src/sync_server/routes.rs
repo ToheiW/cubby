@@ -34,7 +34,8 @@ use cubby_core::vault::{
     validate_vault_blob_relative_path, verify_ancestors_no_symlinks, BlobKind,
     BlobUploadResponse, BootstrapManifest, HandshakeRequest, HandshakeResponse, PairRequest,
     PairResponse, RemoteApplyContext, SyncErrorResponse, SyncOpsPullResponse, SyncOpsPushRequest,
-    SyncOpsPushResponse, Vault, SYNC_PROTOCOL_VERSION, VAULT_ASSETS_DIRNAME, VAULT_INBOX_DIRNAME,
+    SyncOpsPushResponse, Vault, SYNC_PROTOCOL_VERSION, VAULT_ASSETS_DIRNAME,
+    VAULT_CLASSROOM_PHOTOS_DIRNAME, VAULT_INBOX_DIRNAME,
 };
 use futures_util::Stream;
 use futures_util::StreamExt;
@@ -626,6 +627,9 @@ async fn handle_head_blob(
             let allowed_root = match kind {
                 BlobKind::Asset => state_clone.vault_root.join(VAULT_ASSETS_DIRNAME),
                 BlobKind::Inbox => state_clone.vault_root.join(VAULT_INBOX_DIRNAME),
+                BlobKind::ClassroomPhoto => {
+                    state_clone.vault_root.join(VAULT_CLASSROOM_PHOTOS_DIRNAME)
+                }
             };
             let full = state_clone.vault_root.join(&clean_rel);
             let Ok(meta) = fs::symlink_metadata(&full) else {
@@ -923,6 +927,7 @@ fn prepare_blob_upload_paths(
     let allowed_root = match kind {
         BlobKind::Asset => vault_root.join(VAULT_ASSETS_DIRNAME),
         BlobKind::Inbox => vault_root.join(VAULT_INBOX_DIRNAME),
+        BlobKind::ClassroomPhoto => vault_root.join(VAULT_CLASSROOM_PHOTOS_DIRNAME),
     };
     fs::create_dir_all(&allowed_root)
         .map_err(|e| ApiError::internal(format!("Failed to create blob root directory: {e}")))?;
@@ -1069,4 +1074,182 @@ async fn handle_get_office_print_pdf(
         resp.headers_mut().insert("x-cubby-pdf-sha256", val);
     }
     Ok(resp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::Request;
+    use cubby_core::vault::trash::FakeTrashAdapter;
+    use cubby_core::vault::{compute_bytes_sha256, VAULT_DB_FILENAME};
+    use tempfile::TempDir;
+    use tower::ServiceExt;
+
+    struct DummyPrintProvider;
+    impl SyncPrintProvider for DummyPrintProvider {
+        fn provision_mobile_printers(&self) -> Result<MobilePrintProvisioningResponse, String> {
+            Err("unused".to_string())
+        }
+        fn list_scheduled_office_pdfs(
+            &self,
+            _vault: &Vault,
+            _today_iso: &str,
+        ) -> Result<OfficePrintPdfManifest, String> {
+            Err("unused".to_string())
+        }
+        fn open_office_print_pdf(
+            &self,
+            _vault: &Vault,
+            _asset_id: &str,
+        ) -> Result<Option<(PathBuf, String)>, String> {
+            Ok(None)
+        }
+    }
+
+    #[tokio::test]
+    async fn classroom_photo_blob_routes_put_head_get_and_reject_tamper_or_bad_shape() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("Vault");
+        let config_dir = dir.path().join("Config");
+        fs::create_dir_all(&config_dir).expect("mkdir config");
+
+        let vault = Vault::create(&vault_root).expect("create vault");
+        let vault_id = vault.sync_meta().expect("meta").vault_id;
+        drop(vault);
+
+        let auth = Arc::new(
+            SyncAuthStore::load(
+                &config_dir,
+                &vault_id,
+                chrono::Duration::minutes(5),
+            )
+            .expect("auth store"),
+        );
+        let pairing = auth.current_or_generate_pairing_code().expect("code");
+        let (token, _) = auth
+            .consume_pairing_code_and_issue_token(&pairing.code, "ios-route-1", "iPhone")
+            .expect("issue token")
+            .expect("some token");
+
+        let state = SyncServerState {
+            vault_root: vault_root.clone(),
+            vault_id,
+            config_dir,
+            device_name: "MacBook".to_string(),
+            cert_fingerprint: "00".repeat(32),
+            auth,
+            trash: Arc::new(FakeTrashAdapter::new()),
+            print_provider: Arc::new(DummyPrintProvider),
+            max_blob_upload_bytes: DEFAULT_MAX_BLOB_UPLOAD_BYTES,
+        };
+        let app = build_sync_router(state);
+
+        let payload = b"classroom-photo-route-bytes";
+        let sha = compute_bytes_sha256(payload);
+        let rel = "classroom_photos/photos/ph-route/img.jpg";
+
+        // 1. HEAD before upload returns 404.
+        let head_missing = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("HEAD")
+                    .uri(format!("/sync/blobs/{sha}?path={rel}"))
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("head missing");
+        assert_eq!(head_missing.status(), StatusCode::NOT_FOUND);
+
+        // 2. PUT with tampered bytes returns 400 and leaves zero files behind.
+        let put_tamper = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/sync/blobs/{sha}?path={rel}"))
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::from(b"tampered".to_vec()))
+                    .unwrap(),
+            )
+            .await
+            .expect("put tamper");
+        assert_eq!(put_tamper.status(), StatusCode::BAD_REQUEST);
+        assert!(!vault_root.join(rel).exists());
+
+        // 3. PUT with disallowed classroom_photos/ subspace shape returns 400.
+        let put_bad_shape = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/sync/blobs/{sha}?path=classroom_photos/unknown/id/x.jpg"))
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::from(payload.to_vec()))
+                    .unwrap(),
+            )
+            .await
+            .expect("put bad shape");
+        assert_eq!(put_bad_shape.status(), StatusCode::BAD_REQUEST);
+
+        // 4. PUT valid classroom_photos/ blob returns 200 and installs atomically on disk.
+        let put_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/sync/blobs/{sha}?path={rel}"))
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::from(payload.to_vec()))
+                    .unwrap(),
+            )
+            .await
+            .expect("put ok");
+        assert_eq!(put_ok.status(), StatusCode::OK);
+        assert_eq!(fs::read(vault_root.join(rel)).unwrap(), payload);
+
+        // 5. Path-scoped HEAD now returns 200.
+        let head_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("HEAD")
+                    .uri(format!("/sync/blobs/{sha}?path={rel}"))
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("head ok");
+        assert_eq!(head_ok.status(), StatusCode::OK);
+
+        // 6. Record matching `classroom_photos` row and verify GET /sync/blobs/:sha streams it back.
+        {
+            let conn = rusqlite::Connection::open(vault_root.join(VAULT_DB_FILENAME)).unwrap();
+            conn.execute(
+                "INSERT INTO classroom_photos (id, activity_id, relative_path, content_sha256, size_bytes, original_filename, captured_at, created_at, updated_at)
+                 VALUES ('ph-route', NULL, ?1, ?2, ?3, 'img.jpg', NULL, '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')",
+                rusqlite::params![rel, sha, payload.len() as i64],
+            )
+            .expect("insert classroom_photo row");
+        }
+        let get_ok = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/sync/blobs/{sha}"))
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("get ok");
+        assert_eq!(get_ok.status(), StatusCode::OK);
+        let body_bytes = axum::body::to_bytes(get_ok.into_body(), 1024 * 1024)
+            .await
+            .expect("read body");
+        assert_eq!(body_bytes.as_ref(), payload);
+    }
 }
