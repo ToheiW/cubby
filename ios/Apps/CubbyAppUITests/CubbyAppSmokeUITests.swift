@@ -20,26 +20,35 @@ nonisolated final class CubbyAppSmokeUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
 
-        // 1. Default launch tab is Timetable (Today view).
+        // 1. Default launch tab is Plan (Timetable view).
         let tabBar = app.tabBars.firstMatch
         XCTAssertTrue(tabBar.waitForExistence(timeout: 10), "Expected 5-tab bar after Vault boot")
 
-        let timetableTab = tabBar.buttons["Timetable"]
-        let prepTab = tabBar.buttons["Prep"]
+        let planTab = tabBar.buttons["Plan"]
+        let classTab = tabBar.buttons["Class"]
         let geminiTab = tabBar.buttons["Gemini"]
         let libraryTab = tabBar.buttons["Library"]
         let calendarTab = tabBar.buttons["Calendar"]
 
-        XCTAssertTrue(timetableTab.exists)
-        XCTAssertTrue(prepTab.exists)
+        XCTAssertTrue(planTab.exists)
+        XCTAssertTrue(classTab.exists)
         XCTAssertTrue(geminiTab.exists)
         XCTAssertTrue(libraryTab.exists)
         XCTAssertTrue(calendarTab.exists)
-        XCTAssertTrue(app.navigationBars["Timetable"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Plan"].waitForExistence(timeout: 5))
 
-        // 2. Switch to dedicated Prep tab.
-        prepTab.tap()
-        XCTAssertTrue(app.navigationBars["Prep"].waitForExistence(timeout: 5))
+        // 2. Switch to Prep segment inside Plan, then switch to Class tab.
+        let planPicker = app.segmentedControls["cubby.plan.segmentPicker"]
+        XCTAssertTrue(planPicker.waitForExistence(timeout: 5))
+        planPicker.buttons.element(boundBy: 1).tap()
+        planPicker.buttons.element(boundBy: 0).tap()
+
+        classTab.tap()
+        XCTAssertTrue(app.navigationBars["Class"].waitForExistence(timeout: 5))
+        let classPicker = app.segmentedControls["cubby.class.segmentPicker"]
+        XCTAssertTrue(classPicker.waitForExistence(timeout: 5))
+        classPicker.buttons["Roster"].tap()
+        classPicker.buttons["Notes"].tap()
 
         // 3. Switch to Gemini tab.
         geminiTab.tap()
@@ -69,15 +78,15 @@ nonisolated final class CubbyAppSmokeUITests: XCTestCase {
         XCTAssertTrue(app.buttons["cubby.calendar.addTodo"].waitForExistence(timeout: 5))
 
         // 6. Open & dismiss Settings sheet from persistent top-bar gear trigger.
-        timetableTab.tap()
-        XCTAssertTrue(app.navigationBars["Timetable"].waitForExistence(timeout: 5))
+        planTab.tap()
+        XCTAssertTrue(app.navigationBars["Plan"].waitForExistence(timeout: 5))
 
         let settingsButton = app.buttons["cubby.toolbar.settings"]
         XCTAssertTrue(settingsButton.waitForExistence(timeout: 5))
         settingsButton.tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         app.buttons["Done"].firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["Timetable"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Plan"].waitForExistence(timeout: 5))
 
         // 7. Tap persistent Emerald Sync pill (opens QR pairing on fresh unpaired Simulator Vault).
         let syncPill = app.buttons["cubby.toolbar.syncPill"]

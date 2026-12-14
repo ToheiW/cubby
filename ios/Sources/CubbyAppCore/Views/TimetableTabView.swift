@@ -15,10 +15,16 @@ public struct TimetableTabView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable public var store: TimetableStore
     public let environment: CubbyAppEnvironment
+    public let showsNavigationTitle: Bool
 
-    public init(store: TimetableStore, environment: CubbyAppEnvironment) {
+    public init(
+        store: TimetableStore,
+        environment: CubbyAppEnvironment,
+        showsNavigationTitle: Bool = true
+    ) {
         self.store = store
         self.environment = environment
+        self.showsNavigationTitle = showsNavigationTitle
     }
 
     public var body: some View {
@@ -63,7 +69,7 @@ public struct TimetableTabView: View {
             .padding(.vertical, 12)
         }
         .background(CubbyTheme.groupedBackground)
-        .navigationTitle("Timetable")
+        .modifier(OptionalNavigationTitleModifier(title: showsNavigationTitle ? "Timetable" : nil))
         .refreshable {
             await store.refresh()
         }
