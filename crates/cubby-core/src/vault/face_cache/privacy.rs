@@ -19,6 +19,20 @@ pub struct FaceCachePurgeResult {
     pub deleted_orphaned_photo_state_count: usize,
 }
 
+/// Summary returned by [`FaceCache::clear_local_face_cache`] / [`Vault::clear_local_face_cache`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct ClearLocalFaceCacheResult {
+    pub deleted_photo_face_count: usize,
+    pub deleted_enrolment_embedding_count: usize,
+    pub deleted_photo_state_count: usize,
+    pub deleted_job_count: usize,
+    pub bytes_before: u64,
+    pub bytes_after: u64,
+    pub bytes_reclaimed: u64,
+}
+
 impl FaceCache {
     /// Immediately purges every cached photo face embedding and cached enrolment embedding
     /// associated with `student_id` in this `vault_id`, without affecting other opted-in
@@ -195,6 +209,81 @@ impl FaceCache {
             params![self.vault_id, activity_id],
         )?;
         Ok(deleted > 0)
+    }
+
+    /// Purges all cached faces and photo analysis state rows for a batch of `photo_ids`
+    /// in this `vault_id`.
+    pub fn purge_photos(&mut self, photo_ids: &[String]) -> Result<FaceCachePurgeResult, VaultError> {
+        if photo_ids.is_empty() {
+            return Ok(FaceCachePurgeResult::default());
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut deleted_photo_face_count = 0usize;
+        let mut deleted_orphaned_photo_state_count = 0usize;
+        for photo_id in photo_ids {
+            deleted_photo_face_count += tx.execute(
+                "DELETE FROM cached_photo_faces WHERE vault_id = ?1 AND photo_id = ?2",
+                params![self.vault_id, photo_id],
+            )?;
+            deleted_orphaned_photo_state_count += tx.execute(
+                "DELETE FROM cached_photo_state WHERE vault_id = ?1 AND photo_id = ?2",
+                params![self.vault_id, photo_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(FaceCachePurgeResult {
+            purged_student_ids: Vec::new(),
+            deleted_photo_face_count,
+            deleted_enrolment_embedding_count: 0,
+            deleted_orphaned_photo_state_count,
+        })
+    }
+
+    /// Purges all device-local cached face embeddings, photo analysis states, and local face jobs
+    /// for this `vault_id` and compacts the SQLite file with `VACUUM` (`ADR-0019`, `ADR-0020`).
+    ///
+    /// Has zero impact on `vault.db`, `students.face_consent`, or synced `face_references`.
+    pub fn clear_local_face_cache(&mut self) -> Result<ClearLocalFaceCacheResult, VaultError> {
+        let bytes_before = self.disk_size_bytes()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // `cached_photo_face_students` cascades via `ON DELETE CASCADE` on `cached_photo_faces`.
+        let deleted_photo_face_count = tx.execute(
+            "DELETE FROM cached_photo_faces WHERE vault_id = ?1",
+            params![self.vault_id],
+        )?;
+        let deleted_enrolment_embedding_count = tx.execute(
+            "DELETE FROM cached_enrolment_embeddings WHERE vault_id = ?1",
+            params![self.vault_id],
+        )?;
+        let deleted_photo_state_count = tx.execute(
+            "DELETE FROM cached_photo_state WHERE vault_id = ?1",
+            params![self.vault_id],
+        )?;
+        let deleted_job_count = tx.execute(
+            "DELETE FROM local_face_jobs WHERE vault_id = ?1",
+            params![self.vault_id],
+        )?;
+        tx.commit()?;
+
+        // Checkpoint WAL, compact pages with VACUUM, and truncate WAL so on-disk bytes drop immediately.
+        let _ = self
+            .conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
+
+        let bytes_after = self.disk_size_bytes()?;
+        Ok(ClearLocalFaceCacheResult {
+            deleted_photo_face_count,
+            deleted_enrolment_embedding_count,
+            deleted_photo_state_count,
+            deleted_job_count,
+            bytes_before,
+            bytes_after,
+            bytes_reclaimed: bytes_before.saturating_sub(bytes_after),
+        })
     }
 
     /// Reconciles `FaceCache` immediately after [`Vault::apply_remote_ops`]:
@@ -578,4 +667,16 @@ fn list_all_vault_activity_ids(vault: &Vault) -> Result<HashSet<String>, VaultEr
     let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
     rows.collect::<Result<HashSet<_>, _>>()
         .map_err(VaultError::from)
+}
+
+impl Vault {
+    /// Clears and compacts the attached device-local `FaceCache` (`VACUUM`) without touching
+    /// `vault.db`, `face_consent`, or synced **Reference Galleries**.
+    pub fn clear_local_face_cache(&self) -> Result<ClearLocalFaceCacheResult, VaultError> {
+        let Some(ref cache_arc) = self.face_cache else {
+            return Ok(ClearLocalFaceCacheResult::default());
+        };
+        let mut cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
+        cache.clear_local_face_cache()
+    }
 }

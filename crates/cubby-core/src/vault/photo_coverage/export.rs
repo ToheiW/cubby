@@ -157,7 +157,10 @@ fn sanitize_export_filename(raw: &str) -> (String, Option<String>) {
     (stem, ext)
 }
 
-fn next_available_destination_path(dest_dir: &Path, original_filename: &str) -> PathBuf {
+pub(in crate::vault) fn next_available_destination_path(
+    dest_dir: &Path,
+    original_filename: &str,
+) -> PathBuf {
     let (stem, ext) = sanitize_export_filename(original_filename);
     let make_name = |suffix: Option<usize>| match (suffix, &ext) {
         (None, Some(e)) => format!("{stem}.{e}"),

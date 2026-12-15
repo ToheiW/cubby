@@ -20,6 +20,7 @@ pub use activities::{
     PhotoActivitiesOverviewInput, PhotoActivity, PhotoActivityDetail, PhotoActivitySummary,
     SemesterStudentCoverageEntry, SyncTagCountsResult, UpdatePhotoActivityInput,
 };
+pub(in crate::vault) use export::next_available_destination_path;
 pub use export::{
     safe_name, CopyPhotosIntoFolderInput, CopyPhotosIntoFolderResult,
     ExportSemesterPhotoReportsInput, ExportSemesterPhotoReportsResult, PhotoReportExportScope,
