@@ -183,6 +183,7 @@ async fn pairing_pinned_tls_mismatch_and_vault_mismatch_rejection() {
                 device_name: "Teacher iPhone".to_string(),
                 expected_vault_id: Some(paired.vault_id),
                 oversized_inbox_threshold_bytes: None,
+                auto_offload_archived_semesters: true,
             },
             None,
             None,
@@ -208,6 +209,7 @@ async fn pairing_pinned_tls_mismatch_and_vault_mismatch_rejection() {
                 device_name: "Teacher iPhone".to_string(),
                 expected_vault_id: None,
                 oversized_inbox_threshold_bytes: None,
+                auto_offload_archived_semesters: true,
             },
             None,
             None,
@@ -311,6 +313,7 @@ async fn full_bootstrap_with_determinate_progress_oversized_warning_and_live_eng
                 device_name: "Scott's iPhone".to_string(),
                 expected_vault_id: Some(paired.vault_id.clone()),
                 oversized_inbox_threshold_bytes: Some(128),
+                auto_offload_archived_semesters: true,
             },
             Some(recorder.clone()),
             None,
@@ -370,6 +373,7 @@ async fn full_bootstrap_with_determinate_progress_oversized_warning_and_live_eng
                 device_name: "Scott's iPhone".to_string(),
                 expected_vault_id: Some(sync_status.vault_id),
                 oversized_inbox_threshold_bytes: Some(128),
+                auto_offload_archived_semesters: true,
             },
             None,
             None,
@@ -451,6 +455,7 @@ async fn incremental_bidirectional_push_pull_conflict_merge_and_inbox_sync() {
         device_name: "Teacher iPhone".to_string(),
         expected_vault_id: Some(paired.vault_id),
         oversized_inbox_threshold_bytes: None,
+        auto_offload_archived_semesters: true,
     };
 
     // Initial bootstrap.
@@ -845,6 +850,7 @@ async fn sha256_blob_tamper_rejection_and_mid_transfer_eof_recovery() {
             device_name: "iPhone".to_string(),
             expected_vault_id: Some(vault_id),
             oversized_inbox_threshold_bytes: None,
+            auto_offload_archived_semesters: true,
         };
 
         let err = client
@@ -896,6 +902,7 @@ async fn sha256_blob_tamper_rejection_and_mid_transfer_eof_recovery() {
             device_name: "iPhone".to_string(),
             expected_vault_id: Some(vault_id),
             oversized_inbox_threshold_bytes: None,
+            auto_offload_archived_semesters: true,
         };
 
         let err = client
@@ -959,6 +966,7 @@ async fn tokio_cancellation_token_aborts_in_flight_blob_transfer_cleanly() {
                 device_name: "iPhone".to_string(),
                 expected_vault_id: Some(vault_id),
                 oversized_inbox_threshold_bytes: None,
+                auto_offload_archived_semesters: true,
             },
             None,
             Some(cancel_token.clone()),
@@ -1040,6 +1048,7 @@ async fn duplicate_content_asset_uploads_to_distinct_path_on_macbook() {
         device_name: "Teacher iPhone".to_string(),
         expected_vault_id: Some(paired.vault_id),
         oversized_inbox_threshold_bytes: None,
+        auto_offload_archived_semesters: true,
     };
 
     // Bootstrap iPhone first.
@@ -1214,6 +1223,7 @@ async fn peer_sync_client_fetches_print_provisioning_and_syncs_office_pdf_cache_
         device_name: "Teacher iPhone".to_string(),
         expected_vault_id: Some(paired.vault_id),
         oversized_inbox_threshold_bytes: None,
+        auto_offload_archived_semesters: true,
     };
 
     // 1. Fetch provisioned printers + verify Debug redacts opaque KM PJL auth lines.
@@ -1427,6 +1437,7 @@ async fn peer_sync_client_roundtrips_classroom_hub_ops_and_classroom_photos_blob
         device_name: "Teacher iPhone".to_string(),
         expected_vault_id: Some(paired.vault_id),
         oversized_inbox_threshold_bytes: None,
+        auto_offload_archived_semesters: true,
     };
 
     // 1. First-time pinned-TLS bootstrap must hydrate all 4 classroom_photos/ blob types on iPhone!
@@ -1640,4 +1651,611 @@ async fn peer_sync_client_roundtrips_classroom_hub_ops_and_classroom_photos_blob
         .expect("send bad shape put");
     assert_eq!(bad_shape_resp.status(), StatusCode::BAD_REQUEST);
     assert!(!mac_root.join("classroom_photos/unknown/id/bad.jpg").exists());
+}
+
+#[tokio::test]
+async fn archive_and_prune_aware_bootstrap_skips_archived_and_pruned_photos_while_retaining_active_unassigned_and_metadata_media() {
+    use cubby_core::vault::{
+        ActivityCategory, CreateClassInput, CreatePhotoActivityInput, CreateSemesterInput,
+        CreateStudentInput, ImportClassroomPhotoBytesInput, NormalizedFaceBox, PruneSemesterScope,
+        UpdateSemesterInput,
+    };
+    use cubby_ffi::MobilePhotoFileState;
+
+    let dir = TempDir::new().expect("tempdir");
+    let config_dir = dir.path().join("app_config");
+    let mac_root = dir.path().join("MacVault");
+    let ios_root = dir.path().join("IosVault");
+
+    let mut mac = Vault::create(&mac_root)
+        .expect("mac vault")
+        .with_trash_adapter(Arc::new(FakeTrashAdapter));
+
+    let cls = mac
+        .create_class(CreateClassInput {
+            name: "K2 Sunflowers".to_string(),
+            academic_year: Some("2026-2027".to_string()),
+            coverage_radar_target: Some(3),
+        })
+        .expect("create class");
+    let student = mac
+        .create_student(CreateStudentInput {
+            class_id: cls.id.clone(),
+            full_name: "Maya Chen".to_string(),
+            short_name: "Maya".to_string(),
+            aliases: vec![],
+            pronouns: None,
+            avatar_color: Some("blue".to_string()),
+            face_consent: Some(true),
+        })
+        .expect("create student");
+
+    let avatar_src = dir.path().join("maya_avatar.png");
+    fs::write(&avatar_src, b"mac-avatar-maya-bytes").expect("write avatar src");
+    let student = mac
+        .set_student_avatar_from_file(&student.id, &avatar_src)
+        .expect("set student avatar");
+    let avatar_rel = student.avatar_relative_path.expect("avatar rel");
+
+    let enrol_src = dir.path().join("maya_enrol.jpg");
+    fs::write(&enrol_src, b"mac-enrol-maya-bytes").expect("write enrol src");
+    let enrol_ref = mac
+        .add_enrolment_face_reference_from_file(
+            &student.id,
+            &enrol_src,
+            NormalizedFaceBox::new(0.1, 0.1, 0.3, 0.3),
+        )
+        .expect("add enrolment ref");
+    let enrol_rel = enrol_ref.enrolment_relative_path.expect("enrol rel");
+
+    let sem_active = mac
+        .create_semester(CreateSemesterInput {
+            name: "2026–27 Fall".to_string(),
+            start_date: Some("2026-09-01".to_string()),
+            end_date: Some("2027-01-20".to_string()),
+        })
+        .expect("create active sem");
+    let sem_archived = mac
+        .create_semester(CreateSemesterInput {
+            name: "2025–26 Spring".to_string(),
+            start_date: Some("2026-02-01".to_string()),
+            end_date: Some("2026-06-30".to_string()),
+        })
+        .expect("create archived sem");
+    let sem_pruned = mac
+        .create_semester(CreateSemesterInput {
+            name: "2025–26 Fall".to_string(),
+            start_date: Some("2025-09-01".to_string()),
+            end_date: Some("2026-01-20".to_string()),
+        })
+        .expect("create pruned sem");
+
+    let act_active = mac
+        .create_photo_activity(CreatePhotoActivityInput {
+            class_id: cls.id.clone(),
+            semester_id: sem_active.id.clone(),
+            name: "Active Leaves".to_string(),
+            activity_date: "2026-10-05".to_string(),
+            description: None,
+            category: Some(ActivityCategory::Art),
+        })
+        .expect("act active");
+    let act_archived = mac
+        .create_photo_activity(CreatePhotoActivityInput {
+            class_id: cls.id.clone(),
+            semester_id: sem_archived.id.clone(),
+            name: "Archived Garden".to_string(),
+            activity_date: "2026-04-05".to_string(),
+            description: None,
+            category: Some(ActivityCategory::Ib),
+        })
+        .expect("act archived");
+    let act_pruned = mac
+        .create_photo_activity(CreatePhotoActivityInput {
+            class_id: cls.id.clone(),
+            semester_id: sem_pruned.id.clone(),
+            name: "Pruned Harvest".to_string(),
+            activity_date: "2025-10-05".to_string(),
+            description: None,
+            category: Some(ActivityCategory::English),
+        })
+        .expect("act pruned");
+
+    // Set cover on archived activity (covers/ MUST still download on bootstrap!).
+    let cover_src = dir.path().join("archived_cover.jpg");
+    fs::write(&cover_src, b"mac-archived-cover-bytes").expect("write cover src");
+    let act_archived = mac
+        .set_photo_activity_cover_from_file(&act_archived.id, &cover_src)
+        .expect("set archived cover");
+    let cover_rel = act_archived.cover_relative_path.expect("cover rel");
+
+    let active_photo = mac
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            activity_id: Some(act_active.id.clone()),
+            filename: "active.jpg".to_string(),
+            bytes: b"mac-active-photo-bytes".to_vec(),
+            captured_at: None,
+        })
+        .expect("import active photo");
+    let archived_photo = mac
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            activity_id: Some(act_archived.id.clone()),
+            filename: "archived.jpg".to_string(),
+            bytes: b"mac-archived-photo-bytes".to_vec(),
+            captured_at: None,
+        })
+        .expect("import archived photo");
+    let pruned_photo = mac
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            activity_id: Some(act_pruned.id.clone()),
+            filename: "pruned.jpg".to_string(),
+            bytes: b"mac-pruned-photo-bytes".to_vec(),
+            captured_at: None,
+        })
+        .expect("import pruned photo");
+    let unassigned_photo = mac
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            activity_id: None,
+            filename: "unassigned.jpg".to_string(),
+            bytes: b"mac-unassigned-photo-bytes".to_vec(),
+            captured_at: None,
+        })
+        .expect("import unassigned photo");
+
+    // Archive `sem_archived` and archive+prune `sem_pruned`.
+    mac.update_semester(UpdateSemesterInput {
+        id: sem_archived.id.clone(),
+        name: None,
+        start_date: None,
+        clear_start_date: false,
+        end_date: None,
+        clear_end_date: false,
+        archived: Some(true),
+    })
+    .expect("archive sem_archived");
+    mac.update_semester(UpdateSemesterInput {
+        id: sem_pruned.id.clone(),
+        name: None,
+        start_date: None,
+        clear_start_date: false,
+        end_date: None,
+        clear_end_date: false,
+        archived: Some(true),
+    })
+    .expect("archive sem_pruned");
+    mac.prune_semester_photos(&sem_pruned.id, PruneSemesterScope::AllPhotos)
+        .expect("prune sem_pruned");
+    drop(mac);
+
+    let manager = start_sync_manager(config_dir);
+    let status = manager.enable_for_vault(&mac_root).expect("enable server");
+    let qr = status.qr_payload.expect("qr");
+    let port = manager.bound_addr().expect("bound addr").port();
+
+    let client = PeerSyncClient::new();
+    let paired = client
+        .pair(
+            "127.0.0.1".to_string(),
+            port,
+            qr.cert_fingerprint.clone(),
+            qr.pairing_code,
+            "ios-boot-archive-1".to_string(),
+            "Teacher iPhone".to_string(),
+        )
+        .await
+        .expect("pair");
+    assert_eq!(paired.protocol_version, 1);
+
+    let cfg = PeerSyncConfig {
+        host: "127.0.0.1".to_string(),
+        port,
+        cert_fingerprint: qr.cert_fingerprint,
+        bearer_token: paired.bearer_token,
+        device_id: "ios-boot-archive-1".to_string(),
+        device_name: "Teacher iPhone".to_string(),
+        expected_vault_id: Some(paired.vault_id),
+        oversized_inbox_threshold_bytes: None,
+        auto_offload_archived_semesters: true,
+    };
+
+    // Fresh bootstrap MUST download: active_photo, unassigned_photo, avatar, cover, enrolment (5 blobs)
+    // and MUST skip: archived_photo and pruned_photo!
+    let boot = client
+        .sync_with_peer(ios_root.to_string_lossy().into_owned(), cfg.clone(), None, None)
+        .await
+        .expect("bootstrap");
+    assert!(boot.did_bootstrap);
+    assert_eq!(boot.downloaded_blobs, 5);
+
+    assert_eq!(
+        fs::read(ios_root.join(&active_photo.relative_path)).unwrap(),
+        b"mac-active-photo-bytes"
+    );
+    assert_eq!(
+        fs::read(ios_root.join(&unassigned_photo.relative_path)).unwrap(),
+        b"mac-unassigned-photo-bytes"
+    );
+    assert_eq!(
+        fs::read(ios_root.join(&avatar_rel)).unwrap(),
+        b"mac-avatar-maya-bytes"
+    );
+    assert_eq!(
+        fs::read(ios_root.join(&cover_rel)).unwrap(),
+        b"mac-archived-cover-bytes"
+    );
+    assert_eq!(
+        fs::read(ios_root.join(&enrol_rel)).unwrap(),
+        b"mac-enrol-maya-bytes"
+    );
+    assert!(
+        !ios_root.join(&archived_photo.relative_path).exists(),
+        "bootstrap must skip archived-semester classroom photo"
+    );
+    assert!(
+        !ios_root.join(&pruned_photo.relative_path).exists(),
+        "bootstrap must skip pruned classroom photo"
+    );
+
+    // Verify mobile read models report exact PhotoFileState values!
+    let ios_engine = open_or_create_mobile_engine(ios_root.to_string_lossy().into_owned())
+        .await
+        .expect("open ios engine");
+    let archived_detail = ios_engine
+        .get_photo_activity_detail(act_archived.id.clone())
+        .await
+        .expect("archived detail");
+    assert_eq!(archived_detail.photos.len(), 1);
+    assert_eq!(archived_detail.photos[0].file_state, MobilePhotoFileState::Offloaded);
+    assert!(!archived_detail.photos[0].file_pruned);
+    assert!(archived_detail.activity.cover_local_path.is_some());
+
+    let pruned_detail = ios_engine
+        .get_photo_activity_detail(act_pruned.id.clone())
+        .await
+        .expect("pruned detail");
+    assert_eq!(pruned_detail.photos.len(), 1);
+    assert_eq!(pruned_detail.photos[0].file_state, MobilePhotoFileState::Pruned);
+    assert!(pruned_detail.photos[0].file_pruned);
+}
+
+#[tokio::test]
+async fn incremental_sync_auto_offloads_archived_semesters_after_push_redownloads_on_unarchive_and_unlinks_remote_pruned_photos() {
+    use cubby_core::face_matcher::{l2_normalize, EMBEDDING_DIM};
+    use cubby_core::vault::{
+        ActivityCategory, CreateClassInput, CreatePhotoActivityInput, CreateSemesterInput,
+        CreateStudentInput, ImportClassroomPhotoBytesInput, NormalizedFaceBox, PruneSemesterScope,
+        UpdateSemesterInput,
+    };
+    use cubby_ffi::{
+        ImportMobileClassroomPhotoBytesInput, MobileDetectedFaceInput, MobileNormalizedFaceBox,
+        MobilePhotoFileState,
+    };
+
+    let dir = TempDir::new().expect("tempdir");
+    let config_dir = dir.path().join("app_config");
+    let mac_root = dir.path().join("MacVault");
+    let ios_root = dir.path().join("IosVault");
+    let ios_face_cache_dir = dir.path().join("IosFaceCache");
+    let ios_face_cache_path = ios_face_cache_dir.join("face_cache.db");
+
+    let mut mac = Vault::create(&mac_root)
+        .expect("mac vault")
+        .with_trash_adapter(Arc::new(FakeTrashAdapter));
+    let cls = mac
+        .create_class(CreateClassInput {
+            name: "K2 Oaks".to_string(),
+            academic_year: Some("2026-2027".to_string()),
+            coverage_radar_target: Some(3),
+        })
+        .expect("create class");
+    let student = mac
+        .create_student(CreateStudentInput {
+            class_id: cls.id.clone(),
+            full_name: "Leo Park".to_string(),
+            short_name: "Leo".to_string(),
+            aliases: vec![],
+            pronouns: None,
+            avatar_color: Some("green".to_string()),
+            face_consent: Some(true),
+        })
+        .expect("create student");
+    let enrol_src = dir.path().join("leo_enrol.jpg");
+    fs::write(&enrol_src, b"leo-enrol-portrait-bytes").expect("write enrol");
+    let enrol_ref = mac
+        .add_enrolment_face_reference_from_file(
+            &student.id,
+            &enrol_src,
+            NormalizedFaceBox::new(0.1, 0.1, 0.3, 0.3),
+        )
+        .expect("enrol ref");
+    let enrol_rel = enrol_ref.enrolment_relative_path.expect("enrol rel");
+
+    let sem = mac
+        .create_semester(CreateSemesterInput {
+            name: "2026–27 Fall".to_string(),
+            start_date: Some("2026-09-01".to_string()),
+            end_date: Some("2027-01-20".to_string()),
+        })
+        .expect("create sem");
+    let act = mac
+        .create_photo_activity(CreatePhotoActivityInput {
+            class_id: cls.id.clone(),
+            semester_id: sem.id.clone(),
+            name: "Field Day".to_string(),
+            activity_date: "2026-10-12".to_string(),
+            description: None,
+            category: Some(ActivityCategory::Ib),
+        })
+        .expect("create act");
+    let mac_photo = mac
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            activity_id: Some(act.id.clone()),
+            filename: "mac_field.jpg".to_string(),
+            bytes: b"mac-field-day-photo-bytes".to_vec(),
+            captured_at: None,
+        })
+        .expect("import mac photo");
+    drop(mac);
+
+    let manager = start_sync_manager(config_dir);
+    let status = manager.enable_for_vault(&mac_root).expect("enable server");
+    let qr = status.qr_payload.expect("qr");
+    let port = manager.bound_addr().expect("bound addr").port();
+
+    let client = PeerSyncClient::new();
+    let paired = client
+        .pair(
+            "127.0.0.1".to_string(),
+            port,
+            qr.cert_fingerprint.clone(),
+            qr.pairing_code,
+            "ios-inc-archive-1".to_string(),
+            "Teacher iPhone".to_string(),
+        )
+        .await
+        .expect("pair");
+
+    let cfg = PeerSyncConfig {
+        host: "127.0.0.1".to_string(),
+        port,
+        cert_fingerprint: qr.cert_fingerprint,
+        bearer_token: paired.bearer_token,
+        device_id: "ios-inc-archive-1".to_string(),
+        device_name: "Teacher iPhone".to_string(),
+        expected_vault_id: Some(paired.vault_id),
+        oversized_inbox_threshold_bytes: None,
+        auto_offload_archived_semesters: true,
+    };
+
+    // 1. Initial bootstrap (semester is active): both mac_photo and enrolment portrait download.
+    let boot = client
+        .sync_with_peer(ios_root.to_string_lossy().into_owned(), cfg.clone(), None, None)
+        .await
+        .expect("bootstrap");
+    assert!(boot.did_bootstrap);
+    assert_eq!(boot.downloaded_blobs, 2);
+    assert!(ios_root.join(&mac_photo.relative_path).is_file());
+    assert!(ios_root.join(&enrol_rel).is_file());
+
+    // 2. Teacher captures a new photo on iPhone while Mac archives the Semester!
+    let ios_engine = open_or_create_mobile_engine(ios_root.to_string_lossy().into_owned())
+        .await
+        .expect("open ios engine");
+    ios_engine
+        .configure_face_cache(ios_face_cache_path.to_string_lossy().into_owned())
+        .await
+        .expect("configure face cache");
+
+    let ios_captured = ios_engine
+        .import_classroom_photos_from_bytes(
+            Some(act.id.clone()),
+            vec![ImportMobileClassroomPhotoBytesInput {
+                filename: "ios_capture.jpg".to_string(),
+                bytes: b"ios-field-day-capture-bytes".to_vec(),
+                captured_at: None,
+            }],
+        )
+        .await
+        .expect("ios import photo")
+        .pop()
+        .expect("ios photo");
+    let ios_captured_local = PathBuf::from(ios_captured.local_file_path.as_deref().unwrap());
+    assert!(ios_captured_local.is_file());
+
+    {
+        let mut mac = Vault::open(&mac_root)
+            .expect("reopen mac")
+            .with_trash_adapter(Arc::new(FakeTrashAdapter));
+        mac.update_semester(UpdateSemesterInput {
+            id: sem.id.clone(),
+            name: None,
+            start_date: None,
+            clear_start_date: false,
+            end_date: None,
+            clear_end_date: false,
+            archived: Some(true),
+        })
+        .expect("mac archive semester");
+    }
+
+    // 2a. If sync fails before push completes (e.g. unauthorized token), ZERO local photos may be offloaded!
+    let mut bad_cfg = cfg.clone();
+    bad_cfg.bearer_token = "0".repeat(64);
+    let fail_err = client
+        .sync_with_peer(ios_root.to_string_lossy().into_owned(), bad_cfg, None, None)
+        .await
+        .expect_err("bad token must fail");
+    assert!(matches!(fail_err, CubbyFfiError::Unauthorized { .. }));
+    assert!(ios_root.join(&mac_photo.relative_path).is_file());
+    assert!(ios_captured_local.is_file());
+
+    // 2b. Successful incremental sync: uploads iPhone's new photo to Mac FIRST, pulls archive flag,
+    //     and auto-offloads both local archived-semester photos ONLY after push+pull+upload succeed!
+    let inc_archive = client
+        .sync_with_peer(ios_root.to_string_lossy().into_owned(), cfg.clone(), None, None)
+        .await
+        .expect("incremental sync with auto-offload");
+    assert!(!inc_archive.did_bootstrap);
+    assert_eq!(inc_archive.uploaded_blobs, 1, "iPhone photo must upload to Mac before offload");
+    assert_eq!(inc_archive.offloaded_photos, 2);
+    assert_eq!(
+        inc_archive.offloaded_bytes,
+        (b"mac-field-day-photo-bytes".len() + b"ios-field-day-capture-bytes".len()) as u64
+    );
+
+    // Mac now holds iPhone's captured photo safely, while iPhone has offloaded both local copies
+    // (and kept enrolment portrait intact!).
+    let mac_has_ios_photo = {
+        let mac = Vault::open(&mac_root).expect("reopen mac");
+        let p = mac
+            .get_classroom_photo(&ios_captured.id)
+            .expect("mac has ios photo row");
+        fs::read(mac_root.join(&p.relative_path)).expect("mac has ios photo file")
+    };
+    assert_eq!(mac_has_ios_photo, b"ios-field-day-capture-bytes");
+    assert!(!ios_root.join(&mac_photo.relative_path).exists());
+    assert!(!ios_captured_local.exists());
+    assert!(ios_root.join(&enrol_rel).is_file());
+
+    // 2c. A subsequent sync MUST NEVER re-download the offloaded archived-semester photos!
+    let inc_noop = client
+        .sync_with_peer(ios_root.to_string_lossy().into_owned(), cfg.clone(), None, None)
+        .await
+        .expect("follow-up sync");
+    assert_eq!(inc_noop.downloaded_blobs, 0);
+    assert_eq!(inc_noop.offloaded_photos, 0);
+    assert!(!ios_root.join(&mac_photo.relative_path).exists());
+    assert!(!ios_captured_local.exists());
+
+    // 3. Unarchiving the Semester on Mac causes the next iPhone sync to re-download both non-pruned photos!
+    {
+        let mut mac = Vault::open(&mac_root)
+            .expect("reopen mac")
+            .with_trash_adapter(Arc::new(FakeTrashAdapter));
+        mac.update_semester(UpdateSemesterInput {
+            id: sem.id.clone(),
+            name: None,
+            start_date: None,
+            clear_start_date: false,
+            end_date: None,
+            clear_end_date: false,
+            archived: Some(false),
+        })
+        .expect("mac unarchive semester");
+    }
+
+    let inc_unarchive = client
+        .sync_with_peer(ios_root.to_string_lossy().into_owned(), cfg.clone(), None, None)
+        .await
+        .expect("sync after unarchive");
+    assert_eq!(inc_unarchive.downloaded_blobs, 2);
+    assert_eq!(inc_unarchive.offloaded_photos, 0);
+    assert_eq!(
+        fs::read(ios_root.join(&mac_photo.relative_path)).unwrap(),
+        b"mac-field-day-photo-bytes"
+    );
+    assert_eq!(
+        fs::read(&ios_captured_local).unwrap(),
+        b"ios-field-day-capture-bytes"
+    );
+
+    // 4. Seed FaceCache entries on iPhone for `mac_photo`, then Mac archives & prunes the Semester
+    //    (`file_pruned = 1`). Even with `auto_offload_archived_semesters: false`, syncing the remote
+    //    `file_pruned = 1` update MUST unlink the local copies on iPhone immediately (never routing
+    //    to `.trash/`) and post-sync `reconcile_face_cache` MUST purge their FaceCache rows!
+    ios_engine.reload_vault().await.expect("reload ios engine");
+    let mut unit_vec = vec![0.0_f32; EMBEDDING_DIM];
+    unit_vec[0] = 1.0;
+    let unit_vec = l2_normalize(&unit_vec).expect("unit vec");
+    let _ = ios_engine
+        .store_face_enrolment_embedding(
+            enrol_ref.id.clone(),
+            "coreml-mobilefacenet-v1".to_string(),
+            unit_vec.clone(),
+        )
+        .await
+        .expect("store enrol emb");
+    let analysed = ios_engine
+        .record_photo_face_analysis(
+            mac_photo.id.clone(),
+            "coreml-mobilefacenet-v1".to_string(),
+            vec![MobileDetectedFaceInput {
+                face_box: MobileNormalizedFaceBox {
+                    x: 0.1,
+                    y: 0.1,
+                    w: 0.25,
+                    h: 0.25,
+                },
+                pixel_width: 120.0,
+                score: 0.95,
+                sharpness: 80.0,
+                frontal: true,
+                embedding: unit_vec,
+            }],
+        )
+        .await
+        .expect("record face analysis on ios");
+    assert_eq!(analysed.retained_face_count, 1);
+
+    {
+        let mut mac = Vault::open(&mac_root)
+            .expect("reopen mac")
+            .with_trash_adapter(Arc::new(FakeTrashAdapter));
+        mac.update_semester(UpdateSemesterInput {
+            id: sem.id.clone(),
+            name: None,
+            start_date: None,
+            clear_start_date: false,
+            end_date: None,
+            clear_end_date: false,
+            archived: Some(true),
+        })
+        .expect("re-archive sem");
+        mac.prune_semester_photos(&sem.id, PruneSemesterScope::AllPhotos)
+            .expect("mac prune semester");
+    }
+
+    let mut no_offload_cfg = cfg.clone();
+    no_offload_cfg.auto_offload_archived_semesters = false;
+    let inc_prune = client
+        .sync_with_peer(
+            ios_root.to_string_lossy().into_owned(),
+            no_offload_cfg,
+            None,
+            None,
+        )
+        .await
+        .expect("sync remote prune");
+    assert_eq!(inc_prune.downloaded_blobs, 0);
+    assert!(!ios_root.join(&mac_photo.relative_path).exists());
+    assert!(!ios_captured_local.exists());
+    assert!(
+        !ios_root.join(".trash").exists(),
+        "remotely pruned photos must be directly unlinked on mobile, never lingering in .trash/"
+    );
+    assert!(ios_root.join(&enrol_rel).is_file(), "enrolment portrait must remain intact");
+
+    ios_engine.reload_vault().await.expect("reload after prune");
+    let detail_pruned = ios_engine
+        .get_photo_activity_detail(act.id.clone())
+        .await
+        .expect("detail after prune");
+    assert_eq!(detail_pruned.photos.len(), 2);
+    assert!(detail_pruned
+        .photos
+        .iter()
+        .all(|p| p.file_state == MobilePhotoFileState::Pruned && p.file_pruned));
+
+    let reconcile = ios_engine
+        .reconcile_face_cache(Some("coreml-mobilefacenet-v1".to_string()))
+        .await
+        .expect("post-sync reconcile face cache");
+    assert!(
+        reconcile.deleted_photo_face_count >= 1,
+        "post-sync reconcile_face_cache must purge cached face embeddings for pruned photos; got {reconcile:?}"
+    );
+    assert!(
+        reconcile.deleted_orphaned_photo_state_count >= 1,
+        "post-sync reconcile_face_cache must purge cached photo states for pruned photos; got {reconcile:?}"
+    );
 }

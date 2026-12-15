@@ -18,6 +18,10 @@ use crate::classroom::{
     MobileQuickCaptureOutcome, MobileQuickCaptureParseResult, MobileUnsortedNote,
     PromoteMobileUnsortedNoteInput, StudentTimelineView, UpdateMobileObservationInput,
 };
+use crate::classroom_storage::{
+    self, MobileClassroomStorageSummary, MobileClearLocalFaceCacheResult,
+    MobileOffloadArchivedPhotosResult, MobileOffloadEligibility,
+};
 use crate::error::CubbyFfiError;
 use crate::face_cache::{
     self, MobileAcceptFaceTagInput, MobileAcceptFaceTagResult, MobileActivityAnalysisPlan,
@@ -1094,6 +1098,43 @@ impl CubbyMobileEngine {
             face_cache::reconcile_face_cache(server.vault(), active_model_id.as_deref())
         })
         .await
+    }
+
+    // -----------------------------------------------------------------------
+    // Classroom Storage, Safe Local Offload & Clear Local Face Cache (`ADR-0020`)
+    // -----------------------------------------------------------------------
+
+    pub async fn classroom_storage_summary(
+        &self,
+    ) -> Result<MobileClassroomStorageSummary, CubbyFfiError> {
+        self.run_blocking(|server| classroom_storage::classroom_storage_summary(server.vault()))
+            .await
+    }
+
+    pub async fn check_mobile_offload_eligibility(
+        &self,
+    ) -> Result<MobileOffloadEligibility, CubbyFfiError> {
+        self.run_blocking(|server| {
+            classroom_storage::check_mobile_offload_eligibility(server.vault())
+        })
+        .await
+    }
+
+    pub async fn offload_archived_semester_photos(
+        &self,
+        semester_id: Option<String>,
+    ) -> Result<MobileOffloadArchivedPhotosResult, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            classroom_storage::offload_archived_semester_photos(server.vault(), semester_id)
+        })
+        .await
+    }
+
+    pub async fn clear_local_face_cache(
+        &self,
+    ) -> Result<MobileClearLocalFaceCacheResult, CubbyFfiError> {
+        self.run_blocking(|server| classroom_storage::clear_local_face_cache(server.vault()))
+            .await
     }
 
     // -----------------------------------------------------------------------

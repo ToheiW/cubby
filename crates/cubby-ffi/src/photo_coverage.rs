@@ -13,9 +13,9 @@ use cubby_core::vault::sync::{
 use cubby_core::vault::{
     ActivityCategory, ClassroomPhoto, CreatePhotoActivityInput, CreateSemesterInput,
     ImportClassroomPhotoBytesInput, ImportClassroomPhotoInput, ListPhotoActivitiesFilter,
-    PhotoActivity, PhotoReportStatus, PhotoTag, PhotoTagSource, SelectPhotoForReportInput,
-    SelectPhotoForReportOutcome, Semester, Student, UpdatePhotoActivityInput, UpsertPhotoTagInput,
-    Vault,
+    PhotoActivity, PhotoFileState, PhotoReportStatus, PhotoTag, PhotoTagSource,
+    SelectPhotoForReportInput, SelectPhotoForReportOutcome, Semester, Student,
+    UpdatePhotoActivityInput, UpsertPhotoTagInput, Vault,
 };
 
 use crate::classroom::{
@@ -94,6 +94,24 @@ impl From<PhotoReportStatus> for MobilePhotoReportStatus {
     }
 }
 
+/// Local file availability state for a **Classroom Photo** (`ADR-0020`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum MobilePhotoFileState {
+    Available,
+    Offloaded,
+    Pruned,
+}
+
+impl From<PhotoFileState> for MobilePhotoFileState {
+    fn from(value: PhotoFileState) -> Self {
+        match value {
+            PhotoFileState::Available => Self::Available,
+            PhotoFileState::Offloaded => Self::Offloaded,
+            PhotoFileState::Pruned => Self::Pruned,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct MobileSemester {
     pub id: String,
@@ -158,6 +176,8 @@ pub struct MobileClassroomPhoto {
     /// Absolute path under `<vault>/classroom_photos/photos/` when present on disk.
     pub local_file_path: Option<String>,
     pub is_missing: bool,
+    pub file_state: MobilePhotoFileState,
+    pub file_pruned: bool,
     pub original_filename: String,
     pub size_bytes: i64,
     pub captured_at: Option<String>,
@@ -401,6 +421,9 @@ fn build_photo_activity_summary(
         .and_then(|rel| resolve_managed_media_path(vault, rel, ClassroomMediaKind::Cover));
     let fallback_photo_local_path = if cover_local_path.is_none() {
         photos.iter().find_map(|photo| {
+            if photo.file_pruned {
+                return None;
+            }
             resolve_managed_media_path(vault, &photo.relative_path, ClassroomMediaKind::Photo)
         })
     } else {
@@ -454,14 +477,26 @@ fn map_classroom_photo(
     tags: Vec<MobilePhotoTag>,
     report_selected_student_ids: Vec<String>,
 ) -> MobileClassroomPhoto {
-    let local_file_path =
-        resolve_managed_media_path(vault, &photo.relative_path, ClassroomMediaKind::Photo);
-    let is_missing = local_file_path.is_none();
+    let local_file_path = if photo.file_pruned {
+        None
+    } else {
+        resolve_managed_media_path(vault, &photo.relative_path, ClassroomMediaKind::Photo)
+    };
+    let file_state = if photo.file_pruned {
+        MobilePhotoFileState::Pruned
+    } else if local_file_path.is_some() {
+        MobilePhotoFileState::Available
+    } else {
+        MobilePhotoFileState::Offloaded
+    };
+    let is_missing = file_state != MobilePhotoFileState::Available;
     MobileClassroomPhoto {
         id: photo.id,
         activity_id: photo.activity_id,
         local_file_path,
         is_missing,
+        file_state,
+        file_pruned: photo.file_pruned,
         original_filename: photo.original_filename,
         size_bytes: photo.size_bytes,
         captured_at: photo.captured_at,
@@ -534,10 +569,16 @@ pub fn build_class_photos_view(
         .and_then(|req| active_classes.iter().find(|c| c.id == req).cloned())
         .or_else(|| active_classes.first().cloned());
 
-    let raw_semesters = vault.list_semesters(false)?;
+    let raw_semesters = vault.list_semesters(true)?;
+    let unarchived_semesters: Vec<Semester> = raw_semesters
+        .iter()
+        .filter(|s| !s.archived)
+        .cloned()
+        .collect();
     let selected_semester_raw = requested_semester_id
         .and_then(|req| raw_semesters.iter().find(|s| s.id == req).cloned())
-        .or_else(|| resolve_active_semester(&raw_semesters, today_date));
+        .or_else(|| resolve_active_semester(&unarchived_semesters, today_date))
+        .or_else(|| raw_semesters.first().cloned());
 
     let semesters: Vec<MobileSemester> = raw_semesters.into_iter().map(map_semester).collect();
     let selected_semester = selected_semester_raw.map(map_semester);

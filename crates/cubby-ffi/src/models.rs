@@ -662,6 +662,10 @@ pub struct PeerSyncConfig {
     pub expected_vault_id: Option<String>,
     /// Optional custom oversized Inbox warning threshold in bytes (`None` defaults to 250 MB).
     pub oversized_inbox_threshold_bytes: Option<u64>,
+    /// Whether archived-**Semester** **Classroom Photos** are skipped during download and
+    /// automatically offloaded locally after a verified sync (`ADR-0020`, default `true`).
+    #[uniffi(default = true)]
+    pub auto_offload_archived_semesters: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -698,4 +702,11 @@ pub struct SyncSummary {
     pub note_conflicts_merged: u32,
     pub prep_unions_merged: u32,
     pub oversized_inbox_warnings: Vec<MobileOversizedInboxWarning>,
+    /// Count of local archived-**Semester** **Classroom Photos** automatically offloaded at the
+    /// end of a successful incremental sync (`ADR-0020`).
+    #[uniffi(default = 0)]
+    pub offloaded_photos: u32,
+    /// Bytes reclaimed by post-sync automatic offloading (`ADR-0020`).
+    #[uniffi(default = 0)]
+    pub offloaded_bytes: u64,
 }

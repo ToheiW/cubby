@@ -169,6 +169,8 @@ public struct SyncCompletionNotice: Equatable, Sendable {
     public let downloadedBlobs: UInt32
     public let noteConflictsMerged: UInt32
     public let prepUnionsMerged: UInt32
+    public let offloadedPhotos: UInt32
+    public let offloadedBytes: UInt64
     public let completedAt: Date
 
     public init(from summary: SyncSummary, completedAt: Date = Date()) {
@@ -179,6 +181,8 @@ public struct SyncCompletionNotice: Equatable, Sendable {
         self.downloadedBlobs = summary.downloadedBlobs
         self.noteConflictsMerged = summary.noteConflictsMerged
         self.prepUnionsMerged = summary.prepUnionsMerged
+        self.offloadedPhotos = summary.offloadedPhotos
+        self.offloadedBytes = summary.offloadedBytes
         self.completedAt = completedAt
     }
 

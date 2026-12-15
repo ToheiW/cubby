@@ -719,6 +719,28 @@ public struct CubbyClient: Sendable {
         try await engine.reconcileFaceCache(activeModelId: activeModelId)
     }
 
+    // MARK: - Classroom Storage, Safe Local Offload & Clear Face Cache (`ADR-0020`)
+
+    public func classroomStorageSummary() async throws -> MobileClassroomStorageSummary {
+        try await engine.classroomStorageSummary()
+    }
+
+    public func checkMobileOffloadEligibility() async throws -> MobileOffloadEligibility {
+        try await engine.checkMobileOffloadEligibility()
+    }
+
+    @discardableResult
+    public func offloadArchivedSemesterPhotos(
+        semesterId: String? = nil
+    ) async throws -> MobileOffloadArchivedPhotosResult {
+        try await engine.offloadArchivedSemesterPhotos(semesterId: semesterId)
+    }
+
+    @discardableResult
+    public func clearLocalFaceCache() async throws -> MobileClearLocalFaceCacheResult {
+        try await engine.clearLocalFaceCache()
+    }
+
     // MARK: - Embedded MCP (`McpMode::EmbeddedMobile`)
 
     public func mcpListToolsJSON() async throws -> String {
