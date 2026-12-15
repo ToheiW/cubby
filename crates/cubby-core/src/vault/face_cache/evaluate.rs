@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::face_matcher::{
     bbox_iou, classify_face, deduplicate_and_cap_gallery, evaluate_gallery_admission,
     models_compatible, FaceBox, FaceClassification, FaceRejection as MatcherFaceRejection,
-    GalleryAdmission, MatchCandidate, MatchContext, IOU_MATCH,
+    GalleryAdmission, MatchCandidate, MatchContext, GALLERY_CAP, IOU_MATCH,
 };
 use crate::vault::face_cache::store::validate_model_id;
 use crate::vault::face_cache::{
@@ -349,6 +349,35 @@ impl FaceCache {
             student_id,
             Some("Student opted into on-device face matching"),
         )
+    }
+
+    /// Evaluates whether a candidate photo-backed reference embedding for an opted-in student
+    /// passes the 20-slot Reference Gallery cap (`GALLERY_CAP`) and near-duplicate threshold
+    /// (`DUPLICATE_SIMILARITY = 0.97`) *before* inserting a synced `face_references` row.
+    pub fn evaluate_photo_reference_admission(
+        &self,
+        vault: &Vault,
+        student_id: &str,
+        candidate_embedding: &[f32],
+        model_id: &str,
+    ) -> Result<GalleryAdmission, VaultError> {
+        let model_id = validate_model_id(model_id)?;
+        let student = vault.get_student(student_id)?;
+        if !student.face_consent {
+            return Err(VaultError::Validation(format!(
+                "Cannot admit reference for student '{}' without face_consent enabled.",
+                student.short_name
+            )));
+        }
+        let existing_refs = vault.list_face_references_for_student(student_id)?;
+        if existing_refs.len() >= GALLERY_CAP {
+            return Ok(GalleryAdmission::SkipGalleryFull);
+        }
+        let (normalized, _) = encode_normalized_embedding(candidate_embedding)?;
+        let existing_embeddings =
+            self.collect_reference_embeddings_strict(vault, &existing_refs, model_id)?;
+        let deduped = deduplicate_and_cap_gallery(existing_embeddings, |e| e.as_slice());
+        Ok(evaluate_gallery_admission(&normalized, &deduped))
     }
 
     /// Evaluates whether a newly accepted photo-backed Reference Gallery entry is a non-duplicate

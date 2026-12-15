@@ -56,33 +56,50 @@ public struct CubbyClient: Sendable {
     }
 
     /// Opens an existing local Vault or creates a new one at `vaultURL` on Tokio's blocking pool.
-    public static func openOrCreate(at vaultURL: URL) async throws -> CubbyClient {
+    /// Optionally attaches a device-local `FaceCache` strictly outside `vaultURL` (marked
+    /// `isExcludedFromBackup = true`).
+    public static func openOrCreate(
+        at vaultURL: URL,
+        faceCacheURL: URL? = nil
+    ) async throws -> CubbyClient {
         initializeRuntimeHygiene()
         CubbyLog.client.info(
             "Opening or creating Vault at \(vaultURL.lastPathComponent, privacy: .private)"
         )
         let engine = try await openOrCreateMobileEngine(vaultPath: vaultURL.path)
-        return CubbyClient(engine: engine, syncClient: PeerSyncClient())
+        let client = CubbyClient(engine: engine, syncClient: PeerSyncClient())
+        if let faceCacheURL {
+            try await client.configureFaceCache(at: faceCacheURL)
+        }
+        return client
     }
 
     /// Opens an existing local Vault at `vaultURL` (failing if `vault.db` does not exist) on
     /// Tokio's blocking pool.
-    public static func openExisting(at vaultURL: URL) async throws -> CubbyClient {
+    public static func openExisting(
+        at vaultURL: URL,
+        faceCacheURL: URL? = nil
+    ) async throws -> CubbyClient {
         initializeRuntimeHygiene()
         CubbyLog.client.info(
             "Opening existing Vault at \(vaultURL.lastPathComponent, privacy: .private)"
         )
         let engine = try await openExistingMobileEngine(vaultPath: vaultURL.path)
-        return CubbyClient(engine: engine, syncClient: PeerSyncClient())
+        let client = CubbyClient(engine: engine, syncClient: PeerSyncClient())
+        if let faceCacheURL {
+            try await client.configureFaceCache(at: faceCacheURL)
+        }
+        return client
     }
 
     /// Prepares the private `Application Support` Vault directory with
-    /// `NSFileProtectionCompleteUntilFirstUserAuthentication` and opens/creates the local Vault.
+    /// `NSFileProtectionCompleteUntilFirstUserAuthentication`, opens/creates the local Vault, and
+    /// attaches the device-local `FaceCache` outside `CubbyVault/` (`isExcludedFromBackup = true`).
     public static func openPrivateVault(
         storage: PrivateVaultStorage = .live()
     ) async throws -> CubbyClient {
         let vaultURL = try await storage.prepareVaultDirectory()
-        return try await openOrCreate(at: vaultURL)
+        return try await openOrCreate(at: vaultURL, faceCacheURL: storage.faceCacheDatabaseURL)
     }
 
     /// Canonical filesystem path of the active private Vault (cached in memory; non-blocking).
@@ -570,6 +587,136 @@ public struct CubbyClient: Sendable {
         photoId: String
     ) async throws -> MobileDeselectPhotoForReportResult {
         try await engine.deselectPhotoForReport(studentId: studentId, photoId: photoId)
+    }
+
+    // MARK: - Device-Local FaceCache & On-Device CoreML Matcher (`ADR-0019`, Ticket 07)
+
+    /// Opens and attaches the device-local `FaceCache` at `faceCacheURL` (strictly outside the
+    /// Vault directory) and marks its parent directory & SQLite file `isExcludedFromBackup = true`.
+    public func configureFaceCache(at faceCacheURL: URL) async throws {
+        let parentDir = faceCacheURL.deletingLastPathComponent()
+        try await CubbyBlockingExecutor.run {
+            try FileManager.default.createDirectory(
+                at: parentDir,
+                withIntermediateDirectories: true
+            )
+            try PrivateVaultStorage.excludeFromBackup(at: parentDir)
+        }
+        try await engine.configureFaceCache(faceCachePath: faceCacheURL.path)
+        try await CubbyBlockingExecutor.run {
+            for suffix in ["", "-wal", "-shm"] {
+                let candidate = URL(fileURLWithPath: faceCacheURL.path + suffix)
+                if FileManager.default.fileExists(atPath: candidate.path) {
+                    try? PrivateVaultStorage.excludeFromBackup(at: candidate)
+                }
+            }
+        }
+    }
+
+    public func activityFaceEvaluation(
+        activityId: String,
+        activeModelId: String
+    ) async throws -> MobileActivityFaceEvaluation {
+        try await engine.getActivityFaceEvaluation(
+            activityId: activityId,
+            activeModelId: activeModelId
+        )
+    }
+
+    public func prepareActivityFaceAnalysis(
+        activityId: String,
+        activeModelId: String
+    ) async throws -> MobileActivityAnalysisPlan {
+        try await engine.prepareActivityFaceAnalysis(
+            activityId: activityId,
+            activeModelId: activeModelId
+        )
+    }
+
+    @discardableResult
+    public func storeFaceEnrolmentEmbedding(
+        faceReferenceId: String,
+        modelId: String,
+        embedding: [Float]
+    ) async throws -> Bool {
+        try await engine.storeFaceEnrolmentEmbedding(
+            faceReferenceId: faceReferenceId,
+            modelId: modelId,
+            embedding: embedding
+        )
+    }
+
+    @discardableResult
+    public func recordPhotoFaceAnalysis(
+        photoId: String,
+        modelId: String,
+        faces: [MobileDetectedFaceInput]
+    ) async throws -> MobileRecordPhotoAnalysisResult {
+        try await engine.recordPhotoFaceAnalysis(
+            photoId: photoId,
+            modelId: modelId,
+            faces: faces
+        )
+    }
+
+    public func markPhotoFaceUnreadable(
+        photoId: String,
+        modelId: String?,
+        reason: String
+    ) async throws {
+        try await engine.markPhotoFaceUnreadable(
+            photoId: photoId,
+            modelId: modelId,
+            reason: reason
+        )
+    }
+
+    @discardableResult
+    public func checkpointLocalFaceJob(
+        activityId: String,
+        status: MobileLocalFaceJobStatus,
+        cursorPhotoId: String?,
+        message: String?
+    ) async throws -> MobileLocalFaceJob {
+        try await engine.checkpointLocalFaceJob(
+            activityId: activityId,
+            status: status,
+            cursorPhotoId: cursorPhotoId,
+            message: message
+        )
+    }
+
+    @discardableResult
+    public func acceptFaceSuggestion(
+        _ input: MobileAcceptFaceTagInput
+    ) async throws -> MobileAcceptFaceTagResult {
+        try await engine.acceptFaceSuggestion(input: input)
+    }
+
+    public func rejectFaceSuggestion(
+        photoId: String,
+        studentId: String,
+        faceBox: MobileNormalizedFaceBox
+    ) async throws {
+        try await engine.rejectFaceSuggestion(
+            photoId: photoId,
+            studentId: studentId,
+            faceBox: faceBox
+        )
+    }
+
+    public func dismissFaceBox(
+        photoId: String,
+        faceBox: MobileNormalizedFaceBox
+    ) async throws {
+        try await engine.dismissFaceBox(photoId: photoId, faceBox: faceBox)
+    }
+
+    @discardableResult
+    public func reconcileFaceCache(
+        activeModelId: String? = nil
+    ) async throws -> MobileFaceCacheReconcileResult {
+        try await engine.reconcileFaceCache(activeModelId: activeModelId)
     }
 
     // MARK: - Embedded MCP (`McpMode::EmbeddedMobile`)

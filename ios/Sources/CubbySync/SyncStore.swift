@@ -20,6 +20,7 @@ public final class SyncStore {
     public private(set) var pendingUnsyncedEditCount: UInt32 = 0
     public private(set) var lastSyncedAt: Date?
     public private(set) var lastCompletion: SyncCompletionNotice?
+    public private(set) var lastFaceCacheReconcile: MobileFaceCacheReconcileResult?
     public private(set) var oversizedInboxBanner: OversizedInboxBanner?
     public private(set) var discoveryGuidance: DiscoveryGuidance?
     public private(set) var unpairState: UnpairConfirmationState = .idle
@@ -835,6 +836,24 @@ public final class SyncStore {
         )
 
         await refreshLocalState()
+
+        // Immediately purge local FaceCache vectors for any student whose face_consent was revoked
+        // or whose Forget face data synced from MacBook, and mark affected activities for on-demand
+        // local analysis when newly synced photos or references arrive (`ADR-0019`, Ticket 07).
+        do {
+            let reconcile = try await client.reconcileFaceCache()
+            lastFaceCacheReconcile = reconcile
+            if !reconcile.purgedStudentIds.isEmpty || !reconcile.resetActivityIds.isEmpty {
+                CubbyLog.sync.info(
+                    "Post-sync FaceCache reconcile purgedStudents=\(reconcile.purgedStudentIds.count, privacy: .public) deletedFaces=\(reconcile.deletedPhotoFaceCount, privacy: .public) resetActivities=\(reconcile.resetActivityIds.count, privacy: .public)"
+                )
+            }
+        } catch {
+            CubbyLog.sync.warning(
+                "Post-sync FaceCache reconcile failed: \(error.localizedDescription, privacy: .public)"
+            )
+        }
+
         let notice = SyncCompletionNotice(from: summary, completedAt: Date())
         lastCompletion = notice
         state = discoveryTask != nil ? .browsing : .idle

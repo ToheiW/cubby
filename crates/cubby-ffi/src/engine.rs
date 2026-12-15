@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use cubby_core::mcp::{McpMode, McpServer, MobilePrintBackend};
-use cubby_core::vault::VAULT_DB_FILENAME;
+use cubby_core::vault::{FaceCache, VAULT_DB_FILENAME};
 use serde_json::{json, Value};
 
 use crate::classroom::{
@@ -19,6 +19,12 @@ use crate::classroom::{
     PromoteMobileUnsortedNoteInput, StudentTimelineView, UpdateMobileObservationInput,
 };
 use crate::error::CubbyFfiError;
+use crate::face_cache::{
+    self, MobileAcceptFaceTagInput, MobileAcceptFaceTagResult, MobileActivityAnalysisPlan,
+    MobileActivityFaceEvaluation, MobileDetectedFaceInput, MobileFaceCacheReconcileResult,
+    MobileLocalFaceJob, MobileLocalFaceJobStatus, MobileNormalizedFaceBox,
+    MobileRecordPhotoAnalysisResult,
+};
 use crate::{create_mobile_vault, init_process_hygiene, open_mobile_vault};
 use crate::models::{
     AssetDetailView, CalendarMonthView, CreateMobileEventInput, CreateMobileTodoInput, InboxView,
@@ -72,18 +78,24 @@ struct EngineState {
     server: Option<McpServer>,
     db_identity: Option<DbFileIdentity>,
     print_backend: Option<Arc<dyn MobilePrintBackend>>,
+    face_cache_path: Option<PathBuf>,
 }
 
 impl EngineState {
     fn build_server(
-        vault: cubby_core::vault::Vault,
+        mut vault: cubby_core::vault::Vault,
         print_backend: Option<Arc<dyn MobilePrintBackend>>,
-    ) -> McpServer {
+        face_cache_path: Option<&Path>,
+    ) -> Result<McpServer, CubbyFfiError> {
+        if let Some(cache_path) = face_cache_path {
+            let cache = FaceCache::open_for_vault(cache_path, &vault)?;
+            vault.set_face_cache(Some(Arc::new(Mutex::new(cache))))?;
+        }
         let server = McpServer::new_with_mode(vault, McpMode::EmbeddedMobile);
-        match print_backend {
+        Ok(match print_backend {
             Some(backend) => server.with_mobile_print_backend(backend),
             None => server,
-        }
+        })
     }
 
     fn ensure_server(&mut self, vault_path: &Path) -> Result<&mut McpServer, CubbyFfiError> {
@@ -101,7 +113,12 @@ impl EngineState {
                 create_mobile_vault(vault_path)?
             };
             self.db_identity = db_file_identity(vault_path);
-            self.server = Some(Self::build_server(vault, self.print_backend.clone()));
+            let server = Self::build_server(
+                vault,
+                self.print_backend.clone(),
+                self.face_cache_path.as_deref(),
+            )?;
+            self.server = Some(server);
         }
 
         self.server.as_mut().ok_or_else(|| CubbyFfiError::Internal {
@@ -167,6 +184,7 @@ impl CubbyMobileEngine {
                 server: Some(server),
                 db_identity,
                 print_backend: None,
+                face_cache_path: None,
             })),
         }))
     }
@@ -193,6 +211,7 @@ impl CubbyMobileEngine {
                 server: Some(server),
                 db_identity,
                 print_backend: None,
+                face_cache_path: None,
             })),
         }))
     }
@@ -906,6 +925,173 @@ impl CubbyMobileEngine {
     ) -> Result<MobileDeselectPhotoForReportResult, CubbyFfiError> {
         self.run_blocking(move |server| {
             photo_coverage::deselect_photo_for_report(server.vault_mut(), student_id, photo_id)
+        })
+        .await
+    }
+
+    // -----------------------------------------------------------------------
+    // Device-Local FaceCache & On-Device CoreML Matcher (`ADR-0019`, Ticket 07)
+    // -----------------------------------------------------------------------
+
+    /// Opens and attaches the device-local SQLite `FaceCache` strictly outside the **Vault**
+    /// directory (`ADR-0019`), automatically re-attaching it across `reload_vault()` calls.
+    pub async fn configure_face_cache(&self, face_cache_path: String) -> Result<(), CubbyFfiError> {
+        let trimmed = face_cache_path.trim().to_string();
+        if trimmed.is_empty() {
+            return Err(CubbyFfiError::Validation {
+                message: "FaceCache path cannot be empty.".to_string(),
+            });
+        }
+        let vault_path = self.vault_path.clone();
+        let state = Arc::clone(&self.state);
+        tokio::task::spawn_blocking(move || {
+            let path = PathBuf::from(&trimmed);
+            let mut guard = state.lock().map_err(|_| CubbyFfiError::Internal {
+                message: "Mobile engine lock poisoned".to_string(),
+            })?;
+            let server = guard.ensure_server(&vault_path)?;
+            let cache = FaceCache::open_for_vault(&path, server.vault())?;
+            server
+                .vault_mut()
+                .set_face_cache(Some(Arc::new(Mutex::new(cache))))?;
+            guard.face_cache_path = Some(path);
+            Ok(())
+        })
+        .await
+        .map_err(|e| CubbyFfiError::Internal {
+            message: format!("Configure FaceCache task panicked: {e}"),
+        })?
+    }
+
+    pub async fn get_activity_face_evaluation(
+        &self,
+        activity_id: String,
+        active_model_id: String,
+    ) -> Result<MobileActivityFaceEvaluation, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            face_cache::get_activity_face_evaluation(
+                server.vault(),
+                &activity_id,
+                &active_model_id,
+            )
+        })
+        .await
+    }
+
+    pub async fn prepare_activity_face_analysis(
+        &self,
+        activity_id: String,
+        active_model_id: String,
+    ) -> Result<MobileActivityAnalysisPlan, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            face_cache::prepare_activity_face_analysis(
+                server.vault(),
+                &activity_id,
+                &active_model_id,
+            )
+        })
+        .await
+    }
+
+    pub async fn store_face_enrolment_embedding(
+        &self,
+        face_reference_id: String,
+        model_id: String,
+        embedding: Vec<f32>,
+    ) -> Result<bool, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            face_cache::store_face_enrolment_embedding(
+                server.vault(),
+                face_reference_id,
+                model_id,
+                embedding,
+            )
+        })
+        .await
+    }
+
+    pub async fn record_photo_face_analysis(
+        &self,
+        photo_id: String,
+        model_id: String,
+        faces: Vec<MobileDetectedFaceInput>,
+    ) -> Result<MobileRecordPhotoAnalysisResult, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            face_cache::record_photo_face_analysis(server.vault_mut(), photo_id, model_id, faces)
+        })
+        .await
+    }
+
+    pub async fn mark_photo_face_unreadable(
+        &self,
+        photo_id: String,
+        model_id: Option<String>,
+        reason: String,
+    ) -> Result<(), CubbyFfiError> {
+        self.run_blocking(move |server| {
+            face_cache::mark_photo_face_unreadable(server.vault(), photo_id, model_id, reason)
+        })
+        .await
+    }
+
+    pub async fn checkpoint_local_face_job(
+        &self,
+        activity_id: String,
+        status: MobileLocalFaceJobStatus,
+        cursor_photo_id: Option<String>,
+        message: Option<String>,
+    ) -> Result<MobileLocalFaceJob, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            face_cache::checkpoint_local_face_job(
+                server.vault(),
+                activity_id,
+                status,
+                cursor_photo_id,
+                message,
+            )
+        })
+        .await
+    }
+
+    pub async fn accept_face_suggestion(
+        &self,
+        input: MobileAcceptFaceTagInput,
+    ) -> Result<MobileAcceptFaceTagResult, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            face_cache::accept_face_suggestion(server.vault_mut(), input)
+        })
+        .await
+    }
+
+    pub async fn reject_face_suggestion(
+        &self,
+        photo_id: String,
+        student_id: String,
+        face_box: MobileNormalizedFaceBox,
+    ) -> Result<(), CubbyFfiError> {
+        self.run_blocking(move |server| {
+            face_cache::reject_face_suggestion(server.vault_mut(), photo_id, student_id, face_box)
+        })
+        .await
+    }
+
+    pub async fn dismiss_face_box(
+        &self,
+        photo_id: String,
+        face_box: MobileNormalizedFaceBox,
+    ) -> Result<(), CubbyFfiError> {
+        self.run_blocking(move |server| {
+            face_cache::dismiss_face_box(server.vault_mut(), photo_id, face_box)
+        })
+        .await
+    }
+
+    pub async fn reconcile_face_cache(
+        &self,
+        active_model_id: Option<String>,
+    ) -> Result<MobileFaceCacheReconcileResult, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            face_cache::reconcile_face_cache(server.vault(), active_model_id.as_deref())
         })
         .await
     }
