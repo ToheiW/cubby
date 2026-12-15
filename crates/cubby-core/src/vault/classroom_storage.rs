@@ -87,6 +87,25 @@ pub enum PruneSemesterScope {
     KeepReportSelections,
 }
 
+/// Authoritative preview counts, byte sizes, and photo-backed `face_references` counts for
+/// both prune scopes in [`Vault::preview_prune_semester_photos`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct PruneSemesterPreview {
+    pub semester_id: String,
+    pub semester_name: String,
+    pub archived: bool,
+    pub all_photos_count: usize,
+    pub all_photos_bytes: u64,
+    pub all_photo_backed_face_reference_count: usize,
+    pub unselected_photos_count: usize,
+    pub unselected_photos_bytes: u64,
+    pub unselected_photo_backed_face_reference_count: usize,
+    pub report_selected_photo_count: usize,
+    pub report_selected_on_disk_bytes: u64,
+}
+
 /// Summary returned by [`Vault::prune_semester_photos`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -443,6 +462,99 @@ impl Vault {
             exported_report_photo_count,
             missing_filenames,
             warnings,
+        })
+    }
+
+    /// Computes exact target photo counts, on-disk reclaimable bytes, and photo-backed
+    /// `face_references` counts for both prune scopes on `semester_id`.
+    pub fn preview_prune_semester_photos(
+        &self,
+        semester_id: &str,
+    ) -> Result<PruneSemesterPreview, VaultError> {
+        let semester = self.get_semester(semester_id)?;
+
+        let mut report_selected_photo_ids: HashSet<String> = HashSet::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT DISTINCT photo_id FROM photo_report_selections")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                report_selected_photo_ids.insert(row?);
+            }
+        }
+
+        let mut photo_ref_counts: HashMap<String, usize> = HashMap::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT photo_id, COUNT(*)
+                 FROM face_references
+                 WHERE photo_id IS NOT NULL AND enrolment_relative_path IS NULL
+                 GROUP BY photo_id",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?;
+            for row in rows {
+                let (photo_id, count) = row?;
+                photo_ref_counts.insert(photo_id, count.max(0) as usize);
+            }
+        }
+
+        let mut all_photos_count = 0usize;
+        let mut all_photos_bytes = 0u64;
+        let mut all_photo_backed_face_reference_count = 0usize;
+        let mut unselected_photos_count = 0usize;
+        let mut unselected_photos_bytes = 0u64;
+        let mut unselected_photo_backed_face_reference_count = 0usize;
+        let mut report_selected_photo_count = 0usize;
+        let mut report_selected_on_disk_bytes = 0u64;
+
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT cp.id, cp.relative_path
+                 FROM classroom_photos cp
+                 INNER JOIN photo_activities pa ON pa.id = cp.activity_id
+                 WHERE pa.semester_id = ?1
+                   AND cp.file_pruned = 0",
+            )?;
+            let rows = stmt.query_map(params![semester_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (photo_id, rel_path) = row?;
+                let bytes = photo_on_disk_bytes(&self.root, &rel_path).unwrap_or(0);
+                let ref_count = photo_ref_counts.get(&photo_id).copied().unwrap_or(0);
+                let is_selected = report_selected_photo_ids.contains(&photo_id);
+
+                all_photos_count += 1;
+                all_photos_bytes = all_photos_bytes.saturating_add(bytes);
+                all_photo_backed_face_reference_count += ref_count;
+
+                if is_selected {
+                    report_selected_photo_count += 1;
+                    report_selected_on_disk_bytes =
+                        report_selected_on_disk_bytes.saturating_add(bytes);
+                } else {
+                    unselected_photos_count += 1;
+                    unselected_photos_bytes = unselected_photos_bytes.saturating_add(bytes);
+                    unselected_photo_backed_face_reference_count += ref_count;
+                }
+            }
+        }
+
+        Ok(PruneSemesterPreview {
+            semester_id: semester.id,
+            semester_name: semester.name,
+            archived: semester.archived,
+            all_photos_count,
+            all_photos_bytes,
+            all_photo_backed_face_reference_count,
+            unselected_photos_count,
+            unselected_photos_bytes,
+            unselected_photo_backed_face_reference_count,
+            report_selected_photo_count,
+            report_selected_on_disk_bytes,
         })
     }
 
@@ -1800,5 +1912,130 @@ mod tests {
         assert!(vault.root().join(&cover_path).is_file());
         assert!(vault.root().join(&enrol_path).is_file());
         assert_eq!(vault.latest_outbox_seq().unwrap(), latest_seq);
+    }
+
+    #[test]
+    fn preview_prune_semester_photos_reports_exact_counts_bytes_and_face_refs_for_both_scopes() {
+        use crate::vault::{
+            AddPhotoFaceReferenceInput, NormalizedFaceBox, SelectPhotoForReportInput,
+        };
+
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("PrunePreviewVault");
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+
+        let cls = vault
+            .create_class(CreateClassInput {
+                name: "K2 Bears".to_string(),
+                ..Default::default()
+            })
+            .expect("class");
+        let mia = vault
+            .create_student(CreateStudentInput {
+                class_id: cls.id.clone(),
+                full_name: "Maya Chen".to_string(),
+                short_name: "Maya".to_string(),
+                face_consent: Some(true),
+                ..Default::default()
+            })
+            .expect("mia");
+        let sem = vault
+            .create_semester(CreateSemesterInput {
+                name: "2026-27 Fall".to_string(),
+                ..Default::default()
+            })
+            .expect("sem");
+        let act = vault
+            .create_photo_activity(CreatePhotoActivityInput {
+                class_id: cls.id.clone(),
+                semester_id: sem.id.clone(),
+                name: "Art Studio".to_string(),
+                activity_date: "2026-10-01".to_string(),
+                category: Some(ActivityCategory::Art),
+                description: None,
+            })
+            .expect("act");
+
+        let p_sel = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                filename: "selected.jpg".to_string(),
+                bytes: vec![1u8; 2500],
+                activity_id: Some(act.id.clone()),
+                captured_at: None,
+            })
+            .expect("p_sel");
+        let p_unsel = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                filename: "unselected.jpg".to_string(),
+                bytes: vec![2u8; 4000],
+                activity_id: Some(act.id.clone()),
+                captured_at: None,
+            })
+            .expect("p_unsel");
+
+        vault
+            .select_photo_for_report(SelectPhotoForReportInput {
+                student_id: mia.id.clone(),
+                photo_id: p_sel.id.clone(),
+                confirm_fourth_photo: false,
+            })
+            .expect("select p_sel");
+
+        // Enrolment portrait (must NOT be counted as photo-backed face reference to delete)
+        let enrol_src = dir.path().join("enrol.jpg");
+        fs::write(&enrol_src, vec![3u8; 900]).expect("enrol");
+        let _enrol_ref = vault
+            .add_enrolment_face_reference_from_file(
+                &mia.id,
+                &enrol_src,
+                NormalizedFaceBox {
+                    x: 0.1,
+                    y: 0.1,
+                    w: 0.5,
+                    h: 0.5,
+                },
+            )
+            .expect("enrol ref");
+
+        // Photo-backed face references: 1 on p_sel, 1 on p_unsel
+        let _sel_ref = vault
+            .add_photo_face_reference(AddPhotoFaceReferenceInput {
+                student_id: mia.id.clone(),
+                photo_id: p_sel.id.clone(),
+                face_box: NormalizedFaceBox {
+                    x: 0.1,
+                    y: 0.1,
+                    w: 0.2,
+                    h: 0.2,
+                },
+            })
+            .expect("sel ref");
+        let _unsel_ref = vault
+            .add_photo_face_reference(AddPhotoFaceReferenceInput {
+                student_id: mia.id.clone(),
+                photo_id: p_unsel.id.clone(),
+                face_box: NormalizedFaceBox {
+                    x: 0.2,
+                    y: 0.2,
+                    w: 0.2,
+                    h: 0.2,
+                },
+            })
+            .expect("unsel ref");
+
+        let preview = vault
+            .preview_prune_semester_photos(&sem.id)
+            .expect("preview");
+        assert_eq!(preview.semester_id, sem.id);
+        assert_eq!(preview.semester_name, "2026-27 Fall");
+        assert!(!preview.archived);
+        assert_eq!(preview.all_photos_count, 2);
+        assert_eq!(preview.all_photos_bytes, 6500);
+        assert_eq!(preview.all_photo_backed_face_reference_count, 2);
+        assert_eq!(preview.unselected_photos_count, 1);
+        assert_eq!(preview.unselected_photos_bytes, 4000);
+        assert_eq!(preview.unselected_photo_backed_face_reference_count, 1);
+        assert_eq!(preview.report_selected_photo_count, 1);
+        assert_eq!(preview.report_selected_on_disk_bytes, 2500);
     }
 }

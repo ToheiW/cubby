@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     AlertCircle,
+    Archive,
     ArrowLeft,
     ArrowUpCircle,
     Check,
@@ -76,7 +77,8 @@
   }
 
   function handlePhotoCardClick(photoId: string) {
-    if (photosStore.parentPickMode) {
+    const photo = detail?.photos.find((p) => p.id === photoId);
+    if (photosStore.parentPickMode && photo?.fileState === 'available') {
       photosStore.toggleParentPhotoPick(photoId);
     } else {
       photosStore.openLightbox(photoId);
@@ -137,8 +139,12 @@
           type="button"
           data-testid="pick-for-parents-toggle"
           aria-pressed={photosStore.parentPickMode}
+          disabled={!photosStore.parentPickMode && !photosStore.hasAvailablePhotos}
+          title={!photosStore.hasAvailablePhotos
+            ? 'Photos in this Activity are archived externally'
+            : undefined}
           onclick={() => photosStore.toggleParentPickMode()}
-          class="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition {photosStore.parentPickMode
+          class="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 {photosStore.parentPickMode
             ? 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700'
             : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}"
         >
@@ -502,8 +508,9 @@
                 <button
                   type="button"
                   data-testid="resume-face-analysis-button"
+                  disabled={!photosStore.hasAvailablePhotos}
                   onclick={() => void photosStore.startOrResumeFaceAnalysis(detail.activity.id)}
-                  class="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 transition hover:bg-emerald-100"
+                  class="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <Play class="h-3 w-3" aria-hidden="true" />
                   <span>Resume</span>
@@ -588,10 +595,12 @@
               class="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-4"
             >
               {#each photosStore.visibleActivityPhotos as photo (photo.id)}
-                {@const imgUrl = photosStore.resolveMediaUrl(photo.relativePath)}
+                {@const isPruned = photo.fileState === 'pruned'}
+                {@const isAvailable = photo.fileState === 'available'}
+                {@const imgUrl = isAvailable ? photosStore.resolveMediaUrl(photo.relativePath) : ''}
                 {@const tags = photosStore.tagsByPhotoId.get(photo.id) ?? []}
-                {@const suggestions = photosStore.suggestionsByPhotoId.get(photo.id) ?? []}
-                {@const unreadableReason = photosStore.unreadableByPhotoId.get(photo.id)}
+                {@const suggestions = isAvailable ? (photosStore.suggestionsByPhotoId.get(photo.id) ?? []) : []}
+                {@const unreadableReason = isAvailable ? photosStore.unreadableByPhotoId.get(photo.id) : undefined}
                 {@const isPicked = photosStore.parentSelectedPhotoIdSet.has(photo.id)}
                 {@const reportSelectedSet = photosStore.reportSelectionsByPhotoId.get(photo.id)}
                 {@const starTargetStudentId =
@@ -617,7 +626,20 @@
                     onclick={() => handlePhotoCardClick(photo.id)}
                     class="relative aspect-4/3 w-full overflow-hidden bg-slate-100 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
                   >
-                    {#if imgUrl}
+                    {#if isPruned}
+                      <div
+                        data-testid="photo-pruned-placeholder-{photo.id}"
+                        class="flex h-full flex-col items-center justify-center gap-1.5 bg-slate-100/90 px-3 text-center text-slate-500"
+                      >
+                        <Archive class="h-5 w-5 text-slate-400" aria-hidden="true" />
+                        <span
+                          data-testid="photo-pruned-badge-{photo.id}"
+                          class="rounded-full bg-slate-200/80 px-2 py-0.5 text-[10px] font-semibold text-slate-600"
+                        >
+                          Archived externally
+                        </span>
+                      </div>
+                    {:else if imgUrl}
                       <img
                         src={imgUrl}
                         alt={photo.originalFilename}
@@ -630,7 +652,7 @@
                       </div>
                     {/if}
 
-                    {#if photosStore.parentPickMode}
+                    {#if photosStore.parentPickMode && isAvailable}
                       <span
                         data-testid="parent-pick-checkbox-{photo.id}"
                         class="absolute top-2 left-2 flex h-5 w-5 items-center justify-center rounded-md border text-white shadow-xs transition {isPicked

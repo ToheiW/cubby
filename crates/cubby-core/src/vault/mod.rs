@@ -67,7 +67,7 @@ pub use classroom_roster::{
 pub use classroom_storage::{
     ClassroomStorageSummary, ExportSemesterArchiveResult, MobileOffloadBlockReason,
     MobileOffloadEligibility, OffloadArchivedPhotosResult, PruneSemesterPhotosResult,
-    PruneSemesterScope, SemesterStorageSummary,
+    PruneSemesterPreview, PruneSemesterScope, SemesterStorageSummary,
 };
 pub use face_cache::{
     ActivityFaceEvaluation, ActivityFaceJobProgress, ActivityFaceSuggestion,

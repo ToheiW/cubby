@@ -312,6 +312,12 @@ impl VaultSession {
                 inspect_enrolment_image(self.face_inference.as_ref(), Path::new(&source_path))
                     .map(|data| VaultQueryReply::InspectEnrolmentImage { data })
             }
+            VaultQuery::GetClassroomStorageSummary => self
+                .with_vault(|vault| vault.classroom_storage_summary())
+                .map(|data| VaultQueryReply::GetClassroomStorageSummary { data }),
+            VaultQuery::GetPruneSemesterPreview { semester_id } => self
+                .with_vault(|vault| vault.preview_prune_semester_photos(&semester_id))
+                .map(|data| VaultQueryReply::GetPruneSemesterPreview { data }),
         }
     }
 
@@ -922,6 +928,29 @@ impl VaultSession {
             VaultMutation::ReconcileFaceCache => self
                 .reconcile_face_cache()
                 .map(|data| VaultMutationReply::ReconcileFaceCache { data }),
+            VaultMutation::ExportSemesterArchive {
+                semester_id,
+                destination_dir,
+                include_semester_reports,
+            } => self
+                .with_vault(|vault| {
+                    vault.export_semester_archive(
+                        &semester_id,
+                        Path::new(&destination_dir),
+                        include_semester_reports,
+                    )
+                })
+                .map(|data| VaultMutationReply::ExportSemesterArchive { data }),
+            VaultMutation::PruneSemesterPhotos { semester_id, scope } => {
+                self.face_coordinator.stop_all();
+                self.with_vault_mut(|vault| vault.prune_semester_photos(&semester_id, scope))
+                    .map(|data| VaultMutationReply::PruneSemesterPhotos { data })
+            }
+            VaultMutation::ClearLocalFaceCache => {
+                self.face_coordinator.stop_all();
+                self.with_vault(|vault| vault.clear_local_face_cache())
+                    .map(|data| VaultMutationReply::ClearLocalFaceCache { data })
+            }
         }
     }
 
@@ -5587,5 +5616,193 @@ mod tests {
         assert_eq!(exported.exported_student_count, 1);
         assert_eq!(exported.total_copied_count, 4);
         assert!(export_dir.join("Maya Chen").join("Maya Chen Story Circle 1.jpg").is_file());
+    }
+
+    #[test]
+    fn session_classroom_storage_summary_export_prune_preview_and_clear_face_cache() {
+        use crate::vault::{
+            ActivityCategory, CreateClassInput, CreatePhotoActivityInput, CreateSemesterInput,
+            CreateStudentInput, PruneSemesterScope, SelectPhotoForReportInput,
+        };
+
+        let dir = TempDir::new().expect("temp dir");
+        let trash = Arc::new(FakeTrashAdapter::new());
+        let session = VaultSession::new(
+            dir.path().join("config"),
+            dir.path().join("exports"),
+            Arc::clone(&trash) as Arc<dyn TrashAdapter>,
+        );
+        let vault_path = dir.path().join("SessionStorageVault");
+        session
+            .execute(VaultRequest::Session(VaultSessionCmd::CreateVault {
+                path: vault_path.to_string_lossy().into_owned(),
+            }))
+            .expect("create vault");
+
+        let cls = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateClass {
+                input: CreateClassInput {
+                    name: "K2 Bears".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("class")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateClass { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let mia = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateStudent {
+                input: CreateStudentInput {
+                    class_id: cls.id.clone(),
+                    full_name: "Maya Chen".to_string(),
+                    short_name: "Maya".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("student")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateStudent { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let sem = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateSemester {
+                input: CreateSemesterInput {
+                    name: "2026-27 Fall".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("semester")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateSemester { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let act = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreatePhotoActivity {
+                input: CreatePhotoActivityInput {
+                    class_id: cls.id.clone(),
+                    semester_id: sem.id.clone(),
+                    name: "Garden".to_string(),
+                    activity_date: "2026-09-12".to_string(),
+                    category: Some(ActivityCategory::Ib),
+                    description: None,
+                },
+            }))
+            .expect("activity")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreatePhotoActivity { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let src1 = dir.path().join("p1.jpg");
+        let src2 = dir.path().join("p2.jpg");
+        fs::write(&src1, vec![7u8; 1500]).expect("src1");
+        fs::write(&src2, vec![8u8; 2500]).expect("src2");
+
+        let imported = match session
+            .execute(VaultRequest::Mutate(VaultMutation::ImportClassroomPhotos {
+                source_paths: vec![
+                    src1.to_string_lossy().into_owned(),
+                    src2.to_string_lossy().into_owned(),
+                ],
+                activity_id: Some(act.id.clone()),
+            }))
+            .expect("import")
+        {
+            VaultReply::Mutate(VaultMutationReply::ImportClassroomPhotos { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let p1 = &imported.imported[0];
+
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::SelectPhotoForReport {
+                input: SelectPhotoForReportInput {
+                    student_id: mia.id.clone(),
+                    photo_id: p1.id.clone(),
+                    confirm_fourth_photo: false,
+                },
+            }))
+            .expect("select p1");
+
+        // 1. Storage summary query
+        let summary = match session
+            .execute(VaultRequest::Query(VaultQuery::GetClassroomStorageSummary))
+            .expect("summary")
+        {
+            VaultReply::Query(VaultQueryReply::GetClassroomStorageSummary { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(summary.semesters.len(), 1);
+        assert_eq!(summary.semesters[0].on_disk_photo_count, 2);
+        assert_eq!(summary.semesters[0].on_disk_bytes, 4000);
+
+        // 2. Prune preview query
+        let preview = match session
+            .execute(VaultRequest::Query(VaultQuery::GetPruneSemesterPreview {
+                semester_id: sem.id.clone(),
+            }))
+            .expect("preview")
+        {
+            VaultReply::Query(VaultQueryReply::GetPruneSemesterPreview { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(!preview.archived);
+        assert_eq!(preview.all_photos_count, 2);
+        assert_eq!(preview.unselected_photos_count, 1);
+
+        // 3. Pruning an active semester is refused
+        assert!(session
+            .execute(VaultRequest::Mutate(VaultMutation::PruneSemesterPhotos {
+                semester_id: sem.id.clone(),
+                scope: PruneSemesterScope::KeepReportSelections,
+            }))
+            .is_err());
+
+        // 4. Archive semester, export archive, and prune unselected photos
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::SetSemesterArchived {
+                semester_id: sem.id.clone(),
+                archived: true,
+            }))
+            .expect("archive");
+
+        let archive_dir = dir.path().join("ArchiveExport");
+        let export_res = match session
+            .execute(VaultRequest::Mutate(VaultMutation::ExportSemesterArchive {
+                semester_id: sem.id.clone(),
+                destination_dir: archive_dir.to_string_lossy().into_owned(),
+                include_semester_reports: true,
+            }))
+            .expect("export archive")
+        {
+            VaultReply::Mutate(VaultMutationReply::ExportSemesterArchive { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(export_res.exported_photo_count, 2);
+        assert_eq!(export_res.exported_report_photo_count, 1);
+
+        let prune_res = match session
+            .execute(VaultRequest::Mutate(VaultMutation::PruneSemesterPhotos {
+                semester_id: sem.id.clone(),
+                scope: PruneSemesterScope::KeepReportSelections,
+            }))
+            .expect("prune keep selections")
+        {
+            VaultReply::Mutate(VaultMutationReply::PruneSemesterPhotos { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(prune_res.pruned_photo_count, 1);
+        assert_eq!(prune_res.bytes_reclaimed, 2500);
+        assert_eq!(trash.trashed_paths().len(), 1);
+
+        // 5. Clear local face cache via session
+        let clear_res = match session
+            .execute(VaultRequest::Mutate(VaultMutation::ClearLocalFaceCache))
+            .expect("clear face cache")
+        {
+            VaultReply::Mutate(VaultMutationReply::ClearLocalFaceCache { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(clear_res.deleted_photo_face_count, 0);
     }
 }

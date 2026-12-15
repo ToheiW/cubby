@@ -1,6 +1,7 @@
 import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
 import type { VaultClient } from '$lib/adapter/vaultClient';
 import { ClassroomPhotosStore } from '$lib/store/classroomPhotos.svelte';
+import { ClassroomStorageStore } from '$lib/store/classroomStorage.svelte';
 import { SemesterPhotoReportsStore } from '$lib/store/semesterPhotoReports.svelte';
 import { formatError, reconcileListByKey, structuralEqual } from '$lib/store/storeUtils';
 import type {
@@ -292,6 +293,7 @@ export class ClassroomStore {
 
   readonly photos: ClassroomPhotosStore;
   readonly semesterReports: SemesterPhotoReportsStore;
+  readonly storage: ClassroomStorageStore;
 
   constructor(private readonly deps: ClassroomStoreDeps) {
     this.photos = new ClassroomPhotosStore({
@@ -328,6 +330,43 @@ export class ClassroomStore {
         }
       },
       notifyToast: (message) => this.showCaptureToast(message),
+    });
+    this.storage = new ClassroomStorageStore({
+      vault: this.deps.vault,
+      shell: this.deps.shell,
+      getVaultGeneration: this.deps.getVaultGeneration,
+      notifyToast: (message) => this.showCaptureToast(message),
+      onSemestersChanged: async () => {
+        if (this.photos.hasLoaded) {
+          await this.photos.loadOverview();
+        } else {
+          await this.photos.loadSemestersOnly();
+        }
+        if (this.semesterReports.hasLoaded) {
+          await this.semesterReports.loadOverview();
+        }
+      },
+      onPhotosPruned: async () => {
+        if (this.hasLoaded) {
+          await this.loadWorkspace();
+        }
+        if (this.photos.hasLoaded) {
+          await this.photos.loadOverview();
+        }
+        if (this.photos.activeActivityId) {
+          await this.photos.loadActivityDetail(this.photos.activeActivityId);
+        }
+        if (this.semesterReports.hasLoaded) {
+          await this.semesterReports.loadOverview();
+        }
+      },
+      onFaceCacheCleared: async () => {
+        if (this.photos.activeActivityId) {
+          await this.photos.loadActivityFaceState(this.photos.activeActivityId, {
+            autoStart: false,
+          });
+        }
+      },
     });
   }
 
@@ -1761,6 +1800,7 @@ export class ClassroomStore {
     this.reportsSubTab = 'monthlyNarrative';
     this.photos.reset();
     this.semesterReports.reset();
+    this.storage.reset();
     this.classes = [];
     this.activeClass = null;
     this.preferredClassId = null;

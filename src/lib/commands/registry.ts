@@ -830,6 +830,15 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     },
   },
   {
+    id: 'settings.classroom-storage',
+    title: 'Open Settings: Classroom Storage',
+    category: 'settings',
+    aliases: ['storage', 'archive', 'prune', 'disk', 'face cache', 'semester', 'backup'],
+    execute: (ctx) => {
+      ctx.shellModals.openSettings('classroomStorage');
+    },
+  },
+  {
     id: 'settings.toggle-view-mode',
     title: 'Toggle Grid / List View',
     category: 'settings',

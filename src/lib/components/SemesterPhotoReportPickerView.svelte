@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    Archive,
     ArrowLeft,
     Check,
     CheckCircle2,
@@ -7,6 +8,7 @@
     ChevronLeft,
     ChevronRight,
     RotateCcw,
+    Star,
   } from 'lucide-svelte';
   import { tick } from 'svelte';
   import { useClassroomStore } from '$lib/context/appContext';
@@ -533,10 +535,12 @@
                 {:else}
                   <div class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-5">
                     {#each visiblePhotos as entry (entry.photo.id)}
-                      {@const imgUrl = reports.resolveMediaUrl(entry.photo.relativePath)}
+                      {@const isPruned = entry.photo.fileState === 'pruned'}
+                      {@const isAvailable = entry.photo.fileState === 'available'}
+                      {@const imgUrl = isAvailable ? reports.resolveMediaUrl(entry.photo.relativePath) : ''}
                       {@const disabled =
                         reports.isPhotoToggleInFlight(student.id, entry.photo.id) ||
-                        (!entry.isSelected && blockReason !== null)}
+                        (!entry.isSelected && (!isAvailable || blockReason !== null))}
                       <button
                         type="button"
                         data-testid="picker-photo-tile-{entry.photo.id}"
@@ -557,7 +561,19 @@
                           : 'border-slate-200 hover:border-slate-300'}"
                       >
                         <div class="relative aspect-4/3 w-full bg-slate-100">
-                          {#if imgUrl}
+                          {#if isPruned}
+                            <div
+                              data-testid="picker-photo-pruned-{entry.photo.id}"
+                              class="flex h-full flex-col items-center justify-center gap-1 bg-slate-100/90 px-2 text-center text-slate-500"
+                            >
+                              <Archive class="h-4 w-4 text-slate-400" aria-hidden="true" />
+                              <span
+                                class="rounded-full bg-slate-200/80 px-1.5 py-0.5 text-[9px] font-semibold text-slate-600"
+                              >
+                                Archived externally
+                              </span>
+                            </div>
+                          {:else if imgUrl}
                             <img
                               src={imgUrl}
                               alt={entry.photo.originalFilename}
@@ -580,13 +596,24 @@
                             {/if}
                           </span>
 
-                          {#if entry.isTagged}
-                            <span
-                              class="absolute top-1.5 right-1.5 rounded-full bg-slate-900/75 px-1.5 py-0.5 text-[9px] font-semibold text-white"
-                            >
-                              Tagged
-                            </span>
-                          {/if}
+                          <div class="absolute top-1.5 right-1.5 flex items-center gap-1">
+                            {#if entry.isSelected}
+                              <span
+                                data-testid="picker-photo-starred-{entry.photo.id}"
+                                title="Selected for Semester Report"
+                                class="flex h-4 w-4 items-center justify-center rounded-full bg-amber-400 text-white shadow-2xs"
+                              >
+                                <Star class="h-2.5 w-2.5 fill-white" aria-hidden="true" />
+                              </span>
+                            {/if}
+                            {#if entry.isTagged}
+                              <span
+                                class="rounded-full bg-slate-900/75 px-1.5 py-0.5 text-[9px] font-semibold text-white"
+                              >
+                                Tagged
+                              </span>
+                            {/if}
+                          </div>
                         </div>
 
                         <div class="truncate px-2 py-1.5 text-[11px] font-medium text-slate-700">
