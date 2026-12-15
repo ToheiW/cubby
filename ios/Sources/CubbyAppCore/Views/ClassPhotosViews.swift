@@ -155,7 +155,8 @@ struct ClassPhotosViewContent: View {
                         NavigationLink {
                             ClassPhotoActivityDetailView(
                                 activitySummary: activity,
-                                store: store
+                                store: store,
+                                faceAnalysisStore: environment.faceAnalysisStore
                             )
                         } label: {
                             PhotoActivityRowCard(activity: activity)

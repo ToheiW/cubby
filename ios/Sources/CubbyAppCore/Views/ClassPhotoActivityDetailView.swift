@@ -17,6 +17,7 @@ import PhotosUI
 struct ClassPhotoActivityDetailView: View {
     let activitySummary: MobilePhotoActivitySummary
     @Bindable var store: ClassPhotosStore
+    var faceAnalysisStore: FaceAnalysisStore? = nil
 
     @State private var detail: PhotoActivityDetailView?
     @State private var isLoading = false
@@ -29,6 +30,7 @@ struct ClassPhotoActivityDetailView: View {
     @State private var inspectedPhotoId: String?
     @State private var movingPhoto: MobileClassroomPhoto?
     @State private var pendingDeletePhoto: MobileClassroomPhoto?
+    @State private var notListedReviewItem: MobileActivityReviewQueueItem?
     @State private var toastMessage: String?
     @State private var loadGeneration: UInt64 = 0
     #if canImport(PhotosUI)
@@ -97,10 +99,39 @@ struct ClassPhotoActivityDetailView: View {
         return roster.first(where: { $0.studentId == filterStudentId })?.shortName
     }
 
+    private var facePhase: FaceAnalysisPhase {
+        faceAnalysisStore?.phase(for: activitySummary.id) ?? .idle
+    }
+
+    private var suggestionsByPhoto: [String: [MobileActivityFaceSuggestion]] {
+        faceAnalysisStore?.suggestionsByPhoto(for: activitySummary.id) ?? [:]
+    }
+
+    private var reviewQueue: [MobileActivityReviewQueueItem] {
+        faceAnalysisStore?.reviewQueue(for: activitySummary.id) ?? []
+    }
+
+    private var photosById: [String: MobileClassroomPhoto] {
+        Dictionary(uniqueKeysWithValues: allPhotos.map { ($0.id, $0) })
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if !roster.isEmpty {
                 rosterStripHeader
+                Divider()
+            }
+
+            if let faceStore = faceAnalysisStore, facePhase != .idle, facePhase != .completed {
+                ActivityFaceProgressBarView(
+                    phase: facePhase,
+                    onPause: {
+                        Task { await faceStore.pauseAnalysis(activityId: activitySummary.id) }
+                    },
+                    onResume: {
+                        Task { await faceStore.resumeAnalysis(activityId: activitySummary.id) }
+                    }
+                )
                 Divider()
             }
 
@@ -162,12 +193,37 @@ struct ClassPhotoActivityDetailView: View {
                 emptyPhotosState
             } else {
                 ScrollView {
-                    LazyVGrid(columns: columns, spacing: 3) {
-                        ForEach(displayedPhotos) { photo in
-                            photoGridCell(photo)
+                    VStack(spacing: 0) {
+                        if let faceStore = faceAnalysisStore,
+                           !parentSelection.isActive,
+                           !reviewQueue.isEmpty
+                        {
+                            ActivityReviewBannerView(
+                                reviewQueue: reviewQueue,
+                                photosById: photosById,
+                                isExpanded: faceStore.isReviewBannerExpanded(for: activitySummary.id),
+                                onToggleExpanded: {
+                                    faceStore.toggleReviewBannerExpanded(for: activitySummary.id)
+                                },
+                                onAcceptCandidate: { item, studentId in
+                                    Task { await acceptReviewCandidate(item, studentId: studentId) }
+                                },
+                                onTapNotListed: { item in
+                                    notListedReviewItem = item
+                                },
+                                onDismissItem: { item in
+                                    Task { await dismissReviewItem(item) }
+                                }
+                            )
                         }
+
+                        LazyVGrid(columns: columns, spacing: 3) {
+                            ForEach(displayedPhotos) { photo in
+                                photoGridCell(photo)
+                            }
+                        }
+                        .padding(.vertical, 3)
                     }
-                    .padding(.vertical, 3)
                 }
                 .background(CubbyTheme.groupedBackground)
                 .refreshable {
@@ -250,6 +306,7 @@ struct ClassPhotoActivityDetailView: View {
         }
         .task(id: "\(activitySummary.id)-\(store.refreshRevision)") {
             await loadDetail()
+            await faceAnalysisStore?.onActivityOpened(activityId: activitySummary.id)
         }
         .sheet(isPresented: $isRosterSheetPresented) {
             if let current = detail {
@@ -280,6 +337,7 @@ struct ClassPhotoActivityDetailView: View {
                     photo: photo,
                     detail: current,
                     store: store,
+                    faceAnalysisStore: faceAnalysisStore,
                     onChanged: {
                         Task { await loadDetail() }
                     },
@@ -289,6 +347,17 @@ struct ClassPhotoActivityDetailView: View {
                     }
                 )
             }
+        }
+        .sheet(item: $notListedReviewItem) { item in
+            let taggedIds = Set(photosById[item.photoId]?.tags.map(\.studentId) ?? [])
+            NotListedStudentPickerSheet(
+                item: item,
+                roster: roster,
+                alreadyTaggedStudentIds: taggedIds,
+                onResolve: { pickedStudentId in
+                    Task { await resolveNotListed(item, pickedStudentId: pickedStudentId) }
+                }
+            )
         }
         .sheet(item: $movingPhoto) { photo in
             MovePhotoPickerSheet(
@@ -459,61 +528,76 @@ struct ClassPhotoActivityDetailView: View {
     private func photoGridCell(_ photo: MobileClassroomPhoto) -> some View {
         let isSelectedForParents = parentSelection.isSelected(photo.id)
         let isReportStarred = !photo.reportSelectedStudentIds.isEmpty
+        let photoSuggestions = parentSelection.isActive ? [] : (suggestionsByPhoto[photo.id] ?? [])
 
-        return Button {
-            if parentSelection.isActive {
-                CubbyTheme.triggerSelectionHaptic()
-                parentSelection.toggle(photoId: photo.id)
-            } else {
-                inspectedPhotoId = photo.id
+        return ZStack(alignment: .bottomLeading) {
+            Button {
+                if parentSelection.isActive {
+                    CubbyTheme.triggerSelectionHaptic()
+                    parentSelection.toggle(photoId: photo.id)
+                } else {
+                    inspectedPhotoId = photo.id
+                }
+            } label: {
+                Color.clear
+                    .aspectRatio(1, contentMode: .fit)
+                    .overlay {
+                        ClassroomPhotoThumbnailView(
+                            localFilePath: photo.localFilePath,
+                            maxPixelSize: 280
+                        )
+                    }
+                    .clipped()
+                    .overlay(alignment: .topTrailing) {
+                        if parentSelection.isActive {
+                            Image(systemName: isSelectedForParents ? "checkmark.circle.fill" : "circle")
+                                .font(.title3)
+                                .foregroundStyle(isSelectedForParents ? CubbyTheme.emerald : .white)
+                                .shadow(radius: 2)
+                                .padding(6)
+                        } else if isReportStarred {
+                            Image(systemName: "star.fill")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.yellow)
+                                .shadow(radius: 2)
+                                .padding(6)
+                        }
+                    }
+                    .overlay(alignment: .topLeading) {
+                        if !photo.tags.isEmpty {
+                            let label = photo.tags.count == 1
+                                ? photo.tags[0].studentShortName
+                                : "\(photo.tags[0].studentShortName) +\(photo.tags.count - 1)"
+                            Text(label)
+                                .font(.caption2.weight(.semibold))
+                                .lineLimit(1)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .padding(5)
+                        }
+                    }
+                    .overlay {
+                        if parentSelection.isActive && isSelectedForParents {
+                            Rectangle()
+                                .strokeBorder(CubbyTheme.emerald, lineWidth: 3)
+                        }
+                    }
             }
-        } label: {
-            Color.clear
-                .aspectRatio(1, contentMode: .fit)
-                .overlay {
-                    ClassroomPhotoThumbnailView(
-                        localFilePath: photo.localFilePath,
-                        maxPixelSize: 280
-                    )
-                }
-                .clipped()
-                .overlay(alignment: .topTrailing) {
-                    if parentSelection.isActive {
-                        Image(systemName: isSelectedForParents ? "checkmark.circle.fill" : "circle")
-                            .font(.title3)
-                            .foregroundStyle(isSelectedForParents ? CubbyTheme.emerald : .white)
-                            .shadow(radius: 2)
-                            .padding(6)
-                    } else if isReportStarred {
-                        Image(systemName: "star.fill")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.yellow)
-                            .shadow(radius: 2)
-                            .padding(6)
+            .buttonStyle(.plain)
+
+            if !photoSuggestions.isEmpty {
+                PhotoCardFaceSuggestionOverlay(
+                    suggestions: photoSuggestions,
+                    onAccept: { suggestion in
+                        Task { await acceptFaceChip(suggestion) }
+                    },
+                    onReject: { suggestion in
+                        Task { await rejectFaceChip(suggestion) }
                     }
-                }
-                .overlay(alignment: .bottomLeading) {
-                    if !photo.tags.isEmpty {
-                        let label = photo.tags.count == 1
-                            ? photo.tags[0].studentShortName
-                            : "\(photo.tags[0].studentShortName) +\(photo.tags.count - 1)"
-                        Text(label)
-                            .font(.caption2.weight(.semibold))
-                            .lineLimit(1)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .padding(5)
-                    }
-                }
-                .overlay {
-                    if parentSelection.isActive && isSelectedForParents {
-                        Rectangle()
-                            .strokeBorder(CubbyTheme.emerald, lineWidth: 3)
-                    }
-                }
+                )
+            }
         }
-        .buttonStyle(.plain)
         .contextMenu {
             if !parentSelection.isActive {
                 Button {
@@ -693,6 +777,73 @@ struct ClassPhotoActivityDetailView: View {
             errorMessage = error.localizedDescription
         }
     }
+
+    private func acceptFaceChip(_ suggestion: MobileActivityFaceSuggestion) async {
+        guard let faceAnalysisStore else { return }
+        errorMessage = nil
+        do {
+            _ = try await faceAnalysisStore.acceptSuggestion(
+                suggestion,
+                activityId: activitySummary.id
+            )
+            await loadDetail()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func rejectFaceChip(_ suggestion: MobileActivityFaceSuggestion) async {
+        guard let faceAnalysisStore else { return }
+        errorMessage = nil
+        do {
+            try await faceAnalysisStore.rejectSuggestion(
+                suggestion,
+                activityId: activitySummary.id
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func acceptReviewCandidate(_ item: MobileActivityReviewQueueItem, studentId: String) async {
+        guard let faceAnalysisStore else { return }
+        errorMessage = nil
+        do {
+            _ = try await faceAnalysisStore.acceptReviewCandidate(
+                item,
+                studentId: studentId,
+                activityId: activitySummary.id
+            )
+            await loadDetail()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func resolveNotListed(_ item: MobileActivityReviewQueueItem, pickedStudentId: String?) async {
+        guard let faceAnalysisStore else { return }
+        errorMessage = nil
+        do {
+            try await faceAnalysisStore.resolveReviewNotListed(
+                item,
+                pickedStudentId: pickedStudentId,
+                activityId: activitySummary.id
+            )
+            await loadDetail()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func dismissReviewItem(_ item: MobileActivityReviewQueueItem) async {
+        guard let faceAnalysisStore else { return }
+        errorMessage = nil
+        do {
+            try await faceAnalysisStore.dismissReviewItem(item, activityId: activitySummary.id)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
 }
 
 // MARK: - Full Activity Roster Sheet (−/+ Steppers & Upward-Only Sync count ↑)
@@ -866,6 +1017,7 @@ private struct ClassPhotoDetailSheet: View {
     @State var photo: MobileClassroomPhoto
     let detail: PhotoActivityDetailView
     let store: ClassPhotosStore
+    let faceAnalysisStore: FaceAnalysisStore?
     let onChanged: () -> Void
     let onDeleted: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -876,6 +1028,8 @@ private struct ClassPhotoDetailSheet: View {
     @State private var isConfirmingDelete = false
     @State private var pendingFourthConfirm: FourthPhotoConfirmRequest?
     @State private var sharePayload: ShareBatchPayload?
+    @State private var selectedFaceBoxId: String?
+    @State private var notListedReviewItem: MobileActivityReviewQueueItem?
 
     private struct FourthPhotoConfirmRequest: Identifiable {
         let id = UUID()
@@ -896,19 +1050,44 @@ private struct ClassPhotoDetailSheet: View {
         detail.roster.filter { taggedStudentIds.contains($0.studentId) }
     }
 
+    private var photoFaceBoxes: [InteractiveFaceBoxItem] {
+        var items: [InteractiveFaceBoxItem] = []
+        for tag in photo.tags {
+            if let box = tag.faceBox {
+                items.append(.confirmedTag(tag, box))
+            }
+        }
+        if let faceStore = faceAnalysisStore {
+            let suggestions = faceStore.suggestionsByPhoto(for: detail.activity.id)[photo.id] ?? []
+            for s in suggestions {
+                items.append(.suggestion(s))
+            }
+            let reviews = faceStore.reviewQueue(for: detail.activity.id).filter { $0.photoId == photo.id }
+            for r in reviews {
+                items.append(.review(r))
+            }
+        }
+        return items
+    }
+
+    private var selectedFaceBox: InteractiveFaceBoxItem? {
+        guard let selectedFaceBoxId else { return nil }
+        return photoFaceBoxes.first(where: { $0.id == selectedFaceBoxId })
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    ClassroomPhotoThumbnailView(
+                    InteractiveFaceBoxesPhotoView(
                         localFilePath: photo.localFilePath,
-                        maxPixelSize: 1200,
-                        contentMode: .fit
+                        faceBoxes: photoFaceBoxes,
+                        selectedBoxId: $selectedFaceBoxId
                     )
-                    .frame(maxWidth: .infinity)
-                    .frame(minHeight: 240, maxHeight: 380)
-                    .background(Color.black.opacity(0.05))
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                    if let selectedFaceBox {
+                        selectedFaceBoxActionCard(selectedFaceBox)
+                    }
 
                     if let statusMessage {
                         Text(statusMessage)
@@ -1105,7 +1284,225 @@ private struct ClassPhotoDetailSheet: View {
                     "\(req.studentName) already has \(req.currentCount) photos selected in \(detail.activity.name). Add a 4th photo?"
                 )
             }
+            .sheet(item: $notListedReviewItem) { item in
+                NotListedStudentPickerSheet(
+                    item: item,
+                    roster: detail.roster,
+                    alreadyTaggedStudentIds: taggedStudentIds,
+                    onResolve: { pickedStudentId in
+                        Task { await resolveDetailNotListed(item, pickedStudentId: pickedStudentId) }
+                    }
+                )
+            }
             .cubbyNativePhotoShareSheet(payload: $sharePayload)
+        }
+    }
+
+    @ViewBuilder
+    private func selectedFaceBoxActionCard(_ item: InteractiveFaceBoxItem) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            switch item {
+            case .confirmedTag(let tag, _):
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(tag.studentFullName)
+                            .font(.subheadline.weight(.semibold))
+                        Text(Self.tagSourceLabel(tag.source))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(role: .destructive) {
+                        Task {
+                            if let student = detail.roster.first(where: { $0.studentId == tag.studentId }) {
+                                await toggleTag(student: student, currentlyTagged: true)
+                                selectedFaceBoxId = nil
+                            }
+                        }
+                    } label: {
+                        Text("Remove Tag")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+            case .suggestion(let suggestion):
+                HStack {
+                    Text("Suggested: \(suggestion.studentFullName)")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                }
+                HStack(spacing: 8) {
+                    Button {
+                        Task { await acceptDetailSuggestion(suggestion) }
+                    } label: {
+                        Text("Tag \(suggestion.studentShortName) ✓")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(CubbyTheme.emerald)
+
+                    Button {
+                        Task { await rejectDetailSuggestion(suggestion) }
+                    } label: {
+                        Text("Not \(suggestion.studentShortName)")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button(role: .destructive) {
+                        Task { await dismissDetailFaceBox(suggestion.faceBox) }
+                    } label: {
+                        Text("Dismiss")
+                            .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+            case .review(let reviewItem):
+                Text("Review Face")
+                    .font(.subheadline.weight(.semibold))
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(reviewItem.candidates.prefix(3), id: \.studentId) { candidate in
+                            Button {
+                                Task { await acceptDetailReviewCandidate(reviewItem, studentId: candidate.studentId) }
+                            } label: {
+                                Text("\(candidate.studentShortName) ✓")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(CubbyTheme.emerald)
+                        }
+                        Button {
+                            notListedReviewItem = reviewItem
+                        } label: {
+                            Text("Not listed")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+
+                        Button(role: .destructive) {
+                            Task { await dismissDetailFaceBox(reviewItem.faceBox) }
+                        } label: {
+                            Text("Dismiss")
+                                .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(CubbyTheme.secondaryGroupedBackground)
+        )
+    }
+
+    private static func tagSourceLabel(_ source: MobilePhotoTagSource) -> String {
+        switch source {
+        case .manual: return "Tagged manually"
+        case .faceChip: return "Tagged from face chip"
+        case .reviewQueue: return "Tagged from review queue"
+        case .backfill: return "Tagged via face backfill"
+        case .wasAFaceTag: return "Was a face tag"
+        }
+    }
+
+    private func acceptDetailSuggestion(_ suggestion: MobileActivityFaceSuggestion) async {
+        guard let faceAnalysisStore else { return }
+        errorMessage = nil
+        do {
+            let result = try await faceAnalysisStore.acceptSuggestion(
+                suggestion,
+                activityId: detail.activity.id
+            )
+            photo = result.photo
+            selectedFaceBoxId = nil
+            CubbyTheme.triggerSuccessHaptic()
+            onChanged()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func rejectDetailSuggestion(_ suggestion: MobileActivityFaceSuggestion) async {
+        guard let faceAnalysisStore else { return }
+        errorMessage = nil
+        do {
+            try await faceAnalysisStore.rejectSuggestion(
+                suggestion,
+                activityId: detail.activity.id
+            )
+            selectedFaceBoxId = nil
+            onChanged()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func acceptDetailReviewCandidate(
+        _ item: MobileActivityReviewQueueItem,
+        studentId: String
+    ) async {
+        guard let faceAnalysisStore else { return }
+        errorMessage = nil
+        do {
+            let result = try await faceAnalysisStore.acceptReviewCandidate(
+                item,
+                studentId: studentId,
+                activityId: detail.activity.id
+            )
+            photo = result.photo
+            selectedFaceBoxId = nil
+            CubbyTheme.triggerSuccessHaptic()
+            onChanged()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func resolveDetailNotListed(
+        _ item: MobileActivityReviewQueueItem,
+        pickedStudentId: String?
+    ) async {
+        guard let faceAnalysisStore else { return }
+        errorMessage = nil
+        do {
+            try await faceAnalysisStore.resolveReviewNotListed(
+                item,
+                pickedStudentId: pickedStudentId,
+                activityId: detail.activity.id
+            )
+            let refreshed = try await store.loadActivityDetail(activityId: detail.activity.id)
+            if let updatedPhoto = refreshed.photos.first(where: { $0.id == photo.id }) {
+                photo = updatedPhoto
+            }
+            selectedFaceBoxId = nil
+            onChanged()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func dismissDetailFaceBox(_ faceBox: MobileNormalizedFaceBox) async {
+        guard let faceAnalysisStore else { return }
+        errorMessage = nil
+        do {
+            try await faceAnalysisStore.dismissReviewItem(
+                MobileActivityReviewQueueItem(
+                    photoId: photo.id,
+                    faceId: "",
+                    faceBox: faceBox,
+                    candidates: []
+                ),
+                activityId: detail.activity.id
+            )
+            selectedFaceBoxId = nil
+            onChanged()
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 

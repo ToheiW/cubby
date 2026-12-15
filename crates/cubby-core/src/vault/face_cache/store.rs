@@ -1045,6 +1045,96 @@ impl FaceCache {
         Ok(deleted > 0)
     }
 
+    pub fn list_local_face_jobs(&self) -> Result<Vec<LocalFaceJob>, VaultError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT activity_id, status, cursor_photo_id, message, updated_at
+             FROM local_face_jobs
+             WHERE vault_id = ?1
+             ORDER BY updated_at DESC, activity_id ASC",
+        )?;
+        let rows = stmt.query_map(params![self.vault_id], map_local_face_job_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(VaultError::from)
+    }
+
+    /// Associates an existing cached photo face row with a photo-backed **Reference Gallery** entry
+    /// so privacy purges and activity moves preserve/clean the face accurately.
+    pub fn link_photo_reference(
+        &mut self,
+        face_id: &str,
+        student_id: &str,
+        reference_id: &str,
+    ) -> Result<(), VaultError> {
+        self.conn.execute(
+            "INSERT INTO cached_photo_face_students (face_id, vault_id, student_id, reference_id)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(face_id, student_id) DO UPDATE SET
+                 reference_id = excluded.reference_id",
+            params![face_id, self.vault_id, student_id, reference_id],
+        )?;
+        Ok(())
+    }
+
+    /// Returns `true` if `FaceCache` already holds a cached enrolment embedding for
+    /// `face_reference_id` matching `expected_sha256` (and compatible with `active_model_id` when
+    /// supplied).
+    pub fn has_cached_enrolment_embedding(
+        &self,
+        face_reference_id: &str,
+        expected_sha256: &str,
+        active_model_id: Option<&str>,
+    ) -> Result<bool, VaultError> {
+        let row: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT content_sha256, model_id
+                 FROM cached_enrolment_embeddings
+                 WHERE vault_id = ?1 AND face_reference_id = ?2",
+                params![self.vault_id, face_reference_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((sha, model)) = row else {
+            return Ok(false);
+        };
+        if sha != expected_sha256 {
+            return Ok(false);
+        }
+        if let Some(expected_model) = active_model_id {
+            if !models_compatible(&model, expected_model) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Returns `true` if `FaceCache` already holds a cached face on `photo_id` matching
+    /// `expected_sha256`, `target_box` (`IoU >= IOU_MATCH`), and `active_model_id` (when supplied).
+    pub fn has_cached_photo_reference_face(
+        &self,
+        photo_id: &str,
+        expected_sha256: &str,
+        target_box: NormalizedFaceBox,
+        active_model_id: Option<&str>,
+    ) -> Result<bool, VaultError> {
+        let faces = self.list_cached_photo_faces(photo_id)?;
+        let target = target_box.to_face_box();
+        for face in faces {
+            if face.content_sha256 != expected_sha256 {
+                continue;
+            }
+            if let Some(expected_model) = active_model_id {
+                if !models_compatible(&face.model_id, expected_model) {
+                    continue;
+                }
+            }
+            if bbox_iou(target, face.face_box.to_face_box()) >= IOU_MATCH {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Derives resumable job progress for `activity_id` from the activity's live `classroom_photos`,
     /// `cached_photo_state`, and `local_face_jobs.cursor_photo_id` (Photo Coverage `ADR-0006`).
     pub fn derive_activity_job_progress(

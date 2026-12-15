@@ -43,6 +43,7 @@ public final class CubbyAppEnvironment {
     public private(set) var prepStore: PrepStore?
     public private(set) var classStore: ClassStore?
     public private(set) var classPhotosStore: ClassPhotosStore?
+    public private(set) var faceAnalysisStore: FaceAnalysisStore?
     public private(set) var libraryStore: LibraryStore?
     public private(set) var calendarStore: CalendarStore?
 
@@ -90,6 +91,8 @@ public final class CubbyAppEnvironment {
     private let syncPreferences: SyncPreferencesStore
     private let geminiTransport: any GeminiTransport
     private let pdfRenderer: any PdfRendererPort
+    private let faceInference: any FaceInferenceExecutor
+    private let powerThermalMonitor: any DevicePowerThermalMonitor
     private let todayOverride: String?
 
     private var darwinObserver: DarwinNotificationObserver?
@@ -120,6 +123,8 @@ public final class CubbyAppEnvironment {
         thumbnailRenderer: any ThumbnailRendererPort = NativeThumbnailRenderer(),
         thumbnailCacheDirectory: URL? = nil,
         printPort: (any MobilePrintPort)? = nil,
+        faceInference: any FaceInferenceExecutor = LiveCoreMLFaceInferenceExecutor(),
+        powerThermalMonitor: any DevicePowerThermalMonitor = LiveProcessInfoPowerThermalMonitor(),
         userDefaults: UserDefaults = .standard,
         todayOverride: String? = nil
     ) {
@@ -133,6 +138,8 @@ public final class CubbyAppEnvironment {
         self.syncPreferences = syncPreferences
         self.geminiTransport = geminiTransport
         self.pdfRenderer = pdfRenderer
+        self.faceInference = faceInference
+        self.powerThermalMonitor = powerThermalMonitor
         self.injectedPrintPort = printPort
         let initialPort: any MobilePrintPort = printPort ?? UnavailableMobilePrintPort()
         self.printPort = initialPort
@@ -159,6 +166,7 @@ public final class CubbyAppEnvironment {
         #endif
         syncStore?.stopBrowsing()
         audioPlayerStore.stopObserving()
+        faceAnalysisStore?.stopObserving()
     }
 
     // MARK: - Vault Boot & Lifecycle
@@ -211,9 +219,15 @@ public final class CubbyAppEnvironment {
     }
 
     /// Invoked when `scenePhase` transitions to `.background`: stops `NWBrowser` discovery while
-    /// allowing any active `BackgroundSyncTaskRunner` transfer to finish or expire cleanly.
+    /// allowing any active `BackgroundSyncTaskRunner` transfer to finish or expire cleanly, and
+    /// checkpoints any running background CoreML face analysis job.
     public func handleDidEnterBackground() {
         syncStore?.stopBrowsing()
+        if let faceAnalysis = faceAnalysisStore {
+            Task {
+                await faceAnalysis.pauseAllForBackground()
+            }
+        }
     }
 
     /// Invoked whenever `scenePhase` returns to `.active` to ingest any files staged by
@@ -276,7 +290,10 @@ public final class CubbyAppEnvironment {
                 if !combined.ingestedClassroomPhotos.isEmpty {
                     let grouped = Dictionary(grouping: combined.ingestedClassroomPhotos, by: \.activityId)
                     for (activityId, photos) in grouped {
-                        self.onQueueLocalCoreMLAnalysis?(activityId, photos.map(\.id))
+                        self.triggerLocalCoreMLAnalysisAfterImport(
+                            activityId: activityId,
+                            photoIds: photos.map(\.id)
+                        )
                     }
                 }
                 CubbyLog.ui.info(
@@ -330,7 +347,10 @@ public final class CubbyAppEnvironment {
         client = nil
         bootState = .loading
         let freshVaultURL = try await vaultStorage.resetVaultDirectory()
-        let reopened = try await CubbyClient.openOrCreate(at: freshVaultURL)
+        let reopened = try await CubbyClient.openOrCreate(
+            at: freshVaultURL,
+            faceCacheURL: vaultStorage.faceCacheDatabaseURL
+        )
         client = reopened
         await attachLivePrintPortIfNeeded(for: reopened)
         bootState = .ready(vaultPath: reopened.vaultPath)
@@ -388,6 +408,10 @@ public final class CubbyAppEnvironment {
                 if let classPhotos = self.classPhotosStore {
                     await classPhotos.refresh()
                     await self.syncRecentActivitiesSnapshotIfProvisionedAsync()
+                }
+                if self.isResettingVault || self.client == nil || Task.isCancelled { break }
+                if let faceAnalysis = self.faceAnalysisStore {
+                    await faceAnalysis.refreshLoadedEvaluations()
                 }
                 if self.isResettingVault || self.client == nil || Task.isCancelled { break }
                 if let library = self.libraryStore {
@@ -748,13 +772,25 @@ public final class CubbyAppEnvironment {
         classPhotos.onPhotosImported = { [weak self] activityId, imported in
             guard let self else { return }
             self.recordLastUsedPhotoActivity(activityId: activityId)
-            self.onQueueLocalCoreMLAnalysis?(activityId, imported.map(\.id))
+            self.triggerLocalCoreMLAnalysisAfterImport(
+                activityId: activityId,
+                photoIds: imported.map(\.id)
+            )
             self.syncRecentActivitiesSnapshotIfProvisioned()
         }
         classPhotos.onActivitiesUpdated = { [weak self] in
             self?.syncRecentActivitiesSnapshotIfProvisioned()
         }
         classPhotosStore = classPhotos
+
+        let faceAnalysis = FaceAnalysisStore(
+            client: activeClient,
+            inference: faceInference,
+            powerThermalMonitor: powerThermalMonitor
+        ) { [weak self] in
+            self?.scheduleLiveRefresh()
+        }
+        faceAnalysisStore = faceAnalysis
 
         let library = LibraryStore(
             client: activeClient,
@@ -781,6 +817,7 @@ public final class CubbyAppEnvironment {
         prepStore?.attachClient(freshClient)
         classStore?.attachClient(freshClient)
         classPhotosStore?.attachClient(freshClient)
+        faceAnalysisStore?.attachClient(freshClient)
         libraryStore?.attachClient(freshClient)
         calendarStore?.attachClient(freshClient)
         geminiStore = makeGeminiStore(with: freshClient)
@@ -1062,6 +1099,17 @@ public final class CubbyAppEnvironment {
         pendingIncomingPhotoBatch = nil
     }
 
+    private func triggerLocalCoreMLAnalysisAfterImport(
+        activityId: String?,
+        photoIds: [String]
+    ) {
+        onQueueLocalCoreMLAnalysis?(activityId, photoIds)
+        guard let activityId, !activityId.isEmpty, let faceAnalysisStore else { return }
+        Task {
+            await faceAnalysisStore.onPhotosImported(activityId: activityId)
+        }
+    }
+
     func importClassroomPhotosFilesWithFallback(
         fileURLs: [URL],
         requestedActivityId: String?
@@ -1081,7 +1129,10 @@ public final class CubbyAppEnvironment {
                 let inputs = fileURLs.map { ImportMobileClassroomPhotoInput(sourcePath: $0.path, capturedAt: nil) }
                 photos = try await client.importClassroomPhotos(activityId: requestedActivityId, files: inputs)
                 recordLastUsedPhotoActivity(activityId: requestedActivityId)
-                onQueueLocalCoreMLAnalysis?(requestedActivityId, photos.map(\.id))
+                triggerLocalCoreMLAnalysisAfterImport(
+                    activityId: requestedActivityId,
+                    photoIds: photos.map(\.id)
+                )
             } else {
                 photos = []
             }
@@ -1098,7 +1149,10 @@ public final class CubbyAppEnvironment {
                 } else if let client {
                     let inputs = fileURLs.map { ImportMobileClassroomPhotoInput(sourcePath: $0.path, capturedAt: nil) }
                     photos = try await client.importClassroomPhotos(activityId: nil, files: inputs)
-                    onQueueLocalCoreMLAnalysis?(nil, photos.map(\.id))
+                    triggerLocalCoreMLAnalysisAfterImport(
+                        activityId: nil,
+                        photoIds: photos.map(\.id)
+                    )
                 } else {
                     photos = []
                 }

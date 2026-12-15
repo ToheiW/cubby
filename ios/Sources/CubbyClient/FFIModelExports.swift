@@ -154,3 +154,29 @@ extension MobileClassroomPhoto: Identifiable {}
 extension MobileActivityRosterStudent: Identifiable {
     public var id: String { studentId }
 }
+
+// Classroom Hub Phase 3 Device-Local FaceCache & CoreML Matcher FFI value types (`ADR-0019`, Ticket 07).
+public typealias MobileAcceptFaceTagInput = CubbyCoreFFI.MobileAcceptFaceTagInput
+public typealias MobileAcceptFaceTagResult = CubbyCoreFFI.MobileAcceptFaceTagResult
+public typealias MobileAcceptFaceTagSource = CubbyCoreFFI.MobileAcceptFaceTagSource
+public typealias MobileActivityAnalysisPlan = CubbyCoreFFI.MobileActivityAnalysisPlan
+public typealias MobileActivityFaceEvaluation = CubbyCoreFFI.MobileActivityFaceEvaluation
+public typealias MobileActivityFaceJobProgress = CubbyCoreFFI.MobileActivityFaceJobProgress
+public typealias MobileActivityFaceSuggestion = CubbyCoreFFI.MobileActivityFaceSuggestion
+public typealias MobileActivityReviewQueueItem = CubbyCoreFFI.MobileActivityReviewQueueItem
+public typealias MobileDetectedFaceInput = CubbyCoreFFI.MobileDetectedFaceInput
+public typealias MobileFaceCacheReconcileResult = CubbyCoreFFI.MobileFaceCacheReconcileResult
+public typealias MobileFaceMatchCandidate = CubbyCoreFFI.MobileFaceMatchCandidate
+public typealias MobileLocalFaceJob = CubbyCoreFFI.MobileLocalFaceJob
+public typealias MobileLocalFaceJobStatus = CubbyCoreFFI.MobileLocalFaceJobStatus
+public typealias MobileNormalizedFaceBox = CubbyCoreFFI.MobileNormalizedFaceBox
+public typealias MobilePendingReferenceTarget = CubbyCoreFFI.MobilePendingReferenceTarget
+public typealias MobileRecordPhotoAnalysisResult = CubbyCoreFFI.MobileRecordPhotoAnalysisResult
+
+extension MobileActivityFaceSuggestion: Identifiable {
+    public var id: String { "\(photoId):\(faceId):\(studentId)" }
+}
+
+extension MobileActivityReviewQueueItem: Identifiable {
+    public var id: String { "\(photoId):\(faceId)" }
+}

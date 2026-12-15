@@ -29,6 +29,8 @@ public enum PrivateVaultStorageError: Error, Equatable, Sendable, LocalizedError
 public struct PrivateVaultStorage: Equatable, Hashable, Sendable {
     public static let vaultFolderName = "CubbyVault"
     public static let localStateFolderName = "CubbyLocal"
+    public static let faceCacheFolderName = "FaceCache"
+    public static let faceCacheDatabaseFilename = "face-cache.sqlite"
     public static let geminiChatDatabaseFilename = "gemini-chat.sqlite"
     public static let provisionedPrintersFilename = "provisioned-printers.json"
     public static let officePrintPdfCacheFolderName = "PrintPdfCache"
@@ -82,6 +84,23 @@ public struct PrivateVaultStorage: Equatable, Hashable, Sendable {
         localStateDirectoryURL.appendingPathComponent(
             Self.officePrintPdfCacheFolderName,
             isDirectory: true
+        )
+    }
+
+    /// Dedicated device-local directory strictly outside `CubbyVault/` holding raw 128-d face
+    /// embeddings (`ADR-0019`). Always marked `isExcludedFromBackup = true`.
+    public var faceCacheDirectoryURL: URL {
+        localStateDirectoryURL.appendingPathComponent(
+            Self.faceCacheFolderName,
+            isDirectory: true
+        )
+    }
+
+    /// Device-local SQLite `FaceCache` database strictly outside `CubbyVault/` (`ADR-0019`).
+    public var faceCacheDatabaseURL: URL {
+        faceCacheDirectoryURL.appendingPathComponent(
+            Self.faceCacheDatabaseFilename,
+            isDirectory: false
         )
     }
 
@@ -139,9 +158,10 @@ public struct PrivateVaultStorage: Equatable, Hashable, Sendable {
         let assetsDir = vaultDir.appendingPathComponent("assets", isDirectory: true)
         let inboxDir = vaultDir.appendingPathComponent("inbox", isDirectory: true)
         let localDir = baseURL.appendingPathComponent(Self.localStateFolderName, isDirectory: true)
+        let faceCacheDir = localDir.appendingPathComponent(Self.faceCacheFolderName, isDirectory: true)
 
         let fileManager = FileManager.default
-        let directories = [vaultDir, assetsDir, inboxDir, localDir]
+        let directories = [vaultDir, assetsDir, inboxDir, localDir, faceCacheDir]
 
         for directory in directories {
             do {
@@ -161,8 +181,11 @@ public struct PrivateVaultStorage: Equatable, Hashable, Sendable {
             }
         }
 
-        // Re-apply protection across existing SQLite primary, WAL, and SHM files for both the
-        // synced Vault DB and the iPhone-local Gemini chat DB.
+        // Exclude device-local biometric FaceCache from iCloud / iTunes backups (`ADR-0019`).
+        try applyBackupExclusion(at: faceCacheDir)
+
+        // Re-apply protection across existing SQLite primary, WAL, and SHM files for the synced
+        // Vault DB, the iPhone-local Gemini chat DB, and the device-local FaceCache DB.
         let sqlitePaths = [
             vaultDir.appendingPathComponent(Self.vaultDatabaseFilename),
             vaultDir.appendingPathComponent("\(Self.vaultDatabaseFilename)-wal"),
@@ -170,10 +193,16 @@ public struct PrivateVaultStorage: Equatable, Hashable, Sendable {
             localDir.appendingPathComponent(Self.geminiChatDatabaseFilename),
             localDir.appendingPathComponent("\(Self.geminiChatDatabaseFilename)-wal"),
             localDir.appendingPathComponent("\(Self.geminiChatDatabaseFilename)-shm"),
+            faceCacheDir.appendingPathComponent(Self.faceCacheDatabaseFilename),
+            faceCacheDir.appendingPathComponent("\(Self.faceCacheDatabaseFilename)-wal"),
+            faceCacheDir.appendingPathComponent("\(Self.faceCacheDatabaseFilename)-shm"),
         ]
         for fileURL in sqlitePaths where fileManager.fileExists(atPath: fileURL.path) {
             do {
                 try applyDataProtectionIfSupported(at: fileURL, fileManager: fileManager)
+                if fileURL.deletingLastPathComponent().standardizedFileURL == faceCacheDir.standardizedFileURL {
+                    try applyBackupExclusion(at: fileURL)
+                }
             } catch {
                 CubbyLog.storage.error(
                     "Failed applying file protection to \(fileURL.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)"
@@ -201,10 +230,17 @@ public struct PrivateVaultStorage: Equatable, Hashable, Sendable {
     public func resetVaultDirectorySync() throws -> URL {
         let baseURL = try resolveBaseDirectoryURL()
         let vaultDir = baseURL.appendingPathComponent(Self.vaultFolderName, isDirectory: true)
+        let faceCacheDir = baseURL
+            .appendingPathComponent(Self.localStateFolderName, isDirectory: true)
+            .appendingPathComponent(Self.faceCacheFolderName, isDirectory: true)
         let fileManager = FileManager.default
         if fileManager.fileExists(atPath: vaultDir.path) {
             try fileManager.removeItem(at: vaultDir)
             CubbyLog.storage.notice("Cleared local private Vault directory for clean reset")
+        }
+        if fileManager.fileExists(atPath: faceCacheDir.path) {
+            try fileManager.removeItem(at: faceCacheDir)
+            CubbyLog.storage.notice("Cleared device-local FaceCache directory for clean Vault reset")
         }
         return try prepareVaultDirectorySync()
     }
@@ -233,6 +269,27 @@ public struct PrivateVaultStorage: Equatable, Hashable, Sendable {
         #else
         return nil
         #endif
+    }
+
+    /// Marks `url` as excluded from iCloud / iTunes backups (`ADR-0019`).
+    public static func excludeFromBackup(at url: URL) throws {
+        var mutableURL = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try mutableURL.setResourceValues(values)
+    }
+
+    private func applyBackupExclusion(at url: URL) throws {
+        do {
+            try Self.excludeFromBackup(at: url)
+        } catch {
+            CubbyLog.storage.error(
+                "Failed setting isExcludedFromBackup on \(url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+            throw PrivateVaultStorageError.directoryPreparationFailed(
+                error.localizedDescription
+            )
+        }
     }
 
     private func applyDataProtectionIfSupported(
