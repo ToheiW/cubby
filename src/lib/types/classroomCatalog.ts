@@ -266,3 +266,33 @@ export function suggestDefaultSemesterDefaults(now: Date = new Date()): Suggeste
     endDate: `${year}-06-30`,
   };
 }
+
+const ACTIVE_SEMESTER_STORAGE_PREFIX = 'cubby:classroom-active-semester:';
+
+export function readPreferredSemesterId(vaultPath: string | null): string | null {
+  if (!vaultPath || typeof localStorage === 'undefined') {
+    return null;
+  }
+  try {
+    const raw = localStorage.getItem(`${ACTIVE_SEMESTER_STORAGE_PREFIX}${vaultPath}`);
+    return raw && raw.trim().length > 0 ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writePreferredSemesterId(vaultPath: string | null, semesterId: string | null): void {
+  if (!vaultPath || typeof localStorage === 'undefined') {
+    return;
+  }
+  const key = `${ACTIVE_SEMESTER_STORAGE_PREFIX}${vaultPath}`;
+  try {
+    if (semesterId) {
+      localStorage.setItem(key, semesterId);
+    } else {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}

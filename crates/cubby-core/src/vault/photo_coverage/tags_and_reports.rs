@@ -133,13 +133,16 @@ pub struct SelectPhotoForReportInput {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "outcome", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum SelectPhotoForReportOutcome {
+    #[serde(rename_all = "camelCase")]
     Selected {
         report: StudentSemesterPhotoReport,
         cleared_done: bool,
     },
+    #[serde(rename_all = "camelCase")]
     AlreadySelected {
         report: StudentSemesterPhotoReport,
     },
+    #[serde(rename_all = "camelCase")]
     NeedsFourthPhotoConfirmation {
         activity_id: String,
         current_count: usize,
@@ -163,6 +166,104 @@ pub struct PhotoReportNotice {
     pub id: String,
     pub message: String,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct PhotoReportSelection {
+    pub student_id: String,
+    pub photo_id: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct SemesterPhotoReportCategoryCounts {
+    pub english: usize,
+    pub ib: usize,
+    pub art: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct SemesterPhotoReportStudentEntry {
+    pub student: crate::vault::Student,
+    pub report: StudentSemesterPhotoReport,
+    pub tagged_counts: SemesterPhotoReportCategoryCounts,
+    pub selected_counts: SemesterPhotoReportCategoryCounts,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct UsedReportActivitySummary {
+    pub activity_id: String,
+    pub activity_name: String,
+    pub activity_date: String,
+    pub category: ActivityCategory,
+    pub student_count: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct SemesterPhotoReportsOverviewInput {
+    pub class_id: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub preferred_semester_id: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub as_of_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct SemesterPhotoReportsOverview {
+    pub semesters: Vec<crate::vault::Semester>,
+    pub active_semester: Option<crate::vault::Semester>,
+    pub total_students: usize,
+    pub ready_count: usize,
+    pub done_count: usize,
+    pub ready_not_done_count: usize,
+    pub not_ready_count: usize,
+    pub with_one_photo_count: usize,
+    pub students: Vec<SemesterPhotoReportStudentEntry>,
+    pub used_activities: Vec<UsedReportActivitySummary>,
+    pub notices: Vec<PhotoReportNotice>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct StudentReportPickerPhoto {
+    pub photo: crate::vault::ClassroomPhoto,
+    pub is_tagged: bool,
+    pub is_selected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct StudentReportPickerActivity {
+    pub activity: crate::vault::PhotoActivity,
+    pub tagged_photo_count: usize,
+    pub selected_photo_count: usize,
+    pub photos: Vec<StudentReportPickerPhoto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct StudentPhotoReportPickerDetail {
+    pub student: crate::vault::Student,
+    pub semester: crate::vault::Semester,
+    pub report: StudentSemesterPhotoReport,
+    pub activities: Vec<StudentReportPickerActivity>,
 }
 
 fn map_photo_tag_row(row: &Row<'_>) -> rusqlite::Result<PhotoTag> {
@@ -660,6 +761,248 @@ impl Vault {
     pub fn dismiss_all_photo_report_notices(&mut self) -> Result<usize, VaultError> {
         let deleted = self.conn.execute("DELETE FROM photo_report_notices", [])?;
         Ok(deleted)
+    }
+
+    pub fn list_photo_report_selections_for_activity(
+        &self,
+        activity_id: &str,
+    ) -> Result<Vec<PhotoReportSelection>, VaultError> {
+        let _ = self.get_photo_activity(activity_id)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT prs.student_id, prs.photo_id, prs.created_at
+             FROM photo_report_selections prs
+             INNER JOIN classroom_photos cp ON cp.id = prs.photo_id
+             WHERE cp.activity_id = ?1
+             ORDER BY prs.created_at ASC, prs.photo_id ASC, prs.student_id ASC",
+        )?;
+        let rows = stmt.query_map(params![activity_id], |row| {
+            Ok(PhotoReportSelection {
+                student_id: row.get(0)?,
+                photo_id: row.get(1)?,
+                created_at: row.get(2)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(VaultError::from)
+    }
+
+    pub fn get_semester_photo_reports_overview(
+        &self,
+        input: SemesterPhotoReportsOverviewInput,
+    ) -> Result<SemesterPhotoReportsOverview, VaultError> {
+        let _ = self.get_class(&input.class_id)?;
+        let semesters = self.list_semesters(true)?;
+        let active_semester = self.resolve_active_semester(
+            input.preferred_semester_id.as_deref(),
+            input.as_of_date.as_deref(),
+        )?;
+        let notices = self.list_photo_report_notices()?;
+
+        let Some(ref sem) = active_semester else {
+            return Ok(SemesterPhotoReportsOverview {
+                semesters,
+                active_semester: None,
+                total_students: 0,
+                ready_count: 0,
+                done_count: 0,
+                ready_not_done_count: 0,
+                not_ready_count: 0,
+                with_one_photo_count: 0,
+                students: Vec::new(),
+                used_activities: Vec::new(),
+                notices,
+            });
+        };
+
+        let active_students = self.list_students(&input.class_id, true)?;
+        let mut tagged_map: HashMap<String, SemesterPhotoReportCategoryCounts> = HashMap::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT pt.student_id, pa.category, COUNT(DISTINCT pt.photo_id)
+                 FROM photo_tags pt
+                 INNER JOIN classroom_photos cp ON cp.id = pt.photo_id
+                 INNER JOIN photo_activities pa ON pa.id = cp.activity_id
+                 WHERE pa.class_id = ?1
+                   AND pa.semester_id = ?2
+                   AND pa.category IS NOT NULL
+                 GROUP BY pt.student_id, pa.category",
+            )?;
+            let rows = stmt.query_map(params![input.class_id, sem.id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (student_id, cat_raw, count_raw) = row?;
+                let count = count_raw.max(0) as usize;
+                let entry = tagged_map.entry(student_id).or_default();
+                match ActivityCategory::from_db(&cat_raw)? {
+                    ActivityCategory::English => entry.english = count,
+                    ActivityCategory::Ib => entry.ib = count,
+                    ActivityCategory::Art => entry.art = count,
+                }
+            }
+        }
+
+        let mut ready_count = 0usize;
+        let mut done_count = 0usize;
+        let mut ready_not_done_count = 0usize;
+        let mut not_ready_count = 0usize;
+        let mut with_one_photo_count = 0usize;
+        let mut used_map: HashMap<String, UsedReportActivitySummary> = HashMap::new();
+        let mut students = Vec::with_capacity(active_students.len());
+
+        for student in active_students {
+            let report = build_student_semester_photo_report_in_conn(&self.conn, &student.id, &sem.id)?;
+            if report.is_done {
+                done_count += 1;
+            }
+            if report.is_ready {
+                ready_count += 1;
+                if !report.is_done {
+                    ready_not_done_count += 1;
+                }
+            } else {
+                not_ready_count += 1;
+            }
+            if report.activities.iter().any(|g| g.photo_ids.len() == 1) {
+                with_one_photo_count += 1;
+            }
+
+            let mut selected_counts = SemesterPhotoReportCategoryCounts::default();
+            for group in &report.activities {
+                match group.category {
+                    ActivityCategory::English => selected_counts.english += group.photo_ids.len(),
+                    ActivityCategory::Ib => selected_counts.ib += group.photo_ids.len(),
+                    ActivityCategory::Art => selected_counts.art += group.photo_ids.len(),
+                }
+                used_map
+                    .entry(group.activity_id.clone())
+                    .and_modify(|u| u.student_count += 1)
+                    .or_insert_with(|| UsedReportActivitySummary {
+                        activity_id: group.activity_id.clone(),
+                        activity_name: group.activity_name.clone(),
+                        activity_date: group.activity_date.clone(),
+                        category: group.category,
+                        student_count: 1,
+                    });
+            }
+
+            let tagged_counts = tagged_map.remove(&student.id).unwrap_or_default();
+            students.push(SemesterPhotoReportStudentEntry {
+                student,
+                report,
+                tagged_counts,
+                selected_counts,
+            });
+        }
+
+        let mut used_activities: Vec<UsedReportActivitySummary> = used_map.into_values().collect();
+        used_activities.sort_by(|a, b| {
+            b.student_count
+                .cmp(&a.student_count)
+                .then_with(|| b.activity_date.cmp(&a.activity_date))
+                .then_with(|| {
+                    a.activity_name
+                        .to_lowercase()
+                        .cmp(&b.activity_name.to_lowercase())
+                })
+        });
+
+        let total_students = students.len();
+        Ok(SemesterPhotoReportsOverview {
+            semesters,
+            active_semester,
+            total_students,
+            ready_count,
+            done_count,
+            ready_not_done_count,
+            not_ready_count,
+            with_one_photo_count,
+            students,
+            used_activities,
+            notices,
+        })
+    }
+
+    pub fn get_student_photo_report_picker(
+        &self,
+        student_id: &str,
+        semester_id: &str,
+    ) -> Result<StudentPhotoReportPickerDetail, VaultError> {
+        let student = self.get_student(student_id)?;
+        let semester = self.get_semester(semester_id)?;
+        let report = build_student_semester_photo_report_in_conn(&self.conn, &student.id, &semester.id)?;
+
+        let selected_photo_ids: HashSet<String> = report
+            .activities
+            .iter()
+            .flat_map(|g| g.photo_ids.iter().cloned())
+            .collect();
+
+        let tagged_photo_ids: HashSet<String> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT pt.photo_id
+                 FROM photo_tags pt
+                 INNER JOIN classroom_photos cp ON cp.id = pt.photo_id
+                 INNER JOIN photo_activities pa ON pa.id = cp.activity_id
+                 WHERE pt.student_id = ?1
+                   AND pa.class_id = ?2
+                   AND pa.semester_id = ?3
+                   AND pa.category IS NOT NULL",
+            )?;
+            let rows = stmt.query_map(params![student.id, student.class_id, semester.id], |row| {
+                row.get::<_, String>(0)
+            })?;
+            rows.collect::<Result<HashSet<_>, _>>()?
+        };
+
+        let all_activities = self.list_photo_activities(crate::vault::ListPhotoActivitiesFilter {
+            class_id: student.class_id.clone(),
+            semester_id: semester.id.clone(),
+            category: None,
+        })?;
+
+        let mut activities = Vec::new();
+        for activity in all_activities {
+            if activity.category.is_none() {
+                continue;
+            }
+            let raw_photos = self.list_classroom_photos_for_activity(&activity.id)?;
+            let mut tagged_photo_count = 0usize;
+            let mut selected_photo_count = 0usize;
+            let mut photos = Vec::with_capacity(raw_photos.len());
+            for photo in raw_photos {
+                let is_tagged = tagged_photo_ids.contains(&photo.id);
+                let is_selected = selected_photo_ids.contains(&photo.id);
+                if is_tagged {
+                    tagged_photo_count += 1;
+                }
+                if is_selected {
+                    selected_photo_count += 1;
+                }
+                photos.push(StudentReportPickerPhoto {
+                    photo,
+                    is_tagged,
+                    is_selected,
+                });
+            }
+            activities.push(StudentReportPickerActivity {
+                activity,
+                tagged_photo_count,
+                selected_photo_count,
+                photos,
+            });
+        }
+
+        Ok(StudentPhotoReportPickerDetail {
+            student,
+            semester,
+            report,
+            activities,
+        })
     }
 }
 

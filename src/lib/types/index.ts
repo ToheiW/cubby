@@ -78,9 +78,12 @@ export type {
   DeleteCalendarEventInput,
   DeleteClassroomPhotoResult,
   DeletePhotoActivityResult,
+  DeselectPhotoForReportResult,
   DockFilesDroppedPayload,
   DriverDialect,
   DuplexMode,
+  ExportSemesterPhotoReportsInput,
+  ExportSemesterPhotoReportsResult,
   FileInboxItemsInput,
   FileInboxItemsResult,
   HideTimetableWeekRowInput,
@@ -122,6 +125,11 @@ export type {
   PhotoActivity,
   PhotoActivityDetail,
   PhotoActivitySummary,
+  PhotoReportActivityGroup,
+  PhotoReportExportScope,
+  PhotoReportNotice,
+  PhotoReportSelection,
+  PhotoReportStatus,
   PhotoTag,
   PhotoTagSource,
   PrepChecklistAssetItem,
@@ -171,7 +179,13 @@ export type {
   ScheduleTemplateRowInput,
   ScheduleTemplateSlot,
   ScheduleTemplateSlotInput,
+  SelectPhotoForReportInput,
+  SelectPhotoForReportOutcome,
   Semester,
+  SemesterPhotoReportCategoryCounts,
+  SemesterPhotoReportStudentEntry,
+  SemesterPhotoReportsOverview,
+  SemesterPhotoReportsOverviewInput,
   SetCalendarTodoCompletedInput,
   SetTimetableDayOffInput,
   SetTimetableWeekNoteInput,
@@ -190,7 +204,12 @@ export type {
   StudentPeekDetail,
   StudentPeekInput,
   StudentPeekQuote,
+  StudentPhotoReportExportSummary,
+  StudentPhotoReportPickerDetail,
+  StudentReportPickerActivity,
+  StudentReportPickerPhoto,
   StudentReportWindowOverride,
+  StudentSemesterPhotoReport,
   StudentSuggestedReportStart,
   StudentWindowCount,
   SubmitPrintBatchInput,
@@ -236,6 +255,7 @@ export type {
   UpdateWeekAssetPrepStepsInput,
   UpsertPhotoTagInput,
   UpsertTimetableWeekRowInput,
+  UsedReportActivitySummary,
   VaultInfo,
   VaultSnapshot,
   VaultSnapshotInput,
@@ -291,6 +311,17 @@ export type CalendarSelectedItem =
   | { kind: 'todo'; id: string };
 
 export type ClassroomTab = 'dailyLog' | 'photoActivities' | 'students' | 'reports';
+
+export type ClassroomReportsSubTab = 'monthlyNarrative' | 'semesterPhoto';
+
+export type SemesterPhotoReportStatusFilter =
+  | 'all'
+  | 'notReady'
+  | 'ready'
+  | 'notDone'
+  | 'readyNotDone'
+  | 'withOnePhoto'
+  | 'done';
 
 export type ManageClassTab = 'classSettings' | 'semesters' | 'reportSections' | 'learningDomains';
 

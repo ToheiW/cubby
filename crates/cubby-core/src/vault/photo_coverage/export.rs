@@ -3,13 +3,104 @@
 //! - [`Vault::copy_classroom_photos_into_folder`] (`copy_into`): copies a teacher's single-album
 //!   parent selection into a destination folder, preserving original filenames with `-2`, `-3`
 //!   collision suffixes and reporting any missing sources cleanly.
+//! - [`Vault::export_semester_photo_reports`] (`copy_reports`): exports Semester Photo Reports into
+//!   `<ChosenFolder>/<Safe Student Name>/<Safe Student Name> <Safe Activity Name> 1.<ext>`,
+//!   merging existing folders, overwriting matching filenames, skipping missing source files, and
+//!   returning a warnings-first per-student summary.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::vault::{Vault, VaultError};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub enum PhotoReportExportScope {
+    Done,
+    Ready,
+    All,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct ExportSemesterPhotoReportsInput {
+    pub class_id: String,
+    pub semester_id: String,
+    pub scope: PhotoReportExportScope,
+    pub destination_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct StudentPhotoReportExportSummary {
+    pub student_id: String,
+    pub student_name: String,
+    pub folder_name: String,
+    pub folder_path: String,
+    pub copied_count: usize,
+    pub missing_filenames: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct ExportSemesterPhotoReportsResult {
+    pub destination_dir: String,
+    pub scope: PhotoReportExportScope,
+    pub exported_student_count: usize,
+    pub total_copied_count: usize,
+    pub total_missing_count: usize,
+    pub student_summaries: Vec<StudentPhotoReportExportSummary>,
+    pub first_copied_path: Option<String>,
+}
+
+/// Sanitizes a student or activity name for safe cross-platform folder/file naming,
+/// replacing forbidden path characters and falling back when empty or dot-only.
+pub fn safe_name(raw: &str, fallback: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            c if c.is_control() => '_',
+            _ => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.').trim();
+    if trimmed.is_empty() || trimmed.chars().all(|c| c == '.' || c == '_' || c.is_whitespace()) {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn photo_extension(original_filename: &str, relative_path: &str) -> Option<String> {
+    let from_orig = Path::new(original_filename)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let raw = from_orig.or_else(|| {
+        Path::new(relative_path)
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    })?;
+    let cleaned: String = raw.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -133,6 +224,138 @@ impl Vault {
             missing_filenames,
         })
     }
+
+    /// Exports **Semester Photo Reports** (`copy_reports`) for `scope` into `destination_dir`:
+    /// `<ChosenFolder>/<Safe Student Name>/<Safe Student Name> <Safe Activity Name> 1.<ext>`.
+    /// Merges existing student folders, overwrites matching filenames, skips and lists missing
+    /// source files, and returns per-student summaries sorted warnings-first.
+    pub fn export_semester_photo_reports(
+        &self,
+        input: ExportSemesterPhotoReportsInput,
+    ) -> Result<ExportSemesterPhotoReportsResult, VaultError> {
+        let dest_path = Path::new(input.destination_dir.trim());
+        if input.destination_dir.trim().is_empty() {
+            return Err(VaultError::Validation(
+                "Destination folder is required for exporting semester photo reports.".to_string(),
+            ));
+        }
+        if dest_path.exists() && !dest_path.is_dir() {
+            return Err(VaultError::Validation(format!(
+                "Export destination is not a folder: '{}'",
+                dest_path.display()
+            )));
+        }
+
+        let _ = self.get_class(&input.class_id)?;
+        let _ = self.get_semester(&input.semester_id)?;
+        let students = self.list_students(&input.class_id, true)?;
+        let student_by_id: HashMap<String, crate::vault::Student> =
+            students.into_iter().map(|s| (s.id.clone(), s)).collect();
+        let reports = self.list_class_semester_photo_reports(&input.class_id, &input.semester_id)?;
+
+        let selected_reports: Vec<_> = reports
+            .into_iter()
+            .filter(|report| {
+                if report.activities.is_empty() {
+                    return false;
+                }
+                match input.scope {
+                    PhotoReportExportScope::Done => report.is_done,
+                    PhotoReportExportScope::Ready => report.is_ready,
+                    PhotoReportExportScope::All => true,
+                }
+            })
+            .collect();
+
+        if selected_reports.is_empty() {
+            return Err(VaultError::Validation(
+                "No student reports match the selected export scope.".to_string(),
+            ));
+        }
+
+        fs::create_dir_all(dest_path)?;
+        let canon_dest = fs::canonicalize(dest_path)?;
+
+        let mut student_summaries = Vec::with_capacity(selected_reports.len());
+        let mut total_copied_count = 0usize;
+        let mut total_missing_count = 0usize;
+        let mut first_copied_path: Option<String> = None;
+
+        for report in selected_reports {
+            let student = student_by_id
+                .get(&report.student_id)
+                .ok_or_else(|| VaultError::NotFound(format!("Student not found: {}", report.student_id)))?;
+            let raw_student_name = if student.full_name.trim().is_empty() {
+                &student.short_name
+            } else {
+                &student.full_name
+            };
+            let folder_name = safe_name(raw_student_name, "Student");
+            let student_dir = canon_dest.join(&folder_name);
+            fs::create_dir_all(&student_dir)?;
+
+            let mut copied_count = 0usize;
+            let mut missing_filenames = Vec::new();
+            let mut warnings = Vec::new();
+
+            for group in &report.activities {
+                let activity_safe = safe_name(&group.activity_name, "Activity");
+                for (idx, photo_id) in group.photo_ids.iter().enumerate() {
+                    let photo = self.get_classroom_photo(photo_id)?;
+                    let Some(source_path) = self.resolve_classroom_photo_path(&photo.id)? else {
+                        missing_filenames.push(photo.original_filename.clone());
+                        warnings.push(format!(
+                            "Missing photo '{}' from '{}'.",
+                            photo.original_filename, group.activity_name
+                        ));
+                        continue;
+                    };
+                    let order_num = idx + 1;
+                    let filename = match photo_extension(&photo.original_filename, &photo.relative_path) {
+                        Some(ext) => format!("{folder_name} {activity_safe} {order_num}.{ext}"),
+                        None => format!("{folder_name} {activity_safe} {order_num}"),
+                    };
+                    let target_path = student_dir.join(&filename);
+                    fs::copy(&source_path, &target_path)?;
+                    if first_copied_path.is_none() {
+                        first_copied_path = Some(target_path.to_string_lossy().into_owned());
+                    }
+                    copied_count += 1;
+                }
+            }
+
+            total_copied_count += copied_count;
+            total_missing_count += missing_filenames.len();
+            student_summaries.push(StudentPhotoReportExportSummary {
+                student_id: student.id.clone(),
+                student_name: raw_student_name.to_string(),
+                folder_name,
+                folder_path: student_dir.to_string_lossy().into_owned(),
+                copied_count,
+                missing_filenames,
+                warnings,
+            });
+        }
+
+        // Warnings-first sorting while preserving alphabetical student order within each group.
+        student_summaries.sort_by(|a, b| {
+            let a_clean = a.warnings.is_empty() && a.missing_filenames.is_empty();
+            let b_clean = b.warnings.is_empty() && b.missing_filenames.is_empty();
+            a_clean
+                .cmp(&b_clean)
+                .then_with(|| a.student_name.to_lowercase().cmp(&b.student_name.to_lowercase()))
+        });
+
+        Ok(ExportSemesterPhotoReportsResult {
+            destination_dir: canon_dest.to_string_lossy().into_owned(),
+            scope: input.scope,
+            exported_student_count: student_summaries.len(),
+            total_copied_count,
+            total_missing_count,
+            student_summaries,
+            first_copied_path,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -238,5 +461,231 @@ mod tests {
         assert_eq!(fs::read(dest_dir.join("IMG_001-2.jpg")).unwrap(), b"photo-one");
         assert_eq!(fs::read(dest_dir.join("IMG_001-3.jpg")).unwrap(), b"photo-two");
         assert_eq!(fs::read(dest_dir.join("group_shot.png")).unwrap(), b"photo-three");
+    }
+
+    #[test]
+    fn copy_reports_writes_exact_student_folders_filenames_merges_overwrites_and_sorts_warnings_first() {
+        use crate::vault::{
+            CreateStudentInput, SelectPhotoForReportInput,
+        };
+
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("Vault");
+        let dest_dir = dir.path().join("SemesterReportExport");
+        fs::create_dir_all(&dest_dir).expect("mkdir dest");
+
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+        let class = vault
+            .create_class(CreateClassInput {
+                name: "K2 Bears".to_string(),
+                ..Default::default()
+            })
+            .expect("class");
+        let sem = vault
+            .create_semester(CreateSemesterInput {
+                name: "2026-27 Fall".to_string(),
+                ..Default::default()
+            })
+            .expect("sem");
+
+        // Student A: Done, clean, with forbidden chars in name -> sanitized
+        let amy = vault
+            .create_student(CreateStudentInput {
+                class_id: class.id.clone(),
+                full_name: "Amy: Chen/Wu".to_string(),
+                short_name: "Amy".to_string(),
+                ..Default::default()
+            })
+            .expect("amy");
+        // Student B: Ready (not Done), has a missing source photo -> should sort FIRST in warnings-first summary
+        let ben = vault
+            .create_student(CreateStudentInput {
+                class_id: class.id.clone(),
+                full_name: "...".to_string(),
+                short_name: "Ben".to_string(),
+                ..Default::default()
+            })
+            .expect("ben");
+        // Student C: NotReady (only 1 photo selected) -> excluded from Done & Ready scopes, included in All
+        let cara = vault
+            .create_student(CreateStudentInput {
+                class_id: class.id.clone(),
+                full_name: "Cara Lin".to_string(),
+                short_name: "Cara".to_string(),
+                ..Default::default()
+            })
+            .expect("cara");
+
+        let eng = vault
+            .create_photo_activity(CreatePhotoActivityInput {
+                class_id: class.id.clone(),
+                semester_id: sem.id.clone(),
+                name: "Show & Tell: Fall/1".to_string(),
+                activity_date: "2026-10-01".to_string(),
+                category: Some(ActivityCategory::English),
+                ..Default::default()
+            })
+            .expect("eng");
+        let art = vault
+            .create_photo_activity(CreatePhotoActivityInput {
+                class_id: class.id.clone(),
+                semester_id: sem.id.clone(),
+                name: "Leaf Art".to_string(),
+                activity_date: "2026-10-05".to_string(),
+                category: Some(ActivityCategory::Art),
+                ..Default::default()
+            })
+            .expect("art");
+
+        let mut make_photo = |act_id: &str, name: &str, body: &[u8]| {
+            vault
+                .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                    filename: name.to_string(),
+                    bytes: body.to_vec(),
+                    activity_id: Some(act_id.to_string()),
+                    captured_at: None,
+                })
+                .expect("import")
+        };
+
+        let e1 = make_photo(&eng.id, "e1.jpg", b"eng-1");
+        let e2 = make_photo(&eng.id, "e2.png", b"eng-2");
+        let a1 = make_photo(&art.id, "a1.jpg", b"art-1");
+        let a2 = make_photo(&art.id, "a2.heic", b"art-2");
+        let missing_photo = make_photo(&art.id, "vanished.jpg", b"gone");
+
+        // Amy selects e1, e2 (English) + a1, a2 (Art) -> Ready & Done
+        for p in [&e1, &e2, &a1, &a2] {
+            vault
+                .select_photo_for_report(SelectPhotoForReportInput {
+                    student_id: amy.id.clone(),
+                    photo_id: p.id.clone(),
+                    confirm_fourth_photo: false,
+                })
+                .expect("select amy");
+        }
+        vault
+            .set_photo_report_done(&amy.id, &sem.id, true)
+            .expect("amy done");
+
+        // Ben selects e1, e2 (English) + a1, missing_photo (Art) -> Ready (not Done)
+        for p in [&e1, &e2, &a1, &missing_photo] {
+            vault
+                .select_photo_for_report(SelectPhotoForReportInput {
+                    student_id: ben.id.clone(),
+                    photo_id: p.id.clone(),
+                    confirm_fourth_photo: false,
+                })
+                .expect("select ben");
+        }
+        // Delete the physical file for `missing_photo` on disk without removing DB row
+        fs::remove_file(vault.classroom_photo_absolute_path(&missing_photo))
+            .expect("unlink missing_photo");
+
+        // Cara selects only e1 -> NotReady
+        vault
+            .select_photo_for_report(SelectPhotoForReportInput {
+                student_id: cara.id.clone(),
+                photo_id: e1.id.clone(),
+                confirm_fourth_photo: false,
+            })
+            .expect("select cara");
+
+        // Pre-populate Amy's folder with an unrelated file (must be preserved on merge)
+        // AND a colliding report filename (must be overwritten)
+        let expected_amy_folder = safe_name(&amy.full_name, "Student");
+        assert_eq!(expected_amy_folder, "Amy_ Chen_Wu");
+        let expected_ben_folder = safe_name(&ben.full_name, "Student");
+        assert_eq!(expected_ben_folder, "Student");
+        let expected_eng_name = safe_name(&eng.name, "Activity");
+        assert_eq!(expected_eng_name, "Show & Tell_ Fall_1");
+
+        let amy_dir = dest_dir.join(&expected_amy_folder);
+        fs::create_dir_all(&amy_dir).expect("mkdir amy");
+        fs::write(amy_dir.join("keep_me.txt"), b"unrelated-existing").expect("keep_me");
+        fs::write(
+            amy_dir.join(format!("{expected_amy_folder} {expected_eng_name} 1.jpg")),
+            b"stale-version",
+        )
+        .expect("stale file");
+
+        // 1. Scope = Done -> only Amy
+        let done_res = vault
+            .export_semester_photo_reports(ExportSemesterPhotoReportsInput {
+                class_id: class.id.clone(),
+                semester_id: sem.id.clone(),
+                scope: PhotoReportExportScope::Done,
+                destination_dir: dest_dir.to_string_lossy().into_owned(),
+            })
+            .expect("export done");
+        assert_eq!(done_res.exported_student_count, 1);
+        assert_eq!(done_res.total_copied_count, 4);
+        assert_eq!(done_res.total_missing_count, 0);
+        assert_eq!(fs::read(amy_dir.join("keep_me.txt")).unwrap(), b"unrelated-existing");
+        assert_eq!(
+            fs::read(amy_dir.join(format!("{expected_amy_folder} {expected_eng_name} 1.jpg"))).unwrap(),
+            b"eng-1"
+        );
+        assert_eq!(
+            fs::read(amy_dir.join(format!("{expected_amy_folder} {expected_eng_name} 2.png"))).unwrap(),
+            b"eng-2"
+        );
+        assert_eq!(
+            fs::read(amy_dir.join(format!("{expected_amy_folder} Leaf Art 1.jpg"))).unwrap(),
+            b"art-1"
+        );
+        assert_eq!(
+            fs::read(amy_dir.join(format!("{expected_amy_folder} Leaf Art 2.heic"))).unwrap(),
+            b"art-2"
+        );
+        assert!(!dest_dir.join(&expected_ben_folder).exists());
+
+        // 2. Scope = Ready -> Amy and Ben; Ben has missing_photo warning so Ben is sorted FIRST!
+        let ready_res = vault
+            .export_semester_photo_reports(ExportSemesterPhotoReportsInput {
+                class_id: class.id.clone(),
+                semester_id: sem.id.clone(),
+                scope: PhotoReportExportScope::Ready,
+                destination_dir: dest_dir.to_string_lossy().into_owned(),
+            })
+            .expect("export ready");
+        assert_eq!(ready_res.exported_student_count, 2);
+        assert_eq!(ready_res.total_copied_count, 7);
+        assert_eq!(ready_res.total_missing_count, 1);
+        assert_eq!(ready_res.student_summaries[0].student_id, ben.id);
+        assert_eq!(
+            ready_res.student_summaries[0].missing_filenames,
+            vec!["vanished.jpg".to_string()]
+        );
+        assert!(!ready_res.student_summaries[0].warnings.is_empty());
+        assert_eq!(ready_res.student_summaries[1].student_id, amy.id);
+        assert!(ready_res.student_summaries[1].warnings.is_empty());
+
+        let ben_dir = dest_dir.join(&expected_ben_folder);
+        assert_eq!(
+            fs::read(ben_dir.join(format!("{expected_ben_folder} {expected_eng_name} 1.jpg"))).unwrap(),
+            b"eng-1"
+        );
+        assert_eq!(
+            fs::read(ben_dir.join(format!("{expected_ben_folder} Leaf Art 1.jpg"))).unwrap(),
+            b"art-1"
+        );
+        assert!(!dest_dir.join("Cara Lin").exists());
+
+        // 3. Scope = All -> includes Cara too
+        let all_res = vault
+            .export_semester_photo_reports(ExportSemesterPhotoReportsInput {
+                class_id: class.id.clone(),
+                semester_id: sem.id.clone(),
+                scope: PhotoReportExportScope::All,
+                destination_dir: dest_dir.to_string_lossy().into_owned(),
+            })
+            .expect("export all");
+        assert_eq!(all_res.exported_student_count, 3);
+        assert_eq!(
+            fs::read(dest_dir.join("Cara Lin").join(format!("Cara Lin {expected_eng_name} 1.jpg")))
+                .unwrap(),
+            b"eng-1"
+        );
     }
 }

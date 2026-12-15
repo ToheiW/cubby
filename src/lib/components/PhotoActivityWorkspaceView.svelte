@@ -11,6 +11,7 @@
     Pencil,
     Plus,
     Share2,
+    Star,
     Trash2,
     Upload,
     X,
@@ -336,6 +337,21 @@
 
       <!-- Right Photo Grid -->
       <section class="flex min-w-0 flex-1 flex-col overflow-hidden bg-[#f5f6f8]">
+        {#if classroom.semesterReports.errorMessage && !photosStore.lightboxPhoto}
+          <div
+            role="alert"
+            class="mx-5 mt-3 flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-800"
+          >
+            <span>{classroom.semesterReports.errorMessage}</span>
+            <button
+              type="button"
+              onclick={() => classroom.semesterReports.clearError()}
+              class="font-semibold text-rose-700 hover:text-rose-900"
+            >
+              Dismiss
+            </button>
+          </div>
+        {/if}
         <!-- Ephemeral "Pick for Parents" action bar -->
         {#if photosStore.parentPickMode}
           <div
@@ -481,6 +497,18 @@
                 {@const imgUrl = photosStore.resolveMediaUrl(photo.relativePath)}
                 {@const tags = photosStore.tagsByPhotoId.get(photo.id) ?? []}
                 {@const isPicked = photosStore.parentSelectedPhotoIdSet.has(photo.id)}
+                {@const reportSelectedSet = photosStore.reportSelectionsByPhotoId.get(photo.id)}
+                {@const starTargetStudentId =
+                  detail.activity.category !== null
+                    ? (photosStore.filteredStudentId ?? (tags.length === 1 ? tags[0].studentId : null))
+                    : null}
+                {@const starTargetStudent = starTargetStudentId
+                  ? (classroom.studentById.get(starTargetStudentId) ?? null)
+                  : null}
+                {@const isStarredForTarget = starTargetStudentId
+                  ? (reportSelectedSet?.has(starTargetStudentId) ?? false)
+                  : false}
+                {@const isStarredAny = (reportSelectedSet?.size ?? 0) > 0}
                 <div
                   data-testid="activity-photo-card-{photo.id}"
                   data-picked={isPicked ? 'true' : 'false'}
@@ -518,7 +546,39 @@
                         {/if}
                       </span>
                     {/if}
+                    {#if isStarredAny && !starTargetStudent}
+                      <span
+                        data-testid="card-report-selected-badge-{photo.id}"
+                        title="Selected for Semester Report"
+                        class="absolute top-2 right-2 flex h-5 w-5 items-center justify-center rounded-full bg-amber-400/95 text-white shadow-xs"
+                      >
+                        <Star class="h-3 w-3 fill-white" aria-hidden="true" />
+                      </span>
+                    {/if}
                   </button>
+
+                  {#if starTargetStudent}
+                    <button
+                      type="button"
+                      data-testid="card-report-star-{photo.id}"
+                      aria-label="Toggle Semester Report for {starTargetStudent.shortName}"
+                      aria-pressed={isStarredForTarget}
+                      disabled={photosStore.isMutating || classroom.semesterReports.isMutating}
+                      onclick={() =>
+                        void photosStore.toggleReportPhoto(photo.id, starTargetStudent.id, {
+                          studentName: starTargetStudent.shortName,
+                          activityName: detail.activity.name,
+                        })}
+                      class="absolute top-2 right-2 flex h-6 w-6 items-center justify-center rounded-full border shadow-xs transition disabled:opacity-60 {isStarredForTarget
+                        ? 'border-amber-400 bg-amber-400 text-white'
+                        : 'border-white/80 bg-slate-900/50 text-white hover:bg-slate-900/75'}"
+                    >
+                      <Star
+                        class="h-3.5 w-3.5 {isStarredForTarget ? 'fill-white' : ''}"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  {/if}
 
                   <div class="flex flex-1 flex-col justify-between gap-1.5 p-2.5">
                     <div class="flex items-center justify-between gap-1.5">

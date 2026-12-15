@@ -546,10 +546,22 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     id: 'nav.classroom-reports',
     title: 'Go to Classroom: Reports',
     category: 'navigate',
-    aliases: ['classroom', 'monthly reports', 'report studio', 'narratives'],
+    aliases: ['classroom', 'monthly reports', 'report studio', 'narratives', 'semester photo'],
     chord: { prefix: 'g', key: 'r', display: ['g', 'r'] },
     execute: async (ctx) => {
       ctx.vaultStore.inspector.close();
+      ctx.vaultStore.classroom.setActiveTab('reports');
+      await ctx.vaultStore.selectNav({ kind: 'classroom' });
+    },
+  },
+  {
+    id: 'nav.classroom-semester-photo-reports',
+    title: 'Go to Classroom: Semester Photo Reports',
+    category: 'navigate',
+    aliases: ['classroom', 'semester photo', 'photo reports', 'export reports'],
+    execute: async (ctx) => {
+      ctx.vaultStore.inspector.close();
+      ctx.vaultStore.classroom.setReportsSubTab('semesterPhoto');
       ctx.vaultStore.classroom.setActiveTab('reports');
       await ctx.vaultStore.selectNav({ kind: 'classroom' });
     },

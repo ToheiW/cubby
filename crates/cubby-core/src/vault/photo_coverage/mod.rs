@@ -20,7 +20,11 @@ pub use activities::{
     PhotoActivitiesOverviewInput, PhotoActivity, PhotoActivityDetail, PhotoActivitySummary,
     SemesterStudentCoverageEntry, SyncTagCountsResult, UpdatePhotoActivityInput,
 };
-pub use export::{CopyPhotosIntoFolderInput, CopyPhotosIntoFolderResult};
+pub use export::{
+    safe_name, CopyPhotosIntoFolderInput, CopyPhotosIntoFolderResult,
+    ExportSemesterPhotoReportsInput, ExportSemesterPhotoReportsResult, PhotoReportExportScope,
+    StudentPhotoReportExportSummary,
+};
 pub(crate) use face_gallery::forget_student_face_data_in_tx;
 pub use face_gallery::{
     AddFaceDismissalInput, AddFaceRejectionInput, AddPhotoFaceReferenceInput, FaceDismissal,
@@ -32,10 +36,14 @@ pub use photos::{
     SkippedClassroomPhotoImport,
 };
 pub use tags_and_reports::{
-    DeselectPhotoForReportResult, PhotoReportActivityGroup, PhotoReportNotice, PhotoReportStatus,
-    PhotoTag, PhotoTagSource, SelectPhotoForReportInput, SelectPhotoForReportOutcome,
-    StudentSemesterPhotoReport, UpsertPhotoTagInput, REPORT_MAX_PHOTOS_PER_ACTIVITY,
-    REPORT_MIN_PHOTOS_PER_ACTIVITY, REPORT_REQUIRED_ACTIVITY_COUNT,
+    DeselectPhotoForReportResult, PhotoReportActivityGroup, PhotoReportNotice, PhotoReportSelection,
+    PhotoReportStatus, PhotoTag, PhotoTagSource, SelectPhotoForReportInput,
+    SelectPhotoForReportOutcome, SemesterPhotoReportCategoryCounts,
+    SemesterPhotoReportStudentEntry, SemesterPhotoReportsOverview,
+    SemesterPhotoReportsOverviewInput, StudentPhotoReportPickerDetail, StudentReportPickerActivity,
+    StudentReportPickerPhoto, StudentSemesterPhotoReport, UpsertPhotoTagInput,
+    UsedReportActivitySummary, REPORT_MAX_PHOTOS_PER_ACTIVITY, REPORT_MIN_PHOTOS_PER_ACTIVITY,
+    REPORT_REQUIRED_ACTIVITY_COUNT,
 };
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]

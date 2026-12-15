@@ -4,9 +4,10 @@
   import ClassroomDailyLogView from './ClassroomDailyLogView.svelte';
   import ClassroomHeader from './ClassroomHeader.svelte';
   import ClassroomPhotoActivitiesView from './ClassroomPhotoActivitiesView.svelte';
-  import ClassroomReportStudioView from './ClassroomReportStudioView.svelte';
+  import ClassroomReportsWorkspace from './ClassroomReportsWorkspace.svelte';
   import ClassroomSetupCard from './ClassroomSetupCard.svelte';
   import ClassroomStudentsView from './ClassroomStudentsView.svelte';
+  import FourthPhotoConfirmModal from './FourthPhotoConfirmModal.svelte';
   import ManageClassModal from './ManageClassModal.svelte';
   import StudentInspectorDrawer from './StudentInspectorDrawer.svelte';
 
@@ -102,7 +103,7 @@
       {:else if classroom.activeTab === 'students'}
         <ClassroomStudentsView />
       {:else if classroom.activeTab === 'reports'}
-        <ClassroomReportStudioView />
+        <ClassroomReportsWorkspace />
       {:else}
         <ClassroomDailyLogView />
       {/if}
@@ -121,5 +122,9 @@
       initialTab={classroom.manageClassTab}
       onClose={() => classroom.closeManageClass()}
     />
+  {/if}
+
+  {#if classroom.semesterReports.pendingFourthPhoto}
+    <FourthPhotoConfirmModal />
   {/if}
 </div>

@@ -12,7 +12,8 @@ use crate::vault::{
     CreateMonthlyReportInput, CreateObservationInput, CreatePhotoActivityInput,
     CreatePrintProfileInput, CreateReportSectionInput, CreateSemesterInput, CreateStudentInput,
     CreateTextAssetInput, CreateThemeInput, CreateUnsortedNoteInput, DeleteCalendarEventInput,
-    DeleteClassroomPhotoResult, DeletePhotoActivityResult, FileInboxItemsInput,
+    DeleteClassroomPhotoResult, DeletePhotoActivityResult, DeselectPhotoForReportResult,
+    ExportSemesterPhotoReportsInput, ExportSemesterPhotoReportsResult, FileInboxItemsInput,
     FileInboxItemsResult, HideTimetableWeekRowInput, ImportAssetsResult,
     ImportClassroomPhotosResult, ImportFileAssetsInput, InboxIntakeResult, LearningDomain,
     LessonDetail, LessonSummary, ListAssetsInput, ListCalendarTodosFilter, ListLessonsInput,
@@ -22,10 +23,12 @@ use crate::vault::{
     PhotoActivityDetail, PhotoTag, PrintProfile, PropItem, QuickCaptureAnalysis,
     QuickCaptureAnalyzeInput, ReorderCalendarTodosInput, ReorderTimetableWeekRowsInput,
     ReportSection, ResolvePrintBatchInput, ResolvedVaultPrintBatch, RestoreTimetableWeekRowInput,
-    SaveScheduleTemplateInput, ScheduleTemplate, Semester, SetCalendarTodoCompletedInput,
-    SetTimetableDayOffInput, SetTimetableWeekNoteInput, SetWeekAssetPrepStepInput,
-    SetWeekAssetPrepStepsBatchInput, StartReportCycleInput, StartReportCycleResult, Student,
-    StudentInspectorDetail, StudentPeekDetail, StudentPeekInput, SyncTagCountsResult, Theme,
+    SaveScheduleTemplateInput, ScheduleTemplate, Semester, SelectPhotoForReportInput,
+    SelectPhotoForReportOutcome, SemesterPhotoReportsOverview, SemesterPhotoReportsOverviewInput,
+    SetCalendarTodoCompletedInput, SetTimetableDayOffInput, SetTimetableWeekNoteInput,
+    SetWeekAssetPrepStepInput, SetWeekAssetPrepStepsBatchInput, StartReportCycleInput,
+    StartReportCycleResult, Student, StudentInspectorDetail, StudentPeekDetail, StudentPeekInput,
+    StudentPhotoReportPickerDetail, StudentSemesterPhotoReport, SyncTagCountsResult, Theme,
     TimetableLibraryInput, TimetableLibraryResult, TimetableWeek, TimetableWeekPrepChecklist,
     ToggleTimetableExtraDayInput, ToggleWeekAssetPrepStepInput, TriageObservationDraft,
     UnsortedNote, UpdateAssetGroupInput, UpdateAssetInput, UpdateAssetPrepConfigInput,
@@ -241,6 +244,15 @@ pub enum VaultQuery {
     GetPhotoActivityDetail {
         activity_id: String,
     },
+    #[serde(rename_all = "camelCase")]
+    GetSemesterPhotoReportsOverview {
+        input: SemesterPhotoReportsOverviewInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetStudentPhotoReportPicker {
+        student_id: String,
+        semester_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -346,6 +358,14 @@ pub enum VaultQueryReply {
     #[serde(rename_all = "camelCase")]
     GetPhotoActivityDetail {
         data: PhotoActivityDetail,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetSemesterPhotoReportsOverview {
+        data: SemesterPhotoReportsOverview,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetStudentPhotoReportPicker {
+        data: StudentPhotoReportPickerDetail,
     },
 }
 
@@ -958,6 +978,32 @@ pub enum VaultMutation {
     CopyClassroomPhotosIntoFolder {
         input: CopyPhotosIntoFolderInput,
     },
+
+    // Classroom — Semester Photo Reports & Export (6)
+    #[serde(rename_all = "camelCase")]
+    SelectPhotoForReport {
+        input: SelectPhotoForReportInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeselectPhotoForReport {
+        student_id: String,
+        photo_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetPhotoReportDone {
+        student_id: String,
+        semester_id: String,
+        done: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    DismissPhotoReportNotice {
+        notice_id: String,
+    },
+    DismissAllPhotoReportNotices,
+    #[serde(rename_all = "camelCase")]
+    ExportSemesterPhotoReports {
+        input: ExportSemesterPhotoReportsInput,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1522,5 +1568,31 @@ pub enum VaultMutationReply {
     #[serde(rename_all = "camelCase")]
     CopyClassroomPhotosIntoFolder {
         data: CopyPhotosIntoFolderResult,
+    },
+
+    // Classroom — Semester Photo Reports & Export (6)
+    #[serde(rename_all = "camelCase")]
+    SelectPhotoForReport {
+        data: SelectPhotoForReportOutcome,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeselectPhotoForReport {
+        data: DeselectPhotoForReportResult,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetPhotoReportDone {
+        data: StudentSemesterPhotoReport,
+    },
+    #[serde(rename_all = "camelCase")]
+    DismissPhotoReportNotice {
+        data: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    DismissAllPhotoReportNotices {
+        data: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    ExportSemesterPhotoReports {
+        data: ExportSemesterPhotoReportsResult,
     },
 }

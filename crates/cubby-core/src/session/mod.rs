@@ -228,6 +228,15 @@ impl VaultSession {
             VaultQuery::GetPhotoActivityDetail { activity_id } => self
                 .with_vault(|vault| vault.get_photo_activity_detail(&activity_id))
                 .map(|data| VaultQueryReply::GetPhotoActivityDetail { data }),
+            VaultQuery::GetSemesterPhotoReportsOverview { input } => self
+                .with_vault(|vault| vault.get_semester_photo_reports_overview(input))
+                .map(|data| VaultQueryReply::GetSemesterPhotoReportsOverview { data }),
+            VaultQuery::GetStudentPhotoReportPicker {
+                student_id,
+                semester_id,
+            } => self
+                .with_vault(|vault| vault.get_student_photo_report_picker(&student_id, &semester_id))
+                .map(|data| VaultQueryReply::GetStudentPhotoReportPicker { data }),
         }
     }
 
@@ -752,6 +761,31 @@ impl VaultSession {
                     )
                 })
                 .map(|data| VaultMutationReply::CopyClassroomPhotosIntoFolder { data }),
+            VaultMutation::SelectPhotoForReport { input } => self
+                .with_vault_mut(|vault| vault.select_photo_for_report(input))
+                .map(|data| VaultMutationReply::SelectPhotoForReport { data }),
+            VaultMutation::DeselectPhotoForReport {
+                student_id,
+                photo_id,
+            } => self
+                .with_vault_mut(|vault| vault.deselect_photo_for_report(&student_id, &photo_id))
+                .map(|data| VaultMutationReply::DeselectPhotoForReport { data }),
+            VaultMutation::SetPhotoReportDone {
+                student_id,
+                semester_id,
+                done,
+            } => self
+                .with_vault_mut(|vault| vault.set_photo_report_done(&student_id, &semester_id, done))
+                .map(|data| VaultMutationReply::SetPhotoReportDone { data }),
+            VaultMutation::DismissPhotoReportNotice { notice_id } => self
+                .with_vault_mut(|vault| vault.dismiss_photo_report_notice(&notice_id))
+                .map(|data| VaultMutationReply::DismissPhotoReportNotice { data }),
+            VaultMutation::DismissAllPhotoReportNotices => self
+                .with_vault_mut(|vault| vault.dismiss_all_photo_report_notices())
+                .map(|data| VaultMutationReply::DismissAllPhotoReportNotices { data }),
+            VaultMutation::ExportSemesterPhotoReports { input } => self
+                .with_vault(|vault| vault.export_semester_photo_reports(input))
+                .map(|data| VaultMutationReply::ExportSemesterPhotoReports { data }),
         }
     }
 
@@ -5044,5 +5078,378 @@ mod tests {
         assert_eq!(del_photos.len(), 1);
         assert!(del_photos[0].trashed_file);
         assert_eq!(trash.trashed_paths().len(), 2);
+    }
+
+    #[test]
+    fn session_semester_photo_reports_overview_picker_notices_and_export() {
+        use crate::vault::{
+            ActivityCategory, CreateClassInput, CreatePhotoActivityInput, CreateSemesterInput,
+            CreateStudentInput, ExportSemesterPhotoReportsInput, PhotoReportExportScope,
+            PhotoTagSource, SelectPhotoForReportInput, SelectPhotoForReportOutcome,
+            SemesterPhotoReportsOverviewInput, UpsertPhotoTagInput,
+        };
+
+        let dir = TempDir::new().expect("temp dir");
+        let vault_path = dir.path().join("PhotoReportsSessionVault");
+        let src_dir = dir.path().join("Src");
+        let export_dir = dir.path().join("ExportReports");
+        fs::create_dir_all(&src_dir).expect("mkdir src");
+
+        let trash = Arc::new(FakeTrashAdapter::default());
+        let session = VaultSession::new(
+            dir.path().join("config"),
+            dir.path().join("exports"),
+            trash,
+        );
+        session
+            .execute(VaultRequest::Session(VaultSessionCmd::CreateVault {
+                path: vault_path.to_string_lossy().into_owned(),
+            }))
+            .expect("create vault");
+
+        let cls = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateClass {
+                input: CreateClassInput {
+                    name: "K2 Bears".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("class")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateClass { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let sem = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateSemester {
+                input: CreateSemesterInput {
+                    name: "2026-27 Fall".to_string(),
+                    start_date: Some("2026-09-01".to_string()),
+                    end_date: Some("2027-01-31".to_string()),
+                },
+            }))
+            .expect("sem")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateSemester { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let mia = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateStudent {
+                input: CreateStudentInput {
+                    class_id: cls.id.clone(),
+                    full_name: "Maya Chen".to_string(),
+                    short_name: "Maya".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("maya")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateStudent { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let leo = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateStudent {
+                input: CreateStudentInput {
+                    class_id: cls.id.clone(),
+                    full_name: "Leo Park".to_string(),
+                    short_name: "Leo".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("leo")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateStudent { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let eng = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreatePhotoActivity {
+                input: CreatePhotoActivityInput {
+                    class_id: cls.id.clone(),
+                    semester_id: sem.id.clone(),
+                    name: "Story Circle".to_string(),
+                    activity_date: "2026-10-01".to_string(),
+                    category: Some(ActivityCategory::English),
+                    ..Default::default()
+                },
+            }))
+            .expect("eng")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreatePhotoActivity { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let ib = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreatePhotoActivity {
+                input: CreatePhotoActivityInput {
+                    class_id: cls.id.clone(),
+                    semester_id: sem.id.clone(),
+                    name: "Autumn Walk".to_string(),
+                    activity_date: "2026-10-04".to_string(),
+                    category: Some(ActivityCategory::Ib),
+                    ..Default::default()
+                },
+            }))
+            .expect("ib")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreatePhotoActivity { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let import_one = |act_id: &str, name: &str| {
+            let p = src_dir.join(name);
+            fs::write(&p, name.as_bytes()).expect("write src");
+            match session
+                .execute(VaultRequest::Mutate(VaultMutation::ImportClassroomPhotos {
+                    source_paths: vec![p.to_string_lossy().into_owned()],
+                    activity_id: Some(act_id.to_string()),
+                }))
+                .expect("import")
+            {
+                VaultReply::Mutate(VaultMutationReply::ImportClassroomPhotos { data }) => {
+                    data.imported.into_iter().next().unwrap()
+                }
+                other => panic!("unexpected: {other:?}"),
+            }
+        };
+
+        let e1 = import_one(&eng.id, "e1.jpg");
+        let e2 = import_one(&eng.id, "e2.jpg");
+        let e3 = import_one(&eng.id, "e3.jpg");
+        let e4 = import_one(&eng.id, "e4.jpg");
+        let i1 = import_one(&ib.id, "i1.jpg");
+        let i2 = import_one(&ib.id, "i2.jpg");
+
+        // Tag Maya in e1, e2, i1, i2 (leaving e3 untagged to verify tagged vs all counts in picker)
+        for p in [&e1, &e2, &i1, &i2] {
+            session
+                .execute(VaultRequest::Mutate(VaultMutation::UpsertPhotoTag {
+                    input: UpsertPhotoTagInput {
+                        photo_id: p.id.clone(),
+                        student_id: mia.id.clone(),
+                        source: PhotoTagSource::Manual,
+                        face_box: None,
+                    },
+                }))
+                .expect("tag maya");
+        }
+        // Tag Leo in e1 only -> gives Leo 1 English tagged photo
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::UpsertPhotoTag {
+                input: UpsertPhotoTagInput {
+                    photo_id: e1.id.clone(),
+                    student_id: leo.id.clone(),
+                    source: PhotoTagSource::Manual,
+                    face_box: None,
+                },
+            }))
+            .expect("tag leo");
+
+        // Select e1, e2, i1, i2 for Maya; select e1 only for Leo (With one photo!)
+        for p in [&e1, &e2, &i1, &i2] {
+            session
+                .execute(VaultRequest::Mutate(VaultMutation::SelectPhotoForReport {
+                    input: SelectPhotoForReportInput {
+                        student_id: mia.id.clone(),
+                        photo_id: p.id.clone(),
+                        confirm_fourth_photo: false,
+                    },
+                }))
+                .expect("select maya");
+        }
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::SelectPhotoForReport {
+                input: SelectPhotoForReportInput {
+                    student_id: leo.id.clone(),
+                    photo_id: e1.id.clone(),
+                    confirm_fourth_photo: false,
+                },
+            }))
+            .expect("select leo");
+
+        // Mark Maya Done
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::SetPhotoReportDone {
+                student_id: mia.id.clone(),
+                semester_id: sem.id.clone(),
+                done: true,
+            }))
+            .expect("maya done");
+
+        // Check Activity Detail includes report_selections
+        let eng_detail = match session
+            .execute(VaultRequest::Query(VaultQuery::GetPhotoActivityDetail {
+                activity_id: eng.id.clone(),
+            }))
+            .expect("detail")
+        {
+            VaultReply::Query(VaultQueryReply::GetPhotoActivityDetail { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(eng_detail.report_selections.len(), 3);
+
+        // Select 3rd English photo for Maya -> clears Done; 4th triggers NeedsFourthPhotoConfirmation
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::SelectPhotoForReport {
+                input: SelectPhotoForReportInput {
+                    student_id: mia.id.clone(),
+                    photo_id: e3.id.clone(),
+                    confirm_fourth_photo: false,
+                },
+            }))
+            .expect("select e3");
+        let fourth = match session
+            .execute(VaultRequest::Mutate(VaultMutation::SelectPhotoForReport {
+                input: SelectPhotoForReportInput {
+                    student_id: mia.id.clone(),
+                    photo_id: e4.id.clone(),
+                    confirm_fourth_photo: false,
+                },
+            }))
+            .expect("fourth unconfirmed")
+        {
+            VaultReply::Mutate(VaultMutationReply::SelectPhotoForReport { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(matches!(
+            fourth,
+            SelectPhotoForReportOutcome::NeedsFourthPhotoConfirmation { .. }
+        ));
+
+        // Deselect e3, mark Maya Done again
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::DeselectPhotoForReport {
+                student_id: mia.id.clone(),
+                photo_id: e3.id.clone(),
+            }))
+            .expect("deselect e3");
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::SetPhotoReportDone {
+                student_id: mia.id.clone(),
+                semester_id: sem.id.clone(),
+                done: true,
+            }))
+            .expect("maya done again");
+
+        // Overview counts, available tagged counts, selected counts, and Used activities
+        let overview = match session
+            .execute(VaultRequest::Query(VaultQuery::GetSemesterPhotoReportsOverview {
+                input: SemesterPhotoReportsOverviewInput {
+                    class_id: cls.id.clone(),
+                    preferred_semester_id: None,
+                    as_of_date: Some("2026-10-15".to_string()),
+                },
+            }))
+            .expect("overview")
+        {
+            VaultReply::Query(VaultQueryReply::GetSemesterPhotoReportsOverview { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(overview.total_students, 2);
+        assert_eq!(overview.done_count, 1);
+        assert_eq!(overview.ready_count, 1);
+        assert_eq!(overview.ready_not_done_count, 0);
+        assert_eq!(overview.not_ready_count, 1);
+        assert_eq!(overview.with_one_photo_count, 1);
+        assert_eq!(overview.used_activities.len(), 2);
+        let story_used = overview
+            .used_activities
+            .iter()
+            .find(|u| u.activity_id == eng.id)
+            .unwrap();
+        assert_eq!(story_used.student_count, 2);
+        let mia_row = overview.students.iter().find(|s| s.student.id == mia.id).unwrap();
+        assert_eq!(mia_row.tagged_counts.english, 2);
+        assert_eq!(mia_row.tagged_counts.ib, 2);
+        assert_eq!(mia_row.selected_counts.english, 2);
+        assert_eq!(mia_row.selected_counts.ib, 2);
+
+        // Picker detail for Maya
+        let picker = match session
+            .execute(VaultRequest::Query(VaultQuery::GetStudentPhotoReportPicker {
+                student_id: mia.id.clone(),
+                semester_id: sem.id.clone(),
+            }))
+            .expect("picker")
+        {
+            VaultReply::Query(VaultQueryReply::GetStudentPhotoReportPicker { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(picker.report.is_done);
+        let picker_eng = picker
+            .activities
+            .iter()
+            .find(|a| a.activity.id == eng.id)
+            .unwrap();
+        assert_eq!(picker_eng.tagged_photo_count, 2);
+        assert_eq!(picker_eng.selected_photo_count, 2);
+        assert_eq!(picker_eng.photos.len(), 4);
+
+        // Deleting an unused photo creates no notice, but deleting e1 (selected by Maya + Leo) creates a notice!
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::DeleteClassroomPhotos {
+                photo_ids: vec![e1.id.clone()],
+            }))
+            .expect("delete e1");
+        let overview_after_del = match session
+            .execute(VaultRequest::Query(VaultQuery::GetSemesterPhotoReportsOverview {
+                input: SemesterPhotoReportsOverviewInput {
+                    class_id: cls.id.clone(),
+                    preferred_semester_id: None,
+                    as_of_date: None,
+                },
+            }))
+            .expect("overview after del")
+        {
+            VaultReply::Query(VaultQueryReply::GetSemesterPhotoReportsOverview { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(overview_after_del.notices.len(), 1);
+        assert_eq!(overview_after_del.done_count, 0);
+
+        let notice_id = overview_after_del.notices[0].id.clone();
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::DismissPhotoReportNotice {
+                notice_id,
+            }))
+            .expect("dismiss notice");
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::DismissAllPhotoReportNotices))
+            .expect("dismiss all");
+
+        // Re-select e3 for Maya so Maya is Ready (e2, e3 + i1, i2), mark Done, and export via session
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::SelectPhotoForReport {
+                input: SelectPhotoForReportInput {
+                    student_id: mia.id.clone(),
+                    photo_id: e3.id.clone(),
+                    confirm_fourth_photo: false,
+                },
+            }))
+            .expect("select e3");
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::SetPhotoReportDone {
+                student_id: mia.id.clone(),
+                semester_id: sem.id.clone(),
+                done: true,
+            }))
+            .expect("done");
+
+        let exported = match session
+            .execute(VaultRequest::Mutate(VaultMutation::ExportSemesterPhotoReports {
+                input: ExportSemesterPhotoReportsInput {
+                    class_id: cls.id.clone(),
+                    semester_id: sem.id.clone(),
+                    scope: PhotoReportExportScope::Done,
+                    destination_dir: export_dir.to_string_lossy().into_owned(),
+                },
+            }))
+            .expect("export reports")
+        {
+            VaultReply::Mutate(VaultMutationReply::ExportSemesterPhotoReports { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(exported.exported_student_count, 1);
+        assert_eq!(exported.total_copied_count, 4);
+        assert!(export_dir.join("Maya Chen").join("Maya Chen Story Circle 1.jpg").is_file());
     }
 }
