@@ -10,8 +10,7 @@
   const photos = classroom.photos;
 
   let targetActivityId = $state<string>('');
-  let showNewActivityModal = $state(false);
-  let confirmDeleteOpen = $state(false);
+  let activeModal = $state<'newActivity' | 'delete' | null>(null);
 
   const selectedSet = $derived(new Set(photos.unassignedSelectedIds));
   const selectedCount = $derived(photos.unassignedSelectedIds.length);
@@ -41,14 +40,29 @@
 
   async function handleConfirmDelete() {
     const ids = [...photos.unassignedSelectedIds];
-    confirmDeleteOpen = false;
+    activeModal = null;
     await photos.deletePhotos(ids);
+  }
+
+  function handleWindowKeydown(event: KeyboardEvent) {
+    if (
+      activeModal === 'delete' &&
+      event.key === 'Escape' &&
+      !event.defaultPrevented &&
+      !photos.isMutating
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      activeModal = null;
+    }
   }
 
   async function handleDropFiles(paths: string[]) {
     await photos.importPhotos(paths, null);
   }
 </script>
+
+<svelte:window onkeydown={handleWindowKeydown} />
 
 <FileDropOverlay
   scopeLabel="Unassigned Photos"
@@ -145,7 +159,7 @@
             type="button"
             data-testid="unassigned-move-to-new-activity-button"
             disabled={photos.isMutating}
-            onclick={() => (showNewActivityModal = true)}
+            onclick={() => (activeModal = 'newActivity')}
             class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
           >
             <Plus class="h-3.5 w-3.5" aria-hidden="true" />
@@ -157,7 +171,7 @@
           type="button"
           data-testid="unassigned-delete-selected-button"
           disabled={photos.isMutating}
-          onclick={() => (confirmDeleteOpen = true)}
+          onclick={() => (activeModal = 'delete')}
           class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-2.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-60"
         >
           <Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
@@ -214,17 +228,17 @@
   </div>
 </div>
 
-{#if showNewActivityModal && classroom.activeClass && photos.activeSemester}
+{#if activeModal === 'newActivity' && classroom.activeClass && photos.activeSemester}
   <PhotoActivityFormModal
     mode="create"
     classId={classroom.activeClass.id}
     semesterId={photos.activeSemester.id}
     onCreated={handleCreatedActivityAndMove}
-    onClose={() => (showNewActivityModal = false)}
+    onClose={() => (activeModal = null)}
   />
 {/if}
 
-{#if confirmDeleteOpen}
+{#if activeModal === 'delete'}
   <div
     class="lv-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]"
   >
@@ -246,7 +260,7 @@
       <div class="mt-4 flex items-center justify-end gap-2">
         <button
           type="button"
-          onclick={() => (confirmDeleteOpen = false)}
+          onclick={() => (activeModal = null)}
           class="rounded-xl px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100"
         >
           Cancel

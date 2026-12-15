@@ -100,6 +100,9 @@
   });
 
   function handleWindowKeydown(event: KeyboardEvent) {
+    if (event.defaultPrevented || classroom.semesterReports.pendingFourthPhoto) {
+      return;
+    }
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();

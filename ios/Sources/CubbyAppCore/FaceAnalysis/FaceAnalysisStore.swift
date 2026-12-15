@@ -68,7 +68,10 @@ public final class FaceAnalysisStore {
         startPowerThermalObservation()
     }
 
+    private var clientGeneration: UInt64 = 0
+
     public func attachClient(_ newClient: CubbyClient) {
+        clientGeneration &+= 1
         self.client = newClient
         statesByActivityId.removeAll()
         lastReconcileResult = nil
@@ -123,14 +126,18 @@ public final class FaceAnalysisStore {
     /// without starting CoreML inference.
     @discardableResult
     public func loadEvaluation(activityId: String) async -> MobileActivityFaceEvaluation? {
+        let generation = clientGeneration
+        let activeClient = client
         do {
-            let eval = try await client.activityFaceEvaluation(
+            let eval = try await activeClient.activityFaceEvaluation(
                 activityId: activityId,
                 activeModelId: activeModelId
             )
+            guard generation == clientGeneration else { return nil }
             applyLoadedEvaluation(eval, for: activityId)
             return eval
         } catch {
+            guard generation == clientGeneration else { return nil }
             CubbyLog.ui.error(
                 "Failed loading face evaluation activityId=\(activityId, privacy: .public): \(error.localizedDescription, privacy: .public)"
             )
@@ -145,7 +152,9 @@ public final class FaceAnalysisStore {
     /// off-`MainActor` analysis ONLY when `isAnalysisEligible == true`, unanalysed photos exist,
     /// and the job is not explicitly paused.
     public func onActivityOpened(activityId: String) async {
+        let generation = clientGeneration
         guard let eval = await loadEvaluation(activityId: activityId) else { return }
+        guard generation == clientGeneration else { return }
         guard eval.isAnalysisEligible else { return }
         guard eval.jobProgress.pendingPhotos > 0 else { return }
         if eval.jobProgress.job?.status == .paused {
@@ -157,7 +166,9 @@ public final class FaceAnalysisStore {
     /// Invoked automatically after local photo import into an Activity (never for Unassigned `nil`).
     public func onPhotosImported(activityId: String?) async {
         guard let activityId, !activityId.isEmpty else { return }
+        let generation = clientGeneration
         guard let eval = await loadEvaluation(activityId: activityId) else { return }
+        guard generation == clientGeneration else { return }
         guard eval.isAnalysisEligible else { return }
         if eval.jobProgress.job?.status == .paused {
             return
@@ -319,12 +330,16 @@ public final class FaceAnalysisStore {
     /// already-opened activity evaluations so purged students vanish immediately.
     @discardableResult
     public func reconcileAfterSync() async -> MobileFaceCacheReconcileResult? {
+        let generation = clientGeneration
+        let activeClient = client
         do {
-            let result = try await client.reconcileFaceCache(activeModelId: activeModelId)
+            let result = try await activeClient.reconcileFaceCache(activeModelId: activeModelId)
+            guard generation == clientGeneration else { return nil }
             lastReconcileResult = result
             await refreshLoadedEvaluations()
             return result
         } catch {
+            guard generation == clientGeneration else { return nil }
             CubbyLog.sync.warning(
                 "FaceCache post-sync reconcile skipped/failed: \(error.localizedDescription, privacy: .public)"
             )
@@ -338,16 +353,22 @@ public final class FaceAnalysisStore {
         activityId: String,
         userOverrideAutoPause: Bool
     ) async {
+        let generation = clientGeneration
+        let activeClient = client
         await runner.startOrResume(
             activityId: activityId,
-            client: client,
+            client: activeClient,
             userOverrideAutoPause: userOverrideAutoPause
         ) { [weak self] update in
-            await self?.applyBackgroundUpdate(update)
+            await self?.applyBackgroundUpdate(update, expectedGeneration: generation)
         }
     }
 
-    private func applyBackgroundUpdate(_ update: BackgroundFaceAnalysisUpdate) {
+    private func applyBackgroundUpdate(
+        _ update: BackgroundFaceAnalysisUpdate,
+        expectedGeneration: UInt64
+    ) {
+        guard expectedGeneration == clientGeneration else { return }
         var current = statesByActivityId[update.activityId] ?? ActivityFaceAnalysisState()
         current.phase = update.phase
         if let eval = update.evaluation {

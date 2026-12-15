@@ -74,9 +74,7 @@
     }
     formError = null;
     const updated = await classroom.photos.setCoverFromPicker(activity.id);
-    if (updated) {
-      activity = updated;
-    } else if (classroom.photos.errorMessage) {
+    if (!updated && classroom.photos.errorMessage) {
       formError = classroom.photos.errorMessage;
       classroom.photos.clearError();
     }
@@ -88,9 +86,7 @@
     }
     formError = null;
     const updated = await classroom.photos.clearCover(activity.id);
-    if (updated) {
-      activity = updated;
-    } else if (classroom.photos.errorMessage) {
+    if (!updated && classroom.photos.errorMessage) {
       formError = classroom.photos.errorMessage;
       classroom.photos.clearError();
     }

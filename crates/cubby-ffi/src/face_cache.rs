@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use cubby_core::face_inference::COREML_FACE_MODEL_ID;
 use cubby_core::face_matcher::{
-    bbox_iou, GalleryAdmission, IOU_MATCH, MIN_REF_SCORE, MIN_REF_SHARPNESS,
+    bbox_iou, GalleryAdmission, IOU_MATCH, MIN_REF_SCORE, MIN_REF_SHARPNESS, MIN_REF_WIDTH,
 };
 use cubby_core::vault::sync::{
     validate_classroom_photo_relative_path, verify_ancestors_no_symlinks, ClassroomMediaKind,
@@ -220,6 +220,7 @@ pub struct MobileActivityAnalysisPlan {
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct MobileDetectedFaceInput {
     pub face_box: MobileNormalizedFaceBox,
+    pub pixel_width: f32,
     pub score: f32,
     pub sharpness: f32,
     pub frontal: bool,
@@ -479,13 +480,20 @@ pub fn prepare_activity_face_analysis(
                     }
                 } else if let Some(ref photo_id) = fref.photo_id {
                     if let Ok(photo) = vault.get_classroom_photo(photo_id) {
-                        if !cache.has_cached_photo_reference_face(
-                            &photo.id,
-                            &photo.content_sha256,
-                            fref.face_box,
-                            Some(active_model_id),
-                        )? && seen_ref_photo_ids.insert(photo.id.clone())
+                        if let Some(matching_face_id) =
+                            cache.find_best_cached_photo_reference_face_id(
+                                &photo.id,
+                                &photo.content_sha256,
+                                fref.face_box,
+                                Some(active_model_id),
+                            )?
                         {
+                            cache.attach_photo_reference_link(
+                                &matching_face_id,
+                                &fref.student_id,
+                                &fref.id,
+                            )?;
+                        } else if seen_ref_photo_ids.insert(photo.id.clone()) {
                             if let Some(local_file_path) = resolve_inference_media_path(
                                 vault,
                                 &photo.relative_path,
@@ -569,6 +577,7 @@ pub fn record_photo_face_analysis(
         .into_iter()
         .map(|f| DetectedFaceObservation {
             face_box: f.face_box.into(),
+            pixel_width: f.pixel_width,
             score: f.score,
             sharpness: f.sharpness,
             frontal: f.frontal,
@@ -700,6 +709,8 @@ pub fn accept_face_suggestion(
 
                 if let Some(face) = matched {
                     let passes_quality = face.frontal
+                        && face.pixel_width.is_finite()
+                        && face.pixel_width >= MIN_REF_WIDTH
                         && face.score.is_finite()
                         && face.score >= MIN_REF_SCORE
                         && face.sharpness.is_finite()
@@ -740,7 +751,7 @@ pub fn accept_face_suggestion(
                 let mut cache = cache_arc.lock().map_err(|_| CubbyFfiError::Internal {
                     message: "FaceCache mutex poisoned".to_string(),
                 })?;
-                cache.link_photo_reference(&matched_face_id, &input.student_id, &new_ref.id)?;
+                cache.attach_photo_reference_link(&matched_face_id, &input.student_id, &new_ref.id)?;
                 let reset = cache.on_photo_reference_added(
                     vault,
                     &input.student_id,
@@ -1108,6 +1119,7 @@ mod tests {
                 vec![
                     MobileDetectedFaceInput {
                         face_box: face_box_1,
+                        pixel_width: 140.0,
                         score: 0.95,
                         sharpness: 85.0,
                         frontal: true,
@@ -1120,6 +1132,7 @@ mod tests {
                             w: 0.2,
                             h: 0.2,
                         },
+                        pixel_width: 120.0,
                         score: 0.90,
                         sharpness: 70.0,
                         frontal: true,
@@ -1147,6 +1160,7 @@ mod tests {
                 model_id.clone(),
                 vec![MobileDetectedFaceInput {
                     face_box: face_box_2,
+                    pixel_width: 130.0,
                     score: 0.92,
                     sharpness: 60.0,
                     frontal: true,
@@ -1416,6 +1430,7 @@ mod tests {
                 model_id.clone(),
                 vec![MobileDetectedFaceInput {
                     face_box: box_1,
+                    pixel_width: 140.0,
                     score: 0.96,
                     sharpness: 90.0,
                     frontal: true,
@@ -1449,6 +1464,7 @@ mod tests {
                 model_id.clone(),
                 vec![MobileDetectedFaceInput {
                     face_box: box_1,
+                    pixel_width: 130.0,
                     score: 0.91,
                     sharpness: 75.0,
                     frontal: true,
@@ -1519,6 +1535,124 @@ mod tests {
         assert_eq!(
             eval.job_progress.job.map(|j| j.status),
             Some(MobileLocalFaceJobStatus::Pending)
+        );
+    }
+
+    #[tokio::test]
+    async fn accept_face_suggestion_rejects_narrow_face_below_min_ref_width() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("Vault");
+        let outside_cache = dir.path().join("LocalCache").join("face-cache.sqlite");
+
+        let (maya_id, maya_ref_id, p1_id) = {
+            let mut vault = Vault::create(&vault_root).expect("create vault");
+            let cls = vault
+                .create_class(CreateClassInput {
+                    name: "K1 Owls".to_string(),
+                    ..Default::default()
+                })
+                .expect("class");
+            let sem = vault
+                .create_semester(CreateSemesterInput {
+                    name: "2026-27 Fall".to_string(),
+                    ..Default::default()
+                })
+                .expect("semester");
+            let maya = vault
+                .create_student(CreateStudentInput {
+                    class_id: cls.id.clone(),
+                    full_name: "Maya Chen".to_string(),
+                    short_name: "Maya".to_string(),
+                    ..Default::default()
+                })
+                .expect("maya");
+            vault
+                .set_student_face_consent(&maya.id, true)
+                .expect("consent");
+            let maya_ref = vault
+                .add_enrolment_face_reference_from_bytes(
+                    &maya.id,
+                    "maya.jpg",
+                    b"maya-portrait",
+                    NormalizedFaceBox {
+                        x: 0.2,
+                        y: 0.2,
+                        w: 0.4,
+                        h: 0.4,
+                    },
+                )
+                .expect("maya ref");
+            let act = vault
+                .create_photo_activity(CreatePhotoActivityInput {
+                    class_id: cls.id.clone(),
+                    semester_id: sem.id.clone(),
+                    name: "Music Circle".to_string(),
+                    activity_date: "2026-10-20".to_string(),
+                    ..Default::default()
+                })
+                .expect("activity");
+            let p1 = vault
+                .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                    filename: "narrow.jpg".to_string(),
+                    bytes: b"narrow-photo".to_vec(),
+                    activity_id: Some(act.id.clone()),
+                    captured_at: None,
+                })
+                .expect("p1");
+            (maya.id, maya_ref.id, p1.id)
+        };
+
+        let engine = CubbyMobileEngine::open_existing(vault_root.to_string_lossy().into_owned())
+            .expect("open engine");
+        engine
+            .configure_face_cache(outside_cache.to_string_lossy().into_owned())
+            .await
+            .expect("configure cache");
+
+        let model_id = COREML_FACE_MODEL_ID.to_string();
+        let maya_emb = unit_vec(0, None);
+        let distinct_maya_emb = unit_vec(0, Some((2, 0.55)));
+        let _ = engine
+            .store_face_enrolment_embedding(maya_ref_id, model_id.clone(), maya_emb)
+            .await
+            .expect("maya emb");
+
+        let narrow_box = MobileNormalizedFaceBox {
+            x: 0.7,
+            y: 0.1,
+            w: 0.08,
+            h: 0.1,
+        };
+        let _ = engine
+            .record_photo_face_analysis(
+                p1_id.clone(),
+                model_id,
+                vec![MobileDetectedFaceInput {
+                    face_box: narrow_box,
+                    pixel_width: 60.0, // < MIN_REF_WIDTH (80.0)
+                    score: 0.96,
+                    sharpness: 95.0,
+                    frontal: true,
+                    embedding: distinct_maya_emb,
+                }],
+            )
+            .await
+            .expect("record narrow face");
+
+        let accepted = engine
+            .accept_face_suggestion(MobileAcceptFaceTagInput {
+                photo_id: p1_id,
+                student_id: maya_id,
+                face_id: None,
+                face_box: narrow_box,
+                source: MobileAcceptFaceTagSource::FaceChip,
+                reject_student_ids: vec![],
+            })
+            .await
+            .expect("accept suggestion");
+        assert!(
+            accepted.appended_reference_id.is_none(),
+            "narrow face (< 80px wide) must NOT be auto-appended into Reference Gallery on iOS"
         );
     }
 }

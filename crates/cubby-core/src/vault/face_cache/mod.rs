@@ -412,6 +412,18 @@ fn run_face_cache_migrations(conn: &mut Connection) -> Result<(), VaultError> {
         )?;
         tx.commit()?;
     }
+    if current_version < 2 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(
+            "ALTER TABLE cached_photo_faces ADD COLUMN pixel_width REAL NOT NULL DEFAULT 0.0;",
+        )?;
+        let now = Utc::now().to_rfc3339();
+        tx.execute(
+            "INSERT INTO face_cache_migrations (version, applied_at) VALUES (2, ?1)",
+            params![now],
+        )?;
+        tx.commit()?;
+    }
     Ok(())
 }
 

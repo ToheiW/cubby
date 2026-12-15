@@ -497,34 +497,51 @@ public final class ClassPhotosStore {
         isImporting = true
         defer { isImporting = false }
 
-        let stageDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("cubby-photo-import-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
-        defer {
+        let (stageDir, inputs) = try await CubbyBlockingExecutor.run {
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("cubby-photo-import-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+            do {
+                var stagedInputs: [ImportMobileClassroomPhotoInput] = []
+                stagedInputs.reserveCapacity(payloads.count)
+
+                for (idx, payload) in payloads.enumerated() {
+                    let safeName = Self.sanitizedStagingFilename(payload.filename, index: idx)
+                    let itemDir = dir.appendingPathComponent("item-\(idx)", isDirectory: true)
+                    try FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
+                    let destURL = itemDir.appendingPathComponent(safeName)
+                    try payload.data.write(to: destURL, options: .atomic)
+                    stagedInputs.append(
+                        ImportMobileClassroomPhotoInput(
+                            sourcePath: destURL.path,
+                            capturedAt: payload.capturedAt
+                        )
+                    )
+                }
+                return (dir, stagedInputs)
+            } catch {
+                try? FileManager.default.removeItem(at: dir)
+                throw error
+            }
+        }
+
+        let imported: [MobileClassroomPhoto]
+        do {
+            imported = try await client.importClassroomPhotos(
+                activityId: activityId,
+                files: inputs
+            )
+        } catch {
+            try? await CubbyBlockingExecutor.run {
+                try? FileManager.default.removeItem(at: stageDir)
+            }
+            throw error
+        }
+        try? await CubbyBlockingExecutor.run {
             try? FileManager.default.removeItem(at: stageDir)
         }
 
-        var inputs: [ImportMobileClassroomPhotoInput] = []
-        inputs.reserveCapacity(payloads.count)
-
-        for (idx, payload) in payloads.enumerated() {
-            let safeName = sanitizedStagingFilename(payload.filename, index: idx)
-            let itemDir = stageDir.appendingPathComponent("item-\(idx)", isDirectory: true)
-            try FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
-            let destURL = itemDir.appendingPathComponent(safeName)
-            try payload.data.write(to: destURL, options: .atomic)
-            inputs.append(
-                ImportMobileClassroomPhotoInput(
-                    sourcePath: destURL.path,
-                    capturedAt: payload.capturedAt
-                )
-            )
-        }
-
-        let imported = try await client.importClassroomPhotos(
-            activityId: activityId,
-            files: inputs
-        )
         await refresh()
         if !imported.isEmpty {
             onPhotosImported?(activityId, imported)
@@ -637,7 +654,7 @@ public final class ClassPhotosStore {
 
     // MARK: - Private Helpers
 
-    private func sanitizedStagingFilename(_ raw: String, index: Int) -> String {
+    private nonisolated static func sanitizedStagingFilename(_ raw: String, index: Int) -> String {
         let leaf = (raw as NSString).lastPathComponent
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "/", with: "_")

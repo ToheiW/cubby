@@ -34,12 +34,14 @@ export interface PendingFourthPhotoConfirmation {
   activityId: string;
   activityName: string;
   currentCount: number;
+  vaultGeneration: number;
 }
 
 export interface QuickUndoDoneState {
   studentId: string;
   studentName: string;
   semesterId: string;
+  vaultGeneration: number;
 }
 
 export function matchesReportStatusFilter(
@@ -194,16 +196,25 @@ export class SemesterPhotoReportsStore {
     }
   }
 
-  private async runMutation<T>(fn: () => Promise<T>): Promise<T | null> {
+  private async runMutation<T>(fn: (generation: number) => Promise<T>): Promise<T | null> {
+    const generation = this.deps.getVaultGeneration();
     this.errorMessage = null;
     this.mutatingCount += 1;
     try {
-      return await fn();
+      const result = await fn(generation);
+      if (generation !== this.deps.getVaultGeneration()) {
+        return null;
+      }
+      return result;
     } catch (err) {
-      this.errorMessage = formatError(err);
+      if (generation === this.deps.getVaultGeneration()) {
+        this.errorMessage = formatError(err);
+      }
       return null;
     } finally {
-      this.mutatingCount = Math.max(0, this.mutatingCount - 1);
+      if (generation === this.deps.getVaultGeneration()) {
+        this.mutatingCount = Math.max(0, this.mutatingCount - 1);
+      }
     }
   }
 
@@ -228,6 +239,8 @@ export class SemesterPhotoReportsStore {
     this.stepperStudentIds = [];
     this.quickUndoDone = null;
     this.pendingFourthPhoto = null;
+    this.inFlightPhotoIds = new Set();
+    this.isTogglingDone = false;
     this.exportModalOpen = false;
     this.exportResult = null;
     this.isExporting = false;
@@ -455,6 +468,14 @@ export class SemesterPhotoReportsStore {
     }
   }
 
+  private static photoToggleKey(studentId: string, photoId: string): string {
+    return `${studentId}:${photoId}`;
+  }
+
+  isPhotoToggleInFlight(studentId: string, photoId: string): boolean {
+    return this.inFlightPhotoIds.has(SemesterPhotoReportsStore.photoToggleKey(studentId, photoId));
+  }
+
   async selectPhoto(
     studentId: string,
     photoId: string,
@@ -464,7 +485,7 @@ export class SemesterPhotoReportsStore {
       activityName?: string;
     }
   ): Promise<boolean> {
-    const res = await this.runMutation(async () => {
+    const res = await this.runMutation(async (generation) => {
       const outcome = await this.deps.vault.mutate({
         op: 'selectPhotoForReport',
         input: {
@@ -473,6 +494,9 @@ export class SemesterPhotoReportsStore {
           confirmFourthPhoto: options?.confirmFourthPhoto ?? false,
         },
       });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return false;
+      }
       if (outcome.outcome === 'needsFourthPhotoConfirmation') {
         const activityGroup = outcome.report.activities.find(
           (g) => g.activityId === outcome.activityId
@@ -488,6 +512,7 @@ export class SemesterPhotoReportsStore {
           activityId: outcome.activityId,
           activityName: options?.activityName ?? activityGroup?.activityName ?? 'this activity',
           currentCount: outcome.currentCount,
+          vaultGeneration: generation,
         };
         return false;
       }
@@ -495,6 +520,9 @@ export class SemesterPhotoReportsStore {
       if (outcome.outcome === 'selected') {
         this.quickUndoDone = null;
         await this.refreshAfterReportMutation();
+        if (generation !== this.deps.getVaultGeneration()) {
+          return false;
+        }
         if (outcome.clearedDone) {
           this.deps.notifyToast('Done sign-off cleared because selections changed.');
         }
@@ -505,15 +533,21 @@ export class SemesterPhotoReportsStore {
   }
 
   async deselectPhoto(studentId: string, photoId: string): Promise<boolean> {
-    const res = await this.runMutation(async () => {
+    const res = await this.runMutation(async (generation) => {
       const result = await this.deps.vault.mutate({
         op: 'deselectPhotoForReport',
         studentId,
         photoId,
       });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return false;
+      }
       if (result.removed) {
         this.quickUndoDone = null;
         await this.refreshAfterReportMutation();
+        if (generation !== this.deps.getVaultGeneration()) {
+          return false;
+        }
         if (result.clearedDone) {
           this.deps.notifyToast('Done sign-off cleared because selections changed.');
         }
@@ -529,11 +563,13 @@ export class SemesterPhotoReportsStore {
     isCurrentlySelected: boolean,
     options?: { studentName?: string; activityName?: string }
   ): Promise<boolean> {
-    if (this.inFlightPhotoIds.has(photoId)) {
+    const key = SemesterPhotoReportsStore.photoToggleKey(studentId, photoId);
+    if (this.inFlightPhotoIds.has(key)) {
       return false;
     }
+    const generation = this.deps.getVaultGeneration();
     const next = new Set(this.inFlightPhotoIds);
-    next.add(photoId);
+    next.add(key);
     this.inFlightPhotoIds = next;
     try {
       if (isCurrentlySelected) {
@@ -541,9 +577,11 @@ export class SemesterPhotoReportsStore {
       }
       return await this.selectPhoto(studentId, photoId, options);
     } finally {
-      const cleaned = new Set(this.inFlightPhotoIds);
-      cleaned.delete(photoId);
-      this.inFlightPhotoIds = cleaned;
+      if (generation === this.deps.getVaultGeneration()) {
+        const cleaned = new Set(this.inFlightPhotoIds);
+        cleaned.delete(key);
+        this.inFlightPhotoIds = cleaned;
+      }
     }
   }
 
@@ -553,6 +591,9 @@ export class SemesterPhotoReportsStore {
       return false;
     }
     this.pendingFourthPhoto = null;
+    if (pending.vaultGeneration !== this.deps.getVaultGeneration()) {
+      return false;
+    }
     return await this.selectPhoto(pending.studentId, pending.photoId, {
       confirmFourthPhoto: true,
       studentName: pending.studentName,
@@ -570,16 +611,23 @@ export class SemesterPhotoReportsStore {
     done: boolean,
     studentName?: string
   ): Promise<boolean> {
+    const generation = this.deps.getVaultGeneration();
     this.isTogglingDone = true;
     try {
-      const res = await this.runMutation(async () => {
+      const res = await this.runMutation(async (mutGen) => {
         await this.deps.vault.mutate({
           op: 'setPhotoReportDone',
           studentId,
           semesterId,
           done,
         });
+        if (mutGen !== this.deps.getVaultGeneration()) {
+          return false;
+        }
         await this.refreshAfterReportMutation();
+        if (mutGen !== this.deps.getVaultGeneration()) {
+          return false;
+        }
         if (done) {
           const displayName =
             studentName ??
@@ -589,6 +637,7 @@ export class SemesterPhotoReportsStore {
             studentId,
             studentName: displayName,
             semesterId,
+            vaultGeneration: mutGen,
           };
         } else if (this.quickUndoDone?.studentId === studentId) {
           this.quickUndoDone = null;
@@ -597,7 +646,9 @@ export class SemesterPhotoReportsStore {
       });
       return res === true;
     } finally {
-      this.isTogglingDone = false;
+      if (generation === this.deps.getVaultGeneration()) {
+        this.isTogglingDone = false;
+      }
     }
   }
 
@@ -607,6 +658,9 @@ export class SemesterPhotoReportsStore {
       return false;
     }
     this.quickUndoDone = null;
+    if (undo.vaultGeneration !== this.deps.getVaultGeneration()) {
+      return false;
+    }
     return await this.setReportDone(undo.studentId, undo.semesterId, false, undo.studentName);
   }
 
@@ -650,30 +704,35 @@ export class SemesterPhotoReportsStore {
   }
 
   async chooseFolderAndExport(): Promise<ExportSemesterPhotoReportsResult | null> {
+    const generation = this.deps.getVaultGeneration();
     const classId = this.deps.getActiveClassId();
     const semesterId = this.activeSemester?.id;
+    const scope = this.exportScope;
     if (!classId || !semesterId) {
       return null;
     }
     const destinationDir = await this.deps.shell.pickFolder({
       title: 'Export Semester Photo Reports',
     });
-    if (!destinationDir) {
+    if (!destinationDir || generation !== this.deps.getVaultGeneration()) {
       return null;
     }
 
     this.isExporting = true;
     try {
-      const result = await this.runMutation(async () => {
+      const result = await this.runMutation(async (mutGen) => {
         const exported = await this.deps.vault.mutate({
           op: 'exportSemesterPhotoReports',
           input: {
             classId,
             semesterId,
-            scope: this.exportScope,
+            scope,
             destinationDir,
           },
         });
+        if (mutGen !== this.deps.getVaultGeneration()) {
+          return exported;
+        }
         this.exportResult = exported;
         const warnSuffix =
           exported.totalMissingCount > 0 ? ` (${exported.totalMissingCount} missing)` : '';
@@ -684,7 +743,9 @@ export class SemesterPhotoReportsStore {
       });
       return result;
     } finally {
-      this.isExporting = false;
+      if (generation === this.deps.getVaultGeneration()) {
+        this.isExporting = false;
+      }
     }
   }
 

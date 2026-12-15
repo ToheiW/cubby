@@ -124,7 +124,12 @@ public struct CubbyRootView: View {
                 .tint(CubbyTheme.emerald)
             }
         }
-        .sheet(item: $environment.pendingIncomingPhotoBatch) { batch in
+        .sheet(
+            item: $environment.pendingIncomingPhotoBatch,
+            onDismiss: {
+                environment.cleanupOrphanedIncomingPhotoBatchIfNeeded()
+            }
+        ) { batch in
             IncomingPhotoRoutingSheet(environment: environment, batch: batch)
         }
         .onOpenURL { url in

@@ -19,9 +19,9 @@ use crate::face_inference::{
     FaceInferenceError, FaceInferencePort, InferredFace, COREML_FACE_MODEL_ID,
 };
 use crate::face_matcher::{
-    bbox_iou, enrolment_gate_failure, evaluate_gallery_admission, find_best_iou_match,
+    enrolment_gate_failure, evaluate_gallery_admission, find_best_iou_match,
     select_enrolment_face, EnrolmentRejectionReason, FaceBox, GalleryAdmission, GALLERY_CAP,
-    IOU_MATCH, MIN_REF_SCORE, MIN_REF_SHARPNESS, MIN_REF_WIDTH,
+    MIN_REF_SCORE, MIN_REF_SHARPNESS, MIN_REF_WIDTH,
 };
 use crate::vault::{
     ActivityFaceEvaluation, ActivityFaceJobProgress, AddFaceRejectionInput,
@@ -443,7 +443,11 @@ pub fn accept_face_match(
         if let Some(matched) = find_best_iou_match(input.face_box.to_face_box(), &candidate_boxes) {
             let face = &cached_faces[matched.detected_index];
             let passes_photo_ref_quality = face.frontal
+                && face.pixel_width.is_finite()
+                && face.pixel_width >= MIN_REF_WIDTH
+                && face.score.is_finite()
                 && face.score >= MIN_REF_SCORE
+                && face.sharpness.is_finite()
                 && face.sharpness >= MIN_REF_SHARPNESS;
 
             if passes_photo_ref_quality {
@@ -620,14 +624,13 @@ pub fn hydrate_activity_reference_embeddings(
             let Ok(photo) = vault.get_classroom_photo(photo_id) else {
                 continue;
             };
-            let cached_faces = cache.list_cached_photo_faces(photo_id)?;
-            let target_box = fref.face_box.to_face_box();
-            let already_cached = cached_faces.iter().any(|face| {
-                face.content_sha256 == photo.content_sha256
-                    && face.model_id == model_id
-                    && bbox_iou(face.face_box.to_face_box(), target_box) >= IOU_MATCH
-            });
-            if already_cached {
+            if let Some(matching_face_id) = cache.find_best_cached_photo_reference_face_id(
+                photo_id,
+                &photo.content_sha256,
+                fref.face_box,
+                Some(model_id),
+            )? {
+                cache.attach_photo_reference_link(&matching_face_id, &fref.student_id, &fref.id)?;
                 continue;
             }
             let Some(photo_path) = vault.resolve_classroom_photo_path(photo_id)? else {
@@ -1371,7 +1374,7 @@ fn hydrate_references_unlocked(
         let Some(cache_arc) = vault.face_cache() else {
             return Ok(());
         };
-        let cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
+        let mut cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
         let refs = vault.list_face_references_for_activity_roster(activity_id)?;
         let mut out = Vec::new();
         let mut seen_photos = HashSet::new();
@@ -1397,20 +1400,23 @@ fn hydrate_references_unlocked(
                 let Ok(photo) = vault.get_classroom_photo(photo_id) else {
                     continue;
                 };
-                let target_box = fref.face_box.to_face_box();
-                let cached = cache.list_cached_photo_faces(photo_id)?.iter().any(|face| {
-                    face.content_sha256 == photo.content_sha256
-                        && face.model_id == model_id
-                        && bbox_iou(face.face_box.to_face_box(), target_box) >= IOU_MATCH
-                });
-                if !cached {
-                    if let Some(path) = vault.resolve_classroom_photo_path(photo_id)? {
-                        seen_photos.insert(photo_id.clone());
-                        out.push(PendingRefTask::Photo {
-                            photo_id: photo_id.clone(),
-                            path,
-                        });
-                    }
+                if let Some(matching_face_id) = cache.find_best_cached_photo_reference_face_id(
+                    photo_id,
+                    &photo.content_sha256,
+                    fref.face_box,
+                    Some(model_id),
+                )? {
+                    cache.attach_photo_reference_link(
+                        &matching_face_id,
+                        &fref.student_id,
+                        &fref.id,
+                    )?;
+                } else if let Some(path) = vault.resolve_classroom_photo_path(photo_id)? {
+                    seen_photos.insert(photo_id.clone());
+                    out.push(PendingRefTask::Photo {
+                        photo_id: photo_id.clone(),
+                        path,
+                    });
                 }
             }
         }
@@ -2503,5 +2509,287 @@ mod tests {
         }
 
         coordinator.stop_all();
+    }
+
+    #[test]
+    fn hydrate_photo_backed_reference_attaches_link_on_already_cached_face_preventing_repeated_post_sync_resets() {
+        let mut fx = setup_fixture();
+        fx.vault
+            .set_student_face_consent(&fx.maya_id, true)
+            .expect("consent maya");
+
+        let enrol_src = write_fixture_image(&fx.src_dir, "maya_enrol.jpg", b"maya-enrol-img");
+        fx.inference.set_enrolment_result(
+            &enrol_src,
+            Ok(EnrolmentInferenceResult {
+                model_id: COREML_FACE_MODEL_ID.to_string(),
+                image_width: 400,
+                image_height: 400,
+                faces: vec![make_face(
+                    0.2,
+                    0.2,
+                    0.4,
+                    0.4,
+                    160.0,
+                    0.96,
+                    90.0,
+                    true,
+                    basis_embedding(0),
+                )],
+            }),
+        );
+        {
+            let mut cache = fx.cache.lock().unwrap();
+            commit_enrolment_face_reference(
+                &mut fx.vault,
+                &mut cache,
+                fx.inference.as_ref(),
+                CommitEnrolmentFaceReferenceInput {
+                    student_id: fx.maya_id.clone(),
+                    source_path: enrol_src.to_string_lossy().into_owned(),
+                    face_index: None,
+                },
+            )
+            .expect("commit enrolment");
+        }
+
+        // Import Photo P and run analysis on Device A so Maya's face is cached with reference_id = NULL.
+        let p_src = write_fixture_image(&fx.src_dir, "group_p.jpg", b"group-photo-p");
+        let photo = fx
+            .vault
+            .import_classroom_photo_from_file(ImportClassroomPhotoInput {
+                source_path: p_src,
+                activity_id: Some(fx.activity_id.clone()),
+                captured_at: None,
+            })
+            .expect("import photo");
+        let photo_path = fx
+            .vault
+            .resolve_classroom_photo_path(&photo.id)
+            .unwrap()
+            .unwrap();
+        let face_box = NormalizedFaceBox {
+            x: 0.15,
+            y: 0.2,
+            w: 0.25,
+            h: 0.25,
+        };
+        fx.inference.set_photo_result(
+            &photo_path,
+            Ok(PhotoInferenceResult {
+                model_id: COREML_FACE_MODEL_ID.to_string(),
+                image_width: 800,
+                image_height: 600,
+                faces: vec![make_face(
+                    face_box.x,
+                    face_box.y,
+                    face_box.w,
+                    face_box.h,
+                    140.0,
+                    0.95,
+                    85.0,
+                    true,
+                    basis_embedding(0),
+                )],
+            }),
+        );
+
+        {
+            let mut cache = fx.cache.lock().unwrap();
+            loop {
+                let outcome = step_activity_face_analysis(
+                    &mut fx.vault,
+                    &mut cache,
+                    fx.inference.as_ref(),
+                    &fx.activity_id,
+                )
+                .expect("step 1");
+                if matches!(outcome, ActivityAnalysisStepOutcome::Completed { .. }) {
+                    break;
+                }
+            }
+        }
+
+        // Simulate a photo-backed face_references row arriving via sync from Device B.
+        let synced_ref = fx
+            .vault
+            .add_photo_face_reference(AddPhotoFaceReferenceInput {
+                student_id: fx.maya_id.clone(),
+                photo_id: photo.id.clone(),
+                face_box,
+            })
+            .expect("add synced photo reference");
+
+        {
+            let mut cache = fx.cache.lock().unwrap();
+            assert!(
+                !cache.has_photo_reference_link(&synced_ref.id).expect("check link before"),
+                "precondition: newly synced photo reference is not yet linked in local FaceCache"
+            );
+
+            // First post-sync reconcile resets the activity because the new reference isn't linked yet.
+            let _ = cache.reconcile_post_sync(&fx.vault).expect("first reconcile");
+            assert_eq!(
+                cache
+                    .get_local_face_job(&fx.activity_id)
+                    .expect("job after first reconcile")
+                    .map(|j| j.status),
+                Some(LocalFaceJobStatus::Pending),
+                "first reconcile should reset job to Pending for unlinked synced photo reference"
+            );
+
+            // Hydrate reference embeddings while the photo face is already cached locally.
+            let _ = hydrate_activity_reference_embeddings(
+                &mut fx.vault,
+                &mut cache,
+                fx.inference.as_ref(),
+                &fx.activity_id,
+                COREML_FACE_MODEL_ID,
+            )
+            .expect("hydrate");
+
+            assert!(
+                cache.has_photo_reference_link(&synced_ref.id).expect("check link after"),
+                "hydration must attach photo reference link to already-cached matching face"
+            );
+
+            // Re-run analysis to completion, then verify a subsequent post-sync reconcile does NOT reset again.
+            loop {
+                let outcome = step_activity_face_analysis(
+                    &mut fx.vault,
+                    &mut cache,
+                    fx.inference.as_ref(),
+                    &fx.activity_id,
+                )
+                .expect("step 2");
+                if matches!(outcome, ActivityAnalysisStepOutcome::Completed { .. }) {
+                    break;
+                }
+            }
+
+            let _ = cache.reconcile_post_sync(&fx.vault).expect("second reconcile");
+            assert_eq!(
+                cache
+                    .get_local_face_job(&fx.activity_id)
+                    .expect("job after second reconcile")
+                    .map(|j| j.status),
+                Some(LocalFaceJobStatus::Completed),
+                "subsequent post-sync reconcile must not repeatedly reset already-linked photo reference"
+            );
+        }
+    }
+
+    #[test]
+    fn accept_face_match_rejects_narrow_background_face_below_min_ref_width() {
+        let mut fx = setup_fixture();
+        fx.vault
+            .set_student_face_consent(&fx.maya_id, true)
+            .expect("consent maya");
+
+        let enrol_src = write_fixture_image(&fx.src_dir, "maya_enrol_w.jpg", b"maya-enrol-w");
+        fx.inference.set_enrolment_result(
+            &enrol_src,
+            Ok(EnrolmentInferenceResult {
+                model_id: COREML_FACE_MODEL_ID.to_string(),
+                image_width: 400,
+                image_height: 400,
+                faces: vec![make_face(
+                    0.2,
+                    0.2,
+                    0.4,
+                    0.4,
+                    160.0,
+                    0.96,
+                    90.0,
+                    true,
+                    basis_embedding(0),
+                )],
+            }),
+        );
+        {
+            let mut cache = fx.cache.lock().unwrap();
+            commit_enrolment_face_reference(
+                &mut fx.vault,
+                &mut cache,
+                fx.inference.as_ref(),
+                CommitEnrolmentFaceReferenceInput {
+                    student_id: fx.maya_id.clone(),
+                    source_path: enrol_src.to_string_lossy().into_owned(),
+                    face_index: None,
+                },
+            )
+            .expect("commit enrolment");
+        }
+
+        // Photo has a frontal, sharp, high-score face that is ONLY 64px wide (< MIN_REF_WIDTH = 80px),
+        // with a non-duplicate embedding (cosine ~ 0.85 with basis_embedding(0)).
+        let p_src = write_fixture_image(&fx.src_dir, "narrow_bg.jpg", b"narrow-bg-photo");
+        let photo = fx
+            .vault
+            .import_classroom_photo_from_file(ImportClassroomPhotoInput {
+                source_path: p_src,
+                activity_id: Some(fx.activity_id.clone()),
+                captured_at: None,
+            })
+            .expect("import photo");
+        let photo_path = fx
+            .vault
+            .resolve_classroom_photo_path(&photo.id)
+            .unwrap()
+            .unwrap();
+        let small_box = NormalizedFaceBox {
+            x: 0.7,
+            y: 0.1,
+            w: 0.08,
+            h: 0.1,
+        };
+        let mut distinct_maya = basis_embedding(0);
+        distinct_maya[1] = 0.55; // distinct enough (< 0.97) while matching Maya (> 0.60)
+        fx.inference.set_photo_result(
+            &photo_path,
+            Ok(PhotoInferenceResult {
+                model_id: COREML_FACE_MODEL_ID.to_string(),
+                image_width: 800,
+                image_height: 600,
+                faces: vec![make_face(
+                    small_box.x,
+                    small_box.y,
+                    small_box.w,
+                    small_box.h,
+                    64.0, // < MIN_REF_WIDTH (80.0)
+                    0.95,
+                    90.0,
+                    true,
+                    distinct_maya,
+                )],
+            }),
+        );
+
+        let mut cache = fx.cache.lock().unwrap();
+        let _ = step_activity_face_analysis(
+            &mut fx.vault,
+            &mut cache,
+            fx.inference.as_ref(),
+            &fx.activity_id,
+        )
+        .expect("analyse photo");
+
+        let accepted = accept_face_match(
+            &mut fx.vault,
+            &mut cache,
+            AcceptFaceMatchInput {
+                photo_id: photo.id.clone(),
+                student_id: fx.maya_id.clone(),
+                face_box: small_box,
+                source: PhotoTagSource::FaceChip,
+                rejected_candidate_student_ids: vec![],
+            },
+        )
+        .expect("accept face match");
+
+        assert!(
+            accepted.added_reference.is_none(),
+            "tiny face (< 80px wide) must NOT be auto-appended into Reference Gallery"
+        );
     }
 }

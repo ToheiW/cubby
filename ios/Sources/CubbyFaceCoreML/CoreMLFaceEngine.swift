@@ -151,35 +151,40 @@ public actor CoreMLFaceEngine {
         return (yunet, sface)
     }
 
-    private func resolveModelsDirectory() throws -> URL {
-        var candidates: [URL] = []
-        if let explicitModelsDirectory {
-            candidates.append(explicitModelsDirectory)
-        }
-        if let bundled = Bundle.module.url(forResource: "Models", withExtension: nil) {
-            candidates.append(bundled)
-        }
-        if let mainModels = Bundle.main.url(forResource: "Models", withExtension: nil) {
-            candidates.append(mainModels)
-        }
-        if let mainRes = Bundle.main.resourceURL {
-            candidates.append(mainRes)
-        }
+    private static func directoryHasModels(_ dir: URL, fm: FileManager) -> Bool {
+        let hasYuNet = fm.fileExists(atPath: dir.appendingPathComponent("YuNet.mlmodelc").path)
+            || fm.fileExists(atPath: dir.appendingPathComponent("YuNet.mlpackage").path)
+        let hasSFace = fm.fileExists(atPath: dir.appendingPathComponent("SFace.mlmodelc").path)
+            || fm.fileExists(atPath: dir.appendingPathComponent("SFace.mlpackage").path)
+        return hasYuNet && hasSFace
+    }
 
+    internal static func resolveModelsDirectory(
+        explicitModelsDirectory: URL?,
+        mainBundle: Bundle = .main,
+        moduleModelsDirectory: () -> URL? = { Bundle.module.url(forResource: "Models", withExtension: nil) }
+    ) throws -> URL {
         let fm = FileManager.default
-        for dir in candidates {
-            let hasYuNet = fm.fileExists(atPath: dir.appendingPathComponent("YuNet.mlmodelc").path)
-                || fm.fileExists(atPath: dir.appendingPathComponent("YuNet.mlpackage").path)
-            let hasSFace = fm.fileExists(atPath: dir.appendingPathComponent("SFace.mlmodelc").path)
-                || fm.fileExists(atPath: dir.appendingPathComponent("SFace.mlpackage").path)
-            if hasYuNet && hasSFace {
-                return dir
-            }
+        if let explicitModelsDirectory, directoryHasModels(explicitModelsDirectory, fm: fm) {
+            return explicitModelsDirectory
         }
-
+        let mainCandidates = [
+            mainBundle.url(forResource: "Models", withExtension: nil),
+            mainBundle.resourceURL,
+        ].compactMap { $0 }
+        for dir in mainCandidates where directoryHasModels(dir, fm: fm) {
+            return dir
+        }
+        if let bundled = moduleModelsDirectory(), directoryHasModels(bundled, fm: fm) {
+            return bundled
+        }
         throw FaceCoreMLError.modelNotFound(
             "Unable to locate bundled YuNet and SFace CoreML models."
         )
+    }
+
+    private func resolveModelsDirectory() throws -> URL {
+        try Self.resolveModelsDirectory(explicitModelsDirectory: explicitModelsDirectory)
     }
 
     private func loadSingleModel(named baseName: String, in directory: URL) throws -> MLModel {

@@ -136,6 +136,11 @@ private nonisolated struct PickedImageTransferFile: Transferable, Sendable {
 /// Streams a batch of `PhotosPickerItem` selections sequentially into a temporary staging directory,
 /// imports them into the Vault via `ClassPhotosStore`, and removes all temporary files afterwards.
 enum ClassroomPhotosPickerImporter {
+    struct StagedCoverFile: Sendable {
+        let fileURL: URL
+        let cleanupDirectory: URL
+    }
+
     static func importItems(
         _ items: [PhotosPickerItem],
         activityId: String?,
@@ -143,53 +148,83 @@ enum ClassroomPhotosPickerImporter {
     ) async throws -> [MobileClassroomPhoto] {
         guard !items.isEmpty else { return [] }
 
-        let stageRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("cubby-photos-picker-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: stageRoot, withIntermediateDirectories: true)
-        defer {
-            try? FileManager.default.removeItem(at: stageRoot)
+        let stageRoot = try await CubbyBlockingExecutor.run {
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("cubby-photos-picker-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            return root
         }
 
-        var stagedURLs: [URL] = []
-        stagedURLs.reserveCapacity(items.count)
+        do {
+            var stagedURLs: [URL] = []
+            stagedURLs.reserveCapacity(items.count)
 
-        for (index, item) in items.enumerated() {
-            if let transferred = try? await item.loadTransferable(type: PickedImageTransferFile.self) {
-                let itemDir = stageRoot.appendingPathComponent("item-\(index)", isDirectory: true)
-                try FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
-                let destURL = itemDir.appendingPathComponent(transferred.fileURL.lastPathComponent)
-                try FileManager.default.moveItem(at: transferred.fileURL, to: destURL)
-                try? FileManager.default.removeItem(at: transferred.fileURL.deletingLastPathComponent())
-                stagedURLs.append(destURL)
-            } else if let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty {
-                let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
-                let itemDir = stageRoot.appendingPathComponent("item-\(index)", isDirectory: true)
-                try FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
-                let destURL = itemDir.appendingPathComponent("photo-\(index + 1).\(ext)")
-                try data.write(to: destURL, options: .atomic)
-                stagedURLs.append(destURL)
+            for (index, item) in items.enumerated() {
+                if let transferred = try? await item.loadTransferable(type: PickedImageTransferFile.self) {
+                    let sourceURL = transferred.fileURL
+                    let destURL = try await CubbyBlockingExecutor.run {
+                        let itemDir = stageRoot.appendingPathComponent("item-\(index)", isDirectory: true)
+                        try FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
+                        let targetURL = itemDir.appendingPathComponent(sourceURL.lastPathComponent)
+                        try FileManager.default.moveItem(at: sourceURL, to: targetURL)
+                        try? FileManager.default.removeItem(at: sourceURL.deletingLastPathComponent())
+                        return targetURL
+                    }
+                    stagedURLs.append(destURL)
+                } else if let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty {
+                    let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+                    let destURL = try await CubbyBlockingExecutor.run {
+                        let itemDir = stageRoot.appendingPathComponent("item-\(index)", isDirectory: true)
+                        try FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
+                        let targetURL = itemDir.appendingPathComponent("photo-\(index + 1).\(ext)")
+                        try data.write(to: targetURL, options: .atomic)
+                        return targetURL
+                    }
+                    stagedURLs.append(destURL)
+                }
             }
-        }
 
-        return try await store.importStagedPhotoFiles(activityId: activityId, fileURLs: stagedURLs)
+            let imported = try await store.importStagedPhotoFiles(activityId: activityId, fileURLs: stagedURLs)
+            try? await CubbyBlockingExecutor.run {
+                try? FileManager.default.removeItem(at: stageRoot)
+            }
+            return imported
+        } catch {
+            try? await CubbyBlockingExecutor.run {
+                try? FileManager.default.removeItem(at: stageRoot)
+            }
+            throw error
+        }
     }
 
-    static func loadSingleCover(
+    static func stageSingleCover(
         _ item: PhotosPickerItem
-    ) async throws -> (filename: String, data: Data)? {
+    ) async throws -> StagedCoverFile? {
         if let transferred = try? await item.loadTransferable(type: PickedImageTransferFile.self) {
-            defer {
-                try? FileManager.default.removeItem(at: transferred.fileURL.deletingLastPathComponent())
-            }
-            let data = try Data(contentsOf: transferred.fileURL)
-            guard !data.isEmpty else { return nil }
-            return (transferred.fileURL.lastPathComponent, data)
+            return StagedCoverFile(
+                fileURL: transferred.fileURL,
+                cleanupDirectory: transferred.fileURL.deletingLastPathComponent()
+            )
         }
         if let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty {
             let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
-            return ("cover.\(ext)", data)
+            return try await CubbyBlockingExecutor.run {
+                let dir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("cubby-cover-picker-\(UUID().uuidString)", isDirectory: true)
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let destURL = dir.appendingPathComponent("cover.\(ext)")
+                try data.write(to: destURL, options: .atomic)
+                return StagedCoverFile(fileURL: destURL, cleanupDirectory: dir)
+            }
         }
         return nil
+    }
+
+    static func cleanupStagedCover(_ staged: StagedCoverFile) async {
+        let dir = staged.cleanupDirectory
+        try? await CubbyBlockingExecutor.run {
+            try? FileManager.default.removeItem(at: dir)
+        }
     }
 }
 #endif

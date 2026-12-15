@@ -116,6 +116,7 @@ impl InferredFace {
     pub fn to_detected_face_observation(&self) -> DetectedFaceObservation {
         DetectedFaceObservation {
             face_box: self.face_box,
+            pixel_width: self.pixel_width,
             score: self.score,
             sharpness: self.sharpness,
             frontal: self.frontal,

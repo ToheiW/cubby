@@ -32,8 +32,7 @@
   const classroom = useClassroomStore();
   const photosStore = classroom.photos;
 
-  let editModalOpen = $state(false);
-  let deleteConfirmOpen = $state(false);
+  let activeModal = $state<'edit' | 'delete' | null>(null);
 
   const detail = $derived(photosStore.activeActivityDetail);
   const categoryOption = $derived(getActivityCategoryOption(detail?.activity.category));
@@ -59,8 +58,21 @@
     if (!detail) {
       return;
     }
-    deleteConfirmOpen = false;
+    activeModal = null;
     await photosStore.deleteActivity(detail.activity.id);
+  }
+
+  function handleWindowKeydown(event: KeyboardEvent) {
+    if (
+      activeModal === 'delete' &&
+      event.key === 'Escape' &&
+      !event.defaultPrevented &&
+      !photosStore.isMutating
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      activeModal = null;
+    }
   }
 
   function handlePhotoCardClick(photoId: string) {
@@ -71,6 +83,8 @@
     }
   }
 </script>
+
+<svelte:window onkeydown={handleWindowKeydown} />
 
 {#if detail}
   <FileDropOverlay
@@ -135,7 +149,7 @@
         <button
           type="button"
           data-testid="edit-activity-button"
-          onclick={() => (editModalOpen = true)}
+          onclick={() => (activeModal = 'edit')}
           class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
         >
           <Pencil class="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
@@ -145,7 +159,7 @@
         <button
           type="button"
           data-testid="delete-activity-button"
-          onclick={() => (deleteConfirmOpen = true)}
+          onclick={() => (activeModal = 'delete')}
           aria-label="Delete Photo Activity"
           class="inline-flex h-8 items-center justify-center rounded-lg border border-slate-200 bg-white px-2 text-slate-500 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
         >
@@ -760,18 +774,18 @@
     />
   {/if}
 
-  {#if editModalOpen && classroom.activeClass}
+  {#if activeModal === 'edit' && classroom.activeClass}
     <PhotoActivityFormModal
       mode="edit"
       activity={detail.activity}
       initialRoster={detail.roster}
       classId={classroom.activeClass.id}
       semesterId={detail.activity.semesterId}
-      onClose={() => (editModalOpen = false)}
+      onClose={() => (activeModal = null)}
     />
   {/if}
 
-  {#if deleteConfirmOpen}
+  {#if activeModal === 'delete'}
     <div
       class="lv-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]"
     >
@@ -797,7 +811,7 @@
         <div class="mt-4 flex items-center justify-end gap-2">
           <button
             type="button"
-            onclick={() => (deleteConfirmOpen = false)}
+            onclick={() => (activeModal = null)}
             class="rounded-xl px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100"
           >
             Cancel

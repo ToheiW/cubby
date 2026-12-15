@@ -1,5 +1,6 @@
 <script lang="ts">
   import { AlertTriangle, Check, Plus, ScanFace, ShieldOff, Trash2, X } from 'lucide-svelte';
+  import { untrack } from 'svelte';
   import { useClassroomStore } from '$lib/context/appContext';
   import type {
     EnrolmentImageInspection,
@@ -38,31 +39,52 @@
   // Enrolment preview data URLs cached per reference ID (never via Tauri asset protocol).
   let enrolmentPreviewByRefId = $state<Record<string, string>>({});
 
-  // Reset transient state when switching students.
+  // Reset transient state and cached biometric previews when switching students or Vaults.
   $effect(() => {
     void student.id;
+    void classroom.getVaultGeneration();
     feedbackError = null;
     pendingMultiFace = null;
     confirmMode = null;
+    enrolmentPreviewByRefId = {};
   });
 
-  // Load explicit data URL previews for enrolment-backed references.
+  // Load explicit data URL previews for enrolment-backed references without self-tracking churn.
   $effect(() => {
     const enrolmentIds = faceReferences
       .filter((ref) => ref.enrolmentRelativePath !== null)
       .map((ref) => ref.id);
+    const enrolmentIdSet = new Set(enrolmentIds);
+    const targetStudentId = student.id;
     const generation = classroom.getVaultGeneration();
     let cancelled = false;
 
+    const existing = untrack(() => enrolmentPreviewByRefId);
+    const existingKeys = Object.keys(existing);
+    if (existingKeys.some((id) => !enrolmentIdSet.has(id))) {
+      const pruned: Record<string, string> = {};
+      for (const [id, url] of Object.entries(existing)) {
+        if (enrolmentIdSet.has(id)) {
+          pruned[id] = url;
+        }
+      }
+      enrolmentPreviewByRefId = pruned;
+    }
+
     for (const refId of enrolmentIds) {
-      if (enrolmentPreviewByRefId[refId]) {
+      if (untrack(() => enrolmentPreviewByRefId[refId])) {
         continue;
       }
       void classroom.loadFaceEnrolmentPreviewDataUrl(refId).then((url) => {
-        if (cancelled || !url || classroom.getVaultGeneration() !== generation) {
+        if (
+          cancelled ||
+          !url ||
+          student.id !== targetStudentId ||
+          classroom.getVaultGeneration() !== generation
+        ) {
           return;
         }
-        enrolmentPreviewByRefId = { ...enrolmentPreviewByRefId, [refId]: url };
+        enrolmentPreviewByRefId = { ...untrack(() => enrolmentPreviewByRefId), [refId]: url };
       });
     }
 
@@ -76,7 +98,12 @@
   async function handleConsentToggle() {
     feedbackError = null;
     if (!student.faceConsent) {
-      const updated = await classroom.setStudentFaceConsent(student.id, true);
+      const targetStudentId = student.id;
+      const generation = classroom.getVaultGeneration();
+      const updated = await classroom.setStudentFaceConsent(targetStudentId, true);
+      if (student.id !== targetStudentId || classroom.getVaultGeneration() !== generation) {
+        return;
+      }
       if (!updated && classroom.errorMessage) {
         feedbackError = classroom.errorMessage;
         classroom.clearError();
@@ -120,6 +147,9 @@
           inspection.sourcePath,
           only.index
         );
+        if (student.id !== targetStudentId || classroom.getVaultGeneration() !== generation) {
+          return;
+        }
         if (!committed && classroom.errorMessage) {
           feedbackError = classroom.errorMessage;
           classroom.clearError();
@@ -134,9 +164,13 @@
         selectedIndex: inspection.recommendedFaceIndex,
       };
     } catch (err) {
-      feedbackError = err instanceof Error ? err.message : String(err);
+      if (student.id === targetStudentId && classroom.getVaultGeneration() === generation) {
+        feedbackError = err instanceof Error ? err.message : String(err);
+      }
     } finally {
-      inspecting = false;
+      if (student.id === targetStudentId && classroom.getVaultGeneration() === generation) {
+        inspecting = false;
+      }
     }
   }
 
@@ -156,11 +190,16 @@
     }
 
     feedbackError = null;
+    const targetStudentId = student.id;
+    const generation = classroom.getVaultGeneration();
     const committed = await classroom.commitEnrolmentFaceReference(
-      student.id,
+      targetStudentId,
       pendingMultiFace.inspection.sourcePath,
       candidate.index
     );
+    if (student.id !== targetStudentId || classroom.getVaultGeneration() !== generation) {
+      return;
+    }
     if (committed) {
       pendingMultiFace = null;
     } else if (classroom.errorMessage) {
@@ -171,7 +210,12 @@
 
   async function handleRemoveReference(referenceId: string) {
     feedbackError = null;
+    const targetStudentId = student.id;
+    const generation = classroom.getVaultGeneration();
     const ok = await classroom.deleteFaceReference(referenceId);
+    if (student.id !== targetStudentId || classroom.getVaultGeneration() !== generation) {
+      return;
+    }
     if (!ok && classroom.errorMessage) {
       feedbackError = classroom.errorMessage;
       classroom.clearError();
@@ -185,11 +229,15 @@
     }
     feedbackError = null;
     const targetStudentId = student.id;
+    const generation = classroom.getVaultGeneration();
     const ok =
       mode === 'revoke'
         ? (await classroom.setStudentFaceConsent(targetStudentId, false)) !== null
         : (await classroom.forgetStudentFaceData(targetStudentId)) !== null;
 
+    if (student.id !== targetStudentId || classroom.getVaultGeneration() !== generation) {
+      return;
+    }
     confirmMode = null;
     pendingMultiFace = null;
     if (!ok && classroom.errorMessage) {

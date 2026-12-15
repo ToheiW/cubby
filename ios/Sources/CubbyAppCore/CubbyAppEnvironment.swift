@@ -108,6 +108,7 @@ public final class CubbyAppEnvironment {
     private var needsAnotherRefreshPass = false
     private var needsAnotherSnapshotSync = false
     private var isResettingVault = false
+    private var activeIncomingPhotoStagedFiles: [IncomingStagedPhotoFile] = []
 
     public init(
         vaultStorage: PrivateVaultStorage = .live(),
@@ -258,6 +259,8 @@ public final class CubbyAppEnvironment {
             defer { self.ingestionTask = nil }
 
             var totalIngested: [MobileInboxItem] = []
+            var totalIngestedPhotos: [MobileClassroomPhoto] = []
+            var totalFallbackUnassignedPhotoIds: [String] = []
             var totalQuarantined: [String] = []
             var totalFailed: [UUID] = []
 
@@ -271,12 +274,16 @@ public final class CubbyAppEnvironment {
                 }
                 let passReport = await activeStore.ingestPendingItems(into: activeClient)
                 totalIngested.append(contentsOf: passReport.ingestedItems)
+                totalIngestedPhotos.append(contentsOf: passReport.ingestedClassroomPhotos)
+                totalFallbackUnassignedPhotoIds.append(contentsOf: passReport.fallbackUnassignedPhotoIds)
                 totalQuarantined.append(contentsOf: passReport.quarantinedEntryNames)
                 totalFailed.append(contentsOf: passReport.failedItemIds)
             } while self.needsAnotherIngestionPass && !self.isResettingVault && !Task.isCancelled
 
             let combined = ShareStagingIngestionReport(
                 ingestedItems: totalIngested,
+                ingestedClassroomPhotos: totalIngestedPhotos,
+                fallbackUnassignedPhotoIds: totalFallbackUnassignedPhotoIds,
                 quarantinedEntryNames: totalQuarantined.sorted(),
                 failedItemIds: totalFailed
             )
@@ -1040,6 +1047,7 @@ public final class CubbyAppEnvironment {
                     stickyTodayActivityId: stickyId
                 )
             }
+            activeIncomingPhotoStagedFiles.append(stagedFile)
         } catch {
             CubbyLog.ui.error(
                 "Failed staging incoming image URL: \(error.localizedDescription, privacy: .public)"
@@ -1055,10 +1063,6 @@ public final class CubbyAppEnvironment {
 
     public func confirmIncomingPhotoRouting() async throws {
         guard let batch = pendingIncomingPhotoBatch, let activeClient = client else { return }
-        defer {
-            IncomingFileClassifier.cleanupStagedFiles(batch.files)
-            pendingIncomingPhotoBatch = nil
-        }
 
         switch batch.destination {
         case .classroomPhotos(let requestedActivityId):
@@ -1091,12 +1095,35 @@ public final class CubbyAppEnvironment {
             }
             await refreshAllOpenStores()
         }
+
+        let filesToClean = batch.files
+        let cleanedURLs = Set(filesToClean.map(\.stagedURL))
+        activeIncomingPhotoStagedFiles.removeAll { cleanedURLs.contains($0.stagedURL) }
+        pendingIncomingPhotoBatch = nil
+        try? await CubbyBlockingExecutor.run {
+            IncomingFileClassifier.cleanupStagedFiles(filesToClean)
+        }
     }
 
     public func cancelIncomingPhotoRouting() {
-        guard let batch = pendingIncomingPhotoBatch else { return }
-        IncomingFileClassifier.cleanupStagedFiles(batch.files)
+        let filesToClean = pendingIncomingPhotoBatch?.files ?? activeIncomingPhotoStagedFiles
         pendingIncomingPhotoBatch = nil
+        activeIncomingPhotoStagedFiles.removeAll()
+        if !filesToClean.isEmpty {
+            IncomingFileClassifier.cleanupStagedFiles(filesToClean)
+        }
+    }
+
+    /// Cleans up any staged temporary intake copies left behind if the user swiped down to
+    /// dismiss `IncomingPhotoRoutingSheet` (when SwiftUI sets `pendingIncomingPhotoBatch = nil`
+    /// without invoking `cancelIncomingPhotoRouting()`).
+    public func cleanupOrphanedIncomingPhotoBatchIfNeeded() {
+        guard pendingIncomingPhotoBatch == nil, !activeIncomingPhotoStagedFiles.isEmpty else {
+            return
+        }
+        let orphaned = activeIncomingPhotoStagedFiles
+        activeIncomingPhotoStagedFiles.removeAll()
+        IncomingFileClassifier.cleanupStagedFiles(orphaned)
     }
 
     private func triggerLocalCoreMLAnalysisAfterImport(

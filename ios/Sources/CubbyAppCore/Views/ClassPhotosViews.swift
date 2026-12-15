@@ -767,14 +767,20 @@ struct EditPhotoActivitySheet: View {
         errorMessage = nil
         defer { isUpdatingCover = false }
         do {
-            guard let loaded = try await ClassroomPhotosPickerImporter.loadSingleCover(item) else {
+            guard let staged = try await ClassroomPhotosPickerImporter.stageSingleCover(item) else {
                 return
             }
-            let updated = try await store.setActivityCover(
-                activityId: activity.id,
-                filename: loaded.filename,
-                data: loaded.data
-            )
+            let updated: MobilePhotoActivitySummary
+            do {
+                updated = try await store.setActivityCover(
+                    activityId: activity.id,
+                    fromFileURL: staged.fileURL
+                )
+            } catch {
+                await ClassroomPhotosPickerImporter.cleanupStagedCover(staged)
+                throw error
+            }
+            await ClassroomPhotosPickerImporter.cleanupStagedCover(staged)
             coverLocalPath = updated.coverLocalPath
             onSaved?(updated)
             CubbyTheme.triggerSuccessHaptic()

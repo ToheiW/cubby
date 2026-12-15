@@ -117,13 +117,13 @@ fn face_cache_rejects_paths_inside_vault_opens_outside_and_vault_and_bootstrap_h
     let cache_db_path = cache_dir.path().join("cubby-cache").join("face_cache.db");
     let cache = FaceCache::open_for_vault(&cache_db_path, &vault).expect("open outside cache");
     assert_eq!(cache.vault_id(), vault.sync_meta().expect("meta").vault_id);
-    assert_eq!(cache.migration_version().expect("version"), 1);
+    assert_eq!(cache.migration_version().expect("version"), 2);
     assert!(cache_db_path.is_file());
 
     // Reopening is idempotent.
     drop(cache);
     let reopened = FaceCache::open_for_vault(&cache_db_path, &vault).expect("reopen cache");
-    assert_eq!(reopened.migration_version().expect("version"), 1);
+    assert_eq!(reopened.migration_version().expect("version"), 2);
 
     // Neither vault.db nor a VACUUM INTO bootstrap snapshot contains any embedding tables/columns.
     let snap_dir = TempDir::new().expect("snap dir");
@@ -273,6 +273,7 @@ fn consent_scoped_retention_discards_non_matching_faces_and_derives_resumable_jo
                 faces: vec![
                     DetectedFaceObservation {
                         face_box: NormalizedFaceBox::new(0.1, 0.1, 0.2, 0.2),
+                        pixel_width: 120.0,
                         score: 0.95,
                         sharpness: 80.0,
                         frontal: true,
@@ -280,6 +281,7 @@ fn consent_scoped_retention_discards_non_matching_faces_and_derives_resumable_jo
                     },
                     DetectedFaceObservation {
                         face_box: leo_box,
+                        pixel_width: 120.0,
                         score: 0.92,
                         sharpness: 75.0,
                         frontal: true,
@@ -287,6 +289,7 @@ fn consent_scoped_retention_discards_non_matching_faces_and_derives_resumable_jo
                     },
                     DetectedFaceObservation {
                         face_box: NormalizedFaceBox::new(0.75, 0.5, 0.15, 0.15),
+                        pixel_width: 120.0,
                         score: 0.88,
                         sharpness: 60.0,
                         frontal: true,
@@ -578,6 +581,7 @@ fn activity_evaluation_computes_clear_matches_top3_review_queue_respects_rejecti
                 faces: vec![
                     DetectedFaceObservation {
                         face_box: clear_box,
+                        pixel_width: 120.0,
                         score: 0.96,
                         sharpness: 90.0,
                         frontal: true,
@@ -585,6 +589,7 @@ fn activity_evaluation_computes_clear_matches_top3_review_queue_respects_rejecti
                     },
                     DetectedFaceObservation {
                         face_box: ambiguous_box,
+                        pixel_width: 120.0,
                         score: 0.94,
                         sharpness: 85.0,
                         frontal: true,
@@ -771,6 +776,7 @@ fn model_version_rebuild_invalidation_opt_in_and_reference_resets_and_iou_reatta
                 model_id: model_v1.to_string(),
                 faces: vec![DetectedFaceObservation {
                     face_box: mia_box,
+                    pixel_width: 120.0,
                     score: 0.95,
                     sharpness: 85.0,
                     frontal: true,
@@ -851,6 +857,7 @@ fn model_version_rebuild_invalidation_opt_in_and_reference_resets_and_iou_reatta
                 model_id: model_v1.to_string(),
                 faces: vec![DetectedFaceObservation {
                     face_box: mia_box,
+                    pixel_width: 120.0,
                     score: 0.95,
                     sharpness: 85.0,
                     frontal: true,
@@ -950,6 +957,7 @@ fn model_version_rebuild_invalidation_opt_in_and_reference_resets_and_iou_reatta
                 model_id: model_v2.to_string(),
                 faces: vec![DetectedFaceObservation {
                     face_box: shifted_mia_box,
+                    pixel_width: 120.0,
                     score: 0.97,
                     sharpness: 92.0,
                     frontal: true,
@@ -1131,6 +1139,7 @@ fn local_and_post_sync_privacy_purge_removes_student_embeddings_and_preserves_ot
                     faces: vec![
                         DetectedFaceObservation {
                             face_box: mia_box,
+                            pixel_width: 120.0,
                             score: 0.95,
                             sharpness: 80.0,
                             frontal: true,
@@ -1138,6 +1147,7 @@ fn local_and_post_sync_privacy_purge_removes_student_embeddings_and_preserves_ot
                         },
                         DetectedFaceObservation {
                             face_box: leo_box,
+                            pixel_width: 120.0,
                             score: 0.94,
                             sharpness: 82.0,
                             frontal: true,
@@ -1145,6 +1155,7 @@ fn local_and_post_sync_privacy_purge_removes_student_embeddings_and_preserves_ot
                         },
                         DetectedFaceObservation {
                             face_box: dismissed_box,
+                            pixel_width: 120.0,
                             score: 0.90,
                             sharpness: 70.0,
                             frontal: true,
@@ -1215,6 +1226,7 @@ fn local_and_post_sync_privacy_purge_removes_student_embeddings_and_preserves_ot
                     faces: vec![
                         DetectedFaceObservation {
                             face_box: mia_box,
+                            pixel_width: 120.0,
                             score: 0.95,
                             sharpness: 80.0,
                             frontal: true,
@@ -1222,6 +1234,7 @@ fn local_and_post_sync_privacy_purge_removes_student_embeddings_and_preserves_ot
                         },
                         DetectedFaceObservation {
                             face_box: leo_box,
+                            pixel_width: 120.0,
                             score: 0.94,
                             sharpness: 82.0,
                             frontal: true,
@@ -1229,6 +1242,7 @@ fn local_and_post_sync_privacy_purge_removes_student_embeddings_and_preserves_ot
                         },
                         DetectedFaceObservation {
                             face_box: dismissed_box,
+                            pixel_width: 120.0,
                             score: 0.90,
                             sharpness: 70.0,
                             frontal: true,
@@ -1490,6 +1504,7 @@ fn standalone_reconcile_photo_ref_admission_and_validation_guards() {
                 model_id: DEFAULT_MODEL_ID.to_string(),
                 faces: vec![DetectedFaceObservation {
                     face_box: NormalizedFaceBox::new(0.1, 0.1, 0.2, 0.2),
+                    pixel_width: 120.0,
                     score: 0.95,
                     sharpness: 88.0,
                     frontal: true,
@@ -1755,6 +1770,7 @@ fn review_regressions_purge_shared_face_removed_roster_model_consistency_and_lif
                             w: 0.2,
                             h: 0.2,
                         },
+                        pixel_width: 120.0,
                         score: 0.95,
                         sharpness: 60.0,
                         frontal: true,
@@ -1807,6 +1823,7 @@ fn review_regressions_purge_shared_face_removed_roster_model_consistency_and_lif
                             w: 0.2,
                             h: 0.2,
                         },
+                        pixel_width: 120.0,
                         score: 0.96,
                         sharpness: 65.0,
                         frontal: true,
@@ -1898,4 +1915,42 @@ fn review_regressions_purge_shared_face_removed_roster_model_consistency_and_lif
         .list_face_references_for_student(&leo.id)
         .expect("refs")
         .is_empty());
+}
+
+#[test]
+fn face_cache_migrates_v1_table_to_v2_with_pixel_width_default() {
+    let vault_dir = TempDir::new().expect("vault temp dir");
+    let cache_dir = TempDir::new().expect("cache temp dir");
+    let vault_root = vault_dir.path().join("Vault");
+    let vault = Vault::create(&vault_root).expect("create vault");
+    let vault_id = vault.sync_meta().expect("meta").vault_id;
+    let cache_db = cache_dir.path().join("legacy_v1_face_cache.db");
+
+    // Create a legacy v1 FaceCache database without the `pixel_width` column.
+    {
+        let conn = Connection::open(&cache_db).expect("open raw sqlite");
+        conn.execute_batch(
+            "CREATE TABLE face_cache_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+             INSERT INTO face_cache_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00Z');",
+        )
+        .expect("seed migrations table");
+        conn.execute_batch(super::FACE_CACHE_SCHEMA_V1_SQL)
+            .expect("seed v1 schema");
+        let emb_blob = vec![0u8; super::EMBEDDING_BLOB_BYTES];
+        conn.execute(
+            "INSERT INTO cached_photo_faces (
+                 id, vault_id, photo_id, content_sha256,
+                 box_x, box_y, box_w, box_h,
+                 score, sharpness, frontal, model_id, embedding, created_at
+             ) VALUES ('f1', ?1, 'p1', 'sha1', 0.1, 0.1, 0.2, 0.2, 0.95, 80.0, 1, 'm1', ?2, '2026-01-01T00:00:00Z')",
+            rusqlite::params![vault_id, emb_blob],
+        )
+        .expect("insert legacy row");
+    }
+
+    let cache = FaceCache::open_for_vault(&cache_db, &vault).expect("migrate v1 -> v2");
+    assert_eq!(cache.migration_version().expect("version"), 2);
+    let faces = cache.list_cached_photo_faces("p1").expect("read migrated row");
+    assert_eq!(faces.len(), 1);
+    assert_eq!(faces[0].pixel_width, 0.0);
 }

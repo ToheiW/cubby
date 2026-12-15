@@ -194,66 +194,86 @@ public struct ImportClassroomPhotosIntent: AppIntent {
             throw ImportClassroomPhotosIntentError.vaultUnavailable
         }
 
-        let stageDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("cubby-intent-import-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
-        defer {
-            try? FileManager.default.removeItem(at: stageDir)
-        }
+        let (stageDir, stagedURLs) = try await CubbyBlockingExecutor.run {
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("cubby-intent-import-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
-        var stagedURLs: [URL] = []
-        stagedURLs.reserveCapacity(photos.count)
+            do {
+                var urls: [URL] = []
+                urls.reserveCapacity(photos.count)
 
-        for (index, intentFile) in photos.enumerated() {
-            let itemDir = stageDir.appendingPathComponent("item-\(index)", isDirectory: true)
-            try FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
+                for (index, intentFile) in photos.enumerated() {
+                    let itemDir = dir.appendingPathComponent("item-\(index)", isDirectory: true)
+                    try FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
 
-            let rawFilename = intentFile.filename.trimmingCharacters(in: .whitespacesAndNewlines)
-            let fallbackExt = intentFile.type?.preferredFilenameExtension ?? "jpg"
-            let cleanName = rawFilename.isEmpty
-                ? "photo-\(index + 1).\(fallbackExt)"
-                : ShareStagingStore.sanitizeFilename(
-                    rawFilename,
-                    fallbackURL: URL(fileURLWithPath: "/photo-\(index + 1).\(fallbackExt)")
-                )
-            let destURL = itemDir.appendingPathComponent(cleanName, isDirectory: false)
+                    let rawFilename = intentFile.filename.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let fallbackExt = intentFile.type?.preferredFilenameExtension ?? "jpg"
+                    let cleanName = rawFilename.isEmpty
+                        ? "photo-\(index + 1).\(fallbackExt)"
+                        : ShareStagingStore.sanitizeFilename(
+                            rawFilename,
+                            fallbackURL: URL(fileURLWithPath: "/photo-\(index + 1).\(fallbackExt)")
+                        )
+                    let destURL = itemDir.appendingPathComponent(cleanName, isDirectory: false)
 
-            if let sourceURL = intentFile.fileURL {
-                let accessed = sourceURL.startAccessingSecurityScopedResource()
-                defer {
-                    if accessed { sourceURL.stopAccessingSecurityScopedResource() }
-                }
-                if FileManager.default.fileExists(atPath: sourceURL.path) {
-                    try autoreleasepool {
-                        try FileManager.default.copyItem(at: sourceURL, to: destURL)
+                    if let sourceURL = intentFile.fileURL {
+                        let accessed = sourceURL.startAccessingSecurityScopedResource()
+                        defer {
+                            if accessed { sourceURL.stopAccessingSecurityScopedResource() }
+                        }
+                        if FileManager.default.fileExists(atPath: sourceURL.path) {
+                            try autoreleasepool {
+                                try FileManager.default.copyItem(at: sourceURL, to: destURL)
+                            }
+                            urls.append(destURL)
+                            continue
+                        }
                     }
-                    stagedURLs.append(destURL)
-                    continue
-                }
-            }
 
-            let data = intentFile.data
-            if !data.isEmpty {
-                try data.write(to: destURL, options: .atomic)
-                stagedURLs.append(destURL)
+                    let data = intentFile.data
+                    if !data.isEmpty {
+                        try data.write(to: destURL, options: .atomic)
+                        urls.append(destURL)
+                    }
+                }
+                return (dir, urls)
+            } catch {
+                try? FileManager.default.removeItem(at: dir)
+                throw error
             }
         }
 
         guard !stagedURLs.isEmpty else {
+            try? await CubbyBlockingExecutor.run {
+                try? FileManager.default.removeItem(at: stageDir)
+            }
             throw ImportClassroomPhotosIntentError.noPhotosProvided
         }
 
-        let recentActivities = await environment.loadRecentPhotoActivitiesForImport(limit: 50)
-        let targetActivityId: String? = if let activity {
-            activity.id
-        } else {
-            environment.stickyActivityIdForToday()
-        }
+        let result: (photos: [MobileClassroomPhoto], resolvedActivityId: String?, didFallbackToUnassigned: Bool)
+        let recentActivities: [MobilePhotoActivitySummary]
+        do {
+            recentActivities = await environment.loadRecentPhotoActivitiesForImport(limit: 50)
+            let targetActivityId: String? = if let activity {
+                activity.id
+            } else {
+                environment.stickyActivityIdForToday()
+            }
 
-        let result = try await environment.importClassroomPhotosFilesWithFallback(
-            fileURLs: stagedURLs,
-            requestedActivityId: targetActivityId
-        )
+            result = try await environment.importClassroomPhotosFilesWithFallback(
+                fileURLs: stagedURLs,
+                requestedActivityId: targetActivityId
+            )
+        } catch {
+            try? await CubbyBlockingExecutor.run {
+                try? FileManager.default.removeItem(at: stageDir)
+            }
+            throw error
+        }
+        try? await CubbyBlockingExecutor.run {
+            try? FileManager.default.removeItem(at: stageDir)
+        }
 
         let resolvedName: String? = if let resolvedId = result.resolvedActivityId {
             recentActivities.first(where: { $0.id == resolvedId })?.name ?? activity?.name

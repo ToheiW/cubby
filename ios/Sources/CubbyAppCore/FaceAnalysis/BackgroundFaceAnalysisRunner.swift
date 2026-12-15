@@ -551,6 +551,7 @@ public actor BackgroundFaceAnalysisRunner {
                         w: face.faceBox.w,
                         h: face.faceBox.h
                     ),
+                    pixelWidth: face.pixelWidth,
                     score: face.score,
                     sharpness: face.sharpness,
                     frontal: face.frontal,
