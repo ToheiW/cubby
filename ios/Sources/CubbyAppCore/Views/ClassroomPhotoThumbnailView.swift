@@ -112,6 +112,89 @@ struct ClassroomPhotoThumbnailView: View {
     }
 }
 
+/// Calm metadata-preserving placeholder rendered for `MobilePhotoFileState.offloaded`
+/// (*"Archived on MacBook"*) and `.pruned` (*"Archived externally"*) photos (`ADR-0020`).
+struct ClassroomPhotoUnavailablePlaceholderView: View {
+    enum Style {
+        case tile
+        case detail
+    }
+
+    let photo: MobileClassroomPhoto
+    let style: Style
+
+    private var availability: ClassroomPhotoActionAvailability {
+        ClassroomPhotoActionAvailability(photo: photo)
+    }
+
+    var body: some View {
+        let title = availability.placeholderTitle ?? "Unavailable"
+        let symbol = availability.placeholderSystemImage ?? "photo"
+
+        switch style {
+        case .tile:
+            Rectangle()
+                .fill(CubbyTheme.secondaryGroupedBackground)
+                .overlay {
+                    VStack(spacing: 4) {
+                        Image(systemName: symbol)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Text(title)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                        Text(photo.originalFilename)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.top, (!photo.tags.isEmpty || !photo.reportSelectedStudentIds.isEmpty) ? 22 : 6)
+                    .padding(.bottom, 6)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(title), \(photo.originalFilename)")
+
+        case .detail:
+            VStack(spacing: 12) {
+                Image(systemName: symbol)
+                    .font(.system(size: 36, weight: .medium))
+                    .foregroundStyle(.secondary)
+
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+
+                if let detail = availability.placeholderDetail {
+                    Text(detail)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12)
+                }
+
+                Text(photo.originalFilename)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(minHeight: 240, maxHeight: 320)
+            .padding(20)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(CubbyTheme.secondaryGroupedBackground)
+            )
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(title), \(photo.originalFilename)")
+        }
+    }
+}
+
 #if canImport(PhotosUI)
 /// Streams a single `PhotosPickerItem` directly to a temporary file URL (preserving original HEIC/JPEG
 /// bytes and EXIF orientation without holding 50+ full-resolution images in memory simultaneously).

@@ -243,11 +243,12 @@ struct ClassPhotoActivityDetailView: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if !allPhotos.isEmpty {
+                    let canPickAny = store.canPickForParents(photos: allPhotos)
                     Button {
                         CubbyTheme.triggerSelectionHaptic()
                         if parentSelection.isActive {
                             parentSelection.end()
-                        } else {
+                        } else if canPickAny {
                             parentSelection.begin()
                         }
                     } label: {
@@ -258,6 +259,7 @@ struct ClassPhotoActivityDetailView: View {
                             Label("Pick for Parents", systemImage: "square.and.arrow.up.on.square")
                         }
                     }
+                    .disabled(!parentSelection.isActive && !canPickAny)
                     .accessibilityIdentifier("cubby.photos.pickForParentsToggle")
                 }
 
@@ -306,7 +308,11 @@ struct ClassPhotoActivityDetailView: View {
         }
         .task(id: "\(activitySummary.id)-\(store.refreshRevision)") {
             await loadDetail()
-            await faceAnalysisStore?.onActivityOpened(activityId: activitySummary.id)
+            if store.canRunFaceAnalysis(photos: allPhotos) {
+                await faceAnalysisStore?.onActivityOpened(activityId: activitySummary.id)
+            } else {
+                _ = await faceAnalysisStore?.loadEvaluation(activityId: activitySummary.id)
+            }
         }
         .sheet(isPresented: $isRosterSheetPresented) {
             if let current = detail {
@@ -526,15 +532,19 @@ struct ClassPhotoActivityDetailView: View {
     // MARK: - Photo Grid Cell
 
     private func photoGridCell(_ photo: MobileClassroomPhoto) -> some View {
+        let availability = store.actionAvailability(for: photo)
         let isSelectedForParents = parentSelection.isSelected(photo.id)
         let isReportStarred = !photo.reportSelectedStudentIds.isEmpty
-        let photoSuggestions = parentSelection.isActive ? [] : (suggestionsByPhoto[photo.id] ?? [])
+        let photoSuggestions = (!parentSelection.isActive && availability.canRunFaceAnalysis)
+            ? (suggestionsByPhoto[photo.id] ?? [])
+            : []
 
         return ZStack(alignment: .bottomLeading) {
             Button {
                 if parentSelection.isActive {
+                    guard availability.canPickForParents else { return }
                     CubbyTheme.triggerSelectionHaptic()
-                    parentSelection.toggle(photoId: photo.id)
+                    parentSelection.toggle(photo: photo)
                 } else {
                     inspectedPhotoId = photo.id
                 }
@@ -542,19 +552,28 @@ struct ClassPhotoActivityDetailView: View {
                 Color.clear
                     .aspectRatio(1, contentMode: .fit)
                     .overlay {
-                        ClassroomPhotoThumbnailView(
-                            localFilePath: photo.localFilePath,
-                            maxPixelSize: 280
-                        )
+                        if availability.fileState == .available {
+                            ClassroomPhotoThumbnailView(
+                                localFilePath: photo.localFilePath,
+                                maxPixelSize: 280
+                            )
+                        } else {
+                            ClassroomPhotoUnavailablePlaceholderView(
+                                photo: photo,
+                                style: .tile
+                            )
+                        }
                     }
                     .clipped()
                     .overlay(alignment: .topTrailing) {
                         if parentSelection.isActive {
-                            Image(systemName: isSelectedForParents ? "checkmark.circle.fill" : "circle")
-                                .font(.title3)
-                                .foregroundStyle(isSelectedForParents ? CubbyTheme.emerald : .white)
-                                .shadow(radius: 2)
-                                .padding(6)
+                            if availability.canPickForParents {
+                                Image(systemName: isSelectedForParents ? "checkmark.circle.fill" : "circle")
+                                    .font(.title3)
+                                    .foregroundStyle(isSelectedForParents ? CubbyTheme.emerald : .white)
+                                    .shadow(radius: 2)
+                                    .padding(6)
+                            }
                         } else if isReportStarred {
                             Image(systemName: "star.fill")
                                 .font(.caption.weight(.bold))
@@ -583,6 +602,7 @@ struct ClassPhotoActivityDetailView: View {
                                 .strokeBorder(CubbyTheme.emerald, lineWidth: 3)
                         }
                     }
+                    .opacity(parentSelection.isActive && !availability.canPickForParents ? 0.55 : 1.0)
             }
             .buttonStyle(.plain)
 
@@ -605,6 +625,7 @@ struct ClassPhotoActivityDetailView: View {
                 } label: {
                     Label("Set as Cover", systemImage: "photo.artframe")
                 }
+                .disabled(!availability.canSetAsCover)
 
                 Button {
                     movingPhoto = photo
@@ -710,7 +731,7 @@ struct ClassPhotoActivityDetailView: View {
             let loaded = try await store.loadActivityDetail(activityId: activitySummary.id)
             guard generation == loadGeneration && !Task.isCancelled else { return }
             detail = loaded
-            parentSelection.prune(validPhotoIds: Set(loaded.photos.map(\.id)))
+            parentSelection.prune(validPhotos: loaded.photos)
             isLoading = false
         } catch is CancellationError {
             if generation == loadGeneration {
@@ -1050,7 +1071,12 @@ private struct ClassPhotoDetailSheet: View {
         detail.roster.filter { taggedStudentIds.contains($0.studentId) }
     }
 
+    private var availability: ClassroomPhotoActionAvailability {
+        store.actionAvailability(for: photo)
+    }
+
     private var photoFaceBoxes: [InteractiveFaceBoxItem] {
+        guard availability.canRunFaceAnalysis else { return [] }
         var items: [InteractiveFaceBoxItem] = []
         for tag in photo.tags {
             if let box = tag.faceBox {
@@ -1079,14 +1105,21 @@ private struct ClassPhotoDetailSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    InteractiveFaceBoxesPhotoView(
-                        localFilePath: photo.localFilePath,
-                        faceBoxes: photoFaceBoxes,
-                        selectedBoxId: $selectedFaceBoxId
-                    )
+                    if availability.fileState == .available {
+                        InteractiveFaceBoxesPhotoView(
+                            localFilePath: photo.localFilePath,
+                            faceBoxes: photoFaceBoxes,
+                            selectedBoxId: $selectedFaceBoxId
+                        )
 
-                    if let selectedFaceBox {
-                        selectedFaceBoxActionCard(selectedFaceBox)
+                        if let selectedFaceBox {
+                            selectedFaceBoxActionCard(selectedFaceBox)
+                        }
+                    } else {
+                        ClassroomPhotoUnavailablePlaceholderView(
+                            photo: photo,
+                            style: .detail
+                        )
                     }
 
                     if let statusMessage {
@@ -1110,6 +1143,8 @@ private struct ClassPhotoDetailSheet: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
+                        .disabled(!availability.canSetAsCover)
+                        .accessibilityIdentifier("cubby.photos.detailSetAsCoverButton")
 
                         Button {
                             isMoveSheetPresented = true
@@ -1120,16 +1155,17 @@ private struct ClassPhotoDetailSheet: View {
                         }
                         .buttonStyle(.bordered)
 
-                        if let path = photo.localFilePath, !photo.isMissing {
-                            Button {
-                                sharePayload = ShareBatchPayload(urls: [URL(fileURLWithPath: path)])
-                            } label: {
-                                Label("Share", systemImage: "square.and.arrow.up")
-                                    .font(.caption.weight(.semibold))
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.bordered)
+                        Button {
+                            guard let path = photo.localFilePath, availability.canShare else { return }
+                            sharePayload = ShareBatchPayload(urls: [URL(fileURLWithPath: path)])
+                        } label: {
+                            Label("Share", systemImage: "square.and.arrow.up")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
                         }
+                        .buttonStyle(.bordered)
+                        .disabled(!availability.canShare)
+                        .accessibilityIdentifier("cubby.photos.detailShareButton")
                     }
 
                     // Manual Photo Tag toggles
