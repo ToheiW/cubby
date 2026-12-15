@@ -414,7 +414,9 @@ impl Vault {
                      INNER JOIN classroom_photos cp ON cp.id = prs.photo_id
                      INNER JOIN photo_activities pa ON pa.id = cp.activity_id
                      INNER JOIN classes c ON c.id = pa.class_id
+                     INNER JOIN students s ON s.id = prs.student_id AND s.class_id = c.id
                      WHERE pa.semester_id = ?1
+                       AND pa.category IS NOT NULL
                      ORDER BY c.name COLLATE NOCASE ASC, c.id ASC",
                 )?;
                 let mapped = stmt.query_map(params![semester_id], |row| {
@@ -685,20 +687,8 @@ impl Vault {
 
         tx.commit()?;
 
-        // Move pruned Mac files to reversible Trash via TrashAdapter & remove empty `<photo_id>/` dirs.
-        let trashed_file_count = if existing_rel_paths.is_empty() {
-            0
-        } else {
-            self.delete_managed_classroom_media_batch(&existing_rel_paths)?
-                .trashed_count
-        };
-        let bytes_reclaimed = if trashed_file_count > 0 {
-            expected_reclaimed_bytes
-        } else {
-            0
-        };
-
-        // Purge pruned photos from the attached device-local FaceCache (preserving enrolment embeddings).
+        // Purge pruned photos from the attached device-local FaceCache immediately after commit
+        // (preserving enrolment embeddings) so cache cleanup runs even if TrashAdapter fails.
         let mut purged_face_cache_count = 0usize;
         if let Some(ref cache_arc) = self.face_cache {
             let mut cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
@@ -716,6 +706,19 @@ impl Vault {
                 }
             }
         }
+
+        // Move pruned Mac files to reversible Trash via TrashAdapter & remove empty `<photo_id>/` dirs.
+        let trashed_file_count = if existing_rel_paths.is_empty() {
+            0
+        } else {
+            self.delete_managed_classroom_media_batch(&existing_rel_paths)?
+                .trashed_count
+        };
+        let bytes_reclaimed = if trashed_file_count > 0 {
+            expected_reclaimed_bytes
+        } else {
+            0
+        };
 
         Ok(PruneSemesterPhotosResult {
             semester_id: semester.id,
@@ -860,6 +863,7 @@ impl Vault {
             .root
             .join(VAULT_CLASSROOM_PHOTOS_DIRNAME)
             .join(crate::vault::CLASSROOM_MEDIA_PHOTOS_SUBDIR);
+        let mut cached_canon_root: Option<std::path::PathBuf> = None;
 
         for rel in relative_paths {
             let (kind, clean_rel) = validate_classroom_photo_relative_path(&rel)?;
@@ -881,9 +885,12 @@ impl Vault {
                 continue;
             }
 
-            let canon_root = fs::canonicalize(&photos_root)?;
+            let canon_root = match cached_canon_root {
+                Some(ref root) => root,
+                None => cached_canon_root.insert(fs::canonicalize(&photos_root)?),
+            };
             let canon_file = fs::canonicalize(&candidate)?;
-            if !canon_file.starts_with(&canon_root) || canon_file == canon_root {
+            if !canon_file.starts_with(canon_root) || canon_file == *canon_root {
                 return Err(VaultError::Validation(format!(
                     "Refusing to offload path outside classroom_photos/photos/: '{rel}'"
                 )));
@@ -2037,5 +2044,76 @@ mod tests {
         assert_eq!(preview.unselected_photo_backed_face_reference_count, 1);
         assert_eq!(preview.report_selected_photo_count, 1);
         assert_eq!(preview.report_selected_on_disk_bytes, 2500);
+    }
+
+    #[test]
+    fn export_semester_archive_ignores_uncategorized_only_report_selections_without_aborting() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("Vault")).expect("create vault");
+        let cls = vault
+            .create_class(CreateClassInput {
+                name: "K2 Bears".to_string(),
+                ..Default::default()
+            })
+            .expect("class");
+        let mia = vault
+            .create_student(CreateStudentInput {
+                class_id: cls.id.clone(),
+                full_name: "Maya Chen".to_string(),
+                short_name: "Maya".to_string(),
+                ..Default::default()
+            })
+            .expect("student");
+        let sem = vault
+            .create_semester(CreateSemesterInput {
+                name: "2026-27 Fall".to_string(),
+                ..Default::default()
+            })
+            .expect("sem");
+        let uncategorized_act = vault
+            .create_photo_activity(CreatePhotoActivityInput {
+                class_id: cls.id.clone(),
+                semester_id: sem.id.clone(),
+                name: "Legacy Uncategorized Event".to_string(),
+                activity_date: "2026-10-01".to_string(),
+                category: Some(ActivityCategory::Art),
+                description: None,
+            })
+            .expect("uncategorized act");
+        let photo = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                filename: "legacy.jpg".to_string(),
+                bytes: vec![9u8; 1024],
+                activity_id: Some(uncategorized_act.id.clone()),
+                captured_at: None,
+            })
+            .expect("photo");
+        vault
+            .select_photo_for_report(SelectPhotoForReportInput {
+                student_id: mia.id.clone(),
+                photo_id: photo.id.clone(),
+                confirm_fourth_photo: false,
+            })
+            .expect("select photo");
+        // Simulate a legacy uncategorized activity carrying a report selection (`category IS NULL`).
+        vault
+            .conn
+            .execute(
+                "UPDATE photo_activities SET category = NULL WHERE id = ?1",
+                params![uncategorized_act.id],
+            )
+            .expect("clear category");
+
+        let dest = dir.path().join("ArchiveExport");
+        fs::create_dir_all(&dest).expect("mkdir dest");
+        let exported = vault
+            .export_semester_archive(&sem.id, &dest, true)
+            .expect("export archive must succeed without aborting on uncategorized-only report selections");
+        assert_eq!(exported.exported_photo_count, 1);
+        assert_eq!(exported.exported_report_photo_count, 0);
+        assert!(std::path::PathBuf::from(&exported.destination_dir)
+            .join("Legacy Uncategorized Event")
+            .join("legacy.jpg")
+            .exists());
     }
 }

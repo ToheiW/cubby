@@ -19,6 +19,7 @@
     formatMatchConfidencePercent,
     formatPhotoTagSourceLabel,
   } from '$lib/types/classroomCatalog';
+  import { isAvailablePhotoState, isPrunedPhotoState } from '$lib/utils/classroomStorageDisplay';
   import { focusTrap } from '$lib/utils/focusTrap';
 
   interface Props {
@@ -45,8 +46,8 @@
     photoIndex >= 0 && photoIndex < photosList.length - 1 ? photosList[photoIndex + 1] : null
   );
 
-  const isPruned = $derived(photo.fileState === 'pruned');
-  const isAvailable = $derived(photo.fileState === 'available');
+  const isPruned = $derived(isPrunedPhotoState(photo.fileState));
+  const isAvailable = $derived(isAvailablePhotoState(photo.fileState));
   const imgUrl = $derived(isAvailable ? photosStore.resolveMediaUrl(photo.relativePath) : '');
   const photoTags = $derived(photosStore.tagsByPhotoId.get(photo.id) ?? []);
   const taggedStudentIds = $derived(new Set(photoTags.map((t) => t.studentId)));
@@ -499,11 +500,18 @@
               <div class="mt-2 flex flex-wrap gap-1.5">
                 {#each reportCandidateStudents as student (student.id)}
                   {@const starred = reportSelectedStudentIds.has(student.id)}
+                  {@const starDisabled =
+                    photosStore.isMutating ||
+                    classroom.semesterReports.isMutating ||
+                    (!starred && !isAvailable)}
                   <button
                     type="button"
                     data-testid="lightbox-report-star-{student.id}"
                     aria-pressed={starred}
-                    disabled={photosStore.isMutating || classroom.semesterReports.isMutating}
+                    disabled={starDisabled}
+                    title={!starred && !isAvailable
+                      ? 'Unavailable because photo is archived externally'
+                      : undefined}
                     onclick={() =>
                       void photosStore.toggleReportPhoto(photo.id, student.id, {
                         studentName: student.shortName,

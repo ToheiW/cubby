@@ -65,7 +65,7 @@
   let targetMode = $state<TargetClassMode>('createFromFieldNotes');
   let newClassName = $state('');
   let newClassAcademicYear = $state('');
-  let selectedExistingClassId = $state(untrack(() => initialTargetClassId ?? ''));
+  let selectedExistingClassIdOverride = $state(untrack(() => initialTargetClassId ?? ''));
 
   // Step 2 — Dry-run preview & overrides
   let previewLoading = $state(false);
@@ -83,7 +83,26 @@
 
   let previewSeq = 0;
 
-  const hasExistingClasses = $derived(classroom.classes.length > 0);
+  const activeClasses = $derived(classroom.classes.filter((c) => !c.archived));
+  const hasExistingClasses = $derived(activeClasses.length > 0);
+  const selectedExistingClassId = $derived.by(() => {
+    if (
+      selectedExistingClassIdOverride &&
+      activeClasses.some((c) => c.id === selectedExistingClassIdOverride)
+    ) {
+      return selectedExistingClassIdOverride;
+    }
+    if (classroom.activeClass && !classroom.activeClass.archived) {
+      return classroom.activeClass.id;
+    }
+    return activeClasses[0]?.id ?? '';
+  });
+
+  function syncTargetModeForSources() {
+    if (!useFieldNotes && targetMode === 'createFromFieldNotes') {
+      targetMode = hasExistingClasses && selectedExistingClassId ? 'existingClass' : 'createNew';
+    }
+  }
 
   const canProceedToReview = $derived.by(() => {
     const fnOk = !useFieldNotes || fieldnotesPath.trim().length > 0;
@@ -115,27 +134,6 @@
     preview ? listPhotoCoverageStudentsFromRows(preview.studentMatches) : []
   );
 
-  // Keep targetMode valid once initial auto-detection finishes
-  $effect(() => {
-    if (!detectLoading && !useFieldNotes && targetMode === 'createFromFieldNotes') {
-      if (hasExistingClasses && selectedExistingClassId) {
-        targetMode = 'existingClass';
-      } else {
-        targetMode = 'createNew';
-      }
-    }
-  });
-
-  $effect(() => {
-    if (classroom.classes.length > 0 && !selectedExistingClassId) {
-      const preferred =
-        initialTargetClassId && classroom.classes.some((c) => c.id === initialTargetClassId)
-          ? initialTargetClassId
-          : classroom.activeClass?.id ?? classroom.classes[0].id;
-      selectedExistingClassId = preferred;
-    }
-  });
-
   onMount(() => {
     let disposed = false;
     const vaultGen = classroom.getVaultGeneration();
@@ -163,6 +161,7 @@
         // Auto-detection failure is non-fatal; user can still pick paths manually.
       } finally {
         if (!disposed) {
+          syncTargetModeForSources();
           detectLoading = false;
         }
       }
@@ -376,7 +375,9 @@
   }
 
   function rowKey(row: StudentMatchPlanRow): string {
-    return `${row.fieldnotesStudentId ?? ''}:${row.photoCoverageStudentId ?? ''}:${row.resolvedStudentId}`;
+    return row.fieldnotesStudentId
+      ? `fn:${row.fieldnotesStudentId}`
+      : `pc:${row.photoCoverageStudentId ?? row.resolvedStudentId}`;
   }
 </script>
 
@@ -421,28 +422,34 @@
       <div class="flex items-center gap-3">
         <!-- Step indicator -->
         <ol class="hidden items-center gap-1.5 text-[11px] font-medium sm:flex">
-          <li
-            class="rounded-full px-2.5 py-0.5 {step === 'select'
-              ? 'bg-slate-900 text-white'
-              : 'bg-slate-100 text-slate-500'}"
-          >
-            1. Sources
+          <li class="flex items-center gap-1.5">
+            <span
+              class="rounded-full px-2.5 py-0.5 {step === 'select'
+                ? 'bg-slate-900 text-white'
+                : 'bg-slate-100 text-slate-500'}"
+            >
+              1. Sources
+            </span>
+            <span class="text-slate-300" aria-hidden="true">→</span>
           </li>
-          <span class="text-slate-300">→</span>
-          <li
-            class="rounded-full px-2.5 py-0.5 {step === 'review'
-              ? 'bg-slate-900 text-white'
-              : 'bg-slate-100 text-slate-500'}"
-          >
-            2. Review &amp; Match
+          <li class="flex items-center gap-1.5">
+            <span
+              class="rounded-full px-2.5 py-0.5 {step === 'review'
+                ? 'bg-slate-900 text-white'
+                : 'bg-slate-100 text-slate-500'}"
+            >
+              2. Review &amp; Match
+            </span>
+            <span class="text-slate-300" aria-hidden="true">→</span>
           </li>
-          <span class="text-slate-300">→</span>
-          <li
-            class="rounded-full px-2.5 py-0.5 {step === 'result'
-              ? 'bg-slate-900 text-white'
-              : 'bg-slate-100 text-slate-500'}"
-          >
-            3. Summary
+          <li>
+            <span
+              class="rounded-full px-2.5 py-0.5 {step === 'result'
+                ? 'bg-slate-900 text-white'
+                : 'bg-slate-100 text-slate-500'}"
+            >
+              3. Summary
+            </span>
           </li>
         </ol>
 
@@ -496,6 +503,7 @@
                   bind:checked={useFieldNotes}
                   onchange={() => {
                     errorMessage = null;
+                    syncTargetModeForSources();
                     resetReviewState();
                   }}
                   class="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
@@ -559,6 +567,7 @@
                   bind:checked={usePhotoCoverage}
                   onchange={() => {
                     errorMessage = null;
+                    syncTargetModeForSources();
                     resetReviewState();
                   }}
                   class="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
@@ -638,67 +647,73 @@
                 </label>
               {/if}
 
-              <label class="flex cursor-pointer items-start gap-2.5 text-xs">
-                <input
-                  type="radio"
-                  name="legacy-target-class-mode"
-                  value="createNew"
-                  checked={targetMode === 'createNew'}
-                  onchange={() => (targetMode = 'createNew')}
-                  class="mt-0.5 h-3.5 w-3.5 border-slate-300 text-emerald-600 focus:ring-emerald-600"
-                />
-                <div class="flex-1">
-                  <span class="font-semibold text-slate-900">Create a new Class</span>
-                  {#if targetMode === 'createNew'}
-                    <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
-                      <input
-                        type="text"
-                        aria-label="New Target Class name"
-                        data-testid="legacy-import-new-class-name"
-                        placeholder="Class name (e.g. K2 Bears)"
-                        bind:value={newClassName}
-                        class="sm:col-span-2 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
-                      />
-                      <input
-                        type="text"
-                        aria-label="New Target Class academic year"
-                        placeholder="Academic year (optional)"
-                        bind:value={newClassAcademicYear}
-                        class="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
-                      />
-                    </div>
-                  {/if}
-                </div>
-              </label>
-
-              {#if hasExistingClasses}
-                <label class="flex cursor-pointer items-start gap-2.5 text-xs">
+              <div class="space-y-2 text-xs">
+                <label class="flex cursor-pointer items-center gap-2.5">
                   <input
                     type="radio"
                     name="legacy-target-class-mode"
-                    value="existingClass"
-                    checked={targetMode === 'existingClass'}
-                    onchange={() => (targetMode = 'existingClass')}
-                    class="mt-0.5 h-3.5 w-3.5 border-slate-300 text-emerald-600 focus:ring-emerald-600"
+                    value="createNew"
+                    checked={targetMode === 'createNew'}
+                    onchange={() => (targetMode = 'createNew')}
+                    class="h-3.5 w-3.5 border-slate-300 text-emerald-600 focus:ring-emerald-600"
                   />
-                  <div class="flex-1">
+                  <span class="font-semibold text-slate-900">Create a new Class</span>
+                </label>
+                {#if targetMode === 'createNew'}
+                  <div class="grid grid-cols-1 gap-2 pl-6 sm:grid-cols-3">
+                    <input
+                      type="text"
+                      aria-label="New Target Class name"
+                      data-testid="legacy-import-new-class-name"
+                      placeholder="Class name (e.g. K2 Bears)"
+                      bind:value={newClassName}
+                      class="sm:col-span-2 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+                    />
+                    <input
+                      type="text"
+                      aria-label="New Target Class academic year"
+                      placeholder="Academic year (optional)"
+                      bind:value={newClassAcademicYear}
+                      class="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+                    />
+                  </div>
+                {/if}
+              </div>
+
+              {#if hasExistingClasses}
+                <div class="space-y-2 text-xs">
+                  <label class="flex cursor-pointer items-center gap-2.5">
+                    <input
+                      type="radio"
+                      name="legacy-target-class-mode"
+                      value="existingClass"
+                      checked={targetMode === 'existingClass'}
+                      onchange={() => (targetMode = 'existingClass')}
+                      class="h-3.5 w-3.5 border-slate-300 text-emerald-600 focus:ring-emerald-600"
+                    />
                     <span class="font-semibold text-slate-900">Merge into an existing Class</span>
-                    {#if targetMode === 'existingClass'}
+                  </label>
+                  {#if targetMode === 'existingClass'}
+                    <div class="pl-6">
                       <select
                         aria-label="Existing Target Class"
                         data-testid="legacy-import-existing-class-select"
-                        bind:value={selectedExistingClassId}
-                        class="mt-2 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+                        value={selectedExistingClassId}
+                        onchange={(e) => {
+                          selectedExistingClassIdOverride = (e.currentTarget as HTMLSelectElement).value;
+                          resetReviewState();
+                        }}
+                        class="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
                       >
-                        {#each classroom.classes as cls (cls.id)}
+                        {#each activeClasses as cls (cls.id)}
                           <option value={cls.id}>
-                            {cls.name}{cls.academicYear ? ` (${cls.academicYear})` : ''}{cls.archived ? ' [Archived]' : ''}
+                            {cls.name}{cls.academicYear ? ` (${cls.academicYear})` : ''}
                           </option>
                         {/each}
                       </select>
-                    {/if}
-                  </div>
-                </label>
+                    </div>
+                  {/if}
+                </div>
               {/if}
             </div>
           </div>
@@ -1016,6 +1031,14 @@
                                 class="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700"
                               >
                                 New
+                              </span>
+                            {/if}
+                            {#if !row.resolvedActive}
+                              <span
+                                data-testid="student-match-archived-badge"
+                                class="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700"
+                              >
+                                Archived
                               </span>
                             {/if}
                           </div>

@@ -1619,3 +1619,281 @@ fn detects_default_macos_legacy_sources_in_home() {
         Some(pv_dir.to_string_lossy().as_ref())
     );
 }
+
+#[test]
+fn fieldnotes_null_timestamps_produce_stable_fingerprint_and_readonly_db_opens() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().expect("temp dir");
+    let fn_db = dir.path().join("null_ts_fieldnotes.db");
+    {
+        let conn = Connection::open(&fn_db).expect("open fn db");
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE classes (id INTEGER PRIMARY KEY, name TEXT NOT NULL, created_at TEXT);
+             CREATE TABLE students (id INTEGER PRIMARY KEY, class_id INTEGER NOT NULL, full_name TEXT NOT NULL, short_name TEXT, created_at TEXT);
+             CREATE TABLE observations (id INTEGER PRIMARY KEY, class_id INTEGER NOT NULL, raw_text TEXT NOT NULL, observed_at TEXT);
+             INSERT INTO classes (id, name, created_at) VALUES (1, 'K2 Bears', NULL);
+             INSERT INTO students (id, class_id, full_name, short_name, created_at) VALUES (10, 1, 'Maya Chen', 'Maya', NULL);
+             INSERT INTO observations (id, class_id, raw_text, observed_at) VALUES (100, 1, 'Shared blocks.', NULL);",
+        )
+        .expect("seed null ts db");
+    }
+
+    // Make the source .db read-only (0o444) to test WAL-safe copy permission handling.
+    let mut perms = fs::metadata(&fn_db).expect("meta").permissions();
+    perms.set_mode(0o444);
+    fs::set_permissions(&fn_db, perms).expect("set readonly");
+
+    let mut vault = Vault::create(&dir.path().join("Vault")).expect("create vault");
+    let input = LegacyImportInput {
+        fieldnotes_db_path: Some(fn_db.clone()),
+        photo_vault_dir: None,
+        target_class: LegacyImportTargetClass::CreateNew {
+            name: "K2 Bears".to_string(),
+            academic_year: None,
+        },
+        student_mappings: vec![],
+        preserve_face_consent: Some(false),
+        import_photovault_inbox: false,
+    };
+
+    let preview1 = vault
+        .preview_legacy_import(input.clone())
+        .expect("preview 1 on readonly null-ts db");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let preview2 = vault
+        .preview_legacy_import(input.clone())
+        .expect("preview 2");
+    assert_eq!(
+        preview1.fieldnotes_fingerprint, preview2.fieldnotes_fingerprint,
+        "NULL timestamps must produce deterministic fingerprint across calls"
+    );
+    assert_eq!(
+        preview1.student_matches[0].resolved_student_id,
+        preview2.student_matches[0].resolved_student_id
+    );
+
+    let exec = vault
+        .execute_legacy_import(input.clone())
+        .expect("execute import");
+    assert_eq!(exec.fieldnotes_fingerprint, preview1.fieldnotes_fingerprint);
+    assert_eq!(exec.counts.students.new_count, 1);
+    assert_eq!(exec.counts.observations.new_count, 1);
+
+    // Re-running preview must recognize everything as already imported (idempotent).
+    let rerun_preview = vault.preview_legacy_import(input).expect("rerun preview");
+    assert_eq!(rerun_preview.counts.students.new_count, 0);
+    assert_eq!(rerun_preview.counts.students.already_imported_skipped, 1);
+    assert_eq!(rerun_preview.counts.observations.new_count, 0);
+    assert_eq!(rerun_preview.counts.observations.already_imported_skipped, 1);
+
+    // Restore writable permissions so TempDir cleanup succeeds cleanly.
+    let mut restore = fs::metadata(&fn_db).expect("meta").permissions();
+    restore.set_mode(0o644);
+    let _ = fs::set_permissions(&fn_db, restore);
+}
+
+#[test]
+fn photo_tags_respect_per_student_consent_and_strip_was_a_face_tag_boxes() {
+    let dir = TempDir::new().expect("temp dir");
+    let pv_dir = dir.path().join("PhotoVault");
+    fs::create_dir_all(pv_dir.join("assets").join("photos")).expect("mkdir photos");
+    fs::write(
+        pv_dir.join("assets").join("photos").join("group.jpg"),
+        b"fake-group-jpg-bytes",
+    )
+    .expect("write group.jpg");
+
+    let pc_db = pv_dir.join("vault.db");
+    {
+        let conn = Connection::open(&pc_db).expect("open pc db");
+        conn.execute_batch(
+            "CREATE TABLE semesters (id INTEGER PRIMARY KEY, name TEXT NOT NULL, start_date TEXT, end_date TEXT, archived INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT);
+             CREATE TABLE students (id INTEGER PRIMARY KEY, name TEXT NOT NULL, face_consent INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT);
+             CREATE TABLE activities (id INTEGER PRIMARY KEY, semester_id INTEGER NOT NULL, name TEXT NOT NULL, date TEXT NOT NULL, category TEXT, created_at TEXT, updated_at TEXT);
+             CREATE TABLE roster (activity_id INTEGER NOT NULL, student_id INTEGER NOT NULL, photo_count INTEGER DEFAULT 0);
+             CREATE TABLE photos (id INTEGER PRIMARY KEY, activity_id INTEGER NOT NULL, relative_path TEXT NOT NULL, original_filename TEXT NOT NULL, content_hash TEXT, created_at TEXT, updated_at TEXT);
+             CREATE TABLE faces (id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL, box_x REAL, box_y REAL, box_w REAL, box_h REAL, embedding BLOB);
+             CREATE TABLE photo_tags (photo_id INTEGER NOT NULL, student_id INTEGER NOT NULL, source TEXT NOT NULL, face_id INTEGER, created_at TEXT, updated_at TEXT);
+
+             INSERT INTO semesters VALUES (1, '2026-27 Fall', '2026-09-01', '2027-01-31', 0, '2026-09-01T00:00:00Z', '2026-09-01T00:00:00Z');
+             INSERT INTO students VALUES (1, 'Maya', 1, '2026-09-01T00:00:00Z', '2026-09-01T00:00:00Z');
+             INSERT INTO students VALUES (2, 'Leo', 0, '2026-09-01T00:00:00Z', '2026-09-01T00:00:00Z');
+             INSERT INTO activities VALUES (1, 1, 'Painting', '2026-10-10', 'Art', '2026-10-10T09:00:00Z', '2026-10-10T09:00:00Z');
+             INSERT INTO photos VALUES (1, 1, 'assets/photos/group.jpg', 'group.jpg', 'hash-group', '2026-10-10T09:05:00Z', '2026-10-10T09:05:00Z');
+             INSERT INTO faces VALUES (10, 1, 0.1, 0.1, 0.2, 0.2, X'DEADBEEF');
+             INSERT INTO faces VALUES (11, 1, 0.5, 0.1, 0.2, 0.2, X'DEADBEEF');
+             -- Consented student Maya has a 'was a face tag' row still pointing to legacy face 10
+             INSERT INTO photo_tags VALUES (1, 1, 'was a face tag', 10, '2026-10-10T09:10:00Z', '2026-10-10T09:10:00Z');
+             -- Unconsented student Leo has a 'face chip' row pointing to legacy face 11
+             INSERT INTO photo_tags VALUES (1, 2, 'face chip', 11, '2026-10-10T09:10:00Z', '2026-10-10T09:10:00Z');",
+        )
+        .expect("seed pc db");
+    }
+
+    let mut vault = Vault::create(&dir.path().join("Vault")).expect("create vault");
+    let res = vault
+        .execute_legacy_import(LegacyImportInput {
+            fieldnotes_db_path: None,
+            photo_vault_dir: Some(pv_dir.clone()),
+            target_class: LegacyImportTargetClass::CreateNew {
+                name: "K2 Bears".to_string(),
+                academic_year: None,
+            },
+            student_mappings: vec![],
+            preserve_face_consent: Some(true),
+            import_photovault_inbox: false,
+        })
+        .expect("execute pc import");
+
+    let students = vault
+        .list_students(&res.target_class_id, true)
+        .expect("students");
+    let maya = students.iter().find(|s| s.short_name == "Maya").expect("maya");
+    let leo = students.iter().find(|s| s.short_name == "Leo").expect("leo");
+    assert!(maya.face_consent);
+    assert!(!leo.face_consent);
+
+    let sems = vault.list_semesters(true).expect("sems");
+    let acts = vault
+        .list_photo_activities(crate::vault::ListPhotoActivitiesFilter {
+            class_id: res.target_class_id.clone(),
+            semester_id: sems[0].id.clone(),
+            category: None,
+        })
+        .expect("acts");
+    let detail = vault
+        .get_photo_activity_detail(&acts[0].id)
+        .expect("detail");
+    let maya_tag = detail
+        .tags
+        .iter()
+        .find(|t| t.student_id == maya.id)
+        .expect("maya tag");
+    assert_eq!(maya_tag.source, PhotoTagSource::WasAFaceTag);
+    assert!(
+        maya_tag.face_box.is_none(),
+        "was a face tag must ALWAYS strip face_box even when student has face_consent"
+    );
+
+    let leo_tag = detail
+        .tags
+        .iter()
+        .find(|t| t.student_id == leo.id)
+        .expect("leo tag");
+    assert_eq!(
+        leo_tag.source,
+        PhotoTagSource::WasAFaceTag,
+        "face-bound tag for unconsented student must be demoted to was a face tag"
+    );
+    assert!(
+        leo_tag.face_box.is_none(),
+        "face-bound tag for unconsented student must strip face_box"
+    );
+}
+
+#[test]
+fn rejects_duplicate_existing_student_override_and_cross_class_reimport_collision() {
+    let dir = TempDir::new().expect("temp dir");
+    let fn_db = dir.path().join("fn.db");
+    {
+        let conn = Connection::open(&fn_db).expect("open fn db");
+        conn.execute_batch(
+            "CREATE TABLE classes (id INTEGER PRIMARY KEY, name TEXT NOT NULL, created_at TEXT);
+             CREATE TABLE students (id INTEGER PRIMARY KEY, class_id INTEGER NOT NULL, full_name TEXT NOT NULL, short_name TEXT, created_at TEXT);
+             CREATE TABLE observations (id INTEGER PRIMARY KEY, class_id INTEGER NOT NULL, raw_text TEXT NOT NULL, observed_at TEXT);
+             INSERT INTO classes VALUES (1, 'K2 Bears', '2026-09-01T00:00:00Z');
+             INSERT INTO students VALUES (1, 1, 'Maya Chen', 'Maya', '2026-09-01T00:00:00Z');
+             INSERT INTO students VALUES (2, 1, 'Leo Wang', 'Leo', '2026-09-01T00:00:00Z');
+             INSERT INTO observations VALUES (1, 1, 'Built a tower.', '2026-10-01T09:00:00Z');",
+        )
+        .expect("seed fn db");
+    }
+
+    let mut vault = Vault::create(&dir.path().join("Vault")).expect("create vault");
+    let cls_a = vault
+        .create_class(CreateClassInput {
+            name: "Class A".to_string(),
+            ..Default::default()
+        })
+        .expect("cls A");
+    let existing_stu = vault
+        .create_student(CreateStudentInput {
+            class_id: cls_a.id.clone(),
+            full_name: "Existing Child".to_string(),
+            short_name: "Existing".to_string(),
+            ..Default::default()
+        })
+        .expect("existing stu");
+
+    // 1. Two overrides targeting the same ExistingStudent must fail validation.
+    let dup_err = vault
+        .preview_legacy_import(LegacyImportInput {
+            fieldnotes_db_path: Some(fn_db.clone()),
+            photo_vault_dir: None,
+            target_class: LegacyImportTargetClass::ExistingClass {
+                class_id: cls_a.id.clone(),
+            },
+            student_mappings: vec![
+                StudentMappingOverride {
+                    fieldnotes_student_id: Some("1".to_string()),
+                    photo_coverage_student_id: None,
+                    target: Some(StudentMappingTarget::ExistingStudent {
+                        student_id: existing_stu.id.clone(),
+                    }),
+                },
+                StudentMappingOverride {
+                    fieldnotes_student_id: Some("2".to_string()),
+                    photo_coverage_student_id: None,
+                    target: Some(StudentMappingTarget::ExistingStudent {
+                        student_id: existing_stu.id.clone(),
+                    }),
+                },
+            ],
+            preserve_face_consent: Some(false),
+            import_photovault_inbox: false,
+        })
+        .expect_err("duplicate ExistingStudent override must be rejected");
+    assert!(
+        matches!(dup_err, VaultError::Validation(ref msg) if msg.contains("Duplicate StudentMappingOverride targeting existing student")),
+        "unexpected error: {dup_err:?}"
+    );
+
+    // 2. Import into Class A cleanly, then attempt to re-import the same DB into a different Class B.
+    vault
+        .execute_legacy_import(LegacyImportInput {
+            fieldnotes_db_path: Some(fn_db.clone()),
+            photo_vault_dir: None,
+            target_class: LegacyImportTargetClass::ExistingClass {
+                class_id: cls_a.id.clone(),
+            },
+            student_mappings: vec![],
+            preserve_face_consent: Some(false),
+            import_photovault_inbox: false,
+        })
+        .expect("import into Class A");
+
+    let cls_b = vault
+        .create_class(CreateClassInput {
+            name: "Class B".to_string(),
+            ..Default::default()
+        })
+        .expect("cls B");
+    let collision_err = vault
+        .preview_legacy_import(LegacyImportInput {
+            fieldnotes_db_path: Some(fn_db.clone()),
+            photo_vault_dir: None,
+            target_class: LegacyImportTargetClass::ExistingClass {
+                class_id: cls_b.id.clone(),
+            },
+            student_mappings: vec![],
+            preserve_face_consent: Some(false),
+            import_photovault_inbox: false,
+        })
+        .expect_err("cross-class re-import collision must return Validation error");
+    assert!(
+        matches!(collision_err, VaultError::Validation(ref msg) if msg.contains("already imported into a different Class")),
+        "unexpected error: {collision_err:?}"
+    );
+}

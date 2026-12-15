@@ -146,7 +146,7 @@ struct ClassroomPhotoUnavailablePlaceholderView: View {
                             .multilineTextAlignment(.center)
                             .lineLimit(2)
                         Text(photo.originalFilename)
-                            .font(.system(size: 10))
+                            .font(.caption2)
                             .foregroundStyle(.tertiary)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -163,6 +163,7 @@ struct ClassroomPhotoUnavailablePlaceholderView: View {
                 Image(systemName: symbol)
                     .font(.system(size: 36, weight: .medium))
                     .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
 
                 Text(title)
                     .font(.headline)
@@ -190,7 +191,6 @@ struct ClassroomPhotoUnavailablePlaceholderView: View {
                     .fill(CubbyTheme.secondaryGroupedBackground)
             )
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(title), \(photo.originalFilename)")
         }
     }
 }

@@ -354,6 +354,111 @@ struct ClassroomStorageTests {
         #expect(batchResult.offloadedPhotoCount == 1)
         #expect(batchResult.bytesReclaimed == 4096)
     }
+
+    @Test
+    func clearLocalFaceCacheRunsBeforeHookAndDropsStaleClientGeneration() async throws {
+        let dir1 = try OperateTestTempDir(prefix: "cubby-storage-hook-1")
+        let dir2 = try OperateTestTempDir(prefix: "cubby-storage-hook-2")
+        defer {
+            dir1.cleanup()
+            dir2.cleanup()
+        }
+
+        let client1 = try await CubbyClient.openPrivateVault(
+            storage: PrivateVaultStorage(baseDirectoryURL: dir1.url)
+        )
+        let client2 = try await CubbyClient.openPrivateVault(
+            storage: PrivateVaultStorage(baseDirectoryURL: dir2.url)
+        )
+
+        let classroom = try await client1.createClass(
+            CreateMobileClassInput(
+                name: "K2 Bears",
+                academicYear: "2026-27",
+                coverageRadarTarget: 3,
+                initialStudentNames: ["Maya Chen"]
+            )
+        )
+        let sem = try await client1.createSemester(
+            CreateMobileSemesterInput(name: "2026-27 Fall", startDate: "2026-09-01", endDate: "2027-01-31")
+        )
+        let activity = try await client1.createPhotoActivity(
+            CreateMobilePhotoActivityInput(
+                classId: classroom.id,
+                semesterId: sem.id,
+                name: "Music",
+                activityDate: "2026-10-10",
+                description: nil,
+                category: .art
+            )
+        )
+        let imported = try await client1.importClassroomPhotos(
+            activityId: activity.id,
+            bytes: [
+                ImportMobileClassroomPhotoBytesInput(
+                    filename: "music.jpg",
+                    bytes: Data(repeating: 0x44, count: 2048),
+                    capturedAt: nil
+                ),
+            ]
+        )
+        let photo = try #require(imported.first)
+        try await client1.recordPhotoFaceAnalysis(
+            photoId: photo.id,
+            modelId: "yunet2023mar-sface2021dec-coreml-v1",
+            faces: []
+        )
+
+        // 1. Verify onBeforeClearFaceCache runs BEFORE client.clearLocalFaceCache() and onFaceCacheDidClear runs AFTER.
+        var eventOrder: [String] = []
+        let store = ClassroomStorageStore(
+            client: client1,
+            onBeforeClearFaceCache: {
+                let evalBefore = try? await client1.activityFaceEvaluation(
+                    activityId: activity.id,
+                    activeModelId: "yunet2023mar-sface2021dec-coreml-v1"
+                )
+                if (evalBefore?.jobProgress.analysedPhotos ?? 0) == 1 {
+                    eventOrder.append("before:still-cached")
+                } else {
+                    eventOrder.append("before:already-cleared")
+                }
+            },
+            onFaceCacheDidClear: {
+                eventOrder.append("after")
+            }
+        )
+
+        await store.clearLocalFaceCache()
+        #expect(eventOrder == ["before:still-cached", "after"])
+        #expect(store.lastClearFaceCacheResult?.deletedPhotoStateCount == 1)
+
+        // 2. Re-populate cache, then swap client inside onBeforeClearFaceCache -> stale generation must abort cleanly!
+        try await client1.recordPhotoFaceAnalysis(
+            photoId: photo.id,
+            modelId: "yunet2023mar-sface2021dec-coreml-v1",
+            faces: []
+        )
+        var staleAfterCalled = false
+        let raceStore = ClassroomStorageStore(client: client1)
+        raceStore.onBeforeClearFaceCache = { () async -> Void in
+            raceStore.attachClient(client2)
+        }
+        raceStore.onFaceCacheDidClear = {
+            staleAfterCalled = true
+        }
+
+        await raceStore.clearLocalFaceCache()
+        #expect(!staleAfterCalled)
+        #expect(raceStore.lastClearFaceCacheResult == nil)
+        #expect(raceStore.statusMessage == nil)
+        #expect(!raceStore.isClearingFaceCache)
+        let evalStillIntact = try await client1.activityFaceEvaluation(
+            activityId: activity.id,
+            activeModelId: "yunet2023mar-sface2021dec-coreml-v1"
+        )
+        #expect(evalStillIntact.jobProgress.analysedPhotos == 1)
+    }
 }
 
 private nonisolated func executeStorageVaultSQL(_ statements: [String], vaultURL: URL) throws {

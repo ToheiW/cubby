@@ -123,7 +123,7 @@ export class SemesterPhotoReportsStore {
   private boundVaultPath: string | null = null;
 
   unarchivedSemesters = $derived(this.semesters.filter((s) => !s.archived));
-  hasMultipleActiveSemesters = $derived(this.unarchivedSemesters.length > 1);
+  hasMultipleSemesters = $derived(this.semesters.length > 1);
 
   allWithSelectionsCount = $derived(
     this.students.filter((entry) => entry.report.activities.length > 0).length

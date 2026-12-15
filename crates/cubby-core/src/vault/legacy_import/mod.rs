@@ -353,7 +353,7 @@ impl Vault {
     ) -> Result<LegacyImportResult, VaultError> {
         let loaded = readers::load_legacy_sources(&input)?;
         let plan = planner::build_import_plan(self, &input, &loaded)?;
-        executor::execute_import_plan(self, &plan, None)
+        executor::execute_import_plan(self, &plan)
     }
 
     #[cfg(test)]
@@ -364,6 +364,6 @@ impl Vault {
     ) -> Result<LegacyImportResult, VaultError> {
         let loaded = readers::load_legacy_sources(&input)?;
         let plan = planner::build_import_plan(self, &input, &loaded)?;
-        executor::execute_import_plan(self, &plan, Some(fault_injection))
+        executor::execute_import_plan_with_fault(self, &plan, Some(fault_injection))
     }
 }

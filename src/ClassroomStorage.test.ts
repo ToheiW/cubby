@@ -346,29 +346,21 @@ describe('Classroom Storage Panel, Semester Archiving, Export & Prune Modal & Pr
       true
     );
 
-    // 6. Unarchive Fall & Spring, close Settings, and verify Calm Pruned Photo UX in Photo Activities, Lightbox, and Reports
-    await user.click(within(fallStorageRow).getByRole('button', { name: /^unarchive$/i }));
-    await waitFor(() => {
-      expect(within(fallStorageRow).getByRole('button', { name: /^archive$/i })).toBeInTheDocument();
-    });
-    await user.click(within(springStorageRow).getByRole('button', { name: /^unarchive$/i }));
-    await waitFor(() => {
-      expect(
-        within(springStorageRow).getByRole('button', { name: /^archive$/i })
-      ).toBeInTheDocument();
-    });
+    // 6. Keep Fall & Spring ARCHIVED, close Settings, and verify browsing archived pruned semesters directly without unarchiving
     await user.click(within(settingsModal).getByRole('button', { name: /close settings/i }));
 
-    // Open Photo Activities -> Autumn Leaves (Fall is active or selectable via switcher)
+    // Open Photo Activities -> switcher shows archived semesters labeled "(Archived)"
     await user.keyboard('g');
     await user.keyboard('p');
     const switcher = await screen.findByTestId('semester-switcher');
+    expect(within(switcher).getByRole('option', { name: '2026-27 Fall (Archived)' })).toBeInTheDocument();
+    expect(within(switcher).getByRole('option', { name: '2026-27 Spring (Archived)' })).toBeInTheDocument();
     await user.selectOptions(switcher, semFall.id);
     const fallCard = await screen.findByTestId(`photo-activity-card-${actFall.id}`);
     await user.click(fallCard);
     await screen.findByTestId('photo-activity-workspace');
 
-    // Pruned pUnsel card renders calm "Archived externally" badge, filename, and confirmed tag
+    // Pruned pUnsel card renders calm "Archived externally" badge, filename, confirmed tag, and disabled unstarred report button
     const unselCard = await screen.findByTestId(`activity-photo-card-${pUnsel.id}`);
     expect(within(unselCard).getByTestId(`photo-pruned-badge-${pUnsel.id}`)).toHaveTextContent(
       /archived externally/i
@@ -377,6 +369,7 @@ describe('Classroom Storage Panel, Semester Archiving, Export & Prune Modal & Pr
     expect(within(unselCard).getByTestId(`photo-tag-pill-${pUnsel.id}-${mia.id}`)).toHaveTextContent(
       'Maya'
     );
+    expect(within(unselCard).getByTestId(`card-report-star-${pUnsel.id}`)).toBeDisabled();
 
     // In Pick for Parents mode, pruned pUnsel cannot be picked; available pSel can be picked & copied to clipboard
     await user.click(screen.getByTestId('pick-for-parents-toggle'));
@@ -387,7 +380,7 @@ describe('Classroom Storage Panel, Semester Archiving, Export & Prune Modal & Pr
     expect(ctx.shell.getCopiedClassroomPhotoBatches()).toEqual([[pSel.id]]);
     await user.click(screen.getByTestId('pick-for-parents-toggle'));
 
-    // Open Lightbox on pruned photo: shows "Archived externally", tags, and disabled "Set as Activity Cover"
+    // Open Lightbox on pruned photo: shows "Archived externally", tags, disabled star toggle (unstarred + pruned), and disabled "Set as Activity Cover"
     await user.click(within(unselCard).getByRole('button', { name: /archived externally|unselected\.jpg/i }));
     const lightbox = await screen.findByTestId('classroom-photo-lightbox');
     expect(within(lightbox).getByTestId('lightbox-pruned-placeholder')).toHaveTextContent(
@@ -397,6 +390,7 @@ describe('Classroom Storage Panel, Semester Archiving, Export & Prune Modal & Pr
       'aria-pressed',
       'true'
     );
+    expect(within(lightbox).getByTestId(`lightbox-report-star-${mia.id}`)).toBeDisabled();
     expect(within(lightbox).getByTestId('lightbox-set-cover-button')).toBeDisabled();
     expect(within(lightbox).queryByTestId('lightbox-face-suggestions')).toBeNull();
     await user.keyboard('{Escape}');

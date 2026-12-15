@@ -52,10 +52,7 @@
     if (selectedPhotoCount === 0) {
       return;
     }
-    const res = await storage.pruneSemesterPhotos(preview.semesterId, selectedScope);
-    if (res) {
-      onClose();
-    }
+    await storage.pruneSemesterPhotos(preview.semesterId, selectedScope);
   }
 </script>
 
@@ -176,7 +173,7 @@
                       ? ''
                       : 's'} ({formatBytes(exportResult.exportedBytes)})
                     {#if exportResult.exportedReportPhotoCount > 0}
-                      · {exportResult.exportedReportPhotoCount} report photo{exportResult.exportedReportPhotoCount ===
+                      · {exportResult.exportedReportPhotoCount} Photo Report Selection{exportResult.exportedReportPhotoCount ===
                       1
                         ? ''
                         : 's'}
@@ -279,7 +276,7 @@
                     Prune unselected photos only (keep Semester Report Selections)
                   </div>
                   <div class="mt-0.5 text-[11px] text-slate-500">
-                    Keeps {preview.reportSelectedPhotoCount} starred report photo{preview.reportSelectedPhotoCount ===
+                    Keeps {preview.reportSelectedPhotoCount} starred Photo Report Selection{preview.reportSelectedPhotoCount ===
                     1
                       ? ''
                       : 's'} ({formatBytes(preview.reportSelectedOnDiskBytes)}) in your Vault while

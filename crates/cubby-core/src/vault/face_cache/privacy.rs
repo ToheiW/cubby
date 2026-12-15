@@ -5,6 +5,7 @@ use rusqlite::{params, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use crate::vault::face_cache::FaceCache;
+use crate::vault::photo_coverage::PhotoFileState;
 use crate::vault::sync::ApplySyncOpsResult;
 use crate::vault::{Vault, VaultError};
 
@@ -519,8 +520,14 @@ impl FaceCache {
                 if !hydrated {
                     students.insert(student_id);
                 }
-            } else if photo_id.is_some() && !self.has_photo_reference_link(&ref_id)? {
-                students.insert(student_id);
+            } else if let Some(ref photo_id) = photo_id {
+                let photo_available = vault
+                    .get_classroom_photo(photo_id)
+                    .ok()
+                    .is_some_and(|p| p.file_state == PhotoFileState::Available);
+                if photo_available && !self.has_photo_reference_link(&ref_id)? {
+                    students.insert(student_id);
+                }
             }
         }
         Ok(students.into_iter().collect())

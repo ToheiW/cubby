@@ -792,7 +792,8 @@ impl Vault {
     ) -> Result<SemesterPhotoReportsOverview, VaultError> {
         let _ = self.get_class(&input.class_id)?;
         let semesters = self.list_semesters(true)?;
-        let active_semester = self.resolve_active_semester(
+        let active_semester = self.resolve_selected_semester(
+            &semesters,
             input.preferred_semester_id.as_deref(),
             input.as_of_date.as_deref(),
         )?;

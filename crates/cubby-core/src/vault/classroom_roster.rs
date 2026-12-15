@@ -1323,6 +1323,24 @@ impl Vault {
         ))
     }
 
+    /// Resolves the selected **Semester** for desktop browsing views (mirroring iOS):
+    /// 1. An explicitly requested `preferred_semester_id` even if that **Semester** is archived.
+    /// 2. Otherwise the active unarchived **Semester** for `as_of_date`.
+    /// 3. Otherwise (when every **Semester** in the Vault is archived) the first listed **Semester**.
+    pub fn resolve_selected_semester(
+        &self,
+        semesters: &[Semester],
+        preferred_semester_id: Option<&str>,
+        as_of_date: Option<&str>,
+    ) -> Result<Option<Semester>, VaultError> {
+        let today = Self::resolve_as_of_date(as_of_date)?;
+        Ok(resolve_selected_semester_from_list(
+            semesters,
+            preferred_semester_id,
+            today,
+        ))
+    }
+
     pub fn update_semester(&mut self, input: UpdateSemesterInput) -> Result<Semester, VaultError> {
         let existing = self.get_semester(&input.id)?;
         let name = match input.name {
@@ -1397,6 +1415,24 @@ impl Vault {
         tx.commit()?;
         Ok(())
     }
+}
+
+pub(in crate::vault) fn resolve_selected_semester_from_list(
+    semesters: &[Semester],
+    preferred_semester_id: Option<&str>,
+    today: NaiveDate,
+) -> Option<Semester> {
+    if let Some(pref) = preferred_semester_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(found) = semesters.iter().find(|s| s.id == pref) {
+            return Some(found.clone());
+        }
+    }
+
+    resolve_active_semester_from_list(semesters, None, today)
+        .or_else(|| semesters.first().cloned())
 }
 
 pub(in crate::vault) fn resolve_active_semester_from_list(
@@ -1778,5 +1814,77 @@ mod tests {
                 .map(|s| s.id),
             Some(spring.id.clone())
         );
+
+        // Browsing overviews resolve explicitly requested archived semesters while defaulting to active
+        let cls = vault
+            .create_class(CreateClassInput {
+                name: "K2 Bears".to_string(),
+                ..Default::default()
+            })
+            .expect("class");
+        let _archived_act = vault
+            .create_photo_activity(crate::vault::CreatePhotoActivityInput {
+                class_id: cls.id.clone(),
+                semester_id: archived_fall.id.clone(),
+                name: "Archived Autumn".to_string(),
+                activity_date: "2025-10-12".to_string(),
+                ..Default::default()
+            })
+            .expect("archived activity");
+
+        let default_overview = vault
+            .get_photo_activities_overview(crate::vault::PhotoActivitiesOverviewInput {
+                class_id: cls.id.clone(),
+                preferred_semester_id: None,
+                category: None,
+                as_of_date: Some("2026-10-15".to_string()),
+            })
+            .expect("default overview");
+        assert_eq!(default_overview.semesters.len(), 3);
+        assert_eq!(
+            default_overview.active_semester.as_ref().map(|s| s.id.as_str()),
+            Some(fall.id.as_str())
+        );
+
+        let archived_overview = vault
+            .get_photo_activities_overview(crate::vault::PhotoActivitiesOverviewInput {
+                class_id: cls.id.clone(),
+                preferred_semester_id: Some(archived_fall.id.clone()),
+                category: None,
+                as_of_date: Some("2026-10-15".to_string()),
+            })
+            .expect("archived overview");
+        assert_eq!(
+            archived_overview.active_semester.as_ref().map(|s| s.id.as_str()),
+            Some(archived_fall.id.as_str())
+        );
+        assert_eq!(archived_overview.activities.len(), 1);
+        assert_eq!(archived_overview.activities[0].activity.name, "Archived Autumn");
+
+        let archived_reports = vault
+            .get_semester_photo_reports_overview(crate::vault::SemesterPhotoReportsOverviewInput {
+                class_id: cls.id.clone(),
+                preferred_semester_id: Some(archived_fall.id.clone()),
+                as_of_date: Some("2026-10-15".to_string()),
+            })
+            .expect("archived reports overview");
+        assert_eq!(
+            archived_reports.active_semester.as_ref().map(|s| s.id.as_str()),
+            Some(archived_fall.id.as_str())
+        );
+
+        // When every semester is archived, browsing views fall back to the first archived semester
+        vault.set_semester_archived(&fall.id, true).expect("archive fall");
+        vault.set_semester_archived(&spring.id, true).expect("archive spring");
+        let all_archived_overview = vault
+            .get_photo_activities_overview(crate::vault::PhotoActivitiesOverviewInput {
+                class_id: cls.id.clone(),
+                preferred_semester_id: None,
+                category: None,
+                as_of_date: Some("2026-10-15".to_string()),
+            })
+            .expect("all archived overview");
+        assert!(all_archived_overview.active_semester.is_some());
+        assert!(all_archived_overview.active_semester.unwrap().archived);
     }
 }

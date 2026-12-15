@@ -53,6 +53,15 @@ impl Drop for TempDirGuard {
 /// Copies a live SQLite database along with its `-wal` and `-shm` sidecar files (if present)
 /// into `temp_dir` and opens the temporary copy. Never opens, locks, writes to, or checkpoints
 /// the live source files.
+fn ensure_writable(path: &Path) -> Result<(), VaultError> {
+    let mut perms = fs::metadata(path)?.permissions();
+    if perms.readonly() {
+        perms.set_readonly(false);
+        fs::set_permissions(path, perms)?;
+    }
+    Ok(())
+}
+
 fn open_wal_safe_copy(
     source_db: &Path,
     temp_dir: &Path,
@@ -73,13 +82,17 @@ fn open_wal_safe_copy(
 
     let dest_db = temp_dir.join(format!("{copy_stem}.db"));
     fs::copy(source_db, &dest_db)?;
+    ensure_writable(&dest_db)?;
 
     for suffix in ["-wal", "-shm"] {
-        let src_sidecar = PathBuf::from(format!("{}{}", source_db.display(), suffix));
+        let mut src_sidecar_os = source_db.as_os_str().to_os_string();
+        src_sidecar_os.push(suffix);
+        let src_sidecar = PathBuf::from(src_sidecar_os);
         if let Ok(sidecar_meta) = fs::metadata(&src_sidecar) {
             if sidecar_meta.is_file() {
                 let dest_sidecar = temp_dir.join(format!("{copy_stem}.db{suffix}"));
                 fs::copy(&src_sidecar, &dest_sidecar)?;
+                ensure_writable(&dest_sidecar)?;
             }
         }
     }
@@ -752,6 +765,7 @@ fn read_fieldnotes(db_path: &Path, temp_dir: &Path) -> Result<LoadedFieldNotes, 
     };
 
     let mut classes = Vec::new();
+    let mut raw_class_keys: Vec<(String, String)> = Vec::new();
     let mut active_marked_class_id: Option<String> = None;
     {
         let sql = format!(
@@ -765,7 +779,8 @@ fn read_fieldnotes(db_path: &Path, temp_dir: &Path) -> Result<LoadedFieldNotes, 
             let name = read_opt_text(row, 1)?.unwrap_or_else(|| format!("Class {id}"));
             let academic_year = read_opt_text(row, 2)?;
             let archived = read_bool_flag(row, 3, false)?;
-            let created_at = read_opt_text(row, 4)?.unwrap_or_else(|| now.clone());
+            let raw_created_at = read_opt_text(row, 4)?;
+            let created_at = raw_created_at.clone().unwrap_or_else(|| now.clone());
             let updated_at = read_opt_text(row, 5)?.unwrap_or_else(|| created_at.clone());
             let is_active = read_bool_flag(row, 6, false)?;
             Ok((
@@ -778,13 +793,15 @@ fn read_fieldnotes(db_path: &Path, temp_dir: &Path) -> Result<LoadedFieldNotes, 
                     updated_at,
                 },
                 is_active,
+                raw_created_at.unwrap_or_default(),
             ))
         })?;
         for r in rows {
-            let (cls, is_active) = r?;
+            let (cls, is_active, raw_created_at) = r?;
             if is_active && active_marked_class_id.is_none() {
                 active_marked_class_id = Some(cls.id.clone());
             }
+            raw_class_keys.push((cls.name.trim().to_ascii_lowercase(), raw_created_at));
             classes.push(cls);
         }
     }
@@ -847,6 +864,7 @@ fn read_fieldnotes(db_path: &Path, temp_dir: &Path) -> Result<LoadedFieldNotes, 
     };
 
     let mut students = Vec::new();
+    let mut raw_student_created_ats: Vec<String> = Vec::new();
     {
         let sql = format!(
             "SELECT id, class_id, {full_name_expr}, {short_name_expr}, {nickname_expr},
@@ -865,23 +883,29 @@ fn read_fieldnotes(db_path: &Path, temp_dir: &Path) -> Result<LoadedFieldNotes, 
             let avatar_color = read_opt_text(row, 6)?
                 .unwrap_or_else(|| DEFAULT_STUDENT_AVATAR_COLOR.to_string());
             let active = read_bool_flag(row, 7, true)?;
-            let created_at = read_opt_text(row, 8)?.unwrap_or_else(|| now.clone());
+            let raw_created_at = read_opt_text(row, 8)?;
+            let created_at = raw_created_at.clone().unwrap_or_else(|| now.clone());
             let updated_at = read_opt_text(row, 9)?.unwrap_or_else(|| created_at.clone());
-            Ok(LegacyFieldNotesStudent {
-                id,
-                class_id,
-                full_name,
-                short_name,
-                nickname,
-                pronouns,
-                avatar_color,
-                active,
-                created_at,
-                updated_at,
-            })
+            Ok((
+                LegacyFieldNotesStudent {
+                    id,
+                    class_id,
+                    full_name,
+                    short_name,
+                    nickname,
+                    pronouns,
+                    avatar_color,
+                    active,
+                    created_at,
+                    updated_at,
+                },
+                raw_created_at.unwrap_or_default(),
+            ))
         })?;
         for r in rows {
-            students.push(r?);
+            let (stu, raw_created_at) = r?;
+            raw_student_created_ats.push(raw_created_at);
+            students.push(stu);
         }
     }
 
@@ -1010,6 +1034,7 @@ fn read_fieldnotes(db_path: &Path, temp_dir: &Path) -> Result<LoadedFieldNotes, 
     };
 
     let mut observations = Vec::new();
+    let mut raw_obs_observed_ats: Vec<String> = Vec::new();
     {
         let sql = format!(
             "SELECT id, {obs_class_expr}, raw_text, {is_quote_expr}, {is_milestone_expr},
@@ -1027,28 +1052,34 @@ fn read_fieldnotes(db_path: &Path, temp_dir: &Path) -> Result<LoadedFieldNotes, 
             let is_milestone = read_bool_flag(row, 4, false)?;
             let starred = read_bool_flag(row, 5, false)?;
             let context_text = read_opt_text(row, 6)?;
-            let observed_at = read_opt_text(row, 7)?.unwrap_or_else(|| now.clone());
+            let raw_observed_at = read_opt_text(row, 7)?;
+            let observed_at = raw_observed_at.clone().unwrap_or_else(|| now.clone());
             let created_at = read_opt_text(row, 8)?.unwrap_or_else(|| observed_at.clone());
             let updated_at = read_opt_text(row, 9)?.unwrap_or_else(|| created_at.clone());
             let student_ids = obs_students_map.remove(&id).unwrap_or_default();
             let domain_ids = obs_domains_map.remove(&id).unwrap_or_default();
-            Ok(LegacyFieldNotesObservation {
-                id,
-                class_id,
-                raw_text,
-                is_quote,
-                is_milestone,
-                starred,
-                context_text,
-                observed_at,
-                created_at,
-                updated_at,
-                student_ids,
-                domain_ids,
-            })
+            Ok((
+                LegacyFieldNotesObservation {
+                    id,
+                    class_id,
+                    raw_text,
+                    is_quote,
+                    is_milestone,
+                    starred,
+                    context_text,
+                    observed_at,
+                    created_at,
+                    updated_at,
+                    student_ids,
+                    domain_ids,
+                },
+                raw_observed_at.unwrap_or_default(),
+            ))
         })?;
         for r in rows {
-            observations.push(r?);
+            let (obs, raw_observed_at) = r?;
+            raw_obs_observed_ats.push(raw_observed_at);
+            observations.push(obs);
         }
     }
 
@@ -1307,24 +1338,20 @@ fn read_fieldnotes(db_path: &Path, temp_dir: &Path) -> Result<LoadedFieldNotes, 
         }
     }
 
-    // Compute canonical FieldNotes fingerprint
-    let mut class_keys: Vec<(String, String)> = classes
+    // Compute canonical FieldNotes fingerprint from raw nullable timestamps BEFORE fallback
+    raw_class_keys.sort();
+    let earliest_student_ts = raw_student_created_ats
         .iter()
-        .map(|c| (c.name.trim().to_ascii_lowercase(), c.created_at.clone()))
-        .collect();
-    class_keys.sort();
-    let earliest_student_ts = students
-        .iter()
-        .map(|s| s.created_at.as_str())
+        .map(String::as_str)
         .min()
         .unwrap_or("");
-    let earliest_obs_ts = observations
+    let earliest_obs_ts = raw_obs_observed_ats
         .iter()
-        .map(|o| o.observed_at.as_str())
+        .map(String::as_str)
         .min()
         .unwrap_or("");
     let mut fp_buf = String::from("fieldnotes-v1\n");
-    for (name, created_at) in &class_keys {
+    for (name, created_at) in &raw_class_keys {
         fp_buf.push_str("class:");
         fp_buf.push_str(name);
         fp_buf.push('|');

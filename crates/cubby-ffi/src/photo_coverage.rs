@@ -477,17 +477,17 @@ fn map_classroom_photo(
     tags: Vec<MobilePhotoTag>,
     report_selected_student_ids: Vec<String>,
 ) -> MobileClassroomPhoto {
-    let local_file_path = if photo.file_pruned {
+    let mut file_state = MobilePhotoFileState::from(photo.file_state);
+    let local_file_path = if file_state == MobilePhotoFileState::Available {
+        match resolve_managed_media_path(vault, &photo.relative_path, ClassroomMediaKind::Photo) {
+            Some(path) => Some(path),
+            None => {
+                file_state = MobilePhotoFileState::Offloaded;
+                None
+            }
+        }
+    } else {
         None
-    } else {
-        resolve_managed_media_path(vault, &photo.relative_path, ClassroomMediaKind::Photo)
-    };
-    let file_state = if photo.file_pruned {
-        MobilePhotoFileState::Pruned
-    } else if local_file_path.is_some() {
-        MobilePhotoFileState::Available
-    } else {
-        MobilePhotoFileState::Offloaded
     };
     let is_missing = file_state != MobilePhotoFileState::Available;
     MobileClassroomPhoto {

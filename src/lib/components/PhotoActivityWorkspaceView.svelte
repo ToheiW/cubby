@@ -23,6 +23,7 @@
   } from 'lucide-svelte';
   import { useClassroomStore } from '$lib/context/appContext';
   import { getActivityCategoryOption } from '$lib/types/classroomCatalog';
+  import { isAvailablePhotoState, isPrunedPhotoState } from '$lib/utils/classroomStorageDisplay';
   import { focusTrap } from '$lib/utils/focusTrap';
   import ClassroomPhotoLightbox from './ClassroomPhotoLightbox.svelte';
   import FileDropOverlay from './FileDropOverlay.svelte';
@@ -595,8 +596,8 @@
               class="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-4"
             >
               {#each photosStore.visibleActivityPhotos as photo (photo.id)}
-                {@const isPruned = photo.fileState === 'pruned'}
-                {@const isAvailable = photo.fileState === 'available'}
+                {@const isPruned = isPrunedPhotoState(photo.fileState)}
+                {@const isAvailable = isAvailablePhotoState(photo.fileState)}
                 {@const imgUrl = isAvailable ? photosStore.resolveMediaUrl(photo.relativePath) : ''}
                 {@const tags = photosStore.tagsByPhotoId.get(photo.id) ?? []}
                 {@const suggestions = isAvailable ? (photosStore.suggestionsByPhotoId.get(photo.id) ?? []) : []}
@@ -676,12 +677,19 @@
                   </button>
 
                   {#if starTargetStudent}
+                    {@const starDisabled =
+                      photosStore.isMutating ||
+                      classroom.semesterReports.isMutating ||
+                      (!isStarredForTarget && !isAvailable)}
                     <button
                       type="button"
                       data-testid="card-report-star-{photo.id}"
                       aria-label="Toggle Semester Report for {starTargetStudent.shortName}"
                       aria-pressed={isStarredForTarget}
-                      disabled={photosStore.isMutating || classroom.semesterReports.isMutating}
+                      disabled={starDisabled}
+                      title={!isStarredForTarget && !isAvailable
+                        ? 'Unavailable because photo is archived externally'
+                        : undefined}
                       onclick={() =>
                         void photosStore.toggleReportPhoto(photo.id, starTargetStudent.id, {
                           studentName: starTargetStudent.shortName,

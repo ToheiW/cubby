@@ -358,7 +358,7 @@
               </span>
             </div>
 
-            {#if reports.hasMultipleActiveSemesters}
+            {#if reports.hasMultipleSemesters}
               <select
                 aria-label="Active Semester"
                 data-testid="semester-switcher"
@@ -366,8 +366,10 @@
                 onchange={handleSemesterSelectChange}
                 class="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
               >
-                {#each reports.unarchivedSemesters as sem (sem.id)}
-                  <option value={sem.id}>{sem.name}</option>
+                {#each reports.semesters as sem (sem.id)}
+                  <option value={sem.id}>
+                    {sem.archived ? `${sem.name} (Archived)` : sem.name}
+                  </option>
                 {/each}
                 <option value="__manage_semesters__">Manage Semesters…</option>
               </select>

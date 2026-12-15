@@ -94,6 +94,28 @@ fn cleanup_staged_media(vault: &Vault, staged_paths: &[String]) {
 pub(super) fn execute_import_plan(
     vault: &mut Vault,
     plan: &LegacyImportPlan,
+) -> Result<LegacyImportResult, VaultError> {
+    let mut staged_paths: Vec<String> = Vec::new();
+
+    match execute_import_plan_inner(
+        vault,
+        plan,
+        &mut staged_paths,
+        #[cfg(test)]
+        None,
+    ) {
+        Ok(result) => Ok(result),
+        Err(err) => {
+            cleanup_staged_media(vault, &staged_paths);
+            Err(err)
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn execute_import_plan_with_fault(
+    vault: &mut Vault,
+    plan: &LegacyImportPlan,
     fault_injection: Option<&str>,
 ) -> Result<LegacyImportResult, VaultError> {
     let mut staged_paths: Vec<String> = Vec::new();
@@ -111,7 +133,7 @@ fn execute_import_plan_inner(
     vault: &mut Vault,
     plan: &LegacyImportPlan,
     staged_paths: &mut Vec<String>,
-    fault_injection: Option<&str>,
+    #[cfg(test)] fault_injection: Option<&str>,
 ) -> Result<LegacyImportResult, VaultError> {
     let now = Utc::now().to_rfc3339();
     let mut copied_media_files: usize = 0;
@@ -690,6 +712,7 @@ fn execute_import_plan_inner(
         )?;
     }
 
+    #[cfg(test)]
     if let Some("before_commit") = fault_injection {
         return Err(VaultError::Io(std::io::Error::other(
             "Injected failure before SQLite commit",

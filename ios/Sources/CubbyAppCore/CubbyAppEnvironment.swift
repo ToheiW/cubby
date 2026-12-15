@@ -800,6 +800,9 @@ public final class CubbyAppEnvironment {
             onVaultDidMutate: { [weak self] in
                 self?.scheduleLiveRefresh()
             },
+            onBeforeClearFaceCache: { [weak self] in
+                await self?.faceAnalysisStore?.pauseAllForBackground()
+            },
             onFaceCacheDidClear: { [weak self] in
                 Task { @MainActor [weak self] in
                     await self?.faceAnalysisStore?.refreshLoadedEvaluations()

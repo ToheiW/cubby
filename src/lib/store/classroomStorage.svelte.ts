@@ -100,6 +100,9 @@ export class ClassroomStorageStore {
         return updated;
       }
       await this.loadSummary();
+      if (generation !== this.deps.getVaultGeneration()) {
+        return updated;
+      }
       await this.deps.onSemestersChanged?.();
       return updated;
     });
@@ -202,9 +205,16 @@ export class ClassroomStorageStore {
       this.lastPruneResult = result;
       try {
         await this.loadSummary();
-        await this.deps.onPhotosPruned?.();
+        if (generation === this.deps.getVaultGeneration()) {
+          await this.deps.onPhotosPruned?.();
+        }
       } finally {
-        this.activePrunePreview = null;
+        if (generation === this.deps.getVaultGeneration()) {
+          this.activePrunePreview = null;
+        }
+      }
+      if (generation !== this.deps.getVaultGeneration()) {
+        return result;
       }
       this.deps.notifyToast(
         `Moved ${result.trashedFileCount} photo${result.trashedFileCount === 1 ? '' : 's'} to macOS Trash.`
@@ -221,7 +231,13 @@ export class ClassroomStorageStore {
       }
       this.lastClearCacheResult = result;
       await this.loadSummary();
+      if (generation !== this.deps.getVaultGeneration()) {
+        return result;
+      }
       await this.deps.onFaceCacheCleared?.();
+      if (generation !== this.deps.getVaultGeneration()) {
+        return result;
+      }
       this.deps.notifyToast('Cleared device-local Face Cache.');
       return result;
     });
