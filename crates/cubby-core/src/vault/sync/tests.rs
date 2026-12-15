@@ -668,8 +668,8 @@ fn sync_triggers_cover_every_domain_table_in_sqlite_master_with_all_columns_and_
         TableExercise {
             table: "classroom_photos",
             pk_json: r#"{"id":"cp1"}"#,
-            insert_sql: "INSERT INTO classroom_photos (id, activity_id, relative_path, content_sha256, size_bytes, original_filename, captured_at, created_at, updated_at) VALUES ('cp1', 'pa1', 'classroom_photos/photos/cp1/img.jpg', '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 2048, 'img.jpg', '2026-03-10T09:00:00Z', '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
-            update_sql: "UPDATE classroom_photos SET original_filename = 'img-renamed.jpg', updated_at = '2026-03-01T00:01:00Z' WHERE id = 'cp1'",
+            insert_sql: "INSERT INTO classroom_photos (id, activity_id, relative_path, content_sha256, size_bytes, original_filename, captured_at, file_pruned, created_at, updated_at) VALUES ('cp1', 'pa1', 'classroom_photos/photos/cp1/img.jpg', '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 2048, 'img.jpg', '2026-03-10T09:00:00Z', 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE classroom_photos SET original_filename = 'img-renamed.jpg', file_pruned = 1, updated_at = '2026-03-01T00:01:00Z' WHERE id = 'cp1'",
             delete_sql: "DELETE FROM classroom_photos WHERE id = 'cp1'",
         },
         TableExercise {
@@ -1343,8 +1343,8 @@ fn migration_10_creates_classroom_hub_schema_seeds_starter_domains_and_enforces_
     let vault_a = Vault::create(&dir.path().join("FreshA")).expect("create vault A");
     let vault_b = Vault::create(&dir.path().join("FreshB")).expect("create vault B");
 
-    assert_eq!(vault_a.migration_version().expect("version A"), 10);
-    assert_eq!(vault_b.migration_version().expect("version B"), 10);
+    assert!(vault_a.migration_version().expect("version A") >= 10);
+    assert!(vault_b.migration_version().expect("version B") >= 10);
 
     // Zero outbox churn from pre-seeded starter learning domains.
     assert!(
@@ -1552,8 +1552,8 @@ fn migration_10_upgrades_v9_vault_preserving_existing_data_with_zero_outbox_chur
             .expect("meta before");
     }
 
-    let upgraded = Vault::open(&vault_root).expect("upgrade v9 -> v10");
-    assert_eq!(upgraded.migration_version().expect("version"), 10);
+    let upgraded = Vault::open(&vault_root).expect("upgrade v9 -> v10+");
+    assert!(upgraded.migration_version().expect("version") >= 10);
 
     // Zero additional sync_outbox entries from starter learning domain seeding.
     let outbox_after = upgraded.list_sync_outbox_since(0).expect("outbox after");
@@ -1598,7 +1598,7 @@ fn migration_10_upgrades_v9_vault_preserving_existing_data_with_zero_outbox_chur
     drop(upgraded);
 
     let reopened = Vault::open(&vault_root).expect("reopen upgraded vault");
-    assert_eq!(reopened.migration_version().expect("version reopened"), 10);
+    assert!(reopened.migration_version().expect("version reopened") >= 10);
     let class_name: String = reopened
         .conn()
         .query_row("SELECT name FROM classes WHERE id = 'cls-reopen'", [], |row| {
@@ -1606,4 +1606,186 @@ fn migration_10_upgrades_v9_vault_preserving_existing_data_with_zero_outbox_chur
         })
         .expect("class persisted across reopen");
     assert_eq!(class_name, "Nursery Foxes");
+}
+
+fn build_v10_database(db_path: &Path) -> Connection {
+    let conn = build_v9_database(db_path);
+    conn.execute_batch(include_str!("../migrations/0010_classroom_hub.sql"))
+        .expect("apply v10");
+    conn.execute(
+        "INSERT INTO schema_migrations (version, applied_at) VALUES (10, '2026-01-01T00:00:00Z')",
+        [],
+    )
+    .expect("record v10 migration");
+    conn
+}
+
+#[test]
+fn migration_11_adds_file_pruned_column_checks_and_upgrades_v10_with_zero_outbox_churn() {
+    let dir = TempDir::new().expect("temp dir");
+
+    // 1. Fresh Vault runs migration 11, defaults file_pruned = 0, enforces CHECK(0|1),
+    //    and emits file_pruned inside classroom_photos HLC trigger row_json payloads.
+    let fresh = Vault::create(&dir.path().join("FreshV11")).expect("create v11 vault");
+    assert_eq!(fresh.migration_version().expect("fresh version"), 11);
+    assert!(
+        fresh.list_sync_outbox_since(0).expect("fresh outbox").is_empty(),
+        "fresh v11 vault must start with empty outbox"
+    );
+
+    let conn = fresh.conn();
+    conn.execute(
+        "INSERT INTO classes (id, name, academic_year, coverage_radar_target, archived, created_at, updated_at)
+         VALUES ('cls-11', 'K2 Bears', '2026-27', 3, 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+        [],
+    )
+    .expect("insert class");
+    conn.execute(
+        "INSERT INTO semesters (id, name, start_date, end_date, archived, created_at, updated_at)
+         VALUES ('sem-11', '2026-27 Fall', '2026-09-01', '2027-01-31', 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+        [],
+    )
+    .expect("insert semester");
+    conn.execute(
+        "INSERT INTO photo_activities (id, class_id, semester_id, name, description, cover_relative_path, cover_sha256, activity_date, category, created_at, updated_at)
+         VALUES ('act-11', 'cls-11', 'sem-11', 'Autumn Walk', NULL, NULL, NULL, '2026-10-01', 'ib', '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+        [],
+    )
+    .expect("insert activity");
+    conn.execute(
+        "INSERT INTO classroom_photos (id, activity_id, relative_path, content_sha256, size_bytes, original_filename, captured_at, created_at, updated_at)
+         VALUES ('ph-default', 'act-11', 'classroom_photos/photos/ph-default/img.jpg', '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 1024, 'img.jpg', NULL, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+        [],
+    )
+    .expect("insert default photo");
+    let default_pruned: i64 = conn
+        .query_row(
+            "SELECT file_pruned FROM classroom_photos WHERE id = 'ph-default'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("query file_pruned");
+    assert_eq!(default_pruned, 0);
+
+    // CHECK constraint rejects values outside {0, 1}.
+    assert!(conn
+        .execute(
+            "INSERT INTO classroom_photos (id, activity_id, relative_path, content_sha256, size_bytes, original_filename, captured_at, file_pruned, created_at, updated_at)
+             VALUES ('ph-bad', 'act-11', 'classroom_photos/photos/ph-bad/img.jpg', '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 1024, 'img.jpg', NULL, 2, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            [],
+        )
+        .is_err());
+    assert!(conn
+        .execute(
+            "UPDATE classroom_photos SET file_pruned = -1 WHERE id = 'ph-default'",
+            [],
+        )
+        .is_err());
+
+    // Update file_pruned -> 1 and verify both insert & update outbox row_json include file_pruned.
+    conn.execute(
+        "UPDATE classroom_photos SET file_pruned = 1, updated_at = '2026-03-02T00:00:00Z' WHERE id = 'ph-default'",
+        [],
+    )
+    .expect("mark pruned");
+    let photo_ops: Vec<SyncOutboxEntry> = fresh
+        .list_sync_outbox_since(0)
+        .expect("outbox")
+        .into_iter()
+        .filter(|e| e.table_name == "classroom_photos")
+        .collect();
+    assert_eq!(photo_ops.len(), 2);
+    let insert_row: Value =
+        serde_json::from_str(photo_ops[0].row_json.as_deref().expect("insert row_json"))
+            .expect("parse insert json");
+    let update_row: Value =
+        serde_json::from_str(photo_ops[1].row_json.as_deref().expect("update row_json"))
+            .expect("parse update json");
+    assert_eq!(insert_row["file_pruned"], json!(0));
+    assert_eq!(update_row["file_pruned"], json!(1));
+
+    // 2. v10 -> v11 upgrade preserves existing Classroom Hub rows, backfills file_pruned = 0,
+    //    emits zero outbox churn, and persists pruned state across Vault reopen.
+    let v10_root = dir.path().join("LegacyV10Vault");
+    fs::create_dir_all(v10_root.join(VAULT_ASSETS_DIRNAME)).expect("mkdir assets");
+    fs::create_dir_all(v10_root.join(VAULT_INBOX_DIRNAME)).expect("mkdir inbox");
+    fs::create_dir_all(v10_root.join(crate::vault::VAULT_CLASSROOM_PHOTOS_DIRNAME))
+        .expect("mkdir classroom_photos");
+    let db_path = v10_root.join(VAULT_DB_FILENAME);
+    let outbox_count_before: i64;
+    {
+        let v10_conn = build_v10_database(&db_path);
+        v10_conn
+            .execute(
+                "INSERT INTO classes (id, name, academic_year, coverage_radar_target, archived, created_at, updated_at)
+                 VALUES ('cls-v10', 'K1 Cubs', '2025-26', 3, 0, '2025-09-01T00:00:00Z', '2025-09-01T00:00:00Z')",
+                [],
+            )
+            .expect("v10 class");
+        v10_conn
+            .execute(
+                "INSERT INTO semesters (id, name, start_date, end_date, archived, created_at, updated_at)
+                 VALUES ('sem-v10', '2025-26 Fall', '2025-09-01', '2026-01-31', 1, '2025-09-01T00:00:00Z', '2025-09-01T00:00:00Z')",
+                [],
+            )
+            .expect("v10 semester");
+        v10_conn
+            .execute(
+                "INSERT INTO photo_activities (id, class_id, semester_id, name, description, cover_relative_path, cover_sha256, activity_date, category, created_at, updated_at)
+                 VALUES ('act-v10', 'cls-v10', 'sem-v10', 'Field Trip', NULL, NULL, NULL, '2025-10-10', 'art', '2025-10-10T00:00:00Z', '2025-10-10T00:00:00Z')",
+                [],
+            )
+            .expect("v10 activity");
+        v10_conn
+            .execute(
+                "INSERT INTO classroom_photos (id, activity_id, relative_path, content_sha256, size_bytes, original_filename, captured_at, created_at, updated_at)
+                 VALUES ('ph-v10', 'act-v10', 'classroom_photos/photos/ph-v10/trip.jpg', 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789', 4096, 'trip.jpg', NULL, '2025-10-10T00:00:00Z', '2025-10-10T00:00:00Z')",
+                [],
+            )
+            .expect("v10 photo");
+        outbox_count_before = v10_conn
+            .query_row("SELECT COUNT(*) FROM sync_outbox", [], |r| r.get(0))
+            .expect("outbox before");
+    }
+
+    let upgraded = Vault::open(&v10_root).expect("upgrade v10 -> v11");
+    assert_eq!(upgraded.migration_version().expect("upgraded version"), 11);
+    let outbox_after = upgraded.list_sync_outbox_since(0).expect("outbox after");
+    assert_eq!(
+        outbox_after.len() as i64,
+        outbox_count_before,
+        "v10 -> v11 migration must emit zero outbox churn"
+    );
+
+    let (filename, backfilled_pruned): (String, i64) = upgraded
+        .conn()
+        .query_row(
+            "SELECT original_filename, file_pruned FROM classroom_photos WHERE id = 'ph-v10'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("v10 photo survives upgrade");
+    assert_eq!(filename, "trip.jpg");
+    assert_eq!(backfilled_pruned, 0);
+
+    upgraded
+        .conn()
+        .execute(
+            "UPDATE classroom_photos SET file_pruned = 1 WHERE id = 'ph-v10'",
+            [],
+        )
+        .expect("update file_pruned after upgrade");
+    drop(upgraded);
+
+    let reopened = Vault::open(&v10_root).expect("reopen v11 vault");
+    assert_eq!(reopened.migration_version().expect("reopened version"), 11);
+    let persisted_pruned: i64 = reopened
+        .conn()
+        .query_row(
+            "SELECT file_pruned FROM classroom_photos WHERE id = 'ph-v10'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("persisted file_pruned");
+    assert_eq!(persisted_pruned, 1);
 }

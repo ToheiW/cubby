@@ -13,6 +13,21 @@ use crate::vault::photo_coverage::tags_and_reports::{
 };
 use crate::vault::{ClassroomMediaTarget, Vault, VaultError};
 
+/// Availability state of a **Classroom Photo**'s backing image file on this device (`ADR-0020`).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub enum PhotoFileState {
+    /// Local image file exists on disk inside `<vault>/classroom_photos/photos/`.
+    #[default]
+    Available,
+    /// `file_pruned == false` in `vault.db`, but the local image file is absent on disk
+    /// (for example, offloaded on iPhone for an archived **Semester** or not yet synced).
+    Offloaded,
+    /// `file_pruned == true` in `vault.db`: intentionally pruned Vault-wide after external archive.
+    Pruned,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
@@ -24,6 +39,8 @@ pub struct ClassroomPhoto {
     pub size_bytes: i64,
     pub original_filename: String,
     pub captured_at: Option<String>,
+    pub file_pruned: bool,
+    pub file_state: PhotoFileState,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -105,31 +122,63 @@ fn is_supported_photo_extension(path: &Path) -> bool {
         .is_some_and(|ext| SUPPORTED_CLASSROOM_PHOTO_EXTS.contains(&ext.as_str()))
 }
 
-pub(super) fn map_classroom_photo_row(row: &Row<'_>) -> rusqlite::Result<ClassroomPhoto> {
+pub(crate) fn compute_photo_file_state(
+    vault_root: &Path,
+    relative_path: &str,
+    file_pruned: bool,
+) -> PhotoFileState {
+    if file_pruned {
+        return PhotoFileState::Pruned;
+    }
+    let classroom_root = vault_root.join(crate::vault::VAULT_CLASSROOM_PHOTOS_DIRNAME);
+    if crate::vault::sync::blobs::resolve_existing_contained_blob(
+        vault_root,
+        &classroom_root,
+        crate::vault::sync::blobs::BlobKind::ClassroomPhoto,
+        relative_path,
+    )
+    .is_some()
+    {
+        PhotoFileState::Available
+    } else {
+        PhotoFileState::Offloaded
+    }
+}
+
+pub(super) fn map_classroom_photo_row(
+    vault_root: &Path,
+    row: &Row<'_>,
+) -> rusqlite::Result<ClassroomPhoto> {
+    let relative_path: String = row.get(2)?;
+    let file_pruned: bool = row.get::<_, i64>(7)? != 0;
+    let file_state = compute_photo_file_state(vault_root, &relative_path, file_pruned);
     Ok(ClassroomPhoto {
         id: row.get(0)?,
         activity_id: row.get(1)?,
-        relative_path: row.get(2)?,
+        relative_path,
         content_sha256: row.get(3)?,
         size_bytes: row.get(4)?,
         original_filename: row.get(5)?,
         captured_at: row.get(6)?,
-        created_at: row.get(7)?,
-        updated_at: row.get(8)?,
+        file_pruned,
+        file_state,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
     })
 }
 
 pub(super) fn load_classroom_photo_in_conn(
     conn: &rusqlite::Connection,
+    vault_root: &Path,
     photo_id: &str,
 ) -> Result<ClassroomPhoto, VaultError> {
     conn.query_row(
         "SELECT id, activity_id, relative_path, content_sha256, size_bytes,
-                original_filename, captured_at, created_at, updated_at
+                original_filename, captured_at, file_pruned, created_at, updated_at
          FROM classroom_photos
          WHERE id = ?1",
         params![photo_id],
-        map_classroom_photo_row,
+        |row| map_classroom_photo_row(vault_root, row),
     )
     .optional()?
     .ok_or_else(|| VaultError::NotFound(format!("Classroom photo not found: {photo_id}")))
@@ -169,7 +218,7 @@ impl Vault {
                         now
                     ],
                 )?;
-                load_classroom_photo_in_conn(&vault.conn, &photo_id)
+                load_classroom_photo_in_conn(&vault.conn, &vault.root, &photo_id)
             })?;
 
         Ok(photo)
@@ -214,7 +263,7 @@ impl Vault {
                         now
                     ],
                 )?;
-                load_classroom_photo_in_conn(&vault.conn, &photo_id)
+                load_classroom_photo_in_conn(&vault.conn, &vault.root, &photo_id)
             },
         )?;
 
@@ -222,7 +271,7 @@ impl Vault {
     }
 
     pub fn get_classroom_photo(&self, photo_id: &str) -> Result<ClassroomPhoto, VaultError> {
-        load_classroom_photo_in_conn(&self.conn, photo_id)
+        load_classroom_photo_in_conn(&self.conn, &self.root, photo_id)
     }
 
     pub fn list_classroom_photos_for_activity(
@@ -232,12 +281,15 @@ impl Vault {
         let _ = self.get_photo_activity(activity_id)?;
         let mut stmt = self.conn.prepare(
             "SELECT id, activity_id, relative_path, content_sha256, size_bytes,
-                    original_filename, captured_at, created_at, updated_at
+                    original_filename, captured_at, file_pruned, created_at, updated_at
              FROM classroom_photos
              WHERE activity_id = ?1
              ORDER BY COALESCE(captured_at, created_at) ASC, created_at ASC, id ASC",
         )?;
-        let rows = stmt.query_map(params![activity_id], map_classroom_photo_row)?;
+        let vault_root = self.root.as_path();
+        let rows = stmt.query_map(params![activity_id], |row| {
+            map_classroom_photo_row(vault_root, row)
+        })?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(VaultError::from)
     }
@@ -245,12 +297,13 @@ impl Vault {
     pub fn list_unassigned_classroom_photos(&self) -> Result<Vec<ClassroomPhoto>, VaultError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, activity_id, relative_path, content_sha256, size_bytes,
-                    original_filename, captured_at, created_at, updated_at
+                    original_filename, captured_at, file_pruned, created_at, updated_at
              FROM classroom_photos
              WHERE activity_id IS NULL
              ORDER BY COALESCE(captured_at, created_at) DESC, created_at DESC, id ASC",
         )?;
-        let rows = stmt.query_map([], map_classroom_photo_row)?;
+        let vault_root = self.root.as_path();
+        let rows = stmt.query_map([], |row| map_classroom_photo_row(vault_root, row))?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(VaultError::from)
     }
@@ -400,7 +453,7 @@ impl Vault {
                 },
             )?;
 
-        let updated = load_classroom_photo_in_conn(&tx, photo_id)?;
+        let updated = load_classroom_photo_in_conn(&tx, &self.root, photo_id)?;
         tx.commit()?;
 
         if let Some(ref cache_arc) = self.face_cache {
@@ -895,6 +948,203 @@ mod tests {
         assert!(trash.trashed_paths().iter().any(|p| p.ends_with("i1.jpg")));
         assert!(matches!(
             vault.get_classroom_photo(&i1.id),
+            Err(VaultError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn photo_file_state_reflects_available_offloaded_and_pruned_and_preserves_pruned_across_moves_and_deletes() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("Vault");
+        let trash = Arc::new(FakeTrashAdapter::default());
+        let mut vault = Vault::create(&vault_root)
+            .expect("create vault")
+            .with_trash_adapter(trash);
+
+        let class = vault
+            .create_class(CreateClassInput {
+                name: "K2 Bears".to_string(),
+                ..Default::default()
+            })
+            .expect("class");
+        let sem = vault
+            .create_semester(CreateSemesterInput {
+                name: "2025-26 Fall".to_string(),
+                ..Default::default()
+            })
+            .expect("sem");
+        let mia = vault
+            .create_student(CreateStudentInput {
+                class_id: class.id.clone(),
+                full_name: "Mia Chen".to_string(),
+                short_name: "Mia".to_string(),
+                ..Default::default()
+            })
+            .expect("mia");
+        let act1 = vault
+            .create_photo_activity(CreatePhotoActivityInput {
+                class_id: class.id.clone(),
+                semester_id: sem.id.clone(),
+                name: "Leaf Prints".to_string(),
+                activity_date: "2025-10-05".to_string(),
+                category: Some(ActivityCategory::Art),
+                ..Default::default()
+            })
+            .expect("act1");
+        let act2 = vault
+            .create_photo_activity(CreatePhotoActivityInput {
+                class_id: class.id.clone(),
+                semester_id: sem.id.clone(),
+                name: "Story Time".to_string(),
+                activity_date: "2025-10-08".to_string(),
+                category: Some(ActivityCategory::English),
+                ..Default::default()
+            })
+            .expect("act2");
+
+        let p_avail = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                filename: "avail.jpg".to_string(),
+                bytes: b"available-bytes".to_vec(),
+                activity_id: Some(act1.id.clone()),
+                captured_at: None,
+            })
+            .expect("p_avail");
+        let p_offload = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                filename: "offload.jpg".to_string(),
+                bytes: b"offload-bytes".to_vec(),
+                activity_id: Some(act1.id.clone()),
+                captured_at: None,
+            })
+            .expect("p_offload");
+        let p_pruned = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                filename: "pruned.jpg".to_string(),
+                bytes: b"pruned-bytes".to_vec(),
+                activity_id: Some(act1.id.clone()),
+                captured_at: None,
+            })
+            .expect("p_pruned");
+
+        // Freshly imported photos are Available.
+        assert!(!p_avail.file_pruned);
+        assert_eq!(p_avail.file_state, PhotoFileState::Available);
+
+        // Simulate local offload on `p_offload` (unlink file, leave file_pruned = 0).
+        std::fs::remove_file(vault.classroom_photo_absolute_path(&p_offload))
+            .expect("unlink offloaded");
+        // Simulate Vault-wide prune on `p_pruned` (file_pruned = 1 and file absent).
+        vault
+            .conn()
+            .execute(
+                "UPDATE classroom_photos SET file_pruned = 1 WHERE id = ?1",
+                params![p_pruned.id],
+            )
+            .expect("mark pruned");
+        std::fs::remove_file(vault.classroom_photo_absolute_path(&p_pruned))
+            .expect("unlink pruned");
+
+        // Verify read models: get_classroom_photo, list_classroom_photos_for_activity,
+        // get_photo_activity_detail, and get_student_photo_report_picker.
+        let loaded_avail = vault.get_classroom_photo(&p_avail.id).expect("get avail");
+        let loaded_offload = vault
+            .get_classroom_photo(&p_offload.id)
+            .expect("get offload");
+        let loaded_pruned = vault.get_classroom_photo(&p_pruned.id).expect("get pruned");
+
+        assert_eq!(loaded_avail.file_state, PhotoFileState::Available);
+        assert!(!loaded_avail.file_pruned);
+        assert_eq!(loaded_offload.file_state, PhotoFileState::Offloaded);
+        assert!(!loaded_offload.file_pruned);
+        assert_eq!(loaded_pruned.file_state, PhotoFileState::Pruned);
+        assert!(loaded_pruned.file_pruned);
+        assert!(vault
+            .resolve_classroom_photo_path(&p_pruned.id)
+            .expect("resolve pruned")
+            .is_none());
+
+        let json_val = serde_json::to_value(&loaded_pruned).expect("serialize pruned");
+        assert_eq!(json_val["filePruned"], serde_json::json!(true));
+        assert_eq!(json_val["fileState"], serde_json::json!("pruned"));
+        let json_offload = serde_json::to_value(&loaded_offload).expect("serialize offloaded");
+        assert_eq!(json_offload["fileState"], serde_json::json!("offloaded"));
+
+        let detail = vault.get_photo_activity_detail(&act1.id).expect("detail");
+        assert_eq!(
+            detail
+                .photos
+                .iter()
+                .find(|p| p.id == p_avail.id)
+                .unwrap()
+                .file_state,
+            PhotoFileState::Available
+        );
+        assert_eq!(
+            detail
+                .photos
+                .iter()
+                .find(|p| p.id == p_offload.id)
+                .unwrap()
+                .file_state,
+            PhotoFileState::Offloaded
+        );
+        assert_eq!(
+            detail
+                .photos
+                .iter()
+                .find(|p| p.id == p_pruned.id)
+                .unwrap()
+                .file_state,
+            PhotoFileState::Pruned
+        );
+
+        let picker = vault
+            .get_student_photo_report_picker(&mia.id, &sem.id)
+            .expect("picker");
+        let picker_act1 = picker
+            .activities
+            .iter()
+            .find(|a| a.activity.id == act1.id)
+            .expect("picker act1");
+        assert_eq!(
+            picker_act1
+                .photos
+                .iter()
+                .find(|p| p.photo.id == p_pruned.id)
+                .unwrap()
+                .photo
+                .file_state,
+            PhotoFileState::Pruned
+        );
+
+        // Move pruned photo `act1` -> `act2`: preserves `file_pruned = 1` and `PhotoFileState::Pruned`.
+        let moved = vault
+            .move_classroom_photo(&p_pruned.id, Some(&act2.id))
+            .expect("move pruned to act2");
+        assert!(moved.photo.file_pruned);
+        assert_eq!(moved.photo.file_state, PhotoFileState::Pruned);
+        assert_eq!(moved.photo.activity_id.as_deref(), Some(act2.id.as_str()));
+
+        // Non-destructive delete of `act2` leaves `p_pruned` Unassigned with `file_pruned = 1`.
+        vault
+            .delete_photo_activity(&act2.id)
+            .expect("delete act2");
+        let unassigned = vault.list_unassigned_classroom_photos().expect("unassigned");
+        let pruned_unassigned = unassigned
+            .iter()
+            .find(|p| p.id == p_pruned.id)
+            .expect("pruned photo survived activity delete as unassigned");
+        assert!(pruned_unassigned.file_pruned);
+        assert_eq!(pruned_unassigned.file_state, PhotoFileState::Pruned);
+
+        // Deleting a pruned photo row succeeds cleanly when its file is already absent on disk.
+        let del = vault
+            .delete_classroom_photo(&p_pruned.id)
+            .expect("delete pruned photo row");
+        assert!(!del.trashed_file);
+        assert!(matches!(
+            vault.get_classroom_photo(&p_pruned.id),
             Err(VaultError::NotFound(_))
         ));
     }

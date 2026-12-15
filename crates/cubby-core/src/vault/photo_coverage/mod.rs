@@ -33,7 +33,7 @@ pub use face_gallery::{
 pub use photos::{
     ClassroomPhoto, DeleteClassroomPhotoResult, ImportClassroomPhotoBytesInput,
     ImportClassroomPhotoInput, ImportClassroomPhotosResult, MoveClassroomPhotoResult,
-    SkippedClassroomPhotoImport,
+    PhotoFileState, SkippedClassroomPhotoImport,
 };
 pub use tags_and_reports::{
     DeselectPhotoForReportResult, PhotoReportActivityGroup, PhotoReportNotice, PhotoReportSelection,

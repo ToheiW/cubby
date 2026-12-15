@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::vault::{Vault, VaultError};
+use crate::vault::{PhotoFileState, Vault, VaultError};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -302,6 +302,14 @@ impl Vault {
                 let activity_safe = safe_name(&group.activity_name, "Activity");
                 for (idx, photo_id) in group.photo_ids.iter().enumerate() {
                     let photo = self.get_classroom_photo(photo_id)?;
+                    if photo.file_state == PhotoFileState::Pruned {
+                        missing_filenames.push(photo.original_filename.clone());
+                        warnings.push(format!(
+                            "Photo '{}' from '{}' was archived externally (pruned) and skipped.",
+                            photo.original_filename, group.activity_name
+                        ));
+                        continue;
+                    }
                     let Some(source_path) = self.resolve_classroom_photo_path(&photo.id)? else {
                         missing_filenames.push(photo.original_filename.clone());
                         warnings.push(format!(
@@ -687,5 +695,161 @@ mod tests {
                 .unwrap(),
             b"eng-1"
         );
+    }
+
+    #[test]
+    fn copy_reports_warns_gracefully_for_pruned_report_selection_without_failing() {
+        use crate::vault::{CreateStudentInput, SelectPhotoForReportInput};
+
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("Vault");
+        let dest_dir = dir.path().join("PrunedReportExport");
+        fs::create_dir_all(&dest_dir).expect("mkdir dest");
+
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+        let class = vault
+            .create_class(CreateClassInput {
+                name: "K2 Bears".to_string(),
+                ..Default::default()
+            })
+            .expect("class");
+        let sem = vault
+            .create_semester(CreateSemesterInput {
+                name: "2025-26 Fall".to_string(),
+                ..Default::default()
+            })
+            .expect("sem");
+        let amy = vault
+            .create_student(CreateStudentInput {
+                class_id: class.id.clone(),
+                full_name: "Amy Lin".to_string(),
+                short_name: "Amy".to_string(),
+                ..Default::default()
+            })
+            .expect("amy");
+        let ben = vault
+            .create_student(CreateStudentInput {
+                class_id: class.id.clone(),
+                full_name: "Ben Park".to_string(),
+                short_name: "Ben".to_string(),
+                ..Default::default()
+            })
+            .expect("ben");
+
+        let eng = vault
+            .create_photo_activity(CreatePhotoActivityInput {
+                class_id: class.id.clone(),
+                semester_id: sem.id.clone(),
+                name: "Phonics".to_string(),
+                activity_date: "2025-10-01".to_string(),
+                category: Some(ActivityCategory::English),
+                ..Default::default()
+            })
+            .expect("eng");
+        let art = vault
+            .create_photo_activity(CreatePhotoActivityInput {
+                class_id: class.id.clone(),
+                semester_id: sem.id.clone(),
+                name: "Leaf Art".to_string(),
+                activity_date: "2025-10-05".to_string(),
+                category: Some(ActivityCategory::Art),
+                ..Default::default()
+            })
+            .expect("art");
+
+        let e1 = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                filename: "e1.jpg".to_string(),
+                bytes: b"eng-1".to_vec(),
+                activity_id: Some(eng.id.clone()),
+                captured_at: None,
+            })
+            .expect("e1");
+        let e2 = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                filename: "e2.jpg".to_string(),
+                bytes: b"eng-2".to_vec(),
+                activity_id: Some(eng.id.clone()),
+                captured_at: None,
+            })
+            .expect("e2");
+        let a1 = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                filename: "a1.jpg".to_string(),
+                bytes: b"art-1".to_vec(),
+                activity_id: Some(art.id.clone()),
+                captured_at: None,
+            })
+            .expect("a1");
+        let a_pruned = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                filename: "pruned_art.jpg".to_string(),
+                bytes: b"art-pruned".to_vec(),
+                activity_id: Some(art.id.clone()),
+                captured_at: None,
+            })
+            .expect("a_pruned");
+
+        // Amy has all non-pruned photos; Ben includes `a_pruned`.
+        for p in [&e1, &e2, &a1] {
+            vault
+                .select_photo_for_report(SelectPhotoForReportInput {
+                    student_id: amy.id.clone(),
+                    photo_id: p.id.clone(),
+                    confirm_fourth_photo: false,
+                })
+                .expect("select amy");
+        }
+        for p in [&e1, &a_pruned] {
+            vault
+                .select_photo_for_report(SelectPhotoForReportInput {
+                    student_id: ben.id.clone(),
+                    photo_id: p.id.clone(),
+                    confirm_fourth_photo: false,
+                })
+                .expect("select ben");
+        }
+
+        // Prune `a_pruned` (DB flag + file removed).
+        vault
+            .conn()
+            .execute(
+                "UPDATE classroom_photos SET file_pruned = 1 WHERE id = ?1",
+                rusqlite::params![a_pruned.id],
+            )
+            .expect("mark a_pruned");
+        fs::remove_file(vault.classroom_photo_absolute_path(&a_pruned))
+            .expect("unlink a_pruned");
+
+        let res = vault
+            .export_semester_photo_reports(ExportSemesterPhotoReportsInput {
+                class_id: class.id.clone(),
+                semester_id: sem.id.clone(),
+                scope: PhotoReportExportScope::All,
+                destination_dir: dest_dir.to_string_lossy().into_owned(),
+            })
+            .expect("copy_reports must succeed with warning for pruned photo");
+
+        assert_eq!(res.exported_student_count, 2);
+        assert_eq!(res.total_copied_count, 4);
+        assert_eq!(res.total_missing_count, 1);
+
+        // Ben has the pruned warning so Ben sorts FIRST ahead of Amy.
+        assert_eq!(res.student_summaries[0].student_id, ben.id);
+        assert_eq!(res.student_summaries[0].copied_count, 1);
+        assert_eq!(
+            res.student_summaries[0].missing_filenames,
+            vec!["pruned_art.jpg".to_string()]
+        );
+        assert_eq!(res.student_summaries[0].warnings.len(), 1);
+        let warning_lower = res.student_summaries[0].warnings[0].to_lowercase();
+        assert!(
+            warning_lower.contains("pruned") || warning_lower.contains("archived externally"),
+            "expected pruned/archived-externally warning, got: {}",
+            res.student_summaries[0].warnings[0]
+        );
+        assert_eq!(res.student_summaries[1].student_id, amy.id);
+        assert!(res.student_summaries[1].warnings.is_empty());
+        assert_eq!(res.student_summaries[1].copied_count, 3);
     }
 }

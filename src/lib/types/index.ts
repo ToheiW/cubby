@@ -149,6 +149,7 @@ export type {
   PhotoActivity,
   PhotoActivityDetail,
   PhotoActivitySummary,
+  PhotoFileState,
   PhotoReportActivityGroup,
   PhotoReportExportScope,
   PhotoReportNotice,
