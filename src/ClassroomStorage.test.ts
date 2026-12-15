@@ -232,7 +232,16 @@ describe('Classroom Storage Panel, Semester Archiving, Export & Prune Modal & Pr
     const pruneBtn = within(fallStorageRow).getByTestId(`export-prune-semester-${semFall.id}`);
     expect(pruneBtn).toBeEnabled();
 
-    // 3. Open 2-step Export & Prune Modal for Fall
+    // 3. Pressing Escape closes PruneSemesterModal while keeping SettingsModal open
+    await user.click(pruneBtn);
+    await screen.findByTestId('prune-semester-modal');
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByTestId('prune-semester-modal')).not.toBeInTheDocument();
+      expect(screen.getByTestId('settings-modal')).toBeInTheDocument();
+    });
+
+    // Open 2-step Export & Prune Modal for Fall
     await user.click(pruneBtn);
     const pruneModal = await screen.findByTestId('prune-semester-modal');
 
@@ -367,9 +376,13 @@ describe('Classroom Storage Panel, Semester Archiving, Export & Prune Modal & Pr
       'Maya'
     );
 
-    // In Pick for Parents mode, pruned pUnsel cannot be picked for parent export/clipboard
+    // In Pick for Parents mode, pruned pUnsel cannot be picked; available pSel can be picked & copied to clipboard
     await user.click(screen.getByTestId('pick-for-parents-toggle'));
     expect(within(unselCard).queryByTestId(`parent-pick-checkbox-${pUnsel.id}`)).toBeNull();
+    const selCard = await screen.findByTestId(`activity-photo-card-${pSel.id}`);
+    await user.click(within(selCard).getByRole('button', { name: /selected\.jpg/i }));
+    await user.click(screen.getByTestId('copy-parent-picks-clipboard-button'));
+    expect(ctx.shell.getCopiedClassroomPhotoBatches()).toEqual([[pSel.id]]);
     await user.click(screen.getByTestId('pick-for-parents-toggle'));
 
     // Open Lightbox on pruned photo: shows "Archived externally", tags, and disabled "Set as Activity Cover"
@@ -407,10 +420,11 @@ describe('Classroom Storage Panel, Semester Archiving, Export & Prune Modal & Pr
 
     // Switch back to Fall and check Reports -> Semester Photo Picker
     await user.selectOptions(await screen.findByTestId('semester-switcher'), semFall.id);
-    await user.keyboard('g');
-    await user.keyboard('r');
-    const reportsWorkspace = await screen.findByTestId('classroom-workspace');
-    await user.click(within(reportsWorkspace).getByRole('button', { name: /semester photo/i }));
+    const header = await screen.findByTestId('classroom-header');
+    await user.click(await within(header).findByRole('tab', { name: /^reports$/i }));
+    await screen.findByTestId('classroom-reports-workspace');
+    await user.click(screen.getByTestId('reports-subtab-semesterPhoto'));
+    await screen.findByTestId('classroom-semester-photo-reports-view');
     const reportSwitcher = await screen.findByTestId('semester-switcher');
     await user.selectOptions(reportSwitcher, semFall.id);
     const mayaReportRow = await screen.findByTestId(`semester-report-student-row-${mia.id}`);
