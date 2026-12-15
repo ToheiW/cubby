@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { GraduationCap, Plus, Trash2 } from 'lucide-svelte';
+  import { Database, GraduationCap, Plus, Trash2 } from 'lucide-svelte';
   import { useClassroomStore } from '$lib/context/appContext';
+  import { tryUseShellModals } from '$lib/context/shellModals';
   import {
     CLASSROOM_COLORS,
     suggestShortName,
@@ -16,6 +17,7 @@
   }
 
   const classroom = useClassroomStore();
+  const shellModals = tryUseShellModals();
 
   let nextRowKey = 1;
   let className = $state('');
@@ -253,7 +255,20 @@
       {/if}
     </div>
 
-    <div class="mt-6 flex items-center justify-end gap-2 border-t border-slate-100 pt-4">
+    <div class="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">
+      {#if shellModals}
+        <button
+          type="button"
+          data-testid="setup-card-legacy-import-button"
+          onclick={() => shellModals.openLegacyImport()}
+          class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+        >
+          <Database class="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+          <span>Import from FieldNotes or Photo Coverage…</span>
+        </button>
+      {:else}
+        <div></div>
+      {/if}
       <button
         type="submit"
         disabled={classroom.isMutating}

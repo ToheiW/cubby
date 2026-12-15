@@ -16,6 +16,7 @@
   import {
     setShellModals,
     type NewTextAssetContext,
+    type OpenLegacyImportOptions,
     type OpenQuickCaptureOptions,
     type OpenSettingsOptions,
     type PrintProfileDraftSeed,
@@ -31,6 +32,7 @@
   import CommandPaletteModal from './CommandPaletteModal.svelte';
   import ImportFeedbackToasts from './ImportFeedbackToasts.svelte';
   import InboxWorkspace from './InboxWorkspace.svelte';
+  import LegacyImportModal from './LegacyImportModal.svelte';
   import LessonDetail from './LessonDetail.svelte';
   import LessonsCanvas from './LessonsCanvas.svelte';
   import NewTextAssetModal from './NewTextAssetModal.svelte';
@@ -120,6 +122,7 @@
   let settingsCloseCount = $state(0);
   let printBatchInput = $state<ResolvePrintBatchInput | null>(null);
   let quickCaptureOptions = $state<OpenQuickCaptureOptions | null>(null);
+  let legacyImportOptions = $state<OpenLegacyImportOptions | null>(null);
   let localSyncRunning = $state(false);
 
   $effect(() => {
@@ -209,6 +212,10 @@
     quickCaptureOptions = null;
   }
 
+  function openLegacyImportModal(options: OpenLegacyImportOptions = {}) {
+    legacyImportOptions = options;
+  }
+
   const shellModals: ShellModals = setShellModals({
     openCreateTheme: openCreateThemeModal,
     openEditTheme: openEditThemeModal,
@@ -217,6 +224,7 @@
     openPrintBatch: openPrintBatchModal,
     openCommandPalette,
     openQuickCapture,
+    openLegacyImport: openLegacyImportModal,
   });
 
   const commandContext: CommandContext = {
@@ -305,7 +313,7 @@
         </main>
       {:else if isClassroomView}
         <main class="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-          <ClassroomWorkspace />
+          <ClassroomWorkspace isModalBackgrounded={legacyImportOptions !== null} />
         </main>
       {:else}
         <main class="@container min-w-0 flex-1 overflow-y-auto p-6">
@@ -369,6 +377,7 @@
   <SettingsModal
     initialTab={settingsTab}
     initialProfileDraft={settingsInitialProfileDraft}
+    isBackgrounded={legacyImportOptions !== null}
     onConsumeInitialProfileDraft={() => {
       settingsInitialProfileDraft = null;
     }}
@@ -379,6 +388,25 @@
       settingsTab = null;
       settingsInitialProfileDraft = null;
       settingsCloseCount += 1;
+    }}
+  />
+{/if}
+
+{#if legacyImportOptions !== null}
+  <LegacyImportModal
+    initialTargetClassId={legacyImportOptions.initialTargetClassId ?? null}
+    onOpenClassroom={(targetClassId) => {
+      legacyImportOptions = null;
+      settingsTab = null;
+      vaultStore.classroom.closeManageClass();
+      vaultStore.inspector.close();
+      if (vaultStore.classroom.activeClass?.id !== targetClassId) {
+        void vaultStore.classroom.selectActiveClass(targetClassId);
+      }
+      void vaultStore.selectNav({ kind: 'classroom' });
+    }}
+    onClose={() => {
+      legacyImportOptions = null;
     }}
   />
 {/if}

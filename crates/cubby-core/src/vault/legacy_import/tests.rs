@@ -1578,3 +1578,40 @@ fn detects_duplicate_photo_sha256_in_same_activity_and_flags_name_collisions() {
     let dedup_exec = vault.execute_legacy_import(pc_input).expect("dedup exec");
     assert_eq!(dedup_exec.copied_media_files, 0);
 }
+
+#[test]
+fn detects_default_macos_legacy_sources_in_home() {
+    let dir = TempDir::new().expect("temp home");
+    let home = dir.path();
+
+    // 1. Neither exists
+    let empty = crate::vault::detect_default_legacy_sources_in_home(home);
+    assert_eq!(empty.fieldnotes_db_path, None);
+    assert_eq!(empty.photo_vault_dir, None);
+
+    // 2. Empty PhotoVault folder without vault.db is ignored
+    let pv_dir = home.join("Documents").join("PhotoVault");
+    fs::create_dir_all(&pv_dir).expect("create empty PhotoVault");
+    let no_db = crate::vault::detect_default_legacy_sources_in_home(home);
+    assert_eq!(no_db.photo_vault_dir, None);
+
+    // 3. Create both default macOS locations
+    let fn_db = home
+        .join("Library")
+        .join("Application Support")
+        .join("FieldNotes")
+        .join("fieldnotes.db");
+    fs::create_dir_all(fn_db.parent().expect("parent")).expect("create FieldNotes dir");
+    fs::write(&fn_db, b"sqlite-placeholder").expect("write fieldnotes.db");
+    fs::write(pv_dir.join("vault.db"), b"sqlite-placeholder").expect("write vault.db");
+
+    let detected = crate::vault::detect_default_legacy_sources_in_home(home);
+    assert_eq!(
+        detected.fieldnotes_db_path.as_deref(),
+        Some(fn_db.to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        detected.photo_vault_dir.as_deref(),
+        Some(pv_dir.to_string_lossy().as_ref())
+    );
+}

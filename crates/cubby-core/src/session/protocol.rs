@@ -18,10 +18,11 @@ use crate::vault::{
     CreatePrintProfileInput, CreateReportSectionInput, CreateSemesterInput, CreateStudentInput,
     CreateTextAssetInput, CreateThemeInput, CreateUnsortedNoteInput, DeleteCalendarEventInput,
     DeleteClassroomPhotoResult, DeletePhotoActivityResult, DeselectPhotoForReportResult,
-    ExportSemesterPhotoReportsInput, ExportSemesterPhotoReportsResult, FaceCachePurgeResult,
-    FaceDismissal, FaceRejection, FileInboxItemsInput, FileInboxItemsResult, ForgetFaceDataResult,
-    HideTimetableWeekRowInput, ImportAssetsResult, ImportClassroomPhotosResult,
-    ImportFileAssetsInput, InboxIntakeResult, LearningDomain, LessonDetail, LessonSummary,
+    DetectedLegacySources, ExportSemesterPhotoReportsInput, ExportSemesterPhotoReportsResult,
+    FaceCachePurgeResult, FaceDismissal, FaceRejection, FileInboxItemsInput, FileInboxItemsResult,
+    ForgetFaceDataResult, HideTimetableWeekRowInput, ImportAssetsResult,
+    ImportClassroomPhotosResult, ImportFileAssetsInput, InboxIntakeResult, LearningDomain,
+    LegacyImportInput, LegacyImportPreview, LegacyImportResult, LessonDetail, LessonSummary,
     ListAssetsInput, ListCalendarTodosFilter, ListLessonsInput, ListObservationsFilter,
     MarkWeekAssetsPrintedInput, MonthlyReport, MonthlyReportDetail, MoveClassroomPhotoResult,
     MoveTimetableItemInput, Observation, OpenClassCoverageRadar, OpenCoverageRadarInput,
@@ -267,6 +268,11 @@ pub enum VaultQuery {
     InspectEnrolmentImage {
         source_path: String,
     },
+    DetectDefaultLegacySources,
+    #[serde(rename_all = "camelCase")]
+    PreviewLegacyImport {
+        input: LegacyImportInput,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -388,6 +394,14 @@ pub enum VaultQueryReply {
     #[serde(rename_all = "camelCase")]
     InspectEnrolmentImage {
         data: EnrolmentImageInspection,
+    },
+    #[serde(rename_all = "camelCase")]
+    DetectDefaultLegacySources {
+        data: DetectedLegacySources,
+    },
+    #[serde(rename_all = "camelCase")]
+    PreviewLegacyImport {
+        data: LegacyImportPreview,
     },
 }
 
@@ -1066,6 +1080,10 @@ pub enum VaultMutation {
         input: AddFaceDismissalInput,
     },
     ReconcileFaceCache,
+    #[serde(rename_all = "camelCase")]
+    ExecuteLegacyImport {
+        input: LegacyImportInput,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1698,5 +1716,9 @@ pub enum VaultMutationReply {
     #[serde(rename_all = "camelCase")]
     ReconcileFaceCache {
         data: FaceCachePurgeResult,
+    },
+    #[serde(rename_all = "camelCase")]
+    ExecuteLegacyImport {
+        data: LegacyImportResult,
     },
 }

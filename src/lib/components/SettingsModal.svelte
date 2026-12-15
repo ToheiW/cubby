@@ -1,7 +1,7 @@
 <script module lang="ts">
   import { getContext } from 'svelte';
 
-  export type SettingsTab = 'printProfiles' | 'printers' | 'iphoneSync';
+  export type SettingsTab = 'printProfiles' | 'printers' | 'iphoneSync' | 'classroom';
 
   export interface SettingsTabGuard {
     /**
@@ -29,11 +29,12 @@
 </script>
 
 <script lang="ts">
-  import { AlertTriangle, Printer, SlidersHorizontal, Smartphone, X } from 'lucide-svelte';
+  import { AlertTriangle, GraduationCap, Printer, SlidersHorizontal, Smartphone, X } from 'lucide-svelte';
   import { setContext, tick, untrack } from 'svelte';
   import type { PrintProfileDraftSeed } from '$lib/context/shellModals';
   import type { LocalSyncStatus } from '$lib/types';
   import { focusTrap } from '$lib/utils/focusTrap';
+  import ClassroomSettings from './ClassroomSettings.svelte';
   import IphoneSyncSettings from './IphoneSyncSettings.svelte';
   import PrintProfilesSettings from './PrintProfilesSettings.svelte';
   import PrintersSettings from './PrintersSettings.svelte';
@@ -41,6 +42,7 @@
   interface Props {
     initialTab?: SettingsTab;
     initialProfileDraft?: PrintProfileDraftSeed | null;
+    isBackgrounded?: boolean;
     onConsumeInitialProfileDraft?: () => void;
     onSyncStatusChange?: (status: LocalSyncStatus) => void;
     onClose: () => void;
@@ -48,16 +50,18 @@
 
   type PendingNavigation = { type: 'close' } | { type: 'tab'; tab: SettingsTab };
 
-  const TAB_ORDER: SettingsTab[] = ['printProfiles', 'printers', 'iphoneSync'];
+  const TAB_ORDER: SettingsTab[] = ['printProfiles', 'printers', 'iphoneSync', 'classroom'];
   const TAB_LABELS: Record<SettingsTab, string> = {
     printProfiles: 'Print Profiles',
     printers: 'Printers',
     iphoneSync: 'iPhone Sync',
+    classroom: 'Classroom',
   };
 
   let {
     initialTab = 'printProfiles',
     initialProfileDraft = null,
+    isBackgrounded = false,
     onConsumeInitialProfileDraft,
     onSyncStatusChange,
     onClose,
@@ -71,6 +75,7 @@
   let printProfilesTabEl = $state<HTMLButtonElement | null>(null);
   let printersTabEl = $state<HTMLButtonElement | null>(null);
   let iphoneSyncTabEl = $state<HTMLButtonElement | null>(null);
+  let classroomTabEl = $state<HTMLButtonElement | null>(null);
   let keepEditingBtnEl = $state<HTMLButtonElement | null>(null);
 
   function registerGuard(guard: SettingsTabGuard): () => void {
@@ -127,8 +132,10 @@
           printProfilesTabEl?.focus();
         } else if (nextTab === 'printers') {
           printersTabEl?.focus();
-        } else {
+        } else if (nextTab === 'iphoneSync') {
           iphoneSyncTabEl?.focus();
+        } else {
+          classroomTabEl?.focus();
         }
       });
     }
@@ -175,7 +182,7 @@
   }
 
   function handleKeydown(event: KeyboardEvent) {
-    if (event.key !== 'Escape') {
+    if (isBackgrounded || event.key !== 'Escape') {
       return;
     }
     event.preventDefault();
@@ -198,13 +205,13 @@
   class="lv-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]"
   role="presentation"
   onclick={(e) => {
-    if (e.target === e.currentTarget) {
+    if (e.target === e.currentTarget && !isBackgrounded) {
       requestClose();
     }
   }}
 >
   <div
-    use:focusTrap={{ trap: true }}
+    use:focusTrap={{ trap: !isBackgrounded }}
     role="dialog"
     aria-modal="true"
     aria-labelledby="settings-modal-title"
@@ -288,6 +295,24 @@
           <Smartphone class="h-3.5 w-3.5" />
           <span>iPhone Sync</span>
         </button>
+        <button
+          bind:this={classroomTabEl}
+          id="settings-tab-classroom"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'classroom'}
+          aria-controls="settings-panel-classroom"
+          tabindex={activeTab === 'classroom' ? 0 : -1}
+          data-autofocus={activeTab === 'classroom' ? '' : undefined}
+          onclick={() => requestTabSwitch('classroom')}
+          class="inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-slate-900 {activeTab ===
+          'classroom'
+            ? 'border-slate-900 text-slate-900'
+            : 'border-transparent text-slate-500 hover:text-slate-800'}"
+        >
+          <GraduationCap class="h-3.5 w-3.5" />
+          <span>Classroom</span>
+        </button>
       </div>
     </div>
 
@@ -340,6 +365,8 @@
         <PrintersSettings />
       {:else if activeTab === 'iphoneSync'}
         <IphoneSyncSettings onStatusChange={onSyncStatusChange} />
+      {:else if activeTab === 'classroom'}
+        <ClassroomSettings />
       {/if}
     </div>
   </div>
