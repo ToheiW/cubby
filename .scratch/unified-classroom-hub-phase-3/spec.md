@@ -1,6 +1,6 @@
 # Unified Classroom Hub — Phase 3: Photo Coverage + On-Device CoreML Face Tagging
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
