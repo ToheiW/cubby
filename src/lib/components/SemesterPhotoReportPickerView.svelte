@@ -324,7 +324,7 @@
         <button
           type="button"
           data-testid="semester-report-mark-done-button"
-          disabled={reports.isMutating || (!report.isReady && !report.isDone)}
+          disabled={reports.isTogglingDone || (!report.isReady && !report.isDone)}
           onclick={() =>
             void reports.setReportDone(
               student.id,

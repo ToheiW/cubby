@@ -373,7 +373,7 @@ describe('Classroom → Reports → Semester Photo Studio & Export (real Rust st
     await openSemesterPhotoReports(user);
 
     // Filter by Not Done, then click Leo to open Class Stepper
-    await user.click(screen.getByTestId('semester-report-filter-notDone'));
+    await user.click(await screen.findByTestId('semester-report-filter-notDone'));
     await user.click(await screen.findByTestId(`semester-report-student-open-${leo.id}`));
 
     await screen.findByTestId('semester-photo-report-picker');

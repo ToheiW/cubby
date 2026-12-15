@@ -108,6 +108,7 @@ export class SemesterPhotoReportsStore {
   // 4th-photo confirmation modal (shared across Picker + Activity Lightbox / Grid)
   pendingFourthPhoto = $state<PendingFourthPhotoConfirmation | null>(null);
   inFlightPhotoIds = $state<Set<string>>(new Set());
+  isTogglingDone = $state<boolean>(false);
 
   // Export Reports modal state
   exportModalOpen = $state<boolean>(false);
@@ -569,30 +570,35 @@ export class SemesterPhotoReportsStore {
     done: boolean,
     studentName?: string
   ): Promise<boolean> {
-    const res = await this.runMutation(async () => {
-      await this.deps.vault.mutate({
-        op: 'setPhotoReportDone',
-        studentId,
-        semesterId,
-        done,
-      });
-      await this.refreshAfterReportMutation();
-      if (done) {
-        const displayName =
-          studentName ??
-          this.students.find((e) => e.student.id === studentId)?.student.shortName ??
-          'Student';
-        this.quickUndoDone = {
+    this.isTogglingDone = true;
+    try {
+      const res = await this.runMutation(async () => {
+        await this.deps.vault.mutate({
+          op: 'setPhotoReportDone',
           studentId,
-          studentName: displayName,
           semesterId,
-        };
-      } else if (this.quickUndoDone?.studentId === studentId) {
-        this.quickUndoDone = null;
-      }
-      return true;
-    });
-    return res === true;
+          done,
+        });
+        await this.refreshAfterReportMutation();
+        if (done) {
+          const displayName =
+            studentName ??
+            this.students.find((e) => e.student.id === studentId)?.student.shortName ??
+            'Student';
+          this.quickUndoDone = {
+            studentId,
+            studentName: displayName,
+            semesterId,
+          };
+        } else if (this.quickUndoDone?.studentId === studentId) {
+          this.quickUndoDone = null;
+        }
+        return true;
+      });
+      return res === true;
+    } finally {
+      this.isTogglingDone = false;
+    }
   }
 
   async undoQuickDone(): Promise<boolean> {
