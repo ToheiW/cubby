@@ -1,9 +1,11 @@
 import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
 import type { VaultClient } from '$lib/adapter/vaultClient';
 import { ClassroomPhotosStore } from '$lib/store/classroomPhotos.svelte';
+import { SemesterPhotoReportsStore } from '$lib/store/semesterPhotoReports.svelte';
 import { formatError, reconcileListByKey, structuralEqual } from '$lib/store/storeUtils';
 import type {
   Class,
+  ClassroomReportsSubTab,
   ClassroomTab,
   CollationGroup,
   CommitEnrolmentFaceReferenceResult,
@@ -88,6 +90,7 @@ function writePreferredClassId(vaultPath: string | null, classId: string | null)
 
 export class ClassroomStore {
   activeTab = $state<ClassroomTab>('dailyLog');
+  reportsSubTab = $state<ClassroomReportsSubTab>('monthlyNarrative');
   classes = $state<Class[]>([]);
   activeClass = $state<Class | null>(null);
   preferredClassId = $state<string | null>(null);
@@ -288,6 +291,7 @@ export class ClassroomStore {
   });
 
   readonly photos: ClassroomPhotosStore;
+  readonly semesterReports: SemesterPhotoReportsStore;
 
   constructor(private readonly deps: ClassroomStoreDeps) {
     this.photos = new ClassroomPhotosStore({
@@ -300,6 +304,30 @@ export class ClassroomStore {
       onFaceReferencesChanged: () => {
         void this.loadWorkspace();
       },
+      onToggleReportPhoto: (studentId, photoId, isCurrentlySelected, options) =>
+        this.semesterReports.toggleReportPhoto(studentId, photoId, isCurrentlySelected, options),
+      onReportsMayHaveChanged: async () => {
+        if (this.semesterReports.hasLoaded) {
+          await this.semesterReports.loadOverview();
+        }
+      },
+    });
+    this.semesterReports = new SemesterPhotoReportsStore({
+      vault: this.deps.vault,
+      shell: this.deps.shell,
+      getVaultPath: this.deps.getVaultPath,
+      getVaultGeneration: this.deps.getVaultGeneration,
+      getActiveClassId: () => this.activeClass?.id ?? null,
+      getActiveActivityId: () => this.photos.activeActivityId,
+      refreshActiveActivityDetail: (activityId) => this.photos.loadActivityDetail(activityId),
+      refreshSemesters: async () => {
+        if (this.photos.hasLoaded) {
+          await this.photos.loadOverview();
+        } else {
+          await this.photos.loadSemestersOnly();
+        }
+      },
+      notifyToast: (message) => this.showCaptureToast(message),
     });
   }
 
@@ -338,7 +366,12 @@ export class ClassroomStore {
   }
 
   setActiveTab(tab: ClassroomTab): void {
-    if (this.activeTab === 'reports' && tab !== 'reports' && this.isReportEditorDirty) {
+    if (
+      this.activeTab === 'reports' &&
+      tab !== 'reports' &&
+      this.reportsSubTab === 'monthlyNarrative' &&
+      this.isReportEditorDirty
+    ) {
       void this.reportDraftFlusher?.();
     }
     this.activeTab = tab;
@@ -356,7 +389,28 @@ export class ClassroomStore {
       void this.photos.loadOverview();
     }
     if (tab === 'reports' && this.activeClass) {
-      void this.loadReportCycles();
+      if (this.reportsSubTab === 'semesterPhoto') {
+        void this.semesterReports.loadOverview();
+      } else {
+        void this.loadReportCycles();
+      }
+    }
+  }
+
+  setReportsSubTab(subTab: ClassroomReportsSubTab): void {
+    if (this.reportsSubTab === subTab) {
+      return;
+    }
+    if (this.reportsSubTab === 'monthlyNarrative' && this.isReportEditorDirty) {
+      void this.reportDraftFlusher?.();
+    }
+    this.reportsSubTab = subTab;
+    if (this.activeClass) {
+      if (subTab === 'semesterPhoto') {
+        void this.semesterReports.loadOverview();
+      } else {
+        void this.loadReportCycles();
+      }
     }
   }
 
@@ -446,6 +500,7 @@ export class ClassroomStore {
     this.isReportEditorDirty = false;
     this.hasExternalReportUpdate = false;
     this.photos.resetForClassSwitch();
+    this.semesterReports.resetForClassSwitch();
   }
 
   async loadWorkspace(options?: { external?: boolean }): Promise<void> {
@@ -558,6 +613,16 @@ export class ClassroomStore {
         this.activeReportDetail = null;
         this.isReportEditorDirty = false;
         this.hasExternalReportUpdate = false;
+      }
+
+      if (
+        workspace.activeClass &&
+        ((this.activeTab === 'reports' && this.reportsSubTab === 'semesterPhoto') ||
+          this.semesterReports.hasLoaded)
+      ) {
+        followUps.push(this.semesterReports.loadOverview());
+      } else if (!workspace.activeClass) {
+        this.semesterReports.resetForClassSwitch();
       }
 
       if (followUps.length > 0) {
@@ -1693,6 +1758,9 @@ export class ClassroomStore {
     this.dismissCaptureToast();
     this.boundVaultPath = null;
     this.activeTab = 'dailyLog';
+    this.reportsSubTab = 'monthlyNarrative';
+    this.photos.reset();
+    this.semesterReports.reset();
     this.classes = [];
     this.activeClass = null;
     this.preferredClassId = null;

@@ -182,6 +182,7 @@ pub struct PhotoActivityDetail {
     pub roster: Vec<ActivityRosterEntry>,
     pub photos: Vec<crate::vault::ClassroomPhoto>,
     pub tags: Vec<crate::vault::PhotoTag>,
+    pub report_selections: Vec<crate::vault::PhotoReportSelection>,
     pub coverage: ActivityCoverageSummary,
 }
 
@@ -648,12 +649,14 @@ impl Vault {
         let roster = self.list_activity_roster(activity_id)?;
         let photos = self.list_classroom_photos_for_activity(activity_id)?;
         let tags = self.list_photo_tags_for_activity(activity_id)?;
+        let report_selections = self.list_photo_report_selections_for_activity(activity_id)?;
         let coverage = self.get_activity_coverage(activity_id)?;
         Ok(PhotoActivityDetail {
             activity,
             roster,
             photos,
             tags,
+            report_selections,
             coverage,
         })
     }

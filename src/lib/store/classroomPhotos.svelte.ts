@@ -24,6 +24,7 @@ import type {
   UpdatePhotoActivityInput,
   UpdateSemesterInput,
 } from '$lib/types';
+import { readPreferredSemesterId, writePreferredSemesterId } from '$lib/types/classroomCatalog';
 
 export interface ClassroomPhotosStoreDeps {
   vault: VaultClient;
@@ -33,36 +34,13 @@ export interface ClassroomPhotosStoreDeps {
   getActiveClassId: () => string | null;
   notifyToast: (message: string) => void;
   onFaceReferencesChanged?: () => void;
-}
-
-const ACTIVE_SEMESTER_STORAGE_PREFIX = 'cubby:classroom-active-semester:';
-
-function readPreferredSemesterId(vaultPath: string | null): string | null {
-  if (!vaultPath || typeof localStorage === 'undefined') {
-    return null;
-  }
-  try {
-    const raw = localStorage.getItem(`${ACTIVE_SEMESTER_STORAGE_PREFIX}${vaultPath}`);
-    return raw && raw.trim().length > 0 ? raw.trim() : null;
-  } catch {
-    return null;
-  }
-}
-
-function writePreferredSemesterId(vaultPath: string | null, semesterId: string | null): void {
-  if (!vaultPath || typeof localStorage === 'undefined') {
-    return;
-  }
-  const key = `${ACTIVE_SEMESTER_STORAGE_PREFIX}${vaultPath}`;
-  try {
-    if (semesterId) {
-      localStorage.setItem(key, semesterId);
-    } else {
-      localStorage.removeItem(key);
-    }
-  } catch {
-    // Ignore storage quota / private mode failures
-  }
+  onToggleReportPhoto?: (
+    studentId: string,
+    photoId: string,
+    isCurrentlySelected: boolean,
+    options?: { studentName?: string; activityName?: string }
+  ) => Promise<boolean>;
+  onReportsMayHaveChanged?: () => Promise<void>;
 }
 
 export class ClassroomPhotosStore {
@@ -122,6 +100,19 @@ export class ClassroomPhotosStore {
       } else {
         map.set(tag.photoId, [tag]);
       }
+    }
+    return map;
+  });
+
+  reportSelectionsByPhotoId = $derived.by(() => {
+    const map = new Map<string, Set<string>>();
+    for (const sel of this.activeActivityDetail?.reportSelections ?? []) {
+      let set = map.get(sel.photoId);
+      if (!set) {
+        set = new Set<string>();
+        map.set(sel.photoId, set);
+      }
+      set.add(sel.studentId);
     }
     return map;
   });
@@ -365,6 +356,22 @@ export class ClassroomPhotosStore {
     this.categoryFilter = null;
     this.resetAllTransientState();
     this.activities = [];
+  }
+
+  reset(): void {
+    this.overviewSeq += 1;
+    this.detailSeq += 1;
+    this.boundVaultPath = null;
+    this.semesters = [];
+    this.activeSemester = null;
+    this.preferredSemesterId = null;
+    this.unassignedPhotos = [];
+    this.hasLoaded = false;
+    this.isLoading = false;
+    this.isLoadingDetail = false;
+    this.mutatingCount = 0;
+    this.errorMessage = null;
+    this.resetForClassSwitch();
   }
 
   async loadSemestersOnly(): Promise<void> {
@@ -652,6 +659,7 @@ export class ClassroomPhotosStore {
     return await this.runMutation(async () => {
       const updated = await this.deps.vault.mutate({ op: 'updatePhotoActivity', input });
       await this.loadOverview();
+      await this.deps.onReportsMayHaveChanged?.();
       return updated;
     });
   }
@@ -663,6 +671,7 @@ export class ClassroomPhotosStore {
         this.closeActivity();
       }
       await this.loadOverview();
+      await this.deps.onReportsMayHaveChanged?.();
       if (result.unassignedPhotoCount > 0) {
         this.deps.notifyToast(
           `Activity deleted — moved ${result.unassignedPhotoCount} photo${result.unassignedPhotoCount === 1 ? '' : 's'} to Unassigned.`
@@ -829,6 +838,7 @@ export class ClassroomPhotosStore {
         this.lightboxPhotoId = null;
       }
       await this.loadOverview();
+      await this.deps.onReportsMayHaveChanged?.();
       this.deps.notifyToast(
         destinationActivityId
           ? `Moved ${photoIds.length} photo${photoIds.length === 1 ? '' : 's'}.`
@@ -855,12 +865,25 @@ export class ClassroomPhotosStore {
         this.lightboxPhotoId = null;
       }
       await this.loadOverview();
+      await this.deps.onReportsMayHaveChanged?.();
       this.deps.notifyToast(
         `Moved ${photoIds.length} photo${photoIds.length === 1 ? '' : 's'} to Trash.`
       );
       return true;
     });
     return res === true;
+  }
+
+  async toggleReportPhoto(
+    photoId: string,
+    studentId: string,
+    options?: { studentName?: string; activityName?: string }
+  ): Promise<boolean> {
+    const isCurrentlySelected = this.reportSelectionsByPhotoId.get(photoId)?.has(studentId) ?? false;
+    if (!this.deps.onToggleReportPhoto) {
+      return false;
+    }
+    return await this.deps.onToggleReportPhoto(studentId, photoId, isCurrentlySelected, options);
   }
 
   async toggleManualTag(photoId: string, studentId: string): Promise<boolean> {

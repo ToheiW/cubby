@@ -6,6 +6,7 @@
     FolderInput,
     Image,
     ScanFace,
+    Star,
     Tag,
     Trash2,
     X,
@@ -46,6 +47,35 @@
   const imgUrl = $derived(photosStore.resolveMediaUrl(photo.relativePath));
   const photoTags = $derived(photosStore.tagsByPhotoId.get(photo.id) ?? []);
   const taggedStudentIds = $derived(new Set(photoTags.map((t) => t.studentId)));
+  const reportSelectedStudentIds = $derived(
+    photosStore.reportSelectionsByPhotoId.get(photo.id) ?? new Set<string>()
+  );
+
+  const reportCandidateStudents = $derived.by(() => {
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    const filteredId = photosStore.filteredStudentId;
+    if (filteredId) {
+      seen.add(filteredId);
+      ids.push(filteredId);
+    }
+    for (const tag of photoTags) {
+      if (!seen.has(tag.studentId)) {
+        seen.add(tag.studentId);
+        ids.push(tag.studentId);
+      }
+    }
+    for (const selectedId of reportSelectedStudentIds) {
+      if (!seen.has(selectedId)) {
+        seen.add(selectedId);
+        ids.push(selectedId);
+      }
+    }
+    return ids
+      .map((id) => classroom.studentById.get(id))
+      .filter((s): s is NonNullable<typeof s> => Boolean(s));
+  });
+
   const photoSuggestions = $derived(photosStore.suggestionsByPhotoId.get(photo.id) ?? []);
   const photoReviews = $derived(photosStore.reviewByPhotoId.get(photo.id) ?? []);
   const faceBoundTags = $derived(photoTags.filter((t) => t.faceBox !== null));
@@ -416,6 +446,60 @@
             {/each}
           </div>
         </div>
+
+        <!-- ★ Semester Report toggle (categorized Activities only) -->
+        {#if detail.activity.category !== null}
+          <div
+            data-testid="lightbox-semester-report-section"
+            class="border-t border-slate-100 pt-4"
+          >
+            <div class="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+              <Star class="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
+              <span>Semester Report</span>
+            </div>
+
+            {#if classroom.semesterReports.errorMessage}
+              <div
+                role="alert"
+                class="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-800"
+              >
+                {classroom.semesterReports.errorMessage}
+              </div>
+            {/if}
+
+            {#if reportCandidateStudents.length === 0}
+              <p class="mt-1 text-[11px] text-slate-500">
+                Tag a Student above to star this photo for their Semester Report.
+              </p>
+            {:else}
+              <div class="mt-2 flex flex-wrap gap-1.5">
+                {#each reportCandidateStudents as student (student.id)}
+                  {@const starred = reportSelectedStudentIds.has(student.id)}
+                  <button
+                    type="button"
+                    data-testid="lightbox-report-star-{student.id}"
+                    aria-pressed={starred}
+                    disabled={photosStore.isMutating || classroom.semesterReports.isMutating}
+                    onclick={() =>
+                      void photosStore.toggleReportPhoto(photo.id, student.id, {
+                        studentName: student.shortName,
+                        activityName: detail.activity.name,
+                      })}
+                    class="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition disabled:opacity-60 {starred
+                      ? 'border-amber-300 bg-amber-50 text-amber-900'
+                      : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50'}"
+                  >
+                    <Star
+                      class="h-3 w-3 {starred ? 'fill-amber-400 text-amber-500' : 'text-slate-400'}"
+                      aria-hidden="true"
+                    />
+                    <span>{student.shortName} · Semester Report</span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/if}
 
         <!-- Set as Cover -->
         <div class="border-t border-slate-100 pt-4">
