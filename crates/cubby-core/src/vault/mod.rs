@@ -107,6 +107,7 @@ pub use inbox::{
     VAULT_INBOX_DIRNAME,
 };
 pub use legacy_import::{
+    detect_default_legacy_sources, detect_default_legacy_sources_in_home, DetectedLegacySources,
     GalleryOverflowTrim, LegacyImportCounts, LegacyImportEntityCount, LegacyImportInput,
     LegacyImportPreview, LegacyImportResult, LegacyImportTargetClass, LegacyImportWarning,
     LegacyImportWarningKind, StudentMappingOverride, StudentMappingTarget, StudentMatchPlanRow,

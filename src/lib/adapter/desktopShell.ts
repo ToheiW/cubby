@@ -49,6 +49,10 @@ export interface PickImageFileOptions {
   title?: string;
 }
 
+export interface PickLegacyDatabaseFileOptions {
+  title?: string;
+}
+
 /**
  * Stateless OS-only desktop shell seam: native dialogs, webview drag-and-drop,
  * modifier key polling, asset URL conversion, Office Quick Look thumbnails, and
@@ -59,6 +63,7 @@ export interface DesktopShellAdapter {
   pickFiles(options?: PickFilesOptions): Promise<string[]>;
   pickImageFile(options?: PickImageFileOptions): Promise<string | null>;
   pickImageFiles(options?: PickImageFileOptions): Promise<string[]>;
+  pickLegacyDatabaseFile(options?: PickLegacyDatabaseFileOptions): Promise<string | null>;
   onFileDrop(handler: (event: FileDropEvent) => void): Promise<() => void>;
   isCommandKeyPressed(): Promise<boolean>;
   convertFileSrc(filePath: string): string;

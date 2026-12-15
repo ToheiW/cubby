@@ -479,6 +479,11 @@ describe('MockDesktopShellAdapter', () => {
     shell.queueFileResponse(['/tmp/c.mp3']);
     expect(await shell.pickFiles()).toEqual(['/tmp/c.mp3']);
 
+    expect(await shell.pickLegacyDatabaseFile()).toBeNull();
+    shell.queueLegacyDatabaseFileResponse('/tmp/fieldnotes.db', null);
+    expect(await shell.pickLegacyDatabaseFile()).toBe('/tmp/fieldnotes.db');
+    expect(await shell.pickLegacyDatabaseFile()).toBeNull();
+
     expect(await shell.isCommandKeyPressed()).toBe(false);
     shell.setCommandKeyPressed(true);
     expect(await shell.isCommandKeyPressed()).toBe(true);

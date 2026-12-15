@@ -151,6 +151,11 @@ enum HarnessCommand {
     GetFaceEnrolmentPreviewDataUrl {
         reference_id: String,
     },
+    #[serde(rename_all = "camelCase")]
+    SetLegacyHomeOverride {
+        #[serde(default)]
+        home_dir: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -196,6 +201,7 @@ enum HarnessReply {
     SetFakePhotoUnreadable { data: () },
     RevokeStudentFaceConsentExternally { data: () },
     GetFaceEnrolmentPreviewDataUrl { data: Option<String> },
+    SetLegacyHomeOverride { data: () },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -671,6 +677,12 @@ fn execute_harness(state: &mut BridgeState, cmd: HarnessCommand) -> Result<Harne
         HarnessCommand::GetFaceEnrolmentPreviewDataUrl { reference_id } => {
             let data = resolve_face_enrolment_preview_for_session(&state.session, &reference_id)?;
             Ok(HarnessReply::GetFaceEnrolmentPreviewDataUrl { data })
+        }
+        HarnessCommand::SetLegacyHomeOverride { home_dir } => {
+            state
+                .session
+                .set_legacy_home_override(home_dir.map(PathBuf::from));
+            Ok(HarnessReply::SetLegacyHomeOverride { data: () })
         }
     }
 }
