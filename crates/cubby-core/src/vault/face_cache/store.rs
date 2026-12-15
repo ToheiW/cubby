@@ -25,6 +25,7 @@ pub struct CachedPhotoFace {
     pub photo_id: String,
     pub content_sha256: String,
     pub face_box: NormalizedFaceBox,
+    pub pixel_width: f32,
     pub score: f32,
     pub sharpness: f32,
     pub frontal: bool,
@@ -133,6 +134,7 @@ pub struct StoreEnrolmentEmbeddingResult {
 #[serde(rename_all = "camelCase")]
 pub struct DetectedFaceObservation {
     pub face_box: NormalizedFaceBox,
+    pub pixel_width: f32,
     pub score: f32,
     pub sharpness: f32,
     pub frontal: bool,
@@ -583,6 +585,11 @@ impl FaceCache {
             Vec::with_capacity(input.faces.len());
         for obs in &input.faces {
             obs.face_box.validate()?;
+            if !obs.pixel_width.is_finite() || obs.pixel_width < 0.0 {
+                return Err(VaultError::Validation(
+                    "Detected face pixel_width must be a finite non-negative number.".to_string(),
+                ));
+            }
             if !obs.score.is_finite() || !obs.sharpness.is_finite() {
                 return Err(VaultError::Validation(
                     "Detected face score and sharpness must be finite numbers.".to_string(),
@@ -729,8 +736,8 @@ impl FaceCache {
                 "INSERT INTO cached_photo_faces (
                      id, vault_id, photo_id, content_sha256,
                      box_x, box_y, box_w, box_h,
-                     score, sharpness, frontal, model_id, embedding, created_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                     pixel_width, score, sharpness, frontal, model_id, embedding, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     face_id,
                     self.vault_id,
@@ -740,6 +747,7 @@ impl FaceCache {
                     obs.face_box.y,
                     obs.face_box.w,
                     obs.face_box.h,
+                    obs.pixel_width as f64,
                     obs.score as f64,
                     obs.sharpness as f64,
                     if obs.frontal { 1 } else { 0 },
@@ -762,6 +770,7 @@ impl FaceCache {
                 photo_id: photo.id.clone(),
                 content_sha256: photo.content_sha256.clone(),
                 face_box: obs.face_box,
+                pixel_width: obs.pixel_width,
                 score: obs.score,
                 sharpness: obs.sharpness,
                 frontal: obs.frontal,
@@ -872,7 +881,7 @@ impl FaceCache {
         let mut stmt = self.conn.prepare(
             "SELECT id, photo_id, content_sha256,
                     box_x, box_y, box_w, box_h,
-                    score, sharpness, frontal, model_id, embedding, created_at
+                    pixel_width, score, sharpness, frontal, model_id, embedding, created_at
              FROM cached_photo_faces
              WHERE vault_id = ?1 AND photo_id = ?2
              ORDER BY box_x ASC, box_y ASC, id ASC",
@@ -884,16 +893,17 @@ impl FaceCache {
             NormalizedFaceBox,
             f32,
             f32,
+            f32,
             bool,
             String,
             Vec<f32>,
             String,
         )> = stmt
             .query_map(params![self.vault_id, photo_id], |row| {
-                let blob: Vec<u8> = row.get(11)?;
+                let blob: Vec<u8> = row.get(12)?;
                 let embedding = decode_embedding(&blob).map_err(|err| {
                     rusqlite::Error::FromSqlConversionFailure(
-                        11,
+                        12,
                         rusqlite::types::Type::Blob,
                         Box::new(err),
                     )
@@ -910,10 +920,11 @@ impl FaceCache {
                     },
                     row.get::<_, f64>(7)? as f32,
                     row.get::<_, f64>(8)? as f32,
-                    row.get::<_, i64>(9)? != 0,
-                    row.get(10)?,
+                    row.get::<_, f64>(9)? as f32,
+                    row.get::<_, i64>(10)? != 0,
+                    row.get(11)?,
                     embedding,
-                    row.get(12)?,
+                    row.get(13)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -932,6 +943,7 @@ impl FaceCache {
             photo_id,
             content_sha256,
             face_box,
+            pixel_width,
             score,
             sharpness,
             frontal,
@@ -948,6 +960,7 @@ impl FaceCache {
                 photo_id,
                 content_sha256,
                 face_box,
+                pixel_width,
                 score,
                 sharpness,
                 frontal,
@@ -1057,22 +1070,34 @@ impl FaceCache {
             .map_err(VaultError::from)
     }
 
-    /// Associates an existing cached photo face row with a photo-backed **Reference Gallery** entry
-    /// so privacy purges and activity moves preserve/clean the face accurately.
-    pub fn link_photo_reference(
-        &mut self,
-        face_id: &str,
-        student_id: &str,
-        reference_id: &str,
-    ) -> Result<(), VaultError> {
-        self.conn.execute(
-            "INSERT INTO cached_photo_face_students (face_id, vault_id, student_id, reference_id)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(face_id, student_id) DO UPDATE SET
-                 reference_id = excluded.reference_id",
-            params![face_id, self.vault_id, student_id, reference_id],
-        )?;
-        Ok(())
+    /// Finds the best-IoU cached face on `photo_id` matching `expected_sha256`, `target_box`
+    /// (`IoU >= IOU_MATCH`), and `active_model_id` (when supplied), returning its `face_id`.
+    pub fn find_best_cached_photo_reference_face_id(
+        &self,
+        photo_id: &str,
+        expected_sha256: &str,
+        target_box: NormalizedFaceBox,
+        active_model_id: Option<&str>,
+    ) -> Result<Option<String>, VaultError> {
+        let faces = self.list_cached_photo_faces(photo_id)?;
+        let target = target_box.to_face_box();
+        let best = faces
+            .into_iter()
+            .filter_map(|face| {
+                if face.content_sha256 != expected_sha256 {
+                    return None;
+                }
+                if let Some(expected_model) = active_model_id {
+                    if !models_compatible(&face.model_id, expected_model) {
+                        return None;
+                    }
+                }
+                let iou = bbox_iou(target, face.face_box.to_face_box());
+                (iou >= IOU_MATCH).then_some((iou, face.id))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id)| id);
+        Ok(best)
     }
 
     /// Returns `true` if `FaceCache` already holds a cached enrolment embedding for
@@ -1117,22 +1142,14 @@ impl FaceCache {
         target_box: NormalizedFaceBox,
         active_model_id: Option<&str>,
     ) -> Result<bool, VaultError> {
-        let faces = self.list_cached_photo_faces(photo_id)?;
-        let target = target_box.to_face_box();
-        for face in faces {
-            if face.content_sha256 != expected_sha256 {
-                continue;
-            }
-            if let Some(expected_model) = active_model_id {
-                if !models_compatible(&face.model_id, expected_model) {
-                    continue;
-                }
-            }
-            if bbox_iou(target, face.face_box.to_face_box()) >= IOU_MATCH {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        Ok(self
+            .find_best_cached_photo_reference_face_id(
+                photo_id,
+                expected_sha256,
+                target_box,
+                active_model_id,
+            )?
+            .is_some())
     }
 
     /// Derives resumable job progress for `activity_id` from the activity's live `classroom_photos`,

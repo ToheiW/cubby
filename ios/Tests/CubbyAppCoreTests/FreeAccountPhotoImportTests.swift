@@ -283,4 +283,166 @@ struct FreeAccountPhotoImportTests {
         let unassignedFinal = try await client.unassignedClassroomPhotos()
         #expect(unassignedFinal.count == 2)
     }
+
+    @Test("SP-4: Share Extension Classroom Photo drain accumulates report, triggers CoreML, and refreshes ClassPhotosStore")
+    func shareExtensionClassroomPhotoDrainUpdatesReportCoreMLAndStore() async throws {
+        let tempDir = try OperateTestTempDir(prefix: "cubby-share-photo-drain")
+        defer { tempDir.cleanup() }
+        let (defaults, suiteName) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let storage = PrivateVaultStorage(
+            baseDirectoryURL: tempDir.url.appendingPathComponent("AppSupport", isDirectory: true)
+        )
+        let stagingStore = ShareStagingStore(
+            rootURL: tempDir.url.appendingPathComponent("AppGroup", isDirectory: true),
+            darwinNotificationName: "com.cubby.lessonvault.test.sp4.\(UUID().uuidString)"
+        )
+        let environment = CubbyAppEnvironment(
+            vaultStorage: storage,
+            keychainStore: StubOperateKeychainStore(),
+            shareStagingStore: stagingStore,
+            userDefaults: defaults,
+            todayOverride: "2026-10-15"
+        )
+        defer { environment.stopObservingShareStaging() }
+
+        var triggeredBatches: [(activityId: String?, photoIds: [String])] = []
+        environment.onQueueLocalCoreMLAnalysis = { activityId, photoIds in
+            triggeredBatches.append((activityId, photoIds))
+        }
+
+        await environment.bootstrapIfNeeded()
+        let client = try #require(environment.client)
+        _ = try await client.createClass(
+            CreateMobileClassInput(
+                name: "K2 Bears",
+                academicYear: "2026-2027",
+                coverageRadarTarget: 3,
+                initialStudentNames: ["Maya Chen"]
+            )
+        )
+        let photosStore = try #require(environment.classPhotosStore)
+        await photosStore.load()
+        _ = try await photosStore.createSemester(
+            name: "2026–27 Fall",
+            startDate: "2026-09-01",
+            endDate: "2027-01-20"
+        )
+        let activity = try await photosStore.createPhotoActivity(
+            name: "Leaf Rubbings",
+            activityDate: "2026-10-15",
+            category: .art
+        )
+
+        // Stage two Classroom Photos (zero Inbox items): one for the live Activity, one for a deleted Activity.
+        let photoLive = tempDir.url.appendingPathComponent("shared-live.jpg")
+        try Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]).write(to: photoLive)
+        _ = try stagingStore.stageFile(
+            from: photoLive,
+            suggestedFilename: "shared-live.jpg",
+            utTypeIdentifier: "public.jpeg",
+            destination: .classroomPhoto(activityId: activity.id),
+            postNotification: false
+        )
+        let photoFallback = tempDir.url.appendingPathComponent("shared-fallback.png")
+        try Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]).write(to: photoFallback)
+        _ = try stagingStore.stageFile(
+            from: photoFallback,
+            suggestedFilename: "shared-fallback.png",
+            utTypeIdentifier: "public.png",
+            destination: .classroomPhoto(activityId: "deleted-activity-id"),
+            postNotification: false
+        )
+
+        let report = try #require(await environment.ingestPendingSharedFiles())
+        #expect(report.ingestedItems.isEmpty)
+        #expect(report.ingestedClassroomPhotos.count == 2)
+        #expect(report.fallbackUnassignedPhotoIds.count == 1)
+        #expect(environment.lastShareIngestionReport?.ingestedClassroomPhotos.count == 2)
+        #expect(environment.lastShareIngestionReport?.fallbackUnassignedPhotoIds.count == 1)
+
+        // Verify local CoreML hook fired for the ingested photo batches
+        let triggeredPhotoIds = Set(triggeredBatches.flatMap(\.photoIds))
+        #expect(triggeredPhotoIds == Set(report.ingestedClassroomPhotos.map(\.id)))
+
+        // Verify ClassPhotosStore refreshed automatically
+        #expect(photosStore.unassignedCount == 1)
+        let refreshedActivity = try #require(photosStore.activities.first(where: { $0.id == activity.id }))
+        #expect(refreshedActivity.photoCount == 1)
+    }
+
+    @Test("SP-7: IncomingPhotoRoutingSheet preserves batch on error for retry and cleans up staged files on swipe-to-dismiss")
+    func incomingPhotoRoutingPreservesBatchOnErrorAndCleansOnSwipeDismiss() async throws {
+        let tempDir = try OperateTestTempDir(prefix: "cubby-openurl-cleanup")
+        defer { tempDir.cleanup() }
+        let (defaults, suiteName) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let storage = PrivateVaultStorage(
+            baseDirectoryURL: tempDir.url.appendingPathComponent("AppSupport", isDirectory: true)
+        )
+        let environment = CubbyAppEnvironment(
+            vaultStorage: storage,
+            keychainStore: StubOperateKeychainStore(),
+            shareStagingStore: nil,
+            userDefaults: defaults,
+            todayOverride: "2026-10-15"
+        )
+        defer { environment.stopObservingShareStaging() }
+
+        await environment.bootstrapIfNeeded()
+
+        // 1. Incoming image stages into a temp directory
+        let img1 = tempDir.url.appendingPathComponent("swipe-photo.jpg")
+        try Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]).write(to: img1)
+        await environment.handleIncomingOpenURL(img1)
+
+        let batch1 = try #require(environment.pendingIncomingPhotoBatch)
+        let stagedURL1 = try #require(batch1.files.first?.stagedURL)
+        #expect(FileManager.default.fileExists(atPath: stagedURL1.path))
+
+        // Simulate a failed import by removing the staged file before confirming -> error thrown,
+        // pendingIncomingPhotoBatch MUST remain non-nil so the sheet stays visible to show errorMessage!
+        let missingImg = tempDir.url.appendingPathComponent("error-photo.jpg")
+        try Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]).write(to: missingImg)
+        environment.cancelIncomingPhotoRouting()
+        #expect(!FileManager.default.fileExists(atPath: stagedURL1.path))
+
+        await environment.handleIncomingOpenURL(missingImg)
+        let batchErr = try #require(environment.pendingIncomingPhotoBatch)
+        let stagedErrURL = try #require(batchErr.files.first?.stagedURL)
+        try FileManager.default.removeItem(at: stagedErrURL)
+        environment.selectIncomingPhotoDestination(.inbox)
+
+        var didThrow = false
+        do {
+            try await environment.confirmIncomingPhotoRouting()
+        } catch {
+            didThrow = true
+        }
+        #expect(didThrow)
+        #expect(
+            environment.pendingIncomingPhotoBatch != nil,
+            "sheet batch must remain intact on import error so IncomingPhotoRoutingSheet can display errorMessage"
+        )
+        environment.cancelIncomingPhotoRouting()
+
+        // 2. Simulate SwiftUI swipe-to-dismiss: SwiftUI sets pendingIncomingPhotoBatch = nil then calls onDismiss
+        let img2 = tempDir.url.appendingPathComponent("swipe-dismiss.jpg")
+        try Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]).write(to: img2)
+        await environment.handleIncomingOpenURL(img2)
+
+        let batch2 = try #require(environment.pendingIncomingPhotoBatch)
+        let stagedURL2 = try #require(batch2.files.first?.stagedURL)
+        let stageParent2 = stagedURL2.deletingLastPathComponent()
+        #expect(FileManager.default.fileExists(atPath: stagedURL2.path))
+
+        environment.pendingIncomingPhotoBatch = nil
+        environment.cleanupOrphanedIncomingPhotoBatchIfNeeded()
+        #expect(
+            !FileManager.default.fileExists(atPath: stageParent2.path),
+            "swipe-to-dismiss onDismiss handler must remove orphaned temporary intake directory"
+        )
+    }
 }

@@ -132,6 +132,14 @@ fn mcp_tool_surface_safety_audit() {
         ("plan_timetable_day_print", (true, false)),
         ("plan_timetable_week_print", (true, false)),
         ("plan_file_print_batch", (true, false)),
+        ("get_classroom_roster", (true, false)),
+        ("get_coverage_radar", (true, false)),
+        ("list_observations", (true, false)),
+        ("list_unsorted_notes", (true, false)),
+        ("list_monthly_reports", (true, false)),
+        ("get_monthly_report", (true, false)),
+        ("list_photo_activities", (true, false)),
+        ("get_semester_photo_report_summary", (true, false)),
         // Non-destructive write tools
         ("create_theme", (false, false)),
         ("update_theme", (false, false)),
@@ -157,10 +165,18 @@ fn mcp_tool_surface_safety_audit() {
         ("update_calendar_todo", (false, false)),
         ("set_calendar_todo_completed", (false, false)),
         ("submit_print_batch", (false, false)),
-        // Destructive tools (macOS Trash on vault/inbox/ and permanent Calendar Event / Todo deletion)
+        ("create_observation", (false, false)),
+        ("update_observation", (false, false)),
+        ("capture_unsorted_note", (false, false)),
+        ("triage_unsorted_note", (false, false)),
+        ("upsert_collation_group", (false, false)),
+        ("save_monthly_report_draft", (false, false)),
+        // Destructive tools (macOS Trash on vault/inbox/, Calendar Event/Todo, Observation, and Unsorted Note deletion)
         ("trash_inbox_items", (false, true)),
         ("delete_calendar_event", (false, true)),
         ("delete_calendar_todo", (false, true)),
+        ("delete_observation", (false, true)),
+        ("dismiss_unsorted_note", (false, true)),
     ]);
 
     let mut seen = HashSet::new();
@@ -220,9 +236,36 @@ fn mcp_tool_surface_safety_audit() {
             "trash_inbox_items",
             "delete_calendar_event",
             "delete_calendar_todo",
+            "delete_observation",
+            "dismiss_unsorted_note",
         ]),
-        "only trash_inbox_items, delete_calendar_event, and delete_calendar_todo may carry destructiveHint: true"
+        "only trash_inbox_items, delete_calendar_event, delete_calendar_todo, delete_observation, and dismiss_unsorted_note may carry destructiveHint: true"
     );
+
+    // Explicitly verify Phase 3 Photo Coverage MCP tools are strictly read-only and non-biometric
+    for photo_coverage_tool in ["list_photo_activities", "get_semester_photo_report_summary"] {
+        assert!(
+            seen.contains(photo_coverage_tool),
+            "expected Photo Coverage tool '{photo_coverage_tool}' to be registered"
+        );
+        assert_eq!(
+            expected[photo_coverage_tool],
+            (true, false),
+            "Photo Coverage tool '{photo_coverage_tool}' must be strictly read-only and non-destructive"
+        );
+    }
+    for name in &seen {
+        let lower = name.to_lowercase();
+        assert!(
+            !lower.contains("face")
+                && !lower.contains("biometric")
+                && !lower.contains("enrol")
+                && !lower.contains("photo_tag")
+                && !lower.contains("photo_activity_create")
+                && !lower.contains("delete_photo"),
+            "MCP surface must never expose biometric or Photo Coverage mutation tools: found '{name}'"
+        );
+    }
 
     // Explicitly verify all 6 Timetable tools are registered with destructiveHint: false
     for timetable_tool in [

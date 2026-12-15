@@ -303,16 +303,25 @@ export class ClassroomPhotosStore {
     }
   }
 
-  private async runMutation<T>(fn: () => Promise<T>): Promise<T | null> {
+  private async runMutation<T>(fn: (generation: number) => Promise<T>): Promise<T | null> {
+    const generation = this.deps.getVaultGeneration();
     this.errorMessage = null;
     this.mutatingCount += 1;
     try {
-      return await fn();
+      const result = await fn(generation);
+      if (generation !== this.deps.getVaultGeneration()) {
+        return null;
+      }
+      return result;
     } catch (err) {
-      this.errorMessage = formatError(err);
+      if (generation === this.deps.getVaultGeneration()) {
+        this.errorMessage = formatError(err);
+      }
       return null;
     } finally {
-      this.mutatingCount = Math.max(0, this.mutatingCount - 1);
+      if (generation === this.deps.getVaultGeneration()) {
+        this.mutatingCount = Math.max(0, this.mutatingCount - 1);
+      }
     }
   }
 
@@ -336,6 +345,7 @@ export class ClassroomPhotosStore {
   }
 
   resetAllTransientState(): void {
+    this.faceStateSeq += 1;
     this.clearFacePollTimer();
     this.viewingUnassigned = false;
     this.unassignedSelectedIds = [];
@@ -361,6 +371,7 @@ export class ClassroomPhotosStore {
   reset(): void {
     this.overviewSeq += 1;
     this.detailSeq += 1;
+    this.faceStateSeq += 1;
     this.boundVaultPath = null;
     this.semesters = [];
     this.activeSemester = null;
@@ -605,41 +616,65 @@ export class ClassroomPhotosStore {
   // ── Semesters CRUD ──
 
   async createSemester(input: CreateSemesterInput): Promise<Semester | null> {
-    return await this.runMutation(async () => {
+    return await this.runMutation(async (generation) => {
       const created = await this.deps.vault.mutate({ op: 'createSemester', input });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return created;
+      }
       this.preferredSemesterId = created.id;
       await this.loadOverview();
+      if (generation === this.deps.getVaultGeneration()) {
+        await this.deps.onReportsMayHaveChanged?.();
+      }
       return created;
     });
   }
 
   async updateSemester(input: UpdateSemesterInput): Promise<Semester | null> {
-    return await this.runMutation(async () => {
+    return await this.runMutation(async (generation) => {
       const updated = await this.deps.vault.mutate({ op: 'updateSemester', input });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return updated;
+      }
       await this.loadOverview();
+      if (generation === this.deps.getVaultGeneration()) {
+        await this.deps.onReportsMayHaveChanged?.();
+      }
       return updated;
     });
   }
 
   async setSemesterArchived(semesterId: string, archived: boolean): Promise<Semester | null> {
-    return await this.runMutation(async () => {
+    return await this.runMutation(async (generation) => {
       const updated = await this.deps.vault.mutate({
         op: 'setSemesterArchived',
         semesterId,
         archived,
       });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return updated;
+      }
       await this.loadOverview();
+      if (generation === this.deps.getVaultGeneration()) {
+        await this.deps.onReportsMayHaveChanged?.();
+      }
       return updated;
     });
   }
 
   async deleteSemester(semesterId: string): Promise<boolean> {
-    const result = await this.runMutation(async () => {
+    const result = await this.runMutation(async (generation) => {
       await this.deps.vault.mutate({ op: 'deleteSemester', semesterId });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return false;
+      }
       if (this.preferredSemesterId === semesterId) {
         this.preferredSemesterId = null;
       }
       await this.loadOverview();
+      if (generation === this.deps.getVaultGeneration()) {
+        await this.deps.onReportsMayHaveChanged?.();
+      }
       return true;
     });
     return result === true;
@@ -648,9 +683,15 @@ export class ClassroomPhotosStore {
   // ── Photo Activities CRUD & Roster ──
 
   async createActivity(input: CreatePhotoActivityInput): Promise<PhotoActivity | null> {
-    return await this.runMutation(async () => {
+    return await this.runMutation(async (generation) => {
       const created = await this.deps.vault.mutate({ op: 'createPhotoActivity', input });
+      if (generation !== this.deps.getVaultGeneration()) {
+        return created;
+      }
       await this.loadOverview();
+      if (generation === this.deps.getVaultGeneration()) {
+        await this.deps.onReportsMayHaveChanged?.();
+      }
       return created;
     });
   }
@@ -684,19 +725,22 @@ export class ClassroomPhotosStore {
   }
 
   async setCoverFromPicker(activityId: string): Promise<PhotoActivity | null> {
+    const generation = this.deps.getVaultGeneration();
     const chosen = await this.deps.shell.pickImageFile({
       title: 'Choose Photo Activity Cover',
     });
-    if (!chosen) {
+    if (!chosen || generation !== this.deps.getVaultGeneration()) {
       return null;
     }
-    return await this.runMutation(async () => {
+    return await this.runMutation(async (mutGen) => {
       const updated = await this.deps.vault.mutate({
         op: 'setPhotoActivityCoverFromFile',
         activityId,
         sourcePath: chosen,
       });
-      await this.loadOverview();
+      if (mutGen === this.deps.getVaultGeneration()) {
+        await this.loadOverview();
+      }
       return updated;
     });
   }
@@ -809,10 +853,11 @@ export class ClassroomPhotosStore {
   }
 
   async pickAndImportPhotos(activityId: string | null): Promise<ImportClassroomPhotosResult | null> {
+    const generation = this.deps.getVaultGeneration();
     const paths = await this.deps.shell.pickImageFiles({
       title: activityId ? 'Import Photos into Activity' : 'Import Unassigned Photos',
     });
-    if (paths.length === 0) {
+    if (paths.length === 0 || generation !== this.deps.getVaultGeneration()) {
       return null;
     }
     return await this.importPhotos(paths, activityId);
@@ -891,7 +936,7 @@ export class ClassroomPhotosStore {
       .get(photoId)
       ?.some((tag) => tag.studentId === studentId);
 
-    const res = await this.runMutation(async () => {
+    const res = await this.runMutation(async (generation) => {
       if (existing) {
         await this.deps.vault.mutate({
           op: 'removePhotoTag',
@@ -908,7 +953,11 @@ export class ClassroomPhotosStore {
           },
         });
       }
-      if (this.activeActivityId) {
+      if (generation !== this.deps.getVaultGeneration()) {
+        return false;
+      }
+      await this.deps.onReportsMayHaveChanged?.();
+      if (generation === this.deps.getVaultGeneration() && this.activeActivityId) {
         await this.loadActivityDetail(this.activeActivityId);
       }
       return true;
@@ -966,20 +1015,25 @@ export class ClassroomPhotosStore {
     if (this.parentSelectedPhotoIds.length === 0) {
       return null;
     }
+    const generation = this.deps.getVaultGeneration();
+    const photoIds = [...this.parentSelectedPhotoIds];
     const destDir = await this.deps.shell.pickFolder({
       title: 'Export Selected Photos to Folder',
     });
-    if (!destDir) {
+    if (!destDir || generation !== this.deps.getVaultGeneration()) {
       return null;
     }
-    return await this.runMutation(async () => {
+    return await this.runMutation(async (mutGen) => {
       const result = await this.deps.vault.mutate({
         op: 'copyClassroomPhotosIntoFolder',
         input: {
-          photoIds: [...this.parentSelectedPhotoIds],
+          photoIds,
           destinationDir: destDir,
         },
       });
+      if (mutGen !== this.deps.getVaultGeneration()) {
+        return result;
+      }
       this.lastParentExportResult = result;
       const missingNote =
         result.missingFilenames.length > 0
@@ -1126,6 +1180,7 @@ export class ClassroomPhotosStore {
 
   async startOrResumeFaceAnalysis(activityId: string): Promise<ActivityFaceState | null> {
     const generation = this.deps.getVaultGeneration();
+    const seq = ++this.faceStateSeq;
     try {
       const state = await this.deps.vault.mutate({
         op: 'startActivityFaceAnalysis',
@@ -1133,6 +1188,7 @@ export class ClassroomPhotosStore {
       });
       if (
         generation !== this.deps.getVaultGeneration() ||
+        seq !== this.faceStateSeq ||
         this.activeActivityId !== activityId
       ) {
         return null;
@@ -1140,7 +1196,7 @@ export class ClassroomPhotosStore {
       this.applyActivityFaceState(activityId, state);
       return state;
     } catch (err) {
-      if (generation === this.deps.getVaultGeneration()) {
+      if (generation === this.deps.getVaultGeneration() && seq === this.faceStateSeq) {
         this.errorMessage = formatError(err);
       }
       return null;
@@ -1149,6 +1205,7 @@ export class ClassroomPhotosStore {
 
   async pauseFaceAnalysis(activityId: string): Promise<ActivityFaceState | null> {
     const generation = this.deps.getVaultGeneration();
+    const seq = ++this.faceStateSeq;
     this.clearFacePollTimer();
     try {
       const state = await this.deps.vault.mutate({
@@ -1157,6 +1214,7 @@ export class ClassroomPhotosStore {
       });
       if (
         generation !== this.deps.getVaultGeneration() ||
+        seq !== this.faceStateSeq ||
         this.activeActivityId !== activityId
       ) {
         return null;
@@ -1164,7 +1222,7 @@ export class ClassroomPhotosStore {
       this.applyActivityFaceState(activityId, state);
       return state;
     } catch (err) {
-      if (generation === this.deps.getVaultGeneration()) {
+      if (generation === this.deps.getVaultGeneration() && seq === this.faceStateSeq) {
         this.errorMessage = formatError(err);
       }
       return null;
@@ -1172,7 +1230,7 @@ export class ClassroomPhotosStore {
   }
 
   async acceptFaceChip(suggestion: ActivityFaceSuggestion): Promise<boolean> {
-    const res = await this.runMutation(async () => {
+    const res = await this.runMutation(async (generation) => {
       const accepted = await this.deps.vault.mutate({
         op: 'acceptFaceMatch',
         input: {
@@ -1183,10 +1241,14 @@ export class ClassroomPhotosStore {
           rejectedCandidateStudentIds: [],
         },
       });
-      if (this.activeActivityId) {
+      if (generation !== this.deps.getVaultGeneration()) {
+        return false;
+      }
+      await this.deps.onReportsMayHaveChanged?.();
+      if (generation === this.deps.getVaultGeneration() && this.activeActivityId) {
         await this.loadActivityDetail(this.activeActivityId);
       }
-      if (accepted.addedReference) {
+      if (generation === this.deps.getVaultGeneration() && accepted.addedReference) {
         this.deps.onFaceReferencesChanged?.();
       }
       return true;
@@ -1199,7 +1261,7 @@ export class ClassroomPhotosStore {
     studentId: string,
     faceBox: NormalizedFaceBox
   ): Promise<boolean> {
-    const res = await this.runMutation(async () => {
+    const res = await this.runMutation(async (generation) => {
       await this.deps.vault.mutate({
         op: 'rejectFaceSuggestion',
         input: {
@@ -1208,7 +1270,7 @@ export class ClassroomPhotosStore {
           faceBox,
         },
       });
-      if (this.activeActivityId) {
+      if (generation === this.deps.getVaultGeneration() && this.activeActivityId) {
         await this.loadActivityFaceState(this.activeActivityId, { autoStart: false });
       }
       return true;
@@ -1220,7 +1282,7 @@ export class ClassroomPhotosStore {
     item: ActivityReviewQueueItem,
     studentId: string
   ): Promise<boolean> {
-    const res = await this.runMutation(async () => {
+    const res = await this.runMutation(async (generation) => {
       const accepted = await this.deps.vault.mutate({
         op: 'acceptFaceMatch',
         input: {
@@ -1231,10 +1293,14 @@ export class ClassroomPhotosStore {
           rejectedCandidateStudentIds: [],
         },
       });
-      if (this.activeActivityId) {
+      if (generation !== this.deps.getVaultGeneration()) {
+        return false;
+      }
+      await this.deps.onReportsMayHaveChanged?.();
+      if (generation === this.deps.getVaultGeneration() && this.activeActivityId) {
         await this.loadActivityDetail(this.activeActivityId);
       }
-      if (accepted.addedReference) {
+      if (generation === this.deps.getVaultGeneration() && accepted.addedReference) {
         this.deps.onFaceReferencesChanged?.();
       }
       return true;
@@ -1249,7 +1315,7 @@ export class ClassroomPhotosStore {
     const rejectedIds = item.candidates
       .map((c) => c.studentId)
       .filter((id) => id !== studentId);
-    const res = await this.runMutation(async () => {
+    const res = await this.runMutation(async (generation) => {
       const accepted = await this.deps.vault.mutate({
         op: 'acceptFaceMatch',
         input: {
@@ -1260,10 +1326,14 @@ export class ClassroomPhotosStore {
           rejectedCandidateStudentIds: rejectedIds,
         },
       });
-      if (this.activeActivityId) {
+      if (generation !== this.deps.getVaultGeneration()) {
+        return false;
+      }
+      await this.deps.onReportsMayHaveChanged?.();
+      if (generation === this.deps.getVaultGeneration() && this.activeActivityId) {
         await this.loadActivityDetail(this.activeActivityId);
       }
-      if (accepted.addedReference) {
+      if (generation === this.deps.getVaultGeneration() && accepted.addedReference) {
         this.deps.onFaceReferencesChanged?.();
       }
       return true;

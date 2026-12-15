@@ -535,7 +535,7 @@
                     {#each visiblePhotos as entry (entry.photo.id)}
                       {@const imgUrl = reports.resolveMediaUrl(entry.photo.relativePath)}
                       {@const disabled =
-                        reports.inFlightPhotoIds.has(entry.photo.id) ||
+                        reports.isPhotoToggleInFlight(student.id, entry.photo.id) ||
                         (!entry.isSelected && blockReason !== null)}
                       <button
                         type="button"

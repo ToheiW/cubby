@@ -1,4 +1,4 @@
-import CubbyFaceCoreML
+@testable import CubbyFaceCoreML
 import Foundation
 import ImageIO
 import Testing
@@ -217,5 +217,32 @@ struct CubbyFaceCoreMLTests {
         let fCapped = try #require(cappedRes.faces.first)
         #expect(abs(fCapped.pixelWidth - fJpeg.pixelWidth) < 12.0)
         #expect(FaceGeometry.cosineSimilarity(fJpeg.embedding, fCapped.embedding) > 0.90)
+    }
+
+    @Test func resolveModelsDirectoryUsesExplicitDirectoryWithoutTouchingModuleBundle() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cubby-explicit-models-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        try FileManager.default.createDirectory(
+            at: tempDir.appendingPathComponent("YuNet.mlpackage", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createDirectory(
+            at: tempDir.appendingPathComponent("SFace.mlpackage", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+
+        var evaluatedModuleBundle = false
+        let resolved = try CoreMLFaceEngine.resolveModelsDirectory(
+            explicitModelsDirectory: tempDir,
+            moduleModelsDirectory: {
+                evaluatedModuleBundle = true
+                return nil
+            }
+        )
+        #expect(resolved == tempDir)
+        #expect(!evaluatedModuleBundle, "Bundle.module must never be evaluated when explicitModelsDirectory already contains models")
     }
 }

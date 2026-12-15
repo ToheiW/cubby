@@ -956,4 +956,94 @@ struct FaceAnalysisStoreTests {
             || eval.reviewQueue.contains(where: { $0.candidates.first?.studentId == maya.studentId })
         #expect(matchedMaya)
     }
+
+    @Test("ST-9: attachClient invalidates stale in-flight loadEvaluation and runner callbacks from previous Vault")
+    func attachClientIgnoresStaleVaultUpdates() async throws {
+        let tempDir = try OperateTestTempDir(prefix: "cubby-face-client-gen")
+        defer { tempDir.cleanup() }
+
+        let storageA = PrivateVaultStorage(
+            baseDirectoryURL: tempDir.url.appendingPathComponent("VaultA", isDirectory: true)
+        )
+        let storageB = PrivateVaultStorage(
+            baseDirectoryURL: tempDir.url.appendingPathComponent("VaultB", isDirectory: true)
+        )
+        let clientA = try await CubbyClient.openPrivateVault(storage: storageA)
+        let clientB = try await CubbyClient.openPrivateVault(storage: storageB)
+
+        _ = try await clientA.createClass(
+            CreateMobileClassInput(
+                name: "K2 VaultA",
+                academicYear: "2026-2027",
+                coverageRadarTarget: 3,
+                initialStudentNames: ["Maya Chen"]
+            )
+        )
+        let photosStoreA = ClassPhotosStore(client: clientA, todayOverride: "2026-10-15")
+        await photosStoreA.load()
+        _ = try await photosStoreA.createSemester(name: "2026–27 Fall")
+        let activityA = try await photosStoreA.createPhotoActivity(name: "Old Vault Activity")
+        _ = try await photosStoreA.stageAndImportPhotos(
+            activityId: activityA.id,
+            payloads: [StagedPhotoPayload(filename: "slow_photo.jpg", data: Data("img".utf8))]
+        )
+
+        let detailA = try await clientA.photoActivityDetail(activityId: activityA.id)
+        let maya = try #require(detailA.roster.first(where: { $0.shortName == "Maya" }))
+        try seedConsentedStudentWithEnrolmentFile(
+            vaultURL: clientA.vaultURL,
+            studentId: maya.studentId,
+            referenceId: "enrol-maya-st9",
+            filename: "maya_st9.jpg",
+            fileBytes: Data("maya-ref".utf8)
+        )
+
+        let (enteredStream, enteredCont) = AsyncStream<Void>.makeStream()
+        let (releaseStream, releaseCont) = AsyncStream<Void>.makeStream()
+        let mayaEmb = unitEmbedding(axis: 0)
+        let inference = ScriptedFaceInferenceExecutor()
+        inference.setEnrolmentHandler(filename: "maya_st9.jpg") { _ in
+            FaceInferenceOutput(
+                modelId: FaceModelConstants.modelId,
+                imageWidth: 800,
+                imageHeight: 800,
+                faces: [makeDetectedFace(embedding: mayaEmb)]
+            )
+        }
+        inference.setPhotoHandler(filename: "slow_photo.jpg") { _ in
+            enteredCont.yield(())
+            enteredCont.finish()
+            var it = releaseStream.makeAsyncIterator()
+            _ = await it.next()
+            return FaceInferenceOutput(
+                modelId: FaceModelConstants.modelId,
+                imageWidth: 1000,
+                imageHeight: 1000,
+                faces: [makeDetectedFace(embedding: mayaEmb)]
+            )
+        }
+
+        let faceStore = FaceAnalysisStore(
+            client: clientA,
+            inference: inference,
+            powerThermalMonitor: StubPowerThermalMonitor(),
+            uiThrottleInterval: .zero
+        )
+        defer { faceStore.stopObserving() }
+
+        // Start background analysis on Vault A and wait until inference is actively running on Vault A.
+        await faceStore.onActivityOpened(activityId: activityA.id)
+        var enteredIt = enteredStream.makeAsyncIterator()
+        _ = await enteredIt.next()
+
+        // Switch to Vault B while Vault A's background analysis is mid-flight, then release Vault A's inference.
+        faceStore.attachClient(clientB)
+        releaseCont.yield(())
+        releaseCont.finish()
+
+        await faceStore.waitForIdle(activityId: activityA.id)
+        #expect(faceStore.evaluation(for: activityA.id) == nil)
+        #expect(faceStore.phase(for: activityA.id) == .idle)
+        #expect(faceStore.state(for: activityA.id).errorMessage == nil)
+    }
 }
