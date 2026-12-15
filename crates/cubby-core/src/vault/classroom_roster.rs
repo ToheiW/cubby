@@ -266,23 +266,46 @@ pub struct StudentWindowCount {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
+pub struct StudentFaceReferenceCount {
+    pub student_id: String,
+    pub reference_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct StudentFaceReferenceItem {
+    pub id: String,
+    pub student_id: String,
+    pub photo_id: Option<String>,
+    pub photo_relative_path: Option<String>,
+    pub enrolment_relative_path: Option<String>,
+    pub face_box: crate::vault::photo_coverage::NormalizedFaceBox,
+    pub added_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
 pub struct ClassroomWorkspace {
     pub classes: Vec<Class>,
     pub active_class: Option<Class>,
     pub students: Vec<Student>,
     pub student_window_counts: Vec<StudentWindowCount>,
+    pub student_face_reference_counts: Vec<StudentFaceReferenceCount>,
     pub learning_domains: Vec<LearningDomain>,
     pub report_sections: Vec<ReportSection>,
     pub unsorted_notes_count: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct StudentInspectorDetail {
     pub student: Student,
     pub observations: Vec<Observation>,
     pub monthly_reports: Vec<MonthlyReport>,
+    pub face_references: Vec<StudentFaceReferenceItem>,
     pub window_observation_count: usize,
     pub window_start: String,
     pub window_end: String,
@@ -648,6 +671,7 @@ impl Vault {
                 active_class: None,
                 students: Vec::new(),
                 student_window_counts: Vec::new(),
+                student_face_reference_counts: Vec::new(),
                 learning_domains,
                 report_sections: Vec::new(),
                 unsorted_notes_count: 0,
@@ -663,6 +687,19 @@ impl Vault {
                 today,
             )?);
         }
+        let class_refs = self.list_face_references_for_class(&active.id)?;
+        let mut ref_count_map: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for fref in class_refs {
+            *ref_count_map.entry(fref.student_id).or_insert(0) += 1;
+        }
+        let student_face_reference_counts = students
+            .iter()
+            .map(|student| StudentFaceReferenceCount {
+                student_id: student.id.clone(),
+                reference_count: ref_count_map.get(&student.id).copied().unwrap_or(0),
+            })
+            .collect();
         let report_sections = self.list_report_sections(&active.id)?;
         let unsorted_count: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM unsorted_notes WHERE class_id = ?1",
@@ -675,6 +712,7 @@ impl Vault {
             active_class,
             students,
             student_window_counts,
+            student_face_reference_counts,
             learning_domains,
             report_sections,
             unsorted_notes_count: unsorted_count.max(0) as usize,
@@ -682,7 +720,8 @@ impl Vault {
     }
 
     /// Loads hydrated **Student Inspector** history: profile, full **Observation** history,
-    /// full **Monthly Report** history, and current open-window observation count.
+    /// full **Monthly Report** history, **Reference Gallery** items, and current open-window
+    /// observation count.
     pub fn get_student_inspector_detail(
         &self,
         student_id: &str,
@@ -699,12 +738,33 @@ impl Vault {
             student_id: Some(student.id.clone()),
             ..Default::default()
         })?;
+        let raw_refs = self.list_face_references_for_student(&student.id)?;
+        let mut face_references = Vec::with_capacity(raw_refs.len());
+        for fref in raw_refs {
+            let photo_relative_path = match fref.photo_id.as_deref() {
+                Some(pid) => self
+                    .get_classroom_photo(pid)
+                    .ok()
+                    .map(|p| p.relative_path),
+                None => None,
+            };
+            face_references.push(StudentFaceReferenceItem {
+                id: fref.id,
+                student_id: fref.student_id,
+                photo_id: fref.photo_id,
+                photo_relative_path,
+                enrolment_relative_path: fref.enrolment_relative_path,
+                face_box: fref.face_box,
+                added_at: fref.added_at,
+            });
+        }
         let window = self.compute_student_open_window_count(&student.class_id, &student.id, today)?;
 
         Ok(StudentInspectorDetail {
             student,
             observations,
             monthly_reports,
+            face_references,
             window_observation_count: window.observation_count,
             window_start: window.window_start,
             window_end: window.window_end,

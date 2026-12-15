@@ -65,6 +65,9 @@ export interface DesktopShellAdapter {
   resolveAssetUrl(vaultRoot: string, relativePath: string): string;
   resolveStudentAvatarUrl(vaultRoot: string, relativePath: string): string;
   resolveClassroomPhotoUrl(vaultRoot: string, relativePath: string): string;
+  getFaceEnrolmentPreviewDataUrl(referenceId: string): Promise<string | null>;
+  getLocalImagePreviewDataUrl(sourcePath: string): Promise<string>;
+  onFaceAnalysisUpdated(handler: (activityId: string) => void): Promise<() => void>;
   getOfficeThumbnailUrl(assetId: string, bucket: ThumbnailBucket): Promise<string | null>;
   getPdfThumbnailUrl?(assetId: string, bucket: ThumbnailBucket): Promise<string | null>;
   openAssetQuickLook(assetId: string, mode?: QuickLookMode): Promise<void>;

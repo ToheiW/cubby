@@ -1,12 +1,18 @@
 mod lifecycle;
 pub mod protocol;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use crate::face_analysis::{
+    accept_face_match, commit_enrolment_face_reference, get_activity_face_state,
+    inspect_enrolment_image, reconcile_face_cache, FaceAnalysisCoordinator, FaceProgressCallback,
+    UnavailableFaceInferencePort,
+};
+use crate::face_inference::{FaceInferencePort, StdioFaceInferenceWorker, COREML_FACE_MODEL_ID};
 use crate::vault::config::VaultConfigStore;
 use crate::vault::trash::TrashAdapter;
-use crate::vault::{BundleExportResult, Vault, VaultError};
+use crate::vault::{BundleExportResult, FaceCachePurgeResult, Vault, VaultError};
 
 pub use protocol::{
     AssetPickerInput, AssetPickerResult, StartupVaultState, VaultMutation, VaultMutationReply,
@@ -15,22 +21,54 @@ pub use protocol::{
 };
 
 pub struct VaultSession {
-    pub(super) vault: Mutex<Option<Vault>>,
+    pub(super) vault: Arc<Mutex<Option<Vault>>>,
     pub(super) config_store: VaultConfigStore,
     pub(super) export_dir: PathBuf,
+    pub(super) face_cache_path: PathBuf,
     pub(super) trash: Arc<dyn TrashAdapter>,
+    pub(super) face_inference: Arc<dyn FaceInferencePort>,
+    pub(super) face_coordinator: FaceAnalysisCoordinator,
     pub(super) export_date_override: Option<String>,
+}
+
+fn default_face_inference_port() -> Arc<dyn FaceInferencePort> {
+    match StdioFaceInferenceWorker::discover() {
+        Ok(worker) => Arc::new(worker),
+        Err(err) => Arc::new(UnavailableFaceInferencePort::new(err.to_string())),
+    }
 }
 
 impl VaultSession {
     pub fn new(config_dir: PathBuf, export_dir: PathBuf, trash: Arc<dyn TrashAdapter>) -> Self {
+        let face_cache_path = config_dir.join("face_cache.db");
         Self {
-            vault: Mutex::new(None),
+            vault: Arc::new(Mutex::new(None)),
             config_store: VaultConfigStore::new(config_dir),
             export_dir,
+            face_cache_path,
             trash,
+            face_inference: default_face_inference_port(),
+            face_coordinator: FaceAnalysisCoordinator::new(),
             export_date_override: None,
         }
+    }
+
+    pub fn with_face_cache_path(mut self, face_cache_path: PathBuf) -> Self {
+        self.face_cache_path = face_cache_path;
+        self
+    }
+
+    pub fn with_face_inference(mut self, face_inference: Arc<dyn FaceInferencePort>) -> Self {
+        self.face_inference = face_inference;
+        self
+    }
+
+    pub fn set_face_progress_callback(&self, cb: Option<FaceProgressCallback>) {
+        self.face_coordinator.set_progress_callback(cb);
+    }
+
+    pub fn face_cache_path(&self) -> &Path {
+        &self.face_cache_path
     }
 
     pub fn with_export_date_override(mut self, export_date: Option<String>) -> Self {
@@ -111,6 +149,23 @@ impl VaultSession {
         activity_id: &str,
     ) -> Result<Option<PathBuf>, VaultError> {
         self.with_vault(|vault| vault.resolve_photo_activity_cover_path(activity_id))
+    }
+
+    pub fn resolve_face_enrolment_path(
+        &self,
+        reference_id: &str,
+    ) -> Result<Option<PathBuf>, VaultError> {
+        self.with_vault(|vault| vault.resolve_face_enrolment_path(reference_id))
+    }
+
+    pub fn reconcile_face_cache(&self) -> Result<FaceCachePurgeResult, VaultError> {
+        self.with_vault(|vault| {
+            let Some(cache_arc) = vault.face_cache() else {
+                return Ok(FaceCachePurgeResult::default());
+            };
+            let mut cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
+            reconcile_face_cache(vault, &mut cache)
+        })
     }
 
     pub fn list_asset_group_member_ids(&self, group_id: &str) -> Result<Vec<String>, VaultError> {
@@ -228,6 +283,26 @@ impl VaultSession {
             VaultQuery::GetPhotoActivityDetail { activity_id } => self
                 .with_vault(|vault| vault.get_photo_activity_detail(&activity_id))
                 .map(|data| VaultQueryReply::GetPhotoActivityDetail { data }),
+            VaultQuery::GetActivityFaceState { activity_id } => {
+                let model_id = self
+                    .face_inference
+                    .model_id()
+                    .unwrap_or_else(|_| COREML_FACE_MODEL_ID.to_string());
+                self.with_vault(|vault| {
+                    let cache_arc = vault.face_cache().ok_or_else(|| {
+                        VaultError::Validation(
+                            "Device-local FaceCache is not initialized.".to_string(),
+                        )
+                    })?;
+                    let cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
+                    get_activity_face_state(vault, &cache, &activity_id, &model_id)
+                })
+                .map(|data| VaultQueryReply::GetActivityFaceState { data })
+            }
+            VaultQuery::InspectEnrolmentImage { source_path } => {
+                inspect_enrolment_image(self.face_inference.as_ref(), Path::new(&source_path))
+                    .map(|data| VaultQueryReply::InspectEnrolmentImage { data })
+            }
         }
     }
 
@@ -752,6 +827,67 @@ impl VaultSession {
                     )
                 })
                 .map(|data| VaultMutationReply::CopyClassroomPhotosIntoFolder { data }),
+
+            VaultMutation::SetStudentFaceConsent {
+                student_id,
+                face_consent,
+            } => self
+                .with_vault_mut(|vault| vault.set_student_face_consent(&student_id, face_consent))
+                .map(|data| VaultMutationReply::SetStudentFaceConsent { data }),
+            VaultMutation::AddEnrolmentFaceReference { input } => self
+                .with_vault_mut(|vault| {
+                    let cache_arc = vault.face_cache().ok_or_else(|| {
+                        VaultError::Validation(
+                            "Device-local FaceCache is not initialized.".to_string(),
+                        )
+                    })?;
+                    let mut cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
+                    commit_enrolment_face_reference(
+                        vault,
+                        &mut cache,
+                        self.face_inference.as_ref(),
+                        input,
+                    )
+                })
+                .map(|data| VaultMutationReply::AddEnrolmentFaceReference { data }),
+            VaultMutation::DeleteFaceReference { reference_id } => self
+                .with_vault_mut(|vault| vault.delete_face_reference(&reference_id))
+                .map(|()| VaultMutationReply::DeleteFaceReference { data: () }),
+            VaultMutation::ForgetStudentFaceData { student_id } => self
+                .with_vault_mut(|vault| vault.forget_student_face_data(&student_id))
+                .map(|data| VaultMutationReply::ForgetStudentFaceData { data }),
+            VaultMutation::StartActivityFaceAnalysis { activity_id } => self
+                .face_coordinator
+                .start_or_resume(
+                    Arc::clone(&self.vault),
+                    Arc::clone(&self.face_inference),
+                    &activity_id,
+                )
+                .map(|data| VaultMutationReply::StartActivityFaceAnalysis { data }),
+            VaultMutation::PauseActivityFaceAnalysis { activity_id } => self
+                .face_coordinator
+                .pause(&self.vault, &activity_id)
+                .map(|data| VaultMutationReply::PauseActivityFaceAnalysis { data }),
+            VaultMutation::AcceptFaceMatch { input } => self
+                .with_vault_mut(|vault| {
+                    let cache_arc = vault.face_cache().ok_or_else(|| {
+                        VaultError::Validation(
+                            "Device-local FaceCache is not initialized.".to_string(),
+                        )
+                    })?;
+                    let mut cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
+                    accept_face_match(vault, &mut cache, input)
+                })
+                .map(|data| VaultMutationReply::AcceptFaceMatch { data }),
+            VaultMutation::RejectFaceSuggestion { input } => self
+                .with_vault_mut(|vault| vault.add_face_rejection(input))
+                .map(|data| VaultMutationReply::RejectFaceSuggestion { data }),
+            VaultMutation::DismissFaceBox { input } => self
+                .with_vault_mut(|vault| vault.add_face_dismissal(input))
+                .map(|data| VaultMutationReply::DismissFaceBox { data }),
+            VaultMutation::ReconcileFaceCache => self
+                .reconcile_face_cache()
+                .map(|data| VaultMutationReply::ReconcileFaceCache { data }),
         }
     }
 

@@ -24,10 +24,12 @@ use crate::sync_server::SyncServerManager;
 
 pub use classroom::{
     get_classroom_avatar_path, get_classroom_photo_media_path, get_classroom_photo_path,
+    get_face_enrolment_preview_data_url, get_local_image_preview_data_url,
     get_photo_activity_cover_path, get_student_avatar_path,
     resolve_classroom_avatar_path_for_session, resolve_classroom_photo_media_path_for_session,
-    resolve_classroom_photo_path_for_session, resolve_photo_activity_cover_path_for_session,
-    resolve_student_avatar_path_for_session,
+    resolve_classroom_photo_path_for_session, resolve_face_enrolment_preview_for_session,
+    resolve_photo_activity_cover_path_for_session, resolve_student_avatar_path_for_session,
+    FACE_ANALYSIS_UPDATED_EVENT,
 };
 pub use dock_drop::{
     handle_opened_urls, take_pending_dock_drops, DockFilesDroppedPayload, PendingDockDrops,
@@ -255,6 +257,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             classroom::get_classroom_photo_path,
             classroom::get_photo_activity_cover_path,
             classroom::get_classroom_photo_media_path,
+            classroom::get_face_enrolment_preview_data_url,
+            classroom::get_local_image_preview_data_url,
         ])
         .typ::<dock_drop::DockFilesDroppedPayload>()
 }

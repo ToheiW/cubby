@@ -367,6 +367,123 @@ impl FaceCache {
         })
     }
 
+    /// Fast post-sync / external-DB-update hygiene pass invoked after `vault_db_watcher` or LAN
+    /// sync updates:
+    /// 1. Runs [`FaceCache::reconcile_privacy_with_vault`] to purge vectors for revoked consent /
+    ///    **Forget face data** and clean up deleted photos/references/activities.
+    /// 2. Marks rostered activities pending (idempotently) for any consented student who gained a
+    ///    newly synced `face_references` entry not yet hydrated in this device's `FaceCache`.
+    pub fn reconcile_post_sync(
+        &mut self,
+        vault: &Vault,
+    ) -> Result<FaceCachePurgeResult, VaultError> {
+        let purge = self.reconcile_privacy_with_vault(vault)?;
+
+        // Check for consented students with live face_references not yet hydrated locally.
+        let unhydrated_students = self.find_students_with_unhydrated_references(vault)?;
+        for student_id in unhydrated_students {
+            let _ = self.reset_analysis_for_student_activities_if_analysed(
+                vault,
+                &student_id,
+                "New synced face reference arrived",
+            )?;
+        }
+
+        Ok(purge)
+    }
+
+    fn find_students_with_unhydrated_references(
+        &self,
+        vault: &Vault,
+    ) -> Result<Vec<String>, VaultError> {
+        let mut stmt = vault.conn.prepare(
+            "SELECT fr.id, fr.student_id, fr.photo_id, fr.enrolment_sha256
+             FROM face_references fr
+             INNER JOIN students s ON s.id = fr.student_id
+             WHERE s.face_consent = 1
+             ORDER BY fr.student_id ASC, fr.id ASC",
+        )?;
+        let rows: Vec<(String, String, Option<String>, Option<String>)> = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let mut students = BTreeSet::new();
+        for (ref_id, student_id, photo_id, enrol_sha) in rows {
+            if let Some(expected_sha) = enrol_sha {
+                let hydrated = self
+                    .get_cached_enrolment_embedding(&ref_id)?
+                    .is_some_and(|cached| cached.content_sha256 == expected_sha);
+                if !hydrated {
+                    students.insert(student_id);
+                }
+            } else if photo_id.is_some() && !self.has_photo_reference_link(&ref_id)? {
+                students.insert(student_id);
+            }
+        }
+        Ok(students.into_iter().collect())
+    }
+
+    fn reset_analysis_for_student_activities_if_analysed(
+        &mut self,
+        vault: &Vault,
+        student_id: &str,
+        reason: &str,
+    ) -> Result<usize, VaultError> {
+        let activity_ids = crate::vault::face_cache::store::list_activity_ids_for_student(
+            vault,
+            student_id,
+        )?;
+        if activity_ids.is_empty() {
+            return Ok(0);
+        }
+        let now = Utc::now().to_rfc3339();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut reset_photos = 0usize;
+        for act_id in &activity_ids {
+            let photos = vault.list_classroom_photos_for_activity(act_id)?;
+            let mut act_had_reset = false;
+            for photo in photos {
+                let updated = tx.execute(
+                    "UPDATE cached_photo_state
+                     SET face_state = 'pending',
+                         unreadable_reason = NULL,
+                         analysed_model = NULL,
+                         updated_at = ?3
+                     WHERE vault_id = ?1 AND photo_id = ?2 AND face_state = 'analysed'",
+                    params![self.vault_id, photo.id, now],
+                )?;
+                if updated > 0 {
+                    reset_photos += updated;
+                    act_had_reset = true;
+                }
+            }
+            if act_had_reset {
+                tx.execute(
+                    "INSERT INTO local_face_jobs (vault_id, activity_id, status, cursor_photo_id, message, updated_at)
+                     VALUES (?1, ?2, 'pending', NULL, ?3, ?4)
+                     ON CONFLICT(vault_id, activity_id) DO UPDATE SET
+                         status = CASE WHEN local_face_jobs.status = 'paused' THEN 'paused' ELSE 'pending' END,
+                         cursor_photo_id = NULL,
+                         message = excluded.message,
+                         updated_at = excluded.updated_at",
+                    params![self.vault_id, act_id, reason, now],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(reset_photos)
+    }
+
     fn delete_photo_cache_rows_counted(&mut self, photo_id: &str) -> Result<(usize, usize), VaultError> {
         let tx = self
             .conn

@@ -216,6 +216,7 @@
               <th class="px-3 py-2.5">@Short</th>
               <th class="hidden px-3 py-2.5 sm:table-cell">Aliases</th>
               <th class="hidden px-3 py-2.5 md:table-cell">Pronouns</th>
+              <th class="hidden px-3 py-2.5 lg:table-cell">Face Matching</th>
               <th class="px-4 py-2.5 text-right">Window Notes</th>
             </tr>
           </thead>
@@ -223,6 +224,7 @@
             {#each classroom.visibleStudents as student (student.id)}
               {@const windowEntry = classroom.windowCountByStudentId.get(student.id)}
               {@const obsCount = windowEntry?.observationCount ?? 0}
+              {@const faceRefCount = classroom.faceRefCountByStudentId.get(student.id) ?? 0}
               {@const isSelected = classroom.inspectedStudentId === student.id}
               <tr
                 data-testid="student-row-{student.id}"
@@ -279,6 +281,30 @@
                 </td>
                 <td class="hidden px-3 py-2.5 text-xs text-slate-500 md:table-cell">
                   {student.pronouns || '—'}
+                </td>
+                <td class="hidden px-3 py-2.5 lg:table-cell">
+                  {#if !student.faceConsent}
+                    <span
+                      data-testid="student-face-status-{student.id}"
+                      class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500"
+                    >
+                      Consent off
+                    </span>
+                  {:else if faceRefCount > 0}
+                    <span
+                      data-testid="student-face-status-{student.id}"
+                      class="inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 tabular-nums"
+                    >
+                      Enrolled · {faceRefCount}
+                    </span>
+                  {:else}
+                    <span
+                      data-testid="student-face-status-{student.id}"
+                      class="inline-flex items-center rounded-full bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700 tabular-nums"
+                    >
+                      Enrolled · 0
+                    </span>
+                  {/if}
                 </td>
                 <td class="px-4 py-2.5 text-right">
                   <span

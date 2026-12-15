@@ -1,32 +1,38 @@
 use serde::{Deserialize, Serialize};
 
+use crate::face_analysis::{
+    AcceptFaceMatchInput, AcceptFaceMatchResult, ActivityFaceState,
+    CommitEnrolmentFaceReferenceInput, CommitEnrolmentFaceReferenceResult, EnrolmentImageInspection,
+};
 use crate::vault::{
-    ActivityRosterEntry, AddTimetableSlotItemInput, AddTimetableUnscheduledItemInput,
-    AddToInboxInput, Asset, AssetGroup, BulkUpdateAssetMetadataInput, BundleExportResult,
-    CalendarEvent, CalendarRangeFilter, CalendarTodo, Class, ClassReportCycles,
-    ClassroomWorkspace, ClassroomWorkspaceInput, CollationGroup, CommandPaletteSearchInput,
-    CommandPaletteSearchResult, CopyPhotosIntoFolderInput, CopyPhotosIntoFolderResult,
-    CreateAssetGroupInput, CreateCalendarEventInput, CreateCalendarTodoInput, CreateClassInput,
+    ActivityRosterEntry, AddFaceDismissalInput, AddFaceRejectionInput, AddTimetableSlotItemInput,
+    AddTimetableUnscheduledItemInput, AddToInboxInput, Asset, AssetGroup,
+    BulkUpdateAssetMetadataInput, BundleExportResult, CalendarEvent, CalendarRangeFilter,
+    CalendarTodo, Class, ClassReportCycles, ClassroomWorkspace, ClassroomWorkspaceInput,
+    CollationGroup, CommandPaletteSearchInput, CommandPaletteSearchResult,
+    CopyPhotosIntoFolderInput, CopyPhotosIntoFolderResult, CreateAssetGroupInput,
+    CreateCalendarEventInput, CreateCalendarTodoInput, CreateClassInput,
     CreateClassWithStudentsInput, CreateClassWithStudentsResult, CreateCollationGroupInput,
     CreateLearningDomainInput, CreateLessonFromAssetsInput, CreateLessonInput,
     CreateMonthlyReportInput, CreateObservationInput, CreatePhotoActivityInput,
     CreatePrintProfileInput, CreateReportSectionInput, CreateSemesterInput, CreateStudentInput,
     CreateTextAssetInput, CreateThemeInput, CreateUnsortedNoteInput, DeleteCalendarEventInput,
-    DeleteClassroomPhotoResult, DeletePhotoActivityResult, FileInboxItemsInput,
-    FileInboxItemsResult, HideTimetableWeekRowInput, ImportAssetsResult,
-    ImportClassroomPhotosResult, ImportFileAssetsInput, InboxIntakeResult, LearningDomain,
-    LessonDetail, LessonSummary, ListAssetsInput, ListCalendarTodosFilter, ListLessonsInput,
-    ListObservationsFilter, MarkWeekAssetsPrintedInput, MonthlyReport, MonthlyReportDetail,
-    MoveClassroomPhotoResult, MoveTimetableItemInput, Observation, OpenClassCoverageRadar,
-    OpenCoverageRadarInput, PhotoActivitiesOverview, PhotoActivitiesOverviewInput, PhotoActivity,
-    PhotoActivityDetail, PhotoTag, PrintProfile, PropItem, QuickCaptureAnalysis,
-    QuickCaptureAnalyzeInput, ReorderCalendarTodosInput, ReorderTimetableWeekRowsInput,
-    ReportSection, ResolvePrintBatchInput, ResolvedVaultPrintBatch, RestoreTimetableWeekRowInput,
-    SaveScheduleTemplateInput, ScheduleTemplate, Semester, SetCalendarTodoCompletedInput,
-    SetTimetableDayOffInput, SetTimetableWeekNoteInput, SetWeekAssetPrepStepInput,
-    SetWeekAssetPrepStepsBatchInput, StartReportCycleInput, StartReportCycleResult, Student,
-    StudentInspectorDetail, StudentPeekDetail, StudentPeekInput, SyncTagCountsResult, Theme,
-    TimetableLibraryInput, TimetableLibraryResult, TimetableWeek, TimetableWeekPrepChecklist,
+    DeleteClassroomPhotoResult, DeletePhotoActivityResult, FaceCachePurgeResult, FaceDismissal,
+    FaceRejection, FileInboxItemsInput, FileInboxItemsResult, ForgetFaceDataResult,
+    HideTimetableWeekRowInput, ImportAssetsResult, ImportClassroomPhotosResult,
+    ImportFileAssetsInput, InboxIntakeResult, LearningDomain, LessonDetail, LessonSummary,
+    ListAssetsInput, ListCalendarTodosFilter, ListLessonsInput, ListObservationsFilter,
+    MarkWeekAssetsPrintedInput, MonthlyReport, MonthlyReportDetail, MoveClassroomPhotoResult,
+    MoveTimetableItemInput, Observation, OpenClassCoverageRadar, OpenCoverageRadarInput,
+    PhotoActivitiesOverview, PhotoActivitiesOverviewInput, PhotoActivity, PhotoActivityDetail,
+    PhotoTag, PrintProfile, PropItem, QuickCaptureAnalysis, QuickCaptureAnalyzeInput,
+    ReorderCalendarTodosInput, ReorderTimetableWeekRowsInput, ReportSection, ResolvePrintBatchInput,
+    ResolvedVaultPrintBatch, RestoreTimetableWeekRowInput, SaveScheduleTemplateInput,
+    ScheduleTemplate, Semester, SetCalendarTodoCompletedInput, SetTimetableDayOffInput,
+    SetTimetableWeekNoteInput, SetWeekAssetPrepStepInput, SetWeekAssetPrepStepsBatchInput,
+    StartReportCycleInput, StartReportCycleResult, Student, StudentInspectorDetail,
+    StudentPeekDetail, StudentPeekInput, SyncTagCountsResult, Theme, TimetableLibraryInput,
+    TimetableLibraryResult, TimetableWeek, TimetableWeekPrepChecklist,
     ToggleTimetableExtraDayInput, ToggleWeekAssetPrepStepInput, TriageObservationDraft,
     UnsortedNote, UpdateAssetGroupInput, UpdateAssetInput, UpdateAssetPrepConfigInput,
     UpdateAssetPrintSettingsInput, UpdateCalendarEventInput, UpdateCalendarTodoInput,
@@ -241,6 +247,14 @@ pub enum VaultQuery {
     GetPhotoActivityDetail {
         activity_id: String,
     },
+    #[serde(rename_all = "camelCase")]
+    GetActivityFaceState {
+        activity_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    InspectEnrolmentImage {
+        source_path: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -346,6 +360,14 @@ pub enum VaultQueryReply {
     #[serde(rename_all = "camelCase")]
     GetPhotoActivityDetail {
         data: PhotoActivityDetail,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetActivityFaceState {
+        data: ActivityFaceState,
+    },
+    #[serde(rename_all = "camelCase")]
+    InspectEnrolmentImage {
+        data: EnrolmentImageInspection,
     },
 }
 
@@ -958,6 +980,46 @@ pub enum VaultMutation {
     CopyClassroomPhotosIntoFolder {
         input: CopyPhotosIntoFolderInput,
     },
+
+    // Classroom — On-Device CoreML Face Matching, Enrolment & Privacy (10)
+    #[serde(rename_all = "camelCase")]
+    SetStudentFaceConsent {
+        student_id: String,
+        face_consent: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    AddEnrolmentFaceReference {
+        input: CommitEnrolmentFaceReferenceInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteFaceReference {
+        reference_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ForgetStudentFaceData {
+        student_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    StartActivityFaceAnalysis {
+        activity_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    PauseActivityFaceAnalysis {
+        activity_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    AcceptFaceMatch {
+        input: AcceptFaceMatchInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    RejectFaceSuggestion {
+        input: AddFaceRejectionInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    DismissFaceBox {
+        input: AddFaceDismissalInput,
+    },
+    ReconcileFaceCache,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1522,5 +1584,47 @@ pub enum VaultMutationReply {
     #[serde(rename_all = "camelCase")]
     CopyClassroomPhotosIntoFolder {
         data: CopyPhotosIntoFolderResult,
+    },
+
+    // Classroom — On-Device CoreML Face Matching, Enrolment & Privacy (10)
+    #[serde(rename_all = "camelCase")]
+    SetStudentFaceConsent {
+        data: Student,
+    },
+    #[serde(rename_all = "camelCase")]
+    AddEnrolmentFaceReference {
+        data: CommitEnrolmentFaceReferenceResult,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteFaceReference {
+        data: (),
+    },
+    #[serde(rename_all = "camelCase")]
+    ForgetStudentFaceData {
+        data: ForgetFaceDataResult,
+    },
+    #[serde(rename_all = "camelCase")]
+    StartActivityFaceAnalysis {
+        data: ActivityFaceState,
+    },
+    #[serde(rename_all = "camelCase")]
+    PauseActivityFaceAnalysis {
+        data: ActivityFaceState,
+    },
+    #[serde(rename_all = "camelCase")]
+    AcceptFaceMatch {
+        data: AcceptFaceMatchResult,
+    },
+    #[serde(rename_all = "camelCase")]
+    RejectFaceSuggestion {
+        data: FaceRejection,
+    },
+    #[serde(rename_all = "camelCase")]
+    DismissFaceBox {
+        data: FaceDismissal,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReconcileFaceCache {
+        data: FaceCachePurgeResult,
     },
 }
