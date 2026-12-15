@@ -43,6 +43,7 @@ public final class CubbyAppEnvironment {
     public private(set) var prepStore: PrepStore?
     public private(set) var classStore: ClassStore?
     public private(set) var classPhotosStore: ClassPhotosStore?
+    public private(set) var classroomStorageStore: ClassroomStorageStore?
     public private(set) var faceAnalysisStore: FaceAnalysisStore?
     public private(set) var libraryStore: LibraryStore?
     public private(set) var calendarStore: CalendarStore?
@@ -415,6 +416,10 @@ public final class CubbyAppEnvironment {
                 if let classPhotos = self.classPhotosStore {
                     await classPhotos.refresh()
                     await self.syncRecentActivitiesSnapshotIfProvisionedAsync()
+                }
+                if self.isResettingVault || self.client == nil || Task.isCancelled { break }
+                if let classroomStorage = self.classroomStorageStore {
+                    await classroomStorage.refresh()
                 }
                 if self.isResettingVault || self.client == nil || Task.isCancelled { break }
                 if let faceAnalysis = self.faceAnalysisStore {
@@ -790,6 +795,19 @@ public final class CubbyAppEnvironment {
         }
         classPhotosStore = classPhotos
 
+        let classroomStorage = ClassroomStorageStore(
+            client: activeClient,
+            onVaultDidMutate: { [weak self] in
+                self?.scheduleLiveRefresh()
+            },
+            onFaceCacheDidClear: { [weak self] in
+                Task { @MainActor [weak self] in
+                    await self?.faceAnalysisStore?.refreshLoadedEvaluations()
+                }
+            }
+        )
+        classroomStorageStore = classroomStorage
+
         let faceAnalysis = FaceAnalysisStore(
             client: activeClient,
             inference: faceInference,
@@ -824,6 +842,7 @@ public final class CubbyAppEnvironment {
         prepStore?.attachClient(freshClient)
         classStore?.attachClient(freshClient)
         classPhotosStore?.attachClient(freshClient)
+        classroomStorageStore?.attachClient(freshClient)
         faceAnalysisStore?.attachClient(freshClient)
         libraryStore?.attachClient(freshClient)
         calendarStore?.attachClient(freshClient)

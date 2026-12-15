@@ -396,6 +396,146 @@ struct ClassPhotosStoreTests {
         #expect(leoTimeline.photoSummary.faceReferenceCount == 0)
         #expect(leoTimeline.photoSummary.englishPhotographedCount == 0)
     }
+
+    @Test("Offloaded and Pruned PhotoFileState preserve metadata/cover/tags/report badge while disabling image-only actions")
+    func offloadedAndPrunedPhotoFileStatePlaceholdersAndDisabledActions() async throws {
+        let tempDir = try OperateTestTempDir(prefix: "cubby-photos-filestate-ux")
+        defer { tempDir.cleanup() }
+
+        let client = try await CubbyClient.openOrCreate(at: tempDir.url)
+        _ = try await client.createClass(
+            CreateMobileClassInput(
+                name: "K2 Maples",
+                academicYear: "2026-2027",
+                coverageRadarTarget: 3,
+                initialStudentNames: ["Maya Chen", "Leo Park"]
+            )
+        )
+
+        let store = ClassPhotosStore(client: client, todayOverride: "2026-10-15")
+        await store.load()
+        _ = try await store.createSemester(
+            name: "2025–26 Fall",
+            startDate: "2025-09-01",
+            endDate: "2026-01-20"
+        )
+        let activity = try await store.createPhotoActivity(
+            name: "Clay Sculpting",
+            activityDate: "2025-10-15",
+            category: .art
+        )
+        _ = try await store.setActivityCover(
+            activityId: activity.id,
+            filename: "cover.jpg",
+            data: Data("cover-bytes".utf8)
+        )
+
+        let imported = try await store.stageAndImportPhotos(
+            activityId: activity.id,
+            payloads: [
+                StagedPhotoPayload(filename: "available_01.jpg", data: Data("avail".utf8)),
+                StagedPhotoPayload(filename: "offloaded_02.jpg", data: Data("offload".utf8)),
+                StagedPhotoPayload(filename: "pruned_03.jpg", data: Data("prune".utf8)),
+            ]
+        )
+        var detail = try await store.loadActivityDetail(activityId: activity.id)
+        let maya = try #require(detail.roster.first(where: { $0.shortName == "Maya" }))
+
+        // Tag, set roster count, and star offloaded + pruned photos before their files are removed.
+        for p in imported {
+            _ = try await store.setPhotoTag(photoId: p.id, studentId: maya.studentId, tagged: true)
+            _ = try await store.selectPhotoForReport(
+                studentId: maya.studentId,
+                photoId: p.id,
+                confirmFourthPhoto: false
+            )
+        }
+        _ = try await store.setStudentPhotoCount(
+            activityId: activity.id,
+            studentId: maya.studentId,
+            photoCount: 3
+        )
+
+        // Make photo 2 Offloaded (unlink file, file_pruned = 0) and photo 3 Pruned (file_pruned = 1 + unlink).
+        let offloadedPath = try #require(imported[1].localFilePath)
+        try FileManager.default.removeItem(atPath: offloadedPath)
+        let prunedPath = try #require(imported[2].localFilePath)
+        try FileManager.default.removeItem(atPath: prunedPath)
+        try executePhotosSQLite(
+            ["UPDATE classroom_photos SET file_pruned = 1 WHERE id = '\(imported[2].id)';"],
+            vaultURL: client.vaultURL
+        )
+        try await client.reloadVault()
+
+        detail = try await store.loadActivityDetail(activityId: activity.id)
+        #expect(detail.activity.coverLocalPath != nil)
+        #expect(detail.roster.first(where: { $0.studentId == maya.studentId })?.photoCount == 3)
+
+        let pAvail = try #require(detail.photos.first(where: { $0.id == imported[0].id }))
+        let pOffloaded = try #require(detail.photos.first(where: { $0.id == imported[1].id }))
+        let pPruned = try #require(detail.photos.first(where: { $0.id == imported[2].id }))
+
+        #expect(pAvail.fileState == .available)
+        #expect(pOffloaded.fileState == .offloaded)
+        #expect(pPruned.fileState == .pruned)
+
+        // Metadata (filename, tags, ★ Report badge) remains intact on offloaded and pruned photos.
+        #expect(pOffloaded.originalFilename == "offloaded_02.jpg")
+        #expect(pOffloaded.tags.map(\.studentId) == [maya.studentId])
+        #expect(pOffloaded.reportSelectedStudentIds == [maya.studentId])
+        #expect(pPruned.originalFilename == "pruned_03.jpg")
+        #expect(pPruned.tags.map(\.studentId) == [maya.studentId])
+        #expect(pPruned.reportSelectedStudentIds == [maya.studentId])
+
+        // Verify calm placeholder copy & disabled image-only actions.
+        let availCap = store.actionAvailability(for: pAvail)
+        #expect(availCap.canShare && availCap.canPickForParents && availCap.canSetAsCover && availCap.canRunFaceAnalysis)
+        #expect(availCap.placeholderTitle == nil)
+
+        let offloadedCap = store.actionAvailability(for: pOffloaded)
+        #expect(!offloadedCap.canShare && !offloadedCap.canPickForParents && !offloadedCap.canSetAsCover && !offloadedCap.canRunFaceAnalysis)
+        #expect(offloadedCap.placeholderTitle == "Archived on MacBook")
+
+        let prunedCap = store.actionAvailability(for: pPruned)
+        #expect(!prunedCap.canShare && !prunedCap.canPickForParents && !prunedCap.canSetAsCover && !prunedCap.canRunFaceAnalysis)
+        #expect(prunedCap.placeholderTitle == "Archived externally")
+
+        // Mixed activity still allows Pick for Parents & Face Analysis for available photo, while refusing non-available tiles.
+        #expect(store.canPickForParents(photos: detail.photos))
+        #expect(store.canRunFaceAnalysis(photos: detail.photos))
+
+        var parentSelection = ParentAlbumSelection()
+        parentSelection.begin()
+        parentSelection.toggle(photo: pOffloaded)
+        parentSelection.toggle(photo: pPruned)
+        #expect(parentSelection.selectedPhotoIds.isEmpty)
+        parentSelection.toggle(photo: pAvail)
+        #expect(parentSelection.selectedPhotoIds == [pAvail.id])
+
+        // Once the remaining photo is also offloaded, Pick for Parents & Face Analysis disable cleanly.
+        try FileManager.default.removeItem(atPath: try #require(pAvail.localFilePath))
+        let allUnavailableDetail = try await store.loadActivityDetail(activityId: activity.id)
+        #expect(!store.canPickForParents(photos: allUnavailableDetail.photos))
+        #expect(!store.canRunFaceAnalysis(photos: allUnavailableDetail.photos))
+    }
+}
+
+private func executePhotosSQLite(_ statements: [String], vaultURL: URL) throws {
+    let dbPath = vaultURL.appendingPathComponent("vault.db").path
+    var db: OpaquePointer?
+    guard sqlite3_open(dbPath, &db) == SQLITE_OK, let db else {
+        throw NSError(domain: "ClassPhotosStoreTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to open vault.db"])
+    }
+    defer { sqlite3_close(db) }
+    for sql in statements {
+        var errMsg: UnsafeMutablePointer<CChar>?
+        let rc = sqlite3_exec(db, sql, nil, nil, &errMsg)
+        if rc != SQLITE_OK {
+            let message = errMsg.map { String(cString: $0) } ?? "SQLite error \(rc)"
+            sqlite3_free(errMsg)
+            throw NSError(domain: "ClassPhotosStoreTests", code: Int(rc), userInfo: [NSLocalizedDescriptionKey: message])
+        }
+    }
 }
 
 private func seedFaceEnrolmentSQLite(

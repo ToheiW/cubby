@@ -499,6 +499,12 @@ public actor BackgroundFaceAnalysisRunner {
     ) async {
         switch target {
         case .enrolment(let faceReferenceId, _, let localFilePath, let expectedBox):
+            guard FileManager.default.fileExists(atPath: localFilePath) else {
+                Self.logger.warning(
+                    "Skipping missing enrolment reference id=\(faceReferenceId, privacy: .public)"
+                )
+                return
+            }
             do {
                 let output = try await inference.detectAndEmbedEnrolment(
                     at: URL(fileURLWithPath: localFilePath)
@@ -524,11 +530,18 @@ public actor BackgroundFaceAnalysisRunner {
             }
 
         case .photo(_, _, let photoId, let localFilePath, _):
+            guard FileManager.default.fileExists(atPath: localFilePath) else {
+                Self.logger.info(
+                    "Skipping offloaded/missing photo reference id=\(photoId, privacy: .public)"
+                )
+                return
+            }
             await analyseSinglePhoto(
                 photoId: photoId,
                 localPath: localFilePath,
                 client: client,
-                activeModelId: activeModelId
+                activeModelId: activeModelId,
+                markUnreadableOnFileNotFound: false
             )
         }
     }
@@ -537,7 +550,8 @@ public actor BackgroundFaceAnalysisRunner {
         photoId: String,
         localPath: String,
         client: CubbyClient,
-        activeModelId: String
+        activeModelId: String,
+        markUnreadableOnFileNotFound: Bool = true
     ) async {
         do {
             let output = try await inference.detectAndEmbedPhoto(
@@ -566,6 +580,12 @@ public actor BackgroundFaceAnalysisRunner {
         } catch let coreMLError as FaceCoreMLError {
             switch coreMLError {
             case .unreadableImage(let code, let message):
+                if code == .fileNotFound && !markUnreadableOnFileNotFound {
+                    Self.logger.info(
+                        "Skipping offloaded/missing photo reference during inference id=\(photoId, privacy: .public)"
+                    )
+                    return
+                }
                 try? await client.markPhotoFaceUnreadable(
                     photoId: photoId,
                     modelId: activeModelId,
