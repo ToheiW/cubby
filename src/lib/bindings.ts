@@ -426,7 +426,7 @@ export type CalendarRangeFilter = { startDate?: string | null; endDate?: string 
 export type CalendarTodo = { id: string; title: string; notes: string | null; dueDate: string | null; eventId: string | null; completedAt: string | null; sortOrder: number; createdAt: string; updatedAt: string }
 export type Class = { id: string; name: string; academicYear: string | null; coverageRadarTarget: number; archived: boolean; createdAt: string; updatedAt: string }
 export type ClassReportCycles = { classId: string; cycles: ReportCycleSummary[]; suggestedStudentStarts: StudentSuggestedReportStart[] }
-export type ClassroomPhoto = { id: string; activityId: string | null; relativePath: string; contentSha256: string; sizeBytes: number; originalFilename: string; capturedAt: string | null; createdAt: string; updatedAt: string }
+export type ClassroomPhoto = { id: string; activityId: string | null; relativePath: string; contentSha256: string; sizeBytes: number; originalFilename: string; capturedAt: string | null; filePruned: boolean; fileState: PhotoFileState; createdAt: string; updatedAt: string }
 export type ClassroomWorkspace = { classes: Class[]; activeClass: Class | null; students: Student[]; studentWindowCounts: StudentWindowCount[]; studentFaceReferenceCounts: StudentFaceReferenceCount[]; learningDomains: LearningDomain[]; reportSections: ReportSection[]; unsortedNotesCount: number }
 export type ClassroomWorkspaceInput = { preferredClassId?: string | null; asOfDate?: string | null }
 export type CollationGroup = { id: string; monthlyReportId: string; studentId: string; groupType: CollationGroupType; summaryText: string | null; teacherEdited: boolean; observationIds: string[]; createdAt: string; updatedAt: string }
@@ -703,6 +703,23 @@ export type PhotoActivitiesOverviewInput = { classId: string; preferredSemesterI
 export type PhotoActivity = { id: string; classId: string; semesterId: string; name: string; description: string | null; coverRelativePath: string | null; coverSha256: string | null; activityDate: string; category: ActivityCategory | null; createdAt: string; updatedAt: string }
 export type PhotoActivityDetail = { activity: PhotoActivity; roster: ActivityRosterEntry[]; photos: ClassroomPhoto[]; tags: PhotoTag[]; reportSelections: PhotoReportSelection[]; coverage: ActivityCoverageSummary }
 export type PhotoActivitySummary = { activity: PhotoActivity; photoCount: number; rosteredCount: number; photographedCount: number; missingCount: number }
+/**
+ * Availability state of a **Classroom Photo**'s backing image file on this device (`ADR-0020`).
+ */
+export type PhotoFileState = 
+/**
+ * Local image file exists on disk inside `<vault>/classroom_photos/photos/`.
+ */
+"available" | 
+/**
+ * `file_pruned == false` in `vault.db`, but the local image file is absent on disk
+ * (for example, offloaded on iPhone for an archived **Semester** or not yet synced).
+ */
+"offloaded" | 
+/**
+ * `file_pruned == true` in `vault.db`: intentionally pruned Vault-wide after external archive.
+ */
+"pruned"
 export type PhotoReportActivityGroup = { activityId: string; activityName: string; activityDate: string; category: ActivityCategory; photoIds: string[]; meetsPhotoCount: boolean }
 export type PhotoReportExportScope = "done" | "ready" | "all"
 export type PhotoReportNotice = { id: string; message: string; createdAt: string }

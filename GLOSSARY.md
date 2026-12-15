@@ -172,6 +172,14 @@ _Avoid_: Attendance list, attendees
 A managed photograph stored inside the **Vault** separately from curriculum **Assets** and the **Inbox**, belonging either to one **Photo Activity** or held unassigned until filed.
 _Avoid_: Asset photo, picture, snapshot
 
+**Offloaded Photo**:
+A **Classroom Photo** from an archived **Semester** whose local image file has been removed from a **Paired Device** (or skipped during sync) to save space while the original remains in the MacBook **Vault** and can be re-downloaded over LAN.
+_Avoid_: Evicted blob, ghost photo
+
+**Pruned Photo**:
+A **Classroom Photo** from an archived **Semester** whose raw image file has been intentionally removed from the MacBook **Vault** (typically after exporting an external archive) while preserving its metadata, **Activity Roster** counts, **Photo Tags**, and **Photo Report Selections** across devices.
+_Avoid_: Deleted photo, purged record
+
 **Photo Tag**:
 A link marking a **Student** in a **Classroom Photo**, optionally bound to a detected face region with provenance tracking, distinct from curriculum **Tags**.
 _Avoid_: Label, face label

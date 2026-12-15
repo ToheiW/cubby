@@ -48,6 +48,32 @@ pub struct BlobManifestEntry {
     pub size_bytes: u64,
 }
 
+/// Device-local retention policy controlling whether archived-**Semester** **Classroom Photos**
+/// (`semesters.archived = 1`) are excluded from blob sync manifests (`ADR-0020`).
+///
+/// Pruned photos (`classroom_photos.file_pruned = 1`) are ALWAYS excluded regardless of policy.
+/// **Unassigned** photos (`activity_id IS NULL`), `avatars/`, `covers/`, `enrolments/`,
+/// curriculum `assets/`, and `inbox/` are NEVER excluded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlobRetentionPolicy {
+    pub exclude_archived_semesters: bool,
+}
+
+impl BlobRetentionPolicy {
+    pub const fn retain_all() -> Self {
+        Self {
+            exclude_archived_semesters: false,
+        }
+    }
+
+    pub const fn mobile_default() -> Self {
+        Self {
+            exclude_archived_semesters: true,
+        }
+    }
+}
+
 /// Validates that `sha256` is a 64-character lowercase hexadecimal digest.
 pub fn validate_sha256_hex(sha256: &str) -> Result<(), VaultError> {
     if sha256.len() != 64 || !sha256.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
@@ -215,7 +241,7 @@ fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
-pub(in crate::vault::sync) fn resolve_existing_contained_blob(
+pub(in crate::vault) fn resolve_existing_contained_blob(
     vault_root: &Path,
     allowed_root: &Path,
     expected_kind: BlobKind,
@@ -262,6 +288,20 @@ fn on_disk_classroom_blob_size_bytes(vault_root: &Path, relative_path: &str) -> 
 pub(in crate::vault::sync) fn query_recorded_blob_manifest(
     conn: &Connection,
     vault_root: &Path,
+) -> Result<Vec<BlobManifestEntry>, VaultError> {
+    query_recorded_blob_manifest_with_policy(conn, vault_root, BlobRetentionPolicy::retain_all())
+}
+
+/// Policy-aware read-only manifest query (`ADR-0020`):
+/// - Always excludes `classroom_photos` rows with `file_pruned = 1`.
+/// - When `policy.exclude_archived_semesters` is `true`, also excludes `classroom_photos`
+///   attached to a **Photo Activity** in an archived **Semester** (`semesters.archived = 1`),
+///   while always retaining **Unassigned** photos (`activity_id IS NULL`), `avatars/`, `covers/`,
+///   `enrolments/`, curriculum `assets/`, and `inbox/`.
+pub(in crate::vault::sync) fn query_recorded_blob_manifest_with_policy(
+    conn: &Connection,
+    vault_root: &Path,
+    policy: BlobRetentionPolicy,
 ) -> Result<Vec<BlobManifestEntry>, VaultError> {
     let mut entries = Vec::new();
 
@@ -317,13 +357,24 @@ pub(in crate::vault::sync) fn query_recorded_blob_manifest(
         }
     }
 
-    // Classroom Hub: 1. classroom_photos (`photos/<photo_id>/<file>`)
+    // Classroom Hub: 1. classroom_photos (`photos/<photo_id>/<file>`), always excluding pruned rows
+    // and optionally excluding archived-semester photos under mobile retention policy (`ADR-0020`).
     {
-        let mut stmt = conn.prepare(
+        let sql = if policy.exclude_archived_semesters {
+            "SELECT cp.relative_path, cp.content_sha256, cp.size_bytes
+             FROM classroom_photos cp
+             LEFT JOIN photo_activities pa ON pa.id = cp.activity_id
+             LEFT JOIN semesters s ON s.id = pa.semester_id
+             WHERE cp.file_pruned = 0
+               AND (cp.activity_id IS NULL OR COALESCE(s.archived, 0) = 0)
+             ORDER BY cp.relative_path ASC"
+        } else {
             "SELECT relative_path, content_sha256, size_bytes
              FROM classroom_photos
-             ORDER BY relative_path ASC",
-        )?;
+             WHERE file_pruned = 0
+             ORDER BY relative_path ASC"
+        };
+        let mut stmt = conn.prepare(sql)?;
         let mapped = stmt.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -432,15 +483,79 @@ impl Vault {
 
     /// Reads the currently recorded blob manifest from SQLite (`assets`, active
     /// `sync_inbox_manifest`, and the four Classroom Hub media tables) without mutating disk or
-    /// database state.
+    /// database state. Always excludes `classroom_photos` rows with `file_pruned = 1`.
     pub fn list_recorded_blob_manifest(&self) -> Result<Vec<BlobManifestEntry>, VaultError> {
         query_recorded_blob_manifest(&self.conn, &self.root)
     }
 
-    /// Returns all recorded **Asset**, active **Inbox**, and **ClassroomPhoto** blobs whose backing
-    /// file is missing on disk or whose on-disk SHA-256 differs from the recorded digest.
+    /// Reads the currently recorded blob manifest filtered by `policy` (`ADR-0020`).
+    pub fn list_recorded_blob_manifest_with_policy(
+        &self,
+        policy: BlobRetentionPolicy,
+    ) -> Result<Vec<BlobManifestEntry>, VaultError> {
+        query_recorded_blob_manifest_with_policy(&self.conn, &self.root, policy)
+    }
+
+    /// Filters a peer-supplied manifest (such as [`BootstrapSnapshotMetadata::blobs`]) against
+    /// this Vault's SQLite state under `policy` (`ADR-0020`) without bumping
+    /// `SYNC_PROTOCOL_VERSION`.
+    ///
+    /// Always drops `classroom_photos/photos/...` entries whose row has `file_pruned = 1`.
+    /// When `policy.exclude_archived_semesters` is `true`, also drops `classroom_photos/photos/...`
+    /// entries attached to a **Photo Activity** in an archived **Semester** (`semesters.archived = 1`).
+    /// Never excludes **Unassigned** photos, `avatars/`, `covers/`, `enrolments/`, `assets/`, or
+    /// `inbox/`.
+    pub fn filter_manifest_for_policy(
+        &self,
+        entries: &[BlobManifestEntry],
+        policy: BlobRetentionPolicy,
+    ) -> Result<Vec<BlobManifestEntry>, VaultError> {
+        use std::collections::HashSet;
+
+        let exclude_archived = i64::from(policy.exclude_archived_semesters);
+        let excluded_photo_paths: HashSet<String> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT cp.relative_path
+                 FROM classroom_photos cp
+                 LEFT JOIN photo_activities pa ON pa.id = cp.activity_id
+                 LEFT JOIN semesters s ON s.id = pa.semester_id
+                 WHERE cp.file_pruned = 1
+                    OR (?1 = 1 AND cp.activity_id IS NOT NULL AND COALESCE(s.archived, 0) = 1)",
+            )?;
+            let rows = stmt.query_map(rusqlite::params![exclude_archived], |row| {
+                row.get::<_, String>(0)
+            })?;
+            rows.collect::<Result<HashSet<_>, _>>()?
+        };
+
+        let mut filtered = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let should_drop = entry.kind == BlobKind::ClassroomPhoto
+                && matches!(
+                    validate_classroom_photo_relative_path(&entry.relative_path),
+                    Ok((ClassroomMediaKind::Photo, _))
+                )
+                && excluded_photo_paths.contains(&entry.relative_path);
+            if !should_drop {
+                filtered.push(entry.clone());
+            }
+        }
+        Ok(filtered)
+    }
+
+    /// Returns all recorded **Asset**, active **Inbox**, and non-pruned **ClassroomPhoto** blobs
+    /// whose backing file is missing on disk or whose on-disk SHA-256 differs from the recorded
+    /// digest.
     pub fn missing_blob_entries(&self) -> Result<Vec<BlobManifestEntry>, VaultError> {
-        let manifest = self.list_recorded_blob_manifest()?;
+        self.missing_blob_entries_with_policy(BlobRetentionPolicy::retain_all())
+    }
+
+    /// Policy-aware variant of [`Vault::missing_blob_entries`] (`ADR-0020`).
+    pub fn missing_blob_entries_with_policy(
+        &self,
+        policy: BlobRetentionPolicy,
+    ) -> Result<Vec<BlobManifestEntry>, VaultError> {
+        let manifest = self.list_recorded_blob_manifest_with_policy(policy)?;
         let mut missing = Vec::new();
         for entry in manifest {
             let Ok((_, clean_rel)) = validate_vault_blob_relative_path(&entry.relative_path) else {
@@ -525,7 +640,7 @@ impl Vault {
         {
             let classroom_root = self.root.join(VAULT_CLASSROOM_PHOTOS_DIRNAME);
             let classroom_queries = [
-                "SELECT relative_path FROM classroom_photos WHERE content_sha256 = ?1",
+                "SELECT relative_path FROM classroom_photos WHERE file_pruned = 0 AND content_sha256 = ?1",
                 "SELECT avatar_relative_path FROM students
                  WHERE avatar_relative_path IS NOT NULL AND avatar_sha256 = ?1",
                 "SELECT cover_relative_path FROM photo_activities
@@ -920,5 +1035,322 @@ mod tests {
             .find(|e| e.relative_path == cover_rel)
             .expect("cover in snapshot");
         assert_eq!(cover_entry.size_bytes, cover_bytes.len() as u64);
+    }
+
+    #[test]
+    fn blob_retention_policy_excludes_pruned_and_archived_semester_photos_while_keeping_essential_media_and_unarchiving() {
+        use std::collections::BTreeSet;
+
+        use crate::vault::sync::SYNC_PROTOCOL_VERSION;
+        use crate::vault::{
+            ActivityCategory, CreateClassInput, CreateFileAssetFromBytesInput,
+            CreatePhotoActivityInput, CreateSemesterInput, CreateStudentInput,
+            ImportClassroomPhotoBytesInput, NormalizedFaceBox,
+        };
+
+        assert_eq!(SYNC_PROTOCOL_VERSION, 1);
+
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("PolicyVault");
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+
+        // 1. Asset + Inbox file
+        let asset = vault
+            .create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+                filename: "worksheet.txt".to_string(),
+                bytes: b"asset-bytes".to_vec(),
+                ..Default::default()
+            })
+            .expect("asset");
+        let asset_rel = asset.relative_path.expect("asset rel");
+        fs::write(vault.inbox_dir().join("drop.txt"), b"inbox-bytes").expect("write inbox");
+        vault
+            .refresh_local_inbox_manifest()
+            .expect("refresh inbox");
+        let inbox_rel = "inbox/drop.txt".to_string();
+
+        // 2. Class, Student (with avatar + enrolment), Active Semester, Archived Semester
+        let class = vault
+            .create_class(CreateClassInput {
+                name: "K2 Bears".to_string(),
+                ..Default::default()
+            })
+            .expect("class");
+        let sem_active = vault
+            .create_semester(CreateSemesterInput {
+                name: "2026-27 Fall".to_string(),
+                ..Default::default()
+            })
+            .expect("active sem");
+        let sem_archived = vault
+            .create_semester(CreateSemesterInput {
+                name: "2025-26 Spring".to_string(),
+                ..Default::default()
+            })
+            .expect("archived sem");
+        vault
+            .set_semester_archived(&sem_archived.id, true)
+            .expect("archive sem");
+
+        let mia = vault
+            .create_student(CreateStudentInput {
+                class_id: class.id.clone(),
+                full_name: "Mia Chen".to_string(),
+                short_name: "Mia".to_string(),
+                ..Default::default()
+            })
+            .expect("mia");
+        let mia = vault
+            .set_student_avatar_from_bytes(&mia.id, "mia.png", b"avatar-bytes")
+            .expect("set avatar");
+        let avatar_rel = mia.avatar_relative_path.expect("avatar rel");
+        vault
+            .set_student_face_consent(&mia.id, true)
+            .expect("opt in mia");
+        let enrol = vault
+            .add_enrolment_face_reference_from_bytes(
+                &mia.id,
+                "enrol.jpg",
+                b"enrol-bytes",
+                NormalizedFaceBox::new(0.1, 0.1, 0.4, 0.4),
+            )
+            .expect("enrol");
+        let enrol_rel = enrol.enrolment_relative_path.expect("enrol rel");
+
+        let act_active = vault
+            .create_photo_activity(CreatePhotoActivityInput {
+                class_id: class.id.clone(),
+                semester_id: sem_active.id.clone(),
+                name: "Active Art".to_string(),
+                activity_date: "2026-10-01".to_string(),
+                category: Some(ActivityCategory::Art),
+                ..Default::default()
+            })
+            .expect("act active");
+        let act_active = vault
+            .set_photo_activity_cover_from_bytes(&act_active.id, "active_cover.jpg", b"act-cov")
+            .expect("active cover");
+        let active_cover_rel = act_active.cover_relative_path.expect("active cover rel");
+
+        let act_archived = vault
+            .create_photo_activity(CreatePhotoActivityInput {
+                class_id: class.id.clone(),
+                semester_id: sem_archived.id.clone(),
+                name: "Archived Trip".to_string(),
+                activity_date: "2026-04-01".to_string(),
+                category: Some(ActivityCategory::Ib),
+                ..Default::default()
+            })
+            .expect("act archived");
+        let act_archived = vault
+            .set_photo_activity_cover_from_bytes(
+                &act_archived.id,
+                "archived_cover.jpg",
+                b"arch-cov",
+            )
+            .expect("archived cover");
+        let archived_cover_rel = act_archived
+            .cover_relative_path
+            .expect("archived cover rel");
+
+        let ph_active = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                filename: "active.jpg".to_string(),
+                bytes: b"active-photo-bytes".to_vec(),
+                activity_id: Some(act_active.id.clone()),
+                captured_at: None,
+            })
+            .expect("ph active");
+        let ph_archived = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                filename: "archived.jpg".to_string(),
+                bytes: b"archived-photo-bytes".to_vec(),
+                activity_id: Some(act_archived.id.clone()),
+                captured_at: None,
+            })
+            .expect("ph archived");
+        let ph_pruned = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                filename: "pruned.jpg".to_string(),
+                bytes: b"pruned-photo-bytes".to_vec(),
+                activity_id: Some(act_archived.id.clone()),
+                captured_at: None,
+            })
+            .expect("ph pruned");
+        let ph_unassigned = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                filename: "unassigned.jpg".to_string(),
+                bytes: b"unassigned-photo-bytes".to_vec(),
+                activity_id: None,
+                captured_at: None,
+            })
+            .expect("ph unassigned");
+
+        // Mark `ph_pruned` pruned (leaving file absent, and verify even if file were present
+        // find_blob_path_by_sha256 excludes file_pruned = 1).
+        vault
+            .conn()
+            .execute(
+                "UPDATE classroom_photos SET file_pruned = 1 WHERE id = ?1",
+                rusqlite::params![ph_pruned.id],
+            )
+            .expect("mark ph_pruned");
+        assert!(
+            vault
+                .find_blob_path_by_sha256(&ph_pruned.content_sha256)
+                .expect("lookup pruned sha")
+                .is_none(),
+            "pruned photo must not be served by find_blob_path_by_sha256"
+        );
+        fs::remove_file(vault_root.join(&ph_pruned.relative_path)).expect("unlink pruned");
+
+        // Remove `ph_archived`, `ph_active`, `ph_unassigned`, `avatar`, `archived_cover`, `enrol`
+        // on disk to simulate an unhydrated device testing `missing_blob_entries*`.
+        for rel in [
+            &ph_active.relative_path,
+            &ph_archived.relative_path,
+            &ph_unassigned.relative_path,
+            &avatar_rel,
+            &archived_cover_rel,
+            &enrol_rel,
+        ] {
+            fs::remove_file(vault_root.join(rel)).expect("unlink for missing check");
+        }
+
+        let paths_of = |entries: &[BlobManifestEntry]| -> BTreeSet<String> {
+            entries.iter().map(|e| e.relative_path.clone()).collect()
+        };
+
+        // Default manifest & bootstrap snapshot exclude `ph_pruned` everywhere, keep `ph_archived`.
+        let recorded = vault.list_recorded_blob_manifest().expect("recorded");
+        let recorded_paths = paths_of(&recorded);
+        assert!(!recorded_paths.contains(&ph_pruned.relative_path));
+        for expected in [
+            &asset_rel,
+            &inbox_rel,
+            &avatar_rel,
+            &enrol_rel,
+            &active_cover_rel,
+            &archived_cover_rel,
+            &ph_active.relative_path,
+            &ph_archived.relative_path,
+            &ph_unassigned.relative_path,
+        ] {
+            assert!(
+                recorded_paths.contains(expected),
+                "default manifest missing {expected}"
+            );
+        }
+
+        let snap_path = dir.path().join("policy_boot.db");
+        let snap_meta = vault
+            .create_bootstrap_snapshot(&snap_path)
+            .expect("bootstrap snap");
+        assert!(!paths_of(&snap_meta.blobs).contains(&ph_pruned.relative_path));
+        assert!(paths_of(&snap_meta.blobs).contains(&ph_archived.relative_path));
+
+        let missing_default = paths_of(&vault.missing_blob_entries().expect("missing default"));
+        assert!(!missing_default.contains(&ph_pruned.relative_path));
+        assert!(missing_default.contains(&ph_archived.relative_path));
+        assert!(missing_default.contains(&ph_active.relative_path));
+        assert!(missing_default.contains(&ph_unassigned.relative_path));
+
+        // Mobile policy (`exclude_archived_semesters: true`): omits `ph_archived` & `ph_pruned`,
+        // ALWAYS keeps `ph_unassigned`, `avatars/`, `covers/` (even for archived semester!),
+        // `enrolments/`, `assets/`, `inbox/`, and `ph_active`.
+        let mobile_policy = BlobRetentionPolicy {
+            exclude_archived_semesters: true,
+        };
+        let mobile_manifest = paths_of(
+            &vault
+                .list_recorded_blob_manifest_with_policy(mobile_policy)
+                .expect("mobile manifest"),
+        );
+        assert!(!mobile_manifest.contains(&ph_pruned.relative_path));
+        assert!(!mobile_manifest.contains(&ph_archived.relative_path));
+        for expected in [
+            &asset_rel,
+            &inbox_rel,
+            &avatar_rel,
+            &enrol_rel,
+            &active_cover_rel,
+            &archived_cover_rel,
+            &ph_active.relative_path,
+            &ph_unassigned.relative_path,
+        ] {
+            assert!(
+                mobile_manifest.contains(expected),
+                "mobile manifest must keep {expected}"
+            );
+        }
+
+        let mobile_missing = paths_of(
+            &vault
+                .missing_blob_entries_with_policy(mobile_policy)
+                .expect("mobile missing"),
+        );
+        assert!(!mobile_missing.contains(&ph_pruned.relative_path));
+        assert!(!mobile_missing.contains(&ph_archived.relative_path));
+        assert!(mobile_missing.contains(&ph_active.relative_path));
+        assert!(mobile_missing.contains(&ph_unassigned.relative_path));
+        assert!(mobile_missing.contains(&avatar_rel));
+        assert!(mobile_missing.contains(&archived_cover_rel));
+        assert!(mobile_missing.contains(&enrol_rel));
+
+        // `filter_manifest_for_policy` filters bootstrap manifest entries (including synthetic
+        // pruned entries) against local DB state.
+        let mut raw_entries = snap_meta.blobs.clone();
+        raw_entries.push(BlobManifestEntry {
+            sha256: ph_pruned.content_sha256.clone(),
+            kind: BlobKind::ClassroomPhoto,
+            relative_path: ph_pruned.relative_path.clone(),
+            size_bytes: ph_pruned.size_bytes as u64,
+        });
+        let filtered_mobile = paths_of(
+            &vault
+                .filter_manifest_for_policy(&raw_entries, mobile_policy)
+                .expect("filter mobile"),
+        );
+        assert!(!filtered_mobile.contains(&ph_pruned.relative_path));
+        assert!(!filtered_mobile.contains(&ph_archived.relative_path));
+        assert!(filtered_mobile.contains(&ph_active.relative_path));
+        assert!(filtered_mobile.contains(&ph_unassigned.relative_path));
+        assert!(filtered_mobile.contains(&archived_cover_rel));
+        assert!(filtered_mobile.contains(&avatar_rel));
+        assert!(filtered_mobile.contains(&enrol_rel));
+        assert!(filtered_mobile.contains(&asset_rel));
+        assert!(filtered_mobile.contains(&inbox_rel));
+
+        let filtered_all = paths_of(
+            &vault
+                .filter_manifest_for_policy(
+                    &raw_entries,
+                    BlobRetentionPolicy {
+                        exclude_archived_semesters: false,
+                    },
+                )
+                .expect("filter all"),
+        );
+        assert!(!filtered_all.contains(&ph_pruned.relative_path));
+        assert!(filtered_all.contains(&ph_archived.relative_path));
+
+        // Unarchiving the semester re-includes `ph_archived` (while `ph_pruned` remains excluded).
+        vault
+            .set_semester_archived(&sem_archived.id, false)
+            .expect("unarchive sem");
+        let after_unarchive_missing = paths_of(
+            &vault
+                .missing_blob_entries_with_policy(mobile_policy)
+                .expect("missing after unarchive"),
+        );
+        assert!(after_unarchive_missing.contains(&ph_archived.relative_path));
+        assert!(!after_unarchive_missing.contains(&ph_pruned.relative_path));
+        let after_unarchive_filtered = paths_of(
+            &vault
+                .filter_manifest_for_policy(&raw_entries, mobile_policy)
+                .expect("filter after unarchive"),
+        );
+        assert!(after_unarchive_filtered.contains(&ph_archived.relative_path));
+        assert!(!after_unarchive_filtered.contains(&ph_pruned.relative_path));
     }
 }

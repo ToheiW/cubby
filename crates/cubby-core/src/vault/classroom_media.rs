@@ -346,6 +346,9 @@ impl Vault {
         photo_id: &str,
     ) -> Result<Option<PathBuf>, VaultError> {
         let photo = self.get_classroom_photo(photo_id)?;
+        if photo.file_pruned {
+            return Ok(None);
+        }
         let (media_kind, _) = validate_classroom_photo_relative_path(&photo.relative_path)?;
         if media_kind != ClassroomMediaKind::Photo {
             return Err(VaultError::Validation(format!(

@@ -37,6 +37,13 @@ pub trait TrashAdapter: Send + Sync {
     fn trash_path(&self, path: &Path) -> Result<(), TrashError> {
         self.trash_paths(&[path.to_path_buf()])
     }
+
+    /// Whether remotely pruned **Classroom Photos** (`file_pruned = 1`) should be directly
+    /// unlinked instead of moved into Trash (`true` for mobile [`SoftDeleteTrashAdapter`] so
+    /// pruned photos immediately reclaim iPhone storage rather than lingering in `.trash/`).
+    fn direct_unlink_pruned_photos(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(any(feature = "desktop-trash", test))]
@@ -348,6 +355,10 @@ impl SoftDeleteTrashAdapter {
 impl TrashAdapter for SoftDeleteTrashAdapter {
     fn trash_paths(&self, paths: &[PathBuf]) -> Result<(), TrashError> {
         self.trash_paths_at(paths, SystemTime::now())
+    }
+
+    fn direct_unlink_pruned_photos(&self) -> bool {
+        true
     }
 }
 

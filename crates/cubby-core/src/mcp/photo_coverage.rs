@@ -1151,4 +1151,121 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn phase4_legacy_import_archiving_pruning_offload_and_face_cache_are_strictly_excluded_from_mcp() {
+        use crate::mcp::tools::list_tools_for_mode_with_mobile;
+
+        let temp = TempDir::new().expect("temp dir");
+        let vault_root = temp.path().join("Phase4McpGuardrailVault");
+        let _vault = Vault::create(&vault_root).expect("create vault");
+
+        let forbidden_tool_names = [
+            "preview_legacy_import",
+            "execute_legacy_import",
+            "import_legacy_data",
+            "import_fieldnotes",
+            "import_photo_vault",
+            "set_semester_archived",
+            "archive_semester",
+            "unarchive_semester",
+            "get_classroom_storage_summary",
+            "classroom_storage_summary",
+            "export_semester_archive",
+            "prune_semester_photos",
+            "offload_archived_semester_photos",
+            "offload_semester_photos",
+            "clear_local_face_cache",
+            "clear_face_cache",
+        ];
+        let forbidden_name_substrings = [
+            "legacy",
+            "prune",
+            "offload",
+            "archive_semester",
+            "semester_archived",
+            "semester_archive",
+            "classroom_storage",
+            "face_cache",
+        ];
+
+        for (mode, has_mobile_printing) in [
+            (McpMode::LocalDesktop, false),
+            (McpMode::EmbeddedMobile, false),
+            (McpMode::EmbeddedMobile, true),
+        ] {
+            let tools = list_tools_for_mode_with_mobile(mode, has_mobile_printing);
+            for tool in &tools {
+                let lower = tool.name.to_ascii_lowercase();
+                for forbidden in forbidden_tool_names {
+                    assert_ne!(
+                        lower, forbidden,
+                        "forbidden Phase 4 tool '{forbidden}' exposed in {mode:?} (mobile_print={has_mobile_printing})"
+                    );
+                }
+                for needle in forbidden_name_substrings {
+                    assert!(
+                        !lower.contains(needle),
+                        "tool '{}' matches forbidden Phase 4 pattern '{needle}' in {mode:?} (mobile_print={has_mobile_printing})",
+                        tool.name
+                    );
+                }
+            }
+        }
+
+        // Also verify via full JSON-RPC server (tools/list, tools/call, resources/list, prompts/list).
+        for mode in [McpMode::LocalDesktop, McpMode::EmbeddedMobile] {
+            let mut server =
+                McpServer::new_with_mode(Vault::open(&vault_root).expect("open"), mode);
+
+            let tools_resp = server
+                .handle_line(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string())
+                .expect("tools/list");
+            let tools = tools_resp.result.expect("tools result")["tools"]
+                .as_array()
+                .expect("tools array")
+                .clone();
+            for forbidden in forbidden_tool_names {
+                assert!(
+                    !tools.iter().any(|t| t["name"] == forbidden),
+                    "forbidden Phase 4 tool '{forbidden}' appeared in tools/list for {mode:?}"
+                );
+                let call_res = server.call_tool(forbidden, json!({}));
+                assert!(
+                    call_res.is_error,
+                    "calling forbidden Phase 4 tool '{forbidden}' must fail in {mode:?}"
+                );
+            }
+
+            let resources_resp = server
+                .handle_line(
+                    &json!({ "jsonrpc": "2.0", "id": 2, "method": "resources/list" }).to_string(),
+                )
+                .expect("resources/list");
+            let resources_json = serde_json::to_string(&resources_resp.result.expect("resources"))
+                .expect("serialize resources")
+                .to_ascii_lowercase();
+            for needle in forbidden_name_substrings {
+                assert!(
+                    !resources_json.contains(needle),
+                    "forbidden Phase 4 keyword '{needle}' exposed in resources/list for {mode:?}: {resources_json}"
+                );
+            }
+
+            let prompts_resp = server
+                .handle_line(
+                    &json!({ "jsonrpc": "2.0", "id": 3, "method": "prompts/list" }).to_string(),
+                )
+                .expect("prompts/list");
+            let prompts_json = serde_json::to_string(&prompts_resp.result.expect("prompts"))
+                .expect("serialize prompts")
+                .to_ascii_lowercase();
+            for needle in forbidden_name_substrings {
+                assert!(
+                    !prompts_json.contains(needle),
+                    "forbidden Phase 4 keyword '{needle}' exposed in prompts/list for {mode:?}: {prompts_json}"
+                );
+            }
+        }
+    }
 }
