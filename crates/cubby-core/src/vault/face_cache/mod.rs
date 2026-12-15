@@ -15,7 +15,7 @@ pub use evaluate::{
     ActivityFaceEvaluation, ActivityFaceSuggestion, ActivityReviewQueueItem,
     ModelRebuildResetResult, ReferenceAdmissionResetResult,
 };
-pub use privacy::FaceCachePurgeResult;
+pub use privacy::{ClearLocalFaceCacheResult, FaceCachePurgeResult};
 pub use store::{
     ActivityFaceJobProgress, AnalysisResetResult, CachedEnrolmentEmbedding, CachedPhotoFace,
     CachedPhotoState, DetectedFaceObservation, LocalFaceJob, RecordPhotoAnalysisInput,
@@ -280,6 +280,40 @@ impl FaceCache {
             .map(|opt| opt.flatten())
             .map_err(VaultError::from)
     }
+
+    /// Returns total on-disk bytes for this `FaceCache` SQLite database (`face_cache.db` + `-wal` + `-shm`).
+    pub fn disk_size_bytes(&self) -> Result<u64, VaultError> {
+        Self::disk_size_bytes_at(&self.db_path)
+    }
+
+    /// Returns total on-disk bytes for a SQLite `FaceCache` at `db_path` (`<db>` + `-wal` + `-shm`),
+    /// returning `0` if the file does not exist yet.
+    pub fn disk_size_bytes_at(db_path: &Path) -> Result<u64, VaultError> {
+        sqlite_files_disk_size_bytes(db_path)
+    }
+}
+
+/// Sums on-disk byte lengths for a SQLite database file plus its optional `-wal` and `-shm` sidecars.
+pub(crate) fn sqlite_files_disk_size_bytes(db_path: &Path) -> Result<u64, VaultError> {
+    let mut total: u64 = 0;
+    for suffix in ["", "-wal", "-shm"] {
+        let path = if suffix.is_empty() {
+            db_path.to_path_buf()
+        } else {
+            let mut os = db_path.as_os_str().to_os_string();
+            os.push(suffix);
+            PathBuf::from(os)
+        };
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => {
+                total = total.saturating_add(meta.len());
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(VaultError::Io(err)),
+        }
+    }
+    Ok(total)
 }
 
 /// Validates that `candidate_path` resolves strictly outside `vault_root` (never equal to or

@@ -1954,3 +1954,188 @@ fn face_cache_migrates_v1_table_to_v2_with_pixel_width_default() {
     assert_eq!(faces.len(), 1);
     assert_eq!(faces[0].pixel_width, 0.0);
 }
+
+#[test]
+fn face_cache_disk_size_bytes_and_clear_local_face_cache_compacts_without_touching_vault() {
+    let vault_dir = TempDir::new().expect("vault temp dir");
+    let cache_dir = TempDir::new().expect("cache temp dir");
+    let vault_root = vault_dir.path().join("Vault");
+    let mut vault = Vault::create(&vault_root).expect("create vault");
+    let cache_db = cache_dir.path().join("face_cache.db");
+    let cache_arc =
+        std::sync::Arc::new(std::sync::Mutex::new(FaceCache::open_for_vault(&cache_db, &vault).expect("open cache")));
+    vault
+        .set_face_cache(Some(cache_arc.clone()))
+        .expect("attach cache");
+
+    let class = vault
+        .create_class(CreateClassInput {
+            name: "Sunflowers".into(),
+            academic_year: Some("2026".into()),
+            coverage_radar_target: None,
+        })
+        .expect("create class");
+    let sem = vault
+        .create_semester(CreateSemesterInput {
+            name: "Spring 2026".into(),
+            start_date: Some("2026-02-01".into()),
+            end_date: Some("2026-06-30".into()),
+        })
+        .expect("create semester");
+    let mut mia = vault
+        .create_student(CreateStudentInput {
+            class_id: class.id.clone(),
+            full_name: "Mia Chen".into(),
+            short_name: "Mia".into(),
+            ..Default::default()
+        })
+        .expect("create mia");
+    mia = vault
+        .update_student(crate::vault::UpdateStudentInput {
+            id: mia.id.clone(),
+            face_consent: Some(true),
+            ..Default::default()
+        })
+        .expect("opt in mia");
+    let act = vault
+        .create_photo_activity(CreatePhotoActivityInput {
+            class_id: class.id.clone(),
+            semester_id: sem.id.clone(),
+            name: "Painting".into(),
+            activity_date: "2026-03-10".into(),
+            ..Default::default()
+        })
+        .expect("create activity");
+    let box1 = NormalizedFaceBox::new(0.1, 0.1, 0.2, 0.2);
+    let enrol = vault
+        .add_enrolment_face_reference_from_bytes(&mia.id, "mia.jpg", b"mia-enrolment", box1)
+        .expect("add enrolment ref");
+
+    let mut photo_ids = Vec::new();
+    for idx in 0..40 {
+        let p = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                activity_id: Some(act.id.clone()),
+                filename: format!("img-{idx:02}.jpg"),
+                bytes: format!("photo-payload-{idx}").into_bytes(),
+                captured_at: None,
+            })
+            .expect("import photo");
+        photo_ids.push(p.id);
+    }
+
+    let mut vec_a = vec![0.0_f32; 128];
+    vec_a[0] = 1.0;
+
+    let size_before = {
+        let mut cache = cache_arc.lock().unwrap();
+        cache
+            .store_enrolment_embedding(
+                &vault,
+                StoreEnrolmentEmbeddingInput {
+                    face_reference_id: enrol.id.clone(),
+                    model_id: "cubby-face-v1".into(),
+                    embedding: vec_a.clone(),
+                },
+            )
+            .expect("store enrolment embedding");
+        for photo_id in &photo_ids {
+            cache
+                .record_photo_analysis(
+                    &mut vault,
+                    RecordPhotoAnalysisInput {
+                        photo_id: photo_id.clone(),
+                        model_id: "cubby-face-v1".into(),
+                        faces: vec![
+                            DetectedFaceObservation {
+                                face_box: NormalizedFaceBox::new(0.1, 0.1, 0.2, 0.2),
+                                score: 0.98,
+                                sharpness: 90.0,
+                                frontal: true,
+                                pixel_width: 120.0,
+                                embedding: vec_a.clone(),
+                            },
+                            DetectedFaceObservation {
+                                face_box: NormalizedFaceBox::new(0.5, 0.2, 0.2, 0.2),
+                                score: 0.95,
+                                sharpness: 85.0,
+                                frontal: true,
+                                pixel_width: 110.0,
+                                embedding: vec_a.clone(),
+                            },
+                        ],
+                    },
+                )
+                .expect("record analysis");
+        }
+        cache
+            .upsert_local_face_job(UpsertLocalFaceJobInput {
+                activity_id: act.id.clone(),
+                status: LocalFaceJobStatus::Completed,
+                cursor_photo_id: photo_ids.last().cloned(),
+                message: Some("done".into()),
+            })
+            .expect("upsert job");
+
+        let disk_bytes = cache.disk_size_bytes().expect("disk_size_bytes");
+        // Must match .db + -wal + -shm on disk and be meaningfully populated.
+        let manual_bytes = [
+            cache_db.clone(),
+            {
+                let mut s = cache_db.as_os_str().to_os_string();
+                s.push("-wal");
+                std::path::PathBuf::from(s)
+            },
+            {
+                let mut s = cache_db.as_os_str().to_os_string();
+                s.push("-shm");
+                std::path::PathBuf::from(s)
+            },
+        ]
+        .iter()
+        .map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+        .sum::<u64>();
+        assert_eq!(disk_bytes, manual_bytes);
+        assert!(disk_bytes > 50_000, "expected populated cache > 50KB, got {disk_bytes}");
+        disk_bytes
+    };
+
+    let outbox_before = vault.latest_outbox_seq().expect("outbox before");
+
+    let cleared = vault
+        .clear_local_face_cache()
+        .expect("clear_local_face_cache");
+    assert_eq!(cleared.deleted_photo_face_count, 80);
+    assert_eq!(cleared.deleted_enrolment_embedding_count, 1);
+    assert_eq!(cleared.deleted_photo_state_count, 40);
+    assert_eq!(cleared.deleted_job_count, 1);
+    assert_eq!(cleared.bytes_before, size_before);
+    assert!(
+        cleared.bytes_after < cleared.bytes_before,
+        "VACUUM should compact face_cache.db: before={}, after={}",
+        cleared.bytes_before,
+        cleared.bytes_after
+    );
+    assert_eq!(
+        cleared.bytes_reclaimed,
+        cleared.bytes_before - cleared.bytes_after
+    );
+
+    // Zero impact on vault.db, sync_outbox, face_consent, or Reference Galleries.
+    assert_eq!(vault.latest_outbox_seq().expect("outbox after"), outbox_before);
+    assert!(vault.get_student(&mia.id).expect("mia").face_consent);
+    assert_eq!(
+        vault
+            .list_face_references_for_student(&mia.id)
+            .expect("refs")
+            .len(),
+        1
+    );
+
+    // Cache tables for this vault must all be empty.
+    let cache = cache_arc.lock().unwrap();
+    assert!(cache.list_cached_photo_faces(&photo_ids[0]).expect("faces").is_empty());
+    assert!(cache.get_cached_enrolment_embedding(&enrol.id).expect("enrol").is_none());
+    assert!(cache.get_cached_photo_state(&photo_ids[0]).expect("state").is_none());
+    assert!(cache.get_local_face_job(&act.id).expect("job").is_none());
+}
