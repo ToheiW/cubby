@@ -104,6 +104,7 @@ export interface LocalSyncBridge {
   regenerateSyncPairingCode(preferredHost?: string | null): Promise<QrPairingPayload>;
   listPairedDevices(): Promise<PairedDeviceInfo[]>;
   revokePairedDevice(deviceId: string): Promise<boolean>;
+  getFaceEnrolmentPreviewDataUrl?(referenceId: string): Promise<string | null>;
 }
 
 /**
@@ -119,6 +120,7 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
   private readonly dropHandlers = new Set<(event: FileDropEvent) => void>();
   private readonly inboxChangedHandlers = new Set<() => void>();
   private readonly vaultChangedHandlers = new Set<() => void>();
+  private readonly faceAnalysisUpdatedHandlers = new Set<(activityId: string) => void>();
   private readonly dockDropHandlers = new Set<(event: DockFilesDroppedEvent) => void>();
   private readonly pendingDockDrops: string[];
   private readonly openedAssetIds: string[] = [];
@@ -710,6 +712,30 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     return () => {
       this.vaultChangedHandlers.delete(handler);
     };
+  }
+
+  async onFaceAnalysisUpdated(handler: (activityId: string) => void): Promise<() => void> {
+    this.faceAnalysisUpdatedHandlers.add(handler);
+    return () => {
+      this.faceAnalysisUpdatedHandlers.delete(handler);
+    };
+  }
+
+  emitFaceAnalysisUpdated(activityId: string): void {
+    for (const handler of [...this.faceAnalysisUpdatedHandlers]) {
+      handler(activityId);
+    }
+  }
+
+  async getFaceEnrolmentPreviewDataUrl(referenceId: string): Promise<string | null> {
+    if (this.syncBridge?.getFaceEnrolmentPreviewDataUrl) {
+      return await this.syncBridge.getFaceEnrolmentPreviewDataUrl(referenceId);
+    }
+    return `data:image/jpeg;base64,ZW5yb2wt${encodeURIComponent(referenceId)}`;
+  }
+
+  async getLocalImagePreviewDataUrl(sourcePath: string): Promise<string> {
+    return `mock-file://${sourcePath}`;
   }
 
   async getInboxOfficeThumbnailUrl(

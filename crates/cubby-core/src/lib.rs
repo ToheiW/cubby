@@ -1,3 +1,4 @@
+pub mod face_analysis;
 pub mod face_inference;
 pub mod face_matcher;
 pub mod mcp;

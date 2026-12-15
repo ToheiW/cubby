@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    AlertCircle,
     ArrowLeft,
     ArrowUpCircle,
     Check,
@@ -8,8 +9,11 @@
     FolderOpen,
     Images,
     Minus,
+    Pause,
     Pencil,
+    Play,
     Plus,
+    ScanFace,
     Share2,
     Star,
     Trash2,
@@ -22,6 +26,7 @@
   import ClassroomPhotoLightbox from './ClassroomPhotoLightbox.svelte';
   import FileDropOverlay from './FileDropOverlay.svelte';
   import PhotoActivityFormModal from './PhotoActivityFormModal.svelte';
+  import ReviewSuggestionsBar from './ReviewSuggestionsBar.svelte';
   import StudentAvatar from './StudentAvatar.svelte';
 
   const classroom = useClassroomStore();
@@ -38,6 +43,10 @@
   const missingStudentCount = $derived(
     detail ? detail.coverage.unphotographedStudentIds.length : 0
   );
+
+  $effect(() => {
+    return photosStore.subscribeToFaceAnalysisUpdates();
+  });
 
   async function handleDropFiles(paths: string[]) {
     if (!detail) {
@@ -422,6 +431,77 @@
           </div>
         {/if}
 
+        <!-- Subtle CoreML Analysis Pause / Resume Progress Strip -->
+        {#if photosStore.showFaceProgressStrip && photosStore.activeFaceJobProgress}
+          {@const prog = photosStore.activeFaceJobProgress}
+          {@const jobStatus = prog.job?.status ?? 'pending'}
+          <div
+            data-testid="face-analysis-progress-strip"
+            data-status={jobStatus}
+            class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-5 py-2 text-xs"
+          >
+            <div class="flex min-w-0 items-center gap-2 text-slate-600">
+              <ScanFace
+                class="h-3.5 w-3.5 shrink-0 {jobStatus === 'running'
+                  ? 'animate-pulse text-emerald-600'
+                  : jobStatus === 'failed'
+                    ? 'text-rose-600'
+                    : 'text-slate-400'}"
+                aria-hidden="true"
+              />
+              <span class="truncate tabular-nums">
+                {#if jobStatus === 'running'}
+                  Analysing faces on device… {prog.completedPhotos} / {prog.totalPhotos} photos
+                {:else if jobStatus === 'paused'}
+                  Face analysis paused · {prog.completedPhotos} / {prog.totalPhotos} photos
+                {:else if jobStatus === 'failed'}
+                  Face analysis paused: {prog.job?.message ?? 'worker unavailable'}
+                {:else if prog.pendingPhotos > 0}
+                  {prog.pendingPhotos} photo{prog.pendingPhotos === 1 ? '' : 's'} ready for face matching
+                {:else}
+                  Face matching complete ({prog.analysedPhotos} analysed)
+                {/if}
+              </span>
+              {#if prog.unreadablePhotos > 0}
+                <span
+                  data-testid="face-analysis-unreadable-badge"
+                  class="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-800 tabular-nums"
+                >
+                  <AlertCircle class="h-3 w-3" aria-hidden="true" />
+                  <span>{prog.unreadablePhotos} unreadable skipped</span>
+                </span>
+              {/if}
+            </div>
+
+            <div class="flex shrink-0 items-center gap-1.5">
+              {#if jobStatus === 'running'}
+                <button
+                  type="button"
+                  data-testid="pause-face-analysis-button"
+                  onclick={() => void photosStore.pauseFaceAnalysis(detail.activity.id)}
+                  class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-50"
+                >
+                  <Pause class="h-3 w-3" aria-hidden="true" />
+                  <span>Pause</span>
+                </button>
+              {:else if prog.pendingPhotos > 0 || jobStatus === 'paused' || jobStatus === 'failed'}
+                <button
+                  type="button"
+                  data-testid="resume-face-analysis-button"
+                  onclick={() => void photosStore.startOrResumeFaceAnalysis(detail.activity.id)}
+                  class="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 transition hover:bg-emerald-100"
+                >
+                  <Play class="h-3 w-3" aria-hidden="true" />
+                  <span>Resume</span>
+                </button>
+              {/if}
+            </div>
+          </div>
+        {/if}
+
+        <!-- Collapsible Top-3 Review Suggestions Bar -->
+        <ReviewSuggestionsBar />
+
         <!-- Active student filter pill -->
         {#if filteredStudent}
           <div
@@ -496,6 +576,8 @@
               {#each photosStore.visibleActivityPhotos as photo (photo.id)}
                 {@const imgUrl = photosStore.resolveMediaUrl(photo.relativePath)}
                 {@const tags = photosStore.tagsByPhotoId.get(photo.id) ?? []}
+                {@const suggestions = photosStore.suggestionsByPhotoId.get(photo.id) ?? []}
+                {@const unreadableReason = photosStore.unreadableByPhotoId.get(photo.id)}
                 {@const isPicked = photosStore.parentSelectedPhotoIdSet.has(photo.id)}
                 {@const reportSelectedSet = photosStore.reportSelectionsByPhotoId.get(photo.id)}
                 {@const starTargetStudentId =
@@ -596,15 +678,63 @@
                       {/if}
                     </div>
 
-                    {#if tags.length > 0}
+                    {#if unreadableReason}
+                      <div
+                        data-testid="photo-unreadable-notice-{photo.id}"
+                        title={unreadableReason}
+                        class="inline-flex items-center gap-1 text-[10px] font-medium text-amber-700"
+                      >
+                        <AlertCircle class="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span class="truncate">Unreadable image skipped</span>
+                      </div>
+                    {/if}
+
+                    {#if tags.length > 0 || suggestions.length > 0}
                       <div class="flex flex-wrap gap-1">
                         {#each tags as tag (tag.studentId)}
                           {@const stu = classroom.studentById.get(tag.studentId)}
                           {#if stu}
                             <span
+                              data-testid="photo-tag-pill-{photo.id}-{stu.id}"
+                              data-source={tag.source}
                               class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-700"
                             >
                               {stu.shortName}
+                            </span>
+                          {/if}
+                        {/each}
+
+                        {#each suggestions as suggestion (suggestion.faceId)}
+                          {@const stu = classroom.studentById.get(suggestion.studentId)}
+                          {#if stu}
+                            <span
+                              class="inline-flex items-center overflow-hidden rounded-full border border-dashed border-emerald-400 bg-emerald-50/90 text-[10px] font-semibold text-emerald-800"
+                            >
+                              <button
+                                type="button"
+                                data-testid="face-suggestion-chip-{photo.id}-{stu.id}"
+                                disabled={photosStore.isMutating}
+                                onclick={() => void photosStore.acceptFaceChip(suggestion)}
+                                class="inline-flex items-center gap-0.5 py-0.5 pr-1 pl-2 transition hover:bg-emerald-100 disabled:opacity-50"
+                              >
+                                <span>{stu.shortName}</span>
+                                <span aria-hidden="true">✓</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="face-suggestion-reject-{photo.id}-{stu.id}"
+                                aria-label="Reject {stu.shortName} suggestion"
+                                disabled={photosStore.isMutating}
+                                onclick={() =>
+                                  void photosStore.rejectFaceSuggestion(
+                                    suggestion.photoId,
+                                    suggestion.studentId,
+                                    suggestion.faceBox
+                                  )}
+                                class="inline-flex items-center justify-center py-0.5 pr-1.5 pl-0.5 text-emerald-700/70 transition hover:bg-rose-100 hover:text-rose-700 disabled:opacity-50"
+                              >
+                                <X class="h-2.5 w-2.5" aria-hidden="true" />
+                              </button>
                             </span>
                           {/if}
                         {/each}

@@ -296,3 +296,46 @@ export function writePreferredSemesterId(vaultPath: string | null, semesterId: s
     // Ignore storage quota / private mode failures
   }
 }
+
+export const FACE_GALLERY_CAP = 20;
+
+export interface FaceBoxRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export function faceBoxOverlayStyle(box: FaceBoxRect): string {
+  const left = Math.max(0, Math.min(100, box.x * 100));
+  const top = Math.max(0, Math.min(100, box.y * 100));
+  const width = Math.max(0, Math.min(100 - left, box.w * 100));
+  const height = Math.max(0, Math.min(100 - top, box.h * 100));
+  return `left:${left.toFixed(2)}%;top:${top.toFixed(2)}%;width:${width.toFixed(2)}%;height:${height.toFixed(2)}%;`;
+}
+
+export function faceBoxCropStyle(box: FaceBoxRect): string {
+  const cx = Math.max(0, Math.min(100, (box.x + box.w / 2) * 100));
+  const cy = Math.max(0, Math.min(100, (box.y + box.h / 2) * 100));
+  return `object-position:${cx.toFixed(1)}% ${cy.toFixed(1)}%;`;
+}
+
+export function formatMatchConfidencePercent(score: number): string {
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(score) ? score : 0));
+  return `${Math.round(clamped * 100)}%`;
+}
+
+export function formatPhotoTagSourceLabel(source: string): string {
+  switch (source) {
+    case 'face chip':
+      return 'Face chip';
+    case 'review queue':
+      return 'Review queue';
+    case 'backfill':
+      return 'Backfill';
+    case 'was a face tag':
+      return 'Was a face tag';
+    default:
+      return 'Manual';
+  }
+}

@@ -374,6 +374,52 @@ impl Vault {
         self.resolve_classroom_photo_media_path(&relative_path)
     }
 
+    /// Resolves a managed biometric enrolment image strictly inside
+    /// `<vault>/classroom_photos/enrolments/` for explicit enrolment inspection or local
+    /// CoreML embedding hydration (`ADR-0019`). Never used by general asset/avatar URLs.
+    pub fn resolve_face_enrolment_path(
+        &self,
+        reference_id: &str,
+    ) -> Result<Option<PathBuf>, VaultError> {
+        let reference = self.get_face_reference(reference_id)?;
+        let Some(relative_path) = reference.enrolment_relative_path else {
+            return Ok(None);
+        };
+        let (media_kind, clean_rel) = validate_classroom_photo_relative_path(&relative_path)?;
+        if media_kind != ClassroomMediaKind::Enrolment {
+            return Err(VaultError::Validation(format!(
+                "Face reference '{reference_id}' does not reside in classroom_photos/enrolments/."
+            )));
+        }
+        verify_ancestors_no_symlinks(&self.root, &clean_rel)?;
+
+        let candidate = self.root.join(&clean_rel);
+        let meta = match fs::symlink_metadata(&candidate) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(VaultError::Io(err)),
+        };
+        if meta.file_type().is_symlink() {
+            return Err(VaultError::Validation(format!(
+                "Refusing to serve symlink face enrolment path: '{relative_path}'"
+            )));
+        }
+        if !meta.is_file() {
+            return Ok(None);
+        }
+
+        let enrol_root = classroom_media_subspace_root(&self.root, ClassroomMediaKind::Enrolment);
+        let canon_root = fs::canonicalize(&enrol_root)?;
+        let canon_file = fs::canonicalize(&candidate)?;
+        if !canon_file.starts_with(&canon_root) || canon_file == canon_root {
+            return Err(VaultError::Validation(format!(
+                "Face enrolment path escapes classroom_photos/enrolments/: '{relative_path}'"
+            )));
+        }
+
+        Ok(Some(canon_file))
+    }
+
     /// Removes a newly staged (uncommitted) classroom media file and prunes any empty parent
     /// directories strictly inside its `classroom_photos/<subspace>/` root.
     pub fn rollback_classroom_media(&self, relative_path: &str) -> Result<(), VaultError> {

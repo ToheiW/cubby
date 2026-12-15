@@ -57,9 +57,10 @@ pub use classroom_media::{
 pub use classroom_roster::{
     Class, ClassroomWorkspace, ClassroomWorkspaceInput, CreateClassInput,
     CreateClassWithStudentsInput, CreateClassWithStudentsResult, CreateSemesterInput,
-    CreateStudentInput, InitialStudentDraft, Semester, Student, StudentInspectorDetail,
-    StudentWindowCount, UpdateClassInput, UpdateSemesterInput, UpdateStudentInput,
-    DEFAULT_COVERAGE_RADAR_TARGET, DEFAULT_STUDENT_AVATAR_COLOR,
+    CreateStudentInput, InitialStudentDraft, Semester, Student, StudentFaceReferenceCount,
+    StudentFaceReferenceItem, StudentInspectorDetail, StudentWindowCount, UpdateClassInput,
+    UpdateSemesterInput, UpdateStudentInput, DEFAULT_COVERAGE_RADAR_TARGET,
+    DEFAULT_STUDENT_AVATAR_COLOR,
 };
 pub use face_cache::{
     ActivityFaceEvaluation, ActivityFaceJobProgress, ActivityFaceSuggestion,
