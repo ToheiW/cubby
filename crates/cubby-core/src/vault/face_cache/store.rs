@@ -400,6 +400,161 @@ impl FaceCache {
             .map_err(VaultError::from)
     }
 
+    /// Loads a single cached enrolment embedding by `face_reference_id`.
+    pub fn get_cached_enrolment_embedding(
+        &self,
+        face_reference_id: &str,
+    ) -> Result<Option<CachedEnrolmentEmbedding>, VaultError> {
+        self.conn
+            .query_row(
+                "SELECT face_reference_id, student_id, content_sha256, model_id, embedding, created_at
+                 FROM cached_enrolment_embeddings
+                 WHERE vault_id = ?1 AND face_reference_id = ?2",
+                params![self.vault_id, face_reference_id],
+                map_enrolment_row,
+            )
+            .optional()
+            .map_err(VaultError::from)
+    }
+
+    /// Hydrates a missing cached enrolment embedding for an already-synced `face_references` row
+    /// without resetting currently running activity jobs.
+    pub fn store_enrolment_embedding_for_hydration(
+        &mut self,
+        vault: &Vault,
+        input: StoreEnrolmentEmbeddingInput,
+    ) -> Result<CachedEnrolmentEmbedding, VaultError> {
+        let model_id = validate_model_id(&input.model_id)?.to_string();
+        let reference = vault.get_face_reference(&input.face_reference_id)?;
+        let Some(content_sha256) = reference.enrolment_sha256.clone() else {
+            return Err(VaultError::Validation(format!(
+                "Face reference '{}' is photo-backed, not an enrolment reference.",
+                reference.id
+            )));
+        };
+        let student = vault.get_student(&reference.student_id)?;
+        if !student.face_consent {
+            return Err(VaultError::Validation(format!(
+                "Cannot cache enrolment embedding for student '{}' without face_consent enabled.",
+                student.short_name
+            )));
+        }
+
+        let (normalized, blob) = encode_normalized_embedding(&input.embedding)?;
+        self.ensure_model_compatible_with_cache(&model_id)?;
+
+        let now = Utc::now().to_rfc3339();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO cached_enrolment_embeddings (
+                 vault_id, face_reference_id, student_id, content_sha256, model_id, embedding, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(vault_id, face_reference_id) DO UPDATE SET
+                 student_id = excluded.student_id,
+                 content_sha256 = excluded.content_sha256,
+                 model_id = excluded.model_id,
+                 embedding = excluded.embedding,
+                 created_at = excluded.created_at",
+            params![
+                self.vault_id,
+                reference.id,
+                student.id,
+                content_sha256,
+                model_id,
+                blob,
+                now
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO face_cache_meta (vault_id, active_model_id, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(vault_id) DO UPDATE SET
+                 active_model_id = COALESCE(face_cache_meta.active_model_id, excluded.active_model_id),
+                 updated_at = excluded.updated_at",
+            params![self.vault_id, model_id, now],
+        )?;
+        tx.commit()?;
+
+        Ok(CachedEnrolmentEmbedding {
+            face_reference_id: reference.id,
+            student_id: student.id,
+            content_sha256,
+            model_id,
+            embedding: normalized,
+            created_at: now,
+        })
+    }
+
+    /// Associates a cached detected photo face with an accepted photo-backed `face_references` row.
+    pub fn attach_photo_reference_link(
+        &mut self,
+        face_id: &str,
+        student_id: &str,
+        reference_id: &str,
+    ) -> Result<(), VaultError> {
+        self.conn.execute(
+            "INSERT INTO cached_photo_face_students (face_id, vault_id, student_id, reference_id)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(face_id, student_id) DO UPDATE SET
+                 reference_id = excluded.reference_id",
+            params![face_id, self.vault_id, student_id, reference_id],
+        )?;
+        Ok(())
+    }
+
+    /// Returns `true` when `reference_id` has an active link in `cached_photo_face_students`.
+    pub fn has_photo_reference_link(&self, reference_id: &str) -> Result<bool, VaultError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM cached_photo_face_students
+             WHERE vault_id = ?1 AND reference_id = ?2",
+            params![self.vault_id, reference_id],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    /// Returns deduplicated cached Reference Gallery embeddings for `student_id` under `model_id`
+    /// so admission gating (`GALLERY_CAP = 20`, `DUPLICATE_SIMILARITY = 0.97`) can run prior to
+    /// persisting a new `face_references` row.
+    pub fn list_student_reference_embeddings_for_admission(
+        &self,
+        vault: &Vault,
+        student_id: &str,
+        exclude_reference_id: Option<&str>,
+        model_id: &str,
+    ) -> Result<Vec<Vec<f32>>, VaultError> {
+        let model_id = validate_model_id(model_id)?;
+        let refs: Vec<FaceReference> = vault
+            .list_face_references_for_student(student_id)?
+            .into_iter()
+            .filter(|r| exclude_reference_id != Some(r.id.as_str()))
+            .collect();
+        let raw = self.collect_reference_embeddings_strict(vault, &refs, model_id)?;
+        Ok(deduplicate_and_cap_gallery(raw, |e| e.as_slice()))
+    }
+
+    /// Lists all `cached_photo_state` rows currently marked `unreadable` for photos in `activity_id`.
+    pub fn list_unreadable_photo_states_for_activity(
+        &self,
+        vault: &Vault,
+        activity_id: &str,
+    ) -> Result<Vec<CachedPhotoState>, VaultError> {
+        let photos = vault.list_classroom_photos_for_activity(activity_id)?;
+        let mut unreadable = Vec::new();
+        for photo in photos {
+            if let Some(state) = self.get_cached_photo_state(&photo.id)? {
+                if state.content_sha256 == photo.content_sha256
+                    && state.face_state == PhotoFaceState::Unreadable
+                {
+                    unreadable.push(state);
+                }
+            }
+        }
+        Ok(unreadable)
+    }
+
     /// Records the results of running local face detection & recognition on a **Classroom Photo**:
     ///
     /// 1. Refuses to score against mixed/incompatible `model_id` embeddings in `FaceCache`.

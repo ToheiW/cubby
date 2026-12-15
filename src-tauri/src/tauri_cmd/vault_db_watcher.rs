@@ -74,6 +74,9 @@ impl VaultDbWatcher {
                     .flatten()
             }),
             on_change: Arc::new(move || {
+                // Fast post-sync FaceCache privacy purge & stale-reference hygiene before
+                // notifying the desktop UI to refresh open views (ADR-0019).
+                let _ = app_handle.state::<VaultSession>().reconcile_face_cache();
                 let _ = app_handle.emit(VAULT_CHANGED_EVENT, ());
             }),
             generation: Arc::new(AtomicU64::new(0)),

@@ -5,14 +5,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::Duration;
+use lesson_vault_lib::face_inference::{
+    EnrolmentInferenceResult, FaceInferenceError, FakeFaceInferencePort, InferredFace,
+    PhotoInferenceResult, UnreadableImageCode, COREML_FACE_MODEL_ID,
+};
 use lesson_vault_lib::session::{VaultReply, VaultRequest, VaultSession};
 use lesson_vault_lib::sync_server::discovery::NoopDiscoveryAdapter;
 use lesson_vault_lib::sync_server::network::DetectedHosts;
 use lesson_vault_lib::sync_server::SyncServerManager;
 use lesson_vault_lib::tauri_cmd::{
     get_local_sync_status_for_session, list_paired_devices_for_session,
-    regenerate_sync_pairing_code_for_session, revoke_paired_device_for_session,
-    set_local_sync_enabled_for_session, sync_server_for_reply,
+    regenerate_sync_pairing_code_for_session, resolve_face_enrolment_preview_for_session,
+    revoke_paired_device_for_session, set_local_sync_enabled_for_session, sync_server_for_reply,
 };
 use lesson_vault_lib::vault::config::VaultConfigStore;
 use lesson_vault_lib::vault::trash::{FakeTrashAdapter, TrashAdapter};
@@ -115,6 +119,38 @@ enum HarnessCommand {
     ApplyExternalVaultWrite {
         lesson_title: String,
     },
+    #[serde(rename_all = "camelCase")]
+    SetFakeEnrolmentFaces {
+        source_path: String,
+        #[serde(default)]
+        image_width: u32,
+        #[serde(default)]
+        image_height: u32,
+        faces: Vec<InferredFace>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetFakePhotoFaces {
+        photo_id: String,
+        #[serde(default)]
+        image_width: u32,
+        #[serde(default)]
+        image_height: u32,
+        faces: Vec<InferredFace>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetFakePhotoUnreadable {
+        photo_id: String,
+        code: UnreadableImageCode,
+        message: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    RevokeStudentFaceConsentExternally {
+        student_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetFaceEnrolmentPreviewDataUrl {
+        reference_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -155,6 +191,11 @@ enum HarnessReply {
     SetSyncHostsOverride { data: () },
     PairTestDevice { data: PairedDeviceInfo },
     ApplyExternalVaultWrite { data: ExternalWriteInfo },
+    SetFakeEnrolmentFaces { data: () },
+    SetFakePhotoFaces { data: () },
+    SetFakePhotoUnreadable { data: () },
+    RevokeStudentFaceConsentExternally { data: () },
+    GetFaceEnrolmentPreviewDataUrl { data: Option<String> },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -196,6 +237,7 @@ struct BridgeState {
     fixtures_dir: PathBuf,
     exports_dir: PathBuf,
     trash: Arc<FakeTrashAdapter>,
+    face_inference: Arc<FakeFaceInferencePort>,
     session: VaultSession,
     sync_server: SyncServerManager,
 }
@@ -217,11 +259,13 @@ impl BridgeState {
         }
 
         let trash = Arc::new(FakeTrashAdapter::new());
+        let face_inference = Arc::new(FakeFaceInferencePort::new());
         let session = VaultSession::new(
             config_dir.clone(),
             exports_dir.clone(),
             Arc::clone(&trash) as Arc<dyn TrashAdapter>,
         )
+        .with_face_inference(Arc::clone(&face_inference) as Arc<dyn lesson_vault_lib::face_inference::FaceInferencePort>)
         .with_export_date_override(export_date);
         let sync_server = SyncServerManager::with_options(
             config_dir.clone(),
@@ -239,6 +283,7 @@ impl BridgeState {
             fixtures_dir,
             exports_dir,
             trash,
+            face_inference,
             session,
             sync_server,
         })
@@ -553,6 +598,79 @@ fn execute_harness(state: &mut BridgeState, cmd: HarnessCommand) -> Result<Harne
                     data_version_after,
                 },
             })
+        }
+        HarnessCommand::SetFakeEnrolmentFaces {
+            source_path,
+            image_width,
+            image_height,
+            faces,
+        } => {
+            let p = PathBuf::from(&source_path);
+            let canonical = fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+            let result = Ok(EnrolmentInferenceResult {
+                model_id: COREML_FACE_MODEL_ID.to_string(),
+                image_width: if image_width == 0 { 800 } else { image_width },
+                image_height: if image_height == 0 { 800 } else { image_height },
+                faces,
+            });
+            state.face_inference.set_enrolment_result(p, result.clone());
+            state.face_inference.set_enrolment_result(canonical, result);
+            Ok(HarnessReply::SetFakeEnrolmentFaces { data: () })
+        }
+        HarnessCommand::SetFakePhotoFaces {
+            photo_id,
+            image_width,
+            image_height,
+            faces,
+        } => {
+            let photo_path = state
+                .session
+                .resolve_classroom_photo_path(&photo_id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("Classroom photo file not found for id '{photo_id}'"))?;
+            state.face_inference.set_photo_result(
+                photo_path,
+                Ok(PhotoInferenceResult {
+                    model_id: COREML_FACE_MODEL_ID.to_string(),
+                    image_width: if image_width == 0 { 1000 } else { image_width },
+                    image_height: if image_height == 0 { 800 } else { image_height },
+                    faces,
+                }),
+            );
+            Ok(HarnessReply::SetFakePhotoFaces { data: () })
+        }
+        HarnessCommand::SetFakePhotoUnreadable {
+            photo_id,
+            code,
+            message,
+        } => {
+            let photo_path = state
+                .session
+                .resolve_classroom_photo_path(&photo_id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("Classroom photo file not found for id '{photo_id}'"))?;
+            state.face_inference.set_photo_result(
+                photo_path,
+                Err(FaceInferenceError::UnreadableImage { code, message }),
+            );
+            Ok(HarnessReply::SetFakePhotoUnreadable { data: () })
+        }
+        HarnessCommand::RevokeStudentFaceConsentExternally { student_id } => {
+            let root = state
+                .session
+                .active_vault_root()
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "No active Vault is currently open".to_string())?;
+            let mut external =
+                Vault::open(&root).map_err(|e| format!("Failed to open external Vault: {e}"))?;
+            external
+                .set_student_face_consent(&student_id, false)
+                .map_err(|e| format!("Failed to revoke student consent externally: {e}"))?;
+            Ok(HarnessReply::RevokeStudentFaceConsentExternally { data: () })
+        }
+        HarnessCommand::GetFaceEnrolmentPreviewDataUrl { reference_id } => {
+            let data = resolve_face_enrolment_preview_for_session(&state.session, &reference_id)?;
+            Ok(HarnessReply::GetFaceEnrolmentPreviewDataUrl { data })
         }
     }
 }

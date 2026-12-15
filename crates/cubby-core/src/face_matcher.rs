@@ -775,6 +775,7 @@ pub struct EnrolmentFaceCandidate {
 
 /// Specific quality gate failed by an enrolment face candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum EnrolmentRejectionReason {
     NotFrontal,
