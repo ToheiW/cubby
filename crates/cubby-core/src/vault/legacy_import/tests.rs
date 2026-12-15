@@ -1484,7 +1484,11 @@ fn atomic_rollback_reverts_sqlite_and_unlinks_copied_media_on_failure() {
 #[test]
 fn detects_duplicate_photo_sha256_in_same_activity_and_flags_name_collisions() {
     let dir = TempDir::new().expect("temp dir");
-    let mut vault = Vault::create(&dir.path().join("Vault")).expect("create vault");
+    let mut vault = Vault::create(&dir.path().join("Vault"))
+        .expect("create vault")
+        .with_trash_adapter(std::sync::Arc::new(
+            crate::vault::trash::FakeTrashAdapter::new(),
+        ));
     let (fn_db, fn_conn) = create_wal_fieldnotes_fixture(dir.path());
     // Add a second FieldNotes student sharing the same short_name 'Mia' to trigger a collision!
     fn_conn

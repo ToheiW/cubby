@@ -1,5 +1,4 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -24,8 +23,20 @@ afterEach(async () => {
   }
 });
 
-function sha256File(filePath: string): string {
-  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+function snapshotBytes(filePath: string): Uint8Array {
+  return new Uint8Array(fs.readFileSync(filePath));
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -49,22 +60,19 @@ async function createWalLegacyFixtures(baseDir: string): Promise<WalFixtureHandl
   fs.writeFileSync(path.join(pvEnrolDir, 'mia_enrol.jpg'), 'mia-enrol-bytes');
   fs.writeFileSync(path.join(pvInboxDir, 'inbox_drop.jpg'), 'inbox-drop-bytes');
 
-  const photoHashes: string[] = [];
   for (let i = 1; i <= 22; i += 1) {
     const payload = `photo-bytes-${String(i).padStart(2, '0')}`;
     fs.writeFileSync(path.join(pvPhotosDir, `img_${String(i).padStart(2, '0')}.jpg`), payload);
-    photoHashes.push(crypto.createHash('sha256').update(payload).digest('hex'));
   }
 
   const fieldnotesDbPath = path.join(fnDir, 'fieldnotes.db');
   const photoVaultDbPath = path.join(pvDir, 'vault.db');
 
   const pythonScript = `
-import json, sqlite3, sys
+import hashlib, sqlite3, sys
 
 fn_path = sys.argv[1]
 pv_path = sys.argv[2]
-photo_hashes = json.loads(sys.argv[3])
 
 fn_conn = sqlite3.connect(fn_path)
 fn_conn.execute("PRAGMA journal_mode = WAL")
@@ -127,8 +135,10 @@ INSERT INTO activities (id, semester_id, name, description, date, category_id, p
 INSERT INTO roster (activity_id, student_id, photo_count) VALUES (1, 1, 3), (1, 2, 1);
 """)
 
-for idx, sha in enumerate(photo_hashes, start=1):
+for idx in range(1, 23):
     fname = f"img_{idx:02d}.jpg"
+    payload = f"photo-bytes-{idx:02d}".encode("utf-8")
+    sha = hashlib.sha256(payload).hexdigest()
     pv_conn.execute(
         "INSERT INTO photos (id, activity_id, file_path, original_filename, content_hash, captured_at, created_at, updated_at) VALUES (?, 1, ?, ?, ?, '2026-09-10T09:10:00Z', '2026-09-10T09:10:00Z', '2026-09-10T09:10:00Z')",
         (idx, f"assets/photos/{fname}", fname, sha),
@@ -166,14 +176,15 @@ pv_conn.close()
 
   const proc: ChildProcessWithoutNullStreams = spawn(
     'python3',
-    ['-c', pythonScript, fieldnotesDbPath, photoVaultDbPath, JSON.stringify(photoHashes)],
+    ['-c', pythonScript, fieldnotesDbPath, photoVaultDbPath],
     { stdio: ['pipe', 'pipe', 'pipe'] }
   );
 
   await new Promise<void>((resolve, reject) => {
     const rl = readline.createInterface({ input: proc.stdout });
     const stderr: string[] = [];
-    proc.stderr.on('data', (chunk: Buffer) => stderr.push(chunk.toString('utf8')));
+    proc.stderr.setEncoding('utf8');
+    proc.stderr.on('data', (chunk: string) => stderr.push(chunk));
     rl.on('line', (line) => {
       if (line.trim() === 'READY') {
         rl.close();
@@ -218,10 +229,10 @@ describe('Desktop Legacy Migration Wizard UI (real Rust WAL-safe importer)', () 
     const pvWalPath = `${path.join(fixtures.photoVaultDir, 'vault.db')}-wal`;
     expect(fs.statSync(fnWalPath).size).toBeGreaterThan(0);
     expect(fs.statSync(pvWalPath).size).toBeGreaterThan(0);
-    const fnBeforeSha = sha256File(fixtures.fieldnotesDbPath);
-    const fnWalBeforeSha = sha256File(fnWalPath);
-    const pvBeforeSha = sha256File(path.join(fixtures.photoVaultDir, 'vault.db'));
-    const pvWalBeforeSha = sha256File(pvWalPath);
+    const fnBeforeBytes = snapshotBytes(fixtures.fieldnotesDbPath);
+    const fnWalBeforeBytes = snapshotBytes(fnWalPath);
+    const pvBeforeBytes = snapshotBytes(path.join(fixtures.photoVaultDir, 'vault.db'));
+    const pvWalBeforeBytes = snapshotBytes(pvWalPath);
 
     // Navigate to Classroom -> empty ClassroomSetupCard has subtle legacy import action
     const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
@@ -277,10 +288,12 @@ describe('Desktop Legacy Migration Wizard UI (real Rust WAL-safe importer)', () 
     );
 
     // Live WAL source files remained byte-for-byte untouched
-    expect(sha256File(fixtures.fieldnotesDbPath)).toBe(fnBeforeSha);
-    expect(sha256File(fnWalPath)).toBe(fnWalBeforeSha);
-    expect(sha256File(path.join(fixtures.photoVaultDir, 'vault.db'))).toBe(pvBeforeSha);
-    expect(sha256File(pvWalPath)).toBe(pvWalBeforeSha);
+    expect(bytesEqual(snapshotBytes(fixtures.fieldnotesDbPath), fnBeforeBytes)).toBe(true);
+    expect(bytesEqual(snapshotBytes(fnWalPath), fnWalBeforeBytes)).toBe(true);
+    expect(bytesEqual(snapshotBytes(path.join(fixtures.photoVaultDir, 'vault.db')), pvBeforeBytes)).toBe(
+      true
+    );
+    expect(bytesEqual(snapshotBytes(pvWalPath), pvWalBeforeBytes)).toBe(true);
 
     // Open Classroom -> lands straight in K2 Bears with imported observations & students
     await user.click(within(wizard).getByTestId('legacy-import-open-classroom-button'));
@@ -291,7 +304,9 @@ describe('Desktop Legacy Migration Wizard UI (real Rust WAL-safe importer)', () 
 
     // Verify raw ONNX secret never entered vault.db
     const vaultDbBytes = fs.readFileSync(path.join(ctx.vaultInfo!.path, 'vault.db'));
-    expect(vaultDbBytes.includes(Buffer.from('RAW_ONNX_128D_SECRET'))).toBe(false);
+    expect(new TextDecoder('latin1').decode(vaultDbBytes).includes('RAW_ONNX_128D_SECRET')).toBe(
+      false
+    );
   });
 
   it('opens from Settings → Classroom using native pickers, supports manual Student Match Review pairing & consent-off demotion, and skips already-imported records on re-run via Manage Class', async () => {
@@ -457,10 +472,10 @@ describe('Desktop Legacy Migration Wizard UI (real Rust WAL-safe importer)', () 
     const miaTargetSelect = within(miaRow).getByLabelText(/Cubby target for Mia Chen/i);
     await user.selectOptions(miaTargetSelect, '__create_new__');
     await waitFor(() => {
-      expect(within(table).getByLabelText(/Cubby target for Mia Chen/i)).toHaveValue(
-        '__create_new__'
-      );
-      expect(table).toHaveTextContent(/New/);
+      const select = within(table).getByLabelText(/Cubby target for Mia Chen/i);
+      expect(select).toBeEnabled();
+      expect(select).toHaveValue('__create_new__');
+      expect(within(table).queryByTestId(`student-match-row-${existingMia.id}`)).toBeNull();
     });
 
     await user.selectOptions(
