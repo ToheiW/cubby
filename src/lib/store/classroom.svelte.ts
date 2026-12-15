@@ -6,6 +6,7 @@ import type {
   Class,
   ClassroomTab,
   CollationGroup,
+  CommitEnrolmentFaceReferenceResult,
   CoverageRadarFilter,
   CoverageRadarWindow,
   CreateClassInput,
@@ -16,6 +17,8 @@ import type {
   CreateReportSectionInput,
   CreateStudentInput,
   CreateUnsortedNoteInput,
+  EnrolmentImageInspection,
+  ForgetFaceDataResult,
   LearningDomain,
   ManageClassTab,
   MonthlyReport,
@@ -28,6 +31,7 @@ import type {
   StartReportCycleInput,
   StartReportCycleResult,
   Student,
+  StudentFaceReferenceCount,
   StudentInspectorDetail,
   StudentPeekDetail,
   StudentSuggestedReportStart,
@@ -89,6 +93,7 @@ export class ClassroomStore {
   preferredClassId = $state<string | null>(null);
   students = $state<Student[]>([]);
   studentWindowCounts = $state<StudentWindowCount[]>([]);
+  studentFaceReferenceCounts = $state<StudentFaceReferenceCount[]>([]);
   learningDomains = $state<LearningDomain[]>([]);
   reportSections = $state<ReportSection[]>([]);
   unsortedNotesCount = $state<number>(0);
@@ -193,6 +198,14 @@ export class ClassroomStore {
     return map;
   });
 
+  faceRefCountByStudentId = $derived.by(() => {
+    const map = new Map<string, number>();
+    for (const entry of this.studentFaceReferenceCounts) {
+      map.set(entry.studentId, entry.referenceCount);
+    }
+    return map;
+  });
+
   domainById = $derived.by(() => {
     const map = new Map<string, LearningDomain>();
     for (const domain of this.learningDomains) {
@@ -284,6 +297,9 @@ export class ClassroomStore {
       getVaultGeneration: this.deps.getVaultGeneration,
       getActiveClassId: () => this.activeClass?.id ?? null,
       notifyToast: (message) => this.showCaptureToast(message),
+      onFaceReferencesChanged: () => {
+        void this.loadWorkspace();
+      },
     });
   }
 
@@ -442,6 +458,13 @@ export class ClassroomStore {
     }
 
     try {
+      if (options?.external) {
+        await this.deps.vault.mutate({ op: 'reconcileFaceCache' }).catch(() => {});
+        if (generation !== this.deps.getVaultGeneration() || seq !== this.loadSeq) {
+          return;
+        }
+      }
+
       const workspace = await this.deps.vault.query({
         op: 'getClassroomWorkspace',
         input: {
@@ -466,6 +489,11 @@ export class ClassroomStore {
       this.studentWindowCounts = reconcileListByKey(
         this.studentWindowCounts,
         workspace.studentWindowCounts,
+        (c) => c.studentId
+      );
+      this.studentFaceReferenceCounts = reconcileListByKey(
+        this.studentFaceReferenceCounts,
+        workspace.studentFaceReferenceCounts,
         (c) => c.studentId
       );
       this.learningDomains = reconcileListByKey(
@@ -1113,6 +1141,98 @@ export class ClassroomStore {
       return true;
     });
     return result === true;
+  }
+
+  // ── On-Device Face Matching Enrolment & Biometric Privacy ──
+
+  async setStudentFaceConsent(studentId: string, faceConsent: boolean): Promise<Student | null> {
+    return this.runMutation(async () => {
+      const updated = await this.deps.vault.mutate({
+        op: 'setStudentFaceConsent',
+        studentId,
+        faceConsent,
+      });
+      this.showCaptureToast(
+        faceConsent
+          ? `On-device face matching enabled for ${updated.shortName}.`
+          : `Face matching disabled and biometric data forgotten for ${updated.shortName}.`
+      );
+      return updated;
+    });
+  }
+
+  async pickAndInspectEnrolmentPhoto(): Promise<{
+    inspection: EnrolmentImageInspection;
+    previewUrl: string;
+  } | null> {
+    const sourcePath = await this.deps.shell.pickImageFile({
+      title: 'Choose Student Enrolment Portrait',
+    });
+    if (!sourcePath) {
+      return null;
+    }
+    this.errorMessage = null;
+    const inspection = await this.deps.vault.query({
+      op: 'inspectEnrolmentImage',
+      sourcePath,
+    });
+    let previewUrl = '';
+    try {
+      previewUrl = await this.deps.shell.getLocalImagePreviewDataUrl(sourcePath);
+    } catch {
+      previewUrl = '';
+    }
+    return { inspection, previewUrl };
+  }
+
+  async commitEnrolmentFaceReference(
+    studentId: string,
+    sourcePath: string,
+    faceIndex: number | null
+  ): Promise<CommitEnrolmentFaceReferenceResult | null> {
+    return this.runMutation(async () => {
+      const committed = await this.deps.vault.mutate({
+        op: 'addEnrolmentFaceReference',
+        input: {
+          studentId,
+          sourcePath,
+          faceIndex,
+        },
+      });
+      this.showCaptureToast('Added enrolment portrait to Reference Gallery.');
+      return committed;
+    });
+  }
+
+  async deleteFaceReference(referenceId: string): Promise<boolean> {
+    const result = await this.runMutation(async () => {
+      await this.deps.vault.mutate({
+        op: 'deleteFaceReference',
+        referenceId,
+      });
+      this.showCaptureToast('Removed Reference Gallery photo.');
+      return true;
+    });
+    return result === true;
+  }
+
+  async forgetStudentFaceData(studentId: string): Promise<ForgetFaceDataResult | null> {
+    return this.runMutation(async () => {
+      const result = await this.deps.vault.mutate({
+        op: 'forgetStudentFaceData',
+        studentId,
+      });
+      this.showCaptureToast('Forgot face data and permanently unlinked enrolment files.');
+      return result;
+    });
+  }
+
+  async loadFaceEnrolmentPreviewDataUrl(referenceId: string): Promise<string | null> {
+    try {
+      return await this.deps.shell.getFaceEnrolmentPreviewDataUrl(referenceId);
+    } catch {
+      return null;
+    }
   }
 
   async createLearningDomain(input: CreateLearningDomainInput): Promise<LearningDomain | null> {

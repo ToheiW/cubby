@@ -41,6 +41,30 @@ export interface ExternalWriteInfo {
   dataVersionAfter: number | null;
 }
 
+export interface FakeInferredFace {
+  faceBox: { x: number; y: number; w: number; h: number };
+  pixelWidth: number;
+  pixelHeight: number;
+  score: number;
+  sharpness: number;
+  frontal: boolean;
+  landmarks: [
+    [number, number],
+    [number, number],
+    [number, number],
+    [number, number],
+    [number, number],
+  ];
+  embedding: number[];
+}
+
+export type FakeUnreadableImageCode =
+  | 'file_not_found'
+  | 'unsupported_format'
+  | 'corrupt_image'
+  | 'empty_image'
+  | 'decode_failed';
+
 type SyncBridgeCommand =
   | { op: 'getLocalSyncStatus' }
   | { op: 'setLocalSyncEnabled'; enabled: boolean }
@@ -70,7 +94,29 @@ type HarnessCommand =
   | { op: 'writeCorruptVault'; path: string; mode?: CorruptVaultMode }
   | { op: 'setSyncHostsOverride'; primaryHost: string; fallbackHosts: string[] }
   | { op: 'pairTestDevice'; deviceId: string; deviceName: string; markSynced?: boolean }
-  | { op: 'applyExternalVaultWrite'; lessonTitle: string };
+  | { op: 'applyExternalVaultWrite'; lessonTitle: string }
+  | {
+      op: 'setFakeEnrolmentFaces';
+      sourcePath: string;
+      imageWidth?: number;
+      imageHeight?: number;
+      faces: FakeInferredFace[];
+    }
+  | {
+      op: 'setFakePhotoFaces';
+      photoId: string;
+      imageWidth?: number;
+      imageHeight?: number;
+      faces: FakeInferredFace[];
+    }
+  | {
+      op: 'setFakePhotoUnreadable';
+      photoId: string;
+      code: FakeUnreadableImageCode;
+      message: string;
+    }
+  | { op: 'revokeStudentFaceConsentExternally'; studentId: string }
+  | { op: 'getFaceEnrolmentPreviewDataUrl'; referenceId: string };
 
 interface HarnessReplyMap {
   resetSession: BridgeSessionPaths;
@@ -83,6 +129,11 @@ interface HarnessReplyMap {
   setSyncHostsOverride: null;
   pairTestDevice: PairedDeviceInfo;
   applyExternalVaultWrite: ExternalWriteInfo;
+  setFakeEnrolmentFaces: null;
+  setFakePhotoFaces: null;
+  setFakePhotoUnreadable: null;
+  revokeStudentFaceConsentExternally: null;
+  getFaceEnrolmentPreviewDataUrl: string | null;
 }
 
 type HarnessReply = {
@@ -237,6 +288,63 @@ export class StdioVaultClient implements VaultClient {
     return this.sendHarness<'applyExternalVaultWrite'>({
       op: 'applyExternalVaultWrite',
       lessonTitle,
+    });
+  }
+
+  async setFakeEnrolmentFaces(options: {
+    sourcePath: string;
+    imageWidth?: number;
+    imageHeight?: number;
+    faces: FakeInferredFace[];
+  }): Promise<void> {
+    await this.sendHarness<'setFakeEnrolmentFaces'>({
+      op: 'setFakeEnrolmentFaces',
+      sourcePath: options.sourcePath,
+      imageWidth: options.imageWidth ?? 800,
+      imageHeight: options.imageHeight ?? 800,
+      faces: options.faces,
+    });
+  }
+
+  async setFakePhotoFaces(options: {
+    photoId: string;
+    imageWidth?: number;
+    imageHeight?: number;
+    faces: FakeInferredFace[];
+  }): Promise<void> {
+    await this.sendHarness<'setFakePhotoFaces'>({
+      op: 'setFakePhotoFaces',
+      photoId: options.photoId,
+      imageWidth: options.imageWidth ?? 1000,
+      imageHeight: options.imageHeight ?? 800,
+      faces: options.faces,
+    });
+  }
+
+  async setFakePhotoUnreadable(options: {
+    photoId: string;
+    code: FakeUnreadableImageCode;
+    message: string;
+  }): Promise<void> {
+    await this.sendHarness<'setFakePhotoUnreadable'>({
+      op: 'setFakePhotoUnreadable',
+      photoId: options.photoId,
+      code: options.code,
+      message: options.message,
+    });
+  }
+
+  async revokeStudentFaceConsentExternally(studentId: string): Promise<void> {
+    await this.sendHarness<'revokeStudentFaceConsentExternally'>({
+      op: 'revokeStudentFaceConsentExternally',
+      studentId,
+    });
+  }
+
+  async getFaceEnrolmentPreviewDataUrl(referenceId: string): Promise<string | null> {
+    return this.sendHarness<'getFaceEnrolmentPreviewDataUrl'>({
+      op: 'getFaceEnrolmentPreviewDataUrl',
+      referenceId,
     });
   }
 

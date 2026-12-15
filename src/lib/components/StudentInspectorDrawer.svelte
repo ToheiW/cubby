@@ -14,6 +14,7 @@
   import { CLASSROOM_COLORS, parseAliasesInput } from '$lib/types/classroomCatalog';
   import { focusTrap } from '$lib/utils/focusTrap';
   import StudentAvatar from './StudentAvatar.svelte';
+  import StudentFaceEnrolmentCard from './StudentFaceEnrolmentCard.svelte';
 
   interface Props {
     student: Student;
@@ -403,6 +404,12 @@
         </div>
       </div>
     </form>
+
+    <!-- On-Device Face Matching & Reference Gallery -->
+    <StudentFaceEnrolmentCard
+      {student}
+      faceReferences={detail?.faceReferences ?? []}
+    />
 
     <!-- Observation history -->
     <section class="border-t border-slate-100 pt-5">

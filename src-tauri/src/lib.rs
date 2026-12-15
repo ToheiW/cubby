@@ -1,3 +1,5 @@
+pub use cubby_core::face_analysis;
+pub use cubby_core::face_inference;
 pub use cubby_core::mcp;
 pub mod quicklook;
 pub use cubby_core::session;
@@ -7,13 +9,13 @@ pub use cubby_core::vault;
 
 use std::sync::Arc;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 use crate::session::VaultSession;
 use crate::sync_server::SyncServerManager;
 use crate::tauri_cmd::{
     InboxWatcher, MacOsQuickLookThumbnailer, PendingDockDrops, PrintService, ThumbnailCache,
-    VaultDbWatcher,
+    VaultDbWatcher, FACE_ANALYSIS_UPDATED_EVENT,
 };
 use crate::vault::trash::SystemTrashAdapter;
 
@@ -44,16 +46,24 @@ pub fn run() {
                 .allow_directory(&thumbnail_cache_dir, true)
                 .map_err(|e| format!("Failed to scope asset protocol for thumbnails: {e}"))?;
 
-            app.manage(PrintService::for_macos(config_dir.clone(), app_cache_dir));
-            app.manage(SyncServerManager::for_macos(
+            let face_cache_path = app_cache_dir.join("face_cache.db");
+            let session = VaultSession::new(
                 config_dir.clone(),
-                Arc::new(SystemTrashAdapter),
-            ));
-            app.manage(VaultSession::new(
-                config_dir,
                 export_dir,
                 Arc::new(SystemTrashAdapter),
+            )
+            .with_face_cache_path(face_cache_path);
+            let app_handle_for_face = app.handle().clone();
+            session.set_face_progress_callback(Some(Arc::new(move |activity_id| {
+                let _ = app_handle_for_face.emit(FACE_ANALYSIS_UPDATED_EVENT, activity_id);
+            })));
+
+            app.manage(PrintService::for_macos(config_dir.clone(), app_cache_dir));
+            app.manage(SyncServerManager::for_macos(
+                config_dir,
+                Arc::new(SystemTrashAdapter),
             ));
+            app.manage(session);
             app.manage(ThumbnailCache::new(
                 thumbnail_cache_dir,
                 Arc::new(MacOsQuickLookThumbnailer),

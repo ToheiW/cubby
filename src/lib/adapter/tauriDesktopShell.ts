@@ -59,6 +59,9 @@ export interface TauriDesktopShellDeps {
     anchor: ShareAnchorRect
   ) => Promise<Result<ShareOutcome, string>>;
   copyClassroomPhotosToClipboard?: (photoIds: string[]) => Promise<Result<ShareOutcome, string>>;
+  getFaceEnrolmentPreviewDataUrl?: (referenceId: string) => Promise<Result<string | null, string>>;
+  getLocalImagePreviewDataUrl?: (sourcePath: string) => Promise<Result<string, string>>;
+  listenFaceAnalysisUpdated?: (handler: (activityId: string) => void) => Promise<() => void>;
   revealItemInDir?: (filePath: string) => Promise<void>;
   openInboxFolderInFinder?: () => Promise<Result<null, string>>;
   openInboxFileInDefaultApp?: (relativePath: string) => Promise<Result<null, string>>;
@@ -114,6 +117,16 @@ export function createTauriDesktopShellAdapter(
   const shareGroupCmd = deps.shareAssetGroup ?? commands.shareAssetGroup;
   const copyClassroomPhotosCmd =
     deps.copyClassroomPhotosToClipboard ?? commands.copyClassroomPhotosToClipboard;
+  const getFaceEnrolmentPreviewCmd =
+    deps.getFaceEnrolmentPreviewDataUrl ?? commands.getFaceEnrolmentPreviewDataUrl;
+  const getLocalImagePreviewCmd =
+    deps.getLocalImagePreviewDataUrl ?? commands.getLocalImagePreviewDataUrl;
+  const listenFaceAnalysisUpdated =
+    deps.listenFaceAnalysisUpdated ??
+    ((handler: (activityId: string) => void) =>
+      tauriListen<string>('face-analysis-updated', (event) => {
+        handler(event.payload);
+      }));
   const revealPath = deps.revealItemInDir ?? tauriRevealItemInDir;
   const openInboxFolder = deps.openInboxFolderInFinder ?? commands.openInboxFolderInFinder;
   const openInboxFile = deps.openInboxFileInDefaultApp ?? commands.openInboxFileInDefaultApp;
@@ -307,6 +320,18 @@ export function createTauriDesktopShellAdapter(
 
     async copyClassroomPhotosToClipboard(photoIds: string[]): Promise<ShareOutcome> {
       return unwrapSpectaResult(await copyClassroomPhotosCmd(photoIds));
+    },
+
+    async getFaceEnrolmentPreviewDataUrl(referenceId: string): Promise<string | null> {
+      return unwrapSpectaResult(await getFaceEnrolmentPreviewCmd(referenceId));
+    },
+
+    async getLocalImagePreviewDataUrl(sourcePath: string): Promise<string> {
+      return unwrapSpectaResult(await getLocalImagePreviewCmd(sourcePath));
+    },
+
+    async onFaceAnalysisUpdated(handler: (activityId: string) => void): Promise<() => void> {
+      return listenFaceAnalysisUpdated(handler);
     },
 
     async revealPathInFinder(filePath: string): Promise<void> {

@@ -1578,7 +1578,9 @@ fn review_regressions_purge_shared_face_removed_roster_model_consistency_and_lif
 
     let dir = tempfile::tempdir().expect("tempdir");
     let vault_root = dir.path().join("vault");
-    let mut vault = Vault::create(&vault_root).expect("create vault");
+    let mut vault = Vault::create(&vault_root)
+        .expect("create vault")
+        .with_trash_adapter(Arc::new(crate::vault::trash::FakeTrashAdapter::new()));
     let cache_path = dir.path().join("face_cache_regressions.db");
     let cache_arc = Arc::new(Mutex::new(
         FaceCache::open_for_vault(&cache_path, &vault).expect("open face cache"),
