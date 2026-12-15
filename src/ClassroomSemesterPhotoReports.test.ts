@@ -377,7 +377,7 @@ describe('Classroom → Reports → Semester Photo Studio & Export (real Rust st
     await user.click(await screen.findByTestId(`semester-report-student-open-${leo.id}`));
 
     await screen.findByTestId('semester-photo-report-picker');
-    const trigger = screen.getByTestId('semester-report-student-stepper-trigger');
+    const trigger = await screen.findByTestId('semester-report-student-stepper-trigger');
     expect(trigger).toHaveTextContent('Leo Park');
     expect(trigger).toHaveTextContent('(1 of 2)');
 
