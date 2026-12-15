@@ -8,26 +8,27 @@ use crate::vault::{
     ActivityRosterEntry, AddFaceDismissalInput, AddFaceRejectionInput, AddTimetableSlotItemInput,
     AddTimetableUnscheduledItemInput, AddToInboxInput, Asset, AssetGroup,
     BulkUpdateAssetMetadataInput, BundleExportResult, CalendarEvent, CalendarRangeFilter,
-    CalendarTodo, Class, ClassReportCycles, ClassroomWorkspace, ClassroomWorkspaceInput,
-    CollationGroup, CommandPaletteSearchInput, CommandPaletteSearchResult,
-    CopyPhotosIntoFolderInput, CopyPhotosIntoFolderResult, CreateAssetGroupInput,
-    CreateCalendarEventInput, CreateCalendarTodoInput, CreateClassInput,
+    CalendarTodo, Class, ClassReportCycles, ClassroomStorageSummary, ClassroomWorkspace,
+    ClassroomWorkspaceInput, ClearLocalFaceCacheResult, CollationGroup, CommandPaletteSearchInput,
+    CommandPaletteSearchResult, CopyPhotosIntoFolderInput, CopyPhotosIntoFolderResult,
+    CreateAssetGroupInput, CreateCalendarEventInput, CreateCalendarTodoInput, CreateClassInput,
     CreateClassWithStudentsInput, CreateClassWithStudentsResult, CreateCollationGroupInput,
     CreateLearningDomainInput, CreateLessonFromAssetsInput, CreateLessonInput,
     CreateMonthlyReportInput, CreateObservationInput, CreatePhotoActivityInput,
     CreatePrintProfileInput, CreateReportSectionInput, CreateSemesterInput, CreateStudentInput,
     CreateTextAssetInput, CreateThemeInput, CreateUnsortedNoteInput, DeleteCalendarEventInput,
     DeleteClassroomPhotoResult, DeletePhotoActivityResult, DeselectPhotoForReportResult,
-    DetectedLegacySources, ExportSemesterPhotoReportsInput, ExportSemesterPhotoReportsResult,
-    FaceCachePurgeResult, FaceDismissal, FaceRejection, FileInboxItemsInput, FileInboxItemsResult,
-    ForgetFaceDataResult, HideTimetableWeekRowInput, ImportAssetsResult,
-    ImportClassroomPhotosResult, ImportFileAssetsInput, InboxIntakeResult, LearningDomain,
-    LegacyImportInput, LegacyImportPreview, LegacyImportResult, LessonDetail, LessonSummary,
-    ListAssetsInput, ListCalendarTodosFilter, ListLessonsInput, ListObservationsFilter,
-    MarkWeekAssetsPrintedInput, MonthlyReport, MonthlyReportDetail, MoveClassroomPhotoResult,
-    MoveTimetableItemInput, Observation, OpenClassCoverageRadar, OpenCoverageRadarInput,
-    PhotoActivitiesOverview, PhotoActivitiesOverviewInput, PhotoActivity, PhotoActivityDetail,
-    PhotoTag, PrintProfile, PropItem, QuickCaptureAnalysis, QuickCaptureAnalyzeInput,
+    DetectedLegacySources, ExportSemesterArchiveResult, ExportSemesterPhotoReportsInput,
+    ExportSemesterPhotoReportsResult, FaceCachePurgeResult, FaceDismissal, FaceRejection,
+    FileInboxItemsInput, FileInboxItemsResult, ForgetFaceDataResult, HideTimetableWeekRowInput,
+    ImportAssetsResult, ImportClassroomPhotosResult, ImportFileAssetsInput, InboxIntakeResult,
+    LearningDomain, LegacyImportInput, LegacyImportPreview, LegacyImportResult, LessonDetail,
+    LessonSummary, ListAssetsInput, ListCalendarTodosFilter, ListLessonsInput,
+    ListObservationsFilter, MarkWeekAssetsPrintedInput, MonthlyReport, MonthlyReportDetail,
+    MoveClassroomPhotoResult, MoveTimetableItemInput, Observation, OpenClassCoverageRadar,
+    OpenCoverageRadarInput, PhotoActivitiesOverview, PhotoActivitiesOverviewInput, PhotoActivity,
+    PhotoActivityDetail, PhotoTag, PrintProfile, PropItem, PruneSemesterPhotosResult,
+    PruneSemesterPreview, PruneSemesterScope, QuickCaptureAnalysis, QuickCaptureAnalyzeInput,
     ReorderCalendarTodosInput, ReorderTimetableWeekRowsInput, ReportSection, ResolvePrintBatchInput,
     ResolvedVaultPrintBatch, RestoreTimetableWeekRowInput, SaveScheduleTemplateInput,
     ScheduleTemplate, SelectPhotoForReportInput, SelectPhotoForReportOutcome, Semester,
@@ -268,6 +269,11 @@ pub enum VaultQuery {
     InspectEnrolmentImage {
         source_path: String,
     },
+    GetClassroomStorageSummary,
+    #[serde(rename_all = "camelCase")]
+    GetPruneSemesterPreview {
+        semester_id: String,
+    },
     DetectDefaultLegacySources,
     #[serde(rename_all = "camelCase")]
     PreviewLegacyImport {
@@ -394,6 +400,14 @@ pub enum VaultQueryReply {
     #[serde(rename_all = "camelCase")]
     InspectEnrolmentImage {
         data: EnrolmentImageInspection,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetClassroomStorageSummary {
+        data: ClassroomStorageSummary,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetPruneSemesterPreview {
+        data: PruneSemesterPreview,
     },
     #[serde(rename_all = "camelCase")]
     DetectDefaultLegacySources {
@@ -1080,6 +1094,19 @@ pub enum VaultMutation {
         input: AddFaceDismissalInput,
     },
     ReconcileFaceCache,
+    // Classroom — Storage Accounting, Archive Export, Prune & Face Cache Clearing (3)
+    #[serde(rename_all = "camelCase")]
+    ExportSemesterArchive {
+        semester_id: String,
+        destination_dir: String,
+        include_semester_reports: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    PruneSemesterPhotos {
+        semester_id: String,
+        scope: PruneSemesterScope,
+    },
+    ClearLocalFaceCache,
     #[serde(rename_all = "camelCase")]
     ExecuteLegacyImport {
         input: LegacyImportInput,
@@ -1716,6 +1743,19 @@ pub enum VaultMutationReply {
     #[serde(rename_all = "camelCase")]
     ReconcileFaceCache {
         data: FaceCachePurgeResult,
+    },
+    // Classroom — Storage Accounting, Archive Export, Prune & Face Cache Clearing (3)
+    #[serde(rename_all = "camelCase")]
+    ExportSemesterArchive {
+        data: ExportSemesterArchiveResult,
+    },
+    #[serde(rename_all = "camelCase")]
+    PruneSemesterPhotos {
+        data: PruneSemesterPhotosResult,
+    },
+    #[serde(rename_all = "camelCase")]
+    ClearLocalFaceCache {
+        data: ClearLocalFaceCacheResult,
     },
     #[serde(rename_all = "camelCase")]
     ExecuteLegacyImport {

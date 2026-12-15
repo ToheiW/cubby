@@ -137,6 +137,10 @@ export class ClassroomPhotosStore {
     });
   });
 
+  hasAvailablePhotos = $derived(
+    (this.activeActivityDetail?.photos ?? []).some((p) => p.fileState === 'available')
+  );
+
   lightboxPhoto = $derived.by(() => {
     if (!this.lightboxPhotoId) {
       return null;
@@ -990,6 +994,9 @@ export class ClassroomPhotosStore {
   // ── Ephemeral "Pick for Parents" Single-Album Mode ──
 
   toggleParentPickMode(): void {
+    if (!this.parentPickMode && !this.hasAvailablePhotos) {
+      return;
+    }
     this.parentPickMode = !this.parentPickMode;
     this.lastParentExportResult = null;
     if (!this.parentPickMode) {
@@ -998,6 +1005,10 @@ export class ClassroomPhotosStore {
   }
 
   toggleParentPhotoPick(photoId: string): void {
+    const photo = this.activeActivityDetail?.photos.find((p) => p.id === photoId);
+    if (photo && photo.fileState !== 'available') {
+      return;
+    }
     if (this.parentSelectedPhotoIds.includes(photoId)) {
       this.parentSelectedPhotoIds = this.parentSelectedPhotoIds.filter((id) => id !== photoId);
     } else {
@@ -1165,6 +1176,7 @@ export class ClassroomPhotosStore {
       const status = state.evaluation.jobProgress.job?.status;
       if (
         options.autoStart &&
+        this.hasAvailablePhotos &&
         state.eligibleForAnalysis &&
         state.evaluation.jobProgress.pendingPhotos > 0 &&
         status !== 'paused' &&

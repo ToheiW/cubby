@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    Archive,
     Check,
     ChevronLeft,
     ChevronRight,
@@ -44,7 +45,9 @@
     photoIndex >= 0 && photoIndex < photosList.length - 1 ? photosList[photoIndex + 1] : null
   );
 
-  const imgUrl = $derived(photosStore.resolveMediaUrl(photo.relativePath));
+  const isPruned = $derived(photo.fileState === 'pruned');
+  const isAvailable = $derived(photo.fileState === 'available');
+  const imgUrl = $derived(isAvailable ? photosStore.resolveMediaUrl(photo.relativePath) : '');
   const photoTags = $derived(photosStore.tagsByPhotoId.get(photo.id) ?? []);
   const taggedStudentIds = $derived(new Set(photoTags.map((t) => t.studentId)));
   const reportSelectedStudentIds = $derived(
@@ -76,8 +79,12 @@
       .filter((s): s is NonNullable<typeof s> => Boolean(s));
   });
 
-  const photoSuggestions = $derived(photosStore.suggestionsByPhotoId.get(photo.id) ?? []);
-  const photoReviews = $derived(photosStore.reviewByPhotoId.get(photo.id) ?? []);
+  const photoSuggestions = $derived(
+    isAvailable ? (photosStore.suggestionsByPhotoId.get(photo.id) ?? []) : []
+  );
+  const photoReviews = $derived(
+    isAvailable ? (photosStore.reviewByPhotoId.get(photo.id) ?? []) : []
+  );
   const faceBoundTags = $derived(photoTags.filter((t) => t.faceBox !== null));
   const tagByStudentId = $derived.by(() => {
     const map = new Map<string, (typeof photoTags)[number]>();
@@ -164,7 +171,21 @@
         </button>
       {/if}
 
-      {#if imgUrl}
+      {#if isPruned}
+        <div
+          data-testid="lightbox-pruned-placeholder"
+          class="flex max-w-sm flex-col items-center gap-2 rounded-2xl border border-slate-700/60 bg-slate-900/90 px-6 py-8 text-center text-slate-200"
+        >
+          <Archive class="h-8 w-8 text-slate-400" aria-hidden="true" />
+          <span class="rounded-full bg-slate-800 px-2.5 py-0.5 text-xs font-semibold text-slate-200">
+            Archived externally
+          </span>
+          <p class="text-xs text-slate-400">
+            {photo.originalFilename} was exported and pruned from this Vault. Confirmed Photo Tags,
+            Activity Roster counts, and Semester Report selections are preserved.
+          </p>
+        </div>
+      {:else if imgUrl}
         <div
           data-testid="lightbox-image-stage"
           class="relative inline-flex max-h-full max-w-full items-center justify-center"
@@ -509,9 +530,10 @@
           <button
             type="button"
             data-testid="lightbox-set-cover-button"
-            disabled={photosStore.isMutating}
+            disabled={photosStore.isMutating || !isAvailable}
+            title={!isAvailable ? 'Unavailable because photo is archived externally' : undefined}
             onclick={() => void photosStore.setCoverFromPhoto(detail.activity.id, photo.id)}
-            class="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
+            class="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Image class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
             <span>Set as Activity Cover</span>

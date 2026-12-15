@@ -1,7 +1,7 @@
 <script module lang="ts">
   import { getContext } from 'svelte';
 
-  export type SettingsTab = 'printProfiles' | 'printers' | 'iphoneSync' | 'classroom';
+  export type SettingsTab = 'printProfiles' | 'printers' | 'iphoneSync' | 'classroom' | 'classroomStorage';
 
   export interface SettingsTabGuard {
     /**
@@ -29,12 +29,13 @@
 </script>
 
 <script lang="ts">
-  import { AlertTriangle, GraduationCap, Printer, SlidersHorizontal, Smartphone, X } from 'lucide-svelte';
+  import { AlertTriangle, GraduationCap, HardDrive, Printer, SlidersHorizontal, Smartphone, X } from 'lucide-svelte';
   import { setContext, tick, untrack } from 'svelte';
   import type { PrintProfileDraftSeed } from '$lib/context/shellModals';
   import type { LocalSyncStatus } from '$lib/types';
   import { focusTrap } from '$lib/utils/focusTrap';
   import ClassroomSettings from './ClassroomSettings.svelte';
+  import ClassroomStoragePanel from './ClassroomStoragePanel.svelte';
   import IphoneSyncSettings from './IphoneSyncSettings.svelte';
   import PrintProfilesSettings from './PrintProfilesSettings.svelte';
   import PrintersSettings from './PrintersSettings.svelte';
@@ -50,12 +51,13 @@
 
   type PendingNavigation = { type: 'close' } | { type: 'tab'; tab: SettingsTab };
 
-  const TAB_ORDER: SettingsTab[] = ['printProfiles', 'printers', 'iphoneSync', 'classroom'];
+  const TAB_ORDER: SettingsTab[] = ['printProfiles', 'printers', 'iphoneSync', 'classroom', 'classroomStorage'];
   const TAB_LABELS: Record<SettingsTab, string> = {
     printProfiles: 'Print Profiles',
     printers: 'Printers',
     iphoneSync: 'iPhone Sync',
     classroom: 'Classroom',
+    classroomStorage: 'Classroom Storage',
   };
 
   let {
@@ -76,6 +78,7 @@
   let printersTabEl = $state<HTMLButtonElement | null>(null);
   let iphoneSyncTabEl = $state<HTMLButtonElement | null>(null);
   let classroomTabEl = $state<HTMLButtonElement | null>(null);
+  let classroomStorageTabEl = $state<HTMLButtonElement | null>(null);
   let keepEditingBtnEl = $state<HTMLButtonElement | null>(null);
 
   function registerGuard(guard: SettingsTabGuard): () => void {
@@ -134,8 +137,10 @@
           printersTabEl?.focus();
         } else if (nextTab === 'iphoneSync') {
           iphoneSyncTabEl?.focus();
-        } else {
+        } else if (nextTab === 'classroom') {
           classroomTabEl?.focus();
+        } else {
+          classroomStorageTabEl?.focus();
         }
       });
     }
@@ -313,6 +318,24 @@
           <GraduationCap class="h-3.5 w-3.5" />
           <span>Classroom</span>
         </button>
+        <button
+          bind:this={classroomStorageTabEl}
+          id="settings-tab-classroomStorage"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'classroomStorage'}
+          aria-controls="settings-panel-classroomStorage"
+          tabindex={activeTab === 'classroomStorage' ? 0 : -1}
+          data-autofocus={activeTab === 'classroomStorage' ? '' : undefined}
+          onclick={() => requestTabSwitch('classroomStorage')}
+          class="inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-slate-900 {activeTab ===
+          'classroomStorage'
+            ? 'border-slate-900 text-slate-900'
+            : 'border-transparent text-slate-500 hover:text-slate-800'}"
+        >
+          <HardDrive class="h-3.5 w-3.5" />
+          <span>Classroom Storage</span>
+        </button>
       </div>
     </div>
 
@@ -367,6 +390,8 @@
         <IphoneSyncSettings onStatusChange={onSyncStatusChange} />
       {:else if activeTab === 'classroom'}
         <ClassroomSettings />
+      {:else if activeTab === 'classroomStorage'}
+        <ClassroomStoragePanel />
       {/if}
     </div>
   </div>

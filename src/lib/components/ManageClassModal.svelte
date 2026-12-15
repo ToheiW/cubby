@@ -793,10 +793,25 @@
       {:else if activeTab === 'semesters'}
         <!-- Semesters (Vault-level) -->
         <div data-testid="manage-semesters-panel" class="space-y-5">
-          <p class="text-xs text-slate-600">
-            <strong>Semesters</strong> organize Photo Activities and Semester Photo Reports across
-            your Vault. Cubby quietly selects the active Semester matching today’s date.
-          </p>
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <p class="flex-1 text-xs text-slate-600">
+              <strong>Semesters</strong> organize Photo Activities and Semester Photo Reports across
+              your Vault. Cubby quietly selects the active Semester matching today’s date.
+            </p>
+            {#if shellModals}
+              <button
+                type="button"
+                data-testid="manage-storage-link"
+                onclick={() => {
+                  onClose();
+                  shellModals.openSettings('classroomStorage');
+                }}
+                class="shrink-0 text-xs font-semibold text-emerald-700 hover:text-emerald-900 hover:underline"
+              >
+                Manage Storage…
+              </button>
+            {/if}
+          </div>
 
           {#if classroom.photos.semesters.length > 0}
             <ul
@@ -900,7 +915,7 @@
                           onclick={() => void handleToggleArchiveSemester(sem.id, !sem.archived)}
                           class="rounded-md px-2 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
                         >
-                          {sem.archived ? 'Restore' : 'Archive'}
+                          {sem.archived ? 'Unarchive' : 'Archive'}
                         </button>
                         <button
                           type="button"

@@ -46,7 +46,7 @@ export interface ShellModals {
   openEditTheme(theme: Theme): void;
   openNewTextAsset(context: NewTextAssetContext): void;
   openSettings(
-    initialTab?: 'printProfiles' | 'printers' | 'iphoneSync' | 'classroom',
+    initialTab?: 'printProfiles' | 'printers' | 'iphoneSync' | 'classroom' | 'classroomStorage',
     options?: OpenSettingsOptions
   ): void;
   openPrintBatch(input: ResolvePrintBatchInput): void;

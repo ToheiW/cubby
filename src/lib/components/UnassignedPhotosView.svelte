@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowLeft, Check, FolderInput, Plus, Trash2, Upload } from 'lucide-svelte';
+  import { Archive, ArrowLeft, Check, FolderInput, Plus, Trash2, Upload } from 'lucide-svelte';
   import { useClassroomStore } from '$lib/context/appContext';
   import type { PhotoActivity } from '$lib/types';
   import { focusTrap } from '$lib/utils/focusTrap';
@@ -186,7 +186,8 @@
     <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
       {#each photos.unassignedPhotos as photo (photo.id)}
         {@const checked = selectedSet.has(photo.id)}
-        {@const imgUrl = photos.resolveMediaUrl(photo.relativePath)}
+        {@const isPruned = photo.fileState === 'pruned'}
+        {@const imgUrl = photo.fileState === 'available' ? photos.resolveMediaUrl(photo.relativePath) : ''}
         <button
           type="button"
           data-testid="unassigned-photo-card-{photo.id}"
@@ -197,7 +198,14 @@
             : 'border-slate-200 hover:border-slate-300'}"
         >
           <div class="relative aspect-square w-full overflow-hidden bg-slate-100">
-            {#if imgUrl}
+            {#if isPruned}
+              <div class="flex h-full flex-col items-center justify-center gap-1 bg-slate-100/90 px-2 text-center text-slate-500">
+                <Archive class="h-4 w-4 text-slate-400" aria-hidden="true" />
+                <span class="rounded-full bg-slate-200/80 px-1.5 py-0.5 text-[9px] font-semibold text-slate-600">
+                  Archived externally
+                </span>
+              </div>
+            {:else if imgUrl}
               <img
                 src={imgUrl}
                 alt={photo.originalFilename}
