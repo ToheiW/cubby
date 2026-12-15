@@ -370,7 +370,13 @@ int32_t lv_image_downscale_jpeg(
             return LV_QL_STATUS_UNAVAILABLE;
         }
 
-        CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)fileURL, NULL);
+        NSDictionary *sourceOpts = @{
+            (NSString *)kCGImageSourceShouldCache: @NO,
+        };
+        CGImageSourceRef source = CGImageSourceCreateWithURL(
+            (__bridge CFURLRef)fileURL,
+            (__bridge CFDictionaryRef)sourceOpts
+        );
         if (source == NULL) {
             return LV_QL_STATUS_UNAVAILABLE;
         }
@@ -378,6 +384,7 @@ int32_t lv_image_downscale_jpeg(
         NSDictionary *thumbOpts = @{
             (NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
             (NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
+            (NSString *)kCGImageSourceShouldCacheImmediately: @YES,
             (NSString *)kCGImageSourceThumbnailMaxPixelSize: @(max_pixel_size),
         };
         CGImageRef cgImage = CGImageSourceCreateThumbnailAtIndex(
@@ -389,6 +396,48 @@ int32_t lv_image_downscale_jpeg(
 
         if (cgImage == NULL) {
             return LV_QL_STATUS_UNAVAILABLE;
+        }
+
+        // JPEG does not support alpha; composite transparent images onto white so PNGs/WebPs
+        // never render with black backgrounds or trigger ImageIO alpha warnings.
+        CGImageRef encodeImage = cgImage;
+        CGImageRef flattenedImage = NULL;
+        CGImageAlphaInfo alphaInfo = CGImageGetAlphaInfo(cgImage);
+        BOOL hasAlpha = (alphaInfo != kCGImageAlphaNone &&
+                         alphaInfo != kCGImageAlphaNoneSkipLast &&
+                         alphaInfo != kCGImageAlphaNoneSkipFirst);
+        if (hasAlpha) {
+            size_t width = CGImageGetWidth(cgImage);
+            size_t height = CGImageGetHeight(cgImage);
+            if (width > 0 && height > 0) {
+                CGColorSpaceRef colorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+                if (colorSpace == NULL) {
+                    colorSpace = CGColorSpaceCreateDeviceRGB();
+                }
+                if (colorSpace != NULL) {
+                    CGContextRef ctx = CGBitmapContextCreate(
+                        NULL,
+                        width,
+                        height,
+                        8,
+                        0,
+                        colorSpace,
+                        (CGBitmapInfo)(kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big)
+                    );
+                    CGColorSpaceRelease(colorSpace);
+                    if (ctx != NULL) {
+                        CGRect rect = CGRectMake(0, 0, (CGFloat)width, (CGFloat)height);
+                        CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
+                        CGContextFillRect(ctx, rect);
+                        CGContextDrawImage(ctx, rect, cgImage);
+                        flattenedImage = CGBitmapContextCreateImage(ctx);
+                        CGContextRelease(ctx);
+                        if (flattenedImage != NULL) {
+                            encodeImage = flattenedImage;
+                        }
+                    }
+                }
+            }
         }
 
         int32_t status = LV_QL_STATUS_ERROR;
@@ -404,7 +453,7 @@ int32_t lv_image_downscale_jpeg(
                 NSDictionary *encOpts = @{
                     (NSString *)kCGImageDestinationLossyCompressionQuality: @(0.85),
                 };
-                CGImageDestinationAddImage(dest, cgImage, (__bridge CFDictionaryRef)encOpts);
+                CGImageDestinationAddImage(dest, encodeImage, (__bridge CFDictionaryRef)encOpts);
                 if (CGImageDestinationFinalize(dest)) {
                     CFIndex dataLen = CFDataGetLength(jpegData);
                     if (dataLen > 0) {
@@ -420,6 +469,9 @@ int32_t lv_image_downscale_jpeg(
                 CFRelease(dest);
             }
             CFRelease(jpegData);
+        }
+        if (flattenedImage != NULL) {
+            CGImageRelease(flattenedImage);
         }
         CGImageRelease(cgImage);
         return status;

@@ -22,12 +22,14 @@
   } from 'lucide-svelte';
   import {
     useAssetInspector,
+    useImageThumbnailCache,
     useOfficeThumbnailCache,
     usePdfRenderer,
     useLessonEditor,
     useVaultStore,
   } from '$lib/context/appContext';
   import { tryUseShellModals } from '$lib/context/shellModals';
+  import { createImageAssetThumbnailLoader } from '$lib/images/imageThumbnailLoader.svelte';
   import { createOfficeThumbnailLoader } from '$lib/office/officeThumbnailLoader.svelte';
   import { shouldTriggerInspectorQuickLookSpace } from '$lib/office/quickLookGuards';
   import type { Asset } from '$lib/types';
@@ -61,6 +63,7 @@
   const lessonEditor = useLessonEditor();
   const pdfRenderer = usePdfRenderer();
   const officeThumbnails = useOfficeThumbnailCache();
+  const imageThumbnails = useImageThumbnailCache();
   const shellModals = tryUseShellModals();
   const officePreview = createOfficeThumbnailLoader(officeThumbnails, 'inspector', () => asset);
 
@@ -110,6 +113,12 @@
   const assetIsMissing = $derived(asset.isMissing);
   const assetUrl = $derived(
     asset.isMissing || !asset.relativePath ? '' : vaultStore.resolveAssetUrl(asset.relativePath)
+  );
+  const imagePreview = createImageAssetThumbnailLoader(
+    imageThumbnails,
+    'inspector',
+    () => asset,
+    () => assetUrl
   );
 
   // Reset transient drawer UI state when switching inspected Assets
@@ -539,11 +548,17 @@
                 </div>
               </div>
             {:else if asset.kind === 'image'}
-              <img
-                src={assetUrl}
-                alt={displayName}
-                class="max-h-72 max-w-full rounded-xl bg-white object-contain shadow-xs ring-1 ring-slate-200/80"
-              />
+              {#if imagePreview.url}
+                <img
+                  src={imagePreview.url}
+                  alt={displayName}
+                  decoding="async"
+                  onerror={() => imagePreview.markImageError()}
+                  class="max-h-72 max-w-full rounded-xl bg-white object-contain shadow-xs ring-1 ring-slate-200/80"
+                />
+              {:else}
+                <div class="h-52 w-full rounded-xl bg-slate-100"></div>
+              {/if}
             {:else if asset.kind === 'pdf'}
               <div class="flex w-full flex-col items-center gap-3">
                 {#if pdfError}

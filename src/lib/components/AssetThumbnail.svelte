@@ -7,7 +7,12 @@
     FileText,
     StickyNote,
   } from 'lucide-svelte';
-  import { useOfficeThumbnailCache, usePdfRenderer } from '$lib/context/appContext';
+  import {
+    useImageThumbnailCache,
+    useOfficeThumbnailCache,
+    usePdfRenderer,
+  } from '$lib/context/appContext';
+  import { createImageAssetThumbnailLoader } from '$lib/images/imageThumbnailLoader.svelte';
   import { createOfficeThumbnailLoader } from '$lib/office/officeThumbnailLoader.svelte';
   import { isPdfRenderAbortedError } from '$lib/pdf/pdfRenderer';
   import type { Asset } from '$lib/types';
@@ -26,6 +31,7 @@
 
   const pdfRenderer = usePdfRenderer();
   const officeThumbnails = useOfficeThumbnailCache();
+  const imageThumbnails = useImageThumbnailCache();
 
   let containerEl = $state<HTMLDivElement | null>(null);
   let isNearViewport = $state(false);
@@ -46,6 +52,13 @@
     officeThumbnails,
     'thumbnail',
     () => asset,
+    () => isNearViewport
+  );
+  const imageThumb = createImageAssetThumbnailLoader(
+    imageThumbnails,
+    'thumbnail',
+    () => asset,
+    () => assetUrl,
     () => isNearViewport
   );
 
@@ -153,16 +166,24 @@
     >
       <AlertTriangle class={variant === 'cover' ? 'h-6 w-6' : 'h-5 w-5'} />
     </div>
-  {:else if assetKind === 'image' && assetUrl && !imageError}
+  {:else if assetKind === 'image' && imageThumb.url && !imageError}
     <img
-      src={assetUrl}
+      src={imageThumb.url}
       alt={asset.title || asset.filename || 'Image Asset'}
-      loading="lazy"
+      loading={imageThumb.isThumbnail ? undefined : 'lazy'}
       decoding="async"
       draggable="false"
-      onerror={() => (imageError = true)}
+      onerror={() => {
+        if (imageThumb.isThumbnail) {
+          imageThumb.markImageError();
+        } else {
+          imageError = true;
+        }
+      }}
       class="h-full w-full object-cover"
     />
+  {:else if assetKind === 'image' && imageThumb.isPending}
+    <div class="h-full w-full bg-slate-100"></div>
   {:else if assetKind === 'pdf' && pdfDataUrl && !pdfError}
     <img
       src={pdfDataUrl}

@@ -386,4 +386,137 @@ describe('Classroom Photo Activities, Semesters, Unassigned Filing & Pick for Pa
     ctx.shell.emitVaultChanged();
     expect(await screen.findByText('Synced From iPhone')).toBeInTheDocument();
   });
+
+  it('uses the first available activity photo as cover photo when no explicit cover is chosen, and falls back again when cleared', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { vaultName: 'PhotoCoverFallbackUiVault' });
+
+    const cls = await ctx.bridge.mutate({
+      op: 'createClass',
+      input: { name: 'K2 Bears', academicYear: '2026-27', coverageRadarTarget: 3 },
+    });
+    const sem = await ctx.bridge.mutate({
+      op: 'createSemester',
+      input: { name: '2026–27 Fall', startDate: '2026-09-01', endDate: '2027-01-31' },
+    });
+    const act = await ctx.bridge.mutate({
+      op: 'createPhotoActivity',
+      input: {
+        classId: cls.id,
+        semesterId: sem.id,
+        name: 'Fruit Tasting',
+        activityDate: '2026-12-08',
+        category: 'ib',
+      },
+    });
+
+    const firstPhotoPath = await ctx.createFixtureFile('fruit/first.jpg', {
+      content: 'first-fruit-photo',
+    });
+    const secondPhotoPath = await ctx.createFixtureFile('fruit/second.jpg', {
+      content: 'second-fruit-photo',
+    });
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /classroom/i }));
+    const header = await screen.findByTestId('classroom-header');
+    await user.click(await within(header).findByRole('tab', { name: /photo activities/i }));
+
+    // Before any photos exist, the card shows no cover image.
+    const emptyCard = await screen.findByTestId(`photo-activity-card-${act.id}`);
+    expect(within(emptyCard).queryByRole('img')).not.toBeInTheDocument();
+
+    // Open activity and import two photos (first imported sorts first).
+    await user.click(emptyCard);
+    await screen.findByTestId('photo-activity-workspace');
+
+    ctx.shell.queueImageFilesResponse([firstPhotoPath]);
+    await user.click(screen.getByTestId('import-activity-photos-button'));
+    await waitFor(() => {
+      expect(within(screen.getByTestId('activity-photo-grid')).getAllByRole('img')).toHaveLength(1);
+    });
+
+    ctx.shell.queueImageFilesResponse([secondPhotoPath]);
+    await user.click(screen.getByTestId('import-activity-photos-button'));
+    await waitFor(() => {
+      expect(within(screen.getByTestId('activity-photo-grid')).getAllByRole('img')).toHaveLength(2);
+    });
+
+    const detail = await ctx.bridge.query({
+      op: 'getPhotoActivityDetail',
+      activityId: act.id,
+    });
+    expect(detail.photos).toHaveLength(2);
+    const firstPhoto = detail.photos[0];
+    const secondPhoto = detail.photos[1];
+
+    // Edit Activity modal previews the first photo as fallback without showing Clear.
+    await user.click(screen.getByTestId('edit-activity-button'));
+    const editModal = await screen.findByTestId('photo-activity-form-modal');
+    const modalPreview = within(editModal).getByRole('img', { name: /fruit tasting cover/i });
+    expect(decodeURIComponent(modalPreview.getAttribute('src') ?? '')).toContain(
+      firstPhoto.relativePath
+    );
+    expect(within(editModal).getByRole('button', { name: /choose cover/i })).toBeInTheDocument();
+    expect(within(editModal).queryByRole('button', { name: /^clear$/i })).not.toBeInTheDocument();
+    await user.click(within(editModal).getByRole('button', { name: /cancel/i }));
+
+    // Returning to Photo Activities grid shows the first photo as the card cover.
+    await user.click(screen.getByTestId('back-to-activities-button'));
+    const cardWithFallback = await screen.findByTestId(`photo-activity-card-${act.id}`);
+    const fallbackImg = within(cardWithFallback).getByRole('img', { name: /fruit tasting cover/i });
+    expect(decodeURIComponent(fallbackImg.getAttribute('src') ?? '')).toContain(
+      firstPhoto.relativePath
+    );
+
+    // Explicitly setting the second photo as cover overrides the fallback on the card.
+    await user.click(cardWithFallback);
+    await screen.findByTestId('photo-activity-workspace');
+    await user.click(
+      within(screen.getByTestId(`activity-photo-card-${secondPhoto.id}`)).getByRole('button')
+    );
+    const lightbox = await screen.findByTestId('classroom-photo-lightbox');
+    await user.click(within(lightbox).getByTestId('lightbox-set-cover-button'));
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByTestId('classroom-photo-lightbox')).not.toBeInTheDocument();
+    });
+
+    await user.click(screen.getByTestId('back-to-activities-button'));
+    const cardWithExplicit = await screen.findByTestId(`photo-activity-card-${act.id}`);
+    const explicitImg = within(cardWithExplicit).getByRole('img', { name: /fruit tasting cover/i });
+    expect(decodeURIComponent(explicitImg.getAttribute('src') ?? '')).toContain(
+      'classroom_photos/covers/'
+    );
+
+    // Clearing the explicit cover in Edit Activity returns to the first photo fallback.
+    await user.click(cardWithExplicit);
+    await screen.findByTestId('photo-activity-workspace');
+    await user.click(screen.getByTestId('edit-activity-button'));
+    const editModalWithCover = await screen.findByTestId('photo-activity-form-modal');
+    expect(
+      within(editModalWithCover).getByRole('button', { name: /replace cover/i })
+    ).toBeInTheDocument();
+    await user.click(within(editModalWithCover).getByRole('button', { name: /^clear$/i }));
+
+    await waitFor(() => {
+      expect(
+        within(editModalWithCover).queryByRole('button', { name: /^clear$/i })
+      ).not.toBeInTheDocument();
+      const revertedPreview = within(editModalWithCover).getByRole('img', {
+        name: /fruit tasting cover/i,
+      });
+      expect(decodeURIComponent(revertedPreview.getAttribute('src') ?? '')).toContain(
+        firstPhoto.relativePath
+      );
+    });
+    await user.click(within(editModalWithCover).getByRole('button', { name: /cancel/i }));
+
+    await user.click(screen.getByTestId('back-to-activities-button'));
+    const cardAfterClear = await screen.findByTestId(`photo-activity-card-${act.id}`);
+    const revertedImg = within(cardAfterClear).getByRole('img', { name: /fruit tasting cover/i });
+    expect(decodeURIComponent(revertedImg.getAttribute('src') ?? '')).toContain(
+      firstPhoto.relativePath
+    );
+  });
 });

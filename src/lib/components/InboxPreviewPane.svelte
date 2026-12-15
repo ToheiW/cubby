@@ -11,11 +11,13 @@
     FolderOpen,
   } from 'lucide-svelte';
   import {
+    useImageThumbnailCache,
     useOfficeThumbnailCache,
     usePdfRenderer,
     useInboxStore,
     useVaultStore,
   } from '$lib/context/appContext';
+  import { createInboxImageThumbnailLoader } from '$lib/images/imageThumbnailLoader.svelte';
   import { createInboxOfficeThumbnailLoader } from '$lib/office/officeThumbnailLoader.svelte';
   import { shouldTriggerInboxQuickLookSpace } from '$lib/office/quickLookGuards';
   import type { InboxItem } from '$lib/types';
@@ -34,6 +36,7 @@
   const inbox = useInboxStore();
   const pdfRenderer = usePdfRenderer();
   const officeThumbnails = useOfficeThumbnailCache();
+  const imageThumbnails = useImageThumbnailCache();
   const officePreview = createInboxOfficeThumbnailLoader(
     officeThumbnails,
     'inspector',
@@ -51,6 +54,12 @@
 
   const itemKind = $derived(item.kind);
   const fileUrl = $derived(inbox.resolveItemUrl(item.relativePath));
+  const imagePreview = createInboxImageThumbnailLoader(
+    imageThumbnails,
+    'inspector',
+    () => item,
+    () => fileUrl
+  );
   const officeMeta = $derived(
     getOfficeFormatMeta({
       kind: item.kind,
@@ -351,11 +360,17 @@
       </div>
     {:else if item.kind === 'image'}
       <div class="overflow-hidden rounded-xl border border-slate-200 bg-white p-3 shadow-xs">
-        <img
-          src={fileUrl}
-          alt={item.filename}
-          class="max-h-[72vh] max-w-full rounded-lg object-contain"
-        />
+        {#if imagePreview.url}
+          <img
+            src={imagePreview.url}
+            alt={item.filename}
+            decoding="async"
+            onerror={() => imagePreview.markImageError()}
+            class="max-h-[72vh] max-w-full rounded-lg object-contain"
+          />
+        {:else}
+          <div class="h-64 w-64 rounded-lg bg-slate-100"></div>
+        {/if}
       </div>
     {:else if item.kind === 'audio'}
       <div

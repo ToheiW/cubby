@@ -13,6 +13,7 @@
     faceBoxOverlayStyle,
   } from '$lib/types/classroomCatalog';
   import { focusTrap } from '$lib/utils/focusTrap';
+  import CachedPhotoImage from './CachedPhotoImage.svelte';
 
   interface Props {
     student: Student;
@@ -484,12 +485,24 @@
           >
             <div class="relative aspect-square w-full overflow-hidden bg-slate-100">
               {#if thumbUrl}
-                <img
-                  src={thumbUrl}
-                  alt={isEnrolment ? 'Enrolment reference' : 'Accepted photo reference'}
-                  style={faceBoxCropStyle(ref.faceBox)}
-                  class="h-full w-full object-cover"
-                />
+                {#if isEnrolment}
+                  <img
+                    src={thumbUrl}
+                    alt="Enrolment reference"
+                    style={faceBoxCropStyle(ref.faceBox)}
+                    class="h-full w-full object-cover"
+                  />
+                {:else}
+                  <CachedPhotoImage
+                    relativePath={ref.photoRelativePath}
+                    fallbackUrl={thumbUrl}
+                    alt="Accepted photo reference"
+                    bucket="thumbnail"
+                    eager
+                    imgStyle={faceBoxCropStyle(ref.faceBox)}
+                    imgClass="h-full w-full object-cover"
+                  />
+                {/if}
               {:else}
                 <div class="flex h-full items-center justify-center text-[10px] text-slate-400">
                   Ref

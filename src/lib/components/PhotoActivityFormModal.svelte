@@ -6,10 +6,12 @@
   import { ACTIVITY_CATEGORY_OPTIONS } from '$lib/types/classroomCatalog';
   import { focusTrap } from '$lib/utils/focusTrap';
   import { getTodayIsoDate } from '$lib/utils/timetableDate';
+  import CachedPhotoImage from './CachedPhotoImage.svelte';
 
   interface Props {
     mode: 'create' | 'edit';
     activity?: PhotoActivity | null;
+    fallbackCoverRelativePath?: string | null;
     initialRoster?: ActivityRosterEntry[];
     semesterId: string;
     classId: string;
@@ -21,6 +23,7 @@
   let {
     mode,
     activity = null,
+    fallbackCoverRelativePath = null,
     initialRoster = [],
     semesterId,
     classId,
@@ -40,11 +43,20 @@
   );
   let formError = $state<string | null>(null);
 
-  const coverUrl = $derived(
+  const explicitCoverUrl = $derived(
     activity?.coverRelativePath
       ? classroom.photos.resolveMediaUrl(activity.coverRelativePath)
       : ''
   );
+  const fallbackCoverUrl = $derived(
+    !explicitCoverUrl && fallbackCoverRelativePath
+      ? classroom.photos.resolveMediaUrl(fallbackCoverRelativePath)
+      : ''
+  );
+  const coverRelativePath = $derived(
+    explicitCoverUrl ? activity?.coverRelativePath ?? null : fallbackCoverRelativePath
+  );
+  const coverUrl = $derived(explicitCoverUrl || fallbackCoverUrl);
 
   // Include all active students plus any archived student already on the activity roster
   const selectableStudents = $derived.by(() => {
@@ -284,9 +296,9 @@
                   class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                 >
                   <ImagePlus class="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{coverUrl ? 'Replace Cover…' : 'Choose Cover…'}</span>
+                  <span>{explicitCoverUrl ? 'Replace Cover…' : 'Choose Cover…'}</span>
                 </button>
-                {#if coverUrl}
+                {#if explicitCoverUrl}
                   <button
                     type="button"
                     disabled={classroom.photos.isMutating}
@@ -300,14 +312,25 @@
               </div>
             </div>
             {#if coverUrl}
-              <img
-                src={coverUrl}
+              <CachedPhotoImage
+                relativePath={coverRelativePath}
+                fallbackUrl={coverUrl}
                 alt="{activity.name} cover"
-                class="mt-2.5 h-28 w-full rounded-lg object-cover"
+                bucket="inspector"
+                eager
+                containerClass="mt-2.5 h-28 w-full overflow-hidden rounded-lg bg-slate-100"
+                imgClass="h-full w-full object-cover"
               />
+              {#if !explicitCoverUrl}
+                <p class="mt-1.5 text-[11px] text-slate-500">
+                  Using the first photo from this Activity as its cover. Choose a cover or set any
+                  photo inside this Activity to override.
+                </p>
+              {/if}
             {:else}
               <p class="mt-1.5 text-[11px] text-slate-500">
-                No cover set yet. You can also set any photo inside this Activity as its cover.
+                No cover set yet. Once you add photos, the first photo will be used automatically,
+                or you can set any photo inside this Activity as its cover.
               </p>
             {/if}
           </div>

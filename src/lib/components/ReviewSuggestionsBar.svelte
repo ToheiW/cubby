@@ -14,6 +14,7 @@
     faceBoxCropStyle,
     formatMatchConfidencePercent,
   } from '$lib/types/classroomCatalog';
+  import CachedPhotoImage from './CachedPhotoImage.svelte';
 
   const classroom = useClassroomStore();
   const photosStore = classroom.photos;
@@ -109,11 +110,14 @@
               class="relative h-14 w-14 overflow-hidden rounded-xl border border-amber-300 bg-slate-100 shadow-2xs transition hover:ring-2 hover:ring-amber-400"
             >
               {#if currentPhotoUrl}
-                <img
-                  src={currentPhotoUrl}
+                <CachedPhotoImage
+                  relativePath={currentPhoto?.relativePath}
+                  fallbackUrl={currentPhotoUrl}
                   alt={currentPhoto?.originalFilename ?? 'Borderline face crop'}
-                  style={faceBoxCropStyle(currentItem.faceBox)}
-                  class="h-full w-full object-cover"
+                  bucket="inspector"
+                  eager
+                  imgStyle={faceBoxCropStyle(currentItem.faceBox)}
+                  imgClass="h-full w-full object-cover"
                 />
               {:else}
                 <div class="flex h-full items-center justify-center text-[10px] text-slate-400">

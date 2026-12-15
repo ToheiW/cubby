@@ -113,9 +113,10 @@ impl Drop for InFlightGuard<'_> {
 }
 
 pub const DEFAULT_MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
-pub const DEFAULT_MAX_CACHE_ENTRIES: usize = 2000;
+pub const DEFAULT_MAX_CACHE_ENTRIES: usize = 4000;
 pub const DEFAULT_MAX_CONCURRENT_GENERATIONS: usize = 1;
 pub const DEFAULT_MAX_CONCURRENT_PDF_GENERATIONS: usize = 4;
+pub const DEFAULT_MAX_CONCURRENT_IMAGE_GENERATIONS: usize = 6;
 const PRUNE_EVERY_N_WRITES: usize = 32;
 
 struct GenerationLimiter {
@@ -170,6 +171,7 @@ struct ThumbnailCacheInner {
     in_flight: Mutex<HashMap<String, Arc<InFlightSlot>>>,
     limiter: GenerationLimiter,
     pdf_limiter: GenerationLimiter,
+    image_limiter: GenerationLimiter,
     writes_since_prune: AtomicUsize,
     evict_lock: Mutex<()>,
     max_bytes: u64,
@@ -210,6 +212,7 @@ impl ThumbnailCache {
                 in_flight: Mutex::new(HashMap::new()),
                 limiter: GenerationLimiter::new(DEFAULT_MAX_CONCURRENT_GENERATIONS),
                 pdf_limiter: GenerationLimiter::new(DEFAULT_MAX_CONCURRENT_PDF_GENERATIONS),
+                image_limiter: GenerationLimiter::new(DEFAULT_MAX_CONCURRENT_IMAGE_GENERATIONS),
                 writes_since_prune: AtomicUsize::new(0),
                 evict_lock: Mutex::new(()),
                 max_bytes,
@@ -312,6 +315,84 @@ impl ThumbnailCache {
             Err(ThumbnailError::Unavailable(_)) => return Ok(None),
             Err(err) => return Err(err),
         };
+
+        write_file_atomically(&self.inner.cache_dir, target_path, &jpeg_bytes)?;
+        self.maybe_prune_to_limits(target_path);
+        Ok(Some(target_path.to_path_buf()))
+    }
+
+    pub fn get_or_generate_image(
+        &self,
+        cache_id: &str,
+        source_path: &Path,
+        bucket: ThumbnailBucket,
+    ) -> Result<Option<PathBuf>, ThumbnailError> {
+        let (canonical_path, filename) =
+            cache_key_for_file_with_ext(cache_id, source_path, bucket, "jpg")?;
+        let target_path = self.inner.cache_dir.join(&filename);
+
+        if is_valid_cached_file(&target_path) {
+            touch_cached_file(&target_path);
+            return Ok(Some(target_path));
+        }
+
+        let leader_slot = {
+            let mut map = self.inner.in_flight.lock().map_err(|_| {
+                ThumbnailError::GenerationFailed("Thumbnail in-flight lock poisoned".into())
+            })?;
+            if let Some(existing) = map.get(&filename) {
+                let wait_slot = Arc::clone(existing);
+                drop(map);
+                return wait_slot.wait();
+            }
+            let fresh = Arc::new(InFlightSlot::new());
+            map.insert(filename.clone(), Arc::clone(&fresh));
+            fresh
+        };
+        let guard = InFlightGuard {
+            inner: &self.inner,
+            key: filename,
+            slot: leader_slot,
+            completed: false,
+        };
+
+        let result = self.generate_and_store_image(&canonical_path, &target_path, bucket);
+        let shared_outcome = match &result {
+            Ok(opt) => Ok(opt.clone()),
+            Err(err) => Err(err.to_string()),
+        };
+        guard.complete(shared_outcome);
+        result
+    }
+
+    fn generate_and_store_image(
+        &self,
+        canonical_path: &Path,
+        target_path: &Path,
+        bucket: ThumbnailBucket,
+    ) -> Result<Option<PathBuf>, ThumbnailError> {
+        if is_valid_cached_file(target_path) {
+            touch_cached_file(target_path);
+            return Ok(Some(target_path.to_path_buf()));
+        }
+
+        let _permit = self.inner.image_limiter.acquire()?;
+
+        if is_valid_cached_file(target_path) {
+            touch_cached_file(target_path);
+            return Ok(Some(target_path.to_path_buf()));
+        }
+
+        let Some(jpeg_bytes) = self
+            .inner
+            .thumbnailer
+            .downscale_image_jpeg(canonical_path, bucket.max_pixel_size())
+        else {
+            return Ok(None);
+        };
+        if jpeg_bytes.is_empty() {
+            return Ok(None);
+        }
 
         write_file_atomically(&self.inner.cache_dir, target_path, &jpeg_bytes)?;
         self.maybe_prune_to_limits(target_path);
@@ -619,7 +700,7 @@ fn write_file_atomically(
     bytes: &[u8],
 ) -> Result<(), ThumbnailError> {
     fs::create_dir_all(cache_dir)?;
-    let tmp_path = cache_dir.join(format!(".tmp-{}.png", Uuid::new_v4()));
+    let tmp_path = cache_dir.join(format!(".tmp-{}", Uuid::new_v4()));
 
     let write_res = (|| -> io::Result<()> {
         let mut file = fs::File::create(&tmp_path)?;
@@ -669,6 +750,42 @@ pub fn resolve_and_get_inbox_office_thumbnail(
         .map_err(|e| e.to_string())
 }
 
+fn is_supported_raster_thumbnail_path(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    matches!(
+        ext.as_deref(),
+        Some("heic" | "heif" | "jpg" | "jpeg" | "png" | "webp" | "bmp" | "tif" | "tiff")
+    )
+}
+
+pub(crate) fn classroom_photo_cache_id(relative_path: &str) -> String {
+    let segments: Vec<&str> = relative_path.trim().split('/').collect();
+    if segments.len() >= 3 && segments[0] == "classroom_photos" {
+        if segments[1] == "photos" && !segments[2].is_empty() {
+            return format!("photo-{}", segments[2]);
+        }
+        if segments[1] == "covers" && !segments[2].is_empty() {
+            return format!("cover-{}", segments[2]);
+        }
+    }
+    "classroom-photo".to_string()
+}
+
+fn classroom_avatar_cache_id(relative_path: &str) -> String {
+    let segments: Vec<&str> = relative_path.trim().split('/').collect();
+    if segments.len() >= 3
+        && segments[0] == "classroom_photos"
+        && segments[1] == "avatars"
+        && !segments[2].is_empty()
+    {
+        return format!("avatar-{}", segments[2]);
+    }
+    "avatar".to_string()
+}
+
 pub fn resolve_and_get_pdf_thumbnail(
     session: &VaultSession,
     cache: &ThumbnailCache,
@@ -680,6 +797,82 @@ pub fn resolve_and_get_pdf_thumbnail(
         .map_err(|e| e.to_string())?;
     cache
         .get_or_generate_pdf(asset_id, &source_path, bucket)
+        .map_err(|e| e.to_string())
+}
+
+pub fn resolve_and_get_image_asset_thumbnail(
+    session: &VaultSession,
+    cache: &ThumbnailCache,
+    asset_id: &str,
+    bucket: ThumbnailBucket,
+) -> Result<Option<PathBuf>, String> {
+    let source_path = session
+        .resolve_asset_path(asset_id)
+        .map_err(|e| e.to_string())?;
+    if !is_supported_raster_thumbnail_path(&source_path) {
+        return Ok(None);
+    }
+    cache
+        .get_or_generate_image(asset_id, &source_path, bucket)
+        .map_err(|e| e.to_string())
+}
+
+pub fn resolve_and_get_classroom_photo_thumbnail(
+    session: &VaultSession,
+    cache: &ThumbnailCache,
+    relative_path: &str,
+    bucket: ThumbnailBucket,
+) -> Result<Option<PathBuf>, String> {
+    let Some(source_path) = session
+        .resolve_classroom_photo_media_path(relative_path)
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(None);
+    };
+    if !is_supported_raster_thumbnail_path(&source_path) {
+        return Ok(None);
+    }
+    let cache_id = classroom_photo_cache_id(relative_path);
+    cache
+        .get_or_generate_image(&cache_id, &source_path, bucket)
+        .map_err(|e| e.to_string())
+}
+
+pub fn resolve_and_get_classroom_avatar_thumbnail(
+    session: &VaultSession,
+    cache: &ThumbnailCache,
+    relative_path: &str,
+    bucket: ThumbnailBucket,
+) -> Result<Option<PathBuf>, String> {
+    let Some(source_path) = session
+        .resolve_classroom_avatar_path(relative_path)
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(None);
+    };
+    if !is_supported_raster_thumbnail_path(&source_path) {
+        return Ok(None);
+    }
+    let cache_id = classroom_avatar_cache_id(relative_path);
+    cache
+        .get_or_generate_image(&cache_id, &source_path, bucket)
+        .map_err(|e| e.to_string())
+}
+
+pub fn resolve_and_get_inbox_image_thumbnail(
+    session: &VaultSession,
+    cache: &ThumbnailCache,
+    relative_path: &str,
+    bucket: ThumbnailBucket,
+) -> Result<Option<PathBuf>, String> {
+    let source_path = session
+        .resolve_inbox_file_path(relative_path)
+        .map_err(|e| e.to_string())?;
+    if !is_supported_raster_thumbnail_path(&source_path) {
+        return Ok(None);
+    }
+    cache
+        .get_or_generate_image("inbox-img", &source_path, bucket)
         .map_err(|e| e.to_string())
 }
 
@@ -726,6 +919,70 @@ pub async fn get_pdf_thumbnail(
         let session = app.state::<VaultSession>();
         let cache = app.state::<ThumbnailCache>();
         resolve_and_get_pdf_thumbnail(&session, &cache, &asset_id, bucket)
+    })
+    .await?;
+    Ok(path.map(|p| p.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_image_asset_thumbnail(
+    app: AppHandle,
+    asset_id: String,
+    bucket: ThumbnailBucket,
+) -> Result<Option<String>, String> {
+    let path = super::run_vault_blocking(move || {
+        let session = app.state::<VaultSession>();
+        let cache = app.state::<ThumbnailCache>();
+        resolve_and_get_image_asset_thumbnail(&session, &cache, &asset_id, bucket)
+    })
+    .await?;
+    Ok(path.map(|p| p.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_classroom_photo_thumbnail(
+    app: AppHandle,
+    relative_path: String,
+    bucket: ThumbnailBucket,
+) -> Result<Option<String>, String> {
+    let path = super::run_vault_blocking(move || {
+        let session = app.state::<VaultSession>();
+        let cache = app.state::<ThumbnailCache>();
+        resolve_and_get_classroom_photo_thumbnail(&session, &cache, &relative_path, bucket)
+    })
+    .await?;
+    Ok(path.map(|p| p.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_classroom_avatar_thumbnail(
+    app: AppHandle,
+    relative_path: String,
+    bucket: ThumbnailBucket,
+) -> Result<Option<String>, String> {
+    let path = super::run_vault_blocking(move || {
+        let session = app.state::<VaultSession>();
+        let cache = app.state::<ThumbnailCache>();
+        resolve_and_get_classroom_avatar_thumbnail(&session, &cache, &relative_path, bucket)
+    })
+    .await?;
+    Ok(path.map(|p| p.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_inbox_image_thumbnail(
+    app: AppHandle,
+    relative_path: String,
+    bucket: ThumbnailBucket,
+) -> Result<Option<String>, String> {
+    let path = super::run_vault_blocking(move || {
+        let session = app.state::<VaultSession>();
+        let cache = app.state::<ThumbnailCache>();
+        resolve_and_get_inbox_image_thumbnail(&session, &cache, &relative_path, bucket)
     })
     .await?;
     Ok(path.map(|p| p.to_string_lossy().into_owned()))
@@ -828,6 +1085,10 @@ mod tests {
             max_pixel_size: u32,
         ) -> Result<Vec<u8>, ThumbnailError> {
             self.generate_png(path, max_pixel_size)
+        }
+
+        fn downscale_image_jpeg(&self, path: &Path, max_pixel_size: u32) -> Option<Vec<u8>> {
+            self.generate_png(path, max_pixel_size).ok()
         }
     }
 
@@ -1593,5 +1854,256 @@ mod tests {
             "expected valid JPEG header and non-empty body, got {} bytes",
             bytes.len()
         );
+    }
+
+    #[test]
+    fn resolve_image_and_classroom_photo_thumbnails_cache_and_enforce_boundaries() {
+        use crate::vault::{CreateClassInput, CreatePhotoActivityInput, CreateSemesterInput};
+
+        let dir = TempDir::new().expect("temp dir");
+        let session = VaultSession::new(
+            dir.path().join("config"),
+            dir.path().join("exports"),
+            Arc::new(FakeTrashAdapter::new()),
+        );
+        let vault_path = dir.path().join("ImageThumbVault");
+        session
+            .execute(VaultRequest::Session(VaultSessionCmd::CreateVault {
+                path: vault_path.to_string_lossy().into_owned(),
+            }))
+            .expect("create vault");
+
+        // 1. Image Asset (.heic) caches JPEG outside Vault; SVG returns None cleanly
+        let heic_src = dir.path().join("leaf.heic");
+        let svg_src = dir.path().join("diagram.svg");
+        fs::write(&heic_src, b"fake-heic-bytes").expect("write heic");
+        fs::write(&svg_src, b"<svg/>").expect("write svg");
+
+        let imported_assets = match session
+            .execute(VaultRequest::Mutate(VaultMutation::ImportFileAssets {
+                input: ImportFileAssetsInput {
+                    source_paths: vec![
+                        heic_src.to_string_lossy().into_owned(),
+                        svg_src.to_string_lossy().into_owned(),
+                    ],
+                    lesson_id: None,
+                    group_id: None,
+                    theme_ids: vec![],
+                    tag_names: vec![],
+                    move_originals: false,
+                },
+            }))
+            .expect("import assets")
+        {
+            VaultReply::Mutate(VaultMutationReply::ImportFileAssets { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let heic_asset = imported_assets
+            .assets
+            .iter()
+            .find(|a| a.filename.as_deref() == Some("leaf.heic"))
+            .expect("heic asset");
+        let svg_asset = imported_assets
+            .assets
+            .iter()
+            .find(|a| a.filename.as_deref() == Some("diagram.svg"))
+            .expect("svg asset");
+
+        let cache_dir = dir.path().join("AppCache").join("thumbnails");
+        let fake = Arc::new(FakeQuickLookThumbnailer::returning_png());
+        let cache = ThumbnailCache::new(cache_dir.clone(), fake.clone());
+
+        let first = resolve_and_get_image_asset_thumbnail(
+            &session,
+            &cache,
+            &heic_asset.id,
+            ThumbnailBucket::Thumbnail,
+        )
+        .expect("cold miss")
+        .expect("cached path");
+        assert!(first.is_file());
+        assert!(first.starts_with(&cache_dir));
+        assert!(!first.starts_with(&vault_path));
+        assert_eq!(first.extension().and_then(|e| e.to_str()), Some("jpg"));
+        assert_eq!(fake.calls().len(), 1);
+
+        // Warm hit does not re-invoke downscaler
+        let second = resolve_and_get_image_asset_thumbnail(
+            &session,
+            &cache,
+            &heic_asset.id,
+            ThumbnailBucket::Thumbnail,
+        )
+        .expect("warm hit")
+        .expect("cached path");
+        assert_eq!(second, first);
+        assert_eq!(fake.calls().len(), 1);
+
+        // SVG returns None cleanly without calling downscaler
+        assert_eq!(
+            resolve_and_get_image_asset_thumbnail(
+                &session,
+                &cache,
+                &svg_asset.id,
+                ThumbnailBucket::Thumbnail,
+            )
+            .expect("svg ok"),
+            None
+        );
+        assert_eq!(fake.calls().len(), 1);
+
+        // 2. Classroom Photo (.heic) caches under photo-{id} and rejects enrolments/traversal
+        let class = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateClass {
+                input: CreateClassInput {
+                    name: "K2 Bears".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("class")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateClass { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let sem = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateSemester {
+                input: CreateSemesterInput {
+                    name: "2026-27 Fall".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("sem")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateSemester { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let act = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreatePhotoActivity {
+                input: CreatePhotoActivityInput {
+                    class_id: class.id,
+                    semester_id: sem.id,
+                    name: "Garden Walk".to_string(),
+                    activity_date: "2026-10-12".to_string(),
+                    ..Default::default()
+                },
+            }))
+            .expect("act")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreatePhotoActivity { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let imported_photos = match session
+            .execute(VaultRequest::Mutate(VaultMutation::ImportClassroomPhotos {
+                source_paths: vec![heic_src.to_string_lossy().into_owned()],
+                activity_id: Some(act.id.clone()),
+            }))
+            .expect("import photo")
+        {
+            VaultReply::Mutate(VaultMutationReply::ImportClassroomPhotos { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let photo = &imported_photos.imported[0];
+
+        let photo_thumb = resolve_and_get_classroom_photo_thumbnail(
+            &session,
+            &cache,
+            &photo.relative_path,
+            ThumbnailBucket::Thumbnail,
+        )
+        .expect("photo thumb")
+        .expect("cached photo thumb");
+        assert!(photo_thumb.is_file());
+        assert_eq!(photo_thumb.extension().and_then(|e| e.to_str()), Some("jpg"));
+        assert_eq!(fake.calls().len(), 2);
+
+        // Removing by photo cache id deletes the cached thumbnail
+        cache.remove_for_asset(&classroom_photo_cache_id(&photo.relative_path));
+        assert!(!photo_thumb.exists());
+
+        // Enrolments and traversal paths are strictly rejected (ADR-0019)
+        let enrol_dir = vault_path.join("classroom_photos/enrolments/fr-1");
+        fs::create_dir_all(&enrol_dir).expect("mkdir enrol");
+        fs::write(enrol_dir.join("face.heic"), b"biometric").expect("write enrol");
+        assert!(resolve_and_get_classroom_photo_thumbnail(
+            &session,
+            &cache,
+            "classroom_photos/enrolments/fr-1/face.heic",
+            ThumbnailBucket::Thumbnail,
+        )
+        .is_err());
+        assert!(resolve_and_get_classroom_avatar_thumbnail(
+            &session,
+            &cache,
+            "classroom_photos/enrolments/fr-1/face.heic",
+            ThumbnailBucket::Thumbnail,
+        )
+        .is_err());
+        assert!(resolve_and_get_classroom_photo_thumbnail(
+            &session,
+            &cache,
+            "classroom_photos/photos/../enrolments/fr-1/face.heic",
+            ThumbnailBucket::Thumbnail,
+        )
+        .is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_imageio_downscales_real_opaque_and_transparent_images_to_jpeg() {
+        use crate::quicklook::MacOsQuickLookThumbnailer;
+
+        let dir = TempDir::new().expect("temp dir");
+
+        // 1. Valid 24-bit 4x4 BMP (opaque)
+        let mut bmp = Vec::with_capacity(102);
+        bmp.extend_from_slice(b"BM");
+        bmp.extend_from_slice(&102u32.to_le_bytes()); // file size
+        bmp.extend_from_slice(&0u32.to_le_bytes()); // reserved
+        bmp.extend_from_slice(&54u32.to_le_bytes()); // pixel offset
+        bmp.extend_from_slice(&40u32.to_le_bytes()); // DIB header size
+        bmp.extend_from_slice(&4i32.to_le_bytes()); // width
+        bmp.extend_from_slice(&4i32.to_le_bytes()); // height
+        bmp.extend_from_slice(&1u16.to_le_bytes()); // planes
+        bmp.extend_from_slice(&24u16.to_le_bytes()); // bpp
+        bmp.extend_from_slice(&0u32.to_le_bytes()); // compression
+        bmp.extend_from_slice(&48u32.to_le_bytes()); // image size
+        bmp.extend_from_slice(&2835i32.to_le_bytes()); // x ppm
+        bmp.extend_from_slice(&2835i32.to_le_bytes()); // y ppm
+        bmp.extend_from_slice(&0u32.to_le_bytes()); // colors
+        bmp.extend_from_slice(&0u32.to_le_bytes()); // important
+        bmp.extend_from_slice(&[0x40u8, 0x90u8, 0xE0u8].repeat(16));
+
+        let bmp_path = dir.path().join("sample.bmp");
+        fs::write(&bmp_path, &bmp).expect("write bmp");
+
+        // 2. Valid 1x1 transparent RGBA PNG (tests alpha-flattening onto white for JPEG)
+        let png_bytes: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, // PNG sig
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, // IHDR
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+            0x15, 0xC4, 0x89, // 1x1 RGBA
+            0x00, 0x00, 0x00, 0x0B, 0x49, 0x44, 0x41, 0x54, // IDAT
+            0x78, 0x9C, 0x63, 0x60, 0x00, 0x02, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D,
+            0xB4, // zlib
+            0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82, // IEND
+        ];
+        let png_path = dir.path().join("transparent.png");
+        fs::write(&png_path, png_bytes).expect("write png");
+
+        let cache_dir = dir.path().join("cache");
+        let cache = ThumbnailCache::new(cache_dir, Arc::new(MacOsQuickLookThumbnailer));
+
+        for (id, path) in [("photo-bmp-real", &bmp_path), ("photo-png-real", &png_path)] {
+            let cached_path = cache
+                .get_or_generate_image(id, path, ThumbnailBucket::Thumbnail)
+                .expect("native image downscale")
+                .expect("cached jpeg path");
+            let bytes = fs::read(&cached_path).expect("read cached jpeg");
+            assert!(
+                bytes.len() > 100 && bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+                "expected valid JPEG header and non-empty body for {id}, got {} bytes",
+                bytes.len()
+            );
+        }
     }
 }

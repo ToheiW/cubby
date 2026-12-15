@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { useClassroomStore } from '$lib/context/appContext';
+  import { useClassroomStore, useImageThumbnailCache } from '$lib/context/appContext';
+  import { createClassroomAvatarThumbnailLoader } from '$lib/images/imageThumbnailLoader.svelte';
   import type { Student } from '$lib/types';
   import { getClassroomColorOption, getStudentInitials } from '$lib/types/classroomCatalog';
 
@@ -11,11 +12,20 @@
   let { student, size = 'md' }: Props = $props();
 
   const classroom = useClassroomStore();
+  const imageThumbnails = useImageThumbnailCache();
 
   let imageFailed = $state(false);
   let lastAvatarPath = $state<string | null>(null);
 
   const avatarUrl = $derived(classroom.resolveStudentAvatarUrl(student));
+  const avatarThumb = createClassroomAvatarThumbnailLoader(
+    imageThumbnails,
+    'thumbnail',
+    () =>
+      student.avatarRelativePath && avatarUrl
+        ? { relativePath: student.avatarRelativePath, fallbackUrl: avatarUrl }
+        : null
+  );
   const colorOption = $derived(getClassroomColorOption(student.avatarColor));
   const initials = $derived(getStudentInitials(student.fullName, student.shortName));
 
@@ -36,12 +46,17 @@
   });
 </script>
 
-{#if avatarUrl && !imageFailed}
+{#if avatarThumb.url && !imageFailed}
   <img
-    src={avatarUrl}
+    src={avatarThumb.url}
     alt="{student.fullName} avatar"
+    decoding="async"
     onerror={() => {
-      imageFailed = true;
+      if (avatarThumb.isThumbnail) {
+        avatarThumb.markImageError();
+      } else {
+        imageFailed = true;
+      }
     }}
     class="{sizeClass} shrink-0 rounded-full object-cover ring-1 ring-slate-900/10"
   />

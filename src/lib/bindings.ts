@@ -88,6 +88,38 @@ async getPdfThumbnail(assetId: string, bucket: ThumbnailBucket) : Promise<Result
     else return { status: "error", error: e  as any };
 }
 },
+async getImageAssetThumbnail(assetId: string, bucket: ThumbnailBucket) : Promise<Result<string | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_image_asset_thumbnail", { assetId, bucket }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getClassroomPhotoThumbnail(relativePath: string, bucket: ThumbnailBucket) : Promise<Result<string | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_classroom_photo_thumbnail", { relativePath, bucket }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getClassroomAvatarThumbnail(relativePath: string, bucket: ThumbnailBucket) : Promise<Result<string | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_classroom_avatar_thumbnail", { relativePath, bucket }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getInboxImageThumbnail(relativePath: string, bucket: ThumbnailBucket) : Promise<Result<string | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_inbox_image_thumbnail", { relativePath, bucket }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async openAssetQuickLook(assetId: string, mode: QuickLookMode) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("open_asset_quick_look", { assetId, mode }) };
@@ -714,7 +746,7 @@ export type PhotoActivitiesOverview = { semesters: Semester[]; activeSemester: S
 export type PhotoActivitiesOverviewInput = { classId: string; preferredSemesterId?: string | null; category?: ActivityCategory | null; asOfDate?: string | null }
 export type PhotoActivity = { id: string; classId: string; semesterId: string; name: string; description: string | null; coverRelativePath: string | null; coverSha256: string | null; activityDate: string; category: ActivityCategory | null; createdAt: string; updatedAt: string }
 export type PhotoActivityDetail = { activity: PhotoActivity; roster: ActivityRosterEntry[]; photos: ClassroomPhoto[]; tags: PhotoTag[]; reportSelections: PhotoReportSelection[]; coverage: ActivityCoverageSummary }
-export type PhotoActivitySummary = { activity: PhotoActivity; photoCount: number; rosteredCount: number; photographedCount: number; missingCount: number }
+export type PhotoActivitySummary = { activity: PhotoActivity; fallbackCoverRelativePath: string | null; photoCount: number; rosteredCount: number; photographedCount: number; missingCount: number }
 /**
  * Availability state of a **Classroom Photo**'s backing image file on this device (`ADR-0020`).
  */

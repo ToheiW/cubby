@@ -14,6 +14,7 @@
   import { useClassroomStore } from '$lib/context/appContext';
   import type { PhotoReportStatus, StudentReportPickerActivity } from '$lib/types';
   import { getActivityCategoryOption } from '$lib/types/classroomCatalog';
+  import CachedPhotoImage from './CachedPhotoImage.svelte';
   import StudentAvatar from './StudentAvatar.svelte';
 
   const classroom = useClassroomStore();
@@ -574,11 +575,11 @@
                               </span>
                             </div>
                           {:else if imgUrl}
-                            <img
-                              src={imgUrl}
+                            <CachedPhotoImage
+                              relativePath={entry.photo.relativePath}
+                              fallbackUrl={imgUrl}
                               alt={entry.photo.originalFilename}
-                              loading="lazy"
-                              class="h-full w-full object-cover"
+                              imgClass="h-full w-full object-cover"
                             />
                           {:else}
                             <div class="flex h-full items-center justify-center text-[11px] text-slate-400">

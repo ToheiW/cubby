@@ -45,6 +45,22 @@ export interface TauriDesktopShellDeps {
     assetId: string,
     bucket: ThumbnailBucket
   ) => Promise<Result<string | null, string>>;
+  getImageAssetThumbnail?: (
+    assetId: string,
+    bucket: ThumbnailBucket
+  ) => Promise<Result<string | null, string>>;
+  getClassroomPhotoThumbnail?: (
+    relativePath: string,
+    bucket: ThumbnailBucket
+  ) => Promise<Result<string | null, string>>;
+  getClassroomAvatarThumbnail?: (
+    relativePath: string,
+    bucket: ThumbnailBucket
+  ) => Promise<Result<string | null, string>>;
+  getInboxImageThumbnail?: (
+    relativePath: string,
+    bucket: ThumbnailBucket
+  ) => Promise<Result<string | null, string>>;
   openAssetQuickLook?: (assetId: string, mode: QuickLookMode) => Promise<Result<null, string>>;
   closeAssetQuickLook?: () => Promise<Result<null, string>>;
   openAssetInDefaultApp?: (assetId: string) => Promise<Result<null, string>>;
@@ -108,6 +124,12 @@ export function createTauriDesktopShellAdapter(
   const checkCommandKey = deps.isCommandKeyPressed ?? commands.isCommandKeyPressed;
   const getOfficeThumb = deps.getOfficeThumbnail ?? commands.getOfficeThumbnail;
   const getPdfThumb = deps.getPdfThumbnail ?? commands.getPdfThumbnail;
+  const getImageAssetThumb = deps.getImageAssetThumbnail ?? commands.getImageAssetThumbnail;
+  const getClassroomPhotoThumb =
+    deps.getClassroomPhotoThumbnail ?? commands.getClassroomPhotoThumbnail;
+  const getClassroomAvatarThumb =
+    deps.getClassroomAvatarThumbnail ?? commands.getClassroomAvatarThumbnail;
+  const getInboxImageThumb = deps.getInboxImageThumbnail ?? commands.getInboxImageThumbnail;
   const openQuickLook = deps.openAssetQuickLook ?? commands.openAssetQuickLook;
   const closeQuickLook = deps.closeAssetQuickLook ?? commands.closeAssetQuickLook;
   const openAsset = deps.openAssetInDefaultApp ?? commands.openAssetInDefaultApp;
@@ -301,6 +323,47 @@ export function createTauriDesktopShellAdapter(
 
     async getPdfThumbnailUrl(assetId: string, bucket: ThumbnailBucket): Promise<string | null> {
       const cachedPath = unwrapSpectaResult(await getPdfThumb(assetId, bucket));
+      return cachedPath ? toFileSrc(cachedPath) : null;
+    },
+
+    async getImageAssetThumbnailUrl(
+      assetId: string,
+      bucket: ThumbnailBucket
+    ): Promise<string | null> {
+      const cachedPath = unwrapSpectaResult(await getImageAssetThumb(assetId, bucket));
+      return cachedPath ? toFileSrc(cachedPath) : null;
+    },
+
+    async getClassroomPhotoThumbnailUrl(
+      relativePath: string,
+      bucket: ThumbnailBucket
+    ): Promise<string | null> {
+      if (!isSafeClassroomPhotoMediaPath(relativePath)) {
+        return null;
+      }
+      const cachedPath = unwrapSpectaResult(await getClassroomPhotoThumb(relativePath, bucket));
+      return cachedPath ? toFileSrc(cachedPath) : null;
+    },
+
+    async getClassroomAvatarThumbnailUrl(
+      relativePath: string,
+      bucket: ThumbnailBucket
+    ): Promise<string | null> {
+      if (!isSafeAvatarRelativePath(relativePath)) {
+        return null;
+      }
+      const cachedPath = unwrapSpectaResult(await getClassroomAvatarThumb(relativePath, bucket));
+      return cachedPath ? toFileSrc(cachedPath) : null;
+    },
+
+    async getInboxImageThumbnailUrl(
+      relativePath: string,
+      bucket: ThumbnailBucket
+    ): Promise<string | null> {
+      if (!relativePath) {
+        return null;
+      }
+      const cachedPath = unwrapSpectaResult(await getInboxImageThumb(relativePath, bucket));
       return cachedPath ? toFileSrc(cachedPath) : null;
     },
 

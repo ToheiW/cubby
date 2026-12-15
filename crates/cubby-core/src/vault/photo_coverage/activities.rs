@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::vault::classroom_roster::{
     normalize_optional_text, normalize_required_text, validate_iso_date,
 };
+use crate::vault::photo_coverage::photos::{compute_photo_file_state, PhotoFileState};
 use crate::vault::photo_coverage::tags_and_reports::insert_photo_report_notice_in_tx;
 use crate::vault::photo_coverage::ActivityCategory;
 use crate::vault::{ClassroomMediaTarget, Vault, VaultError};
@@ -142,6 +143,7 @@ pub struct DeletePhotoActivityResult {
 #[serde(rename_all = "camelCase")]
 pub struct PhotoActivitySummary {
     pub activity: PhotoActivity,
+    pub fallback_cover_relative_path: Option<String>,
     pub photo_count: usize,
     pub rostered_count: usize,
     pub photographed_count: usize,
@@ -581,6 +583,28 @@ impl Vault {
         self.set_photo_activity_cover_from_file(activity_id, &photo_path)
     }
 
+    fn first_available_activity_photo_relative_path(
+        &self,
+        activity_id: &str,
+    ) -> Result<Option<String>, VaultError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT relative_path
+             FROM classroom_photos
+             WHERE activity_id = ?1 AND file_pruned = 0
+             ORDER BY COALESCE(captured_at, created_at) ASC, created_at ASC, id ASC",
+        )?;
+        let mut rows = stmt.query(params![activity_id])?;
+        while let Some(row) = rows.next()? {
+            let relative_path: String = row.get(0)?;
+            if compute_photo_file_state(&self.root, &relative_path, false)
+                == PhotoFileState::Available
+            {
+                return Ok(Some(relative_path));
+            }
+        }
+        Ok(None)
+    }
+
     /// Loads the desktop `Photo Activities` overview: all **Semesters**, the silently auto-selected
     /// active unarchived **Semester**, summarized **Photo Activities** for `(class_id, active_semester)`,
     /// and all **Unassigned** **Classroom Photos**.
@@ -619,12 +643,18 @@ impl Vault {
                 params![activity.id],
                 |row| row.get(0),
             )?;
+            let fallback_cover_relative_path = if activity.cover_relative_path.is_none() {
+                self.first_available_activity_photo_relative_path(&activity.id)?
+            } else {
+                None
+            };
             let coverage = self.get_activity_coverage(&activity.id)?;
             let missing_count = coverage
                 .rostered_count
                 .saturating_sub(coverage.photographed_count);
             activities.push(PhotoActivitySummary {
                 activity,
+                fallback_cover_relative_path,
                 photo_count: photo_count.max(0) as usize,
                 rostered_count: coverage.rostered_count,
                 photographed_count: coverage.photographed_count,
@@ -1222,5 +1252,142 @@ mod tests {
         assert_eq!(mia_sem.total_photo_count, 4);
         assert_eq!(mia_sem.art_photographed_count, 1);
         assert_eq!(mia_sem.english_photographed_count, 0);
+    }
+
+    #[test]
+    fn photo_activities_overview_uses_first_available_photo_as_fallback_cover() {
+        use crate::vault::ImportClassroomPhotoBytesInput;
+
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("Vault");
+        let trash = Arc::new(FakeTrashAdapter::default());
+        let mut vault = Vault::create(&vault_root)
+            .expect("create vault")
+            .with_trash_adapter(trash);
+
+        let class = vault
+            .create_class(CreateClassInput {
+                name: "K2 Bears".to_string(),
+                academic_year: Some("2026-27".to_string()),
+                ..Default::default()
+            })
+            .expect("class");
+        let sem = vault
+            .create_semester(CreateSemesterInput {
+                name: "2026-27 Fall".to_string(),
+                start_date: Some("2026-09-01".to_string()),
+                end_date: Some("2027-01-31".to_string()),
+            })
+            .expect("semester");
+        let activity = vault
+            .create_photo_activity(CreatePhotoActivityInput {
+                class_id: class.id.clone(),
+                semester_id: sem.id.clone(),
+                name: "Fruit Tasting".to_string(),
+                activity_date: "2026-10-12".to_string(),
+                description: None,
+                category: Some(ActivityCategory::Ib),
+            })
+            .expect("activity");
+
+        let overview_empty = vault
+            .get_photo_activities_overview(PhotoActivitiesOverviewInput {
+                class_id: class.id.clone(),
+                preferred_semester_id: Some(sem.id.clone()),
+                ..Default::default()
+            })
+            .expect("overview empty");
+        assert_eq!(overview_empty.activities.len(), 1);
+        assert_eq!(overview_empty.activities[0].activity.cover_relative_path, None);
+        assert_eq!(overview_empty.activities[0].fallback_cover_relative_path, None);
+
+        // Import two photos with explicit captured_at so photo_first sorts before photo_second.
+        let photo_second = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                filename: "second.jpg".to_string(),
+                bytes: b"second-photo-bytes".to_vec(),
+                activity_id: Some(activity.id.clone()),
+                captured_at: Some("2026-10-12T10:05:00Z".to_string()),
+            })
+            .expect("photo_second");
+        let photo_first = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                filename: "first.jpg".to_string(),
+                bytes: b"first-photo-bytes".to_vec(),
+                activity_id: Some(activity.id.clone()),
+                captured_at: Some("2026-10-12T10:00:00Z".to_string()),
+            })
+            .expect("photo_first");
+
+        let overview_fallback = vault
+            .get_photo_activities_overview(PhotoActivitiesOverviewInput {
+                class_id: class.id.clone(),
+                preferred_semester_id: Some(sem.id.clone()),
+                ..Default::default()
+            })
+            .expect("overview fallback");
+        assert_eq!(
+            overview_fallback.activities[0]
+                .fallback_cover_relative_path
+                .as_deref(),
+            Some(photo_first.relative_path.as_str())
+        );
+
+        // Choosing an explicit cover suppresses the fallback path.
+        vault
+            .set_photo_activity_cover_from_bytes(&activity.id, "explicit.jpg", b"explicit-cover")
+            .expect("set explicit cover");
+        let overview_explicit = vault
+            .get_photo_activities_overview(PhotoActivitiesOverviewInput {
+                class_id: class.id.clone(),
+                preferred_semester_id: Some(sem.id.clone()),
+                ..Default::default()
+            })
+            .expect("overview explicit");
+        assert!(overview_explicit.activities[0]
+            .activity
+            .cover_relative_path
+            .is_some());
+        assert_eq!(
+            overview_explicit.activities[0].fallback_cover_relative_path,
+            None
+        );
+
+        // Clearing the explicit cover falls back to the first available photo again.
+        vault
+            .clear_photo_activity_cover(&activity.id)
+            .expect("clear cover");
+        // Removing the first photo's file on disk (offloaded) skips to the second photo.
+        fs::remove_file(vault_root.join(&photo_first.relative_path)).expect("remove first file");
+        let overview_after_offload = vault
+            .get_photo_activities_overview(PhotoActivitiesOverviewInput {
+                class_id: class.id.clone(),
+                preferred_semester_id: Some(sem.id.clone()),
+                ..Default::default()
+            })
+            .expect("overview after offload");
+        assert_eq!(
+            overview_after_offload.activities[0]
+                .fallback_cover_relative_path
+                .as_deref(),
+            Some(photo_second.relative_path.as_str())
+        );
+
+        // Marking the remaining photo pruned leaves no fallback cover.
+        vault
+            .conn
+            .execute(
+                "UPDATE classroom_photos SET file_pruned = 1 WHERE id = ?1",
+                params![photo_second.id],
+            )
+            .expect("mark pruned");
+        let overview_pruned = vault
+            .get_photo_activities_overview(PhotoActivitiesOverviewInput {
+                class_id: class.id,
+                preferred_semester_id: Some(sem.id),
+                ..Default::default()
+            })
+            .expect("overview pruned");
+        assert_eq!(overview_pruned.activities[0].fallback_cover_relative_path, None);
     }
 }

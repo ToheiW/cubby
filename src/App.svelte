@@ -6,6 +6,7 @@
   import AppShell from '$lib/components/AppShell.svelte';
   import VaultPicker from '$lib/components/VaultPicker.svelte';
   import { setAppContext } from '$lib/context/appContext';
+  import { createImageThumbnailCache } from '$lib/images/imageThumbnailCache.svelte';
   import { createOfficeThumbnailCache } from '$lib/office/officeThumbnailCache.svelte';
   import { createPdfJsRenderer, type PdfRenderer } from '$lib/pdf/pdfRenderer';
   import { createVaultStore } from '$lib/store/vaultStore.svelte';
@@ -27,12 +28,14 @@
         : undefined,
     }))();
   const officeThumbnails = (() => createOfficeThumbnailCache(effectiveShell))();
+  const imageThumbnails = (() => createImageThumbnailCache(effectiveShell))();
   const vaultStore = (() => createVaultStore({ vault, shell: effectiveShell }))();
   setAppContext({
     store: vaultStore,
     shell: effectiveShell,
     pdf: effectivePdf,
     officeThumbnails,
+    imageThumbnails,
   });
 
   const FOCUS_REFRESH_COOLDOWN_MS = 1000;
@@ -49,6 +52,7 @@
       lastFocusRefreshAt = 0;
       effectivePdf.clearCache();
       officeThumbnails.clearCache();
+      imageThumbnails.clearCache();
       if (hadPreviousVault) {
         void effectiveShell.closeAssetQuickLook().catch(() => {});
       }
@@ -76,6 +80,7 @@
           vaultStore.vaultGeneration === generation
         ) {
           officeThumbnails.revalidate();
+          imageThumbnails.revalidate();
         }
       } finally {
         isRefreshingOnFocus = false;

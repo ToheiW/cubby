@@ -42,6 +42,14 @@ fn read_image_as_data_url(path: &Path) -> Result<String, String> {
             path.display()
         ));
     }
+    // Prefer a compact EXIF-oriented JPEG preview via macOS ImageIO so large HEICs do not
+    // bloat IPC payloads or stall WKWebView decoding; fall back to raw bytes if unavailable.
+    if let Some(jpeg_bytes) = crate::quicklook::downscale_image_jpeg_native(path, 960) {
+        if !jpeg_bytes.is_empty() {
+            let encoded = base64::engine::general_purpose::STANDARD.encode(jpeg_bytes);
+            return Ok(format!("data:image/jpeg;base64,{encoded}"));
+        }
+    }
     let bytes =
         fs::read(path).map_err(|e| format!("Failed to read image '{}': {e}", path.display()))?;
     let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);

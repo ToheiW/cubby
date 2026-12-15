@@ -3,6 +3,7 @@
   import { useClassroomStore } from '$lib/context/appContext';
   import type { PhotoActivity } from '$lib/types';
   import { focusTrap } from '$lib/utils/focusTrap';
+  import CachedPhotoImage from './CachedPhotoImage.svelte';
   import FileDropOverlay from './FileDropOverlay.svelte';
   import PhotoActivityFormModal from './PhotoActivityFormModal.svelte';
 
@@ -206,11 +207,11 @@
                 </span>
               </div>
             {:else if imgUrl}
-              <img
-                src={imgUrl}
+              <CachedPhotoImage
+                relativePath={photo.relativePath}
+                fallbackUrl={imgUrl}
                 alt={photo.originalFilename}
-                loading="lazy"
-                class="h-full w-full object-cover"
+                imgClass="h-full w-full object-cover"
               />
             {:else}
               <div class="flex h-full items-center justify-center text-xs text-slate-400">

@@ -61,8 +61,9 @@ pub use sync::{
     revoke_paired_device_for_session, set_local_sync_enabled, set_local_sync_enabled_for_session,
 };
 pub use thumbnails::{
-    get_inbox_office_thumbnail, get_office_thumbnail, get_pdf_thumbnail, ThumbnailBucket,
-    ThumbnailCache,
+    get_classroom_avatar_thumbnail, get_classroom_photo_thumbnail, get_image_asset_thumbnail,
+    get_inbox_image_thumbnail, get_inbox_office_thumbnail, get_office_thumbnail, get_pdf_thumbnail,
+    ThumbnailBucket, ThumbnailCache,
 };
 pub use vault_db_watcher::{VaultDbWatcher, VAULT_CHANGED_EVENT};
 
@@ -84,7 +85,7 @@ pub fn execute_vault_request(
     cache: &ThumbnailCache,
     request: VaultRequest,
 ) -> Result<VaultReply, String> {
-    let deleted_asset_ids = match &request {
+    let deleted_cache_ids = match &request {
         VaultRequest::Mutate(VaultMutation::DeleteAsset { asset_id }) => vec![asset_id.clone()],
         VaultRequest::Mutate(VaultMutation::DeleteAssetGroup {
             group_id,
@@ -92,13 +93,20 @@ pub fn execute_vault_request(
         }) => session
             .list_asset_group_member_ids(group_id)
             .unwrap_or_default(),
+        VaultRequest::Mutate(VaultMutation::DeleteClassroomPhotos { photo_ids }) => photo_ids
+            .iter()
+            .map(|id| format!("photo-{id}"))
+            .collect(),
+        VaultRequest::Mutate(VaultMutation::ClearPhotoActivityCover { activity_id }) => {
+            vec![format!("cover-{activity_id}")]
+        }
         _ => Vec::new(),
     };
 
     let reply = session.execute(request).map_err(|e| e.to_string())?;
 
-    if !deleted_asset_ids.is_empty() {
-        cache.remove_for_assets(&deleted_asset_ids);
+    if !deleted_cache_ids.is_empty() {
+        cache.remove_for_assets(&deleted_cache_ids);
     }
 
     Ok(reply)
@@ -230,6 +238,10 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             thumbnails::get_office_thumbnail,
             thumbnails::get_inbox_office_thumbnail,
             thumbnails::get_pdf_thumbnail,
+            thumbnails::get_image_asset_thumbnail,
+            thumbnails::get_classroom_photo_thumbnail,
+            thumbnails::get_classroom_avatar_thumbnail,
+            thumbnails::get_inbox_image_thumbnail,
             quicklook::open_asset_quick_look,
             quicklook::open_inbox_quick_look,
             quicklook::close_asset_quick_look,

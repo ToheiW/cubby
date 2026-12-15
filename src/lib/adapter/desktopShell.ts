@@ -75,6 +75,19 @@ export interface DesktopShellAdapter {
   onFaceAnalysisUpdated(handler: (activityId: string) => void): Promise<() => void>;
   getOfficeThumbnailUrl(assetId: string, bucket: ThumbnailBucket): Promise<string | null>;
   getPdfThumbnailUrl?(assetId: string, bucket: ThumbnailBucket): Promise<string | null>;
+  getImageAssetThumbnailUrl?(assetId: string, bucket: ThumbnailBucket): Promise<string | null>;
+  getClassroomPhotoThumbnailUrl?(
+    relativePath: string,
+    bucket: ThumbnailBucket
+  ): Promise<string | null>;
+  getClassroomAvatarThumbnailUrl?(
+    relativePath: string,
+    bucket: ThumbnailBucket
+  ): Promise<string | null>;
+  getInboxImageThumbnailUrl?(
+    relativePath: string,
+    bucket: ThumbnailBucket
+  ): Promise<string | null>;
   openAssetQuickLook(assetId: string, mode?: QuickLookMode): Promise<void>;
   closeAssetQuickLook(): Promise<void>;
   openAssetInDefaultApp(assetId: string): Promise<void>;

@@ -67,6 +67,16 @@ export interface ShareAssetGroupCall {
   anchor: ShareAnchorRect;
 }
 
+export type ImageThumbnailResolver = (
+  key: string,
+  bucket: ThumbnailBucket
+) => string | null | Promise<string | null>;
+
+export interface ImageThumbnailCall {
+  key: string;
+  bucket: ThumbnailBucket;
+}
+
 export interface MockDesktopShellOptions {
   folderResponses?: Array<string | null>;
   fileResponses?: string[][];
@@ -84,6 +94,10 @@ export interface MockDesktopShellOptions {
     string | null | Partial<Record<ThumbnailBucket, string | null>>
   >;
   inboxOfficeThumbnailResolver?: InboxOfficeThumbnailResolver;
+  imageAssetThumbnailResolver?: ImageThumbnailResolver;
+  classroomPhotoThumbnailResolver?: ImageThumbnailResolver;
+  classroomAvatarThumbnailResolver?: ImageThumbnailResolver;
+  inboxImageThumbnailResolver?: ImageThumbnailResolver;
   pendingDockDrops?: string[];
   printers?: PrinterConfig[];
   cupsQueues?: string[];
@@ -151,6 +165,23 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
   private readonly inboxOfficeThumbnailErrors = new Map<string, string>();
   private inboxOfficeThumbnailResolver: InboxOfficeThumbnailResolver | null;
   private readonly inboxQuickLookCalls: InboxQuickLookCall[] = [];
+  private readonly imageAssetThumbnailCalls: ImageThumbnailCall[] = [];
+  private readonly classroomPhotoThumbnailCalls: ImageThumbnailCall[] = [];
+  private readonly classroomAvatarThumbnailCalls: ImageThumbnailCall[] = [];
+  private readonly inboxImageThumbnailCalls: ImageThumbnailCall[] = [];
+  getImageAssetThumbnailUrl?: (assetId: string, bucket: ThumbnailBucket) => Promise<string | null>;
+  getClassroomPhotoThumbnailUrl?: (
+    relativePath: string,
+    bucket: ThumbnailBucket
+  ) => Promise<string | null>;
+  getClassroomAvatarThumbnailUrl?: (
+    relativePath: string,
+    bucket: ThumbnailBucket
+  ) => Promise<string | null>;
+  getInboxImageThumbnailUrl?: (
+    relativePath: string,
+    bucket: ThumbnailBucket
+  ) => Promise<string | null>;
   private revealPathError: string | null = null;
   private commandKeyPressed: boolean;
   private printers: PrinterConfig[];
@@ -185,6 +216,40 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     this.commandKeyPressed = options.commandKeyPressed ?? false;
     this.officeThumbnailResolver = options.officeThumbnailResolver ?? null;
     this.inboxOfficeThumbnailResolver = options.inboxOfficeThumbnailResolver ?? null;
+    if (options.imageAssetThumbnailResolver) {
+      const resolver = options.imageAssetThumbnailResolver;
+      this.getImageAssetThumbnailUrl = async (assetId: string, bucket: ThumbnailBucket) => {
+        this.imageAssetThumbnailCalls.push({ key: assetId, bucket });
+        return await resolver(assetId, bucket);
+      };
+    }
+    if (options.classroomPhotoThumbnailResolver) {
+      const resolver = options.classroomPhotoThumbnailResolver;
+      this.getClassroomPhotoThumbnailUrl = async (
+        relativePath: string,
+        bucket: ThumbnailBucket
+      ) => {
+        this.classroomPhotoThumbnailCalls.push({ key: relativePath, bucket });
+        return await resolver(relativePath, bucket);
+      };
+    }
+    if (options.classroomAvatarThumbnailResolver) {
+      const resolver = options.classroomAvatarThumbnailResolver;
+      this.getClassroomAvatarThumbnailUrl = async (
+        relativePath: string,
+        bucket: ThumbnailBucket
+      ) => {
+        this.classroomAvatarThumbnailCalls.push({ key: relativePath, bucket });
+        return await resolver(relativePath, bucket);
+      };
+    }
+    if (options.inboxImageThumbnailResolver) {
+      const resolver = options.inboxImageThumbnailResolver;
+      this.getInboxImageThumbnailUrl = async (relativePath: string, bucket: ThumbnailBucket) => {
+        this.inboxImageThumbnailCalls.push({ key: relativePath, bucket });
+        return await resolver(relativePath, bucket);
+      };
+    }
     this.printers = (options.printers ?? []).map((p) => ({ ...p }));
     this.cupsQueues = [...(options.cupsQueues ?? ['KONICA_MINOLTA_bizhub_C458'])];
     if (options.macOsPrintPresets) {
@@ -438,6 +503,22 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     return this.quickLookCloseCount;
   }
 
+  getImageAssetThumbnailCalls(): ImageThumbnailCall[] {
+    return this.imageAssetThumbnailCalls.map((call) => ({ ...call }));
+  }
+
+  getClassroomPhotoThumbnailCalls(): ImageThumbnailCall[] {
+    return this.classroomPhotoThumbnailCalls.map((call) => ({ ...call }));
+  }
+
+  getClassroomAvatarThumbnailCalls(): ImageThumbnailCall[] {
+    return this.classroomAvatarThumbnailCalls.map((call) => ({ ...call }));
+  }
+
+  getInboxImageThumbnailCalls(): ImageThumbnailCall[] {
+    return this.inboxImageThumbnailCalls.map((call) => ({ ...call }));
+  }
+
   setRevealPathError(error: string | null): void {
     this.revealPathError = error;
   }
@@ -457,6 +538,10 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     this.quickLookCloseCount = 0;
     this.officeThumbnailCalls.length = 0;
     this.inboxOfficeThumbnailCalls.length = 0;
+    this.imageAssetThumbnailCalls.length = 0;
+    this.classroomPhotoThumbnailCalls.length = 0;
+    this.classroomAvatarThumbnailCalls.length = 0;
+    this.inboxImageThumbnailCalls.length = 0;
     this.inboxQuickLookCalls.length = 0;
     this.preparePrintBatchCalls.length = 0;
     this.submitPrintBatchCalls.length = 0;

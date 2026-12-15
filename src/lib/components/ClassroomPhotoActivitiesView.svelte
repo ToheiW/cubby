@@ -15,6 +15,7 @@
     getActivityCategoryOption,
     suggestDefaultSemesterDefaults,
   } from '$lib/types/classroomCatalog';
+  import CachedPhotoImage from './CachedPhotoImage.svelte';
   import PhotoActivityFormModal from './PhotoActivityFormModal.svelte';
   import PhotoActivityWorkspaceView from './PhotoActivityWorkspaceView.svelte';
   import UnassignedPhotosView from './UnassignedPhotosView.svelte';
@@ -318,7 +319,9 @@
           class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
         >
           {#each photosStore.activities as item (item.activity.id)}
-            {@const coverUrl = photosStore.resolveMediaUrl(item.activity.coverRelativePath)}
+            {@const coverRelativePath =
+              item.activity.coverRelativePath ?? item.fallbackCoverRelativePath}
+            {@const coverUrl = photosStore.resolveMediaUrl(coverRelativePath)}
             {@const catOpt = getActivityCategoryOption(item.activity.category)}
             <button
               type="button"
@@ -328,11 +331,12 @@
             >
               <div class="relative aspect-16/9 w-full overflow-hidden bg-slate-100">
                 {#if coverUrl}
-                  <img
-                    src={coverUrl}
+                  <CachedPhotoImage
+                    relativePath={coverRelativePath}
+                    fallbackUrl={coverUrl}
                     alt="{item.activity.name} cover"
-                    loading="lazy"
-                    class="h-full w-full object-cover transition duration-200 group-hover:scale-[1.02]"
+                    bucket="inspector"
+                    imgClass="h-full w-full object-cover transition duration-200 group-hover:scale-[1.02]"
                   />
                 {:else}
                   <div class="flex h-full items-center justify-center text-slate-300">

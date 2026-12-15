@@ -25,6 +25,7 @@
   import { getActivityCategoryOption } from '$lib/types/classroomCatalog';
   import { isAvailablePhotoState, isPrunedPhotoState } from '$lib/utils/classroomStorageDisplay';
   import { focusTrap } from '$lib/utils/focusTrap';
+  import CachedPhotoImage from './CachedPhotoImage.svelte';
   import ClassroomPhotoLightbox from './ClassroomPhotoLightbox.svelte';
   import FileDropOverlay from './FileDropOverlay.svelte';
   import PhotoActivityFormModal from './PhotoActivityFormModal.svelte';
@@ -43,6 +44,9 @@
   );
   const missingStudentCount = $derived(
     detail ? detail.coverage.unphotographedStudentIds.length : 0
+  );
+  const firstAvailablePhotoRelativePath = $derived(
+    detail?.photos.find((photo) => isAvailablePhotoState(photo.fileState))?.relativePath ?? null
   );
 
   $effect(() => {
@@ -641,11 +645,11 @@
                         </span>
                       </div>
                     {:else if imgUrl}
-                      <img
-                        src={imgUrl}
+                      <CachedPhotoImage
+                        relativePath={photo.relativePath}
+                        fallbackUrl={imgUrl}
                         alt={photo.originalFilename}
-                        loading="lazy"
-                        class="h-full w-full object-cover transition duration-200 group-hover:scale-[1.02]"
+                        imgClass="h-full w-full object-cover transition duration-200 group-hover:scale-[1.02]"
                       />
                     {:else}
                       <div class="flex h-full items-center justify-center text-xs text-slate-400">
@@ -808,6 +812,7 @@
     <PhotoActivityFormModal
       mode="edit"
       activity={detail.activity}
+      fallbackCoverRelativePath={firstAvailablePhotoRelativePath}
       initialRoster={detail.roster}
       classId={classroom.activeClass.id}
       semesterId={detail.activity.semesterId}
