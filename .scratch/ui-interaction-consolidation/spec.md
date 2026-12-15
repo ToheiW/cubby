@@ -1,6 +1,6 @@
 # Consolidate Duplicated UI Interaction Mechanics — Specification
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 

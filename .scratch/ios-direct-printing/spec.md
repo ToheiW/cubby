@@ -1,6 +1,6 @@
 # Direct iPhone School-Copier Printing (PJL + PDF over TCP 9100, MacBook-Provisioned Auth, Scheduled-Week Office PDF Cache & Embedded Gemini Printing) — Specification
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 

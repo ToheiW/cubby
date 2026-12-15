@@ -1,6 +1,6 @@
 # Zero-Cloud iPhone Companion, Local Peer Sync & Embedded Gemini MCP — Specification
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 

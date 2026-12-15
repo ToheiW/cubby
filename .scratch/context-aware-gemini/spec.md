@@ -1,6 +1,6 @@
 # Context-aware Gemini on iPhone
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 

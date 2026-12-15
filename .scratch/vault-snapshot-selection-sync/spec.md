@@ -1,6 +1,6 @@
 # Converge Vault Selection Reads onto GetVaultSnapshot — Specification
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 

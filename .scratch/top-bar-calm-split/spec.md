@@ -1,6 +1,6 @@
 # Top Bar Redesign (Calm Split) — Specification
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 

@@ -1,5 +1,7 @@
 # Calendar Events on iPhone
 
+Status: resolved
+
 Teachers can create, edit and delete Calendar Events in Cubby’s iPhone Calendar. Changes sync with the Mac through Cubby Sync. Deleting an event on iPhone keeps its linked Todos and their due dates, removing only the link.
 
 ## Event editor

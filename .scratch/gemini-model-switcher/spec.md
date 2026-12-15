@@ -1,5 +1,7 @@
 # Gemini chat on iPhone
 
+Status: resolved
+
 ## Sending a message
 
 Clear the text and attachments immediately when Cubby accepts Send. Keep the sent message in the conversation. If sending fails before Gemini responds, restore the original text and attachments for retry when the composer is empty. If the teacher has started another draft, preserve it and keep the failed message available for retry. A response must never clear a newer draft.
