@@ -9,6 +9,7 @@ import {
   type PickFilesOptions,
   type PickFolderOptions,
   type PickImageFileOptions,
+  type PickLegacyDatabaseFileOptions,
   type PreparePrintBatchInput,
   type PrinterConfig,
   type PrinterPreflightDiagnostics,
@@ -71,6 +72,7 @@ export interface MockDesktopShellOptions {
   fileResponses?: string[][];
   imageFileResponses?: Array<string | null>;
   imageFilesResponses?: string[][];
+  legacyDatabaseFileResponses?: Array<string | null>;
   commandKeyPressed?: boolean;
   officeThumbnailUrls?: Record<
     string,
@@ -117,6 +119,7 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
   private readonly fileQueue: string[][];
   private readonly imageFileQueue: Array<string | null>;
   private readonly imageFilesQueue: string[][];
+  private readonly legacyDatabaseFileQueue: Array<string | null>;
   private readonly dropHandlers = new Set<(event: FileDropEvent) => void>();
   private readonly inboxChangedHandlers = new Set<() => void>();
   private readonly vaultChangedHandlers = new Set<() => void>();
@@ -177,6 +180,7 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     this.fileQueue = (options.fileResponses ?? []).map((batch) => [...batch]);
     this.imageFileQueue = [...(options.imageFileResponses ?? [])];
     this.imageFilesQueue = (options.imageFilesResponses ?? []).map((batch) => [...batch]);
+    this.legacyDatabaseFileQueue = [...(options.legacyDatabaseFileResponses ?? [])];
     this.pendingDockDrops = [...(options.pendingDockDrops ?? [])];
     this.commandKeyPressed = options.commandKeyPressed ?? false;
     this.officeThumbnailResolver = options.officeThumbnailResolver ?? null;
@@ -255,6 +259,10 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     for (const batch of batches) {
       this.imageFilesQueue.push([...batch]);
     }
+  }
+
+  queueLegacyDatabaseFileResponse(...paths: Array<string | null>): void {
+    this.legacyDatabaseFileQueue.push(...paths);
   }
 
   getCopiedClassroomPhotoBatches(): string[][] {
@@ -550,6 +558,13 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
       return [];
     }
     return [...(this.imageFilesQueue.shift() ?? [])];
+  }
+
+  async pickLegacyDatabaseFile(_options?: PickLegacyDatabaseFileOptions): Promise<string | null> {
+    if (this.legacyDatabaseFileQueue.length === 0) {
+      return null;
+    }
+    return this.legacyDatabaseFileQueue.shift() ?? null;
   }
 
   async onFileDrop(handler: (event: FileDropEvent) => void): Promise<() => void> {

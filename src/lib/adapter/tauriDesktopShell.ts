@@ -20,6 +20,7 @@ import {
   type PickFilesOptions,
   type PickFolderOptions,
   type PickImageFileOptions,
+  type PickLegacyDatabaseFileOptions,
   type PreparePrintBatchInput,
   type PrinterConfig,
   type PrinterPreflightDiagnostics,
@@ -229,6 +230,23 @@ export function createTauriDesktopShellAdapter(
         return [selected];
       }
       return [];
+    },
+
+    async pickLegacyDatabaseFile(
+      options?: PickLegacyDatabaseFileOptions
+    ): Promise<string | null> {
+      const selected = await open({
+        directory: false,
+        multiple: false,
+        title: options?.title ?? 'Choose FieldNotes Database (fieldnotes.db)',
+        filters: [
+          {
+            name: 'SQLite Database',
+            extensions: ['db', 'sqlite', 'sqlite3'],
+          },
+        ],
+      });
+      return typeof selected === 'string' ? selected : null;
     },
 
     async onFileDrop(handler: (event: FileDropEvent) => void): Promise<() => void> {

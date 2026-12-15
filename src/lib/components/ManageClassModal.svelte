@@ -7,6 +7,7 @@
     BookOpen,
     CalendarRange,
     Check,
+    Database,
     Plus,
     Settings2,
     Tags,
@@ -15,6 +16,7 @@
   } from 'lucide-svelte';
   import { untrack } from 'svelte';
   import { useClassroomStore } from '$lib/context/appContext';
+  import { tryUseShellModals } from '$lib/context/shellModals';
   import type { ManageClassTab } from '$lib/types';
   import {
     CLASSROOM_COLORS,
@@ -26,12 +28,14 @@
 
   interface Props {
     initialTab?: ManageClassTab;
+    isBackgrounded?: boolean;
     onClose: () => void;
   }
 
-  let { initialTab = 'classSettings', onClose }: Props = $props();
+  let { initialTab = 'classSettings', isBackgrounded = false, onClose }: Props = $props();
 
   const classroom = useClassroomStore();
+  const shellModals = tryUseShellModals();
 
   const TAB_ORDER: readonly ManageClassTab[] = [
     'classSettings',
@@ -131,7 +135,7 @@
   }
 
   function handleWindowKeydown(event: KeyboardEvent) {
-    if (event.key !== 'Escape' || event.defaultPrevented) {
+    if (isBackgrounded || event.key !== 'Escape' || event.defaultPrevented) {
       return;
     }
     event.preventDefault();
@@ -449,7 +453,7 @@
   class="lv-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]"
 >
   <div
-    use:focusTrap={{ trap: true }}
+    use:focusTrap={{ trap: !isBackgrounded }}
     role="dialog"
     aria-modal="true"
     aria-labelledby="manage-class-modal-title"
@@ -676,14 +680,31 @@
           <!-- Create new class -->
           <div class="border-t border-slate-100 pt-4">
             {#if !showNewClassForm}
-              <button
-                type="button"
-                onclick={() => (showNewClassForm = true)}
-                class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
-              >
-                <Plus class="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Create New Class…</span>
-              </button>
+              <div class="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onclick={() => (showNewClassForm = true)}
+                  class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+                >
+                  <Plus class="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Create New Class…</span>
+                </button>
+
+                {#if shellModals}
+                  <button
+                    type="button"
+                    data-testid="manage-class-legacy-import-button"
+                    onclick={() =>
+                      shellModals.openLegacyImport({
+                        initialTargetClassId: classroom.activeClass?.id ?? null,
+                      })}
+                    class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+                  >
+                    <Database class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                    <span>Import Legacy Data…</span>
+                  </button>
+                {/if}
+              </div>
             {:else}
               <form
                 onsubmit={handleCreateNewClass}

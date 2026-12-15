@@ -19,9 +19,13 @@ import type {
   CreateReportSectionInput,
   CreateStudentInput,
   CreateUnsortedNoteInput,
+  DetectedLegacySources,
   EnrolmentImageInspection,
   ForgetFaceDataResult,
   LearningDomain,
+  LegacyImportInput,
+  LegacyImportPreview,
+  LegacyImportResult,
   ManageClassTab,
   MonthlyReport,
   MonthlyReportDetail,
@@ -1745,6 +1749,48 @@ export class ClassroomStore {
       return true;
     });
     return result === true;
+  }
+
+  async detectDefaultLegacySources(): Promise<DetectedLegacySources> {
+    return await this.deps.vault.query({ op: 'detectDefaultLegacySources' });
+  }
+
+  async previewLegacyImport(input: LegacyImportInput): Promise<LegacyImportPreview> {
+    return await this.deps.vault.query({ op: 'previewLegacyImport', input });
+  }
+
+  async loadExistingStudentsForClass(classId: string): Promise<Student[]> {
+    if (this.hasLoaded && this.activeClass?.id === classId) {
+      return this.students;
+    }
+    const workspace = await this.deps.vault.query({
+      op: 'getClassroomWorkspace',
+      input: { preferredClassId: classId },
+    });
+    return workspace.activeClass?.id === classId ? workspace.students : [];
+  }
+
+  async executeLegacyImport(input: LegacyImportInput): Promise<LegacyImportResult> {
+    this.ensureVaultBound();
+    const generation = this.deps.getVaultGeneration();
+    this.mutatingCount += 1;
+    this.errorMessage = null;
+    try {
+      const result = await this.deps.vault.mutate({
+        op: 'executeLegacyImport',
+        input,
+      });
+      if (generation === this.deps.getVaultGeneration()) {
+        this.preferredClassId = result.targetClassId;
+        this.persistPreferredClassIfNeeded(result.targetClassId);
+        this.suppressNextSnapshotReload = true;
+        await this.deps.syncSnapshot();
+        await this.loadWorkspace();
+      }
+      return result;
+    } finally {
+      this.mutatingCount = Math.max(0, this.mutatingCount - 1);
+    }
   }
 
   reset(): void {
