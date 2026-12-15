@@ -200,9 +200,12 @@ export class ClassroomStorageStore {
         return result;
       }
       this.lastPruneResult = result;
-      this.activePrunePreview = null;
-      await this.loadSummary();
-      await this.deps.onPhotosPruned?.();
+      try {
+        await this.loadSummary();
+        await this.deps.onPhotosPruned?.();
+      } finally {
+        this.activePrunePreview = null;
+      }
       this.deps.notifyToast(
         `Moved ${result.trashedFileCount} photo${result.trashedFileCount === 1 ? '' : 's'} to macOS Trash.`
       );

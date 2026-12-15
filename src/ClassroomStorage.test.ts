@@ -331,7 +331,9 @@ describe('Classroom Storage Panel, Semester Archiving, Export & Prune Modal & Pr
     expect(fs.existsSync(path.join(vaultRoot, pSpring.relativePath))).toBe(false);
 
     // 5. Clear Local Face Cache button in Classroom Storage
-    await user.click(within(storagePanel).getByTestId('clear-local-face-cache-button'));
+    const clearCacheBtn = within(storagePanel).getByTestId('clear-local-face-cache-button');
+    await waitFor(() => expect(clearCacheBtn).toBeEnabled());
+    await user.click(clearCacheBtn);
     await within(storagePanel).findByTestId('clear-face-cache-result-banner');
 
     // Enrolment portrait and face_consent remain intact in Vault!
