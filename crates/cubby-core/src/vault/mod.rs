@@ -9,6 +9,7 @@ mod face_cache;
 mod fieldnotes;
 mod inbox;
 mod invariants;
+mod legacy_import;
 mod lessons;
 mod migrations;
 mod photo_coverage;
@@ -97,6 +98,12 @@ pub use calendar::{
 pub use inbox::{
     AddToInboxInput, FileInboxItemsInput, FileInboxItemsResult, InboxIntakeResult, InboxItem,
     VAULT_INBOX_DIRNAME,
+};
+pub use legacy_import::{
+    GalleryOverflowTrim, LegacyImportCounts, LegacyImportEntityCount, LegacyImportInput,
+    LegacyImportPreview, LegacyImportResult, LegacyImportTargetClass, LegacyImportWarning,
+    LegacyImportWarningKind, StudentMappingOverride, StudentMappingTarget, StudentMatchPlanRow,
+    StudentMatchResolution, LEGACY_IMPORT_UUID_NAMESPACE,
 };
 pub use lessons::{
     CreateLessonFromAssetsInput, CreateLessonInput, LessonDetail, LessonSummary, ListLessonsInput,
