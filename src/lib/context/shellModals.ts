@@ -37,17 +37,23 @@ export interface OpenQuickCaptureOptions {
   initialMode?: 'observation' | 'unsorted';
 }
 
+export interface OpenLegacyImportOptions {
+  initialTargetClassId?: string | null;
+}
+
 export interface ShellModals {
   openCreateTheme(): void;
   openEditTheme(theme: Theme): void;
   openNewTextAsset(context: NewTextAssetContext): void;
   openSettings(
-    initialTab?: 'printProfiles' | 'printers' | 'iphoneSync' | 'classroomStorage',
+  openSettings(
+    initialTab?: 'printProfiles' | 'printers' | 'iphoneSync' | 'classroom' | 'classroomStorage',
     options?: OpenSettingsOptions
   ): void;
   openPrintBatch(input: ResolvePrintBatchInput): void;
   openCommandPalette(mode?: 'search' | 'command'): void;
   openQuickCapture(options?: OpenQuickCaptureOptions): void;
+  openLegacyImport(options?: OpenLegacyImportOptions): void;
 }
 
 const SHELL_MODALS_KEY = Symbol('lesson-vault:shell-modals');

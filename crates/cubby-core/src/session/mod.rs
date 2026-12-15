@@ -12,7 +12,10 @@ use crate::face_analysis::{
 use crate::face_inference::{FaceInferencePort, StdioFaceInferenceWorker, COREML_FACE_MODEL_ID};
 use crate::vault::config::VaultConfigStore;
 use crate::vault::trash::TrashAdapter;
-use crate::vault::{BundleExportResult, FaceCachePurgeResult, Vault, VaultError};
+use crate::vault::{
+    detect_default_legacy_sources, detect_default_legacy_sources_in_home, BundleExportResult,
+    FaceCachePurgeResult, Vault, VaultError,
+};
 
 pub use protocol::{
     AssetPickerInput, AssetPickerResult, StartupVaultState, VaultMutation, VaultMutationReply,
@@ -29,6 +32,7 @@ pub struct VaultSession {
     pub(super) face_inference: Arc<dyn FaceInferencePort>,
     pub(super) face_coordinator: FaceAnalysisCoordinator,
     pub(super) export_date_override: Option<String>,
+    pub(super) legacy_home_override: Option<PathBuf>,
 }
 
 fn default_face_inference_port() -> Arc<dyn FaceInferencePort> {
@@ -50,6 +54,7 @@ impl VaultSession {
             face_inference: default_face_inference_port(),
             face_coordinator: FaceAnalysisCoordinator::new(),
             export_date_override: None,
+            legacy_home_override: None,
         }
     }
 
@@ -74,6 +79,15 @@ impl VaultSession {
     pub fn with_export_date_override(mut self, export_date: Option<String>) -> Self {
         self.export_date_override = export_date;
         self
+    }
+
+    pub fn with_legacy_home_override(mut self, legacy_home: Option<PathBuf>) -> Self {
+        self.legacy_home_override = legacy_home;
+        self
+    }
+
+    pub fn set_legacy_home_override(&mut self, legacy_home: Option<PathBuf>) {
+        self.legacy_home_override = legacy_home;
     }
 
     pub fn execute(&self, request: VaultRequest) -> Result<VaultReply, VaultError> {
@@ -318,6 +332,16 @@ impl VaultSession {
             VaultQuery::GetPruneSemesterPreview { semester_id } => self
                 .with_vault(|vault| vault.preview_prune_semester_photos(&semester_id))
                 .map(|data| VaultQueryReply::GetPruneSemesterPreview { data }),
+            VaultQuery::DetectDefaultLegacySources => {
+                let data = match &self.legacy_home_override {
+                    Some(home) => detect_default_legacy_sources_in_home(home),
+                    None => detect_default_legacy_sources(),
+                };
+                Ok(VaultQueryReply::DetectDefaultLegacySources { data })
+            }
+            VaultQuery::PreviewLegacyImport { input } => self
+                .with_vault(|vault| vault.preview_legacy_import(input))
+                .map(|data| VaultQueryReply::PreviewLegacyImport { data }),
         }
     }
 
@@ -951,6 +975,9 @@ impl VaultSession {
                 self.with_vault(|vault| vault.clear_local_face_cache())
                     .map(|data| VaultMutationReply::ClearLocalFaceCache { data })
             }
+            VaultMutation::ExecuteLegacyImport { input } => self
+                .with_vault_mut(|vault| vault.execute_legacy_import(input))
+                .map(|data| VaultMutationReply::ExecuteLegacyImport { data }),
         }
     }
 
@@ -5804,5 +5831,92 @@ mod tests {
             other => panic!("unexpected: {other:?}"),
         };
         assert_eq!(clear_res.deleted_photo_face_count, 0);
+    }
+
+    #[test]
+    fn session_protocol_detects_previews_and_executes_legacy_import() {
+        let dir = TempDir::new().expect("temp dir");
+        let fake_home = dir.path().join("home");
+        let fn_db = fake_home
+            .join("Library")
+            .join("Application Support")
+            .join("FieldNotes")
+            .join("fieldnotes.db");
+        fs::create_dir_all(fn_db.parent().expect("fn parent")).expect("mkdir fn");
+        {
+            let conn = rusqlite::Connection::open(&fn_db).expect("open fn db");
+            conn.execute_batch(
+                "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE classes (id INTEGER PRIMARY KEY, name TEXT NOT NULL, academic_year TEXT, archived INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                 CREATE TABLE students (id INTEGER PRIMARY KEY, class_id INTEGER NOT NULL, full_name TEXT NOT NULL, short_name TEXT NOT NULL, nickname TEXT, pronouns TEXT, avatar_color TEXT NOT NULL DEFAULT 'blue', active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                 CREATE TABLE domain_tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL, color_token TEXT NOT NULL DEFAULT 'slate', created_at TEXT NOT NULL);
+                 CREATE TABLE observations (id INTEGER PRIMARY KEY, class_id INTEGER NOT NULL, raw_text TEXT NOT NULL, is_quote INTEGER NOT NULL DEFAULT 0, is_milestone INTEGER NOT NULL DEFAULT 0, starred INTEGER NOT NULL DEFAULT 0, context_text TEXT, observed_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                 CREATE TABLE observation_students (observation_id INTEGER NOT NULL, student_id INTEGER NOT NULL, PRIMARY KEY (observation_id, student_id));
+                 CREATE TABLE observation_domains (observation_id INTEGER NOT NULL, domain_id INTEGER NOT NULL, PRIMARY KEY (observation_id, domain_id));
+                 INSERT INTO classes (id, name, academic_year, archived, created_at, updated_at) VALUES (1, 'K2 Bears', '2026-27', 0, '2026-09-01T08:00:00Z', '2026-09-01T08:00:00Z');
+                 INSERT INTO students (id, class_id, full_name, short_name, nickname, pronouns, avatar_color, active, created_at, updated_at) VALUES (1, 1, 'Mia Chen', 'Mia', NULL, 'she/her', 'rose', 1, '2026-09-01T08:00:00Z', '2026-09-01T08:00:00Z');
+                 INSERT INTO observations (id, class_id, raw_text, is_quote, is_milestone, starred, context_text, observed_at, created_at, updated_at) VALUES (1, 1, 'Mia painted a sun.', 0, 0, 0, NULL, '2026-09-02T09:00:00Z', '2026-09-02T09:00:00Z', '2026-09-02T09:00:00Z');
+                 INSERT INTO observation_students (observation_id, student_id) VALUES (1, 1);",
+            )
+            .expect("seed fn");
+        }
+
+        let (base_session, _) = test_session(&dir);
+        let session = base_session.with_legacy_home_override(Some(fake_home.clone()));
+
+        let vault_path = dir.path().join("LegacySessionVault");
+        session
+            .execute(VaultRequest::Session(VaultSessionCmd::CreateVault {
+                path: vault_path.to_string_lossy().into_owned(),
+            }))
+            .expect("create vault");
+
+        let detected = match session
+            .execute(VaultRequest::Query(VaultQuery::DetectDefaultLegacySources))
+            .expect("detect default legacy sources")
+        {
+            VaultReply::Query(VaultQueryReply::DetectDefaultLegacySources { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(
+            detected.fieldnotes_db_path.as_deref(),
+            Some(fn_db.to_string_lossy().as_ref())
+        );
+        assert_eq!(detected.photo_vault_dir, None);
+
+        let input = crate::vault::LegacyImportInput {
+            fieldnotes_db_path: Some(fn_db),
+            photo_vault_dir: None,
+            target_class: crate::vault::LegacyImportTargetClass::CreateFromFieldNotes,
+            student_mappings: Vec::new(),
+            preserve_face_consent: None,
+            import_photovault_inbox: false,
+        };
+
+        let preview = match session
+            .execute(VaultRequest::Query(VaultQuery::PreviewLegacyImport {
+                input: input.clone(),
+            }))
+            .expect("preview legacy import")
+        {
+            VaultReply::Query(VaultQueryReply::PreviewLegacyImport { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(preview.target_class_name, "K2 Bears");
+        assert_eq!(preview.counts.students.new_count, 1);
+        assert_eq!(preview.counts.observations.new_count, 1);
+
+        let result = match session
+            .execute(VaultRequest::Mutate(VaultMutation::ExecuteLegacyImport {
+                input,
+            }))
+            .expect("execute legacy import")
+        {
+            VaultReply::Mutate(VaultMutationReply::ExecuteLegacyImport { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(result.target_class_name, "K2 Bears");
+        assert_eq!(result.counts.students.new_count, 1);
+        assert_eq!(result.counts.observations.new_count, 1);
     }
 }

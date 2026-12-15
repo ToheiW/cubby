@@ -116,7 +116,8 @@ type HarnessCommand =
       message: string;
     }
   | { op: 'revokeStudentFaceConsentExternally'; studentId: string }
-  | { op: 'getFaceEnrolmentPreviewDataUrl'; referenceId: string };
+  | { op: 'getFaceEnrolmentPreviewDataUrl'; referenceId: string }
+  | { op: 'setLegacyHomeOverride'; homeDir: string | null };
 
 interface HarnessReplyMap {
   resetSession: BridgeSessionPaths;
@@ -134,6 +135,7 @@ interface HarnessReplyMap {
   setFakePhotoUnreadable: null;
   revokeStudentFaceConsentExternally: null;
   getFaceEnrolmentPreviewDataUrl: string | null;
+  setLegacyHomeOverride: null;
 }
 
 type HarnessReply = {
@@ -345,6 +347,13 @@ export class StdioVaultClient implements VaultClient {
     return this.sendHarness<'getFaceEnrolmentPreviewDataUrl'>({
       op: 'getFaceEnrolmentPreviewDataUrl',
       referenceId,
+    });
+  }
+
+  async setLegacyHomeOverride(homeDir: string | null): Promise<void> {
+    await this.sendHarness<'setLegacyHomeOverride'>({
+      op: 'setLegacyHomeOverride',
+      homeDir,
     });
   }
 

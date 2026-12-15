@@ -11,6 +11,12 @@
   import ManageClassModal from './ManageClassModal.svelte';
   import StudentInspectorDrawer from './StudentInspectorDrawer.svelte';
 
+  interface Props {
+    isModalBackgrounded?: boolean;
+  }
+
+  let { isModalBackgrounded = false }: Props = $props();
+
   const classroom = useClassroomStore();
 
   $effect(() => {
@@ -120,6 +126,7 @@
   {#if classroom.manageClassTab}
     <ManageClassModal
       initialTab={classroom.manageClassTab}
+      isBackgrounded={isModalBackgrounded}
       onClose={() => classroom.closeManageClass()}
     />
   {/if}

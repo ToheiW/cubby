@@ -21,7 +21,7 @@ mod readers;
 #[cfg(test)]
 mod tests;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -41,6 +41,7 @@ pub enum LegacyImportTargetClass {
     #[default]
     CreateFromFieldNotes,
     /// Create a new Cubby Class (attaching FieldNotes' active class and/or Photo Coverage to it).
+    #[serde(rename_all = "camelCase")]
     CreateNew {
         name: String,
         #[serde(default)]
@@ -48,6 +49,7 @@ pub enum LegacyImportTargetClass {
         academic_year: Option<String>,
     },
     /// Merge into an existing Cubby Class.
+    #[serde(rename_all = "camelCase")]
     ExistingClass { class_id: String },
 }
 
@@ -59,6 +61,7 @@ pub enum StudentMappingTarget {
     /// Create a brand-new Cubby Student even if an existing student matched by name.
     CreateNew,
     /// Merge into a specific existing Cubby Student inside the target Class.
+    #[serde(rename_all = "camelCase")]
     ExistingStudent { student_id: String },
 }
 
@@ -260,6 +263,58 @@ pub struct LegacyImportResult {
     pub copied_media_bytes: u64,
     pub gallery_overflow_trims: Vec<GalleryOverflowTrim>,
     pub warnings: Vec<LegacyImportWarning>,
+}
+
+/// Default macOS standalone legacy source paths detected in the user's home directory.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedLegacySources {
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub fieldnotes_db_path: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub photo_vault_dir: Option<String>,
+}
+
+/// Detects standalone **FieldNotes** (`~/Library/Application Support/FieldNotes/fieldnotes.db`)
+/// and standalone **Photo Coverage** (`~/Documents/PhotoVault`) under `home_dir`.
+pub fn detect_default_legacy_sources_in_home(home_dir: &Path) -> DetectedLegacySources {
+    let fieldnotes_candidate = home_dir
+        .join("Library")
+        .join("Application Support")
+        .join("FieldNotes")
+        .join("fieldnotes.db");
+    let fieldnotes_db_path = if fieldnotes_candidate.is_file() {
+        Some(fieldnotes_candidate.to_string_lossy().into_owned())
+    } else {
+        None
+    };
+
+    let photo_vault_candidate = home_dir.join("Documents").join("PhotoVault");
+    let photo_vault_dir =
+        if photo_vault_candidate.is_dir() && photo_vault_candidate.join("vault.db").is_file() {
+            Some(photo_vault_candidate.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+
+    DetectedLegacySources {
+        fieldnotes_db_path,
+        photo_vault_dir,
+    }
+}
+
+/// Detects standalone legacy sources under the current user's `$HOME` directory.
+pub fn detect_default_legacy_sources() -> DetectedLegacySources {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    match home {
+        Some(home_dir) => detect_default_legacy_sources_in_home(&home_dir),
+        None => DetectedLegacySources::default(),
+    }
 }
 
 /// Derives a deterministic UUIDv5 ID for a legacy record.
