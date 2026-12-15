@@ -237,6 +237,12 @@ impl FaceCache {
             deleted_orphaned_photo_state_count += states_del;
         }
 
+        for photo_id in &apply_result.pruned_classroom_photo_ids {
+            let (faces_del, states_del) = self.delete_photo_cache_rows_counted(photo_id)?;
+            deleted_photo_face_count += faces_del;
+            deleted_orphaned_photo_state_count += states_del;
+        }
+
         for (photo_id, is_unassigned) in &apply_result.moved_classroom_photo_ids {
             self.reset_photo_after_activity_change(photo_id, *is_unassigned)?;
         }
@@ -559,7 +565,9 @@ fn list_all_vault_face_reference_ids(vault: &Vault) -> Result<HashSet<String>, V
 }
 
 fn list_all_vault_photo_ids(vault: &Vault) -> Result<HashSet<String>, VaultError> {
-    let mut stmt = vault.conn.prepare("SELECT id FROM classroom_photos")?;
+    let mut stmt = vault
+        .conn
+        .prepare("SELECT id FROM classroom_photos WHERE file_pruned = 0")?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
     rows.collect::<Result<HashSet<_>, _>>()
         .map_err(VaultError::from)

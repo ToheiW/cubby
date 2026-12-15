@@ -3638,3 +3638,298 @@ fn review_regressions_corrupted_avatar_size_concurrent_consent_revocation_and_do
     assert_eq!(mac_domain_ids, vec!["ld-aaa"]);
     assert_eq!(ios_domain_ids, vec!["ld-aaa"]);
 }
+
+#[test]
+fn two_vault_sync_propagates_pruned_classroom_photo_removes_local_file_and_purges_face_cache() {
+    use std::sync::{Arc, Mutex};
+
+    use crate::vault::face_cache::{
+        DetectedFaceObservation, FaceCache, RecordPhotoAnalysisInput,
+    };
+    use crate::vault::photo_coverage::{
+        ActivityCategory, CreatePhotoActivityInput, ImportClassroomPhotoBytesInput,
+        NormalizedFaceBox, PhotoTagSource, SelectPhotoForReportInput, UpsertPhotoTagInput,
+    };
+    use crate::vault::trash::{SoftDeleteTrashAdapter, VAULT_TRASH_DIRNAME};
+    use crate::vault::{
+        install_bootstrap_snapshot_with_trash, CreateClassInput, CreateSemesterInput,
+        CreateStudentInput,
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mac_root = dir.path().join("mac");
+    let ios_root = dir.path().join("ios");
+    let mac2_root = dir.path().join("mac2");
+
+    let mac_trash = Arc::new(FakeTrashAdapter::default());
+    let mac2_trash = Arc::new(FakeTrashAdapter::default());
+    let mut mac = Vault::create(&mac_root)
+        .expect("mac vault")
+        .with_trash_adapter(mac_trash.clone());
+
+    let class = mac
+        .create_class(CreateClassInput {
+            name: "K2 Bears".to_string(),
+            ..Default::default()
+        })
+        .expect("class");
+    let sem = mac
+        .create_semester(CreateSemesterInput {
+            name: "2025-26 Fall".to_string(),
+            ..Default::default()
+        })
+        .expect("sem");
+    mac.set_semester_archived(&sem.id, true)
+        .expect("archive sem");
+    let mia = mac
+        .create_student(CreateStudentInput {
+            class_id: class.id.clone(),
+            full_name: "Mia Chen".to_string(),
+            short_name: "Mia".to_string(),
+            ..Default::default()
+        })
+        .expect("mia");
+    mac.set_student_face_consent(&mia.id, true)
+        .expect("opt in mia");
+    let mia_enrol = mac
+        .add_enrolment_face_reference_from_bytes(
+            &mia.id,
+            "mia_enrol.jpg",
+            b"mia-enrolment-bytes",
+            NormalizedFaceBox::new(0.1, 0.1, 0.4, 0.4),
+        )
+        .expect("add mia enrolment");
+    let act = mac
+        .create_photo_activity(CreatePhotoActivityInput {
+            class_id: class.id.clone(),
+            semester_id: sem.id.clone(),
+            name: "Leaf Prints".to_string(),
+            activity_date: "2025-10-05".to_string(),
+            category: Some(ActivityCategory::Art),
+            ..Default::default()
+        })
+        .expect("act");
+    mac.set_photo_count(&act.id, &mia.id, 3)
+        .expect("set roster count");
+
+    let photo = mac
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            filename: "leaf.jpg".to_string(),
+            bytes: b"leaf-photo-bytes".to_vec(),
+            activity_id: Some(act.id.clone()),
+            captured_at: None,
+        })
+        .expect("import photo");
+    mac.upsert_photo_tag(UpsertPhotoTagInput {
+        photo_id: photo.id.clone(),
+        student_id: mia.id.clone(),
+        source: PhotoTagSource::Manual,
+        face_box: None,
+    })
+    .expect("tag photo");
+    mac.select_photo_for_report(SelectPhotoForReportInput {
+        student_id: mia.id.clone(),
+        photo_id: photo.id.clone(),
+        confirm_fourth_photo: false,
+    })
+    .expect("select for report");
+
+    // Bootstrap both a mobile peer (SoftDeleteTrashAdapter) and a desktop peer (FakeTrashAdapter).
+    let snap = dir.path().join("boot.db");
+    let meta = mac.create_bootstrap_snapshot(&snap).expect("snapshot");
+    let mac_meta = mac.sync_meta().expect("mac meta");
+
+    let ios_trash = Arc::new(SoftDeleteTrashAdapter::for_vault(&ios_root));
+    let mut ios = install_bootstrap_snapshot_with_trash(
+        &ios_root,
+        &snap,
+        &mac_meta.device_id,
+        "MacBook",
+        meta.outbox_seq,
+        ios_trash,
+    )
+    .expect("install ios");
+    let mut mac2 = install_bootstrap_snapshot_with_trash(
+        &mac2_root,
+        &snap,
+        &mac_meta.device_id,
+        "MacBook",
+        meta.outbox_seq,
+        mac2_trash.clone(),
+    )
+    .expect("install mac2");
+
+    // Hydrate the photo blob on both peers.
+    for peer in [&ios, &mac2] {
+        peer.install_verified_blob(
+            &photo.relative_path,
+            &photo.content_sha256,
+            b"leaf-photo-bytes",
+        )
+        .expect("install photo blob on peer");
+    }
+    assert!(ios_root.join(&photo.relative_path).is_file());
+    assert!(mac2_root.join(&photo.relative_path).is_file());
+
+    // Attach device-local FaceCaches outside Vault folders and populate cached faces/state for `photo`.
+    let ios_cache = Arc::new(Mutex::new(
+        FaceCache::open_for_vault(&dir.path().join("ios_face_cache.db"), &ios)
+            .expect("open ios face cache"),
+    ));
+    let mac2_cache = Arc::new(Mutex::new(
+        FaceCache::open_for_vault(&dir.path().join("mac2_face_cache.db"), &mac2)
+            .expect("open mac2 face cache"),
+    ));
+    let unit_emb = {
+        let mut v = vec![0.0f32; 128];
+        v[0] = 1.0;
+        v
+    };
+    {
+        use crate::vault::face_cache::StoreEnrolmentEmbeddingInput;
+        for (peer, cache_arc) in [(&mut ios, &ios_cache), (&mut mac2, &mac2_cache)] {
+            let mut cache = cache_arc.lock().expect("lock cache");
+            cache
+                .store_enrolment_embedding(
+                    peer,
+                    StoreEnrolmentEmbeddingInput {
+                        face_reference_id: mia_enrol.id.clone(),
+                        model_id: "coreml-v1".to_string(),
+                        embedding: unit_emb.clone(),
+                    },
+                )
+                .expect("store enrolment embedding");
+            cache
+                .record_photo_analysis(
+                    peer,
+                    RecordPhotoAnalysisInput {
+                        photo_id: photo.id.clone(),
+                        model_id: "coreml-v1".to_string(),
+                        faces: vec![DetectedFaceObservation {
+                            face_box: NormalizedFaceBox::new(0.1, 0.1, 0.2, 0.2),
+                            score: 0.98,
+                            sharpness: 120.0,
+                            frontal: true,
+                            pixel_width: 96.0,
+                            embedding: unit_emb.clone(),
+                        }],
+                    },
+                )
+                .expect("record face analysis");
+            assert_eq!(cache.list_cached_photo_faces(&photo.id).unwrap().len(), 1);
+            assert!(cache.get_cached_photo_state(&photo.id).unwrap().is_some());
+        }
+    }
+    ios = ios.with_face_cache(ios_cache.clone()).expect("attach ios cache");
+    mac2 = mac2
+        .with_face_cache(mac2_cache.clone())
+        .expect("attach mac2 cache");
+
+    // Mac prunes `photo` (`file_pruned = 1`) AND inserts a brand-new already-pruned photo row
+    // (simulating remote insert with `file_pruned = 1` when no local file exists on peers).
+    let seq_before = mac.latest_outbox_seq().expect("seq before");
+    mac.conn()
+        .execute(
+            "UPDATE classroom_photos SET file_pruned = 1, updated_at = '2026-04-01T00:00:00Z' WHERE id = ?1",
+            params![photo.id],
+        )
+        .expect("mark pruned on mac");
+    mac.conn()
+        .execute(
+            "INSERT INTO classroom_photos (id, activity_id, relative_path, content_sha256, size_bytes, original_filename, captured_at, file_pruned, created_at, updated_at)
+             VALUES ('ph-already-pruned', ?1, 'classroom_photos/photos/ph-already-pruned/old.jpg', '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 512, 'old.jpg', NULL, 1, '2026-04-01T00:00:00Z', '2026-04-01T00:00:00Z')",
+            params![act.id],
+        )
+        .expect("insert already-pruned row on mac");
+    let ops = mac.list_sync_outbox_since(seq_before).expect("mac prune ops");
+    assert_eq!(ops.len(), 2);
+
+    // Apply ops to mobile peer (`SoftDeleteTrashAdapter`): must directly unlink local file
+    // (NOT move to `.trash/`), ignore NotFound for `ph-already-pruned`, record both IDs in
+    // `pruned_classroom_photo_ids`, and purge local FaceCache rows.
+    let ios_res = ios
+        .apply_remote_ops(
+            &RemoteApplyContext {
+                peer_device_id: mac_meta.device_id.clone(),
+                peer_device_name: "MacBook".to_string(),
+                local_device_name: "iPhone".to_string(),
+                local_pushed_seq_watermark: Some(0),
+            },
+            &ops,
+        )
+        .expect("apply prune ops to ios");
+    assert_eq!(ios_res.applied_upserts, 2);
+    assert_eq!(ios_res.unlinked_pruned_photo_files, 1);
+    assert!(ios_res.pruned_classroom_photo_ids.contains(&photo.id));
+    assert!(ios_res
+        .pruned_classroom_photo_ids
+        .contains(&"ph-already-pruned".to_string()));
+    assert!(
+        !ios_root.join(&photo.relative_path).exists(),
+        "iOS local photo file must be unlinked on remote prune"
+    );
+    assert!(
+        !ios_root
+            .join("classroom_photos/photos")
+            .join(&photo.id)
+            .exists(),
+        "empty <photo_id> folder should be pruned on iOS"
+    );
+    let ios_trash_dir = ios_root.join(VAULT_TRASH_DIRNAME);
+    let ios_trashed_entries: Vec<_> = if ios_trash_dir.is_dir() {
+        fs::read_dir(&ios_trash_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    assert!(
+        ios_trashed_entries.is_empty(),
+        "iOS remote prune must directly unlink instead of moving into .trash/: {ios_trashed_entries:?}"
+    );
+    {
+        let cache = ios_cache.lock().expect("lock ios cache");
+        assert!(cache.list_cached_photo_faces(&photo.id).unwrap().is_empty());
+        assert!(cache.get_cached_photo_state(&photo.id).unwrap().is_none());
+    }
+
+    // Metadata (tags, roster photo_count, report selections) stays intact on iOS!
+    assert_eq!(ios.list_photo_tags_for_photo(&photo.id).unwrap().len(), 1);
+    assert_eq!(
+        ios.list_photo_report_selections_for_activity(&act.id)
+            .unwrap()
+            .len(),
+        1
+    );
+    let ios_roster = ios.get_photo_activity_detail(&act.id).unwrap().roster;
+    assert_eq!(ios_roster[0].photo_count, 3);
+
+    // Apply ops to desktop peer (`FakeTrashAdapter`): must route local file to TrashAdapter,
+    // prune empty folder, and purge local FaceCache rows.
+    let mac2_res = mac2
+        .apply_remote_ops(
+            &RemoteApplyContext {
+                peer_device_id: mac_meta.device_id.clone(),
+                peer_device_name: "MacBook".to_string(),
+                local_device_name: "MacBook-2".to_string(),
+                local_pushed_seq_watermark: Some(0),
+            },
+            &ops,
+        )
+        .expect("apply prune ops to mac2");
+    assert_eq!(mac2_res.applied_upserts, 2);
+    assert_eq!(mac2_res.trashed_classroom_media_files, 1);
+    assert!(mac2_res.pruned_classroom_photo_ids.contains(&photo.id));
+    assert!(mac2_trash
+        .recorded_paths()
+        .iter()
+        .any(|p| p.ends_with("leaf.jpg")));
+    assert!(!mac2_root.join(&photo.relative_path).exists());
+    {
+        let cache = mac2_cache.lock().expect("lock mac2 cache");
+        assert!(cache.list_cached_photo_faces(&photo.id).unwrap().is_empty());
+        assert!(cache.get_cached_photo_state(&photo.id).unwrap().is_none());
+    }
+}

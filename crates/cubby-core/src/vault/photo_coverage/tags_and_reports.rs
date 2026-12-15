@@ -630,7 +630,7 @@ impl Vault {
         photo_id: &str,
     ) -> Result<DeselectPhotoForReportResult, VaultError> {
         let _ = self.get_student(student_id)?;
-        let photo = load_classroom_photo_in_conn(&self.conn, photo_id)?;
+        let photo = load_classroom_photo_in_conn(&self.conn, &self.root, photo_id)?;
 
         let tx = self
             .conn

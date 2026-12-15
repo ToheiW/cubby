@@ -61,6 +61,8 @@ pub struct ApplySyncOpsResult {
     #[serde(default)]
     pub permanently_unlinked_enrolment_files: usize,
     #[serde(default)]
+    pub unlinked_pruned_photo_files: usize,
+    #[serde(default)]
     pub face_purge_student_ids: Vec<String>,
     #[serde(default)]
     pub deleted_face_reference_ids: Vec<String>,
@@ -68,6 +70,8 @@ pub struct ApplySyncOpsResult {
     pub face_opt_in_student_ids: Vec<String>,
     #[serde(default)]
     pub deleted_classroom_photo_ids: Vec<String>,
+    #[serde(default)]
+    pub pruned_classroom_photo_ids: Vec<String>,
     #[serde(default)]
     pub moved_classroom_photo_ids: Vec<(String, bool)>,
     pub converged_ops_emitted: usize,
@@ -81,6 +85,7 @@ struct RemoteFaceSyncEvents {
     ref_deleted_student_ids: BTreeSet<String>,
     opt_in_student_ids: BTreeSet<String>,
     deleted_classroom_photo_ids: BTreeSet<String>,
+    pruned_classroom_photo_ids: BTreeSet<String>,
     moved_classroom_photo_ids: BTreeMap<String, bool>,
     unconsented_check_student_ids: BTreeSet<String>,
 }
@@ -91,6 +96,7 @@ struct RemoteMediaCleanup {
     asset_files_to_trash: Vec<(PathBuf, Option<PathBuf>)>,
     classroom_files_to_trash: Vec<(ClassroomMediaKind, PathBuf, Option<PathBuf>)>,
     enrolment_files_to_unlink: Vec<(PathBuf, Option<PathBuf>)>,
+    pruned_photo_files: Vec<(PathBuf, Option<PathBuf>)>,
 }
 
 impl RemoteMediaCleanup {
@@ -121,6 +127,17 @@ impl RemoteMediaCleanup {
                             .push((full_path, parent_dir));
                     }
                 }
+            }
+        }
+    }
+
+    fn queue_pruned_photo_for_cleanup(&mut self, vault_root: &Path, relative_path: &str) {
+        if let Some((ClassroomMediaKind::Photo, full_path)) =
+            validate_contained_classroom_media_path(vault_root, relative_path)
+        {
+            if self.seen_paths.insert(full_path.clone()) {
+                let parent_dir = full_path.parent().map(Path::to_path_buf);
+                self.pruned_photo_files.push((full_path, parent_dir));
             }
         }
     }
@@ -405,6 +422,10 @@ impl Vault {
                 .deleted_classroom_photo_ids
                 .into_iter()
                 .collect();
+            result.pruned_classroom_photo_ids = face_events
+                .pruned_classroom_photo_ids
+                .into_iter()
+                .collect();
             result.moved_classroom_photo_ids = face_events
                 .moved_classroom_photo_ids
                 .into_iter()
@@ -444,6 +465,28 @@ impl Vault {
                     ClassroomMediaKind::Enrolment,
                     &dir,
                 );
+            }
+        }
+
+        // - Route remotely pruned `classroom_photos` (`file_pruned = 1`): direct unlink on mobile
+        //   (`SoftDeleteTrashAdapter`), or reversible Trash on desktop (`ADR-0020`), ignoring
+        //   `NotFound` cleanly.
+        if self.trash.direct_unlink_pruned_photos() {
+            for (photo_path, maybe_dir) in media_cleanup.pruned_photo_files {
+                match fs::remove_file(&photo_path) {
+                    Ok(()) => result.unlinked_pruned_photo_files += 1,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(VaultError::Io(err)),
+                }
+                if let Some(dir) = maybe_dir {
+                    prune_empty_classroom_media_dirs(&vault_root, ClassroomMediaKind::Photo, &dir);
+                }
+            }
+        } else {
+            for (photo_path, maybe_dir) in media_cleanup.pruned_photo_files {
+                media_cleanup
+                    .classroom_files_to_trash
+                    .push((ClassroomMediaKind::Photo, photo_path, maybe_dir));
             }
         }
 
@@ -1165,15 +1208,27 @@ fn apply_upsert_op(
                 .insert(student_id.to_string());
         }
     } else if schema.name == "classroom_photos" {
-        if let (Some(ref local_row), Some(photo_id)) =
-            (&existing_local_row, final_row.get("id").and_then(Value::as_str))
-        {
-            let old_activity = local_row.get("activity_id").and_then(Value::as_str);
-            let new_activity = final_row.get("activity_id").and_then(Value::as_str);
-            if old_activity != new_activity {
+        if let Some(photo_id) = final_row.get("id").and_then(Value::as_str) {
+            let is_pruned = final_row
+                .get("file_pruned")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                != 0;
+            if is_pruned {
                 face_events
-                    .moved_classroom_photo_ids
-                    .insert(photo_id.to_string(), new_activity.is_none());
+                    .pruned_classroom_photo_ids
+                    .insert(photo_id.to_string());
+                if let Some(rel) = final_row.get("relative_path").and_then(Value::as_str) {
+                    media_cleanup.queue_pruned_photo_for_cleanup(vault_root, rel);
+                }
+            } else if let Some(ref local_row) = existing_local_row {
+                let old_activity = local_row.get("activity_id").and_then(Value::as_str);
+                let new_activity = final_row.get("activity_id").and_then(Value::as_str);
+                if old_activity != new_activity {
+                    face_events
+                        .moved_classroom_photo_ids
+                        .insert(photo_id.to_string(), new_activity.is_none());
+                }
             }
         }
     }

@@ -923,6 +923,7 @@ pub const TABLE_SCHEMAS: &[TableSchema] = &[
             "size_bytes",
             "original_filename",
             "captured_at",
+            "file_pruned",
             "created_at",
             "updated_at",
         ],
