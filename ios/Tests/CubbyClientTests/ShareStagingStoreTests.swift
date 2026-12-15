@@ -398,4 +398,118 @@ struct ShareStagingStoreTests {
         #expect(inbox.items.first?.filename == "Handout.pdf")
         #expect(environment.lastShareIngestionReport?.failedItemIds.isEmpty == true)
     }
+
+    @Test func `decodes v1 manifest as inbox and v2 manifests with classroomPhoto destinations`() async throws {
+        let tempDir = try TestTempDirectory(prefix: "cubby-share-v1-v2")
+        defer { tempDir.cleanup() }
+
+        let fm = FileManager.default
+        let vaultDir = tempDir.url.appendingPathComponent("PrivateVault", isDirectory: true)
+        let stagingRoot = tempDir.url.appendingPathComponent("AppGroupRoot", isDirectory: true)
+        let store = ShareStagingStore(
+            rootURL: stagingRoot,
+            darwinNotificationName: "com.cubby.lessonvault.test.\(UUID().uuidString)"
+        )
+
+        // Write a v1 manifest on disk (no `destination` field, `schemaVersion: 1`).
+        let v1Id = UUID()
+        let v1Dir = store.stagingDirectoryURL.appendingPathComponent(v1Id.uuidString, isDirectory: true)
+        try fm.createDirectory(at: v1Dir, withIntermediateDirectories: true)
+        let v1Payload = Data("%PDF-1.4\n%%EOF\n".utf8)
+        try v1Payload.write(to: v1Dir.appendingPathComponent("payload.pdf"))
+        let v1ManifestJSON = """
+        {
+          "byteSize": \(v1Payload.count),
+          "createdAt": "2026-10-15T10:00:00Z",
+          "id": "\(v1Id.uuidString)",
+          "payloadFilename": "payload.pdf",
+          "schemaVersion": 1,
+          "suggestedFilename": "Legacy-Worksheet.pdf",
+          "utTypeIdentifier": "com.adobe.pdf"
+        }
+        """
+        try Data(v1ManifestJSON.utf8).write(
+            to: v1Dir.appendingPathComponent(ShareStagingConstants.manifestFilename)
+        )
+
+        // Write recent-activities snapshot alongside ShareStaging/ without triggering quarantine.
+        let snapshot = ShareRecentActivitiesSnapshot(
+            updatedAt: Date(),
+            lastUsedActivityId: "act-1",
+            lastUsedDate: "2026-10-15",
+            activities: [
+                ShareRecentActivity(
+                    id: "act-1",
+                    name: "Leaf Rubbings",
+                    activityDate: "2026-10-15",
+                    categoryLabel: "Art"
+                )
+            ]
+        )
+        try store.writeRecentActivitiesSnapshot(snapshot)
+        let loadedSnapshot = store.readRecentActivitiesSnapshot()
+        #expect(loadedSnapshot?.activities.count == 1)
+        #expect(loadedSnapshot?.lastUsedActivityId == "act-1")
+
+        let client = try await CubbyClient.openOrCreate(at: vaultDir)
+        _ = try await client.createClass(
+            CreateMobileClassInput(
+                name: "K2 Bears",
+                academicYear: "2026-2027",
+                coverageRadarTarget: 3,
+                initialStudentNames: ["Maya Chen"]
+            )
+        )
+        let semester = try await client.createSemester(
+            CreateMobileSemesterInput(name: "2026–27 Fall", startDate: "2026-09-01", endDate: "2027-01-20")
+        )
+        let activity = try await client.createPhotoActivity(
+            CreateMobilePhotoActivityInput(
+                classId: try #require(try await client.classPhotos().selectedClass?.id),
+                semesterId: semester.id,
+                name: "Leaf Rubbings",
+                activityDate: "2026-10-15",
+                description: nil,
+                category: .art
+            )
+        )
+
+        // Stage a v2 photo destined for the existing Activity and one destined for a deleted Activity.
+        let photoA = tempDir.url.appendingPathComponent("leaf-1.jpg")
+        try Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]).write(to: photoA)
+        let manifestA = try store.stageFile(
+            from: photoA,
+            suggestedFilename: "leaf-1.jpg",
+            utTypeIdentifier: "public.jpeg",
+            destination: .classroomPhoto(activityId: activity.id),
+            postNotification: false
+        )
+        #expect(manifestA.schemaVersion == 2)
+        #expect(manifestA.destination == .classroomPhoto(activityId: activity.id))
+
+        let photoB = tempDir.url.appendingPathComponent("deleted-act-photo.heic")
+        try Data("heic-deleted-act".utf8).write(to: photoB)
+        let manifestB = try store.stageFile(
+            from: photoB,
+            suggestedFilename: "deleted-act-photo.heic",
+            utTypeIdentifier: "public.heic",
+            destination: .classroomPhoto(activityId: "nonexistent-deleted-activity"),
+            postNotification: false
+        )
+        #expect(manifestB.destination == .classroomPhoto(activityId: "nonexistent-deleted-activity"))
+
+        let report = await store.ingestPendingItems(into: client)
+        #expect(report.quarantinedEntryNames.isEmpty)
+        #expect(report.failedItemIds.isEmpty)
+        #expect(report.ingestedItems.map(\.filename) == ["Legacy-Worksheet.pdf"])
+        #expect(report.ingestedClassroomPhotos.count == 2)
+        #expect(report.fallbackUnassignedPhotoIds.count == 1)
+
+        let detail = try await client.photoActivityDetail(activityId: activity.id)
+        #expect(detail.photos.map(\.originalFilename) == ["leaf-1.jpg"])
+
+        let unassigned = try await client.unassignedClassroomPhotos()
+        #expect(unassigned.map(\.originalFilename) == ["deleted-act-photo.heic"])
+        #expect(report.fallbackUnassignedPhotoIds == unassigned.map(\.id))
+    }
 }
