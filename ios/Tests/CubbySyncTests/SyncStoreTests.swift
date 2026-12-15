@@ -875,4 +875,45 @@ struct SyncStoreTests {
         #expect(store.state == .browsing)
         #expect(store.lastCompletion != nil)
     }
+
+    @Test func `autoOffloadArchivedSemesters defaults to true, persists across reloads, and propagates into PeerSyncConfig`() async throws {
+        let keychain = StubKeychainStore()
+        try keychain.writePairedMacCredentials(
+            PairedMacCredentials(
+                vaultId: "vault-offload-flag",
+                deviceId: "ios-flag-1",
+                peerDeviceId: "mac-flag-1",
+                peerName: "Classroom MacBook",
+                certFingerprint: "sha256:flag",
+                bearerToken: "token-flag",
+                lastKnownHost: "192.168.1.55",
+                lastKnownPort: 44123
+            )
+        )
+
+        let gateway = ScriptedSyncPeerGateway()
+        let (tempDir, _, store, suiteName) = try await makeFixture(
+            prefix: "sync-auto-offload-pref",
+            keychain: keychain,
+            gateway: gateway
+        )
+        defer { cleanupFixture(tempDir: tempDir, suiteName: suiteName) }
+
+        // Default is ON (`true`) per ADR-0020.
+        #expect(store.autoOffloadArchivedSemesters == true)
+        #expect(store.preferences.autoOffloadArchivedSemesters == true)
+
+        await store.syncNow()
+        let firstConfig = try #require(gateway.syncConfigs.last)
+        #expect(firstConfig.autoOffloadArchivedSemesters == true)
+
+        // Toggling OFF persists in UserDefaults and propagates to subsequent PeerSyncConfig calls.
+        store.autoOffloadArchivedSemesters = false
+        #expect(store.preferences.autoOffloadArchivedSemesters == false)
+        #expect(SyncPreferencesStore(suiteName: suiteName).autoOffloadArchivedSemesters == false)
+
+        await store.syncNow()
+        let secondConfig = try #require(gateway.syncConfigs.last)
+        #expect(secondConfig.autoOffloadArchivedSemesters == false)
+    }
 }

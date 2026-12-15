@@ -1628,6 +1628,8 @@ private struct ClassPhotoDetailSheet: View {
             activityId: base.activityId,
             localFilePath: base.localFilePath,
             isMissing: base.isMissing,
+            fileState: base.fileState,
+            filePruned: base.filePruned,
             originalFilename: base.originalFilename,
             sizeBytes: base.sizeBytes,
             capturedAt: base.capturedAt,

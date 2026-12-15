@@ -17,11 +17,11 @@ use cubby_core::vault::{
     compute_file_sha256, decode_bootstrap_manifest_json,
     install_bootstrap_snapshot_for_device_with_trash, parse_bootstrap_frame_prefix,
     validate_sha256_hex, validate_vault_blob_relative_path, verify_ancestors_no_symlinks,
-    BlobKind, BlobManifestEntry, BootstrapManifest, HandshakeRequest, HandshakeResponse,
-    OversizedInboxWarning, PairRequest, PairResponse, RemoteApplyContext, SyncErrorResponse,
-    SyncOpsPullResponse, SyncOpsPushRequest, SyncOpsPushResponse, MAX_BOOTSTRAP_HEADER_BYTES,
-    OVERSIZED_INBOX_WARNING_BYTES, VAULT_ASSETS_DIRNAME, VAULT_CLASSROOM_PHOTOS_DIRNAME,
-    VAULT_DB_FILENAME, VAULT_INBOX_DIRNAME,
+    BlobKind, BlobManifestEntry, BlobRetentionPolicy, BootstrapManifest, HandshakeRequest,
+    HandshakeResponse, OversizedInboxWarning, PairRequest, PairResponse, RemoteApplyContext,
+    SyncErrorResponse, SyncOpsPullResponse, SyncOpsPushRequest, SyncOpsPushResponse,
+    MAX_BOOTSTRAP_HEADER_BYTES, OVERSIZED_INBOX_WARNING_BYTES, VAULT_ASSETS_DIRNAME,
+    VAULT_CLASSROOM_PHOTOS_DIRNAME, VAULT_DB_FILENAME, VAULT_INBOX_DIRNAME,
 };
 use futures_util::StreamExt;
 use reqwest::header::CONTENT_LENGTH;
@@ -991,16 +991,25 @@ impl PeerSyncClient {
         // Snapshot file is copied & installed; let guard delete the temporary download file now.
         drop(snap_guard);
 
-        // Determine which bootstrap blobs are not yet present & SHA-256-verified on disk.
+        // Filter bootstrap blobs against the newly installed `vault.db` under the device-local
+        // retention policy (`ADR-0020`, keeping `SYNC_PROTOCOL_VERSION = 1`), then drop any blobs
+        // already present & SHA-256-verified on disk.
         let root_for_missing = vault_root.to_path_buf();
         let manifest_blobs = manifest.blobs.clone();
-        let blobs_to_download: Vec<BlobManifestEntry> = tokio::task::spawn_blocking(move || {
-            filter_unhydrated_blobs(&root_for_missing, manifest_blobs)
-        })
-        .await
-        .map_err(|e| CubbyFfiError::Internal {
-            message: format!("Filter bootstrap blobs task panicked: {e}"),
-        })?;
+        let retention_policy = BlobRetentionPolicy {
+            exclude_archived_semesters: config.auto_offload_archived_semesters,
+        };
+        let blobs_to_download: Vec<BlobManifestEntry> =
+            tokio::task::spawn_blocking(move || -> Result<Vec<BlobManifestEntry>, CubbyFfiError> {
+                let vault = open_mobile_vault(&root_for_missing)?;
+                let policy_filtered =
+                    vault.filter_manifest_for_policy(&manifest_blobs, retention_policy)?;
+                Ok(filter_unhydrated_blobs(&root_for_missing, policy_filtered))
+            })
+            .await
+            .map_err(|e| CubbyFfiError::Internal {
+                message: format!("Filter bootstrap blobs task panicked: {e}"),
+            })??;
 
         let downloaded_count = download_and_install_blobs(
             client,
@@ -1057,6 +1066,8 @@ impl PeerSyncClient {
             note_conflicts_merged: 0,
             prep_unions_merged: 0,
             oversized_inbox_warnings: map_oversized_warnings(all_warnings),
+            offloaded_photos: 0,
+            offloaded_bytes: 0,
         })
     }
 
@@ -1348,13 +1359,16 @@ impl PeerSyncClient {
         all_warnings.extend(pull_resp.oversized_inbox_warnings);
         let pulled_ops_count = u32_saturating(pull_resp.ops.len());
 
-        // Apply remote ops + reconcile Inbox manifest + find all missing local blobs.
+        // Apply remote ops + reconcile Inbox manifest + find all missing local blobs under policy.
         let root_clone = vault_root.to_path_buf();
         let server_id = hs.server_device_id.clone();
         let server_name = hs.server_device_name.clone();
         let local_name = config.device_name.clone();
         let pulled_ops = pull_resp.ops;
         let pulled_inbox = pull_resp.inbox_entries;
+        let retention_policy = BlobRetentionPolicy {
+            exclude_archived_semesters: config.auto_offload_archived_semesters,
+        };
 
         let apply_bundle = tokio::task::spawn_blocking(move || -> Result<_, CubbyFfiError> {
             let mut vault = open_mobile_vault(&root_clone)?;
@@ -1369,7 +1383,7 @@ impl PeerSyncClient {
                 &pulled_inbox,
                 oversized_threshold,
             )?;
-            let missing_blobs = vault.missing_blob_entries()?;
+            let missing_blobs = vault.missing_blob_entries_with_policy(retention_policy)?;
             Ok((apply_res, inbox_res, missing_blobs))
         })
         .await
@@ -1468,6 +1482,27 @@ impl PeerSyncClient {
             message: format!("Finalize pulled cursor task panicked: {e}"),
         })??;
 
+        // 8. Post-sync safe auto-offload (`ADR-0020`): ONLY runs after push + blob upload + pull +
+        //    blob download + convergence + cursor finalization all succeeded with zero errors.
+        let (offloaded_photos, offloaded_bytes) = if config.auto_offload_archived_semesters {
+            let root_clone = vault_root.to_path_buf();
+            tokio::task::spawn_blocking(move || -> Result<(u32, u64), CubbyFfiError> {
+                let vault = open_mobile_vault(&root_clone)?;
+                if vault.check_mobile_offload_eligibility()?.eligible {
+                    let res = vault.offload_archived_semester_photos(None)?;
+                    Ok((u32_saturating(res.offloaded_photo_count), res.bytes_reclaimed))
+                } else {
+                    Ok((0, 0))
+                }
+            })
+            .await
+            .map_err(|e| CubbyFfiError::Internal {
+                message: format!("Post-sync auto-offload task panicked: {e}"),
+            })??
+        } else {
+            (0, 0)
+        };
+
         let total_files = uploaded_blobs.saturating_add(downloaded_blobs);
         emit_progress(
             progress_cb,
@@ -1493,6 +1528,8 @@ impl PeerSyncClient {
             note_conflicts_merged: u32_saturating(apply_res.note_conflicts_merged),
             prep_unions_merged: u32_saturating(apply_res.prep_unions_merged),
             oversized_inbox_warnings: map_oversized_warnings(all_warnings),
+            offloaded_photos,
+            offloaded_bytes,
         })
     }
 }

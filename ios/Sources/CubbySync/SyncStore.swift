@@ -40,6 +40,17 @@ public final class SyncStore {
         }
     }
 
+    /// *"Auto-offload archived semesters"* — **on by default** (`ADR-0020`).
+    public var autoOffloadArchivedSemesters: Bool {
+        didSet {
+            guard autoOffloadArchivedSemesters != oldValue else { return }
+            preferences.setAutoOffloadArchivedSemesters(autoOffloadArchivedSemesters)
+            CubbyLog.sync.info(
+                "Updated autoOffloadArchivedSemesters=\(self.autoOffloadArchivedSemesters, privacy: .public)"
+            )
+        }
+    }
+
     /// Invoked after a sync or initial bootstrap completes so Ticket 10's open tabs live-refresh.
     public var onVaultDidSync: (@MainActor () -> Void)?
 
@@ -98,6 +109,7 @@ public final class SyncStore {
         self.officePdfCacheStore = officePdfCacheStore
         self.resetLocalVaultHandler = resetLocalVault
         self.autoSyncWhenNearby = preferences.autoSyncWhenNearby
+        self.autoOffloadArchivedSemesters = preferences.autoOffloadArchivedSemesters
         self.lastSyncedAt = preferences.lastSyncedAt
         self.pairedCredentials = try? keychainStore.readPairedMacCredentials()
         self.isGeminiAPIKeyConfigured = ((try? keychainStore.readGeminiAPIKey()) ?? nil)?.isEmpty == false
@@ -462,7 +474,8 @@ public final class SyncStore {
                         deviceId: credentials.deviceId,
                         deviceName: deviceName,
                         expectedVaultId: credentials.vaultId,
-                        oversizedInboxThresholdBytes: nil
+                        oversizedInboxThresholdBytes: nil,
+                        autoOffloadArchivedSemesters: self.autoOffloadArchivedSemesters
                     )
                     self.state = .connecting(peerName: credentials.peerName)
                     let summary = try await self.peerGateway.syncWithPeer(
@@ -730,7 +743,8 @@ public final class SyncStore {
                             deviceId: credentials.deviceId,
                             deviceName: self.preferences.localDeviceName(),
                             expectedVaultId: expectedVaultId,
-                            oversizedInboxThresholdBytes: nil
+                            oversizedInboxThresholdBytes: nil,
+                            autoOffloadArchivedSemesters: self.autoOffloadArchivedSemesters
                         )
                         do {
                             let summary = try await self.peerGateway.syncWithPeer(
@@ -876,7 +890,8 @@ public final class SyncStore {
             deviceId: credentials.deviceId,
             deviceName: preferences.localDeviceName(),
             expectedVaultId: credentials.vaultId,
-            oversizedInboxThresholdBytes: nil
+            oversizedInboxThresholdBytes: nil,
+            autoOffloadArchivedSemesters: autoOffloadArchivedSemesters
         )
 
         if let printerStore = provisionedPrinterStore {

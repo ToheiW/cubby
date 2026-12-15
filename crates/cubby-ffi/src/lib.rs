@@ -2,6 +2,7 @@
 //! `McpMode::EmbeddedMobile`) and the pinned-TLS `PeerSyncClient` for Cubby iOS (`ADR-0016`).
 
 pub mod classroom;
+pub mod classroom_storage;
 pub mod engine;
 pub mod error;
 pub mod face_cache;
@@ -22,6 +23,7 @@ use cubby_core::vault::Vault;
 uniffi::setup_scaffolding!();
 
 pub use classroom::*;
+pub use classroom_storage::*;
 pub use engine::CubbyMobileEngine;
 pub use error::CubbyFfiError;
 pub use face_cache::*;

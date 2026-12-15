@@ -1,13 +1,14 @@
 use std::fs;
 
 use cubby_core::vault::{
-    AddPhotoFaceReferenceInput, NormalizedFaceBox, Vault,
+    AddPhotoFaceReferenceInput, NormalizedFaceBox, PruneSemesterScope, UpdateSemesterInput, Vault,
 };
 use cubby_ffi::{
     open_or_create_mobile_engine, CreateMobileClassInput, CreateMobilePhotoActivityInput,
     CreateMobileSemesterInput, CubbyFfiError, ImportMobileClassroomPhotoBytesInput,
-    ImportMobileClassroomPhotoInput, MobileActivityCategory, MobilePhotoReportStatus,
-    MobilePhotoTagSource, MobileSelectPhotoForReportOutcome, UpdateMobilePhotoActivityInput,
+    ImportMobileClassroomPhotoInput, MobileActivityCategory, MobilePhotoFileState,
+    MobilePhotoReportStatus, MobilePhotoTagSource, MobileSelectPhotoForReportOutcome,
+    UpdateMobilePhotoActivityInput,
 };
 use tempfile::TempDir;
 
@@ -414,4 +415,174 @@ async fn unassigned_filing_manual_coverage_upward_sync_tags_report_star_and_stud
         .await
         .unwrap_err();
     assert!(matches!(err, CubbyFfiError::NotFound { .. }));
+}
+
+#[tokio::test]
+async fn photo_read_models_expose_file_state_and_browse_archived_semesters() {
+    let dir = TempDir::new().expect("temp dir");
+    let engine = open_or_create_mobile_engine(dir.path().to_string_lossy().into_owned())
+        .await
+        .expect("open engine");
+
+    let cls = engine
+        .create_class(CreateMobileClassInput {
+            name: "K2 Robins".to_string(),
+            academic_year: Some("2026-2027".to_string()),
+            coverage_radar_target: Some(3),
+            initial_student_names: vec!["Maya Chen".to_string()],
+        })
+        .await
+        .expect("create class");
+
+    let archived_sem = engine
+        .create_semester(CreateMobileSemesterInput {
+            name: "2025–26 Spring".to_string(),
+            start_date: Some("2026-02-01".to_string()),
+            end_date: Some("2026-06-30".to_string()),
+        })
+        .await
+        .expect("create archived semester");
+    let active_sem = engine
+        .create_semester(CreateMobileSemesterInput {
+            name: "2026–27 Fall".to_string(),
+            start_date: Some("2026-09-01".to_string()),
+            end_date: Some("2027-01-20".to_string()),
+        })
+        .await
+        .expect("create active semester");
+
+    let archived_act = engine
+        .create_photo_activity(CreateMobilePhotoActivityInput {
+            class_id: cls.id.clone(),
+            semester_id: archived_sem.id.clone(),
+            name: "Spring Garden".to_string(),
+            activity_date: "2026-04-10".to_string(),
+            description: None,
+            category: Some(MobileActivityCategory::Ib),
+        })
+        .await
+        .expect("create archived activity");
+
+    let imported = engine
+        .import_classroom_photos_from_bytes(
+            Some(archived_act.id.clone()),
+            vec![
+                ImportMobileClassroomPhotoBytesInput {
+                    filename: "available.jpg".to_string(),
+                    bytes: b"photo-available-bytes".to_vec(),
+                    captured_at: None,
+                },
+                ImportMobileClassroomPhotoBytesInput {
+                    filename: "offloaded.jpg".to_string(),
+                    bytes: b"photo-offloaded-bytes".to_vec(),
+                    captured_at: None,
+                },
+                ImportMobileClassroomPhotoBytesInput {
+                    filename: "pruned.jpg".to_string(),
+                    bytes: b"photo-pruned-bytes".to_vec(),
+                    captured_at: None,
+                },
+            ],
+        )
+        .await
+        .expect("import photos");
+    assert_eq!(imported.len(), 3);
+    assert!(imported
+        .iter()
+        .all(|p| p.file_state == MobilePhotoFileState::Available && !p.file_pruned && !p.is_missing));
+
+    // Archive semester, prune only unselected photos (keeping available + offloaded), then delete
+    // offloaded's local file to represent all three PhotoFileState variants side by side.
+    let detail_before = engine
+        .get_photo_activity_detail(archived_act.id.clone())
+        .await
+        .expect("detail before");
+    let maya_id = detail_before.roster[0].student_id.clone();
+    let _ = engine
+        .select_photo_for_report(maya_id.clone(), imported[0].id.clone(), false)
+        .await
+        .expect("select available");
+    let _ = engine
+        .select_photo_for_report(maya_id.clone(), imported[1].id.clone(), false)
+        .await
+        .expect("select offloaded");
+
+    {
+        let mut vault = Vault::open(dir.path()).expect("open vault");
+        vault
+            .update_semester(UpdateSemesterInput {
+                id: archived_sem.id.clone(),
+                name: None,
+                start_date: None,
+                clear_start_date: false,
+                end_date: None,
+                clear_end_date: false,
+                archived: Some(true),
+            })
+            .expect("archive semester");
+        vault
+            .prune_semester_photos(&archived_sem.id, PruneSemesterScope::KeepReportSelections)
+            .expect("prune unselected");
+    }
+    let offloaded_path = imported[1]
+        .local_file_path
+        .as_deref()
+        .expect("offloaded initial path");
+    fs::remove_file(offloaded_path).expect("unlink offloaded photo locally");
+
+    engine.reload_vault().await.expect("reload vault");
+
+    // ClassPhotosView defaults to the active semester, yet still lists archived semesters so
+    // teachers can browse them explicitly.
+    let default_view = engine
+        .get_class_photos(Some(cls.id.clone()), None, Some("2026-10-15".to_string()))
+        .await
+        .expect("default view");
+    assert_eq!(default_view.semesters.len(), 2);
+    assert_eq!(
+        default_view.selected_semester.as_ref().map(|s| s.id.as_str()),
+        Some(active_sem.id.as_str())
+    );
+
+    let archived_view = engine
+        .get_class_photos(
+            Some(cls.id.clone()),
+            Some(archived_sem.id.clone()),
+            Some("2026-10-15".to_string()),
+        )
+        .await
+        .expect("archived view");
+    assert_eq!(
+        archived_view.selected_semester.as_ref().map(|s| s.id.as_str()),
+        Some(archived_sem.id.as_str())
+    );
+    assert_eq!(archived_view.activities.len(), 1);
+
+    let detail = engine
+        .get_photo_activity_detail(archived_act.id.clone())
+        .await
+        .expect("detail after");
+    let by_name: std::collections::HashMap<_, _> = detail
+        .photos
+        .iter()
+        .map(|p| (p.original_filename.as_str(), p))
+        .collect();
+
+    let p_avail = by_name["available.jpg"];
+    assert_eq!(p_avail.file_state, MobilePhotoFileState::Available);
+    assert!(!p_avail.file_pruned);
+    assert!(!p_avail.is_missing);
+    assert!(p_avail.local_file_path.is_some());
+
+    let p_offload = by_name["offloaded.jpg"];
+    assert_eq!(p_offload.file_state, MobilePhotoFileState::Offloaded);
+    assert!(!p_offload.file_pruned);
+    assert!(p_offload.is_missing);
+    assert!(p_offload.local_file_path.is_none());
+
+    let p_pruned = by_name["pruned.jpg"];
+    assert_eq!(p_pruned.file_state, MobilePhotoFileState::Pruned);
+    assert!(p_pruned.file_pruned);
+    assert!(p_pruned.is_missing);
+    assert!(p_pruned.local_file_path.is_none());
 }
