@@ -1,3 +1,6 @@
+#if canImport(AppIntents)
+import AppIntents
+#endif
 import CoreGraphics
 import CubbyAppCore
 import CubbyClient
@@ -137,6 +140,9 @@ struct CubbyApp: App {
         } else {
             self._environment = State(initialValue: CubbyAppEnvironment())
         }
+        #if canImport(AppIntents)
+        CubbyIntentEnvironmentRegistry.shared.register(self._environment.wrappedValue)
+        #endif
     }
 
     var body: some Scene {

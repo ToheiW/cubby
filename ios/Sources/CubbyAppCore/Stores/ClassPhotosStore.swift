@@ -158,6 +158,8 @@ public final class ClassPhotosStore {
     public private(set) var refreshRevision: UInt64 = 0
 
     public var onVaultDidMutate: (@MainActor () -> Void)?
+    public var onPhotosImported: (@MainActor (_ activityId: String?, _ photos: [MobileClassroomPhoto]) -> Void)?
+    public var onActivitiesUpdated: (@MainActor () -> Void)?
 
     private var client: CubbyClient
     private let defaultTodayOverride: String?
@@ -310,6 +312,7 @@ public final class ClassPhotosStore {
             selectedSemesterId = view.selectedSemester?.id
             refreshRevision &+= 1
             isLoading = false
+            onActivitiesUpdated?()
         } catch {
             guard generation == loadGeneration else { return }
             isLoading = false
@@ -476,6 +479,9 @@ public final class ClassPhotosStore {
             files: inputs
         )
         await refresh()
+        if !imported.isEmpty {
+            onPhotosImported?(activityId, imported)
+        }
         onVaultDidMutate?()
         return imported
     }
@@ -520,6 +526,9 @@ public final class ClassPhotosStore {
             files: inputs
         )
         await refresh()
+        if !imported.isEmpty {
+            onPhotosImported?(activityId, imported)
+        }
         onVaultDidMutate?()
         return imported
     }

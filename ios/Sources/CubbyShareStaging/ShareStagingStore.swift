@@ -8,8 +8,10 @@ public enum ShareStagingConstants: Sendable {
     public static let stagingDirectoryName = "ShareStaging"
     public static let quarantineDirectoryName = "ShareStagingQuarantine"
     public static let manifestFilename = "manifest.json"
+    public static let recentActivitiesFilename = "recent-activities.json"
     public static let darwinNotificationName = "com.cubby.lessonvault.shareStagingUpdated"
-    public static let currentSchemaVersion = 1
+    public static let currentSchemaVersion = 2
+    public static let minimumSupportedSchemaVersion = 1
     /// Age after which an unfinished `.tmp-*` staging directory is considered abandoned and safe
     /// to quarantine without racing an active Share Extension copy.
     public static let defaultStaleTemporaryAge: TimeInterval = 300
@@ -35,6 +37,104 @@ public enum ShareStagingError: Error, Equatable, Sendable, LocalizedError {
     }
 }
 
+/// Routing destination chosen in `CubbyShareExtension` (v2 manifests) or defaulted to
+/// `.inbox` for backwards-compatible v1 manifests.
+public enum ShareStagingDestination: Codable, Equatable, Hashable, Sendable {
+    case inbox
+    case classroomPhoto(activityId: String?)
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case activityId
+    }
+
+    private enum Kind: String, Codable {
+        case inbox
+        case classroomPhoto
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(Kind.self, forKey: .kind)
+        switch kind {
+        case .inbox:
+            self = .inbox
+        case .classroomPhoto:
+            let activityId = try container.decodeIfPresent(String.self, forKey: .activityId)
+            self = .classroomPhoto(activityId: activityId)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .inbox:
+            try container.encode(Kind.inbox, forKey: .kind)
+        case .classroomPhoto(let activityId):
+            try container.encode(Kind.classroomPhoto, forKey: .kind)
+            try container.encodeIfPresent(activityId, forKey: .activityId)
+        }
+    }
+}
+
+/// Lightweight **Photo Activity** summary cached inside the App Group container by `CubbyApp` so
+/// pure-Swift `CubbyShareExtension` can offer destination chips without linking `CubbyCore`.
+public struct ShareRecentActivity: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public let id: String
+    public let name: String
+    public let activityDate: String
+    public let categoryLabel: String?
+
+    public init(
+        id: String,
+        name: String,
+        activityDate: String,
+        categoryLabel: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.activityDate = activityDate
+        self.categoryLabel = categoryLabel
+    }
+}
+
+/// Snapshot of recent **Photo Activities** and today's sticky last-used Activity written into
+/// `<AppGroup>/recent-activities.json` by `CubbyApp`.
+public struct ShareRecentActivitiesSnapshot: Codable, Equatable, Sendable {
+    public static let currentSchemaVersion = 1
+
+    public let schemaVersion: Int
+    public let updatedAt: Date
+    public let lastUsedActivityId: String?
+    public let lastUsedDate: String?
+    public let activities: [ShareRecentActivity]
+
+    public init(
+        schemaVersion: Int = Self.currentSchemaVersion,
+        updatedAt: Date = Date(),
+        lastUsedActivityId: String? = nil,
+        lastUsedDate: String? = nil,
+        activities: [ShareRecentActivity]
+    ) {
+        self.schemaVersion = schemaVersion
+        self.updatedAt = updatedAt
+        self.lastUsedActivityId = lastUsedActivityId
+        self.lastUsedDate = lastUsedDate
+        self.activities = activities
+    }
+
+    /// Returns `lastUsedActivityId` when it matches `todayISO` and still exists in `activities`.
+    public func stickyActivityId(forToday todayISO: String) -> String? {
+        guard let lastUsedActivityId,
+              lastUsedDate == todayISO,
+              activities.contains(where: { $0.id == lastUsedActivityId })
+        else {
+            return nil
+        }
+        return lastUsedActivityId
+    }
+}
+
 /// Minimal metadata written atomically beside a disk-copied payload inside
 /// `<AppGroup>/ShareStaging/<uuid>/manifest.json`.
 public struct ShareStagingManifest: Codable, Equatable, Hashable, Sendable {
@@ -45,6 +145,18 @@ public struct ShareStagingManifest: Codable, Equatable, Hashable, Sendable {
     public let utTypeIdentifier: String?
     public let byteSize: Int64
     public let createdAt: Date
+    public let destination: ShareStagingDestination
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case id
+        case payloadFilename
+        case suggestedFilename
+        case utTypeIdentifier
+        case byteSize
+        case createdAt
+        case destination
+    }
 
     public init(
         schemaVersion: Int = ShareStagingConstants.currentSchemaVersion,
@@ -53,7 +165,8 @@ public struct ShareStagingManifest: Codable, Equatable, Hashable, Sendable {
         suggestedFilename: String,
         utTypeIdentifier: String?,
         byteSize: Int64,
-        createdAt: Date
+        createdAt: Date,
+        destination: ShareStagingDestination = .inbox
     ) {
         self.schemaVersion = schemaVersion
         self.id = id
@@ -62,6 +175,22 @@ public struct ShareStagingManifest: Codable, Equatable, Hashable, Sendable {
         self.utTypeIdentifier = utTypeIdentifier
         self.byteSize = byteSize
         self.createdAt = createdAt
+        self.destination = destination
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        self.id = try container.decode(UUID.self, forKey: .id)
+        self.payloadFilename = try container.decode(String.self, forKey: .payloadFilename)
+        self.suggestedFilename = try container.decode(String.self, forKey: .suggestedFilename)
+        self.utTypeIdentifier = try container.decodeIfPresent(String.self, forKey: .utTypeIdentifier)
+        self.byteSize = try container.decode(Int64.self, forKey: .byteSize)
+        self.createdAt = try container.decode(Date.self, forKey: .createdAt)
+        self.destination = try container.decodeIfPresent(
+            ShareStagingDestination.self,
+            forKey: .destination
+        ) ?? .inbox
     }
 }
 
@@ -174,6 +303,13 @@ public struct ShareStagingStore: Sendable {
         )
     }
 
+    public var recentActivitiesSnapshotURL: URL {
+        rootURL.appendingPathComponent(
+            ShareStagingConstants.recentActivitiesFilename,
+            isDirectory: false
+        )
+    }
+
     public init(
         rootURL: URL,
         darwinNotificationName: String = ShareStagingConstants.darwinNotificationName
@@ -205,6 +341,7 @@ public struct ShareStagingStore: Sendable {
         from sourceURL: URL,
         suggestedFilename: String? = nil,
         utTypeIdentifier: String? = nil,
+        destination: ShareStagingDestination = .inbox,
         postNotification: Bool = true
     ) throws -> ShareStagingManifest {
         try autoreleasepool {
@@ -257,7 +394,8 @@ public struct ShareStagingStore: Sendable {
                     suggestedFilename: cleanSuggestedName,
                     utTypeIdentifier: utTypeIdentifier,
                     byteSize: byteSize,
-                    createdAt: Date()
+                    createdAt: Date(),
+                    destination: destination
                 )
 
                 let encoder = JSONEncoder()
@@ -383,7 +521,9 @@ public struct ShareStagingStore: Sendable {
                 continue
             }
 
-            guard manifest.schemaVersion == ShareStagingConstants.currentSchemaVersion else {
+            guard (ShareStagingConstants.minimumSupportedSchemaVersion ... ShareStagingConstants.currentSchemaVersion)
+                .contains(manifest.schemaVersion)
+            else {
                 quarantineEntry(
                     at: entryURL,
                     reason: "unsupported manifest schema \(manifest.schemaVersion)"
@@ -523,6 +663,48 @@ public struct ShareStagingStore: Sendable {
         try await CubbyBlockingExecutor.run {
             try self.removeStagedItem(at: entryDirectoryURL)
         }
+    }
+
+    /// Writes the lightweight recent-Activities snapshot atomically to `<AppGroup>/recent-activities.json`
+    /// outside `ShareStaging/` so `CubbyShareExtension` can render destination chips without linking `CubbyCore`.
+    public func writeRecentActivitiesSnapshot(_ snapshot: ShareRecentActivitiesSnapshot) throws {
+        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(snapshot)
+        try data.write(to: recentActivitiesSnapshotURL, options: [.atomic])
+    }
+
+    public func writeRecentActivitiesSnapshotAsync(_ snapshot: ShareRecentActivitiesSnapshot) async throws {
+        try await CubbyBlockingExecutor.run {
+            try self.writeRecentActivitiesSnapshot(snapshot)
+        }
+    }
+
+    /// Reads `<AppGroup>/recent-activities.json`, returning `nil` cleanly when missing or unreadable.
+    public func readRecentActivitiesSnapshot() -> ShareRecentActivitiesSnapshot? {
+        guard let data = try? Data(contentsOf: recentActivitiesSnapshotURL) else {
+            return nil
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let snapshot = try? decoder.decode(ShareRecentActivitiesSnapshot.self, from: data),
+              snapshot.schemaVersion == ShareRecentActivitiesSnapshot.currentSchemaVersion
+        else {
+            return nil
+        }
+        return snapshot
+    }
+
+    public static func currentGregorianISODate(now: Date = Date(), timeZone: TimeZone = .current) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let components = calendar.dateComponents([.year, .month, .day], from: now)
+        let year = components.year ?? 2026
+        let month = components.month ?? 1
+        let day = components.day ?? 1
+        return String(format: "%04d-%02d-%02d", year, month, day)
     }
 
     public static func sanitizeFilename(_ suggested: String?, fallbackURL: URL) -> String {

@@ -13,6 +13,11 @@ public struct ShareExtensionIngestSummary: Equatable, Sendable {
     }
 }
 
+public enum ShareBatchContentKind: Equatable, Sendable {
+    case imageOnly
+    case nonImageOrMixed
+}
+
 /// Thin OS seam over `NSItemProvider`'s file-representation API so `ShareExtensionIngestor` uses
 /// real `NSItemProvider.loadFileRepresentation(forTypeIdentifier:)` on iOS while unit tests can
 /// verify callback-scoped temporary URL copying deterministically without macOS sandbox-extension
@@ -69,17 +74,24 @@ public struct ShareExtensionIngestor: Sendable {
         self.store = store
     }
 
-    public func ingest(extensionItems: [NSExtensionItem]) async -> ShareExtensionIngestSummary {
+    public func ingest(
+        extensionItems: [NSExtensionItem],
+        destination: ShareStagingDestination = .inbox
+    ) async -> ShareExtensionIngestSummary {
         let providers = extensionItems.flatMap { $0.attachments ?? [] }
-        return await ingest(itemProviders: providers)
-    }
-
-    public func ingest(itemProviders: [NSItemProvider]) async -> ShareExtensionIngestSummary {
-        await ingest(providers: itemProviders)
+        return await ingest(itemProviders: providers, destination: destination)
     }
 
     public func ingest(
-        providers: [any ShareFileRepresentationProvider]
+        itemProviders: [NSItemProvider],
+        destination: ShareStagingDestination = .inbox
+    ) async -> ShareExtensionIngestSummary {
+        await ingest(providers: itemProviders, destination: destination)
+    }
+
+    public func ingest(
+        providers: [any ShareFileRepresentationProvider],
+        destination: ShareStagingDestination = .inbox
     ) async -> ShareExtensionIngestSummary {
         var manifests: [ShareStagingManifest] = []
         var failedCount = 0
@@ -104,6 +116,7 @@ public struct ShareExtensionIngestor: Sendable {
                     from: provider,
                     typeIdentifier: typeIdentifier,
                     suggestedName: suggestedName,
+                    destination: destination,
                     store: store
                 )
                 manifests.append(manifest)
@@ -142,6 +155,79 @@ public struct ShareExtensionIngestor: Sendable {
             }
         }
         return provider.registeredTypeIdentifiers.first
+    }
+
+    public static func classifyBatch(
+        extensionItems: [NSExtensionItem]
+    ) -> ShareBatchContentKind {
+        let providers = extensionItems.flatMap { $0.attachments ?? [] }
+        return classifyBatch(providers: providers)
+    }
+
+    public static func classifyBatch(
+        providers: [any ShareFileRepresentationProvider]
+    ) -> ShareBatchContentKind {
+        guard !providers.isEmpty else {
+            return .nonImageOrMixed
+        }
+        return providers.allSatisfy(isImageProvider) ? .imageOnly : .nonImageOrMixed
+    }
+
+    public static func isImageProvider(_ provider: any ShareFileRepresentationProvider) -> Bool {
+        if let preferred = preferredTypeIdentifier(for: provider),
+           isImageTypeIdentifier(preferred, suggestedName: provider.suggestedName)
+        {
+            return true
+        }
+        return provider.registeredTypeIdentifiers.contains {
+            isImageTypeIdentifier($0, suggestedName: provider.suggestedName)
+        }
+    }
+
+    private static let knownImageTypeIdentifiers: Set<String> = [
+        UTType.image.identifier,
+        UTType.jpeg.identifier,
+        UTType.png.identifier,
+        UTType.heic.identifier,
+        UTType.heif.identifier,
+        UTType.webP.identifier,
+        UTType.gif.identifier,
+        UTType.tiff.identifier,
+        UTType.bmp.identifier,
+        UTType.rawImage.identifier,
+        "public.heic",
+        "public.heif",
+        "com.apple.live-photo",
+    ]
+
+    private static let knownImageExtensions: Set<String> = [
+        "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "tif", "tiff", "bmp", "dng",
+    ]
+
+    private static func isImageTypeIdentifier(
+        _ typeIdentifier: String,
+        suggestedName: String?
+    ) -> Bool {
+        if knownImageTypeIdentifiers.contains(typeIdentifier) {
+            return true
+        }
+        if let utType = UTType(typeIdentifier), utType.conforms(to: .image) {
+            return true
+        }
+        if typeIdentifier == UTType.fileURL.identifier || typeIdentifier == UTType.data.identifier,
+           let suggestedName
+        {
+            let ext = (suggestedName as NSString).pathExtension.lowercased()
+            if !ext.isEmpty {
+                if knownImageExtensions.contains(ext) {
+                    return true
+                }
+                if let extType = UTType(filenameExtension: ext), extType.conforms(to: .image) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private nonisolated struct ContinuationState: Sendable {
@@ -184,6 +270,7 @@ public struct ShareExtensionIngestor: Sendable {
         from provider: any ShareFileRepresentationProvider,
         typeIdentifier: String,
         suggestedName: String?,
+        destination: ShareStagingDestination,
         store: ShareStagingStore
     ) async throws -> ShareStagingManifest {
         try Task.checkCancellation()
@@ -230,6 +317,7 @@ public struct ShareExtensionIngestor: Sendable {
                                     from: tempURL,
                                     suggestedFilename: resolvedSuggestedName,
                                     utTypeIdentifier: typeIdentifier,
+                                    destination: destination,
                                     postNotification: false
                                 )
                             }

@@ -124,6 +124,12 @@ public struct CubbyRootView: View {
                 .tint(CubbyTheme.emerald)
             }
         }
+        .sheet(item: $environment.pendingIncomingPhotoBatch) { batch in
+            IncomingPhotoRoutingSheet(environment: environment, batch: batch)
+        }
+        .onOpenURL { url in
+            Task { await environment.handleIncomingOpenURL(url) }
+        }
         .task {
             await environment.bootstrapIfNeeded()
             if scenePhase == .active {
