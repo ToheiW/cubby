@@ -4,6 +4,7 @@ mod bundle;
 mod calendar;
 mod classroom_media;
 mod classroom_roster;
+mod classroom_storage;
 pub mod config;
 mod face_cache;
 mod fieldnotes;
@@ -63,13 +64,19 @@ pub use classroom_roster::{
     UpdateSemesterInput, UpdateStudentInput, DEFAULT_COVERAGE_RADAR_TARGET,
     DEFAULT_STUDENT_AVATAR_COLOR,
 };
+pub use classroom_storage::{
+    ClassroomStorageSummary, ExportSemesterArchiveResult, MobileOffloadBlockReason,
+    MobileOffloadEligibility, OffloadArchivedPhotosResult, PruneSemesterPhotosResult,
+    PruneSemesterScope, SemesterStorageSummary,
+};
 pub use face_cache::{
     ActivityFaceEvaluation, ActivityFaceJobProgress, ActivityFaceSuggestion,
     ActivityReviewQueueItem, AnalysisResetResult, CachedEnrolmentEmbedding, CachedPhotoFace,
-    CachedPhotoState, DetectedFaceObservation, FaceCache, FaceCachePurgeResult, LocalFaceJob,
-    LocalFaceJobStatus, ModelRebuildResetResult, PhotoFaceState, RecordPhotoAnalysisInput,
-    RecordPhotoAnalysisResult, ReferenceAdmissionResetResult, StoreEnrolmentEmbeddingInput,
-    StoreEnrolmentEmbeddingResult, UpsertLocalFaceJobInput, EMBEDDING_BLOB_BYTES,
+    CachedPhotoState, ClearLocalFaceCacheResult, DetectedFaceObservation, FaceCache,
+    FaceCachePurgeResult, LocalFaceJob, LocalFaceJobStatus, ModelRebuildResetResult,
+    PhotoFaceState, RecordPhotoAnalysisInput, RecordPhotoAnalysisResult,
+    ReferenceAdmissionResetResult, StoreEnrolmentEmbeddingInput, StoreEnrolmentEmbeddingResult,
+    UpsertLocalFaceJobInput, EMBEDDING_BLOB_BYTES,
 };
 pub use fieldnotes::{
     resolve_unambiguous_student_mention_label, ClassCoverageRadar, ClassReportCycles,
