@@ -56,6 +56,12 @@ public struct CubbyRootView: View {
         ) {
             if let syncStore = environment.syncStore {
                 SyncSettingsSheetView(store: syncStore) {
+                    if let classroomStorageStore = environment.classroomStorageStore {
+                        ClassroomStorageSettingsSection(
+                            store: classroomStorageStore,
+                            syncStore: syncStore
+                        )
+                    }
                     PrintersSettingsSection(store: environment.printersSettingsStore)
                 }
                 .onDisappear {

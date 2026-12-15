@@ -193,10 +193,11 @@ struct ClassPhotosViewContent: View {
                                 CubbyTheme.triggerSelectionHaptic()
                                 Task { await store.selectSemester(id: sem.id) }
                             } label: {
+                                let label = sem.archived ? "\(sem.name) (Archived)" : sem.name
                                 if sem.id == active.id {
-                                    Label(sem.name, systemImage: "checkmark")
+                                    Label(label, systemImage: "checkmark")
                                 } else {
-                                    Text(sem.name)
+                                    Text(label)
                                 }
                             }
                         }
@@ -205,6 +206,11 @@ struct ClassPhotosViewContent: View {
                             Text(active.name)
                                 .font(.subheadline.weight(.medium))
                                 .lineLimit(1)
+                            if active.archived {
+                                Text("Archived")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
                             Image(systemName: "chevron.up.chevron.down")
                                 .font(.caption2.weight(.semibold))
                         }
@@ -849,10 +855,17 @@ struct UnassignedPhotosSheet: View {
                                     Color.clear
                                         .aspectRatio(1, contentMode: .fit)
                                         .overlay {
-                                            ClassroomPhotoThumbnailView(
-                                                localFilePath: photo.localFilePath,
-                                                maxPixelSize: 280
-                                            )
+                                            if photo.fileState == .available {
+                                                ClassroomPhotoThumbnailView(
+                                                    localFilePath: photo.localFilePath,
+                                                    maxPixelSize: 280
+                                                )
+                                            } else {
+                                                ClassroomPhotoUnavailablePlaceholderView(
+                                                    photo: photo,
+                                                    style: .tile
+                                                )
+                                            }
                                         }
                                         .clipped()
                                         .overlay(alignment: .topTrailing) {

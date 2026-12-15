@@ -1046,4 +1046,311 @@ struct FaceAnalysisStoreTests {
         #expect(faceStore.phase(for: activityA.id) == .idle)
         #expect(faceStore.state(for: activityA.id).errorMessage == nil)
     }
+
+    @Test("CoreML gallery hydration skips offloaded photo_id refs cleanly while using enrolments, cached embeddings, and active-semester refs")
+    func galleryHydrationSkipsOffloadedPhotoRefsGracefully() async throws {
+        let fixturesDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("CubbyFaceCoreMLTests", isDirectory: true)
+            .appendingPathComponent("Fixtures", isDirectory: true)
+        let personA1 = fixturesDir.appendingPathComponent("person_a_1.jpg")
+        let personA2 = fixturesDir.appendingPathComponent("person_a_2.jpg")
+        let personB1 = fixturesDir.appendingPathComponent("person_b_1.jpg")
+
+        let tempDir = try OperateTestTempDir(prefix: "cubby-face-offloaded-gallery")
+        defer { tempDir.cleanup() }
+
+        let storage = PrivateVaultStorage(baseDirectoryURL: tempDir.url)
+        let client = try await CubbyClient.openPrivateVault(storage: storage)
+        _ = try await client.createClass(
+            CreateMobileClassInput(
+                name: "K2 Birch",
+                academicYear: "2026-2027",
+                coverageRadarTarget: 3,
+                initialStudentNames: ["Maya Chen", "Leo Park"]
+            )
+        )
+        let photosStore = ClassPhotosStore(client: client, todayOverride: "2026-10-15")
+        await photosStore.load()
+
+        let archivedSem = try await photosStore.createSemester(
+            name: "2025–26 Fall",
+            startDate: "2025-09-01",
+            endDate: "2026-01-20"
+        )
+        let archivedAct = try await photosStore.createPhotoActivity(
+            name: "Archived Walk",
+            activityDate: "2025-10-10",
+            category: .ib
+        )
+        let archivedImports = try await photosStore.importStagedPhotoFiles(
+            activityId: archivedAct.id,
+            fileURLs: [personA1, personB1]
+        )
+        let archivedMayaRefPhoto = archivedImports[0]
+        let archivedLeoRefPhoto = archivedImports[1]
+
+        let activeSem = try await photosStore.createSemester(
+            name: "2026–27 Fall",
+            startDate: "2026-09-01",
+            endDate: "2027-01-20"
+        )
+        await photosStore.selectSemester(id: activeSem.id)
+
+        let activeRefAct = try await photosStore.createPhotoActivity(
+            name: "Active Warmup",
+            activityDate: "2026-10-05",
+            category: .english
+        )
+        let activeRefImports = try await photosStore.importStagedPhotoFiles(
+            activityId: activeRefAct.id,
+            fileURLs: [personA2]
+        )
+        let activeMayaRefPhoto = try #require(activeRefImports.first)
+
+        let targetAct = try await photosStore.createPhotoActivity(
+            name: "Painting Studio",
+            activityDate: "2026-10-15",
+            category: .art
+        )
+        _ = try await photosStore.importStagedPhotoFiles(
+            activityId: targetAct.id,
+            fileURLs: [personA2]
+        )
+
+        let detail = try await client.photoActivityDetail(activityId: targetAct.id)
+        let maya = try #require(detail.roster.first(where: { $0.shortName == "Maya" }))
+        let leo = try #require(detail.roster.first(where: { $0.shortName == "Leo" }))
+
+        // Maya has: (1) an enrolment portrait, (2) a cached FaceCache embedding from an archived photo that gets offloaded,
+        // (3) an uncached active-semester photo_id ref (with real detected face box).
+        // Leo has ONLY an uncached offloaded photo_id ref (no enrolment, no cached embedding).
+        let liveEngine = CoreMLFaceEngine()
+        let activeRefFace = try #require((try await liveEngine.detectAndEmbedPhoto(at: personA2)).faces.first)
+
+        try seedConsentedStudentWithEnrolmentFile(
+            vaultURL: client.vaultURL,
+            studentId: maya.studentId,
+            referenceId: "enrol-maya-offload",
+            filename: "person_a_1.jpg",
+            fileBytes: try Data(contentsOf: personA1)
+        )
+
+        try executeVaultSQL(
+            [
+                "UPDATE students SET face_consent = 1 WHERE id = '\(leo.studentId)';",
+                "UPDATE semesters SET archived = 1 WHERE id = '\(archivedSem.id)';",
+                """
+                INSERT INTO face_references (
+                    id, student_id, photo_id, enrolment_relative_path, enrolment_sha256,
+                    enrolment_size_bytes, box_x, box_y, box_w, box_h, added_at
+                ) VALUES (
+                    'ref-maya-cached-archived', '\(maya.studentId)', '\(archivedMayaRefPhoto.id)',
+                    NULL, NULL, NULL, 0.15, 0.15, 0.30, 0.30, '2025-10-10T10:00:00Z'
+                );
+                """,
+                """
+                INSERT INTO face_references (
+                    id, student_id, photo_id, enrolment_relative_path, enrolment_sha256,
+                    enrolment_size_bytes, box_x, box_y, box_w, box_h, added_at
+                ) VALUES (
+                    'ref-leo-offloaded', '\(leo.studentId)', '\(archivedLeoRefPhoto.id)',
+                    NULL, NULL, NULL, 0.15, 0.15, 0.30, 0.30, '2025-10-10T10:00:00Z'
+                );
+                """,
+                """
+                INSERT INTO face_references (
+                    id, student_id, photo_id, enrolment_relative_path, enrolment_sha256,
+                    enrolment_size_bytes, box_x, box_y, box_w, box_h, added_at
+                ) VALUES (
+                    'ref-maya-active', '\(maya.studentId)', '\(activeMayaRefPhoto.id)',
+                    NULL, NULL, NULL, \(activeRefFace.faceBox.x), \(activeRefFace.faceBox.y), \(activeRefFace.faceBox.w), \(activeRefFace.faceBox.h), '2026-10-05T10:00:00Z'
+                );
+                """,
+                """
+                INSERT INTO sync_peers (
+                    peer_device_id, peer_name, last_pulled_seq, last_pushed_seq, last_synced_at, paired_at
+                ) VALUES (
+                    'mac-1', 'MacBook Pro', 0, COALESCE((SELECT MAX(seq) FROM sync_outbox), 0),
+                    '2026-10-15T09:00:00Z', '2026-10-15T09:00:00Z'
+                );
+                """,
+            ],
+            vaultURL: client.vaultURL
+        )
+        try await client.reloadVault()
+
+        let cachedArchivedVec = unitEmbedding(axis: 1)
+        try await client.recordPhotoFaceAnalysis(
+            photoId: archivedMayaRefPhoto.id,
+            modelId: FaceModelConstants.modelId,
+            faces: [
+                MobileDetectedFaceInput(
+                    faceBox: MobileNormalizedFaceBox(x: 0.15, y: 0.15, w: 0.30, h: 0.30),
+                    pixelWidth: 200,
+                    score: 0.94,
+                    sharpness: 82.0,
+                    frontal: true,
+                    embedding: cachedArchivedVec
+                ),
+            ]
+        )
+
+        // Offload archived semester photos from disk.
+        let offloadRes = try await client.offloadArchivedSemesterPhotos(semesterId: archivedSem.id)
+        #expect(offloadRes.offloadedPhotoCount == 2)
+
+        // Run real CubbyFaceCoreML analysis on targetAct -> must skip offloaded refs without failing/stalling,
+        // while hydrating Maya's enrolment + active-semester photo ref and keeping cached FaceCache embedding.
+        let faceStore = FaceAnalysisStore(
+            client: client,
+            inference: LiveCoreMLFaceInferenceExecutor(engine: liveEngine),
+            powerThermalMonitor: StubPowerThermalMonitor(),
+            uiThrottleInterval: .zero
+        )
+        defer { faceStore.stopObserving() }
+
+        await faceStore.onActivityOpened(activityId: targetAct.id)
+        await faceStore.waitForIdle(activityId: targetAct.id)
+
+        let eval = try #require(faceStore.evaluation(for: targetAct.id))
+        #expect(faceStore.phase(for: targetAct.id) == .completed)
+        #expect(eval.jobProgress.analysedPhotos == 1)
+        #expect(eval.jobProgress.unreadablePhotos == 0)
+        // Enrolment + active-semester photo ref were hydrated, cached archived ref stayed usable,
+        // and Maya matches cleanly without stalling on Leo's offloaded ref.
+        let matchedMaya = eval.suggestions.contains(where: { $0.studentId == maya.studentId })
+            || eval.reviewQueue.contains(where: { $0.candidates.contains(where: { $0.studentId == maya.studentId }) })
+        #expect(matchedMaya)
+        #expect(
+            try countSQLiteRows(
+                dbURL: storage.faceCacheDatabaseURL,
+                sql: "SELECT COUNT(*) FROM cached_enrolment_embeddings WHERE student_id = '\(maya.studentId)';"
+            ) == 1
+        )
+        #expect(
+            try countSQLiteRows(
+                dbURL: storage.faceCacheDatabaseURL,
+                sql: "SELECT COUNT(*) FROM cached_photo_faces WHERE photo_id = '\(archivedMayaRefPhoto.id)';"
+            ) == 1
+        )
+        #expect(
+            try countSQLiteRows(
+                dbURL: storage.faceCacheDatabaseURL,
+                sql: "SELECT COUNT(*) FROM cached_photo_faces WHERE photo_id = '\(activeMayaRefPhoto.id)';"
+            ) >= 1
+        )
+        // Leo's offloaded ref was never marked unreadable in FaceCache.
+        #expect(
+            try countSQLiteRows(
+                dbURL: storage.faceCacheDatabaseURL,
+                sql: "SELECT COUNT(*) FROM cached_photo_state WHERE photo_id = '\(archivedLeoRefPhoto.id)';"
+            ) == 0
+        )
+    }
+
+    @Test("Background runner skips photo_id reference offloaded mid-hydration without marking it unreadable")
+    func runnerSkipsReferenceOffloadedMidHydrationWithoutMarkingUnreadable() async throws {
+        let tempDir = try OperateTestTempDir(prefix: "cubby-face-race-offload")
+        defer { tempDir.cleanup() }
+
+        let storage = PrivateVaultStorage(baseDirectoryURL: tempDir.url)
+        let client = try await CubbyClient.openPrivateVault(storage: storage)
+        _ = try await client.createClass(
+            CreateMobileClassInput(
+                name: "K2 Elm",
+                academicYear: "2026-2027",
+                coverageRadarTarget: 3,
+                initialStudentNames: ["Maya Chen"]
+            )
+        )
+        let photosStore = ClassPhotosStore(client: client, todayOverride: "2026-10-15")
+        await photosStore.load()
+        _ = try await photosStore.createSemester(name: "2026–27 Fall")
+
+        let refAct = try await photosStore.createPhotoActivity(name: "Ref Source")
+        let refImports = try await photosStore.stageAndImportPhotos(
+            activityId: refAct.id,
+            payloads: [StagedPhotoPayload(filename: "ref_photo_race.jpg", data: Data("ref-bytes".utf8))]
+        )
+        let refPhoto = try #require(refImports.first)
+
+        let targetAct = try await photosStore.createPhotoActivity(name: "Target Shoot")
+        _ = try await photosStore.stageAndImportPhotos(
+            activityId: targetAct.id,
+            payloads: [StagedPhotoPayload(filename: "target_shot.jpg", data: Data("target-bytes".utf8))]
+        )
+
+        let detail = try await client.photoActivityDetail(activityId: targetAct.id)
+        let maya = try #require(detail.roster.first)
+        try seedConsentedStudentWithEnrolmentFile(
+            vaultURL: client.vaultURL,
+            studentId: maya.studentId,
+            referenceId: "enrol-maya-race",
+            filename: "maya_enrol_race.jpg",
+            fileBytes: Data("enrol-bytes".utf8)
+        )
+        try executeVaultSQL(
+            [
+                """
+                INSERT INTO face_references (
+                    id, student_id, photo_id, enrolment_relative_path, enrolment_sha256,
+                    enrolment_size_bytes, box_x, box_y, box_w, box_h, added_at
+                ) VALUES (
+                    'ref-photo-race', '\(maya.studentId)', '\(refPhoto.id)',
+                    NULL, NULL, NULL, 0.15, 0.15, 0.30, 0.30, '2026-10-15T08:30:00Z'
+                );
+                """,
+            ],
+            vaultURL: client.vaultURL
+        )
+        try await client.reloadVault()
+
+        let refPhotoPath = try #require(refPhoto.localFilePath)
+        let mayaEmb = unitEmbedding(axis: 0)
+        let inference = ScriptedFaceInferenceExecutor()
+        inference.setEnrolmentHandler(filename: "maya_enrol_race.jpg") { _ in
+            // Simulate concurrent offload removing the photo_id reference file mid-hydration!
+            try? FileManager.default.removeItem(atPath: refPhotoPath)
+            return FaceInferenceOutput(
+                modelId: FaceModelConstants.modelId,
+                imageWidth: 800,
+                imageHeight: 800,
+                faces: [makeDetectedFace(embedding: mayaEmb)]
+            )
+        }
+        inference.setPhotoHandler(filename: "target_shot.jpg") { _ in
+            FaceInferenceOutput(
+                modelId: FaceModelConstants.modelId,
+                imageWidth: 1000,
+                imageHeight: 1000,
+                faces: [makeDetectedFace(embedding: mayaEmb)]
+            )
+        }
+
+        let faceStore = FaceAnalysisStore(
+            client: client,
+            inference: inference,
+            powerThermalMonitor: StubPowerThermalMonitor(),
+            uiThrottleInterval: .zero
+        )
+        defer { faceStore.stopObserving() }
+
+        await faceStore.onActivityOpened(activityId: targetAct.id)
+        await faceStore.waitForIdle(activityId: targetAct.id)
+
+        let eval = try #require(faceStore.evaluation(for: targetAct.id))
+        #expect(faceStore.phase(for: targetAct.id) == .completed)
+        #expect(eval.jobProgress.analysedPhotos == 1)
+        #expect(eval.suggestions.count == 1)
+        // Must NOT have called detectAndEmbedPhoto on the offloaded reference or marked it unreadable.
+        #expect(!inference.photoCallFilenames.contains("ref_photo_race.jpg"))
+        #expect(
+            try countSQLiteRows(
+                dbURL: storage.faceCacheDatabaseURL,
+                sql: "SELECT COUNT(*) FROM cached_photo_state WHERE photo_id = '\(refPhoto.id)';"
+            ) == 0
+        )
+    }
 }

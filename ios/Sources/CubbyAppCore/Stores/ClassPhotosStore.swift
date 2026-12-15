@@ -53,6 +53,43 @@ public nonisolated struct ParentAlbumCoverageSummary: Equatable, Sendable {
     }
 }
 
+/// Image-only action capabilities and calm placeholder copy derived from `MobileClassroomPhoto.fileState`.
+public nonisolated struct ClassroomPhotoActionAvailability: Equatable, Sendable {
+    public let fileState: MobilePhotoFileState
+    public let canShare: Bool
+    public let canPickForParents: Bool
+    public let canSetAsCover: Bool
+    public let canRunFaceAnalysis: Bool
+    public let placeholderTitle: String?
+    public let placeholderSystemImage: String?
+    public let placeholderDetail: String?
+
+    public init(photo: MobileClassroomPhoto) {
+        self.fileState = photo.fileState
+        let hasLocalImage = photo.fileState == .available
+            && !photo.isMissing
+            && !(photo.localFilePath?.isEmpty ?? true)
+        self.canShare = hasLocalImage
+        self.canPickForParents = hasLocalImage
+        self.canSetAsCover = hasLocalImage
+        self.canRunFaceAnalysis = hasLocalImage
+        switch photo.fileState {
+        case .available:
+            self.placeholderTitle = nil
+            self.placeholderSystemImage = nil
+            self.placeholderDetail = nil
+        case .offloaded:
+            self.placeholderTitle = "Archived on MacBook"
+            self.placeholderSystemImage = "laptopcomputer"
+            self.placeholderDetail = "Stored safely on your MacBook. Unarchive this Semester on MacBook to re-download."
+        case .pruned:
+            self.placeholderTitle = "Archived externally"
+            self.placeholderSystemImage = "archivebox"
+            self.placeholderDetail = "Removed from Cubby after external archiving. Tags, roster counts, and report selections remain intact."
+        }
+    }
+}
+
 /// Pure value-type ephemeral selection state for **"Pick for Parents"** single-album sharing.
 ///
 /// Checking any photo (including group photos tagged with multiple students) immediately marks
@@ -87,6 +124,13 @@ public nonisolated struct ParentAlbumSelection: Equatable, Sendable {
         }
     }
 
+    public mutating func toggle(photo: MobileClassroomPhoto) {
+        guard ClassroomPhotoActionAvailability(photo: photo).canPickForParents else {
+            return
+        }
+        toggle(photoId: photo.id)
+    }
+
     public mutating func clearSelection() {
         selectedPhotoIds.removeAll()
     }
@@ -94,6 +138,16 @@ public nonisolated struct ParentAlbumSelection: Equatable, Sendable {
     /// Prunes IDs that no longer exist after a refresh/delete.
     public mutating func prune(validPhotoIds: Set<String>) {
         selectedPhotoIds.formIntersection(validPhotoIds)
+    }
+
+    /// Prunes IDs that no longer exist or are no longer available locally.
+    public mutating func prune(validPhotos: [MobileClassroomPhoto]) {
+        let validIds = Set(
+            validPhotos
+                .filter { ClassroomPhotoActionAvailability(photo: $0).canPickForParents }
+                .map(\.id)
+        )
+        selectedPhotoIds.formIntersection(validIds)
     }
 
     public func isSelected(_ photoId: String) -> Bool {
@@ -248,6 +302,20 @@ public final class ClassPhotosStore {
     /// `Unassigned (N)` is surfaced only when `N > 0`.
     public var hasUnassignedPhotos: Bool {
         unassignedCount > 0
+    }
+
+    public nonisolated func actionAvailability(
+        for photo: MobileClassroomPhoto
+    ) -> ClassroomPhotoActionAvailability {
+        ClassroomPhotoActionAvailability(photo: photo)
+    }
+
+    public nonisolated func canPickForParents(photos: [MobileClassroomPhoto]) -> Bool {
+        photos.contains { actionAvailability(for: $0).canPickForParents }
+    }
+
+    public nonisolated func canRunFaceAnalysis(photos: [MobileClassroomPhoto]) -> Bool {
+        photos.contains { actionAvailability(for: $0).canRunFaceAnalysis }
     }
 
     // MARK: - Loading, Silent Semester Resolution & Class Sync
