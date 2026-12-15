@@ -137,6 +137,7 @@ public typealias MobileDeselectPhotoForReportResult = CubbyCoreFFI.MobileDeselec
 public typealias MobileMoveClassroomPhotosResult = CubbyCoreFFI.MobileMoveClassroomPhotosResult
 public typealias MobilePhotoActivityRef = CubbyCoreFFI.MobilePhotoActivityRef
 public typealias MobilePhotoActivitySummary = CubbyCoreFFI.MobilePhotoActivitySummary
+public typealias MobilePhotoFileState = CubbyCoreFFI.MobilePhotoFileState
 public typealias MobilePhotoReportStatus = CubbyCoreFFI.MobilePhotoReportStatus
 public typealias MobilePhotoTag = CubbyCoreFFI.MobilePhotoTag
 public typealias MobilePhotoTagSource = CubbyCoreFFI.MobilePhotoTagSource
@@ -179,4 +180,16 @@ extension MobileActivityFaceSuggestion: Identifiable {
 
 extension MobileActivityReviewQueueItem: Identifiable {
     public var id: String { "\(photoId):\(faceId)" }
+}
+
+// Classroom Hub Phase 4 Storage Accounting, Mobile Offload & Clear Face Cache (`ADR-0020`).
+public typealias MobileClassroomStorageSummary = CubbyCoreFFI.MobileClassroomStorageSummary
+public typealias MobileClearLocalFaceCacheResult = CubbyCoreFFI.MobileClearLocalFaceCacheResult
+public typealias MobileOffloadArchivedPhotosResult = CubbyCoreFFI.MobileOffloadArchivedPhotosResult
+public typealias MobileOffloadBlockReason = CubbyCoreFFI.MobileOffloadBlockReason
+public typealias MobileOffloadEligibility = CubbyCoreFFI.MobileOffloadEligibility
+public typealias MobileSemesterStorageSummary = CubbyCoreFFI.MobileSemesterStorageSummary
+
+extension MobileSemesterStorageSummary: Identifiable {
+    public var id: String { semesterId }
 }

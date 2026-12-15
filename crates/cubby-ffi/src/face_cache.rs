@@ -859,6 +859,7 @@ pub fn reconcile_face_cache(
                         let sha = vault
                             .get_classroom_photo(photo_id)
                             .ok()
+                            .filter(|p| p.file_state == cubby_core::vault::PhotoFileState::Available)
                             .map(|p| p.content_sha256);
                         photo_sha_cache.insert(photo_id.clone(), sha.clone());
                         sha

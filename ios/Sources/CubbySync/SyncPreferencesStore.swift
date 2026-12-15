@@ -9,6 +9,7 @@ import UIKit
 /// remain strictly in `KeychainStore`.
 public struct SyncPreferencesStore: Sendable {
     private static let autoSyncKey = "cubby.sync.autoSyncWhenNearby"
+    private static let autoOffloadArchivedSemestersKey = "cubby.sync.autoOffloadArchivedSemesters"
     private static let localDeviceIdKey = "cubby.sync.localDeviceId"
     private static let lastSyncedAtKey = "cubby.sync.lastSyncedAt"
 
@@ -32,6 +33,19 @@ public struct SyncPreferencesStore: Sendable {
 
     public func setAutoSyncWhenNearby(_ enabled: Bool) {
         makeDefaults().set(enabled, forKey: Self.autoSyncKey)
+    }
+
+    /// *"Auto-offload archived semesters"* preference — **on by default** (`ADR-0020`).
+    public var autoOffloadArchivedSemesters: Bool {
+        let defaults = makeDefaults()
+        guard defaults.object(forKey: Self.autoOffloadArchivedSemestersKey) != nil else {
+            return true
+        }
+        return defaults.bool(forKey: Self.autoOffloadArchivedSemestersKey)
+    }
+
+    public func setAutoOffloadArchivedSemesters(_ enabled: Bool) {
+        makeDefaults().set(enabled, forKey: Self.autoOffloadArchivedSemestersKey)
     }
 
     /// Stable device UUID representing this iPhone across peer sync sessions.
