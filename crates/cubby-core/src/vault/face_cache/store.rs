@@ -13,7 +13,7 @@ use crate::face_matcher::{
 use crate::vault::face_cache::{
     decode_embedding, encode_normalized_embedding, FaceCache, LocalFaceJobStatus, PhotoFaceState,
 };
-use crate::vault::photo_coverage::{FaceReference, NormalizedFaceBox};
+use crate::vault::photo_coverage::{FaceReference, NormalizedFaceBox, PhotoFileState};
 use crate::vault::{Vault, VaultError};
 
 /// A cached face detection + 128-d L2-normalized embedding stored in device-local `FaceCache`.
@@ -1164,6 +1164,7 @@ impl FaceCache {
         let photos = vault.list_classroom_photos_for_activity(activity_id)?;
         let job = self.get_local_face_job(activity_id)?;
 
+        let mut total_photos = 0usize;
         let mut analysed_photos = 0usize;
         let mut unreadable_photos = 0usize;
         let mut pending_photos = 0usize;
@@ -1171,6 +1172,10 @@ impl FaceCache {
         let mut pending_indices: Vec<usize> = Vec::new();
 
         for (idx, photo) in photos.iter().enumerate() {
+            if photo.file_state != PhotoFileState::Available {
+                continue;
+            }
+            total_photos += 1;
             let state = self.get_cached_photo_state(&photo.id)?;
             match state {
                 Some(s) if s.content_sha256 == photo.content_sha256 => match s.face_state {
@@ -1223,7 +1228,7 @@ impl FaceCache {
         Ok(ActivityFaceJobProgress {
             activity_id: activity_id.to_string(),
             job,
-            total_photos: photos.len(),
+            total_photos,
             analysed_photos,
             unreadable_photos,
             pending_photos,

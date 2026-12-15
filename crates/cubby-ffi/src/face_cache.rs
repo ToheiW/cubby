@@ -1656,4 +1656,97 @@ mod tests {
             "narrow face (< 80px wide) must NOT be auto-appended into Reference Gallery on iOS"
         );
     }
+
+    #[tokio::test]
+    async fn reconcile_face_cache_does_not_reopen_completed_job_for_offloaded_or_pruned_photos() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("Vault");
+        let outside_cache = dir.path().join("face_cache.db");
+
+        let (act_id, p_avail_id) = {
+            let mut vault = Vault::create(&vault_root).expect("create vault");
+            let cls = vault
+                .create_class(CreateClassInput {
+                    name: "K2 Bears".to_string(),
+                    ..Default::default()
+                })
+                .expect("class");
+            let sem = vault
+                .create_semester(CreateSemesterInput {
+                    name: "2025-26 Fall".to_string(),
+                    ..Default::default()
+                })
+                .expect("semester");
+            let act = vault
+                .create_photo_activity(CreatePhotoActivityInput {
+                    class_id: cls.id.clone(),
+                    semester_id: sem.id.clone(),
+                    name: "Archived Activity".to_string(),
+                    activity_date: "2025-10-10".to_string(),
+                    ..Default::default()
+                })
+                .expect("activity");
+            let p_avail = vault
+                .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                    filename: "avail.jpg".to_string(),
+                    bytes: b"avail-bytes".to_vec(),
+                    activity_id: Some(act.id.clone()),
+                    captured_at: None,
+                })
+                .expect("p_avail");
+            let p_offloaded = vault
+                .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                    filename: "offloaded.jpg".to_string(),
+                    bytes: b"offloaded-bytes".to_vec(),
+                    activity_id: Some(act.id.clone()),
+                    captured_at: None,
+                })
+                .expect("p_offloaded");
+            fs::remove_file(vault_root.join(&p_offloaded.relative_path))
+                .expect("remove offloaded file");
+            (act.id, p_avail.id)
+        };
+
+        let engine = CubbyMobileEngine::open_existing(vault_root.to_string_lossy().into_owned())
+            .expect("open engine");
+        engine
+            .configure_face_cache(outside_cache.to_string_lossy().into_owned())
+            .await
+            .expect("configure cache");
+
+        let model_id = COREML_FACE_MODEL_ID.to_string();
+        let _ = engine
+            .record_photo_face_analysis(p_avail_id, model_id.clone(), vec![])
+            .await
+            .expect("record avail");
+        let _ = engine
+            .checkpoint_local_face_job(
+                act_id.clone(),
+                MobileLocalFaceJobStatus::Completed,
+                None,
+                None,
+            )
+            .await
+            .expect("complete job");
+
+        let reconciled = engine
+            .reconcile_face_cache(Some(model_id.clone()))
+            .await
+            .expect("reconcile");
+        assert!(
+            reconciled.reset_activity_ids.is_empty(),
+            "offloaded photo must not reopen a Completed job; got {reconciled:?}"
+        );
+
+        let eval = engine
+            .get_activity_face_evaluation(act_id, model_id)
+            .await
+            .expect("eval");
+        assert_eq!(eval.job_progress.total_photos, 1);
+        assert_eq!(eval.job_progress.pending_photos, 0);
+        assert_eq!(
+            eval.job_progress.job.map(|j| j.status),
+            Some(MobileLocalFaceJobStatus::Completed)
+        );
+    }
 }

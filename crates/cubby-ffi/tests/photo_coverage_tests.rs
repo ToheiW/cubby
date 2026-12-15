@@ -362,7 +362,11 @@ async fn unassigned_filing_manual_coverage_upward_sync_tags_report_star_and_stud
 
     // Seed face_consent + 1 reference for Maya via Vault to test read-only Student Detail enrolment status
     {
-        let mut vault = Vault::open(dir.path()).expect("open vault");
+        let mut vault = Vault::open(dir.path())
+            .expect("open vault")
+            .with_trash_adapter(std::sync::Arc::new(
+                cubby_core::vault::trash::SoftDeleteTrashAdapter::new(dir.path().join(".trash")),
+            ));
         vault
             .set_student_face_consent(&maya.student_id, true)
             .expect("enable consent");
@@ -508,7 +512,11 @@ async fn photo_read_models_expose_file_state_and_browse_archived_semesters() {
         .expect("select offloaded");
 
     {
-        let mut vault = Vault::open(dir.path()).expect("open vault");
+        let mut vault = Vault::open(dir.path())
+            .expect("open vault")
+            .with_trash_adapter(std::sync::Arc::new(
+                cubby_core::vault::trash::SoftDeleteTrashAdapter::new(dir.path().join(".trash")),
+            ));
         vault
             .update_semester(UpdateSemesterInput {
                 id: archived_sem.id.clone(),

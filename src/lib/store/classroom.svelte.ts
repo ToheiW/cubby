@@ -1824,11 +1824,15 @@ export class ClassroomStore {
         this.persistPreferredClassIfNeeded(result.targetClassId);
         this.suppressNextSnapshotReload = true;
         await this.deps.syncSnapshot();
-        await this.loadWorkspace();
+        if (generation === this.deps.getVaultGeneration()) {
+          await this.loadWorkspace();
+        }
       }
       return result;
     } finally {
-      this.mutatingCount = Math.max(0, this.mutatingCount - 1);
+      if (generation === this.deps.getVaultGeneration()) {
+        this.mutatingCount = Math.max(0, this.mutatingCount - 1);
+      }
     }
   }
 

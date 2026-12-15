@@ -88,7 +88,7 @@ export class ClassroomPhotosStore {
 
   unarchivedSemesters = $derived(this.semesters.filter((s) => !s.archived));
   archivedSemesters = $derived(this.semesters.filter((s) => s.archived));
-  hasMultipleActiveSemesters = $derived(this.unarchivedSemesters.length > 1);
+  hasMultipleSemesters = $derived(this.semesters.length > 1);
   unassignedCount = $derived(this.unassignedPhotos.length);
 
   tagsByPhotoId = $derived.by(() => {

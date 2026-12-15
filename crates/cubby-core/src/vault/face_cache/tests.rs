@@ -2139,3 +2139,238 @@ fn face_cache_disk_size_bytes_and_clear_local_face_cache_compacts_without_touchi
     assert!(cache.get_cached_photo_state(&photo_ids[0]).expect("state").is_none());
     assert!(cache.get_local_face_job(&act.id).expect("job").is_none());
 }
+
+#[test]
+fn derive_activity_job_progress_skips_offloaded_and_pruned_photos() {
+    let vault_dir = TempDir::new().expect("vault dir");
+    let cache_dir = TempDir::new().expect("cache dir");
+    let trash = Arc::new(FakeTrashAdapter::default());
+    let mut vault = Vault::create(&vault_dir.path().join("Vault"))
+        .expect("create vault")
+        .with_trash_adapter(trash);
+
+    let cls = vault
+        .create_class(CreateClassInput {
+            name: "K2 Bears".to_string(),
+            ..Default::default()
+        })
+        .expect("class");
+    let sem = vault
+        .create_semester(CreateSemesterInput {
+            name: "2025-26 Fall".to_string(),
+            ..Default::default()
+        })
+        .expect("sem");
+    let act = vault
+        .create_photo_activity(CreatePhotoActivityInput {
+            class_id: cls.id.clone(),
+            semester_id: sem.id.clone(),
+            name: "Autumn Leaves".to_string(),
+            activity_date: "2025-10-12".to_string(),
+            ..Default::default()
+        })
+        .expect("activity");
+
+    let p_avail = vault
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            filename: "avail.jpg".to_string(),
+            bytes: b"available-photo-bytes".to_vec(),
+            activity_id: Some(act.id.clone()),
+            captured_at: Some("2025-10-12T09:00:00Z".to_string()),
+        })
+        .expect("p_avail");
+    let p_offloaded = vault
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            filename: "offloaded.jpg".to_string(),
+            bytes: b"offloaded-photo-bytes".to_vec(),
+            activity_id: Some(act.id.clone()),
+            captured_at: Some("2025-10-12T09:01:00Z".to_string()),
+        })
+        .expect("p_offloaded");
+    let p_pruned = vault
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            filename: "pruned.jpg".to_string(),
+            bytes: b"pruned-photo-bytes".to_vec(),
+            activity_id: Some(act.id.clone()),
+            captured_at: Some("2025-10-12T09:02:00Z".to_string()),
+        })
+        .expect("p_pruned");
+
+    // Simulate mobile offload on p_offloaded (file removed locally, DB unchanged)
+    // and Vault-wide pruning on p_pruned (`file_pruned = 1` + file removed).
+    std::fs::remove_file(vault.root().join(&p_offloaded.relative_path)).expect("unlink offloaded");
+    std::fs::remove_file(vault.root().join(&p_pruned.relative_path)).expect("unlink pruned");
+    vault
+        .conn
+        .execute(
+            "UPDATE classroom_photos SET file_pruned = 1 WHERE id = ?1",
+            rusqlite::params![p_pruned.id],
+        )
+        .expect("mark pruned");
+
+    let cache_db = cache_dir.path().join("face_cache.db");
+    let mut cache = FaceCache::open_for_vault(&cache_db, &vault).expect("open cache");
+    cache
+        .record_photo_analysis(
+            &mut vault,
+            RecordPhotoAnalysisInput {
+                photo_id: p_avail.id.clone(),
+                model_id: DEFAULT_MODEL_ID.to_string(),
+                faces: vec![],
+            },
+        )
+        .expect("analyse p_avail");
+
+    let progress = cache
+        .derive_activity_job_progress(&vault, &act.id, DEFAULT_MODEL_ID)
+        .expect("derive progress");
+    assert_eq!(progress.total_photos, 1);
+    assert_eq!(progress.analysed_photos, 1);
+    assert_eq!(progress.completed_photos, 1);
+    assert_eq!(progress.pending_photos, 0);
+    assert!(progress.next_photo_id.is_none());
+
+    // Adding a newly available photo makes ONLY that available photo pending.
+    let p_new = vault
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            filename: "new.jpg".to_string(),
+            bytes: b"new-photo-bytes".to_vec(),
+            activity_id: Some(act.id.clone()),
+            captured_at: Some("2025-10-12T09:03:00Z".to_string()),
+        })
+        .expect("p_new");
+    let progress2 = cache
+        .derive_activity_job_progress(&vault, &act.id, DEFAULT_MODEL_ID)
+        .expect("derive progress 2");
+    assert_eq!(progress2.total_photos, 2);
+    assert_eq!(progress2.analysed_photos, 1);
+    assert_eq!(progress2.pending_photos, 1);
+    assert_eq!(progress2.next_photo_id.as_deref(), Some(p_new.id.as_str()));
+}
+
+#[test]
+fn reconcile_post_sync_skips_unhydrated_photo_references_for_offloaded_or_pruned_photos() {
+    use crate::vault::AddPhotoFaceReferenceInput;
+
+    let vault_dir = TempDir::new().expect("vault dir");
+    let cache_dir = TempDir::new().expect("cache dir");
+    let trash = Arc::new(FakeTrashAdapter::default());
+    let mut vault = Vault::create(&vault_dir.path().join("Vault"))
+        .expect("create vault")
+        .with_trash_adapter(trash);
+
+    let cls = vault
+        .create_class(CreateClassInput {
+            name: "K2 Bears".to_string(),
+            ..Default::default()
+        })
+        .expect("class");
+    let mia = vault
+        .create_student(CreateStudentInput {
+            class_id: cls.id.clone(),
+            full_name: "Maya Chen".to_string(),
+            short_name: "Maya".to_string(),
+            face_consent: Some(true),
+            ..Default::default()
+        })
+        .expect("student");
+    let sem_old = vault
+        .create_semester(CreateSemesterInput {
+            name: "2025-26 Fall".to_string(),
+            ..Default::default()
+        })
+        .expect("sem old");
+    let sem_cur = vault
+        .create_semester(CreateSemesterInput {
+            name: "2026-27 Fall".to_string(),
+            ..Default::default()
+        })
+        .expect("sem cur");
+    let act_old = vault
+        .create_photo_activity(CreatePhotoActivityInput {
+            class_id: cls.id.clone(),
+            semester_id: sem_old.id.clone(),
+            name: "Old Activity".to_string(),
+            activity_date: "2025-10-12".to_string(),
+            ..Default::default()
+        })
+        .expect("act old");
+    let act_cur = vault
+        .create_photo_activity(CreatePhotoActivityInput {
+            class_id: cls.id.clone(),
+            semester_id: sem_cur.id.clone(),
+            name: "Current Activity".to_string(),
+            activity_date: "2026-10-12".to_string(),
+            ..Default::default()
+        })
+        .expect("act cur");
+
+    let p_old = vault
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            filename: "old-ref.jpg".to_string(),
+            bytes: b"old-ref-bytes".to_vec(),
+            activity_id: Some(act_old.id.clone()),
+            captured_at: None,
+        })
+        .expect("p_old");
+    let p_cur = vault
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            filename: "cur.jpg".to_string(),
+            bytes: b"cur-bytes".to_vec(),
+            activity_id: Some(act_cur.id.clone()),
+            captured_at: None,
+        })
+        .expect("p_cur");
+
+    // Add a photo-backed face_reference pointing to p_old, then offload p_old from disk.
+    let _fref = vault
+        .add_photo_face_reference(AddPhotoFaceReferenceInput {
+            student_id: mia.id.clone(),
+            photo_id: p_old.id.clone(),
+            face_box: NormalizedFaceBox {
+                x: 0.2,
+                y: 0.2,
+                w: 0.3,
+                h: 0.3,
+            },
+        })
+        .expect("add photo face ref");
+    std::fs::remove_file(vault.root().join(&p_old.relative_path)).expect("offload p_old");
+
+    let cache_db = cache_dir.path().join("face_cache.db");
+    let mut cache = FaceCache::open_for_vault(&cache_db, &vault).expect("open cache");
+    cache
+        .record_photo_analysis(
+            &mut vault,
+            RecordPhotoAnalysisInput {
+                photo_id: p_cur.id.clone(),
+                model_id: DEFAULT_MODEL_ID.to_string(),
+                faces: vec![],
+            },
+        )
+        .expect("analyse p_cur");
+    cache
+        .upsert_local_face_job(UpsertLocalFaceJobInput {
+            activity_id: act_cur.id.clone(),
+            status: LocalFaceJobStatus::Completed,
+            cursor_photo_id: None,
+            message: None,
+        })
+        .expect("complete job");
+
+    // Reconcile must NOT reset act_cur because the unhydrated photo reference points to an offloaded photo.
+    let _ = cache.reconcile_post_sync(&vault).expect("reconcile");
+    let cur_state = cache
+        .get_cached_photo_state(&p_cur.id)
+        .expect("state")
+        .expect("some state");
+    assert_eq!(cur_state.face_state, PhotoFaceState::Analysed);
+    assert_eq!(
+        cache
+            .get_local_face_job(&act_cur.id)
+            .expect("job")
+            .expect("some job")
+            .status,
+        LocalFaceJobStatus::Completed
+    );
+}

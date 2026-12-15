@@ -22,23 +22,28 @@ public final class ClassroomStorageStore {
     public private(set) var errorMessage: String?
 
     public var onVaultDidMutate: (@MainActor () -> Void)?
+    public var onBeforeClearFaceCache: (@MainActor () async -> Void)?
     public var onFaceCacheDidClear: (@MainActor () -> Void)?
 
     private var client: CubbyClient
     private var loadGeneration: UInt64 = 0
+    private var clientGeneration: UInt64 = 0
 
     public init(
         client: CubbyClient,
         onVaultDidMutate: (@MainActor () -> Void)? = nil,
+        onBeforeClearFaceCache: (@MainActor () async -> Void)? = nil,
         onFaceCacheDidClear: (@MainActor () -> Void)? = nil
     ) {
         self.client = client
         self.onVaultDidMutate = onVaultDidMutate
+        self.onBeforeClearFaceCache = onBeforeClearFaceCache
         self.onFaceCacheDidClear = onFaceCacheDidClear
     }
 
     public func attachClient(_ newClient: CubbyClient) {
         loadGeneration &+= 1
+        clientGeneration &+= 1
         self.client = newClient
         summary = nil
         offloadEligibility = nil
@@ -172,19 +177,25 @@ public final class ClassroomStorageStore {
 
     private func performOffload(semesterId: String?, semesterName: String?) async {
         guard !isOffloading && !isClearingFaceCache else { return }
+        let gen = clientGeneration
+        let activeClient = client
         isOffloading = true
         offloadingSemesterId = semesterId
         errorMessage = nil
         statusMessage = nil
         defer {
-            isOffloading = false
-            offloadingSemesterId = nil
+            if gen == clientGeneration {
+                isOffloading = false
+                offloadingSemesterId = nil
+            }
         }
 
         do {
-            let result = try await client.offloadArchivedSemesterPhotos(semesterId: semesterId)
+            let result = try await activeClient.offloadArchivedSemesterPhotos(semesterId: semesterId)
+            guard gen == clientGeneration else { return }
             lastOffloadResult = result
             await refresh()
+            guard gen == clientGeneration else { return }
             onVaultDidMutate?()
 
             if result.offloadedPhotoCount == 0 {
@@ -199,6 +210,7 @@ public final class ClassroomStorageStore {
                 }
             }
         } catch {
+            guard gen == clientGeneration else { return }
             errorMessage = error.localizedDescription
             CubbyLog.ui.error(
                 "ClassroomStorageStore failed offloading archived photos: \(error.localizedDescription, privacy: .private)"
@@ -208,15 +220,27 @@ public final class ClassroomStorageStore {
 
     public func clearLocalFaceCache() async {
         guard !isClearingFaceCache && !isOffloading else { return }
+        let gen = clientGeneration
+        let activeClient = client
         isClearingFaceCache = true
         errorMessage = nil
         statusMessage = nil
-        defer { isClearingFaceCache = false }
+        defer {
+            if gen == clientGeneration {
+                isClearingFaceCache = false
+            }
+        }
 
         do {
-            let result = try await client.clearLocalFaceCache()
+            if let onBeforeClearFaceCache {
+                await onBeforeClearFaceCache()
+                guard gen == clientGeneration else { return }
+            }
+            let result = try await activeClient.clearLocalFaceCache()
+            guard gen == clientGeneration else { return }
             lastClearFaceCacheResult = result
             await refresh()
+            guard gen == clientGeneration else { return }
             onFaceCacheDidClear?()
 
             if result.bytesReclaimed > 0 {
@@ -225,6 +249,7 @@ public final class ClassroomStorageStore {
                 statusMessage = "Cleared local Face Cache."
             }
         } catch {
+            guard gen == clientGeneration else { return }
             errorMessage = error.localizedDescription
             CubbyLog.ui.error(
                 "ClassroomStorageStore failed clearing local Face Cache: \(error.localizedDescription, privacy: .private)"

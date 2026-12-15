@@ -266,7 +266,7 @@ public struct ClassroomStorageView: View {
                         )
                         .font(.subheadline.weight(.medium))
                     }
-                    .frame(minHeight: 36)
+                    .frame(minHeight: 44)
                 }
                 .disabled(!store.canOffloadSemester(semester))
                 .accessibilityIdentifier("cubby.storage.offloadSemester.\(semester.semesterId)")
@@ -302,7 +302,7 @@ public struct ClassroomStorageView: View {
                     bytes: summary.assetsBytes
                 )
                 storageMetricRow(
-                    title: "Inbox Staging",
+                    title: "Inbox",
                     bytes: summary.inboxBytes
                 )
                 storageMetricRow(

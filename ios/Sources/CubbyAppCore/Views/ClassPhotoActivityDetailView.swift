@@ -122,7 +122,11 @@ struct ClassPhotoActivityDetailView: View {
                 Divider()
             }
 
-            if let faceStore = faceAnalysisStore, facePhase != .idle, facePhase != .completed {
+            if let faceStore = faceAnalysisStore,
+               store.canRunFaceAnalysis(photos: allPhotos),
+               facePhase != .idle,
+               facePhase != .completed
+            {
                 ActivityFaceProgressBarView(
                     phase: facePhase,
                     onPause: {

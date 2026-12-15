@@ -801,6 +801,7 @@ pub(super) fn build_import_plan(
 
     let mut seen_override_fn: HashSet<String> = HashSet::new();
     let mut seen_override_pc: HashSet<String> = HashSet::new();
+    let mut seen_override_existing: HashSet<String> = HashSet::new();
     for ov in &input.student_mappings {
         if ov.fieldnotes_student_id.is_none() && ov.photo_coverage_student_id.is_none() {
             return Err(VaultError::Validation(
@@ -836,6 +837,11 @@ pub(super) fn build_import_plan(
             if !existing_target_student_by_id.contains_key(student_id) {
                 return Err(VaultError::Validation(format!(
                     "StudentMappingOverride targets student '{student_id}' which does not belong to target Class '{target_class_id}'."
+                )));
+            }
+            if !seen_override_existing.insert(student_id.clone()) {
+                return Err(VaultError::Validation(format!(
+                    "Duplicate StudentMappingOverride targeting existing student ID '{student_id}'."
                 )));
             }
         }
@@ -1028,8 +1034,16 @@ pub(super) fn build_import_plan(
         } else if let (Some(pc_data), Some(ps)) = (&loaded.photo_coverage, pc_stu) {
             deterministic_legacy_id("photocoverage", &pc_data.fingerprint, "students", &ps.id)
         } else {
-            unreachable!("UnifiedPair always has at least one source student");
+            return Err(VaultError::Validation(
+                "Internal import plan invariant violated: student match row has neither a FieldNotes nor a Photo Coverage source student."
+                    .to_string(),
+            ));
         };
+
+        let student_label = fn_stu
+            .map(|s| s.full_name.as_str())
+            .or_else(|| pc_stu.map(|s| s.name.as_str()))
+            .unwrap_or("Unknown");
 
         // Also check secondary deterministic ID (PC ID when both exist) in case PC was imported first
         let pc_deterministic_id = match (&loaded.photo_coverage, pc_stu) {
@@ -1047,30 +1061,46 @@ pub(super) fn build_import_plan(
 
         let (resolved_student_id, resolution, existing_student) = match &pair.explicit_target {
             Some(StudentMappingTarget::CreateNew) => {
-                // Force create-new with a deterministic disambiguated ID if the base deterministic ID already exists
-                let candidate_id = if existing_target_student_by_id.contains_key(&deterministic_id) {
-                    Uuid::new_v5(
+                // Force create-new with a deterministic disambiguated ID if the base deterministic ID already exists in target Class
+                if existing_target_student_by_id.contains_key(&deterministic_id) {
+                    let candidate_id = Uuid::new_v5(
                         &LEGACY_IMPORT_UUID_NAMESPACE,
                         format!("create-new:{deterministic_id}").as_bytes(),
                     )
-                    .to_string()
+                    .to_string();
+                    if let Some(existing) = existing_target_student_by_id.get(&candidate_id) {
+                        (
+                            existing.id.clone(),
+                            StudentMatchResolution::AlreadyImported,
+                            Some(existing.clone()),
+                        )
+                    } else if row_exists_by_id(vault, "students", &candidate_id)? {
+                        return Err(VaultError::Validation(format!(
+                            "Student '{student_label}' from this legacy database was already imported into a different Class. Select that Class as the import target instead."
+                        )));
+                    } else {
+                        (candidate_id, StudentMatchResolution::CreateNew, None)
+                    }
+                } else if row_exists_by_id(vault, "students", &deterministic_id)? {
+                    return Err(VaultError::Validation(format!(
+                        "Student '{student_label}' from this legacy database was already imported into a different Class. Select that Class as the import target instead."
+                    )));
                 } else {
-                    deterministic_id.clone()
-                };
-                if let Some(existing) = existing_target_student_by_id.get(&candidate_id) {
                     (
-                        existing.id.clone(),
-                        StudentMatchResolution::AlreadyImported,
-                        Some(existing.clone()),
+                        deterministic_id.clone(),
+                        StudentMatchResolution::CreateNew,
+                        None,
                     )
-                } else {
-                    (candidate_id, StudentMatchResolution::CreateNew, None)
                 }
             }
             Some(StudentMappingTarget::ExistingStudent { student_id }) => {
                 let existing = existing_target_student_by_id
                     .get(student_id)
-                    .expect("validated above")
+                    .ok_or_else(|| {
+                        VaultError::Validation(format!(
+                            "StudentMappingOverride targets student '{student_id}' which does not belong to target Class '{target_class_id}'."
+                        ))
+                    })?
                     .clone();
                 claimed_existing_student_ids.insert(existing.id.clone());
                 (
@@ -1160,6 +1190,10 @@ pub(super) fn build_import_plan(
                             StudentMatchResolution::MatchExisting,
                             Some(existing),
                         )
+                    } else if row_exists_by_id(vault, "students", &deterministic_id)? {
+                        return Err(VaultError::Validation(format!(
+                            "Student '{student_label}' from this legacy database was already imported into a different Class. Select that Class as the import target instead."
+                        )));
                     } else {
                         (
                             deterministic_id.clone(),
@@ -2288,11 +2322,18 @@ fn plan_photo_coverage(
                     .and_then(|(x, y, w, h)| valid_face_box(Some(x), Some(y), Some(w), Some(h)))
             });
 
+        let student_consented = resolved_student_face_consent
+            .get(&mapped_student_id)
+            .copied()
+            .unwrap_or(false);
+
         let is_face_bound = tag.face_id.is_some()
             || base_source.is_face_bound()
             || resolved_box.is_some();
 
-        let (final_source, final_box) = if preserve_face_consent {
+        let (final_source, final_box) = if base_source == PhotoTagSource::WasAFaceTag {
+            (PhotoTagSource::WasAFaceTag, None)
+        } else if preserve_face_consent && student_consented {
             (base_source, resolved_box)
         } else if is_face_bound {
             (PhotoTagSource::WasAFaceTag, None)
