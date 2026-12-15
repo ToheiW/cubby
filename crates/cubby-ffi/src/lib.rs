@@ -4,6 +4,7 @@
 pub mod classroom;
 pub mod engine;
 pub mod error;
+pub mod face_cache;
 pub mod models;
 mod mutations;
 pub mod photo_coverage;
@@ -23,6 +24,7 @@ uniffi::setup_scaffolding!();
 pub use classroom::*;
 pub use engine::CubbyMobileEngine;
 pub use error::CubbyFfiError;
+pub use face_cache::*;
 pub use models::*;
 pub use photo_coverage::*;
 pub use printing::*;

@@ -124,7 +124,7 @@ let package = Package(
         ),
         .testTarget(
             name: "CubbyAppCoreTests",
-            dependencies: ["CubbyAppCore", "CubbyClient", "CubbySync", "CubbyGemini"],
+            dependencies: ["CubbyAppCore", "CubbyClient", "CubbyFaceCoreML", "CubbySync", "CubbyGemini"],
             path: "Tests/CubbyAppCoreTests",
             swiftSettings: mainActorApproachableSettings
         ),

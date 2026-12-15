@@ -20,6 +20,37 @@ struct PrivateVaultStorageTests {
         // Gemini local chat DB must stay strictly outside CubbyVault (`vault.db` tree).
         #expect(!storage.geminiChatDatabaseURL.path.hasPrefix(storage.vaultDirectoryURL.path))
         #expect(storage.geminiChatDatabaseURL.lastPathComponent == "gemini-chat.sqlite")
+
+        // Device-local FaceCache must live strictly outside CubbyVault and be excluded from backup (`ADR-0019`).
+        #expect(!storage.faceCacheDirectoryURL.path.hasPrefix(storage.vaultDirectoryURL.path))
+        #expect(!storage.faceCacheDatabaseURL.path.hasPrefix(storage.vaultDirectoryURL.path))
+        #expect(FileManager.default.fileExists(atPath: storage.faceCacheDirectoryURL.path))
+        try PrivateVaultStorage.excludeFromBackup(at: storage.faceCacheDirectoryURL)
+        #if os(iOS)
+        let resourceValues = try storage.faceCacheDirectoryURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        #expect(resourceValues.isExcludedFromBackup == true)
+        #endif
+    }
+
+    @Test func `openPrivateVault attaches out-of-vault FaceCache excluded from backup and rejects in-vault paths`() async throws {
+        let tempDir = try TestTempDirectory(prefix: "cubby-storage-face-cache")
+        defer { tempDir.cleanup() }
+
+        let storage = PrivateVaultStorage(baseDirectoryURL: tempDir.url)
+        let client = try await CubbyClient.openPrivateVault(storage: storage)
+
+        #expect(FileManager.default.fileExists(atPath: storage.faceCacheDatabaseURL.path))
+        try PrivateVaultStorage.excludeFromBackup(at: storage.faceCacheDatabaseURL)
+        #if os(iOS)
+        let dbValues = try storage.faceCacheDatabaseURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        #expect(dbValues.isExcludedFromBackup == true)
+        #endif
+
+        // Attempting to configure FaceCache inside CubbyVault must fail cleanly (`ADR-0019`).
+        let invalidInsideVaultURL = storage.vaultDirectoryURL.appendingPathComponent("bad-face-cache.sqlite")
+        await #expect(throws: Error.self) {
+            try await client.configureFaceCache(at: invalidInsideVaultURL)
+        }
     }
 
     @Test func `throws applicationSupportUnavailable instead of falling back to temporaryDirectory`() async {

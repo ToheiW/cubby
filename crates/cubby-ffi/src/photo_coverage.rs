@@ -23,6 +23,7 @@ use crate::classroom::{
     MobileClassSummary,
 };
 use crate::error::CubbyFfiError;
+use crate::face_cache::MobileNormalizedFaceBox;
 
 // ---------------------------------------------------------------------------
 // UniFFI Value DTOs
@@ -140,16 +141,17 @@ pub struct MobilePhotoActivityRef {
     pub category: Option<MobileActivityCategory>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct MobilePhotoTag {
     pub photo_id: String,
     pub student_id: String,
     pub student_short_name: String,
     pub student_full_name: String,
     pub source: MobilePhotoTagSource,
+    pub face_box: Option<MobileNormalizedFaceBox>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct MobileClassroomPhoto {
     pub id: String,
     pub activity_id: Option<String>,
@@ -179,7 +181,7 @@ pub struct MobileActivityRosterStudent {
     pub is_photographed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ClassPhotosView {
     pub active_classes: Vec<MobileClassSummary>,
     pub selected_class: Option<MobileClassSummary>,
@@ -192,7 +194,7 @@ pub struct ClassPhotosView {
     pub unassigned_photos: Vec<MobileClassroomPhoto>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct PhotoActivityDetailView {
     pub activity: MobilePhotoActivitySummary,
     pub roster: Vec<MobileActivityRosterStudent>,
@@ -260,7 +262,7 @@ pub struct MobileMoveClassroomPhotosResult {
     pub dropped_selection_count: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct MobileSyncTagCountsResult {
     pub activity_id: String,
     pub updated_student_count: u32,
@@ -442,6 +444,7 @@ fn map_photo_tag(
         student_short_name: short_name,
         student_full_name: full_name,
         source: tag.source.into(),
+        face_box: tag.face_box.map(Into::into),
     }
 }
 
@@ -489,7 +492,7 @@ fn build_report_selection_map_for_activity(
     Ok(by_photo)
 }
 
-fn student_name_lookup(
+pub(crate) fn student_name_lookup(
     vault: &Vault,
     class_id: &str,
 ) -> Result<HashMap<String, (String, String)>, CubbyFfiError> {
@@ -986,7 +989,14 @@ pub fn set_classroom_photo_tag(
         let _ = vault.remove_photo_tag(&photo_id, &student_id)?;
     }
 
-    let photo = vault.get_classroom_photo(&photo_id)?;
+    build_classroom_photo_dto(vault, &photo_id)
+}
+
+pub(crate) fn build_classroom_photo_dto(
+    vault: &Vault,
+    photo_id: &str,
+) -> Result<MobileClassroomPhoto, CubbyFfiError> {
+    let photo = vault.get_classroom_photo(photo_id)?;
     let (tags, report_selected) = if let Some(ref act_id) = photo.activity_id {
         let activity = vault.get_photo_activity(act_id)?;
         let student_names = student_name_lookup(vault, &activity.class_id)?;
