@@ -534,11 +534,17 @@
 
           {#each photoReviews as review (review.faceId)}
             {@const isFocused = focusedFace?.faceId === review.faceId}
+            {@const topCandidate = review.candidates[0]}
+            {@const topStudent = topCandidate
+              ? classroom.studentById.get(topCandidate.studentId)
+              : undefined}
             <button
               type="button"
               data-testid="lightbox-face-box-review-{review.faceId}"
               data-focused={isFocused ? 'true' : 'false'}
-              aria-label="Review detected face"
+              aria-label={topStudent
+                ? `Review detected face (${topStudent.shortName}?)`
+                : 'Review detected face'}
               style={faceBoxOverlayStyle(review.faceBox)}
               onclick={() => focusFace(review.faceId)}
               class="absolute rounded-md border-2 border-dashed transition {isFocused
@@ -548,7 +554,7 @@
               <span
                 class="absolute -bottom-5 left-0 whitespace-nowrap rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-semibold text-slate-950 shadow-xs"
               >
-                Review?
+                {topStudent ? `${topStudent.shortName}?` : '?'}
               </span>
             </button>
           {/each}

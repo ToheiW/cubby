@@ -730,6 +730,10 @@ describe('Desktop CoreML Face Analysis, Chips, Review Queue & Student Enrolment'
     expect(middleReviews).toHaveLength(2);
     expect(middleReviews[0]).toHaveAttribute('data-focused', 'true');
 
+    const reviewBoxes = within(lightbox).getAllByTestId(/^lightbox-face-box-review-/);
+    expect(reviewBoxes).toHaveLength(2);
+    expect(reviewBoxes.map((box) => box.textContent?.trim()).sort()).toEqual(['Leo?', 'Noah?']);
+
     // Press `Tab` to skip middle face to right face, then `Shift+Tab` back to middle face
     await user.keyboard('{Tab}');
     await waitFor(() => {
