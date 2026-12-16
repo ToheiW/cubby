@@ -51,7 +51,7 @@ public struct PlanTabView: View {
             }
         }
         .background(CubbyTheme.groupedBackground)
-        .navigationTitle("Plan")
+        .compactTabNavigationTitle("Plan")
         .task {
             if prepStore.checklist == nil {
                 await prepStore.load()

@@ -32,7 +32,7 @@ public struct ClassTabView: View {
                     .background(CubbyTheme.groupedBackground)
             }
         }
-        .navigationTitle("Class")
+        .compactTabNavigationTitle("Class")
     }
 
     @ViewBuilder

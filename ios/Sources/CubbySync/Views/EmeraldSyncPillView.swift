@@ -33,11 +33,12 @@ public enum CubbySyncTheme: Sendable {
     }
 }
 
-/// Persistent top-bar **Sync** pill (`ADR-0015`, `ADR-0016`, Ticket 08).
+/// Persistent top-bar icon-only **Sync** trigger (`ADR-0015`, `ADR-0016`, Ticket 08).
 ///
-/// Lights up **Emerald** with a live dot and subtle pending unsynced edit count badge when the
-/// paired MacBook is nearby; tapping triggers 1-tap bidirectional sync with inline determinate
-/// progress (`X / Y files`) and completion confirmation.
+/// Sits natively inside the system toolbar pill alongside Settings without a nested capsule or
+/// status text: lights up **Emerald** with a subtle live dot or compact pending count badge when
+/// the paired MacBook is nearby, shows a spinner or determinate ring while syncing, and preserves
+/// full phase/progress announcements for VoiceOver.
 public struct EmeraldSyncPillView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     public let store: SyncStore
@@ -56,40 +57,12 @@ public struct EmeraldSyncPillView: View {
 
     public var body: some View {
         Button(action: handleTap) {
-            HStack(spacing: 6) {
-                statusLeadingIndicator
-                Text(pillLabel)
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-                    .foregroundStyle(pillForegroundColor)
-
-                if shouldShowPendingBadge {
-                    Text("\(store.pendingUnsyncedEditCount)")
-                        .font(.caption2.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(store.isPairedMacNearby ? Color.white : Color.primary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(
-                                    store.isPairedMacNearby
-                                        ? CubbySyncTheme.emerald
-                                        : Color.secondary.opacity(0.2)
-                                )
-                        )
+            statusIcon
+                .overlay(alignment: .topTrailing) {
+                    statusBadgeOverlay
                 }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .frame(minHeight: 44)
-            .background {
-                Capsule(style: .continuous)
-                    .fill(pillBackgroundColor)
-                    .strokeBorder(pillBorderColor, lineWidth: 1)
-                    .padding(.vertical, 4)
-            }
-            .contentShape(Rectangle())
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: store.state)
@@ -99,42 +72,90 @@ public struct EmeraldSyncPillView: View {
     }
 
     @ViewBuilder
-    private var statusLeadingIndicator: some View {
+    private var statusIcon: some View {
         switch store.state {
-        case .connecting, .syncing:
+        case .connecting:
             ProgressView()
-                .controlSize(.mini)
+                .controlSize(.small)
                 .tint(CubbySyncTheme.emerald)
+        case .syncing(let progress):
+            if let fraction = progress.fractionCompleted {
+                ZStack {
+                    Circle()
+                        .stroke(CubbySyncTheme.emerald.opacity(0.25), lineWidth: 2.2)
+                    Circle()
+                        .trim(from: 0, to: max(0.08, fraction))
+                        .stroke(
+                            CubbySyncTheme.emerald,
+                            style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(-90))
+                }
+                .frame(width: 18, height: 18)
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(CubbySyncTheme.emerald)
+            }
         case .failed:
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.caption.weight(.semibold))
+                .font(.body)
                 .foregroundStyle(.orange)
         case .idle, .browsing:
             if store.lastCompletion != nil {
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.caption.weight(.semibold))
+                    .font(.body)
                     .foregroundStyle(CubbySyncTheme.emerald)
-            } else if store.isPairedMacNearby {
-                Circle()
-                    .fill(CubbySyncTheme.emerald)
-                    .frame(width: 8, height: 8)
             } else if store.oversizedInboxBanner != nil {
                 Image(systemName: "externaldrive.badge.exclamationmark")
-                    .font(.caption.weight(.semibold))
+                    .font(.body)
                     .foregroundStyle(.orange)
             } else if !store.isPaired {
                 Image(systemName: "qrcode")
-                    .font(.caption.weight(.semibold))
+                    .font(.body)
                     .foregroundStyle(.secondary)
+            } else if store.isPairedMacNearby {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(CubbySyncTheme.emerald)
             } else {
                 Image(systemName: "arrow.triangle.2.circlepath")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .font(.body)
+                    .foregroundStyle(.primary)
             }
         }
     }
 
-    private var pillLabel: String {
+    @ViewBuilder
+    private var statusBadgeOverlay: some View {
+        if shouldShowPendingBadge {
+            let countText = store.pendingUnsyncedEditCount > 99
+                ? "99+"
+                : "\(store.pendingUnsyncedEditCount)"
+            Text(countText)
+                .font(.system(size: 10, weight: .bold))
+                .monospacedDigit()
+                .foregroundStyle(store.isPairedMacNearby ? Color.white : Color.primary)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(
+                            store.isPairedMacNearby
+                                ? CubbySyncTheme.emerald
+                                : Color.secondary.opacity(0.28)
+                        )
+                )
+                .offset(x: 8, y: -6)
+        } else if shouldShowNearbyDot {
+            Circle()
+                .fill(CubbySyncTheme.emerald)
+                .frame(width: 7, height: 7)
+                .offset(x: 4, y: -3)
+        }
+    }
+
+    private var statusDescription: String {
         switch store.state {
         case .connecting:
             return "Connecting..."
@@ -156,9 +177,6 @@ public struct EmeraldSyncPillView: View {
             if let completion = store.lastCompletion {
                 return completion.summaryText
             }
-            if store.isPairedMacNearby {
-                return "Sync"
-            }
             return "Sync"
         }
     }
@@ -167,29 +185,16 @@ public struct EmeraldSyncPillView: View {
         store.isPaired && !store.state.isActiveTransfer && store.pendingUnsyncedEditCount > 0
     }
 
-    private var pillForegroundColor: Color {
-        switch store.state {
-        case .connecting, .syncing:
-            return CubbySyncTheme.emerald
-        case .failed:
-            return .primary
-        case .idle, .browsing:
-            return (store.isPairedMacNearby || store.lastCompletion != nil) ? CubbySyncTheme.emerald : .primary
-        }
-    }
-
-    private var pillBackgroundColor: Color {
-        if store.state.isActiveTransfer || store.isPairedMacNearby || store.lastCompletion != nil {
-            return CubbySyncTheme.emerald.opacity(0.14)
-        }
-        return Color.secondary.opacity(0.12)
-    }
-
-    private var pillBorderColor: Color {
-        if store.state.isActiveTransfer || store.isPairedMacNearby || store.lastCompletion != nil {
-            return CubbySyncTheme.emerald.opacity(0.35)
-        }
-        return Color.secondary.opacity(0.2)
+    private var shouldShowNearbyDot: Bool {
+        store.isPaired
+            && store.isPairedMacNearby
+            && !store.state.isActiveTransfer
+            && store.lastCompletion == nil
+            && store.oversizedInboxBanner == nil
+            && {
+                if case .failed = store.state { return false }
+                return true
+            }()
     }
 
     private var accessibilityLabelText: String {
@@ -197,9 +202,9 @@ public struct EmeraldSyncPillView: View {
             return "Pair with MacBook Cubby"
         }
         if store.isPairedMacNearby {
-            return "MacBook nearby. \(pillLabel). \(store.pendingUnsyncedEditCount) pending edits."
+            return "MacBook nearby. \(statusDescription). \(store.pendingUnsyncedEditCount) pending edits."
         }
-        return "Sync status: \(pillLabel)."
+        return "Sync status: \(statusDescription)."
     }
 
     private var accessibilityHintText: String {

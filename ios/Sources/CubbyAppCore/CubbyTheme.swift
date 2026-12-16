@@ -464,3 +464,48 @@ public nonisolated enum CubbyISODate: Sendable {
         return formatter.string(fromByteCount: max(0, bytes))
     }
 }
+
+extension View {
+    /// Renders a top-level tab title left-aligned on the same row as the trailing toolbar pill,
+    /// eliminating the large-title vertical gap while preserving `.navigationTitle` for back
+    /// buttons and UI accessibility queries.
+    func compactTabNavigationTitle(_ title: String) -> some View {
+        self
+            .navigationTitle(title)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Color.clear
+                        .frame(width: 1, height: 1)
+                        .accessibilityHidden(true)
+                }
+                compactLeadingTabTitleItem(title)
+            }
+            #endif
+    }
+
+    #if os(iOS)
+    @ToolbarContentBuilder
+    private func compactLeadingTabTitleItem(_ title: String) -> some ToolbarContent {
+        if #available(iOS 26.0, *) {
+            ToolbarItem(placement: .topBarLeading) {
+                Text(title)
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(.primary)
+                    .fixedSize()
+                    .accessibilityAddTraits(.isHeader)
+            }
+            .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .topBarLeading) {
+                Text(title)
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(.primary)
+                    .fixedSize()
+                    .accessibilityAddTraits(.isHeader)
+            }
+        }
+    }
+    #endif
+}

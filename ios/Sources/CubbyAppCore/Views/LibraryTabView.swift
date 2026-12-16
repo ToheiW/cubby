@@ -33,7 +33,7 @@ public struct LibraryTabView: View {
         .listStyle(.insetGrouped)
         #endif
         .thumbnailViewport()
-        .navigationTitle("Library")
+        .compactTabNavigationTitle("Library")
         .searchable(
             text: $store.searchQuery,
             prompt: "Search lessons, assets, 中文…"

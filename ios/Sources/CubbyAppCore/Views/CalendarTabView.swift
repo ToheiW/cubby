@@ -30,7 +30,7 @@ public struct CalendarTabView: View {
             .padding(.vertical, 12)
         }
         .background(CubbyTheme.groupedBackground)
-        .navigationTitle("Calendar")
+        .compactTabNavigationTitle("Calendar")
         .refreshable {
             await store.refresh()
         }
