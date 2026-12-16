@@ -27,10 +27,9 @@ struct ClassPhotoActivityDetailView: View {
     @State private var sharePayload: ShareBatchPayload?
     @State private var isRosterSheetPresented = false
     @State private var isEditSheetPresented = false
-    @State private var inspectedPhotoId: String?
+    @State private var lightboxPresentation: PhotoLightboxPresentation?
     @State private var movingPhoto: MobileClassroomPhoto?
     @State private var pendingDeletePhoto: MobileClassroomPhoto?
-    @State private var notListedReviewItem: MobileActivityReviewQueueItem?
     @State private var toastMessage: String?
     @State private var loadGeneration: UInt64 = 0
     #if canImport(PhotosUI)
@@ -111,8 +110,17 @@ struct ClassPhotoActivityDetailView: View {
         faceAnalysisStore?.reviewQueue(for: activitySummary.id) ?? []
     }
 
-    private var photosById: [String: MobileClassroomPhoto] {
-        Dictionary(uniqueKeysWithValues: allPhotos.map { ($0.id, $0) })
+    private var pendingFaceTotals: (suggestions: Int, reviews: Int) {
+        displayedPhotos.reduce(into: (suggestions: 0, reviews: 0)) { acc, photo in
+            let counts = PhotoLightboxSession.pendingCounts(
+                for: photo,
+                canRunFaceAnalysis: store.actionAvailability(for: photo).canRunFaceAnalysis,
+                suggestionsByPhoto: suggestionsByPhoto,
+                reviewQueue: reviewQueue
+            )
+            acc.suggestions += counts.suggestions
+            acc.reviews += counts.reviews
+        }
     }
 
     var body: some View {
@@ -198,25 +206,14 @@ struct ClassPhotoActivityDetailView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 0) {
-                        if let faceStore = faceAnalysisStore,
-                           !parentSelection.isActive,
-                           !reviewQueue.isEmpty
+                        if !parentSelection.isActive,
+                           (pendingFaceTotals.suggestions + pendingFaceTotals.reviews) > 0
                         {
-                            ActivityReviewBannerView(
-                                reviewQueue: reviewQueue,
-                                photosById: photosById,
-                                isExpanded: faceStore.isReviewBannerExpanded(for: activitySummary.id),
-                                onToggleExpanded: {
-                                    faceStore.toggleReviewBannerExpanded(for: activitySummary.id)
-                                },
-                                onAcceptCandidate: { item, studentId in
-                                    Task { await acceptReviewCandidate(item, studentId: studentId) }
-                                },
-                                onTapNotListed: { item in
-                                    notListedReviewItem = item
-                                },
-                                onDismissItem: { item in
-                                    Task { await dismissReviewItem(item) }
+                            ActivityFaceReviewLauncherBanner(
+                                suggestionCount: pendingFaceTotals.suggestions,
+                                reviewCount: pendingFaceTotals.reviews,
+                                onLaunchReview: {
+                                    lightboxPresentation = PhotoLightboxPresentation(mode: .reviewFaces)
                                 }
                             )
                         }
@@ -334,40 +331,22 @@ struct ClassPhotoActivityDetailView: View {
                 Task { await loadDetail() }
             }
         }
-        .sheet(
-            item: Binding(
-                get: { inspectedPhotoId.map(IdentifiablePhotoID.init) },
-                set: { inspectedPhotoId = $0?.id }
-            )
-        ) { item in
-            if let current = detail,
-               let photo = current.photos.first(where: { $0.id == item.id })
-            {
-                ClassPhotoDetailSheet(
-                    photo: photo,
+        .cubbyFullScreenCover(item: $lightboxPresentation) { presentation in
+            if let current = detail {
+                ClassPhotoLightboxView(
+                    presentation: presentation,
                     detail: current,
+                    displayedPhotos: displayedPhotos,
                     store: store,
                     faceAnalysisStore: faceAnalysisStore,
-                    onChanged: {
-                        Task { await loadDetail() }
+                    onDetailMutated: {
+                        await loadDetail()
                     },
-                    onDeleted: {
-                        inspectedPhotoId = nil
-                        Task { await loadDetail() }
+                    onDismiss: {
+                        lightboxPresentation = nil
                     }
                 )
             }
-        }
-        .sheet(item: $notListedReviewItem) { item in
-            let taggedIds = Set(photosById[item.photoId]?.tags.map(\.studentId) ?? [])
-            NotListedStudentPickerSheet(
-                item: item,
-                roster: roster,
-                alreadyTaggedStudentIds: taggedIds,
-                onResolve: { pickedStudentId in
-                    Task { await resolveNotListed(item, pickedStudentId: pickedStudentId) }
-                }
-            )
         }
         .sheet(item: $movingPhoto) { photo in
             MovePhotoPickerSheet(
@@ -539,18 +518,25 @@ struct ClassPhotoActivityDetailView: View {
         let availability = store.actionAvailability(for: photo)
         let isSelectedForParents = parentSelection.isSelected(photo.id)
         let isReportStarred = !photo.reportSelectedStudentIds.isEmpty
-        let photoSuggestions = (!parentSelection.isActive && availability.canRunFaceAnalysis)
-            ? (suggestionsByPhoto[photo.id] ?? [])
-            : []
+        let pendingCounts = !parentSelection.isActive
+            ? PhotoLightboxSession.pendingCounts(
+                for: photo,
+                canRunFaceAnalysis: availability.canRunFaceAnalysis,
+                suggestionsByPhoto: suggestionsByPhoto,
+                reviewQueue: reviewQueue
+            )
+            : (suggestions: 0, reviews: 0)
 
-        return ZStack(alignment: .bottomLeading) {
+        return ZStack(alignment: .bottomTrailing) {
             Button {
                 if parentSelection.isActive {
                     guard availability.canPickForParents else { return }
                     CubbyTheme.triggerSelectionHaptic()
                     parentSelection.toggle(photo: photo)
                 } else {
-                    inspectedPhotoId = photo.id
+                    lightboxPresentation = PhotoLightboxPresentation(
+                        mode: .browse(initialPhotoId: photo.id)
+                    )
                 }
             } label: {
                 Color.clear
@@ -610,15 +596,10 @@ struct ClassPhotoActivityDetailView: View {
             }
             .buttonStyle(.plain)
 
-            if !photoSuggestions.isEmpty {
-                PhotoCardFaceSuggestionOverlay(
-                    suggestions: photoSuggestions,
-                    onAccept: { suggestion in
-                        Task { await acceptFaceChip(suggestion) }
-                    },
-                    onReject: { suggestion in
-                        Task { await rejectFaceChip(suggestion) }
-                    }
+            if (pendingCounts.suggestions + pendingCounts.reviews) > 0 {
+                PhotoCardPendingFaceBadge(
+                    suggestionCount: pendingCounts.suggestions,
+                    reviewCount: pendingCounts.reviews
                 )
             }
         }
@@ -802,73 +783,6 @@ struct ClassPhotoActivityDetailView: View {
             errorMessage = error.localizedDescription
         }
     }
-
-    private func acceptFaceChip(_ suggestion: MobileActivityFaceSuggestion) async {
-        guard let faceAnalysisStore else { return }
-        errorMessage = nil
-        do {
-            _ = try await faceAnalysisStore.acceptSuggestion(
-                suggestion,
-                activityId: activitySummary.id
-            )
-            await loadDetail()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func rejectFaceChip(_ suggestion: MobileActivityFaceSuggestion) async {
-        guard let faceAnalysisStore else { return }
-        errorMessage = nil
-        do {
-            try await faceAnalysisStore.rejectSuggestion(
-                suggestion,
-                activityId: activitySummary.id
-            )
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func acceptReviewCandidate(_ item: MobileActivityReviewQueueItem, studentId: String) async {
-        guard let faceAnalysisStore else { return }
-        errorMessage = nil
-        do {
-            _ = try await faceAnalysisStore.acceptReviewCandidate(
-                item,
-                studentId: studentId,
-                activityId: activitySummary.id
-            )
-            await loadDetail()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func resolveNotListed(_ item: MobileActivityReviewQueueItem, pickedStudentId: String?) async {
-        guard let faceAnalysisStore else { return }
-        errorMessage = nil
-        do {
-            try await faceAnalysisStore.resolveReviewNotListed(
-                item,
-                pickedStudentId: pickedStudentId,
-                activityId: activitySummary.id
-            )
-            await loadDetail()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func dismissReviewItem(_ item: MobileActivityReviewQueueItem) async {
-        guard let faceAnalysisStore else { return }
-        errorMessage = nil
-        do {
-            try await faceAnalysisStore.dismissReviewItem(item, activityId: activitySummary.id)
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
 }
 
 // MARK: - Full Activity Roster Sheet (−/+ Steppers & Upward-Only Sync count ↑)
@@ -1036,652 +950,7 @@ private struct ActivityRosterSheet: View {
     }
 }
 
-// MARK: - Photo Detail Sheet (Tags, Set as Cover, Move/Delete, Optional ★ Report)
-
-private struct ClassPhotoDetailSheet: View {
-    @State var photo: MobileClassroomPhoto
-    let detail: PhotoActivityDetailView
-    let store: ClassPhotosStore
-    let faceAnalysisStore: FaceAnalysisStore?
-    let onChanged: () -> Void
-    let onDeleted: () -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var errorMessage: String?
-    @State private var statusMessage: String?
-    @State private var isMoveSheetPresented = false
-    @State private var isConfirmingDelete = false
-    @State private var pendingFourthConfirm: FourthPhotoConfirmRequest?
-    @State private var sharePayload: ShareBatchPayload?
-    @State private var selectedFaceBoxId: String?
-    @State private var notListedReviewItem: MobileActivityReviewQueueItem?
-
-    private struct FourthPhotoConfirmRequest: Identifiable {
-        let id = UUID()
-        let studentId: String
-        let studentName: String
-        let currentCount: UInt32
-    }
-
-    private var taggedStudentIds: Set<String> {
-        Set(photo.tags.map(\.studentId))
-    }
-
-    private var reportSelectedIds: Set<String> {
-        Set(photo.reportSelectedStudentIds)
-    }
-
-    private var taggedRosterStudents: [MobileActivityRosterStudent] {
-        detail.roster.filter { taggedStudentIds.contains($0.studentId) }
-    }
-
-    private var availability: ClassroomPhotoActionAvailability {
-        store.actionAvailability(for: photo)
-    }
-
-    private var photoFaceBoxes: [InteractiveFaceBoxItem] {
-        guard availability.canRunFaceAnalysis else { return [] }
-        var items: [InteractiveFaceBoxItem] = []
-        for tag in photo.tags {
-            if let box = tag.faceBox {
-                items.append(.confirmedTag(tag, box))
-            }
-        }
-        if let faceStore = faceAnalysisStore {
-            let suggestions = faceStore.suggestionsByPhoto(for: detail.activity.id)[photo.id] ?? []
-            for s in suggestions {
-                items.append(.suggestion(s))
-            }
-            let reviews = faceStore.reviewQueue(for: detail.activity.id).filter { $0.photoId == photo.id }
-            for r in reviews {
-                items.append(.review(r))
-            }
-        }
-        return items
-    }
-
-    private var selectedFaceBox: InteractiveFaceBoxItem? {
-        guard let selectedFaceBoxId else { return nil }
-        return photoFaceBoxes.first(where: { $0.id == selectedFaceBoxId })
-    }
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    if availability.fileState == .available {
-                        InteractiveFaceBoxesPhotoView(
-                            localFilePath: photo.localFilePath,
-                            faceBoxes: photoFaceBoxes,
-                            selectedBoxId: $selectedFaceBoxId
-                        )
-
-                        if let selectedFaceBox {
-                            selectedFaceBoxActionCard(selectedFaceBox)
-                        }
-                    } else {
-                        ClassroomPhotoUnavailablePlaceholderView(
-                            photo: photo,
-                            style: .detail
-                        )
-                    }
-
-                    if let statusMessage {
-                        Text(statusMessage)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(CubbyTheme.emerald)
-                    }
-                    if let errorMessage {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                    }
-
-                    // Action buttons row
-                    HStack(spacing: 10) {
-                        Button {
-                            Task { await setAsCover() }
-                        } label: {
-                            Label("Set as Cover", systemImage: "photo.artframe")
-                                .font(.caption.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(!availability.canSetAsCover)
-                        .accessibilityIdentifier("cubby.photos.detailSetAsCoverButton")
-
-                        Button {
-                            isMoveSheetPresented = true
-                        } label: {
-                            Label("Move", systemImage: "folder")
-                                .font(.caption.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-
-                        Button {
-                            guard let path = photo.localFilePath, availability.canShare else { return }
-                            sharePayload = ShareBatchPayload(urls: [URL(fileURLWithPath: path)])
-                        } label: {
-                            Label("Share", systemImage: "square.and.arrow.up")
-                                .font(.caption.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(!availability.canShare)
-                        .accessibilityIdentifier("cubby.photos.detailShareButton")
-                    }
-
-                    // Manual Photo Tag toggles
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Tagged Students")
-                            .font(.headline)
-                        Text("Tagging never changes manual photo counts automatically.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-
-                        LazyVGrid(
-                            columns: [GridItem(.adaptive(minimum: 110), spacing: 8)],
-                            spacing: 8
-                        ) {
-                            ForEach(detail.roster) { student in
-                                let isTagged = taggedStudentIds.contains(student.studentId)
-                                Button {
-                                    Task { await toggleTag(student: student, currentlyTagged: isTagged) }
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: isTagged ? "checkmark.circle.fill" : "circle")
-                                            .font(.caption)
-                                            .foregroundStyle(isTagged ? .white : .secondary)
-                                        Text(student.shortName)
-                                            .font(.subheadline.weight(.medium))
-                                            .lineLimit(1)
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 8)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .fill(
-                                                isTagged
-                                                    ? CubbyTheme.emerald
-                                                    : CubbyTheme.secondaryGroupedBackground
-                                            )
-                                    )
-                                    .foregroundStyle(isTagged ? .white : .primary)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("cubby.photos.tagToggle.\(student.studentId)")
-                            }
-                        }
-                    }
-
-                    // Optional ★ Semester Report toggle (only when Activity has a category)
-                    if let category = detail.activity.category {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack(spacing: 6) {
-                                Image(systemName: "star.fill")
-                                    .foregroundStyle(.yellow)
-                                Text("Semester Report (\(category.label))")
-                                    .font(.headline)
-                            }
-
-                            if taggedRosterStudents.isEmpty {
-                                Text("Tag a student above to star this photo for their semester photo report.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                ForEach(taggedRosterStudents) { student in
-                                    let isStarred = reportSelectedIds.contains(student.studentId)
-                                    HStack {
-                                        Text(student.fullName)
-                                            .font(.subheadline.weight(.medium))
-                                        Spacer()
-                                        Button {
-                                            Task {
-                                                await toggleReportStar(
-                                                    student: student,
-                                                    currentlyStarred: isStarred
-                                                )
-                                            }
-                                        } label: {
-                                            Label(
-                                                isStarred ? "Selected" : "★ Report",
-                                                systemImage: isStarred ? "star.fill" : "star"
-                                            )
-                                            .font(.caption.weight(.semibold))
-                                        }
-                                        .buttonStyle(.bordered)
-                                        .tint(isStarred ? .orange : CubbyTheme.emerald)
-                                        .accessibilityIdentifier("cubby.photos.reportStar.\(student.studentId)")
-                                    }
-                                    .padding(10)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .fill(CubbyTheme.secondaryGroupedBackground)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Button(role: .destructive) {
-                        isConfirmingDelete = true
-                    } label: {
-                        Label("Delete Photo", systemImage: "trash")
-                            .frame(maxWidth: .infinity, minHeight: 40)
-                    }
-                    .buttonStyle(.bordered)
-                    .padding(.top, 8)
-                }
-                .padding(16)
-            }
-            .background(CubbyTheme.groupedBackground)
-            .navigationTitle(photo.originalFilename)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-            .sheet(isPresented: $isMoveSheetPresented) {
-                MovePhotoPickerSheet(
-                    photo: photo,
-                    activities: detail.availableActivities,
-                    currentActivityId: detail.activity.id,
-                    onSelectDestination: { destId in
-                        Task { await movePhoto(to: destId) }
-                    }
-                )
-            }
-            .confirmationDialog(
-                "Delete this photo?",
-                isPresented: $isConfirmingDelete,
-                titleVisibility: .visible
-            ) {
-                Button("Delete Photo", role: .destructive) {
-                    Task { await deletePhoto() }
-                }
-            }
-            .alert(
-                "Add 4th Photo?",
-                isPresented: Binding(
-                    get: { pendingFourthConfirm != nil },
-                    set: { if !$0 { pendingFourthConfirm = nil } }
-                ),
-                presenting: pendingFourthConfirm
-            ) { req in
-                Button("Add Photo") {
-                    Task {
-                        await confirmFourthReportPhoto(studentId: req.studentId)
-                    }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: { req in
-                Text(
-                    "\(req.studentName) already has \(req.currentCount) photos selected in \(detail.activity.name). Add a 4th photo?"
-                )
-            }
-            .sheet(item: $notListedReviewItem) { item in
-                NotListedStudentPickerSheet(
-                    item: item,
-                    roster: detail.roster,
-                    alreadyTaggedStudentIds: taggedStudentIds,
-                    onResolve: { pickedStudentId in
-                        Task { await resolveDetailNotListed(item, pickedStudentId: pickedStudentId) }
-                    }
-                )
-            }
-            .cubbyNativePhotoShareSheet(payload: $sharePayload)
-        }
-    }
-
-    @ViewBuilder
-    private func selectedFaceBoxActionCard(_ item: InteractiveFaceBoxItem) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            switch item {
-            case .confirmedTag(let tag, _):
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(tag.studentFullName)
-                            .font(.subheadline.weight(.semibold))
-                        Text(Self.tagSourceLabel(tag.source))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button(role: .destructive) {
-                        Task {
-                            if let student = detail.roster.first(where: { $0.studentId == tag.studentId }) {
-                                await toggleTag(student: student, currentlyTagged: true)
-                                selectedFaceBoxId = nil
-                            }
-                        }
-                    } label: {
-                        Text("Remove Tag")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(.bordered)
-                }
-
-            case .suggestion(let suggestion):
-                HStack {
-                    Text("Suggested: \(suggestion.studentFullName)")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
-                }
-                HStack(spacing: 8) {
-                    Button {
-                        Task { await acceptDetailSuggestion(suggestion) }
-                    } label: {
-                        Text("Tag \(suggestion.studentShortName) ✓")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(CubbyTheme.emerald)
-
-                    Button {
-                        Task { await rejectDetailSuggestion(suggestion) }
-                    } label: {
-                        Text("Not \(suggestion.studentShortName)")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(.bordered)
-
-                    Button(role: .destructive) {
-                        Task { await dismissDetailFaceBox(suggestion.faceBox) }
-                    } label: {
-                        Text("Dismiss")
-                            .font(.caption.weight(.medium))
-                    }
-                    .buttonStyle(.bordered)
-                }
-
-            case .review(let reviewItem):
-                Text("Review Face")
-                    .font(.subheadline.weight(.semibold))
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(reviewItem.candidates.prefix(3), id: \.studentId) { candidate in
-                            Button {
-                                Task { await acceptDetailReviewCandidate(reviewItem, studentId: candidate.studentId) }
-                            } label: {
-                                Text("\(candidate.studentShortName) ✓")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(CubbyTheme.emerald)
-                        }
-                        Button {
-                            notListedReviewItem = reviewItem
-                        } label: {
-                            Text("Not listed")
-                                .font(.caption.weight(.semibold))
-                        }
-                        .buttonStyle(.bordered)
-
-                        Button(role: .destructive) {
-                            Task { await dismissDetailFaceBox(reviewItem.faceBox) }
-                        } label: {
-                            Text("Dismiss")
-                                .font(.caption.weight(.medium))
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                }
-            }
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(CubbyTheme.secondaryGroupedBackground)
-        )
-    }
-
-    private static func tagSourceLabel(_ source: MobilePhotoTagSource) -> String {
-        switch source {
-        case .manual: return "Tagged manually"
-        case .faceChip: return "Tagged from face chip"
-        case .reviewQueue: return "Tagged from review queue"
-        case .backfill: return "Tagged via face backfill"
-        case .wasAFaceTag: return "Was a face tag"
-        }
-    }
-
-    private func acceptDetailSuggestion(_ suggestion: MobileActivityFaceSuggestion) async {
-        guard let faceAnalysisStore else { return }
-        errorMessage = nil
-        do {
-            let result = try await faceAnalysisStore.acceptSuggestion(
-                suggestion,
-                activityId: detail.activity.id
-            )
-            photo = result.photo
-            selectedFaceBoxId = nil
-            CubbyTheme.triggerSuccessHaptic()
-            onChanged()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func rejectDetailSuggestion(_ suggestion: MobileActivityFaceSuggestion) async {
-        guard let faceAnalysisStore else { return }
-        errorMessage = nil
-        do {
-            try await faceAnalysisStore.rejectSuggestion(
-                suggestion,
-                activityId: detail.activity.id
-            )
-            selectedFaceBoxId = nil
-            onChanged()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func acceptDetailReviewCandidate(
-        _ item: MobileActivityReviewQueueItem,
-        studentId: String
-    ) async {
-        guard let faceAnalysisStore else { return }
-        errorMessage = nil
-        do {
-            let result = try await faceAnalysisStore.acceptReviewCandidate(
-                item,
-                studentId: studentId,
-                activityId: detail.activity.id
-            )
-            photo = result.photo
-            selectedFaceBoxId = nil
-            CubbyTheme.triggerSuccessHaptic()
-            onChanged()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func resolveDetailNotListed(
-        _ item: MobileActivityReviewQueueItem,
-        pickedStudentId: String?
-    ) async {
-        guard let faceAnalysisStore else { return }
-        errorMessage = nil
-        do {
-            try await faceAnalysisStore.resolveReviewNotListed(
-                item,
-                pickedStudentId: pickedStudentId,
-                activityId: detail.activity.id
-            )
-            let refreshed = try await store.loadActivityDetail(activityId: detail.activity.id)
-            if let updatedPhoto = refreshed.photos.first(where: { $0.id == photo.id }) {
-                photo = updatedPhoto
-            }
-            selectedFaceBoxId = nil
-            onChanged()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func dismissDetailFaceBox(_ faceBox: MobileNormalizedFaceBox) async {
-        guard let faceAnalysisStore else { return }
-        errorMessage = nil
-        do {
-            try await faceAnalysisStore.dismissReviewItem(
-                MobileActivityReviewQueueItem(
-                    photoId: photo.id,
-                    faceId: "",
-                    faceBox: faceBox,
-                    candidates: []
-                ),
-                activityId: detail.activity.id
-            )
-            selectedFaceBoxId = nil
-            onChanged()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func toggleTag(student: MobileActivityRosterStudent, currentlyTagged: Bool) async {
-        errorMessage = nil
-        do {
-            let updated = try await store.setPhotoTag(
-                photoId: photo.id,
-                studentId: student.studentId,
-                tagged: !currentlyTagged
-            )
-            photo = updated
-            CubbyTheme.triggerSelectionHaptic()
-            onChanged()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func toggleReportStar(student: MobileActivityRosterStudent, currentlyStarred: Bool) async {
-        errorMessage = nil
-        do {
-            if currentlyStarred {
-                _ = try await store.deselectPhotoForReport(
-                    studentId: student.studentId,
-                    photoId: photo.id
-                )
-                var nextIds = photo.reportSelectedStudentIds
-                nextIds.removeAll(where: { $0 == student.studentId })
-                photo = copyPhoto(photo, reportSelectedStudentIds: nextIds)
-                CubbyTheme.triggerSelectionHaptic()
-                onChanged()
-            } else {
-                let outcome = try await store.selectPhotoForReport(
-                    studentId: student.studentId,
-                    photoId: photo.id,
-                    confirmFourthPhoto: false
-                )
-                switch outcome {
-                case .selected, .alreadySelected:
-                    var nextIds = photo.reportSelectedStudentIds
-                    if !nextIds.contains(student.studentId) {
-                        nextIds.append(student.studentId)
-                    }
-                    photo = copyPhoto(photo, reportSelectedStudentIds: nextIds)
-                    CubbyTheme.triggerSuccessHaptic()
-                    onChanged()
-                case .needsFourthPhotoConfirmation(_, let currentCount):
-                    pendingFourthConfirm = FourthPhotoConfirmRequest(
-                        studentId: student.studentId,
-                        studentName: student.shortName,
-                        currentCount: currentCount
-                    )
-                }
-            }
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func confirmFourthReportPhoto(studentId: String) async {
-        errorMessage = nil
-        do {
-            _ = try await store.selectPhotoForReport(
-                studentId: studentId,
-                photoId: photo.id,
-                confirmFourthPhoto: true
-            )
-            var nextIds = photo.reportSelectedStudentIds
-            if !nextIds.contains(studentId) {
-                nextIds.append(studentId)
-            }
-            photo = copyPhoto(photo, reportSelectedStudentIds: nextIds)
-            CubbyTheme.triggerSuccessHaptic()
-            onChanged()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func setAsCover() async {
-        errorMessage = nil
-        do {
-            _ = try await store.setActivityCover(activityId: detail.activity.id, fromPhotoId: photo.id)
-            statusMessage = "Set as Activity cover"
-            CubbyTheme.triggerSuccessHaptic()
-            onChanged()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func movePhoto(to destinationActivityId: String?) async {
-        errorMessage = nil
-        do {
-            _ = try await store.movePhotos(photoIds: [photo.id], toActivityId: destinationActivityId)
-            CubbyTheme.triggerSuccessHaptic()
-            onDeleted()
-            dismiss()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func deletePhoto() async {
-        errorMessage = nil
-        do {
-            _ = try await store.deletePhotos(photoIds: [photo.id])
-            CubbyTheme.triggerSuccessHaptic()
-            onDeleted()
-            dismiss()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func copyPhoto(
-        _ base: MobileClassroomPhoto,
-        reportSelectedStudentIds: [String]
-    ) -> MobileClassroomPhoto {
-        MobileClassroomPhoto(
-            id: base.id,
-            activityId: base.activityId,
-            localFilePath: base.localFilePath,
-            isMissing: base.isMissing,
-            fileState: base.fileState,
-            filePruned: base.filePruned,
-            originalFilename: base.originalFilename,
-            sizeBytes: base.sizeBytes,
-            capturedAt: base.capturedAt,
-            createdAt: base.createdAt,
-            updatedAt: base.updatedAt,
-            tags: base.tags,
-            reportSelectedStudentIds: reportSelectedStudentIds
-        )
-    }
-}
-
-private struct MovePhotoPickerSheet: View {
+struct MovePhotoPickerSheet: View {
     let photo: MobileClassroomPhoto
     let activities: [MobilePhotoActivityRef]
     let currentActivityId: String
@@ -1739,6 +1008,3 @@ private struct MovePhotoPickerSheet: View {
     }
 }
 
-private struct IdentifiablePhotoID: Identifiable {
-    let id: String
-}
