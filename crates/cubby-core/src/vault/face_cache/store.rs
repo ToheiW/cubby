@@ -544,13 +544,15 @@ impl FaceCache {
         activity_id: &str,
     ) -> Result<Vec<CachedPhotoState>, VaultError> {
         let photos = vault.list_classroom_photos_for_activity(activity_id)?;
+        let photo_ids: Vec<String> = photos.iter().map(|p| p.id.clone()).collect();
+        let states_by_id = self.load_cached_photo_states_map(&photo_ids)?;
         let mut unreadable = Vec::new();
         for photo in photos {
-            if let Some(state) = self.get_cached_photo_state(&photo.id)? {
+            if let Some(state) = states_by_id.get(&photo.id) {
                 if state.content_sha256 == photo.content_sha256
                     && state.face_state == PhotoFaceState::Unreadable
                 {
-                    unreadable.push(state);
+                    unreadable.push(state.clone());
                 }
             }
         }
@@ -573,6 +575,18 @@ impl FaceCache {
         &mut self,
         vault: &mut Vault,
         input: RecordPhotoAnalysisInput,
+    ) -> Result<RecordPhotoAnalysisResult, VaultError> {
+        self.record_photo_analysis_with_galleries(vault, input, None)
+    }
+
+    /// Variant of [`Self::record_photo_analysis`] that accepts a prebuilt activity
+    /// [`StudentGallery`] slice to avoid rebuilding and deduplicating all rostered students'
+    /// reference embeddings from SQLite on every photo during a batch activity analysis run.
+    pub fn record_photo_analysis_with_galleries(
+        &mut self,
+        vault: &mut Vault,
+        input: RecordPhotoAnalysisInput,
+        prebuilt_galleries: Option<&[StudentGallery]>,
     ) -> Result<RecordPhotoAnalysisResult, VaultError> {
         let model_id = validate_model_id(&input.model_id)?.to_string();
         let photo = vault.get_classroom_photo(&input.photo_id)?;
@@ -600,11 +614,16 @@ impl FaceCache {
         }
 
         // Load rostered consented student galleries (enforcing single model_id) if this photo
-        // belongs to a Photo Activity.
-        let galleries: Vec<StudentGallery> = if let Some(ref activity_id) = photo.activity_id {
-            self.build_activity_galleries_strict(vault, activity_id, &model_id)?
+        // belongs to a Photo Activity and no prebuilt slice was supplied.
+        let owned_galleries: Vec<StudentGallery>;
+        let galleries: &[StudentGallery] = if let Some(pre) = prebuilt_galleries {
+            pre
+        } else if let Some(ref activity_id) = photo.activity_id {
+            owned_galleries =
+                self.build_activity_galleries_strict(vault, activity_id, &model_id)?;
+            &owned_galleries
         } else {
-            Vec::new()
+            &[]
         };
 
         // Load accepted photo-backed Reference Gallery entries pointing directly to THIS photo
@@ -692,7 +711,7 @@ impl FaceCache {
                 }
             }
 
-            for gallery in &galleries {
+            for gallery in galleries {
                 if !gallery.consented || gallery.embeddings.is_empty() {
                     continue;
                 }
@@ -878,28 +897,46 @@ impl FaceCache {
 
     /// Lists all cached faces stored for `photo_id` in this `vault_id`.
     pub fn list_cached_photo_faces(&self, photo_id: &str) -> Result<Vec<CachedPhotoFace>, VaultError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, photo_id, content_sha256,
-                    box_x, box_y, box_w, box_h,
-                    pixel_width, score, sharpness, frontal, model_id, embedding, created_at
-             FROM cached_photo_faces
-             WHERE vault_id = ?1 AND photo_id = ?2
-             ORDER BY box_x ASC, box_y ASC, id ASC",
-        )?;
-        let raw_rows: Vec<(
-            String,
-            String,
-            String,
-            NormalizedFaceBox,
-            f32,
-            f32,
-            f32,
-            bool,
-            String,
-            Vec<f32>,
-            String,
-        )> = stmt
-            .query_map(params![self.vault_id, photo_id], |row| {
+        let mut by_photo =
+            self.list_cached_photo_faces_by_photo(&[photo_id.to_string()], true)?;
+        Ok(by_photo.remove(photo_id).unwrap_or_default())
+    }
+
+    /// Batch-loads cached faces for `photo_ids` in chunked SQL queries, optionally skipping
+    /// `cached_photo_face_students` when callers only need boxes/embeddings/metrics.
+    pub(crate) fn list_cached_photo_faces_by_photo(
+        &self,
+        photo_ids: &[String],
+        include_retained_students: bool,
+    ) -> Result<HashMap<String, Vec<CachedPhotoFace>>, VaultError> {
+        let mut result: HashMap<String, Vec<CachedPhotoFace>> = HashMap::new();
+        if photo_ids.is_empty() {
+            return Ok(result);
+        }
+
+        const CHUNK_SIZE: usize = 450;
+        let mut all_faces: Vec<CachedPhotoFace> = Vec::new();
+
+        for chunk in photo_ids.chunks(CHUNK_SIZE) {
+            let placeholders = (0..chunk.len())
+                .map(|i| format!("?{}", i + 2))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT id, photo_id, content_sha256,
+                        box_x, box_y, box_w, box_h,
+                        pixel_width, score, sharpness, frontal, model_id, embedding, created_at
+                 FROM cached_photo_faces
+                 WHERE vault_id = ?1 AND photo_id IN ({placeholders})
+                 ORDER BY photo_id ASC, box_x ASC, box_y ASC, id ASC"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let mut sql_params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
+            sql_params.push(&self.vault_id);
+            for pid in chunk {
+                sql_params.push(pid);
+            }
+            let rows = stmt.query_map(rusqlite::params_from_iter(sql_params), |row| {
                 let blob: Vec<u8> = row.get(12)?;
                 let embedding = decode_embedding(&blob).map_err(|err| {
                     rusqlite::Error::FromSqlConversionFailure(
@@ -908,70 +945,143 @@ impl FaceCache {
                         Box::new(err),
                     )
                 })?;
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    NormalizedFaceBox {
+                Ok(CachedPhotoFace {
+                    id: row.get(0)?,
+                    photo_id: row.get(1)?,
+                    content_sha256: row.get(2)?,
+                    face_box: NormalizedFaceBox {
                         x: row.get(3)?,
                         y: row.get(4)?,
                         w: row.get(5)?,
                         h: row.get(6)?,
                     },
-                    row.get::<_, f64>(7)? as f32,
-                    row.get::<_, f64>(8)? as f32,
-                    row.get::<_, f64>(9)? as f32,
-                    row.get::<_, i64>(10)? != 0,
-                    row.get(11)?,
+                    pixel_width: row.get::<_, f64>(7)? as f32,
+                    score: row.get::<_, f64>(8)? as f32,
+                    sharpness: row.get::<_, f64>(9)? as f32,
+                    frontal: row.get::<_, i64>(10)? != 0,
+                    model_id: row.get(11)?,
                     embedding,
-                    row.get(13)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        drop(stmt);
-
-        let mut student_stmt = self.conn.prepare(
-            "SELECT student_id
-             FROM cached_photo_face_students
-             WHERE vault_id = ?1 AND face_id = ?2
-             ORDER BY student_id ASC",
-        )?;
-
-        let mut faces = Vec::with_capacity(raw_rows.len());
-        for (
-            id,
-            photo_id,
-            content_sha256,
-            face_box,
-            pixel_width,
-            score,
-            sharpness,
-            frontal,
-            model_id,
-            embedding,
-            created_at,
-        ) in raw_rows
-        {
-            let retained_student_ids: Vec<String> = student_stmt
-                .query_map(params![self.vault_id, id], |r| r.get(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            faces.push(CachedPhotoFace {
-                id,
-                photo_id,
-                content_sha256,
-                face_box,
-                pixel_width,
-                score,
-                sharpness,
-                frontal,
-                model_id,
-                embedding,
-                retained_student_ids,
-                created_at,
-            });
+                    retained_student_ids: Vec::new(),
+                    created_at: row.get(13)?,
+                })
+            })?;
+            for row in rows {
+                all_faces.push(row?);
+            }
         }
 
-        Ok(faces)
+        if include_retained_students && !all_faces.is_empty() {
+            let face_ids: Vec<String> = all_faces.iter().map(|f| f.id.clone()).collect();
+            let mut students_by_face: HashMap<String, Vec<String>> = HashMap::new();
+            for chunk in face_ids.chunks(CHUNK_SIZE) {
+                let placeholders = (0..chunk.len())
+                    .map(|i| format!("?{}", i + 2))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let sql = format!(
+                    "SELECT face_id, student_id
+                     FROM cached_photo_face_students
+                     WHERE vault_id = ?1 AND face_id IN ({placeholders})
+                     ORDER BY face_id ASC, student_id ASC"
+                );
+                let mut stmt = self.conn.prepare(&sql)?;
+                let mut sql_params: Vec<&dyn rusqlite::ToSql> =
+                    Vec::with_capacity(chunk.len() + 1);
+                sql_params.push(&self.vault_id);
+                for fid in chunk {
+                    sql_params.push(fid);
+                }
+                let rows = stmt.query_map(rusqlite::params_from_iter(sql_params), |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?;
+                for row in rows {
+                    let (fid, sid) = row?;
+                    students_by_face.entry(fid).or_default().push(sid);
+                }
+            }
+            for face in &mut all_faces {
+                if let Some(sids) = students_by_face.remove(&face.id) {
+                    face.retained_student_ids = sids;
+                }
+            }
+        }
+
+        for face in all_faces {
+            result.entry(face.photo_id.clone()).or_default().push(face);
+        }
+        Ok(result)
+    }
+
+    /// Batch-loads `cached_photo_state` rows for `photo_ids` in chunked SQL queries.
+    pub(crate) fn load_cached_photo_states_map(
+        &self,
+        photo_ids: &[String],
+    ) -> Result<HashMap<String, CachedPhotoState>, VaultError> {
+        let mut states: HashMap<String, CachedPhotoState> = HashMap::new();
+        if photo_ids.is_empty() {
+            return Ok(states);
+        }
+
+        const CHUNK_SIZE: usize = 450;
+        for chunk in photo_ids.chunks(CHUNK_SIZE) {
+            let placeholders = (0..chunk.len())
+                .map(|i| format!("?{}", i + 2))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT photo_id, content_sha256, face_state, unreadable_reason, analysed_model, updated_at
+                 FROM cached_photo_state
+                 WHERE vault_id = ?1 AND photo_id IN ({placeholders})"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let mut sql_params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
+            sql_params.push(&self.vault_id);
+            for pid in chunk {
+                sql_params.push(pid);
+            }
+            let rows = stmt.query_map(rusqlite::params_from_iter(sql_params), map_photo_state_row)?;
+            for row in rows {
+                let state = row?;
+                states.insert(state.photo_id.clone(), state);
+            }
+        }
+        Ok(states)
+    }
+
+    /// Batch-loads `cached_enrolment_embeddings` rows for `face_reference_ids`.
+    pub(crate) fn load_cached_enrolment_embeddings_map(
+        &self,
+        face_reference_ids: &[String],
+    ) -> Result<HashMap<String, CachedEnrolmentEmbedding>, VaultError> {
+        let mut out: HashMap<String, CachedEnrolmentEmbedding> = HashMap::new();
+        if face_reference_ids.is_empty() {
+            return Ok(out);
+        }
+
+        const CHUNK_SIZE: usize = 450;
+        for chunk in face_reference_ids.chunks(CHUNK_SIZE) {
+            let placeholders = (0..chunk.len())
+                .map(|i| format!("?{}", i + 2))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT face_reference_id, student_id, content_sha256, model_id, embedding, created_at
+                 FROM cached_enrolment_embeddings
+                 WHERE vault_id = ?1 AND face_reference_id IN ({placeholders})"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let mut sql_params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
+            sql_params.push(&self.vault_id);
+            for rid in chunk {
+                sql_params.push(rid);
+            }
+            let rows = stmt.query_map(rusqlite::params_from_iter(sql_params), map_enrolment_row)?;
+            for row in rows {
+                let emb = row?;
+                out.insert(emb.face_reference_id.clone(), emb);
+            }
+        }
+        Ok(out)
     }
 
     pub fn get_cached_photo_state(
@@ -1079,7 +1189,10 @@ impl FaceCache {
         target_box: NormalizedFaceBox,
         active_model_id: Option<&str>,
     ) -> Result<Option<String>, VaultError> {
-        let faces = self.list_cached_photo_faces(photo_id)?;
+        let faces = self
+            .list_cached_photo_faces_by_photo(&[photo_id.to_string()], false)?
+            .remove(photo_id)
+            .unwrap_or_default();
         let target = target_box.to_face_box();
         let best = faces
             .into_iter()
@@ -1160,9 +1273,32 @@ impl FaceCache {
         activity_id: &str,
         active_model_id: &str,
     ) -> Result<ActivityFaceJobProgress, VaultError> {
+        let (progress, _) = self.derive_activity_job_progress_and_pending_ids(
+            vault,
+            activity_id,
+            active_model_id,
+        )?;
+        Ok(progress)
+    }
+
+    /// Derives both [`ActivityFaceJobProgress`] and the full ordered list of pending photo IDs
+    /// (starting immediately after `cursor_photo_id` and wrapping around) using a single batch
+    /// `cached_photo_state` query.
+    pub fn derive_activity_job_progress_and_pending_ids(
+        &self,
+        vault: &Vault,
+        activity_id: &str,
+        active_model_id: &str,
+    ) -> Result<(ActivityFaceJobProgress, Vec<String>), VaultError> {
         let active_model_id = validate_model_id(active_model_id)?;
         let photos = vault.list_classroom_photos_for_activity(activity_id)?;
         let job = self.get_local_face_job(activity_id)?;
+        let available_ids: Vec<String> = photos
+            .iter()
+            .filter(|p| p.file_state == PhotoFileState::Available)
+            .map(|p| p.id.clone())
+            .collect();
+        let states_by_id = self.load_cached_photo_states_map(&available_ids)?;
 
         let mut total_photos = 0usize;
         let mut analysed_photos = 0usize;
@@ -1176,7 +1312,7 @@ impl FaceCache {
                 continue;
             }
             total_photos += 1;
-            let state = self.get_cached_photo_state(&photo.id)?;
+            let state = states_by_id.get(&photo.id);
             match state {
                 Some(s) if s.content_sha256 == photo.content_sha256 => match s.face_state {
                     PhotoFaceState::Analysed => {
@@ -1206,26 +1342,37 @@ impl FaceCache {
             }
         }
 
-        // Choose the next photo to resume after `cursor_photo_id` (wrapping to earlier pending
+        // Order pending photos starting after `cursor_photo_id` (wrapping to earlier pending
         // photos if any were added before the cursor).
-        let next_photo_id = if pending_indices.is_empty() {
-            None
+        let ordered_pending_ids: Vec<String> = if pending_indices.is_empty() {
+            Vec::new()
         } else if let Some(cursor_id) = job.as_ref().and_then(|j| j.cursor_photo_id.as_deref()) {
             if let Some(cursor_pos) = photos.iter().position(|p| p.id == cursor_id) {
-                let after = pending_indices
+                let split = pending_indices
                     .iter()
-                    .copied()
-                    .find(|&idx| idx > cursor_pos)
-                    .or_else(|| pending_indices.first().copied());
-                after.map(|idx| photos[idx].id.clone())
+                    .position(|&idx| idx > cursor_pos)
+                    .unwrap_or(0);
+                pending_indices[split..]
+                    .iter()
+                    .chain(pending_indices[..split].iter())
+                    .map(|&idx| photos[idx].id.clone())
+                    .collect()
             } else {
-                pending_indices.first().map(|&idx| photos[idx].id.clone())
+                pending_indices
+                    .iter()
+                    .map(|&idx| photos[idx].id.clone())
+                    .collect()
             }
         } else {
-            pending_indices.first().map(|&idx| photos[idx].id.clone())
+            pending_indices
+                .iter()
+                .map(|&idx| photos[idx].id.clone())
+                .collect()
         };
 
-        Ok(ActivityFaceJobProgress {
+        let next_photo_id = ordered_pending_ids.first().cloned();
+
+        let progress = ActivityFaceJobProgress {
             activity_id: activity_id.to_string(),
             job,
             total_photos,
@@ -1235,7 +1382,8 @@ impl FaceCache {
             stale_model_photos,
             completed_photos: analysed_photos + unreadable_photos,
             next_photo_id,
-        })
+        };
+        Ok((progress, ordered_pending_ids))
     }
 
     /// Resets `cached_photo_state` and `local_face_jobs` for every **Photo Activity** on which
@@ -1306,7 +1454,7 @@ impl FaceCache {
     /// Assembles per-student deduplicated/capped [`StudentGallery`] lists for all opted-in
     /// rostered students on `activity_id`, strictly refusing any cached embedding produced by a
     /// different `model_id`.
-    pub(crate) fn build_activity_galleries_strict(
+    pub fn build_activity_galleries_strict(
         &self,
         vault: &Vault,
         activity_id: &str,
@@ -1318,6 +1466,30 @@ impl FaceCache {
         }
 
         let refs = vault.list_face_references_for_activity_roster(activity_id)?;
+
+        // Preload all enrolment embeddings and referenced photo faces in two batch queries
+        // instead of executing N+1 per-student/per-reference SQLite queries.
+        let mut enrol_ref_ids: Vec<String> = Vec::new();
+        let mut ref_photo_ids_set: HashSet<String> = HashSet::new();
+        for fref in &refs {
+            if fref.enrolment_sha256.is_some() {
+                enrol_ref_ids.push(fref.id.clone());
+            } else if let Some(ref pid) = fref.photo_id {
+                ref_photo_ids_set.insert(pid.clone());
+            }
+        }
+        let enrol_cache = self.load_cached_enrolment_embeddings_map(&enrol_ref_ids)?;
+        let ref_photo_ids: Vec<String> = ref_photo_ids_set.into_iter().collect();
+        let photo_faces_cache = self.list_cached_photo_faces_by_photo(&ref_photo_ids, false)?;
+        let mut photo_sha_cache: HashMap<String, Option<String>> = HashMap::new();
+        for pid in &ref_photo_ids {
+            let sha = vault
+                .get_classroom_photo(pid)
+                .ok()
+                .map(|p| p.content_sha256);
+            photo_sha_cache.insert(pid.clone(), sha);
+        }
+
         let mut refs_by_student: HashMap<String, Vec<FaceReference>> = HashMap::new();
         for fref in refs {
             refs_by_student
@@ -1329,8 +1501,13 @@ impl FaceCache {
         let mut galleries = Vec::with_capacity(consented_students.len());
         for student in consented_students {
             let student_refs = refs_by_student.remove(&student.id).unwrap_or_default();
-            let raw_embeddings =
-                self.collect_reference_embeddings_strict(vault, &student_refs, active_model_id)?;
+            let raw_embeddings = Self::resolve_reference_embeddings_from_maps(
+                &student_refs,
+                active_model_id,
+                &enrol_cache,
+                &photo_sha_cache,
+                &photo_faces_cache,
+            )?;
             let embeddings = deduplicate_and_cap_gallery(raw_embeddings, |e| e.as_slice());
             galleries.push(StudentGallery {
                 student_id: student.id,
@@ -1349,23 +1526,47 @@ impl FaceCache {
         refs: &[FaceReference],
         active_model_id: &str,
     ) -> Result<Vec<Vec<f32>>, VaultError> {
-        let mut embeddings = Vec::new();
+        let mut enrol_ref_ids: Vec<String> = Vec::new();
+        let mut ref_photo_ids_set: HashSet<String> = HashSet::new();
+        for fref in refs {
+            if fref.enrolment_sha256.is_some() {
+                enrol_ref_ids.push(fref.id.clone());
+            } else if let Some(ref pid) = fref.photo_id {
+                ref_photo_ids_set.insert(pid.clone());
+            }
+        }
+        let enrol_cache = self.load_cached_enrolment_embeddings_map(&enrol_ref_ids)?;
+        let ref_photo_ids: Vec<String> = ref_photo_ids_set.into_iter().collect();
+        let photo_faces_cache = self.list_cached_photo_faces_by_photo(&ref_photo_ids, false)?;
         let mut photo_sha_cache: HashMap<String, Option<String>> = HashMap::new();
-        let mut photo_faces_cache: HashMap<String, Vec<CachedPhotoFace>> = HashMap::new();
+        for pid in &ref_photo_ids {
+            let sha = vault
+                .get_classroom_photo(pid)
+                .ok()
+                .map(|p| p.content_sha256);
+            photo_sha_cache.insert(pid.clone(), sha);
+        }
+        Self::resolve_reference_embeddings_from_maps(
+            refs,
+            active_model_id,
+            &enrol_cache,
+            &photo_sha_cache,
+            &photo_faces_cache,
+        )
+    }
+
+    fn resolve_reference_embeddings_from_maps(
+        refs: &[FaceReference],
+        active_model_id: &str,
+        enrol_cache: &HashMap<String, CachedEnrolmentEmbedding>,
+        photo_sha_cache: &HashMap<String, Option<String>>,
+        photo_faces_cache: &HashMap<String, Vec<CachedPhotoFace>>,
+    ) -> Result<Vec<Vec<f32>>, VaultError> {
+        let mut embeddings = Vec::new();
 
         for fref in refs {
             if let Some(ref enrol_sha) = fref.enrolment_sha256 {
-                let cached = self
-                    .conn
-                    .query_row(
-                        "SELECT face_reference_id, student_id, content_sha256, model_id, embedding, created_at
-                         FROM cached_enrolment_embeddings
-                         WHERE vault_id = ?1 AND face_reference_id = ?2",
-                        params![self.vault_id, fref.id],
-                        map_enrolment_row,
-                    )
-                    .optional()?;
-                if let Some(row) = cached {
+                if let Some(row) = enrol_cache.get(&fref.id) {
                     if !models_compatible(&row.model_id, active_model_id) {
                         return Err(VaultError::Validation(format!(
                             "Incompatible face model version in FaceCache: expected '{active_model_id}', found '{}' for enrolment reference '{}'. Run model rebuild reset before scoring.",
@@ -1373,29 +1574,16 @@ impl FaceCache {
                         )));
                     }
                     if row.content_sha256 == *enrol_sha {
-                        embeddings.push(row.embedding);
+                        embeddings.push(row.embedding.clone());
                     }
                 }
             } else if let Some(ref photo_id) = fref.photo_id {
-                let current_sha = if let Some(cached_sha) = photo_sha_cache.get(photo_id) {
-                    cached_sha.clone()
-                } else {
-                    let sha = vault
-                        .get_classroom_photo(photo_id)
-                        .ok()
-                        .map(|p| p.content_sha256);
-                    photo_sha_cache.insert(photo_id.clone(), sha.clone());
-                    sha
-                };
-                let Some(expected_sha) = current_sha else {
+                let Some(expected_sha) = photo_sha_cache.get(photo_id).and_then(|s| s.as_deref()) else {
                     continue;
                 };
-
-                if !photo_faces_cache.contains_key(photo_id) {
-                    let loaded = self.list_cached_photo_faces(photo_id)?;
-                    photo_faces_cache.insert(photo_id.clone(), loaded);
-                }
-                let faces = photo_faces_cache.get(photo_id).expect("cached faces");
+                let Some(faces) = photo_faces_cache.get(photo_id) else {
+                    continue;
+                };
                 let target_box = fref.face_box.to_face_box();
                 let mut best_match: Option<(f32, &CachedPhotoFace)> = None;
                 for face in faces {

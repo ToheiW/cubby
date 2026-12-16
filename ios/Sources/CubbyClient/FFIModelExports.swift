@@ -171,6 +171,7 @@ public typealias MobileFaceMatchCandidate = CubbyCoreFFI.MobileFaceMatchCandidat
 public typealias MobileLocalFaceJob = CubbyCoreFFI.MobileLocalFaceJob
 public typealias MobileLocalFaceJobStatus = CubbyCoreFFI.MobileLocalFaceJobStatus
 public typealias MobileNormalizedFaceBox = CubbyCoreFFI.MobileNormalizedFaceBox
+public typealias MobilePendingPhotoTarget = CubbyCoreFFI.MobilePendingPhotoTarget
 public typealias MobilePendingReferenceTarget = CubbyCoreFFI.MobilePendingReferenceTarget
 public typealias MobileRecordPhotoAnalysisResult = CubbyCoreFFI.MobileRecordPhotoAnalysisResult
 

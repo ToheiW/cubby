@@ -13,6 +13,18 @@ public nonisolated protocol FaceInferenceExecutor: Sendable {
     var modelId: String { get }
     func detectAndEmbedPhoto(at imageURL: URL) async throws -> FaceInferenceOutput
     func detectAndEmbedEnrolment(at imageURL: URL) async throws -> FaceInferenceOutput
+    func prefetchPhoto(at imageURL: URL) async throws -> PrefetchedFaceImage?
+    func detectAndEmbedPhoto(prefetched: PrefetchedFaceImage) async throws -> FaceInferenceOutput
+}
+
+extension FaceInferenceExecutor {
+    public func prefetchPhoto(at imageURL: URL) async throws -> PrefetchedFaceImage? {
+        nil
+    }
+
+    public func detectAndEmbedPhoto(prefetched: PrefetchedFaceImage) async throws -> FaceInferenceOutput {
+        throw FaceCoreMLError.inferenceFailed("Prefetched photo inference is not supported by this executor.")
+    }
 }
 
 /// Live in-process Apple Neural Engine executor delegating to shared `CubbyFaceCoreML`.
@@ -33,6 +45,14 @@ public nonisolated final class LiveCoreMLFaceInferenceExecutor: FaceInferenceExe
 
     public func detectAndEmbedEnrolment(at imageURL: URL) async throws -> FaceInferenceOutput {
         try await engine.detectAndEmbedEnrolment(at: imageURL)
+    }
+
+    public func prefetchPhoto(at imageURL: URL) async throws -> PrefetchedFaceImage? {
+        try EXIFImageDecoder.decodeRGBA(at: imageURL)
+    }
+
+    public func detectAndEmbedPhoto(prefetched: PrefetchedFaceImage) async throws -> FaceInferenceOutput {
+        try await engine.detectAndEmbedPhoto(prefetched: prefetched)
     }
 }
 

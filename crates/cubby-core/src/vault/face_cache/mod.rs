@@ -236,6 +236,7 @@ impl FaceCache {
         conn.busy_timeout(FACE_CACHE_BUSY_TIMEOUT)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
         run_face_cache_migrations(&mut conn)?;
 
         Ok(Self {

@@ -31,8 +31,9 @@ use crate::vault::{
     UpsertPhotoTagInput, Vault, VaultError,
 };
 
-/// Minimum interval between progress notifications emitted by [`FaceAnalysisCoordinator`].
-const PROGRESS_NOTIFY_THROTTLE: Duration = Duration::from_millis(200);
+/// Minimum interval between mid-run progress notifications emitted by [`FaceAnalysisCoordinator`].
+/// Completion, pause, and failure notifications are always emitted immediately.
+const PROGRESS_NOTIFY_THROTTLE: Duration = Duration::from_millis(1000);
 
 /// Preview of a single detected face on an enrolment portrait prior to committing.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -533,18 +534,22 @@ pub fn get_activity_face_state(
     };
 
     let photos = vault.list_classroom_photos_for_activity(activity_id)?;
+    let photo_ids: Vec<String> = photos.iter().map(|p| p.id.clone()).collect();
+    let cached_faces_by_photo = cache.list_cached_photo_faces_by_photo(&photo_ids, false)?;
     let mut photo_faces = Vec::new();
     for photo in &photos {
-        for face in cache.list_cached_photo_faces(&photo.id)? {
-            if face.content_sha256 == photo.content_sha256 && face.model_id == active_model_id {
-                photo_faces.push(ActivityPhotoFaceBox {
-                    face_id: face.id,
-                    photo_id: face.photo_id,
-                    face_box: face.face_box,
-                    score: face.score,
-                    sharpness: face.sharpness,
-                    frontal: face.frontal,
-                });
+        if let Some(faces) = cached_faces_by_photo.get(&photo.id) {
+            for face in faces {
+                if face.content_sha256 == photo.content_sha256 && face.model_id == active_model_id {
+                    photo_faces.push(ActivityPhotoFaceBox {
+                        face_id: face.id.clone(),
+                        photo_id: face.photo_id.clone(),
+                        face_box: face.face_box,
+                        score: face.score,
+                        sharpness: face.sharpness,
+                        frontal: face.frontal,
+                    });
+                }
             }
         }
     }
@@ -630,7 +635,13 @@ pub fn hydrate_activity_reference_embeddings(
                 fref.face_box,
                 Some(model_id),
             )? {
-                cache.attach_photo_reference_link(&matching_face_id, &fref.student_id, &fref.id)?;
+                if !cache.has_photo_reference_link(&fref.id)? {
+                    cache.attach_photo_reference_link(
+                        &matching_face_id,
+                        &fref.student_id,
+                        &fref.id,
+                    )?;
+                }
                 continue;
             }
             let Some(photo_path) = vault.resolve_classroom_photo_path(photo_id)? else {
@@ -1175,7 +1186,9 @@ fn run_background_worker_loop(
 
     let mut last_notify = Instant::now() - PROGRESS_NOTIFY_THROTTLE;
 
-    // Phase 2: Step photo-by-photo, releasing the Vault mutex during CoreML inference!
+    // Phase 2: Snapshot the pending photo queue and prebuild the activity's StudentGallery once
+    // (avoiding per-photo O(P) progress scans and repeated gallery rebuilds from SQLite).
+    // Re-check at the end of the queue in case new photos were imported while running.
     loop {
         if cancel_flag.load(Ordering::SeqCst) || generation.load(Ordering::SeqCst) != expected_gen {
             return;
@@ -1185,8 +1198,7 @@ fn run_background_worker_loop(
             return;
         }
 
-        // Acquire Vault lock briefly to determine the next photo and its path on disk.
-        let next_task: Option<(String, Option<PathBuf>)> = {
+        let batch: Option<(Vec<(String, Option<PathBuf>)>, Vec<crate::face_matcher::StudentGallery>)> = {
             let Ok(guard) = vault_mutex.lock() else {
                 return;
             };
@@ -1215,130 +1227,190 @@ fn run_background_worker_loop(
                 return;
             }
 
-            let Ok(progress) = cache.derive_activity_job_progress(vault, &activity_id, &model_id) else {
+            let Ok((_, pending_ids)) = cache.derive_activity_job_progress_and_pending_ids(
+                vault,
+                &activity_id,
+                &model_id,
+            ) else {
                 return;
             };
-            match progress.next_photo_id {
-                None => {
-                    let _ = cache.upsert_local_face_job(UpsertLocalFaceJobInput {
-                        activity_id: activity_id.clone(),
-                        status: LocalFaceJobStatus::Completed,
-                        cursor_photo_id: None,
-                        message: None,
-                    });
-                    None
+            if pending_ids.is_empty() {
+                let _ = cache.upsert_local_face_job(UpsertLocalFaceJobInput {
+                    activity_id: activity_id.clone(),
+                    status: LocalFaceJobStatus::Completed,
+                    cursor_photo_id: None,
+                    message: None,
+                });
+                None
+            } else {
+                let galleries = cache
+                    .build_activity_galleries_strict(vault, &activity_id, &model_id)
+                    .unwrap_or_default();
+                let mut queue = Vec::with_capacity(pending_ids.len());
+                for pid in pending_ids {
+                    let path = vault.resolve_classroom_photo_path(&pid).ok().flatten();
+                    queue.push((pid, path));
                 }
-                Some(photo_id) => {
-                    let _ = cache.upsert_local_face_job(UpsertLocalFaceJobInput {
-                        activity_id: activity_id.clone(),
-                        status: LocalFaceJobStatus::Running,
-                        cursor_photo_id: Some(photo_id.clone()),
-                        message: None,
-                    });
-                    let path = vault.resolve_classroom_photo_path(&photo_id).ok().flatten();
-                    Some((photo_id, path))
-                }
+                Some((queue, galleries))
             }
         };
 
-        let Some((photo_id, maybe_path)) = next_task else {
+        let Some((pending_queue, galleries)) = batch else {
             notify(&activity_id);
             return;
         };
 
-        // Run CoreML inference completely outside the Vault mutex!
-        let inference_outcome = match maybe_path {
-            Some(path) => inference.detect_and_embed_photo(&path),
-            None => Err(FaceInferenceError::UnreadableImage {
-                code: crate::face_inference::UnreadableImageCode::FileNotFound,
-                message: "Classroom photo file is missing on disk.".to_string(),
-            }),
-        };
+        for (idx, (photo_id, maybe_path)) in pending_queue.iter().enumerate() {
+            if cancel_flag.load(Ordering::SeqCst)
+                || generation.load(Ordering::SeqCst) != expected_gen
+            {
+                return;
+            }
+            if pause_flag.load(Ordering::SeqCst) {
+                notify(&activity_id);
+                return;
+            }
 
-        if cancel_flag.load(Ordering::SeqCst) || generation.load(Ordering::SeqCst) != expected_gen {
-            return;
-        }
+            // Run CoreML inference completely outside the Vault mutex!
+            let inference_outcome = match maybe_path {
+                Some(path) => inference.detect_and_embed_photo(path),
+                None => Err(FaceInferenceError::UnreadableImage {
+                    code: crate::face_inference::UnreadableImageCode::FileNotFound,
+                    message: "Classroom photo file is missing on disk.".to_string(),
+                }),
+            };
 
-        // Persist outcome & checkpoint cursor under a brief lock.
-        let (done, failed) = {
-            let Ok(mut guard) = vault_mutex.lock() else {
+            if cancel_flag.load(Ordering::SeqCst)
+                || generation.load(Ordering::SeqCst) != expected_gen
+            {
                 return;
-            };
-            let Some(vault) = guard.as_mut() else {
-                return;
-            };
-            let Some(cache_arc) = vault.face_cache() else {
-                return;
-            };
-            let Ok(mut cache) = cache_arc.lock() else {
-                return;
-            };
-            let paused_now = pause_flag.load(Ordering::SeqCst);
+            }
 
-            match inference_outcome {
-                Ok(res) => {
-                    let observations: Vec<DetectedFaceObservation> = res
-                        .faces
-                        .iter()
-                        .map(InferredFace::to_detected_face_observation)
-                        .collect();
-                    let _ = cache.record_photo_analysis(
-                        vault,
-                        RecordPhotoAnalysisInput {
-                            photo_id: photo_id.clone(),
-                            model_id: res.model_id,
-                            faces: observations,
-                        },
-                    );
-                    let completed = checkpoint_after_photo(
-                        vault,
-                        &mut cache,
-                        &activity_id,
-                        &photo_id,
-                        &model_id,
-                        paused_now,
-                    )
-                    .unwrap_or(false);
-                    (completed || paused_now, false)
-                }
-                Err(err) => {
-                    if let Some(reason) = err.unreadable_reason() {
-                        let _ = cache.mark_photo_unreadable(
+            let is_last_in_batch = idx + 1 == pending_queue.len();
+
+            // Persist outcome & checkpoint cursor once under a brief lock.
+            let (stop_loop, failed) = {
+                let Ok(mut guard) = vault_mutex.lock() else {
+                    return;
+                };
+                let Some(vault) = guard.as_mut() else {
+                    return;
+                };
+                let Some(cache_arc) = vault.face_cache() else {
+                    return;
+                };
+                let Ok(mut cache) = cache_arc.lock() else {
+                    return;
+                };
+                let paused_now = pause_flag.load(Ordering::SeqCst)
+                    || cache
+                        .get_local_face_job(&activity_id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|j| j.status == LocalFaceJobStatus::Paused);
+
+                match inference_outcome {
+                    Ok(res) => {
+                        let observations: Vec<DetectedFaceObservation> = res
+                            .faces
+                            .iter()
+                            .map(InferredFace::to_detected_face_observation)
+                            .collect();
+                        let _ = cache.record_photo_analysis_with_galleries(
                             vault,
-                            &photo_id,
-                            Some(&model_id),
-                            &reason,
+                            RecordPhotoAnalysisInput {
+                                photo_id: photo_id.clone(),
+                                model_id: res.model_id,
+                                faces: observations,
+                            },
+                            Some(&galleries),
                         );
-                        let completed = checkpoint_after_photo(
-                            vault,
-                            &mut cache,
-                            &activity_id,
-                            &photo_id,
-                            &model_id,
-                            paused_now,
-                        )
-                        .unwrap_or(false);
-                        (completed || paused_now, false)
-                    } else {
-                        let _ = cache.upsert_local_face_job(UpsertLocalFaceJobInput {
-                            activity_id: activity_id.clone(),
-                            status: LocalFaceJobStatus::Failed,
-                            cursor_photo_id: Some(photo_id),
-                            message: Some(err.to_string()),
-                        });
-                        (true, true)
+                        if paused_now {
+                            let _ = cache.upsert_local_face_job(UpsertLocalFaceJobInput {
+                                activity_id: activity_id.clone(),
+                                status: LocalFaceJobStatus::Paused,
+                                cursor_photo_id: Some(photo_id.clone()),
+                                message: Some("Paused by user".to_string()),
+                            });
+                            (true, false)
+                        } else if !is_last_in_batch {
+                            let _ = cache.upsert_local_face_job(UpsertLocalFaceJobInput {
+                                activity_id: activity_id.clone(),
+                                status: LocalFaceJobStatus::Running,
+                                cursor_photo_id: Some(photo_id.clone()),
+                                message: None,
+                            });
+                            (false, false)
+                        } else {
+                            let completed = checkpoint_after_photo(
+                                vault,
+                                &mut cache,
+                                &activity_id,
+                                photo_id,
+                                &model_id,
+                                false,
+                            )
+                            .unwrap_or(false);
+                            (completed, false)
+                        }
+                    }
+                    Err(err) => {
+                        if let Some(reason) = err.unreadable_reason() {
+                            let _ = cache.mark_photo_unreadable(
+                                vault,
+                                photo_id,
+                                Some(&model_id),
+                                &reason,
+                            );
+                            if paused_now {
+                                let _ = cache.upsert_local_face_job(UpsertLocalFaceJobInput {
+                                    activity_id: activity_id.clone(),
+                                    status: LocalFaceJobStatus::Paused,
+                                    cursor_photo_id: Some(photo_id.clone()),
+                                    message: Some("Paused by user".to_string()),
+                                });
+                                (true, false)
+                            } else if !is_last_in_batch {
+                                let _ = cache.upsert_local_face_job(UpsertLocalFaceJobInput {
+                                    activity_id: activity_id.clone(),
+                                    status: LocalFaceJobStatus::Running,
+                                    cursor_photo_id: Some(photo_id.clone()),
+                                    message: None,
+                                });
+                                (false, false)
+                            } else {
+                                let completed = checkpoint_after_photo(
+                                    vault,
+                                    &mut cache,
+                                    &activity_id,
+                                    photo_id,
+                                    &model_id,
+                                    false,
+                                )
+                                .unwrap_or(false);
+                                (completed, false)
+                            }
+                        } else {
+                            let _ = cache.upsert_local_face_job(UpsertLocalFaceJobInput {
+                                activity_id: activity_id.clone(),
+                                status: LocalFaceJobStatus::Failed,
+                                cursor_photo_id: Some(photo_id.clone()),
+                                message: Some(err.to_string()),
+                            });
+                            (true, true)
+                        }
                     }
                 }
+            };
+
+            if stop_loop || failed || last_notify.elapsed() >= PROGRESS_NOTIFY_THROTTLE {
+                last_notify = Instant::now();
+                notify(&activity_id);
             }
-        };
 
-        if done || failed || last_notify.elapsed() >= PROGRESS_NOTIFY_THROTTLE {
-            last_notify = Instant::now();
-            notify(&activity_id);
-        }
-
-        if done || failed {
-            return;
+            if stop_loop || failed {
+                return;
+            }
         }
     }
 }
@@ -1406,11 +1478,13 @@ fn hydrate_references_unlocked(
                     fref.face_box,
                     Some(model_id),
                 )? {
-                    cache.attach_photo_reference_link(
-                        &matching_face_id,
-                        &fref.student_id,
-                        &fref.id,
-                    )?;
+                    if !cache.has_photo_reference_link(&fref.id)? {
+                        cache.attach_photo_reference_link(
+                            &matching_face_id,
+                            &fref.student_id,
+                            &fref.id,
+                        )?;
+                    }
                 } else if let Some(path) = vault.resolve_classroom_photo_path(photo_id)? {
                     seen_photos.insert(photo_id.clone());
                     out.push(PendingRefTask::Photo {

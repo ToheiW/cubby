@@ -1,3 +1,4 @@
+import Accelerate
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -14,6 +15,17 @@ public struct DecodedFaceImage: Sendable {
     public let decodedHeight: Int
     /// Interleaved 8-bit RGB bytes (`decodedWidth * decodedHeight * 3`).
     public let rgbBytes: [UInt8]
+}
+
+/// Opaque pre-decoded RGBA image handle allowing callers to overlap `ImageIO` decoding
+/// of the next photo with CoreML Neural Engine inference on the current photo.
+public struct PrefetchedFaceImage: Sendable {
+    internal let originalWidth: Int
+    internal let originalHeight: Int
+    internal let decodedWidth: Int
+    internal let decodedHeight: Int
+    /// Interleaved 8-bit sRGB RGBA bytes (`decodedWidth * decodedHeight * 4`).
+    internal let rgbaBytes: [UInt8]
 }
 
 /// EXIF-orientation-aware image decoder supporting HEIC, JPEG, PNG, and WebP
@@ -35,6 +47,27 @@ public enum EXIFImageDecoder {
         at url: URL,
         maxDimension: Int = FaceModelConstants.maxDecodeDimension
     ) throws -> DecodedFaceImage {
+        let rgba = try decodeRGBA(at: url, maxDimension: maxDimension)
+        let rgbBytes = stripAlpha(
+            rgba: rgba.rgbaBytes,
+            width: rgba.decodedWidth,
+            height: rgba.decodedHeight
+        )
+        return DecodedFaceImage(
+            originalWidth: rgba.originalWidth,
+            originalHeight: rgba.originalHeight,
+            decodedWidth: rgba.decodedWidth,
+            decodedHeight: rgba.decodedHeight,
+            rgbBytes: rgbBytes
+        )
+    }
+
+    /// Decodes an EXIF-oriented image directly into an sRGB RGBA buffer without the
+    /// expensive RGBA→RGB scalar copy, ready for `CoreMLFaceEngine`.
+    public static func decodeRGBA(
+        at url: URL,
+        maxDimension: Int = FaceModelConstants.maxDecodeDimension
+    ) throws -> PrefetchedFaceImage {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
@@ -145,17 +178,17 @@ public enum EXIFImageDecoder {
             originalHeight = decodedH
         }
 
-        let rgbBytes = try renderSRGB(cgImage: cgImage, width: decodedW, height: decodedH)
-        return DecodedFaceImage(
+        let rgbaBytes = try renderSRGBRGBA(cgImage: cgImage, width: decodedW, height: decodedH)
+        return PrefetchedFaceImage(
             originalWidth: originalWidth,
             originalHeight: originalHeight,
             decodedWidth: decodedW,
             decodedHeight: decodedH,
-            rgbBytes: rgbBytes
+            rgbaBytes: rgbaBytes
         )
     }
 
-    private static func renderSRGB(
+    private static func renderSRGBRGBA(
         cgImage: CGImage,
         width: Int,
         height: Int
@@ -197,14 +230,29 @@ public enum EXIFImageDecoder {
             )
         }
 
+        return rgba
+    }
+
+    private static func stripAlpha(rgba: [UInt8], width: Int, height: Int) -> [UInt8] {
         let pixelCount = width * height
         var rgb = [UInt8](repeating: 0, count: pixelCount * 3)
-        for i in 0..<pixelCount {
-            let src = i * 4
-            let dst = i * 3
-            rgb[dst] = rgba[src]
-            rgb[dst + 1] = rgba[src + 1]
-            rgb[dst + 2] = rgba[src + 2]
+        rgba.withUnsafeBytes { srcRaw in
+            rgb.withUnsafeMutableBytes { dstRaw in
+                guard let srcPtr = srcRaw.baseAddress, let dstPtr = dstRaw.baseAddress else { return }
+                var srcBuf = vImage_Buffer(
+                    data: UnsafeMutableRawPointer(mutating: srcPtr),
+                    height: vImagePixelCount(height),
+                    width: vImagePixelCount(width),
+                    rowBytes: width * 4
+                )
+                var dstBuf = vImage_Buffer(
+                    data: dstPtr,
+                    height: vImagePixelCount(height),
+                    width: vImagePixelCount(width),
+                    rowBytes: width * 3
+                )
+                vImageConvert_RGBA8888toRGB888(&srcBuf, &dstBuf, vImage_Flags(kvImageNoFlags))
+            }
         }
         return rgb
     }

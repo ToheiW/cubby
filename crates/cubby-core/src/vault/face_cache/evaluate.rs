@@ -5,13 +5,15 @@ use rusqlite::{params, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use crate::face_matcher::{
-    bbox_iou, classify_face, deduplicate_and_cap_gallery, evaluate_gallery_admission,
-    models_compatible, FaceBox, FaceClassification, FaceRejection as MatcherFaceRejection,
-    GalleryAdmission, MatchCandidate, MatchContext, GALLERY_CAP, IOU_MATCH,
+    bbox_iou, classify_face, cosine_similarity, deduplicate_and_cap_gallery,
+    evaluate_gallery_admission, models_compatible, score_against_gallery, FaceBox,
+    FaceClassification, FaceRejection as MatcherFaceRejection, GalleryAdmission, MatchCandidate,
+    MatchContext, StudentGallery, FLOOR, GALLERY_CAP, IOU_MATCH,
 };
 use crate::vault::face_cache::store::validate_model_id;
 use crate::vault::face_cache::{
-    encode_normalized_embedding, ActivityFaceJobProgress, AnalysisResetResult, FaceCache,
+    encode_normalized_embedding, ActivityFaceJobProgress, AnalysisResetResult, CachedPhotoFace,
+    FaceCache,
 };
 use crate::vault::photo_coverage::{NormalizedFaceBox, PhotoTag};
 use crate::vault::{Vault, VaultError};
@@ -115,6 +117,8 @@ impl FaceCache {
             self.build_activity_galleries_strict(vault, activity_id, active_model_id)?;
 
         let photos = vault.list_classroom_photos_for_activity(activity_id)?;
+        let photo_ids: Vec<String> = photos.iter().map(|p| p.id.clone()).collect();
+        let cached_faces_by_photo = self.list_cached_photo_faces_by_photo(&photo_ids, false)?;
         let all_tags = vault.list_photo_tags_for_activity(activity_id)?;
         let all_rejections = vault.list_face_rejections_for_activity(activity_id)?;
         let all_dismissals = vault.list_face_dismissals_for_activity(activity_id)?;
@@ -150,7 +154,9 @@ impl FaceCache {
         let mut review_queue = Vec::new();
 
         for photo in &photos {
-            let cached_faces = self.list_cached_photo_faces(&photo.id)?;
+            let Some(cached_faces) = cached_faces_by_photo.get(&photo.id) else {
+                continue;
+            };
             if cached_faces.is_empty() {
                 continue;
             }
@@ -164,6 +170,11 @@ impl FaceCache {
             let bound_tag_boxes: Vec<FaceBox> = photo_tags
                 .iter()
                 .filter_map(|t| t.face_box.map(|b| b.to_face_box()))
+                .collect();
+            let unbound_tagged_student_ids: Vec<String> = photo_tags
+                .iter()
+                .filter(|t| t.face_box.is_none())
+                .map(|t| t.student_id.clone())
                 .collect();
             let rejections = rejections_by_photo
                 .get(&photo.id)
@@ -180,6 +191,7 @@ impl FaceCache {
                 dismissed_boxes,
             };
 
+            let mut unclaimed_faces: Vec<(FaceBox, &CachedPhotoFace)> = Vec::new();
             for face in cached_faces {
                 if face.content_sha256 != photo.content_sha256 {
                     continue;
@@ -192,11 +204,32 @@ impl FaceCache {
                 }
 
                 let face_box = face.face_box.to_face_box();
-                // Skip face boxes already claimed by an accepted face-bound PhotoTag.
+                // Skip face boxes already claimed by an accepted face-bound PhotoTag
+                // or explicitly dismissed on this photo.
                 if bound_tag_boxes
                     .iter()
                     .any(|&tag_box| bbox_iou(face_box, tag_box) >= IOU_MATCH)
+                    || dismissed_boxes
+                        .iter()
+                        .any(|&dismissed| bbox_iou(face_box, dismissed) >= IOU_MATCH)
                 {
+                    continue;
+                }
+
+                unclaimed_faces.push((face_box, face));
+            }
+
+            let claimed_by_unbound = claimed_face_indices_for_unbound_tags(
+                &unclaimed_faces,
+                &unbound_tagged_student_ids,
+                &galleries,
+                &ctx,
+            );
+
+            for ((face_box, face), is_claimed) in
+                unclaimed_faces.into_iter().zip(claimed_by_unbound)
+            {
+                if is_claimed {
                     continue;
                 }
 
@@ -204,7 +237,7 @@ impl FaceCache {
                     FaceClassification::ClearMatch { candidate, margin } => {
                         suggestions.push(ActivityFaceSuggestion {
                             photo_id: photo.id.clone(),
-                            face_id: face.id,
+                            face_id: face.id.clone(),
                             face_box: face.face_box,
                             student_id: candidate.student_id,
                             score: candidate.score,
@@ -214,7 +247,7 @@ impl FaceCache {
                     FaceClassification::ReviewQueue { candidates } => {
                         review_queue.push(ActivityReviewQueueItem {
                             photo_id: photo.id.clone(),
-                            face_id: face.id,
+                            face_id: face.id.clone(),
                             face_box: face.face_box,
                             candidates,
                         });
@@ -430,4 +463,91 @@ impl FaceCache {
             })
         }
     }
+}
+
+/// Identifies unclaimed, non-dismissed faces on a photo that are already accounted
+/// for by unbound `PhotoTag`s (`face_box: None`, such as manual tags or demoted
+/// `was a face tag` tags) so they do not re-prompt with false matches against
+/// other students.
+fn claimed_face_indices_for_unbound_tags(
+    unclaimed_faces: &[(FaceBox, &CachedPhotoFace)],
+    unbound_tagged_student_ids: &[String],
+    galleries: &[StudentGallery],
+    ctx: &MatchContext<'_>,
+) -> Vec<bool> {
+    let mut claimed_faces = vec![false; unclaimed_faces.len()];
+    if unbound_tagged_student_ids.is_empty() || unclaimed_faces.is_empty() {
+        return claimed_faces;
+    }
+
+    // If every remaining unclaimed, non-dismissed face on the photo is already
+    // accounted for by an unbound tag (e.g., 1 manual tag on a 1-face portrait),
+    // suppress all of them — even if the tagged student lacks consent or embeddings.
+    if unclaimed_faces.len() <= unbound_tagged_student_ids.len() {
+        claimed_faces.fill(true);
+        return claimed_faces;
+    }
+
+    // Multi-face photo with fewer unbound tags than unclaimed faces: greedily
+    // match unbound tagged students to their best face (requiring score >= FLOOR
+    // and at least as strong as the best untagged candidate on that face) so the
+    // unbound student's face is suppressed while other faces still get suggestions.
+    let best_untagged_scores: Vec<f32> = unclaimed_faces
+        .iter()
+        .map(|(face_box, face)| {
+            score_against_gallery(*face_box, &face.embedding, galleries, ctx)
+                .first()
+                .map(|c| c.score)
+                .unwrap_or(0.0)
+        })
+        .collect();
+
+    let mut pairs: Vec<(usize, usize, f32)> = Vec::new();
+    for (unbound_idx, student_id) in unbound_tagged_student_ids.iter().enumerate() {
+        let student_embeddings: Vec<&[f32]> = galleries
+            .iter()
+            .filter(|g| g.consented && g.student_id == *student_id)
+            .flat_map(|g| g.embeddings.iter().map(Vec::as_slice))
+            .collect();
+        if student_embeddings.is_empty() {
+            continue;
+        }
+
+        for (face_idx, (face_box, face)) in unclaimed_faces.iter().enumerate() {
+            let is_rejected = ctx.rejections.iter().any(|rej| {
+                rej.student_id == *student_id && bbox_iou(*face_box, rej.face_box) >= IOU_MATCH
+            });
+            if is_rejected {
+                continue;
+            }
+
+            let best_score = student_embeddings
+                .iter()
+                .map(|emb| cosine_similarity(&face.embedding, emb))
+                .fold(f32::NEG_INFINITY, f32::max);
+
+            if best_score.is_finite()
+                && best_score >= FLOOR
+                && best_score >= best_untagged_scores[face_idx]
+            {
+                pairs.push((unbound_idx, face_idx, best_score));
+            }
+        }
+    }
+
+    pairs.sort_by(|a, b| {
+        b.2.total_cmp(&a.2)
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+
+    let mut used_unbound = vec![false; unbound_tagged_student_ids.len()];
+    for (unbound_idx, face_idx, _score) in pairs {
+        if !used_unbound[unbound_idx] && !claimed_faces[face_idx] {
+            used_unbound[unbound_idx] = true;
+            claimed_faces[face_idx] = true;
+        }
+    }
+
+    claimed_faces
 }

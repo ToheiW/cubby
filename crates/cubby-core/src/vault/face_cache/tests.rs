@@ -2374,3 +2374,253 @@ fn reconcile_post_sync_skips_unhydrated_photo_references_for_offloaded_or_pruned
         LocalFaceJobStatus::Completed
     );
 }
+
+#[test]
+fn activity_evaluation_suppresses_faces_accounted_for_by_unbound_manual_tags() {
+    use crate::vault::{PhotoTagSource, UpsertPhotoTagInput};
+
+    let vault_dir = TempDir::new().expect("vault dir");
+    let cache_dir = TempDir::new().expect("cache dir");
+    let trash = Arc::new(FakeTrashAdapter::default());
+    let mut vault = Vault::create(&vault_dir.path().join("Vault"))
+        .expect("create vault")
+        .with_trash_adapter(trash);
+
+    let class = vault
+        .create_class(CreateClassInput {
+            name: "K2 Bears".to_string(),
+            ..Default::default()
+        })
+        .expect("class");
+    let sem = vault
+        .create_semester(CreateSemesterInput {
+            name: "2026-27 Fall".to_string(),
+            ..Default::default()
+        })
+        .expect("sem");
+
+    // Four consented students with distinct reference directions.
+    let taylen = vault
+        .create_student(CreateStudentInput {
+            class_id: class.id.clone(),
+            full_name: "Taylen Xu".to_string(),
+            short_name: "Taylen".to_string(),
+            face_consent: Some(true),
+            ..Default::default()
+        })
+        .expect("taylen");
+    let isaac = vault
+        .create_student(CreateStudentInput {
+            class_id: class.id.clone(),
+            full_name: "Isaac I".to_string(),
+            short_name: "Isaac".to_string(),
+            face_consent: Some(true),
+            ..Default::default()
+        })
+        .expect("isaac");
+    let ryan = vault
+        .create_student(CreateStudentInput {
+            class_id: class.id.clone(),
+            full_name: "Ryan R".to_string(),
+            short_name: "Ryan".to_string(),
+            face_consent: Some(true),
+            ..Default::default()
+        })
+        .expect("ryan");
+    let maya = vault
+        .create_student(CreateStudentInput {
+            class_id: class.id.clone(),
+            full_name: "Maya M".to_string(),
+            short_name: "Maya".to_string(),
+            face_consent: Some(true),
+            ..Default::default()
+        })
+        .expect("maya");
+    // Unconsented student (no embeddings) for single-face portrait test.
+    let unconsented = vault
+        .create_student(CreateStudentInput {
+            class_id: class.id.clone(),
+            full_name: "Unconsented U".to_string(),
+            short_name: "Unconsented".to_string(),
+            face_consent: Some(false),
+            ..Default::default()
+        })
+        .expect("unconsented");
+
+    let activity = vault
+        .create_photo_activity(CreatePhotoActivityInput {
+            class_id: class.id.clone(),
+            semester_id: sem.id.clone(),
+            name: "Decorate Santa Letters".to_string(),
+            activity_date: "2026-12-16".to_string(),
+            category: Some(ActivityCategory::Art),
+            ..Default::default()
+        })
+        .expect("activity");
+
+    let mut cache = FaceCache::open_for_vault(&cache_dir.path().join("face_cache.db"), &vault)
+        .expect("open cache");
+
+    for (student, axis) in [(&taylen, 0usize), (&isaac, 1), (&ryan, 2), (&maya, 3)] {
+        let fref = vault
+            .add_enrolment_face_reference_from_bytes(
+                &student.id,
+                &format!("{}.jpg", student.short_name),
+                format!("enrol-{}", student.short_name).as_bytes(),
+                NormalizedFaceBox::new(0.1, 0.1, 0.4, 0.4),
+            )
+            .expect("enrol");
+        cache
+            .store_enrolment_embedding(
+                &vault,
+                StoreEnrolmentEmbeddingInput {
+                    face_reference_id: fref.id,
+                    model_id: DEFAULT_MODEL_ID.to_string(),
+                    embedding: basis_embedding(axis),
+                },
+            )
+            .expect("store enrol");
+    }
+
+    // Embedding that looks like Taylen (~0.756) with borderline leakage to Isaac (~0.655, >= FLOOR)
+    // when Taylen is excluded by already_tagged_student_ids.
+    let taylen_hat_emb = blended_embedding(0, 0.75, 1, 0.65);
+
+    // 1. Single-face portrait manually tagged as Taylen (face_box = None).
+    // Even though Isaac clears FLOOR (0.655), the sole face is accounted for by Taylen's manual tag.
+    let p_single = vault
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            filename: "IMG_4180.jpeg".to_string(),
+            bytes: b"single-portrait-taylen".to_vec(),
+            activity_id: Some(activity.id.clone()),
+            captured_at: None,
+        })
+        .expect("p_single");
+    vault
+        .upsert_photo_tag(UpsertPhotoTagInput {
+            photo_id: p_single.id.clone(),
+            student_id: taylen.id.clone(),
+            source: PhotoTagSource::Manual,
+            face_box: None,
+        })
+        .expect("manual tag taylen");
+    cache
+        .record_photo_analysis(
+            &mut vault,
+            RecordPhotoAnalysisInput {
+                photo_id: p_single.id.clone(),
+                model_id: DEFAULT_MODEL_ID.to_string(),
+                faces: vec![DetectedFaceObservation {
+                    face_box: NormalizedFaceBox::new(0.3, 0.2, 0.3, 0.3),
+                    score: 0.95,
+                    sharpness: 120.0,
+                    frontal: true,
+                    pixel_width: 140.0,
+                    embedding: taylen_hat_emb.clone(),
+                }],
+            },
+        )
+        .expect("analyse p_single");
+
+    // 2. Single-face portrait manually tagged as an unconsented student (no embeddings at all).
+    // Even though the face resembles Isaac, the sole face is already accounted for by the manual tag.
+    let p_unconsented = vault
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            filename: "IMG_4181.jpeg".to_string(),
+            bytes: b"single-portrait-unconsented".to_vec(),
+            activity_id: Some(activity.id.clone()),
+            captured_at: None,
+        })
+        .expect("p_unconsented");
+    vault
+        .upsert_photo_tag(UpsertPhotoTagInput {
+            photo_id: p_unconsented.id.clone(),
+            student_id: unconsented.id.clone(),
+            source: PhotoTagSource::Manual,
+            face_box: None,
+        })
+        .expect("manual tag unconsented");
+    cache
+        .record_photo_analysis(
+            &mut vault,
+            RecordPhotoAnalysisInput {
+                photo_id: p_unconsented.id.clone(),
+                model_id: DEFAULT_MODEL_ID.to_string(),
+                faces: vec![DetectedFaceObservation {
+                    face_box: NormalizedFaceBox::new(0.3, 0.2, 0.3, 0.3),
+                    score: 0.95,
+                    sharpness: 120.0,
+                    frontal: true,
+                    pixel_width: 140.0,
+                    embedding: taylen_hat_emb.clone(),
+                }],
+            },
+        )
+        .expect("analyse p_unconsented");
+
+    // 3. Two-face group photo (Taylen + Maya) where ONLY Taylen is manually tagged (face_box = None).
+    // Taylen's face must be suppressed (NOT suggested as Isaac), while Maya's face MUST still get a ClearMatch!
+    let p_group = vault
+        .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            filename: "IMG_4182.jpeg".to_string(),
+            bytes: b"group-photo-taylen-maya".to_vec(),
+            activity_id: Some(activity.id.clone()),
+            captured_at: None,
+        })
+        .expect("p_group");
+    vault
+        .upsert_photo_tag(UpsertPhotoTagInput {
+            photo_id: p_group.id.clone(),
+            student_id: taylen.id.clone(),
+            source: PhotoTagSource::Manual,
+            face_box: None,
+        })
+        .expect("manual tag taylen on group");
+    cache
+        .record_photo_analysis(
+            &mut vault,
+            RecordPhotoAnalysisInput {
+                photo_id: p_group.id.clone(),
+                model_id: DEFAULT_MODEL_ID.to_string(),
+                faces: vec![
+                    DetectedFaceObservation {
+                        face_box: NormalizedFaceBox::new(0.1, 0.2, 0.25, 0.25),
+                        score: 0.95,
+                        sharpness: 120.0,
+                        frontal: true,
+                        pixel_width: 140.0,
+                        embedding: taylen_hat_emb,
+                    },
+                    DetectedFaceObservation {
+                        face_box: NormalizedFaceBox::new(0.6, 0.2, 0.25, 0.25),
+                        score: 0.95,
+                        sharpness: 120.0,
+                        frontal: true,
+                        pixel_width: 140.0,
+                        embedding: basis_embedding(3), // Maya
+                    },
+                ],
+            },
+        )
+        .expect("analyse p_group");
+
+    let eval = cache
+        .evaluate_activity_faces(&vault, &activity.id, DEFAULT_MODEL_ID)
+        .expect("evaluate");
+
+    // Neither single-face portrait should produce suggestions or review items,
+    // and Taylen's face in the group photo must not leak as an Isaac match.
+    assert!(
+        eval.review_queue.is_empty(),
+        "expected empty review queue, got {:?}",
+        eval.review_queue
+    );
+    assert_eq!(
+        eval.suggestions.len(),
+        1,
+        "expected only Maya's suggestion on the group photo, got {:?}",
+        eval.suggestions
+    );
+    assert_eq!(eval.suggestions[0].photo_id, p_group.id);
+    assert_eq!(eval.suggestions[0].student_id, maya.id);
+}

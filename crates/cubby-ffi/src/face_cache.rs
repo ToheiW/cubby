@@ -205,6 +205,15 @@ pub enum MobilePendingReferenceTarget {
     },
 }
 
+/// Pending photo item returned in [`MobileActivityAnalysisPlan::pending_photos`] so the iOS
+/// runner can process an entire activity queue without re-querying `prepare_activity_face_analysis`
+/// after every single photo.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MobilePendingPhotoTarget {
+    pub photo_id: String,
+    pub local_file_path: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct MobileActivityAnalysisPlan {
     pub activity_id: String,
@@ -215,6 +224,7 @@ pub struct MobileActivityAnalysisPlan {
     pub job_progress: MobileActivityFaceJobProgress,
     pub next_photo_id: Option<String>,
     pub next_photo_local_path: Option<String>,
+    pub pending_photos: Vec<MobilePendingPhotoTarget>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -445,12 +455,13 @@ pub fn prepare_activity_face_analysis(
     let _ = vault.get_photo_activity(activity_id)?;
     let (_, _, is_eligible) = compute_activity_eligibility(vault, activity_id)?;
 
-    let (did_reset, missing_references, job_progress) = {
+    let (did_reset, missing_references, job_progress, pending_photo_ids) = {
         let mut cache = cache_arc.lock().map_err(|_| CubbyFfiError::Internal {
             message: "FaceCache mutex poisoned".to_string(),
         })?;
         let did_reset = ensure_compatible_model(&mut cache, active_model_id)?;
-        let progress = cache.derive_activity_job_progress(vault, activity_id, active_model_id)?;
+        let (progress, pending_ids) =
+            cache.derive_activity_job_progress_and_pending_ids(vault, activity_id, active_model_id)?;
 
         let mut missing = Vec::new();
         if is_eligible {
@@ -488,11 +499,13 @@ pub fn prepare_activity_face_analysis(
                                 Some(active_model_id),
                             )?
                         {
-                            cache.attach_photo_reference_link(
-                                &matching_face_id,
-                                &fref.student_id,
-                                &fref.id,
-                            )?;
+                            if !cache.has_photo_reference_link(&fref.id)? {
+                                cache.attach_photo_reference_link(
+                                    &matching_face_id,
+                                    &fref.student_id,
+                                    &fref.id,
+                                )?;
+                            }
                         } else if seen_ref_photo_ids.insert(photo.id.clone()) {
                             if let Some(local_file_path) = resolve_inference_media_path(
                                 vault,
@@ -512,22 +525,33 @@ pub fn prepare_activity_face_analysis(
                 }
             }
         }
-        (did_reset, missing, progress)
+        (did_reset, missing, progress, pending_ids)
     };
 
-    let (next_photo_id, next_photo_local_path) = if is_eligible {
-        if let Some(ref next_id) = job_progress.next_photo_id {
-            let local_path = vault.get_classroom_photo(next_id).ok().and_then(|photo| {
-                resolve_inference_media_path(
-                    vault,
-                    &photo.relative_path,
-                    ClassroomMediaKind::Photo,
-                )
-            });
-            (Some(next_id.clone()), local_path)
-        } else {
-            (None, None)
-        }
+    let pending_photos: Vec<MobilePendingPhotoTarget> = if is_eligible {
+        let photos = vault.list_classroom_photos_for_activity(activity_id)?;
+        let rel_path_by_id: HashMap<String, String> = photos
+            .into_iter()
+            .map(|p| (p.id, p.relative_path))
+            .collect();
+        pending_photo_ids
+            .into_iter()
+            .map(|pid| {
+                let local_file_path = rel_path_by_id.get(&pid).and_then(|rel_path| {
+                    resolve_inference_media_path(vault, rel_path, ClassroomMediaKind::Photo)
+                });
+                MobilePendingPhotoTarget {
+                    photo_id: pid,
+                    local_file_path,
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let (next_photo_id, next_photo_local_path) = if let Some(first) = pending_photos.first() {
+        (Some(first.photo_id.clone()), first.local_file_path.clone())
     } else {
         (None, None)
     };
@@ -541,6 +565,7 @@ pub fn prepare_activity_face_analysis(
         job_progress: job_progress.into(),
         next_photo_id,
         next_photo_local_path,
+        pending_photos,
     })
 }
 

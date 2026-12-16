@@ -152,51 +152,117 @@ public enum FaceGeometry {
         dstWidth: Int = FaceModelConstants.sfaceInputSize,
         dstHeight: Int = FaceModelConstants.sfaceInputSize
     ) -> [UInt8]? {
+        warpAffineInterleavedBilinear(
+            srcBytes: srcRGB,
+            srcChannels: 3,
+            srcWidth: srcWidth,
+            srcHeight: srcHeight,
+            affine: affine,
+            dstWidth: dstWidth,
+            dstHeight: dstHeight
+        )
+    }
+
+    /// Warps an interleaved 8-bit RGBA image using a forward 2x3 affine transform directly into
+    /// a `dstWidth x dstHeight` RGB buffer with bilinear interpolation (zero-padded out of bounds),
+    /// skipping any full-image RGBA→RGB copy.
+    internal static func warpAffineRGBABilinear(
+        srcRGBA: [UInt8],
+        srcWidth: Int,
+        srcHeight: Int,
+        affine: Affine2x3,
+        dstWidth: Int = FaceModelConstants.sfaceInputSize,
+        dstHeight: Int = FaceModelConstants.sfaceInputSize
+    ) -> [UInt8]? {
+        warpAffineInterleavedBilinear(
+            srcBytes: srcRGBA,
+            srcChannels: 4,
+            srcWidth: srcWidth,
+            srcHeight: srcHeight,
+            affine: affine,
+            dstWidth: dstWidth,
+            dstHeight: dstHeight
+        )
+    }
+
+    private static func warpAffineInterleavedBilinear(
+        srcBytes: [UInt8],
+        srcChannels: Int,
+        srcWidth: Int,
+        srcHeight: Int,
+        affine: Affine2x3,
+        dstWidth: Int,
+        dstHeight: Int
+    ) -> [UInt8]? {
         guard srcWidth > 0, srcHeight > 0, dstWidth > 0, dstHeight > 0,
-              srcRGB.count >= srcWidth * srcHeight * 3,
+              srcBytes.count >= srcWidth * srcHeight * srcChannels,
               let inv = invertAffine(affine)
         else { return nil }
 
         var out = [UInt8](repeating: 0, count: dstWidth * dstHeight * 3)
         let maxSX = Float(srcWidth - 1)
         let maxSY = Float(srcHeight - 1)
+        let m00 = inv.m00
+        let m01 = inv.m01
+        let m02 = inv.m02
+        let m10 = inv.m10
+        let m11 = inv.m11
+        let m12 = inv.m12
+        let srcRowStride = srcWidth * srcChannels
 
-        for dy in 0..<dstHeight {
-            let fdy = Float(dy)
-            for dx in 0..<dstWidth {
-                let fdx = Float(dx)
-                let sx = inv.m00 * fdx + inv.m01 * fdy + inv.m02
-                let sy = inv.m10 * fdx + inv.m11 * fdy + inv.m12
-                if sx < 0.0 || sy < 0.0 || sx > maxSX || sy > maxSY {
-                    continue
-                }
+        srcBytes.withUnsafeBufferPointer { srcBuf in
+            out.withUnsafeMutableBufferPointer { dstBuf in
+                guard let srcPtr = srcBuf.baseAddress, let dstPtr = dstBuf.baseAddress else { return }
+                for dy in 0..<dstHeight {
+                    let fdy = Float(dy)
+                    var sx = m01 * fdy + m02
+                    var sy = m11 * fdy + m12
+                    var dstIdx = dy * dstWidth * 3
 
-                let x0 = Int(floor(sx))
-                let y0 = Int(floor(sy))
-                let x1 = min(x0 + 1, srcWidth - 1)
-                let y1 = min(y0 + 1, srcHeight - 1)
-                let fx = sx - Float(x0)
-                let fy = sy - Float(y0)
+                    for _ in 0..<dstWidth {
+                        if sx >= 0.0 && sy >= 0.0 && sx <= maxSX && sy <= maxSY {
+                            let x0 = Int(sx)
+                            let y0 = Int(sy)
+                            let x1 = x0 + 1 < srcWidth ? x0 + 1 : srcWidth - 1
+                            let y1 = y0 + 1 < srcHeight ? y0 + 1 : srcHeight - 1
+                            let fx = sx - Float(x0)
+                            let fy = sy - Float(y0)
+                            let oneMinusFx = 1.0 - fx
+                            let oneMinusFy = 1.0 - fy
 
-                let w00 = (1.0 - fx) * (1.0 - fy)
-                let w10 = fx * (1.0 - fy)
-                let w01 = (1.0 - fx) * fy
-                let w11 = fx * fy
+                            let w00 = oneMinusFx * oneMinusFy
+                            let w10 = fx * oneMinusFy
+                            let w01 = oneMinusFx * fy
+                            let w11 = fx * fy
 
-                let i00 = (y0 * srcWidth + x0) * 3
-                let i10 = (y0 * srcWidth + x1) * 3
-                let i01 = (y1 * srcWidth + x0) * 3
-                let i11 = (y1 * srcWidth + x1) * 3
-                let dstIdx = (dy * dstWidth + dx) * 3
+                            let row0 = y0 * srcRowStride
+                            let row1 = y1 * srcRowStride
+                            let i00 = row0 + x0 * srcChannels
+                            let i10 = row0 + x1 * srcChannels
+                            let i01 = row1 + x0 * srcChannels
+                            let i11 = row1 + x1 * srcChannels
 
-                for c in 0..<3 {
-                    let val = w00 * Float(srcRGB[i00 + c])
-                        + w10 * Float(srcRGB[i10 + c])
-                        + w01 * Float(srcRGB[i01 + c])
-                        + w11 * Float(srcRGB[i11 + c])
-                    let rounded = val.rounded()
-                    let clamped = min(max(rounded, 0.0), 255.0)
-                    out[dstIdx + c] = UInt8(clamped)
+                            let r = w00 * Float(srcPtr[i00])
+                                + w10 * Float(srcPtr[i10])
+                                + w01 * Float(srcPtr[i01])
+                                + w11 * Float(srcPtr[i11])
+                            let g = w00 * Float(srcPtr[i00 + 1])
+                                + w10 * Float(srcPtr[i10 + 1])
+                                + w01 * Float(srcPtr[i01 + 1])
+                                + w11 * Float(srcPtr[i11 + 1])
+                            let b = w00 * Float(srcPtr[i00 + 2])
+                                + w10 * Float(srcPtr[i10 + 2])
+                                + w01 * Float(srcPtr[i01 + 2])
+                                + w11 * Float(srcPtr[i11 + 2])
+
+                            dstPtr[dstIdx] = UInt8(min(max(r.rounded(), 0.0), 255.0))
+                            dstPtr[dstIdx + 1] = UInt8(min(max(g.rounded(), 0.0), 255.0))
+                            dstPtr[dstIdx + 2] = UInt8(min(max(b.rounded(), 0.0), 255.0))
+                        }
+                        sx += m00
+                        sy += m10
+                        dstIdx += 3
+                    }
                 }
             }
         }
@@ -252,27 +318,30 @@ public enum FaceGeometry {
     public static func laplacianVariance(luma: [UInt8], width: Int, height: Int) -> Float {
         guard width >= 3, height >= 3, luma.count >= width * height else { return 0.0 }
         let count = Double((width - 2) * (height - 2))
-        var sum = 0.0
-        var sumSq = 0.0
+        var sum: Int64 = 0
+        var sumSq: Int64 = 0
 
-        for y in 1..<(height - 1) {
-            let row = y * width
-            let up = (y - 1) * width
-            let down = (y + 1) * width
-            for x in 1..<(width - 1) {
-                let center = Double(luma[row + x])
-                let lap = Double(luma[row + x - 1])
-                    + Double(luma[row + x + 1])
-                    + Double(luma[up + x])
-                    + Double(luma[down + x])
-                    - 4.0 * center
-                sum += lap
-                sumSq += lap * lap
+        luma.withUnsafeBufferPointer { buf in
+            guard let ptr = buf.baseAddress else { return }
+            for y in 1..<(height - 1) {
+                let row = y * width
+                let up = row - width
+                let down = row + width
+                for x in 1..<(width - 1) {
+                    let center = Int64(ptr[row + x])
+                    let lap = Int64(ptr[row + x - 1])
+                        + Int64(ptr[row + x + 1])
+                        + Int64(ptr[up + x])
+                        + Int64(ptr[down + x])
+                        - 4 * center
+                    sum += lap
+                    sumSq += lap * lap
+                }
             }
         }
 
-        let mean = sum / count
-        let variance = max(sumSq / count - mean * mean, 0.0)
+        let mean = Double(sum) / count
+        let variance = max(Double(sumSq) / count - mean * mean, 0.0)
         return Float(variance)
     }
 
@@ -282,12 +351,18 @@ public enum FaceGeometry {
         let pixelCount = width * height
         guard width >= 3, height >= 3, rgb.count >= pixelCount * 3 else { return 0.0 }
         var luma = [UInt8](repeating: 0, count: pixelCount)
-        for i in 0..<pixelCount {
-            let base = i * 3
-            let y = 0.299 * Float(rgb[base])
-                + 0.587 * Float(rgb[base + 1])
-                + 0.114 * Float(rgb[base + 2])
-            luma[i] = UInt8(min(max(y.rounded(), 0.0), 255.0))
+        rgb.withUnsafeBufferPointer { srcBuf in
+            luma.withUnsafeMutableBufferPointer { dstBuf in
+                guard let srcPtr = srcBuf.baseAddress, let dstPtr = dstBuf.baseAddress else { return }
+                var base = 0
+                for i in 0..<pixelCount {
+                    let y = 0.299 * Float(srcPtr[base])
+                        + 0.587 * Float(srcPtr[base + 1])
+                        + 0.114 * Float(srcPtr[base + 2])
+                    dstPtr[i] = UInt8(min(max(y.rounded(), 0.0), 255.0))
+                    base += 3
+                }
+            }
         }
         return laplacianVariance(luma: luma, width: width, height: height)
     }

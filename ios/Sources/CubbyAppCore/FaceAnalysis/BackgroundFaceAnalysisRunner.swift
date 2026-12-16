@@ -44,11 +44,13 @@ public actor BackgroundFaceAnalysisRunner {
         var overrideAutoPause: Bool = false
         var lastCompletedPhotoId: String? = nil
         var lastEmitTime: ContinuousClock.Instant? = nil
+        var lastEvalEmitTime: ContinuousClock.Instant? = nil
     }
 
     private let inference: any FaceInferenceExecutor
     private let powerThermalMonitor: any DevicePowerThermalMonitor
     private let uiThrottleInterval: Duration
+    private let evaluationRefreshInterval: Duration
     private var activeJobs: [String: ActiveJob] = [:]
 
     public nonisolated var modelId: String {
@@ -58,11 +60,14 @@ public actor BackgroundFaceAnalysisRunner {
     public init(
         inference: any FaceInferenceExecutor = LiveCoreMLFaceInferenceExecutor(),
         powerThermalMonitor: any DevicePowerThermalMonitor = LiveProcessInfoPowerThermalMonitor(),
-        uiThrottleInterval: Duration = .milliseconds(250)
+        uiThrottleInterval: Duration = .milliseconds(250),
+        evaluationRefreshInterval: Duration? = nil
     ) {
         self.inference = inference
         self.powerThermalMonitor = powerThermalMonitor
         self.uiThrottleInterval = uiThrottleInterval
+        self.evaluationRefreshInterval = evaluationRefreshInterval
+            ?? (uiThrottleInterval == .zero ? .zero : .milliseconds(2500))
     }
 
     public func isRunning(activityId: String) -> Bool {
@@ -87,7 +92,7 @@ public actor BackgroundFaceAnalysisRunner {
         }
 
         var job = ActiveJob(overrideAutoPause: userOverrideAutoPause)
-        let detachedTask = Task.detached(priority: .utility) { [weak self] in
+        let detachedTask = Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else { return }
             await self.runActivityLoop(
                 activityId: activityId,
@@ -381,85 +386,137 @@ public actor BackgroundFaceAnalysisRunner {
                 force: true
             )
 
-            // 5. Resumable per-photo inference loop.
-            while let photoId = plan.nextPhotoId {
-                let directive = checkPauseDirective(activityId: activityId)
-                if directive.shouldPause {
-                    let completed = Int(plan.jobProgress.completedPhotos)
-                    let total = Int(plan.jobProgress.totalPhotos)
-                    let checkpointMsg = directive.isSystem
-                        ? "Paused (\(directive.reason))"
-                        : directive.reason
+            // 5. Resumable per-photo inference loop consuming the precomputed pending batch
+            //    without re-querying `prepareActivityFaceAnalysis` after every photo, while
+            //    overlapping `ImageIO` decoding of photo N+1 with CoreML inference on photo N.
+            var pendingBatch = plan.pendingPhotos
+            var completedCount = Int(plan.jobProgress.completedPhotos)
+            var totalCount = Int(plan.jobProgress.totalPhotos)
+
+            while !pendingBatch.isEmpty {
+                var prefetchedNext: (photoId: String, task: Task<Result<PrefetchedFaceImage?, Error>, Never>)? = nil
+
+                func startPrefetchIfAvailable(for target: MobilePendingPhotoTarget) -> (photoId: String, task: Task<Result<PrefetchedFaceImage?, Error>, Never>)? {
+                    guard let path = target.localFilePath, !path.isEmpty else { return nil }
+                    let executor = self.inference
+                    let url = URL(fileURLWithPath: path)
+                    let task = Task.detached(priority: .userInitiated) { () -> Result<PrefetchedFaceImage?, Error> in
+                        do {
+                            return .success(try await executor.prefetchPhoto(at: url))
+                        } catch {
+                            return .failure(error)
+                        }
+                    }
+                    return (target.photoId, task)
+                }
+
+                for idx in pendingBatch.indices {
+                    let target = pendingBatch[idx]
+                    let photoId = target.photoId
+
+                    let directive = checkPauseDirective(activityId: activityId)
+                    if directive.shouldPause {
+                        prefetchedNext?.task.cancel()
+                        let checkpointMsg = directive.isSystem
+                            ? "Paused (\(directive.reason))"
+                            : directive.reason
+                        _ = try? await client.checkpointLocalFaceJob(
+                            activityId: activityId,
+                            status: .paused,
+                            cursorPhotoId: lastCompletedPhoto(for: activityId)
+                                ?? plan.jobProgress.job?.cursorPhotoId,
+                            message: checkpointMsg
+                        )
+                        let eval = try? await client.activityFaceEvaluation(
+                            activityId: activityId,
+                            activeModelId: activeModelId
+                        )
+                        let phase: FaceAnalysisPhase = directive.isSystem
+                            ? .pausedBySystem(
+                                reason: directive.reason,
+                                completed: completedCount,
+                                total: totalCount
+                            )
+                            : .pausedByUser(completed: completedCount, total: totalCount)
+                        await emitUpdate(phase: phase, evaluation: eval, force: true)
+                        return
+                    }
+
+                    // Consume any prefetched image for the current photo and kick off prefetch
+                    // for the next photo so ImageIO decode overlaps with CoreML inference.
+                    let currentPrefetch = (prefetchedNext?.photoId == photoId) ? prefetchedNext?.task : nil
+                    if prefetchedNext?.photoId != photoId {
+                        prefetchedNext?.task.cancel()
+                    }
+                    if idx + 1 < pendingBatch.count {
+                        prefetchedNext = startPrefetchIfAvailable(for: pendingBatch[idx + 1])
+                    } else {
+                        prefetchedNext = nil
+                    }
+
+                    if let localPath = target.localFilePath, !localPath.isEmpty {
+                        let prefetchedResult = await currentPrefetch?.value
+                        await analyseSinglePhoto(
+                            photoId: photoId,
+                            localPath: localPath,
+                            prefetchedResult: prefetchedResult,
+                            client: client,
+                            activeModelId: activeModelId
+                        )
+                    } else {
+                        currentPrefetch?.cancel()
+                        try? await client.markPhotoFaceUnreadable(
+                            photoId: photoId,
+                            modelId: activeModelId,
+                            reason: "file_not_found: Photo file is not present on this device yet."
+                        )
+                    }
+
+                    completedCount = min(completedCount + 1, totalCount)
+                    recordLastCompletedPhoto(photoId, for: activityId)
                     _ = try? await client.checkpointLocalFaceJob(
                         activityId: activityId,
-                        status: .paused,
-                        cursorPhotoId: lastCompletedPhoto(for: activityId)
-                            ?? plan.jobProgress.job?.cursorPhotoId,
-                        message: checkpointMsg
+                        status: .running,
+                        cursorPhotoId: photoId,
+                        message: nil
                     )
-                    let eval = try? await client.activityFaceEvaluation(
-                        activityId: activityId,
-                        activeModelId: activeModelId
-                    )
-                    let phase: FaceAnalysisPhase = directive.isSystem
-                        ? .pausedBySystem(
-                            reason: directive.reason,
-                            completed: completed,
-                            total: total
+
+                    // Throttled UI progress updates (cheap) + less-frequent full evaluation refresh
+                    // (avoiding O(P^2) re-scoring on every single photo).
+                    let now = clock.now
+                    let lastEmit = activeJobs[activityId]?.lastEmitTime
+                    let shouldEmitProgress = lastEmit == nil
+                        || (lastEmit?.duration(to: now) ?? .zero) >= uiThrottleInterval
+                    if shouldEmitProgress {
+                        let lastEval = activeJobs[activityId]?.lastEvalEmitTime
+                        let shouldRefreshEval = lastEval == nil
+                            || (lastEval?.duration(to: now) ?? .zero) >= evaluationRefreshInterval
+                        var eval: MobileActivityFaceEvaluation? = nil
+                        if shouldRefreshEval {
+                            eval = try? await client.activityFaceEvaluation(
+                                activityId: activityId,
+                                activeModelId: activeModelId
+                            )
+                            activeJobs[activityId]?.lastEvalEmitTime = now
+                        }
+                        await emitUpdate(
+                            phase: .analysing(completed: completedCount, total: totalCount),
+                            evaluation: eval,
+                            force: false
                         )
-                        : .pausedByUser(completed: completed, total: total)
-                    await emitUpdate(phase: phase, evaluation: eval, force: true)
-                    return
+                    }
                 }
 
-                if let localPath = plan.nextPhotoLocalPath, !localPath.isEmpty {
-                    await analyseSinglePhoto(
-                        photoId: photoId,
-                        localPath: localPath,
-                        client: client,
-                        activeModelId: activeModelId
-                    )
-                } else {
-                    try? await client.markPhotoFaceUnreadable(
-                        photoId: photoId,
-                        modelId: activeModelId,
-                        reason: "file_not_found: Photo file is not present on this device yet."
-                    )
-                }
+                prefetchedNext?.task.cancel()
 
-                recordLastCompletedPhoto(photoId, for: activityId)
-                _ = try? await client.checkpointLocalFaceJob(
-                    activityId: activityId,
-                    status: .running,
-                    cursorPhotoId: photoId,
-                    message: nil
-                )
-
+                // Re-query plan once at the end of the batch in case new photos were imported mid-run.
                 plan = try await client.prepareActivityFaceAnalysis(
                     activityId: activityId,
                     activeModelId: activeModelId
                 )
-
-                // Throttled UI refresh while running so scrolling and taps stay smooth.
-                let isDone = plan.nextPhotoId == nil
-                let now = clock.now
-                let lastEmit = activeJobs[activityId]?.lastEmitTime
-                let shouldRefreshUI = isDone
-                    || lastEmit == nil
-                    || (lastEmit?.duration(to: now) ?? .zero) >= uiThrottleInterval
-                if shouldRefreshUI {
-                    let eval = try? await client.activityFaceEvaluation(
-                        activityId: activityId,
-                        activeModelId: activeModelId
-                    )
-                    let phase: FaceAnalysisPhase = isDone
-                        ? .completed
-                        : .analysing(
-                            completed: Int(plan.jobProgress.completedPhotos),
-                            total: Int(plan.jobProgress.totalPhotos)
-                        )
-                    await emitUpdate(phase: phase, evaluation: eval, force: isDone)
-                }
+                pendingBatch = plan.pendingPhotos
+                completedCount = Int(plan.jobProgress.completedPhotos)
+                totalCount = Int(plan.jobProgress.totalPhotos)
             }
 
             // 6. Final completion checkpoint.
@@ -549,14 +606,31 @@ public actor BackgroundFaceAnalysisRunner {
     private func analyseSinglePhoto(
         photoId: String,
         localPath: String,
+        prefetchedResult: Result<PrefetchedFaceImage?, Error>? = nil,
         client: CubbyClient,
         activeModelId: String,
         markUnreadableOnFileNotFound: Bool = true
     ) async {
         do {
-            let output = try await inference.detectAndEmbedPhoto(
-                at: URL(fileURLWithPath: localPath)
-            )
+            let output: FaceInferenceOutput
+            if let prefetchedResult {
+                switch prefetchedResult {
+                case .success(let maybeImage):
+                    if let image = maybeImage {
+                        output = try await inference.detectAndEmbedPhoto(prefetched: image)
+                    } else {
+                        output = try await inference.detectAndEmbedPhoto(
+                            at: URL(fileURLWithPath: localPath)
+                        )
+                    }
+                case .failure(let prefetchError):
+                    throw prefetchError
+                }
+            } else {
+                output = try await inference.detectAndEmbedPhoto(
+                    at: URL(fileURLWithPath: localPath)
+                )
+            }
             let faces = output.faces.map { face in
                 MobileDetectedFaceInput(
                     faceBox: MobileNormalizedFaceBox(

@@ -218,11 +218,17 @@ struct FreeAccountPhotoImportTests {
         try Data("heic-5001".utf8).write(to: source1)
         let source2 = tempDir.url.appendingPathComponent("IMG_5002.jpg")
         try Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]).write(to: source2)
+        let source3 = tempDir.url.appendingPathComponent("IMG_5003.jpg")
+        try Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x11]).write(to: source3)
+        let source4 = tempDir.url.appendingPathComponent("IMG_5004.heic")
+        try Data("heic-5004".utf8).write(to: source4)
 
         let intentFiles = [
             IntentFile(fileURL: source1, filename: "IMG_5001.heic", type: .heic),
             IntentFile(fileURL: source2, filename: "IMG_5002.jpg", type: .jpeg),
         ]
+        let stickyIntentFile = IntentFile(fileURL: source3, filename: "IMG_5003.jpg", type: .jpeg)
+        let fallbackIntentFile = IntentFile(fileURL: source4, filename: "IMG_5004.heic", type: .heic)
 
         // 1. No target activity yet -> defaults to Unassigned.
         let firstOutcome = try await ImportClassroomPhotosIntent.execute(
@@ -258,7 +264,7 @@ struct FreeAccountPhotoImportTests {
 
         // 3. Omitting Activity later today -> defaults to sticky Block Towers.
         let thirdOutcome = try await ImportClassroomPhotosIntent.execute(
-            photos: [intentFiles[1]],
+            photos: [stickyIntentFile],
             activity: nil,
             in: environment
         )
@@ -274,7 +280,7 @@ struct FreeAccountPhotoImportTests {
             categoryLabel: nil
         )
         let fallbackOutcome = try await ImportClassroomPhotosIntent.execute(
-            photos: [intentFiles[0]],
+            photos: [fallbackIntentFile],
             activity: deletedEntity,
             in: environment
         )
