@@ -83,6 +83,9 @@ impl From<VaultError> for CubbyFfiError {
             VaultError::Zip(e) => Self::Internal {
                 message: e.to_string(),
             },
+            VaultError::DuplicatePhotoInActivity { .. } => Self::Validation {
+                message: "This photo is already in this Photo Activity.".to_string(),
+            },
             VaultError::NoActiveVault => Self::VaultNotFound {
                 message: "No active Vault is currently open".to_string(),
             },

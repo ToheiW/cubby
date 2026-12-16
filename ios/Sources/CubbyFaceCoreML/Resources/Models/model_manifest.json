@@ -1,5 +1,5 @@
 {
-  "modelId": "yunet2023mar-sface2021dec-coreml-v1",
+  "modelId": "yunet2023mar-sface2021dec-coreml-v2",
   "yunet": {
     "package": "YuNet.mlpackage",
     "sourceFilename": "face_detection_yunet_2023mar.onnx",

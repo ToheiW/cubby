@@ -30,7 +30,13 @@ struct ClassPhotoActivityDetailView: View {
     @State private var lightboxPresentation: PhotoLightboxPresentation?
     @State private var movingPhoto: MobileClassroomPhoto?
     @State private var pendingDeletePhoto: MobileClassroomPhoto?
+    private struct PhotoImportProgress: Equatable {
+        let completed: Int
+        let total: Int
+    }
+
     @State private var toastMessage: String?
+    @State private var importProgress: PhotoImportProgress?
     @State private var loadGeneration: UInt64 = 0
     #if canImport(PhotosUI)
     @State private var pickerItems: [PhotosPickerItem] = []
@@ -110,6 +116,23 @@ struct ClassPhotoActivityDetailView: View {
         faceAnalysisStore?.reviewQueue(for: activitySummary.id) ?? []
     }
 
+    private var isImportingPhotos: Bool {
+        importProgress != nil || store.isImporting
+    }
+
+    private var importingStatusText: String {
+        guard let progress = importProgress else {
+            return "Importing photos…"
+        }
+        if progress.total <= 1 {
+            return "Importing photo…"
+        }
+        if progress.completed < progress.total {
+            return "Preparing photo \(progress.completed + 1) of \(progress.total)…"
+        }
+        return "Saving \(progress.total) photos…"
+    }
+
     private var pendingFaceTotals: (suggestions: Int, reviews: Int) {
         displayedPhotos.reduce(into: (suggestions: 0, reviews: 0)) { acc, photo in
             let counts = PhotoLightboxSession.pendingCounts(
@@ -167,6 +190,21 @@ struct ClassPhotoActivityDetailView: View {
                 Divider()
             }
 
+            if isImportingPhotos {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(importingStatusText)
+                        .font(.caption.weight(.medium))
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(CubbyTheme.emerald.opacity(0.10))
+                .accessibilityIdentifier("cubby.photos.importingBanner")
+                Divider()
+            }
+
             if let toastMessage {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark.circle.fill")
@@ -199,6 +237,10 @@ struct ClassPhotoActivityDetailView: View {
 
             if isLoading && detail == nil {
                 ProgressView("Loading Activity…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(CubbyTheme.groupedBackground)
+            } else if displayedPhotos.isEmpty && isImportingPhotos {
+                ProgressView(importingStatusText)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(CubbyTheme.groupedBackground)
             } else if displayedPhotos.isEmpty {
@@ -280,6 +322,7 @@ struct ClassPhotoActivityDetailView: View {
                         pickerItems = []
                         Task { await importPickedPhotos(batch) }
                     }
+                    .disabled(isImportingPhotos)
                     .accessibilityLabel("Import photos")
                     .accessibilityIdentifier("cubby.photos.activityImportButton")
                 }
@@ -732,16 +775,33 @@ struct ClassPhotoActivityDetailView: View {
     #if canImport(PhotosUI)
     private func importPickedPhotos(_ items: [PhotosPickerItem]) async {
         errorMessage = nil
+        toastMessage = nil
+        importProgress = PhotoImportProgress(completed: 0, total: items.count)
+        defer { importProgress = nil }
         do {
-            let imported = try await ClassroomPhotosPickerImporter.importItems(
+            let outcome = try await ClassroomPhotosPickerImporter.importItems(
                 items,
                 activityId: activitySummary.id,
-                store: store
+                store: store,
+                onProgress: { completed, total in
+                    importProgress = PhotoImportProgress(completed: completed, total: total)
+                }
             )
-            if !imported.isEmpty {
-                CubbyTheme.triggerSuccessHaptic()
-                toastMessage = "Imported \(imported.count) photo\(imported.count == 1 ? "" : "s")"
+            if !outcome.imported.isEmpty {
                 await loadDetail()
+                CubbyTheme.triggerSuccessHaptic()
+                if outcome.skippedDuplicateCount > 0 {
+                    toastMessage =
+                        "Imported \(outcome.imported.count) photo\(outcome.imported.count == 1 ? "" : "s") (\(outcome.skippedDuplicateCount) duplicate\(outcome.skippedDuplicateCount == 1 ? "" : "s") skipped)"
+                } else {
+                    toastMessage = "Imported \(outcome.imported.count) photo\(outcome.imported.count == 1 ? "" : "s")"
+                }
+            } else if outcome.skippedDuplicateCount > 0 {
+                toastMessage = outcome.skippedDuplicateCount == 1
+                    ? "Skipped 1 duplicate photo already in this Activity"
+                    : "Skipped \(outcome.skippedDuplicateCount) duplicate photos already in this Activity"
+            } else {
+                errorMessage = "Couldn’t import the selected photos."
             }
         } catch {
             errorMessage = error.localizedDescription
@@ -764,7 +824,11 @@ struct ClassPhotoActivityDetailView: View {
     private func movePhoto(_ photo: MobileClassroomPhoto, to destinationActivityId: String?) async {
         errorMessage = nil
         do {
-            _ = try await store.movePhotos(photoIds: [photo.id], toActivityId: destinationActivityId)
+            let result = try await store.movePhotos(photoIds: [photo.id], toActivityId: destinationActivityId)
+            if result.movedCount == 0 && result.skippedDuplicateCount > 0 {
+                toastMessage = "Photo is already in that Activity"
+                return
+            }
             CubbyTheme.triggerSuccessHaptic()
             toastMessage = destinationActivityId == nil ? "Moved to Unassigned" : "Moved photo"
             await loadDetail()

@@ -1,4 +1,5 @@
 @testable import CubbyFaceCoreML
+import CoreML
 import Foundation
 import ImageIO
 import Testing
@@ -244,5 +245,58 @@ struct CubbyFaceCoreMLTests {
         )
         #expect(resolved == tempDir)
         #expect(!evaluatedModuleBundle, "Bundle.module must never be evaluated when explicitModelsDirectory already contains models")
+    }
+
+    @Test func readFloatsUnpacksPaddedStrideMultiArraysWithoutCorruptingKeypoints() throws {
+        // Mirrors CoreML's real IOSurface-backed layout for YuNet `kps_32`:
+        // shape = [1, 400, 10], strides = [6400, 16, 1] (6 padding elements per row).
+        let rows = 400
+        let cols = 10
+        let rowStride = 16
+        let totalBacking = rows * rowStride
+
+        var f32Backing = [Float](repeating: -999.0, count: totalBacking)
+        var expected = [Float](repeating: 0.0, count: rows * cols)
+        for r in 0..<rows {
+            for c in 0..<cols {
+                let value = Float(r * 100 + c) * 0.125
+                f32Backing[r * rowStride + c] = value
+                expected[r * cols + c] = value
+            }
+        }
+
+        let f32Unpacked: [Float] = try f32Backing.withUnsafeMutableBytes { rawBuf in
+            let base = try #require(rawBuf.baseAddress)
+            let array = try MLMultiArray(
+                dataPointer: base,
+                shape: [1, NSNumber(value: rows), NSNumber(value: cols)],
+                dataType: .float32,
+                strides: [NSNumber(value: totalBacking), NSNumber(value: rowStride), 1]
+            )
+            return CoreMLFaceEngine.readFloats(array)
+        }
+        #expect(f32Unpacked == expected)
+
+        var f16Backing = [Float16](repeating: Float16(-999.0), count: totalBacking)
+        var expectedF16 = [Float](repeating: 0.0, count: rows * cols)
+        for r in 0..<rows {
+            for c in 0..<cols {
+                let value = Float16(Float(r % 32) + Float(c) * 0.25)
+                f16Backing[r * rowStride + c] = value
+                expectedF16[r * cols + c] = Float(value)
+            }
+        }
+
+        let f16Unpacked: [Float] = try f16Backing.withUnsafeMutableBytes { rawBuf in
+            let base = try #require(rawBuf.baseAddress)
+            let array = try MLMultiArray(
+                dataPointer: base,
+                shape: [1, NSNumber(value: rows), NSNumber(value: cols)],
+                dataType: .float16,
+                strides: [NSNumber(value: totalBacking), NSNumber(value: rowStride), 1]
+            )
+            return CoreMLFaceEngine.readFloats(array)
+        }
+        #expect(f16Unpacked == expectedF16)
     }
 }

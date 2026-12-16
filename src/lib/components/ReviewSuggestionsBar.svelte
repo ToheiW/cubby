@@ -9,17 +9,21 @@
     UserCheck,
     X,
   } from 'lucide-svelte';
+  import { hasBlockingModalOpen, isTextInputElement } from '$lib/commands/shortcuts';
   import { useClassroomStore } from '$lib/context/appContext';
   import {
     faceBoxCropStyle,
     formatMatchConfidencePercent,
   } from '$lib/types/classroomCatalog';
+  import { filterRosterStudents } from '$lib/utils/faceTaggingShortcuts';
   import CachedPhotoImage from './CachedPhotoImage.svelte';
 
   const classroom = useClassroomStore();
   const photosStore = classroom.photos;
 
   let notListedOpen = $state(false);
+  let notListedQuery = $state('');
+  let notListedInputEl = $state<HTMLInputElement | null>(null);
 
   const queue = $derived(photosStore.reviewQueue);
   const currentItem = $derived(
@@ -49,13 +53,139 @@
           stu !== undefined && !currentPhotoTaggedIds.has(stu.id) && !candidateIds.has(stu.id)
       );
   });
+  const filteredNotListedOptions = $derived(
+    filterRosterStudents(notListedOptions, notListedQuery)
+  );
 
   // Reset inline `Not listed` picker whenever the active review face changes
   $effect(() => {
     void currentItem?.faceId;
     notListedOpen = false;
+    notListedQuery = '';
   });
+
+  $effect(() => {
+    if (notListedOpen && notListedInputEl) {
+      notListedInputEl.focus();
+    }
+  });
+
+  function closeNotListed() {
+    notListedOpen = false;
+    notListedQuery = '';
+    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  }
+
+  function handleWindowKeydown(event: KeyboardEvent) {
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      !photosStore.reviewBarExpanded ||
+      queue.length === 0 ||
+      !currentItem ||
+      photosStore.lightboxPhoto !== null ||
+      hasBlockingModalOpen()
+    ) {
+      return;
+    }
+
+    if (
+      typeof document !== 'undefined' &&
+      document.querySelector('[data-command-palette="true"]') !== null
+    ) {
+      return;
+    }
+
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (notListedOpen) {
+        closeNotListed();
+        return;
+      }
+      photosStore.toggleReviewBar();
+      return;
+    }
+
+    if (isTextInputElement(event.target)) {
+      return;
+    }
+
+    if (event.metaKey || event.ctrlKey || event.altKey) {
+      return;
+    }
+
+    if (event.key === 'Tab') {
+      event.preventDefault();
+      event.stopPropagation();
+      photosStore.setReviewIndex(photosStore.reviewIndex + (event.shiftKey ? -1 : 1));
+      return;
+    }
+
+    if (photosStore.isMutating || event.shiftKey) {
+      return;
+    }
+
+    const keyLower = event.key.toLowerCase();
+
+    if (event.key === '1' || event.key === '2' || event.key === '3') {
+      const candidate = currentItem.candidates[Number(event.key) - 1];
+      if (candidate) {
+        event.preventDefault();
+        event.stopPropagation();
+        void photosStore.acceptReviewCandidate(currentItem, candidate.studentId);
+      }
+      return;
+    }
+
+    if (keyLower === 'x' || event.key === 'Backspace') {
+      event.preventDefault();
+      event.stopPropagation();
+      void photosStore.dismissReviewFace(currentItem);
+      return;
+    }
+
+    if (keyLower === 'n') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (notListedOpen) {
+        closeNotListed();
+      } else {
+        notListedOpen = true;
+        notListedQuery = '';
+      }
+      return;
+    }
+
+    if (event.key === ' ') {
+      event.preventDefault();
+      event.stopPropagation();
+      photosStore.openLightbox(currentItem.photoId, { focusFaceId: currentItem.faceId });
+    }
+  }
+
+  function handleNotListedInputKeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeNotListed();
+      return;
+    }
+    if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey && !event.altKey && currentItem) {
+      const topMatch = filteredNotListedOptions[0];
+      if (topMatch && !photosStore.isMutating) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeNotListed();
+        void photosStore.acceptNotListedReview(currentItem, topMatch.id);
+      }
+    }
+  }
 </script>
+
+<svelte:window onkeydown={handleWindowKeydown} />
 
 {#if queue.length > 0 && currentItem}
   <div
@@ -105,8 +235,9 @@
             <button
               type="button"
               data-testid="review-face-crop"
-              title="Open photo in Lightbox"
-              onclick={() => photosStore.openLightbox(currentItem.photoId)}
+              title="Open photo in Lightbox (Space)"
+              onclick={() =>
+                photosStore.openLightbox(currentItem.photoId, { focusFaceId: currentItem.faceId })}
               class="relative h-14 w-14 overflow-hidden rounded-xl border border-amber-300 bg-slate-100 shadow-2xs transition hover:ring-2 hover:ring-amber-400"
             >
               {#if currentPhotoUrl}
@@ -152,11 +283,15 @@
                 {/if}
                 <button
                   type="button"
-                  onclick={() => photosStore.openLightbox(currentItem.photoId)}
+                  onclick={() =>
+                    photosStore.openLightbox(currentItem.photoId, {
+                      focusFaceId: currentItem.faceId,
+                    })}
                   class="inline-flex items-center gap-0.5 font-medium text-slate-600 hover:text-slate-900"
                 >
                   <Eye class="h-3 w-3" aria-hidden="true" />
                   <span>Photo</span>
+                  <kbd class="rounded bg-slate-100 px-1 font-sans text-[9px] font-semibold text-slate-500">Space</kbd>
                 </button>
               </div>
             </div>
@@ -164,7 +299,7 @@
 
           <!-- Top-3 candidate chips + Not listed + Dismiss -->
           <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-            {#each currentItem.candidates as candidate (candidate.studentId)}
+            {#each currentItem.candidates as candidate, candIdx (candidate.studentId)}
               {@const stu = classroom.studentById.get(candidate.studentId)}
               {#if stu}
                 <button
@@ -174,6 +309,9 @@
                   onclick={() => void photosStore.acceptReviewCandidate(currentItem, stu.id)}
                   class="inline-flex items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100 disabled:opacity-50"
                 >
+                  {#if candIdx < 3}
+                    <kbd class="rounded bg-emerald-200/80 px-1 font-sans text-[10px] font-bold text-emerald-950">{candIdx + 1}</kbd>
+                  {/if}
                   <UserCheck class="h-3 w-3 text-emerald-600" aria-hidden="true" />
                   <span>{stu.shortName}</span>
                   <span class="text-[10px] font-medium text-emerald-700/80 tabular-nums">
@@ -188,10 +326,18 @@
               data-testid="review-not-listed-button"
               aria-expanded={notListedOpen}
               disabled={photosStore.isMutating}
-              onclick={() => (notListedOpen = !notListedOpen)}
-              class="inline-flex items-center rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+              onclick={() => {
+                if (notListedOpen) {
+                  closeNotListed();
+                } else {
+                  notListedOpen = true;
+                  notListedQuery = '';
+                }
+              }}
+              class="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
             >
-              Not listed
+              <span>Not listed</span>
+              <kbd class="rounded bg-slate-100 px-1 font-sans text-[10px] font-semibold text-slate-500">N</kbd>
             </button>
 
             <button
@@ -203,6 +349,7 @@
             >
               <X class="h-3 w-3" aria-hidden="true" />
               <span>Dismiss</span>
+              <kbd class="rounded bg-slate-100 px-1 font-sans text-[10px] font-semibold text-slate-500">X</kbd>
             </button>
           </div>
         </div>
@@ -211,26 +358,46 @@
         {#if notListedOpen}
           <div
             data-testid="review-not-listed-picker"
-            class="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2.5"
+            class="mt-2.5 space-y-2 border-t border-slate-100 pt-2.5"
           >
-            <span class="text-[11px] font-medium text-slate-500">Pick from roster:</span>
-            {#if notListedOptions.length === 0}
-              <span class="text-[11px] text-slate-400">
-                All other rostered students are already tagged on this photo.
-              </span>
-            {:else}
-              {#each notListedOptions as stu (stu.id)}
-                <button
-                  type="button"
-                  data-testid="review-not-listed-student-{stu.id}"
-                  disabled={photosStore.isMutating}
-                  onclick={() => void photosStore.acceptNotListedReview(currentItem, stu.id)}
-                  class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-medium text-slate-700 transition hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-900 disabled:opacity-50"
-                >
-                  {stu.shortName}
-                </button>
-              {/each}
-            {/if}
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-[11px] font-medium text-slate-500">Pick from roster:</span>
+              <input
+                bind:this={notListedInputEl}
+                bind:value={notListedQuery}
+                type="text"
+                data-testid="review-not-listed-search"
+                placeholder="Type a name… (↵ to tag, Esc to close)"
+                onkeydown={handleNotListedInputKeydown}
+                class="w-56 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-emerald-400 focus:bg-white focus:outline-none"
+              />
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              {#if notListedOptions.length === 0}
+                <span class="text-[11px] text-slate-400">
+                  All other rostered students are already tagged on this photo.
+                </span>
+              {:else if filteredNotListedOptions.length === 0}
+                <span class="text-[11px] text-slate-400">No matching students.</span>
+              {:else}
+                {#each filteredNotListedOptions as stu, idx (stu.id)}
+                  <button
+                    type="button"
+                    data-testid="review-not-listed-student-{stu.id}"
+                    disabled={photosStore.isMutating}
+                    onclick={() => {
+                      closeNotListed();
+                      void photosStore.acceptNotListedReview(currentItem, stu.id);
+                    }}
+                    class="rounded-full border px-2.5 py-0.5 text-xs font-medium transition disabled:opacity-50 {idx === 0 && notListedQuery.trim().length > 0
+                      ? 'border-emerald-400 bg-emerald-50 text-emerald-900'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-900'}"
+                  >
+                    {stu.shortName}
+                  </button>
+                {/each}
+              {/if}
+            </div>
           </div>
         {/if}
       </div>

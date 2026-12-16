@@ -519,4 +519,93 @@ describe('Classroom Photo Activities, Semesters, Unassigned Filing & Pick for Pa
       firstPhoto.relativePath
     );
   });
+
+  it('prevents duplicate photos when importing or moving into the same activity while allowing other activities', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { vaultName: 'PhotoDuplicatePreventionUiVault' });
+
+    const cls = await ctx.bridge.mutate({
+      op: 'createClass',
+      input: { name: 'K2 Bears', academicYear: '2026-27', coverageRadarTarget: 3 },
+    });
+    const sem = await ctx.bridge.mutate({
+      op: 'createSemester',
+      input: { name: '2026–27 Fall', startDate: '2026-09-01', endDate: '2027-01-31' },
+    });
+    const actA = await ctx.bridge.mutate({
+      op: 'createPhotoActivity',
+      input: {
+        classId: cls.id,
+        semesterId: sem.id,
+        name: 'Leaf Prints',
+        activityDate: '2026-10-08',
+        category: 'art',
+      },
+    });
+    const actB = await ctx.bridge.mutate({
+      op: 'createPhotoActivity',
+      input: {
+        classId: cls.id,
+        semesterId: sem.id,
+        name: 'Story Circle',
+        activityDate: '2026-10-09',
+        category: 'english',
+      },
+    });
+
+    const p1 = await ctx.createFixtureFile('dups/leaf_a.jpg', { content: 'identical-leaf-bytes' });
+    const p1Copy = await ctx.createFixtureFile('dups/leaf_a_copy.jpg', {
+      content: 'identical-leaf-bytes',
+    });
+    const p2 = await ctx.createFixtureFile('dups/leaf_b.jpg', { content: 'unique-leaf-bytes' });
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /classroom/i }));
+    const header = await screen.findByTestId('classroom-header');
+    await user.click(await within(header).findByRole('tab', { name: /photo activities/i }));
+
+    // Open Leaf Prints and import p1 + p1Copy + p2 in one batch: only 2 unique photos imported.
+    await user.click(await screen.findByTestId(`photo-activity-card-${actA.id}`));
+    await screen.findByTestId('photo-activity-workspace');
+    ctx.shell.queueImageFilesResponse([p1, p1Copy, p2]);
+    await user.click(screen.getByTestId('import-activity-photos-button'));
+
+    await waitFor(() => {
+      expect(within(screen.getByTestId('activity-photo-grid')).getAllByRole('img')).toHaveLength(2);
+    });
+    expect(await screen.findByText(/Imported 2 photos \(1 duplicate skipped\)\./i)).toBeInTheDocument();
+
+    // Re-importing p1 into Leaf Prints skips it cleanly without adding a 3rd photo.
+    ctx.shell.queueImageFilesResponse([p1]);
+    await user.click(screen.getByTestId('import-activity-photos-button'));
+    expect(
+      await screen.findByText(/Skipped 1 duplicate photo already in this activity\./i)
+    ).toBeInTheDocument();
+    expect(within(screen.getByTestId('activity-photo-grid')).getAllByRole('img')).toHaveLength(2);
+
+    // Same photo IS allowed in a different activity (Story Circle) and in Unassigned,
+    // and moving an identical Unassigned photo into Leaf Prints is skipped.
+    const actBImport = await ctx.bridge.mutate({
+      op: 'importClassroomPhotos',
+      sourcePaths: [p1],
+      activityId: actB.id,
+    });
+    expect(actBImport.imported).toHaveLength(1);
+
+    const unassignedImport = await ctx.bridge.mutate({
+      op: 'importClassroomPhotos',
+      sourcePaths: [p1],
+      activityId: null,
+    });
+    expect(unassignedImport.imported).toHaveLength(1);
+
+    const moveRes = await ctx.bridge.mutate({
+      op: 'moveClassroomPhotos',
+      photoIds: [unassignedImport.imported[0].id],
+      destinationActivityId: actA.id,
+    });
+    expect(moveRes).toHaveLength(1);
+    expect(moveRes[0].skippedAsDuplicate).toBe(true);
+    expect(moveRes[0].photo.activityId).toBeNull();
+  });
 });

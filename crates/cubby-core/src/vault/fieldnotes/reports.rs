@@ -588,6 +588,52 @@ impl Vault {
         }
     }
 
+    /// Derives the open **Coverage Radar** window start for a student as
+    /// `latest_done_period_end + 1 day` (ISO `YYYY-MM-DD`), ignoring in-progress (`todo`/`draft`)
+    /// reports so an open report cycle never resets coverage counts to zero.
+    pub(crate) fn latest_completed_report_window_start(
+        &self,
+        student_id: &str,
+    ) -> Result<Option<String>, VaultError> {
+        let _ = self.get_student(student_id)?;
+        let latest_end: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT MAX(period_end) FROM monthly_reports WHERE student_id = ?1 AND status = 'done'",
+                params![student_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        match latest_end {
+            Some(end) => Ok(Some(next_day_iso(&end)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Derives the open **Coverage Radar** window start for whole-class observations as
+    /// `latest_done_class_period_end + 1 day` (ISO `YYYY-MM-DD`), ignoring in-progress
+    /// (`todo`/`draft`) reports.
+    pub(crate) fn latest_class_completed_report_window_start(
+        &self,
+        class_id: &str,
+    ) -> Result<Option<String>, VaultError> {
+        let _ = self.get_class(class_id)?;
+        let latest_end: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT MAX(period_end) FROM monthly_reports WHERE class_id = ?1 AND status = 'done'",
+                params![class_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        match latest_end {
+            Some(end) => Ok(Some(next_day_iso(&end)?)),
+            None => Ok(None),
+        }
+    }
+
     pub fn create_monthly_report(
         &mut self,
         input: CreateMonthlyReportInput,

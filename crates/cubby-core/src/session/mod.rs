@@ -3519,7 +3519,7 @@ mod tests {
             .expect("resolve cleared")
             .is_none());
 
-        // Seed observations + a prior monthly report + an unsorted note directly on the vault
+        // Seed observations + a prior completed monthly report + an unsorted note directly on the vault
         session
             .with_vault_mut(|vault| {
                 vault.create_monthly_report(CreateMonthlyReportInput {
@@ -3528,6 +3528,7 @@ mod tests {
                     period_start: "2026-02-01".to_string(),
                     period_end: "2026-02-28".to_string(),
                     period_label: Some("Feb 2026".to_string()),
+                    status: Some(crate::vault::MonthlyReportStatus::Done),
                     ..Default::default()
                 })?;
                 // Before open window (in Feb)
@@ -3932,7 +3933,7 @@ mod tests {
             other => panic!("unexpected: {other:?}"),
         };
 
-        // Cite old_quote in Maya's February report (period_end = 2026-02-28)
+        // Cite old_quote in Maya's completed February report (period_end = 2026-02-28)
         session
             .with_vault_mut(|vault| {
                 vault.create_monthly_report(CreateMonthlyReportInput {
@@ -3941,6 +3942,7 @@ mod tests {
                     period_start: "2026-02-01".to_string(),
                     period_end: "2026-02-28".to_string(),
                     period_label: Some("Feb 2026".to_string()),
+                    status: Some(crate::vault::MonthlyReportStatus::Done),
                     used_observation_ids: vec![old_quote.id.clone()],
                     ..Default::default()
                 })?;

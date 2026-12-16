@@ -626,6 +626,7 @@ public final class ClassPhotosStore {
         guard !photoIds.isEmpty else {
             return MobileMoveClassroomPhotosResult(
                 movedCount: 0,
+                skippedDuplicateCount: 0,
                 retainedTagCount: 0,
                 demotedTagCount: 0,
                 removedTagCount: 0,

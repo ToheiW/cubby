@@ -518,6 +518,69 @@ struct ClassPhotosStoreTests {
         #expect(!store.canPickForParents(photos: allUnavailableDetail.photos))
         #expect(!store.canRunFaceAnalysis(photos: allUnavailableDetail.photos))
     }
+
+    @Test("Duplicate photos in the same activity are skipped on import and move")
+    func duplicatePhotosInSameActivityAreSkippedOnImportAndMove() async throws {
+        let tempDir = try OperateTestTempDir(prefix: "cubby-photos-duplicates")
+        defer { tempDir.cleanup() }
+
+        let client = try await CubbyClient.openOrCreate(at: tempDir.url)
+        _ = try await client.createClass(
+            CreateMobileClassInput(
+                name: "K2 Owls",
+                academicYear: "2026-2027",
+                coverageRadarTarget: 3,
+                initialStudentNames: ["Maya Chen"]
+            )
+        )
+
+        let store = ClassPhotosStore(client: client, todayOverride: "2026-10-15")
+        await store.load()
+        _ = try await store.createSemester(name: "2026–27 Fall")
+
+        let activityA = try await store.createPhotoActivity(
+            name: "Leaf Prints",
+            activityDate: "2026-10-15",
+            category: .art
+        )
+        let activityB = try await store.createPhotoActivity(
+            name: "Story Circle",
+            activityDate: "2026-10-16",
+            category: .english
+        )
+
+        let sharedBytes = Data("identical-classroom-photo-bytes".utf8)
+        let firstBatch = try await store.stageAndImportPhotos(
+            activityId: activityA.id,
+            payloads: [
+                StagedPhotoPayload(filename: "leaf_1.jpg", data: sharedBytes),
+                StagedPhotoPayload(filename: "leaf_1_copy.jpg", data: sharedBytes),
+                StagedPhotoPayload(filename: "leaf_2.jpg", data: Data("unique-classroom-photo-bytes".utf8)),
+            ]
+        )
+        #expect(firstBatch.count == 2)
+
+        let secondBatch = try await store.stageAndImportPhotos(
+            activityId: activityA.id,
+            payloads: [StagedPhotoPayload(filename: "leaf_again.jpg", data: sharedBytes)]
+        )
+        #expect(secondBatch.isEmpty)
+
+        // Same photo is still allowed in a different activity and in Unassigned.
+        let inB = try await store.stageAndImportPhotos(
+            activityId: activityB.id,
+            payloads: [StagedPhotoPayload(filename: "leaf_in_b.jpg", data: sharedBytes)]
+        )
+        #expect(inB.count == 1)
+
+        // Moving an identical photo into activityA is skipped and reports skippedDuplicateCount.
+        let moveResult = try await store.movePhotos(photoIds: [inB[0].id], toActivityId: activityA.id)
+        #expect(moveResult.movedCount == 0)
+        #expect(moveResult.skippedDuplicateCount == 1)
+
+        let detailB = try await store.loadActivityDetail(activityId: activityB.id)
+        #expect(detailB.photos.count == 1)
+    }
 }
 
 private func executePhotosSQLite(_ statements: [String], vaultURL: URL) throws {

@@ -22,7 +22,7 @@ use crate::vault::{DetectedFaceObservation, NormalizedFaceBox};
 ///
 /// Stored in `FaceCache` so any future model upgrade automatically triggers a
 /// clean local cache rebuild without touching `vault.db`.
-pub const COREML_FACE_MODEL_ID: &str = "yunet2023mar-sface2021dec-coreml-v1";
+pub const COREML_FACE_MODEL_ID: &str = "yunet2023mar-sface2021dec-coreml-v2";
 
 /// Environment variable overriding the `cubby-face-worker` executable path.
 pub const FACE_WORKER_BIN_ENV: &str = "CUBBY_FACE_WORKER_BIN";

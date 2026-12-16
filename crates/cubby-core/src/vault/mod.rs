@@ -294,6 +294,12 @@ pub enum VaultError {
     #[error("ZIP archive error: {0}")]
     Zip(#[from] zip::result::ZipError),
 
+    #[error("This photo is already in this Photo Activity.")]
+    DuplicatePhotoInActivity {
+        activity_id: String,
+        existing_photo_id: String,
+    },
+
     #[error("No active Vault is currently open.")]
     NoActiveVault,
 

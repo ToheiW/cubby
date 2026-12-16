@@ -594,4 +594,241 @@ describe('Desktop CoreML Face Analysis, Chips, Review Queue & Student Enrolment'
     });
     expect(screen.getByTestId(`roster-photo-count-${maya.id}`)).toHaveTextContent('0');
   });
+
+  it('supports keyboard-driven face tagging in Lightbox (auto-focus, 1/2/3, Tab, Cmd+Enter, N type-to-filter, X, Shift+Arrow) and expanded Review Suggestions bar (1/2/3, Tab, Space, N, X, Esc)', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { vaultName: 'FaceKeyboardShortcutsUiVault' });
+
+    const cls = await ctx.bridge.mutate({
+      op: 'createClass',
+      input: { name: 'K2 Pandas', academicYear: '2026-27', coverageRadarTarget: 3 },
+    });
+    const sem = await ctx.bridge.mutate({
+      op: 'createSemester',
+      input: { name: '2026–27 Fall', startDate: '2026-09-01', endDate: '2027-01-31' },
+    });
+    const maya = await ctx.bridge.mutate({
+      op: 'createStudent',
+      input: { classId: cls.id, fullName: 'Maya Chen', shortName: 'Maya', faceConsent: true },
+    });
+    const leo = await ctx.bridge.mutate({
+      op: 'createStudent',
+      input: { classId: cls.id, fullName: 'Leo Park', shortName: 'Leo', faceConsent: true },
+    });
+    const noah = await ctx.bridge.mutate({
+      op: 'createStudent',
+      input: { classId: cls.id, fullName: 'Noah Wu', shortName: 'Noah', faceConsent: true },
+    });
+    const zoe = await ctx.bridge.mutate({
+      op: 'createStudent',
+      input: { classId: cls.id, fullName: 'Zoe Lin', shortName: 'Zoe', faceConsent: false },
+    });
+
+    // Enrol Maya (axis 0), Leo (axis 1), Noah (axis 2)
+    for (const [stu, axis, name] of [
+      [maya, 0, 'maya'],
+      [leo, 1, 'leo'],
+      [noah, 2, 'noah'],
+    ] as const) {
+      const src = await ctx.createFixtureFile(`kbd_enrol/${name}.jpg`, { content: `${name}-kb` });
+      await ctx.bridge.setFakeEnrolmentFaces({
+        sourcePath: src,
+        faces: [makeFakeFace({ embedding: basisEmbedding(axis) })],
+      });
+      await ctx.bridge.mutate({
+        op: 'addEnrolmentFaceReference',
+        input: { studentId: stu.id, sourcePath: src },
+      });
+    }
+
+    const act = await ctx.bridge.mutate({
+      op: 'createPhotoActivity',
+      input: {
+        classId: cls.id,
+        semesterId: sem.id,
+        name: 'Garden Picnic',
+        activityDate: '2026-10-18',
+        category: 'ib',
+      },
+    });
+
+    // 4 photos:
+    // - k1: left = Maya high-confidence, mid = borderline (Maya #1, Leo #2), right = borderline (Noah #1, Leo #2)
+    // - k2: no faces (tests Shift+Arrow skipping clean photos)
+    // - k3: left = Maya high-confidence, right = borderline (Leo #1, Noah #2) -> tests Cmd+Enter batch accept
+    // - k4: borderline (Maya #1, Leo #2) + borderline (Leo #1, Noah #2) -> tests Review bar shortcuts
+    const k1Src = await ctx.createFixtureFile('picnic/k1.jpg', { content: 'picnic-1' });
+    const k2Src = await ctx.createFixtureFile('picnic/k2.jpg', { content: 'picnic-2' });
+    const k3Src = await ctx.createFixtureFile('picnic/k3.jpg', { content: 'picnic-3' });
+    const k4Src = await ctx.createFixtureFile('picnic/k4.jpg', { content: 'picnic-4' });
+    const imported = await ctx.bridge.mutate({
+      op: 'importClassroomPhotos',
+      sourcePaths: [k1Src, k2Src, k3Src, k4Src],
+      activityId: act.id,
+    });
+    const k1 = imported.imported.find((p) => p.originalFilename === 'k1.jpg')!;
+    const k3 = imported.imported.find((p) => p.originalFilename === 'k3.jpg')!;
+    const k4 = imported.imported.find((p) => p.originalFilename === 'k4.jpg')!;
+
+    await ctx.bridge.setFakePhotoFaces({
+      photoId: k1.id,
+      faces: [
+        // Intentionally out of left-to-right order to verify visual left-to-right sorting
+        makeFakeFace({ x: 0.7, y: 0.2, embedding: blendedEmbedding(2, 0.74, 1, 0.67) }),
+        makeFakeFace({ x: 0.08, y: 0.2, embedding: basisEmbedding(0) }),
+        makeFakeFace({ x: 0.38, y: 0.2, embedding: blendedEmbedding(1, 0.73, 2, 0.68) }),
+      ],
+    });
+    await ctx.bridge.setFakePhotoFaces({
+      photoId: k3.id,
+      faces: [
+        makeFakeFace({ x: 0.15, y: 0.2, embedding: basisEmbedding(0) }),
+        makeFakeFace({ x: 0.6, y: 0.2, embedding: blendedEmbedding(1, 0.75, 0, 0.66) }),
+      ],
+    });
+    await ctx.bridge.setFakePhotoFaces({
+      photoId: k4.id,
+      faces: [
+        makeFakeFace({ x: 0.15, y: 0.2, embedding: blendedEmbedding(0, 0.74, 1, 0.67) }),
+        makeFakeFace({ x: 0.6, y: 0.2, embedding: blendedEmbedding(1, 0.74, 2, 0.67) }),
+      ],
+    });
+
+    // Open Garden Picnic
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /classroom/i }));
+    const header = await screen.findByTestId('classroom-header');
+    await user.click(await within(header).findByRole('tab', { name: /photo activities/i }));
+    await user.click(await screen.findByTestId(`photo-activity-card-${act.id}`));
+    await screen.findByTestId('photo-activity-workspace');
+
+    // Wait for analysis to finish and surface suggestions + Review bar
+    await screen.findByTestId(`face-suggestion-chip-${k1.id}-${maya.id}`);
+    await screen.findByTestId('review-suggestions-toggle');
+
+    // 1. Open Lightbox on k1 -> first pending face (leftmost Maya suggestion) is auto-focused!
+    await user.click(
+      within(screen.getByTestId(`activity-photo-card-${k1.id}`)).getByRole('button', {
+        name: /k1\.jpg/i,
+      })
+    );
+    const lightbox = await screen.findByTestId('classroom-photo-lightbox');
+    expect(
+      within(lightbox).getByTestId(`lightbox-face-box-suggestion-${maya.id}`)
+    ).toHaveAttribute('data-focused', 'true');
+
+    // Press `1` -> accepts Maya suggestion and auto-advances to middle borderline face (Leo/Noah)
+    await user.keyboard('1');
+    await waitFor(() => {
+      expect(within(lightbox).getByTestId(`lightbox-face-box-tag-${maya.id}`)).toBeInTheDocument();
+      expect(
+        within(lightbox).queryByTestId(`lightbox-face-box-suggestion-${maya.id}`)
+      ).not.toBeInTheDocument();
+    });
+
+    const middleReviews = within(lightbox).getAllByTestId(/^lightbox-review-item-/);
+    expect(middleReviews).toHaveLength(2);
+    expect(middleReviews[0]).toHaveAttribute('data-focused', 'true');
+
+    // Press `Tab` to skip middle face to right face, then `Shift+Tab` back to middle face
+    await user.keyboard('{Tab}');
+    await waitFor(() => {
+      expect(middleReviews[1]).toHaveAttribute('data-focused', 'true');
+    });
+    await user.keyboard('{Shift>}{Tab}{/Shift}');
+    await waitFor(() => {
+      expect(middleReviews[0]).toHaveAttribute('data-focused', 'true');
+    });
+
+    // Use `N` + type-to-filter `zoe` + `Enter` on middle face -> tags Zoe!
+    await user.keyboard('n');
+    const searchInput = await within(lightbox).findByTestId(/^lightbox-not-listed-search-/);
+    expect(searchInput).toHaveFocus();
+    await user.type(searchInput, 'zoe{Enter}');
+    await waitFor(() => {
+      expect(within(lightbox).getByTestId(`lightbox-face-box-tag-${zoe.id}`)).toBeInTheDocument();
+    });
+
+    // Right face is now auto-focused -> press `1` to accept Noah (#1), leaving 0 pending faces & staying on k1!
+    await user.keyboard('1');
+    await waitFor(() => {
+      expect(within(lightbox).getByTestId(`lightbox-face-box-tag-${noah.id}`)).toBeInTheDocument();
+      expect(within(lightbox).queryByTestId('lightbox-face-suggestions')).not.toBeInTheDocument();
+    });
+    expect(within(lightbox).getByRole('heading', { name: 'k1.jpg' })).toBeInTheDocument();
+
+    // 2. Press `Shift+ArrowRight` -> skips clean k2 and jumps straight to k3!
+    await user.keyboard('{Shift>}{ArrowRight}{/Shift}');
+    await waitFor(() => {
+      expect(within(lightbox).getByRole('heading', { name: 'k3.jpg' })).toBeInTheDocument();
+    });
+
+    // Press `⌘↵` (`Meta+Enter`) on k3 -> accepts BOTH Maya suggestion and Leo #1 borderline in one batch, staying on k3!
+    await user.keyboard('{Meta>}{Enter}{/Meta}');
+    await waitFor(() => {
+      expect(within(lightbox).getByTestId(`lightbox-face-box-tag-${maya.id}`)).toBeInTheDocument();
+      expect(within(lightbox).getByTestId(`lightbox-face-box-tag-${leo.id}`)).toBeInTheDocument();
+      expect(within(lightbox).queryByTestId('lightbox-face-suggestions')).not.toBeInTheDocument();
+    });
+    expect(within(lightbox).getByRole('heading', { name: 'k3.jpg' })).toBeInTheDocument();
+
+    // Close Lightbox with Escape
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByTestId('classroom-photo-lightbox')).not.toBeInTheDocument();
+    });
+
+    // 3. Review Suggestions bar (k4 has 2 borderline faces): while collapsed, `1` does nothing
+    expect(screen.getByTestId('review-suggestions-toggle')).toHaveTextContent(
+      'Review Suggestions (2)'
+    );
+    await user.keyboard('1');
+    expect(screen.getByTestId('review-suggestions-toggle')).toHaveTextContent(
+      'Review Suggestions (2)'
+    );
+
+    // Expand Review bar -> `Tab` cycles index 1/2 -> 2/2, `1` accepts top candidate on 2/2, `Space` opens Lightbox on remaining face!
+    await user.click(screen.getByTestId('review-suggestions-toggle'));
+    const tray = await screen.findByTestId('review-suggestions-tray');
+    expect(tray).toHaveTextContent('1 / 2');
+
+    await user.keyboard('{Tab}');
+    await waitFor(() => {
+      expect(tray).toHaveTextContent('2 / 2');
+    });
+
+    // Press `X` to dismiss face 2/2 -> queue drops to (1)
+    await user.keyboard('x');
+    await waitFor(() => {
+      expect(screen.getByTestId('review-suggestions-toggle')).toHaveTextContent(
+        'Review Suggestions (1)'
+      );
+    });
+
+    // Press `Space` -> opens k4 in Lightbox focused on that remaining borderline face
+    await user.keyboard(' ');
+    const k4Lightbox = await screen.findByTestId('classroom-photo-lightbox');
+    expect(within(k4Lightbox).getByRole('heading', { name: 'k4.jpg' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByTestId('classroom-photo-lightbox')).not.toBeInTheDocument();
+    });
+
+    // Press `Escape` -> collapses Review bar; reopen and press `1` -> tags remaining face on k4!
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByTestId('review-suggestions-tray')).not.toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('review-suggestions-toggle'));
+    await screen.findByTestId('review-suggestions-tray');
+
+    await user.keyboard('1');
+    await waitFor(() => {
+      expect(screen.queryByTestId('review-suggestions-bar')).not.toBeInTheDocument();
+      const k4Card = screen.getByTestId(`activity-photo-card-${k4.id}`);
+      const pills = within(k4Card).getAllByTestId(new RegExp(`^photo-tag-pill-${k4.id}-`));
+      expect(pills).toHaveLength(1);
+      expect(pills[0]).toHaveAttribute('data-source', 'review queue');
+    });
+  });
 });

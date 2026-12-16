@@ -35,7 +35,7 @@ import torch
 from onnx2torch import convert as onnx_to_torch
 from PIL import Image
 
-MODEL_ID = "yunet2023mar-sface2021dec-coreml-v1"
+MODEL_ID = "yunet2023mar-sface2021dec-coreml-v2"
 PARITY_MIN_COSINE = 0.999
 YUNET_INPUT_SIZE = 640
 SFACE_INPUT_SIZE = 112
@@ -226,6 +226,7 @@ def verify_yunet_parity(onnx_path: Path, mlpackage_path: Path, image_paths: Iter
 
     max_score_diff = 0.0
     min_bbox_cosine = 1.0
+    min_kps_cosine = 1.0
     for label, x in samples:
         ort_outs = ort_sess.run(YUNET_SPEC["output_names"], {"input": x})
         cm_outs = cm_model.predict({"input": x})
@@ -238,13 +239,24 @@ def verify_yunet_parity(onnx_path: Path, mlpackage_path: Path, image_paths: Iter
             elif name.startswith("bbox_"):
                 cos = cosine_similarity(got, ref)
                 min_bbox_cosine = min(min_bbox_cosine, cos)
-        print(f"  YuNet parity [{label}]: max_score_diff={max_score_diff:.6f}, min_bbox_cosine={min_bbox_cosine:.6f}")
-
-    if max_score_diff > 0.02 or min_bbox_cosine < 0.999:
-        raise RuntimeError(
-            f"YuNet parity check failed: max_score_diff={max_score_diff}, min_bbox_cosine={min_bbox_cosine}"
+            elif name.startswith("kps_"):
+                cos = cosine_similarity(got, ref)
+                min_kps_cosine = min(min_kps_cosine, cos)
+        print(
+            f"  YuNet parity [{label}]: max_score_diff={max_score_diff:.6f}, "
+            f"min_bbox_cosine={min_bbox_cosine:.6f}, min_kps_cosine={min_kps_cosine:.6f}"
         )
-    return {"max_score_diff": max_score_diff, "min_bbox_cosine": min_bbox_cosine}
+
+    if max_score_diff > 0.02 or min_bbox_cosine < 0.999 or min_kps_cosine < 0.999:
+        raise RuntimeError(
+            f"YuNet parity check failed: max_score_diff={max_score_diff}, "
+            f"min_bbox_cosine={min_bbox_cosine}, min_kps_cosine={min_kps_cosine}"
+        )
+    return {
+        "max_score_diff": max_score_diff,
+        "min_bbox_cosine": min_bbox_cosine,
+        "min_kps_cosine": min_kps_cosine,
+    }
 
 
 def verify_sface_parity(onnx_path: Path, mlpackage_path: Path, image_paths: Iterable[Path]) -> dict:

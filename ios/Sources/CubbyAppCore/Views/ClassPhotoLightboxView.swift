@@ -1507,7 +1507,11 @@ struct ClassPhotoLightboxView: View {
         errorMessage = nil
         defer { isMutating = false }
         do {
-            _ = try await store.movePhotos(photoIds: [photo.id], toActivityId: destinationActivityId)
+            let result = try await store.movePhotos(photoIds: [photo.id], toActivityId: destinationActivityId)
+            if result.movedCount == 0 && result.skippedDuplicateCount > 0 {
+                showToast("Photo is already in that Activity")
+                return
+            }
             CubbyTheme.triggerSuccessHaptic()
             await onDetailMutated()
             let hasRemaining = session.handlePhotoRemoved(removedId: photo.id) { id in

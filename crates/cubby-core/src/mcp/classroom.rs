@@ -258,7 +258,7 @@ fn compute_student_coverage_items(
     for student in students {
         let window_start = match window {
             CoverageWindow::SinceLastReport => vault
-                .suggest_next_report_period_start(&student.id)?
+                .latest_completed_report_window_start(&student.id)?
                 .unwrap_or_else(|| fallback_30_start.clone()),
             CoverageWindow::Last30Days => fallback_30_start.clone(),
             CoverageWindow::Last14Days => last_14_start.clone(),

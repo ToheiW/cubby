@@ -594,3 +594,104 @@ async fn photo_read_models_expose_file_state_and_browse_archived_semesters() {
     assert!(p_pruned.is_missing);
     assert!(p_pruned.local_file_path.is_none());
 }
+
+#[tokio::test]
+async fn photo_coverage_ffi_skips_duplicate_photos_on_import_and_move() {
+    let dir = TempDir::new().expect("temp dir");
+    let engine = open_or_create_mobile_engine(dir.path().to_string_lossy().into_owned())
+        .await
+        .expect("open engine");
+
+    let cls = engine
+        .create_class(CreateMobileClassInput {
+            name: "K2 Bears".to_string(),
+            academic_year: Some("2026–27".to_string()),
+            coverage_radar_target: Some(3),
+            initial_student_names: vec!["Maya Chen".to_string()],
+        })
+        .await
+        .expect("create class");
+    let sem = engine
+        .create_semester(CreateMobileSemesterInput {
+            name: "2026–27 Fall".to_string(),
+            start_date: Some("2026-09-01".to_string()),
+            end_date: Some("2027-01-20".to_string()),
+        })
+        .await
+        .expect("create semester");
+    let act_a = engine
+        .create_photo_activity(CreateMobilePhotoActivityInput {
+            class_id: cls.id.clone(),
+            semester_id: sem.id.clone(),
+            name: "Leaf Prints".to_string(),
+            activity_date: "2026-10-08".to_string(),
+            description: None,
+            category: Some(MobileActivityCategory::Art),
+        })
+        .await
+        .expect("create act_a");
+    let act_b = engine
+        .create_photo_activity(CreateMobilePhotoActivityInput {
+            class_id: cls.id.clone(),
+            semester_id: sem.id.clone(),
+            name: "Story Circle".to_string(),
+            activity_date: "2026-10-09".to_string(),
+            description: None,
+            category: Some(MobileActivityCategory::English),
+        })
+        .await
+        .expect("create act_b");
+
+    // Batch bytes import with an in-batch duplicate skips the duplicate instead of failing.
+    let imported = engine
+        .import_classroom_photos_from_bytes(
+            Some(act_a.id.clone()),
+            vec![
+                ImportMobileClassroomPhotoBytesInput {
+                    filename: "leaf_1.jpg".to_string(),
+                    bytes: b"same-leaf-photo".to_vec(),
+                    captured_at: None,
+                },
+                ImportMobileClassroomPhotoBytesInput {
+                    filename: "leaf_1_copy.jpg".to_string(),
+                    bytes: b"same-leaf-photo".to_vec(),
+                    captured_at: None,
+                },
+                ImportMobileClassroomPhotoBytesInput {
+                    filename: "leaf_2.jpg".to_string(),
+                    bytes: b"other-leaf-photo".to_vec(),
+                    captured_at: None,
+                },
+            ],
+        )
+        .await
+        .expect("batch import");
+    assert_eq!(imported.len(), 2);
+
+    // Same photo in a different activity is allowed; moving it into act_a is skipped as duplicate.
+    let in_b = engine
+        .import_classroom_photos_from_bytes(
+            Some(act_b.id.clone()),
+            vec![ImportMobileClassroomPhotoBytesInput {
+                filename: "leaf_in_b.jpg".to_string(),
+                bytes: b"same-leaf-photo".to_vec(),
+                captured_at: None,
+            }],
+        )
+        .await
+        .expect("import in act_b");
+    assert_eq!(in_b.len(), 1);
+
+    let move_res = engine
+        .move_classroom_photos(vec![in_b[0].id.clone()], Some(act_a.id.clone()))
+        .await
+        .expect("move duplicate");
+    assert_eq!(move_res.moved_count, 0);
+    assert_eq!(move_res.skipped_duplicate_count, 1);
+
+    let detail_b = engine
+        .get_photo_activity_detail(act_b.id.clone())
+        .await
+        .expect("detail_b");
+    assert_eq!(detail_b.photos.len(), 1);
+}

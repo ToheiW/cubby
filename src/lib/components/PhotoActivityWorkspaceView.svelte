@@ -803,6 +803,7 @@
       photo={photosStore.lightboxPhoto}
       {detail}
       photosList={photosStore.visibleActivityPhotos}
+      initialFaceId={photosStore.lightboxInitialFaceId}
       onSelectPhoto={(id) => photosStore.openLightbox(id)}
       onClose={() => photosStore.closeLightbox()}
     />

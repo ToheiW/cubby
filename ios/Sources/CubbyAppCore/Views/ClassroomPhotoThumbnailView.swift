@@ -227,9 +227,10 @@ enum ClassroomPhotosPickerImporter {
     static func importItems(
         _ items: [PhotosPickerItem],
         activityId: String?,
-        store: ClassPhotosStore
-    ) async throws -> [MobileClassroomPhoto] {
-        guard !items.isEmpty else { return [] }
+        store: ClassPhotosStore,
+        onProgress: (@MainActor (_ completed: Int, _ total: Int) -> Void)? = nil
+    ) async throws -> (imported: [MobileClassroomPhoto], skippedDuplicateCount: Int) {
+        guard !items.isEmpty else { return ([], 0) }
 
         let stageRoot = try await CubbyBlockingExecutor.run {
             let root = FileManager.default.temporaryDirectory
@@ -265,13 +266,15 @@ enum ClassroomPhotosPickerImporter {
                     }
                     stagedURLs.append(destURL)
                 }
+                onProgress?(index + 1, items.count)
             }
 
             let imported = try await store.importStagedPhotoFiles(activityId: activityId, fileURLs: stagedURLs)
+            let skippedDuplicateCount = max(0, stagedURLs.count - imported.count)
             try? await CubbyBlockingExecutor.run {
                 try? FileManager.default.removeItem(at: stageRoot)
             }
-            return imported
+            return (imported, skippedDuplicateCount)
         } catch {
             try? await CubbyBlockingExecutor.run {
                 try? FileManager.default.removeItem(at: stageRoot)

@@ -1002,9 +1002,22 @@ struct UnassignedPhotosSheet: View {
         let ids = Array(selectedIds)
         errorMessage = nil
         do {
-            _ = try await store.movePhotos(photoIds: ids, toActivityId: activityId)
-            selectedIds.removeAll()
-            CubbyTheme.triggerSuccessHaptic()
+            let result = try await store.movePhotos(photoIds: ids, toActivityId: activityId)
+            let remainingIds = Set(store.unassignedPhotos.map(\.id))
+            selectedIds = selectedIds.intersection(remainingIds)
+            if result.movedCount > 0 {
+                CubbyTheme.triggerSuccessHaptic()
+            }
+            if result.skippedDuplicateCount > 0 {
+                if result.movedCount > 0 {
+                    errorMessage =
+                        "Moved \(result.movedCount) photo\(result.movedCount == 1 ? "" : "s"). Skipped \(result.skippedDuplicateCount) duplicate\(result.skippedDuplicateCount == 1 ? "" : "s") already in that Activity."
+                } else {
+                    errorMessage = result.skippedDuplicateCount == 1
+                        ? "That photo is already in the selected Activity."
+                        : "Those \(result.skippedDuplicateCount) photos are already in the selected Activity."
+                }
+            }
             if store.unassignedPhotos.isEmpty {
                 dismiss()
             }

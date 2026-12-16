@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
@@ -11,6 +12,7 @@ use crate::vault::photo_coverage::activities::load_photo_activity_in_conn;
 use crate::vault::photo_coverage::tags_and_reports::{
     insert_photo_report_notice_in_tx, PhotoTagSource,
 };
+use crate::vault::sync::{compute_bytes_sha256, compute_file_sha256};
 use crate::vault::{ClassroomMediaTarget, Vault, VaultError};
 
 /// Availability state of a **Classroom Photo**'s backing image file on this device (`ADR-0020`).
@@ -77,6 +79,8 @@ pub struct ImportClassroomPhotoBytesInput {
 #[serde(rename_all = "camelCase")]
 pub struct MoveClassroomPhotoResult {
     pub photo: ClassroomPhoto,
+    #[serde(default)]
+    pub skipped_as_duplicate: bool,
     pub retained_tag_student_ids: Vec<String>,
     pub demoted_tag_student_ids: Vec<String>,
     pub removed_tag_student_ids: Vec<String>,
@@ -184,15 +188,66 @@ pub(super) fn load_classroom_photo_in_conn(
     .ok_or_else(|| VaultError::NotFound(format!("Classroom photo not found: {photo_id}")))
 }
 
+fn find_duplicate_photo_id_in_activity(
+    conn: &rusqlite::Connection,
+    activity_id: &str,
+    content_sha256: &str,
+    exclude_photo_id: Option<&str>,
+) -> Result<Option<String>, VaultError> {
+    let existing = match exclude_photo_id {
+        Some(exclude_id) => conn
+            .query_row(
+                "SELECT id
+                 FROM classroom_photos
+                 WHERE activity_id = ?1
+                   AND content_sha256 = ?2
+                   AND id != ?3
+                 LIMIT 1",
+                params![activity_id, content_sha256, exclude_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?,
+        None => conn
+            .query_row(
+                "SELECT id
+                 FROM classroom_photos
+                 WHERE activity_id = ?1
+                   AND content_sha256 = ?2
+                 LIMIT 1",
+                params![activity_id, content_sha256],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?,
+    };
+    Ok(existing)
+}
+
 impl Vault {
     /// Copies and SHA-256-verifies a photo file into `classroom_photos/photos/<photo_id>/<file>`
     /// attached to a **Photo Activity** or left **Unassigned** (`activity_id: None`).
+    ///
+    /// Rejects with [`VaultError::DuplicatePhotoInActivity`] when `activity_id` is `Some` and the
+    /// target **Photo Activity** already contains a photo with the same SHA-256 content.
     pub fn import_classroom_photo_from_file(
         &mut self,
         input: ImportClassroomPhotoInput,
     ) -> Result<ClassroomPhoto, VaultError> {
         if let Some(ref act_id) = input.activity_id {
             let _ = self.get_photo_activity(act_id)?;
+            let source_meta = fs::metadata(&input.source_path)
+                .map_err(|_| VaultError::InvalidSourceFile(input.source_path.clone()))?;
+            if !source_meta.is_file() {
+                return Err(VaultError::InvalidSourceFile(input.source_path.clone()));
+            }
+            let sha256 = compute_file_sha256(&input.source_path)?;
+            if let Some(existing_photo_id) =
+                find_duplicate_photo_id_in_activity(&self.conn, act_id, &sha256, None)?
+            {
+                return Err(VaultError::DuplicatePhotoInActivity {
+                    activity_id: act_id.clone(),
+                    existing_photo_id,
+                });
+            }
         }
         let captured_at = normalize_optional_text(input.captured_at);
         let photo_id = Uuid::new_v4().to_string();
@@ -226,12 +281,24 @@ impl Vault {
 
     /// Writes and SHA-256-verifies photo bytes into `classroom_photos/photos/<photo_id>/<file>`
     /// attached to a **Photo Activity** or left **Unassigned** (`activity_id: None`).
+    ///
+    /// Rejects with [`VaultError::DuplicatePhotoInActivity`] when `activity_id` is `Some` and the
+    /// target **Photo Activity** already contains a photo with the same SHA-256 content.
     pub fn import_classroom_photo_from_bytes(
         &mut self,
         input: ImportClassroomPhotoBytesInput,
     ) -> Result<ClassroomPhoto, VaultError> {
         if let Some(ref act_id) = input.activity_id {
             let _ = self.get_photo_activity(act_id)?;
+            let sha256 = compute_bytes_sha256(&input.bytes);
+            if let Some(existing_photo_id) =
+                find_duplicate_photo_id_in_activity(&self.conn, act_id, &sha256, None)?
+            {
+                return Err(VaultError::DuplicatePhotoInActivity {
+                    activity_id: act_id.clone(),
+                    existing_photo_id,
+                });
+            }
         }
         let captured_at = normalize_optional_text(input.captured_at);
         let photo_id = Uuid::new_v4().to_string();
@@ -330,6 +397,7 @@ impl Vault {
         if existing.activity_id.as_deref() == destination_activity_id {
             return Ok(MoveClassroomPhotoResult {
                 photo: existing,
+                skipped_as_duplicate: false,
                 retained_tag_student_ids: Vec::new(),
                 demoted_tag_student_ids: Vec::new(),
                 removed_tag_student_ids: Vec::new(),
@@ -343,6 +411,27 @@ impl Vault {
             Some(dest_id) => Some(self.get_photo_activity(dest_id)?),
             None => None,
         };
+        if let Some(ref dest) = dest_activity {
+            if find_duplicate_photo_id_in_activity(
+                &self.conn,
+                &dest.id,
+                &existing.content_sha256,
+                Some(&existing.id),
+            )?
+            .is_some()
+            {
+                return Ok(MoveClassroomPhotoResult {
+                    photo: existing,
+                    skipped_as_duplicate: true,
+                    retained_tag_student_ids: Vec::new(),
+                    demoted_tag_student_ids: Vec::new(),
+                    removed_tag_student_ids: Vec::new(),
+                    dropped_selection_student_ids: Vec::new(),
+                    reset_done_student_ids: Vec::new(),
+                    notice_id: None,
+                });
+            }
+        }
         let now = Utc::now().to_rfc3339();
 
         let tx = self
@@ -463,6 +552,7 @@ impl Vault {
 
         Ok(MoveClassroomPhotoResult {
             photo: updated,
+            skipped_as_duplicate: false,
             retained_tag_student_ids,
             demoted_tag_student_ids,
             removed_tag_student_ids,
@@ -575,6 +665,12 @@ impl Vault {
                 captured_at: None,
             }) {
                 Ok(photo) => imported.push(photo),
+                Err(VaultError::DuplicatePhotoInActivity { .. }) => {
+                    skipped.push(SkippedClassroomPhotoImport {
+                        path: display,
+                        reason: "Already in this Photo Activity.".to_string(),
+                    })
+                }
                 Err(err) => skipped.push(SkippedClassroomPhotoImport {
                     path: display,
                     reason: err.to_string(),
@@ -1147,5 +1243,194 @@ mod tests {
             vault.get_classroom_photo(&p_pruned.id),
             Err(VaultError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn prevents_duplicate_photos_in_same_activity_on_import_and_move() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("Vault");
+        let src_dir = dir.path().join("Sources");
+        std::fs::create_dir_all(&src_dir).expect("mkdir sources");
+
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+        let class = vault
+            .create_class(CreateClassInput {
+                name: "K2 Bears".to_string(),
+                ..Default::default()
+            })
+            .expect("class");
+        let sem = vault
+            .create_semester(CreateSemesterInput {
+                name: "2026-27 Fall".to_string(),
+                ..Default::default()
+            })
+            .expect("sem");
+        let mia = vault
+            .create_student(CreateStudentInput {
+                class_id: class.id.clone(),
+                full_name: "Mia Chen".to_string(),
+                short_name: "Mia".to_string(),
+                ..Default::default()
+            })
+            .expect("mia");
+        let act_a = vault
+            .create_photo_activity(CreatePhotoActivityInput {
+                class_id: class.id.clone(),
+                semester_id: sem.id.clone(),
+                name: "Leaf Prints".to_string(),
+                activity_date: "2026-10-05".to_string(),
+                category: Some(ActivityCategory::Art),
+                ..Default::default()
+            })
+            .expect("act_a");
+        let act_b = vault
+            .create_photo_activity(CreatePhotoActivityInput {
+                class_id: class.id.clone(),
+                semester_id: sem.id.clone(),
+                name: "Phonics Circle".to_string(),
+                activity_date: "2026-10-06".to_string(),
+                category: Some(ActivityCategory::English),
+                ..Default::default()
+            })
+            .expect("act_b");
+
+        let file_one = src_dir.join("leaf_1.jpg");
+        let file_one_renamed = src_dir.join("leaf_1_copy.jpg");
+        let file_two = src_dir.join("leaf_2.jpg");
+        std::fs::write(&file_one, b"same-leaf-photo-bytes").expect("write file_one");
+        std::fs::write(&file_one_renamed, b"same-leaf-photo-bytes").expect("write copy");
+        std::fs::write(&file_two, b"distinct-leaf-photo-bytes").expect("write file_two");
+
+        // 1. Single-file import into act_a succeeds, then identical bytes (even renamed) fails.
+        let p1 = vault
+            .import_classroom_photo_from_file(ImportClassroomPhotoInput {
+                source_path: file_one.clone(),
+                activity_id: Some(act_a.id.clone()),
+                captured_at: None,
+            })
+            .expect("first import");
+
+        let dup_file_err = vault
+            .import_classroom_photo_from_file(ImportClassroomPhotoInput {
+                source_path: file_one_renamed.clone(),
+                activity_id: Some(act_a.id.clone()),
+                captured_at: None,
+            })
+            .expect_err("duplicate file import in same activity must fail");
+        assert!(matches!(
+            dup_file_err,
+            VaultError::DuplicatePhotoInActivity {
+                ref activity_id,
+                ref existing_photo_id
+            } if activity_id == &act_a.id && existing_photo_id == &p1.id
+        ));
+
+        // 2. Bytes import with identical content into act_a also fails with DuplicatePhotoInActivity.
+        let dup_bytes_err = vault
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                filename: "from_bytes.jpg".to_string(),
+                bytes: b"same-leaf-photo-bytes".to_vec(),
+                activity_id: Some(act_a.id.clone()),
+                captured_at: None,
+            })
+            .expect_err("duplicate bytes import in same activity must fail");
+        assert!(matches!(
+            dup_bytes_err,
+            VaultError::DuplicatePhotoInActivity { .. }
+        ));
+
+        // 3. Same photo content IS allowed in a different activity (act_b) and in Unassigned (None).
+        let p1_in_b = vault
+            .import_classroom_photo_from_file(ImportClassroomPhotoInput {
+                source_path: file_one.clone(),
+                activity_id: Some(act_b.id.clone()),
+                captured_at: None,
+            })
+            .expect("same photo in different activity succeeds");
+        assert_eq!(p1_in_b.activity_id.as_deref(), Some(act_b.id.as_str()));
+
+        let u1 = vault
+            .import_classroom_photo_from_file(ImportClassroomPhotoInput {
+                source_path: file_one.clone(),
+                activity_id: None,
+                captured_at: None,
+            })
+            .expect("same photo in Unassigned succeeds");
+        let u2 = vault
+            .import_classroom_photo_from_file(ImportClassroomPhotoInput {
+                source_path: file_one_renamed.clone(),
+                activity_id: None,
+                captured_at: None,
+            })
+            .expect("second copy in Unassigned succeeds");
+
+        // 4. Batch file import skips both already-present and within-batch duplicates.
+        let batch = vault
+            .import_classroom_photos_from_files(
+                &[file_one.clone(), file_two.clone(), file_two.clone()],
+                Some(&act_a.id),
+            )
+            .expect("batch import");
+        assert_eq!(batch.imported.len(), 1);
+        assert_eq!(batch.imported[0].original_filename, "leaf_2.jpg");
+        assert_eq!(batch.skipped.len(), 2);
+        assert!(batch
+            .skipped
+            .iter()
+            .all(|s| s.reason == "Already in this Photo Activity."));
+
+        // 5. Moving a photo into an activity that already has an identical copy is skipped
+        //    non-destructively (source photo, tags, and report selections stay untouched).
+        vault
+            .upsert_photo_tag(UpsertPhotoTagInput {
+                photo_id: p1_in_b.id.clone(),
+                student_id: mia.id.clone(),
+                source: PhotoTagSource::Manual,
+                face_box: None,
+            })
+            .expect("tag p1_in_b");
+        vault
+            .select_photo_for_report(SelectPhotoForReportInput {
+                student_id: mia.id.clone(),
+                photo_id: p1_in_b.id.clone(),
+                confirm_fourth_photo: false,
+            })
+            .expect("select p1_in_b");
+
+        let skipped_move = vault
+            .move_classroom_photo(&p1_in_b.id, Some(&act_a.id))
+            .expect("move duplicate returns skipped result");
+        assert!(skipped_move.skipped_as_duplicate);
+        assert_eq!(
+            skipped_move.photo.activity_id.as_deref(),
+            Some(act_b.id.as_str())
+        );
+        assert!(skipped_move.dropped_selection_student_ids.is_empty());
+        assert!(skipped_move.removed_tag_student_ids.is_empty());
+        assert_eq!(
+            vault.get_classroom_photo(&p1_in_b.id).unwrap().activity_id.as_deref(),
+            Some(act_b.id.as_str())
+        );
+
+        // 6. Batch move of two identical Unassigned photos into a fresh activity moves the first
+        //    and skips the second as duplicate.
+        let act_c = vault
+            .create_photo_activity(CreatePhotoActivityInput {
+                class_id: class.id.clone(),
+                semester_id: sem.id.clone(),
+                name: "Music Time".to_string(),
+                activity_date: "2026-10-07".to_string(),
+                category: Some(ActivityCategory::Ib),
+                ..Default::default()
+            })
+            .expect("act_c");
+        let batch_move = vault
+            .move_classroom_photos(&[u1.id.clone(), u2.id.clone()], Some(&act_c.id))
+            .expect("batch move");
+        assert_eq!(batch_move.len(), 2);
+        assert!(!batch_move[0].skipped_as_duplicate);
+        assert_eq!(batch_move[0].photo.activity_id.as_deref(), Some(act_c.id.as_str()));
+        assert!(batch_move[1].skipped_as_duplicate);
+        assert_eq!(batch_move[1].photo.activity_id, None);
     }
 }

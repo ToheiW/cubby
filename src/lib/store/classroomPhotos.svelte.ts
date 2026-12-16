@@ -25,6 +25,8 @@ import type {
   UpdateSemesterInput,
 } from '$lib/types';
 import { readPreferredSemesterId, writePreferredSemesterId } from '$lib/types/classroomCatalog';
+import { isAvailablePhotoState } from '$lib/utils/classroomStorageDisplay';
+import { planBatchAcceptPhotoFaces } from '$lib/utils/faceTaggingShortcuts';
 
 export interface ClassroomPhotosStoreDeps {
   vault: VaultClient;
@@ -69,6 +71,7 @@ export class ClassroomPhotosStore {
   missingOnlyFilter = $state<boolean>(false);
   filteredStudentId = $state<string | null>(null);
   lightboxPhotoId = $state<string | null>(null);
+  lightboxInitialFaceId = $state<string | null>(null);
 
   // Ephemeral "Pick for Parents" single-album selection (zero vault.db persistence)
   parentPickMode = $state<boolean>(false);
@@ -235,6 +238,26 @@ export class ClassroomPhotosStore {
     return map;
   });
 
+  pendingFacePhotoIds = $derived.by(() => {
+    const ids = new Set<string>();
+    const availableIds = new Set(
+      (this.activeActivityDetail?.photos ?? [])
+        .filter((photo) => isAvailablePhotoState(photo.fileState))
+        .map((photo) => photo.id)
+    );
+    for (const photoId of this.suggestionsByPhotoId.keys()) {
+      if (availableIds.has(photoId)) {
+        ids.add(photoId);
+      }
+    }
+    for (const photoId of this.reviewByPhotoId.keys()) {
+      if (availableIds.has(photoId)) {
+        ids.add(photoId);
+      }
+    }
+    return ids;
+  });
+
   faceBoxesByPhotoId = $derived.by(() => {
     const map = new Map<string, ActivityPhotoFaceBox[]>();
     for (const box of this.activityFaceState?.photoFaces ?? []) {
@@ -361,6 +384,7 @@ export class ClassroomPhotosStore {
     this.missingOnlyFilter = false;
     this.filteredStudentId = null;
     this.lightboxPhotoId = null;
+    this.lightboxInitialFaceId = null;
     this.parentPickMode = false;
     this.parentSelectedPhotoIds = [];
     this.lastParentExportResult = null;
@@ -564,6 +588,7 @@ export class ClassroomPhotosStore {
     this.missingOnlyFilter = false;
     this.filteredStudentId = null;
     this.lightboxPhotoId = null;
+    this.lightboxInitialFaceId = null;
     this.parentPickMode = false;
     this.parentSelectedPhotoIds = [];
     this.lastParentExportResult = null;
@@ -583,6 +608,7 @@ export class ClassroomPhotosStore {
     this.missingOnlyFilter = false;
     this.filteredStudentId = null;
     this.lightboxPhotoId = null;
+    this.lightboxInitialFaceId = null;
     this.parentPickMode = false;
     this.parentSelectedPhotoIds = [];
     this.lastParentExportResult = null;
@@ -841,8 +867,17 @@ export class ClassroomPhotosStore {
       });
       await this.loadOverview();
       if (result.imported.length > 0) {
-        const skippedSuffix =
-          result.skipped.length > 0 ? ` (${result.skipped.length} skipped)` : '';
+        const duplicateCount = result.skipped.filter(
+          (item) => item.reason === 'Already in this Photo Activity.'
+        ).length;
+        let skippedSuffix = '';
+        if (result.skipped.length > 0) {
+          if (duplicateCount === result.skipped.length) {
+            skippedSuffix = ` (${duplicateCount} duplicate${duplicateCount === 1 ? '' : 's'} skipped)`;
+          } else {
+            skippedSuffix = ` (${result.skipped.length} skipped)`;
+          }
+        }
         this.deps.notifyToast(
           `Imported ${result.imported.length} photo${result.imported.length === 1 ? '' : 's'}${skippedSuffix}.`
         );
@@ -850,7 +885,18 @@ export class ClassroomPhotosStore {
           await this.loadActivityFaceState(activityId, { autoStart: true });
         }
       } else if (result.skipped.length > 0) {
-        this.errorMessage = `Could not import ${result.skipped.length} file${result.skipped.length === 1 ? '' : 's'}: ${result.skipped[0].reason}`;
+        const duplicateCount = result.skipped.filter(
+          (item) => item.reason === 'Already in this Photo Activity.'
+        ).length;
+        if (duplicateCount === result.skipped.length) {
+          this.deps.notifyToast(
+            duplicateCount === 1
+              ? 'Skipped 1 duplicate photo already in this activity.'
+              : `Skipped ${duplicateCount} duplicate photos already in this activity.`
+          );
+        } else {
+          this.errorMessage = `Could not import ${result.skipped.length} file${result.skipped.length === 1 ? '' : 's'}: ${result.skipped[0].reason}`;
+        }
       }
       return result;
     });
@@ -875,25 +921,43 @@ export class ClassroomPhotosStore {
       return false;
     }
     const res = await this.runMutation(async () => {
-      await this.deps.vault.mutate({
+      const results = await this.deps.vault.mutate({
         op: 'moveClassroomPhotos',
         photoIds,
         destinationActivityId,
       });
-      const movedSet = new Set(photoIds);
+      const movedIds = results
+        .filter((item) => !item.skippedAsDuplicate)
+        .map((item) => item.photo.id);
+      const duplicateCount = results.length - movedIds.length;
+      const movedSet = new Set(movedIds);
       this.unassignedSelectedIds = this.unassignedSelectedIds.filter((id) => !movedSet.has(id));
       this.parentSelectedPhotoIds = this.parentSelectedPhotoIds.filter((id) => !movedSet.has(id));
       if (this.lightboxPhotoId && movedSet.has(this.lightboxPhotoId)) {
         this.lightboxPhotoId = null;
       }
       await this.loadOverview();
-      await this.deps.onReportsMayHaveChanged?.();
-      this.deps.notifyToast(
-        destinationActivityId
-          ? `Moved ${photoIds.length} photo${photoIds.length === 1 ? '' : 's'}.`
-          : `Moved ${photoIds.length} photo${photoIds.length === 1 ? '' : 's'} to Unassigned.`
-      );
-      return true;
+      if (movedIds.length > 0) {
+        await this.deps.onReportsMayHaveChanged?.();
+      }
+      if (movedIds.length > 0) {
+        const dupSuffix =
+          duplicateCount > 0
+            ? ` (${duplicateCount} duplicate${duplicateCount === 1 ? '' : 's'} skipped)`
+            : '';
+        this.deps.notifyToast(
+          destinationActivityId
+            ? `Moved ${movedIds.length} photo${movedIds.length === 1 ? '' : 's'}${dupSuffix}.`
+            : `Moved ${movedIds.length} photo${movedIds.length === 1 ? '' : 's'} to Unassigned.`
+        );
+      } else if (duplicateCount > 0) {
+        this.deps.notifyToast(
+          duplicateCount === 1
+            ? 'Photo is already in that activity.'
+            : `${duplicateCount} photos are already in that activity.`
+        );
+      }
+      return movedIds.length > 0;
     });
     return res === true;
   }
@@ -983,12 +1047,14 @@ export class ClassroomPhotosStore {
     this.filteredStudentId = null;
   }
 
-  openLightbox(photoId: string): void {
+  openLightbox(photoId: string, options?: { focusFaceId?: string | null }): void {
     this.lightboxPhotoId = photoId;
+    this.lightboxInitialFaceId = options?.focusFaceId ?? null;
   }
 
   closeLightbox(): void {
     this.lightboxPhotoId = null;
+    this.lightboxInitialFaceId = null;
   }
 
   // ── Ephemeral "Pick for Parents" Single-Album Mode ──
@@ -1368,6 +1434,93 @@ export class ClassroomPhotosStore {
       return true;
     });
     return res === true;
+  }
+
+  async acceptAllPhotoFaceSuggestions(photoId: string): Promise<number> {
+    const photo = this.activeActivityDetail?.photos.find((p) => p.id === photoId) ?? null;
+    if (!photo || !isAvailablePhotoState(photo.fileState)) {
+      return 0;
+    }
+
+    const existingTaggedIds = new Set(
+      (this.tagsByPhotoId.get(photoId) ?? []).map((tag) => tag.studentId)
+    );
+    const suggestions = this.suggestionsByPhotoId.get(photoId) ?? [];
+    const reviews = this.reviewByPhotoId.get(photoId) ?? [];
+    const plan = planBatchAcceptPhotoFaces(suggestions, reviews, existingTaggedIds);
+    const totalPlanned = plan.suggestionsToAccept.length + plan.reviewsToAccept.length;
+    if (totalPlanned === 0) {
+      return 0;
+    }
+
+    const acceptedCount = await this.runMutation(async (generation) => {
+      let count = 0;
+      let anyAddedReference = false;
+
+      for (const suggestion of plan.suggestionsToAccept) {
+        if (generation !== this.deps.getVaultGeneration()) {
+          return count;
+        }
+        const accepted = await this.deps.vault.mutate({
+          op: 'acceptFaceMatch',
+          input: {
+            photoId: suggestion.photoId,
+            studentId: suggestion.studentId,
+            faceBox: suggestion.faceBox,
+            source: 'face chip',
+            rejectedCandidateStudentIds: [],
+          },
+        });
+        count += 1;
+        if (accepted.addedReference) {
+          anyAddedReference = true;
+        }
+      }
+
+      for (const { review, studentId } of plan.reviewsToAccept) {
+        if (generation !== this.deps.getVaultGeneration()) {
+          return count;
+        }
+        const accepted = await this.deps.vault.mutate({
+          op: 'acceptFaceMatch',
+          input: {
+            photoId: review.photoId,
+            studentId,
+            faceBox: review.faceBox,
+            source: 'review queue',
+            rejectedCandidateStudentIds: [],
+          },
+        });
+        count += 1;
+        if (accepted.addedReference) {
+          anyAddedReference = true;
+        }
+      }
+
+      if (generation !== this.deps.getVaultGeneration()) {
+        return count;
+      }
+
+      await this.deps.onReportsMayHaveChanged?.();
+      if (generation === this.deps.getVaultGeneration() && this.activeActivityId) {
+        await this.loadActivityDetail(this.activeActivityId);
+      }
+      if (generation === this.deps.getVaultGeneration() && anyAddedReference) {
+        this.deps.onFaceReferencesChanged?.();
+      }
+      if (generation === this.deps.getVaultGeneration() && count > 0) {
+        const suffix =
+          plan.skippedConflicts > 0
+            ? ` (${plan.skippedConflicts} duplicate skipped)`
+            : '';
+        this.deps.notifyToast(
+          `Accepted ${count} face ${count === 1 ? 'tag' : 'tags'}${suffix}`
+        );
+      }
+      return count;
+    });
+
+    return acceptedCount ?? 0;
   }
 
   toggleReviewBar(): void {

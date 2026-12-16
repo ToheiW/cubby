@@ -4,7 +4,7 @@ import Foundation
 /// for Cubby's on-device CoreML face detection & embedding pipeline (`ADR-0019`).
 public enum FaceModelConstants {
     /// Versioned model identifier stored in device-local `FaceCache`.
-    public static let modelId = "yunet2023mar-sface2021dec-coreml-v1"
+    public static let modelId = "yunet2023mar-sface2021dec-coreml-v2"
 
     /// Fixed square input side length expected by bundled `YuNet.mlpackage`.
     public static let yunetInputSize = 640

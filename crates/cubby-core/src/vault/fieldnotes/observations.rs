@@ -1286,7 +1286,7 @@ impl Vault {
             CoverageRadarWindow::SinceLastReport => {
                 let fallback = Self::open_window_fallback_30_start(today);
                 Ok(self
-                    .suggest_next_report_period_start(student_id)?
+                    .latest_completed_report_window_start(student_id)?
                     .unwrap_or(fallback))
             }
             CoverageRadarWindow::Last30Days => Ok(Self::open_window_fallback_30_start(today)),
@@ -1367,7 +1367,7 @@ impl Vault {
 
         let whole_class_start = match input.window {
             CoverageRadarWindow::SinceLastReport => self
-                .suggest_class_next_report_period_start(&class.id)?
+                .latest_class_completed_report_window_start(&class.id)?
                 .unwrap_or_else(|| Self::open_window_fallback_30_start(today)),
             CoverageRadarWindow::Last30Days => Self::open_window_fallback_30_start(today),
             CoverageRadarWindow::Last14Days => Self::open_window_last_14_start(today),
@@ -2236,5 +2236,166 @@ mod tests {
         assert!(reparsed.ambiguous_items.is_empty());
         assert_eq!(reparsed.parse.student_ids, vec![leo_a.id.clone()]);
         assert_ne!(leo_a.id, leo_b.id);
+    }
+
+    #[test]
+    fn open_coverage_radar_ignores_in_progress_todo_and_draft_monthly_reports() {
+        use crate::vault::{CreateMonthlyReportInput, MonthlyReportStatus};
+        let dir = TempDir::new().expect("temp dir");
+        let mut vault = Vault::create(&dir.path().join("Vault")).expect("create vault");
+        let class = vault
+            .create_class(CreateClassInput {
+                name: "K2 Bears".into(),
+                academic_year: Some("2026-27".into()),
+                coverage_radar_target: Some(3),
+            })
+            .expect("create class");
+        let maya = vault
+            .create_student(CreateStudentInput {
+                class_id: class.id.clone(),
+                full_name: "Maya Lin".into(),
+                short_name: "Maya".into(),
+                aliases: vec![],
+                pronouns: None,
+                avatar_color: None,
+                face_consent: None,
+            })
+            .expect("create maya");
+        let leo = vault
+            .create_student(CreateStudentInput {
+                class_id: class.id.clone(),
+                full_name: "Leo Park".into(),
+                short_name: "Leo".into(),
+                aliases: vec![],
+                pronouns: None,
+                avatar_color: None,
+                face_consent: None,
+            })
+            .expect("create leo");
+
+        // Maya has a completed Feb report AND an in-progress March draft report ending 2026-03-31.
+        vault
+            .create_monthly_report(CreateMonthlyReportInput {
+                class_id: class.id.clone(),
+                student_id: maya.id.clone(),
+                period_start: "2026-02-01".into(),
+                period_end: "2026-02-28".into(),
+                period_label: Some("Feb 2026".into()),
+                status: Some(MonthlyReportStatus::Done),
+                ..Default::default()
+            })
+            .expect("maya feb done");
+        vault
+            .create_monthly_report(CreateMonthlyReportInput {
+                class_id: class.id.clone(),
+                student_id: maya.id.clone(),
+                period_start: "2026-03-01".into(),
+                period_end: "2026-03-31".into(),
+                period_label: Some("Mar 2026".into()),
+                status: Some(MonthlyReportStatus::Draft),
+                ..Default::default()
+            })
+            .expect("maya mar draft");
+
+        // Leo has NO completed report yet, only an in-progress March todo report ending 2026-03-31.
+        vault
+            .create_monthly_report(CreateMonthlyReportInput {
+                class_id: class.id.clone(),
+                student_id: leo.id.clone(),
+                period_start: "2026-03-01".into(),
+                period_end: "2026-03-31".into(),
+                period_label: Some("Mar 2026".into()),
+                status: Some(MonthlyReportStatus::Todo),
+                ..Default::default()
+            })
+            .expect("leo mar todo");
+
+        // Feb observation for Maya (should be excluded because Feb report is done)
+        vault
+            .create_observation(CreateObservationInput {
+                class_id: class.id.clone(),
+                raw_text: "Old Feb note".into(),
+                student_ids: vec![maya.id.clone()],
+                observed_at: Some("2026-02-20T09:00:00Z".into()),
+                ..Default::default()
+            })
+            .expect("maya feb obs");
+
+        // Two March observations for Maya, one for Leo, one whole-class
+        vault
+            .create_observation(CreateObservationInput {
+                class_id: class.id.clone(),
+                raw_text: "Maya built a bridge".into(),
+                student_ids: vec![maya.id.clone()],
+                observed_at: Some("2026-03-05T09:00:00Z".into()),
+                ..Default::default()
+            })
+            .expect("maya mar obs 1");
+        vault
+            .create_observation(CreateObservationInput {
+                class_id: class.id.clone(),
+                raw_text: "Maya counted to twenty".into(),
+                student_ids: vec![maya.id.clone()],
+                is_quote: true,
+                observed_at: Some("2026-03-10T09:00:00Z".into()),
+                ..Default::default()
+            })
+            .expect("maya mar obs 2");
+        vault
+            .create_observation(CreateObservationInput {
+                class_id: class.id.clone(),
+                raw_text: "Leo shared crayons".into(),
+                student_ids: vec![leo.id.clone()],
+                observed_at: Some("2026-03-12T09:00:00Z".into()),
+                ..Default::default()
+            })
+            .expect("leo mar obs");
+        vault
+            .create_observation(CreateObservationInput {
+                class_id: class.id.clone(),
+                raw_text: "Whole class circle time".into(),
+                student_ids: vec![],
+                observed_at: Some("2026-03-14T09:00:00Z".into()),
+                ..Default::default()
+            })
+            .expect("whole class obs");
+
+        let radar = vault
+            .get_open_coverage_radar(OpenCoverageRadarInput {
+                class_id: class.id.clone(),
+                window: CoverageRadarWindow::SinceLastReport,
+                as_of_date: Some("2026-03-15".into()),
+                include_inactive: false,
+            })
+            .expect("radar since last report");
+
+        let maya_entry = radar
+            .students
+            .iter()
+            .find(|s| s.student_id == maya.id)
+            .expect("maya entry");
+        assert_eq!(maya_entry.window_start, "2026-03-01");
+        assert_eq!(maya_entry.observation_count, 2);
+        assert_eq!(maya_entry.quote_count, 1);
+
+        let leo_entry = radar
+            .students
+            .iter()
+            .find(|s| s.student_id == leo.id)
+            .expect("leo entry");
+        assert_eq!(leo_entry.window_start, "2026-02-14");
+        assert_eq!(leo_entry.observation_count, 1);
+
+        assert_eq!(radar.whole_class_observation_count, 1);
+
+        let peek = vault
+            .get_student_peek_detail(StudentPeekInput {
+                student_id: maya.id.clone(),
+                window: CoverageRadarWindow::SinceLastReport,
+                as_of_date: Some("2026-03-15".into()),
+            })
+            .expect("maya peek");
+        assert_eq!(peek.window_start, "2026-03-01");
+        assert_eq!(peek.window_observation_count, 2);
     }
 }

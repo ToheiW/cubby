@@ -276,6 +276,7 @@ pub struct ImportMobileClassroomPhotoBytesInput {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct MobileMoveClassroomPhotosResult {
     pub moved_count: u32,
+    pub skipped_duplicate_count: u32,
     pub retained_tag_count: u32,
     pub demoted_tag_count: u32,
     pub removed_tag_count: u32,
@@ -921,12 +922,15 @@ pub fn import_classroom_photos_from_files(
 ) -> Result<Vec<MobileClassroomPhoto>, CubbyFfiError> {
     let mut imported = Vec::with_capacity(items.len());
     for item in items {
-        let photo = vault.import_classroom_photo_from_file(ImportClassroomPhotoInput {
+        match vault.import_classroom_photo_from_file(ImportClassroomPhotoInput {
             source_path: PathBuf::from(item.source_path),
             activity_id: activity_id.clone(),
             captured_at: item.captured_at,
-        })?;
-        imported.push(map_classroom_photo(vault, photo, vec![], vec![]));
+        }) {
+            Ok(photo) => imported.push(map_classroom_photo(vault, photo, vec![], vec![])),
+            Err(cubby_core::vault::VaultError::DuplicatePhotoInActivity { .. }) => continue,
+            Err(err) => return Err(err.into()),
+        }
     }
     Ok(imported)
 }
@@ -938,13 +942,16 @@ pub fn import_classroom_photos_from_bytes(
 ) -> Result<Vec<MobileClassroomPhoto>, CubbyFfiError> {
     let mut imported = Vec::with_capacity(items.len());
     for item in items {
-        let photo = vault.import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+        match vault.import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
             filename: item.filename,
             bytes: item.bytes,
             activity_id: activity_id.clone(),
             captured_at: item.captured_at,
-        })?;
-        imported.push(map_classroom_photo(vault, photo, vec![], vec![]));
+        }) {
+            Ok(photo) => imported.push(map_classroom_photo(vault, photo, vec![], vec![])),
+            Err(cubby_core::vault::VaultError::DuplicatePhotoInActivity { .. }) => continue,
+            Err(err) => return Err(err.into()),
+        }
     }
     Ok(imported)
 }
@@ -955,6 +962,7 @@ pub fn move_classroom_photos(
     destination_activity_id: Option<String>,
 ) -> Result<MobileMoveClassroomPhotosResult, CubbyFfiError> {
     let mut moved_count = 0usize;
+    let mut skipped_duplicate_count = 0usize;
     let mut retained_tag_count = 0usize;
     let mut demoted_tag_count = 0usize;
     let mut removed_tag_count = 0usize;
@@ -962,6 +970,10 @@ pub fn move_classroom_photos(
 
     for photo_id in photo_ids {
         let res = vault.move_classroom_photo(&photo_id, destination_activity_id.as_deref())?;
+        if res.skipped_as_duplicate {
+            skipped_duplicate_count += 1;
+            continue;
+        }
         moved_count += 1;
         retained_tag_count += res.retained_tag_student_ids.len();
         demoted_tag_count += res.demoted_tag_student_ids.len();
@@ -971,6 +983,7 @@ pub fn move_classroom_photos(
 
     Ok(MobileMoveClassroomPhotosResult {
         moved_count: u32_saturating(moved_count),
+        skipped_duplicate_count: u32_saturating(skipped_duplicate_count),
         retained_tag_count: u32_saturating(retained_tag_count),
         demoted_tag_count: u32_saturating(demoted_tag_count),
         removed_tag_count: u32_saturating(removed_tag_count),

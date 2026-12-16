@@ -12,6 +12,7 @@
     Trash2,
     X,
   } from 'lucide-svelte';
+  import { isTextInputElement } from '$lib/commands/shortcuts';
   import { useClassroomStore } from '$lib/context/appContext';
   import type { ClassroomPhoto, PhotoActivityDetail } from '$lib/types';
   import {
@@ -20,25 +21,45 @@
     formatPhotoTagSourceLabel,
   } from '$lib/types/classroomCatalog';
   import { isAvailablePhotoState, isPrunedPhotoState } from '$lib/utils/classroomStorageDisplay';
+  import {
+    buildOrderedPendingFaces,
+    filterRosterStudents,
+    findAdjacentPendingPhotoId,
+    planBatchAcceptPhotoFaces,
+    resolveNextFocusedFaceId,
+  } from '$lib/utils/faceTaggingShortcuts';
   import { focusTrap } from '$lib/utils/focusTrap';
 
   interface Props {
     photo: ClassroomPhoto;
     detail: PhotoActivityDetail;
     photosList: ClassroomPhoto[];
+    initialFaceId?: string | null;
     onSelectPhoto: (photoId: string) => void;
     onClose: () => void;
   }
 
-  let { photo, detail, photosList, onSelectPhoto, onClose }: Props = $props();
+  let {
+    photo,
+    detail,
+    photosList,
+    initialFaceId = null,
+    onSelectPhoto,
+    onClose,
+  }: Props = $props();
 
   const classroom = useClassroomStore();
   const photosStore = classroom.photos;
 
+  let dialogEl = $state<HTMLDivElement | null>(null);
   let moveDestination = $state<string>('__unassigned__');
   let confirmingDelete = $state(false);
-  let activeReviewFaceId = $state<string | null>(null);
+  let activeFaceId = $state<string | null>(null);
+  let lastFocusedFaceIndex = $state(0);
+  let lastPhotoId = $state<string | null>(null);
   let lightboxNotListedFaceId = $state<string | null>(null);
+  let lightboxNotListedQuery = $state('');
+  let notListedInputEl = $state<HTMLInputElement | null>(null);
 
   const photoIndex = $derived(photosList.findIndex((p) => p.id === photo.id));
   const prevPhoto = $derived(photoIndex > 0 ? photosList[photoIndex - 1] : null);
@@ -86,6 +107,25 @@
   const photoReviews = $derived(
     isAvailable ? (photosStore.reviewByPhotoId.get(photo.id) ?? []) : []
   );
+  const pendingFaces = $derived(buildOrderedPendingFaces(photoSuggestions, photoReviews));
+  const focusedFaceIndex = $derived(
+    activeFaceId ? pendingFaces.findIndex((item) => item.faceId === activeFaceId) : -1
+  );
+  const focusedFace = $derived(
+    focusedFaceIndex >= 0 ? pendingFaces[focusedFaceIndex] : (pendingFaces[0] ?? null)
+  );
+  const batchAcceptPlan = $derived(
+    planBatchAcceptPhotoFaces(photoSuggestions, photoReviews, taggedStudentIds)
+  );
+  const batchAcceptCount = $derived(
+    batchAcceptPlan.suggestionsToAccept.length + batchAcceptPlan.reviewsToAccept.length
+  );
+  const prevPendingPhotoId = $derived(
+    findAdjacentPendingPhotoId(photosList, photoIndex, -1, photosStore.pendingFacePhotoIds)
+  );
+  const nextPendingPhotoId = $derived(
+    findAdjacentPendingPhotoId(photosList, photoIndex, 1, photosStore.pendingFacePhotoIds)
+  );
   const faceBoundTags = $derived(photoTags.filter((t) => t.faceBox !== null));
   const tagByStudentId = $derived.by(() => {
     const map = new Map<string, (typeof photoTags)[number]>();
@@ -99,21 +139,95 @@
     photosStore.activities.filter((a) => a.activity.id !== detail.activity.id)
   );
 
-  $effect(() => {
-    // Reset local delete confirmation and review focus when changing photo
-    void photo.id;
-    confirmingDelete = false;
-    activeReviewFaceId = null;
+  function getNotListedStudentsForReview(review: (typeof photoReviews)[number]) {
+    const candidateIds = new Set(review.candidates.map((c) => c.studentId));
+    const eligible = detail.roster
+      .map((entry) => classroom.studentById.get(entry.studentId))
+      .filter(
+        (stu): stu is NonNullable<typeof stu> =>
+          stu !== undefined && !taggedStudentIds.has(stu.id) && !candidateIds.has(stu.id)
+      );
+    return filterRosterStudents(eligible, lightboxNotListedQuery);
+  }
+
+  function focusFace(faceId: string) {
+    const idx = pendingFaces.findIndex((item) => item.faceId === faceId);
+    if (idx >= 0) {
+      activeFaceId = faceId;
+      lastFocusedFaceIndex = idx;
+    }
+  }
+
+  function closeNotListedPicker(restoreDialogFocus = false) {
     lightboxNotListedFaceId = null;
+    lightboxNotListedQuery = '';
+    if (restoreDialogFocus) {
+      dialogEl?.focus();
+    }
+  }
+
+  $effect(() => {
+    // Reset local state when navigating to a different photo
+    const currentId = photo.id;
+    const requestedFaceId = initialFaceId;
+    if (currentId !== lastPhotoId) {
+      lastPhotoId = currentId;
+      confirmingDelete = false;
+      lightboxNotListedFaceId = null;
+      lightboxNotListedQuery = '';
+      lastFocusedFaceIndex = 0;
+      activeFaceId = requestedFaceId;
+    }
   });
 
-  function handleWindowKeydown(event: KeyboardEvent) {
-    if (event.defaultPrevented || classroom.semesterReports.pendingFourthPhoto) {
+  $effect(() => {
+    // Reconcile active face focus when pendingFaces updates (auto-focus first or auto-advance)
+    const nextId = resolveNextFocusedFaceId(pendingFaces, activeFaceId, lastFocusedFaceIndex);
+    if (nextId !== activeFaceId) {
+      activeFaceId = nextId;
+    }
+    if (nextId) {
+      const nextIdx = pendingFaces.findIndex((item) => item.faceId === nextId);
+      if (nextIdx >= 0) {
+        lastFocusedFaceIndex = nextIdx;
+      }
+    } else {
+      lastFocusedFaceIndex = 0;
+    }
+    if (
+      lightboxNotListedFaceId &&
+      !pendingFaces.some((item) => item.kind === 'review' && item.faceId === lightboxNotListedFaceId)
+    ) {
+      lightboxNotListedFaceId = null;
+      lightboxNotListedQuery = '';
+    }
+    if (
+      typeof document !== 'undefined' &&
+      dialogEl &&
+      (!document.activeElement || !dialogEl.contains(document.activeElement))
+    ) {
+      dialogEl.focus();
+    }
+  });
+
+  $effect(() => {
+    if (lightboxNotListedFaceId && notListedInputEl) {
+      notListedInputEl.focus();
+    }
+  });
+
+  function handleLightboxKeydown(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || classroom.semesterReports.pendingFourthPhoto) {
       return;
     }
+
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
+      if (lightboxNotListedFaceId !== null) {
+        closeNotListedPicker(true);
+        return;
+      }
       if (confirmingDelete) {
         confirmingDelete = false;
         return;
@@ -121,16 +235,166 @@
       onClose();
       return;
     }
-    const target = event.target as HTMLElement | null;
-    if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) {
+
+    const inTextInput = isTextInputElement(event.target);
+
+    // ⌘↵ (or Ctrl+Enter): Accept all remaining suggestions & #1 borderline candidates on this photo
+    if (
+      !inTextInput &&
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key === 'Enter'
+    ) {
+      if (!photosStore.isMutating && batchAcceptCount > 0) {
+        event.preventDefault();
+        event.stopPropagation();
+        void photosStore.acceptAllPhotoFaceSuggestions(photo.id);
+      }
       return;
     }
-    if (event.key === 'ArrowLeft' && prevPhoto) {
+
+    if (inTextInput) {
+      return;
+    }
+
+    const hasModifiers = event.metaKey || event.ctrlKey || event.altKey;
+    if (hasModifiers) {
+      return;
+    }
+
+    if (event.key === 'ArrowLeft') {
+      if (event.shiftKey) {
+        if (prevPendingPhotoId) {
+          event.preventDefault();
+          event.stopPropagation();
+          onSelectPhoto(prevPendingPhotoId);
+        }
+      } else if (prevPhoto) {
+        event.preventDefault();
+        event.stopPropagation();
+        onSelectPhoto(prevPhoto.id);
+      }
+      return;
+    }
+
+    if (event.key === 'ArrowRight') {
+      if (event.shiftKey) {
+        if (nextPendingPhotoId) {
+          event.preventDefault();
+          event.stopPropagation();
+          onSelectPhoto(nextPendingPhotoId);
+        }
+      } else if (nextPhoto) {
+        event.preventDefault();
+        event.stopPropagation();
+        onSelectPhoto(nextPhoto.id);
+      }
+      return;
+    }
+
+    if (pendingFaces.length === 0) {
+      return;
+    }
+
+    if (event.key === 'Tab') {
       event.preventDefault();
-      onSelectPhoto(prevPhoto.id);
-    } else if (event.key === 'ArrowRight' && nextPhoto) {
+      event.stopPropagation();
+      const baseIndex = focusedFaceIndex >= 0 ? focusedFaceIndex : 0;
+      const step = event.shiftKey ? -1 : 1;
+      const nextIndex = (baseIndex + step + pendingFaces.length) % pendingFaces.length;
+      activeFaceId = pendingFaces[nextIndex].faceId;
+      lastFocusedFaceIndex = nextIndex;
+      if (lightboxNotListedFaceId !== null) {
+        closeNotListedPicker(false);
+      }
+      dialogEl?.focus();
+      return;
+    }
+
+    if (photosStore.isMutating || !focusedFace || event.shiftKey) {
+      return;
+    }
+
+    const keyLower = event.key.toLowerCase();
+
+    if (event.key === '1' || event.key === '2' || event.key === '3') {
+      if (focusedFace.kind === 'suggestion') {
+        if (event.key === '1') {
+          event.preventDefault();
+          event.stopPropagation();
+          void photosStore.acceptFaceChip(focusedFace.suggestion);
+        }
+      } else {
+        const candidate = focusedFace.review.candidates[Number(event.key) - 1];
+        if (candidate) {
+          event.preventDefault();
+          event.stopPropagation();
+          void photosStore.acceptReviewCandidate(focusedFace.review, candidate.studentId);
+        }
+      }
+      return;
+    }
+
+    if (event.key === 'Enter' && focusedFace.kind === 'suggestion') {
       event.preventDefault();
-      onSelectPhoto(nextPhoto.id);
+      event.stopPropagation();
+      void photosStore.acceptFaceChip(focusedFace.suggestion);
+      return;
+    }
+
+    if (keyLower === 'x' || event.key === 'Backspace') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (focusedFace.kind === 'suggestion') {
+        void photosStore.rejectFaceSuggestion(
+          focusedFace.suggestion.photoId,
+          focusedFace.suggestion.studentId,
+          focusedFace.suggestion.faceBox
+        );
+      } else {
+        void photosStore.dismissReviewFace(focusedFace.review);
+      }
+      return;
+    }
+
+    if (keyLower === 'n' && focusedFace.kind === 'review') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (lightboxNotListedFaceId === focusedFace.faceId) {
+        closeNotListedPicker(true);
+      } else {
+        lightboxNotListedFaceId = focusedFace.faceId;
+        lightboxNotListedQuery = '';
+      }
+    }
+  }
+
+  function handleWindowKeydown(event: KeyboardEvent) {
+    if (dialogEl && event.target instanceof Node && dialogEl.contains(event.target)) {
+      return;
+    }
+    handleLightboxKeydown(event);
+  }
+
+  function handleNotListedInputKeydown(
+    event: KeyboardEvent,
+    review: (typeof photoReviews)[number]
+  ) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeNotListedPicker(true);
+      return;
+    }
+    if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      const topMatch = getNotListedStudentsForReview(review)[0];
+      if (topMatch && !photosStore.isMutating) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeNotListedPicker(true);
+        void photosStore.acceptNotListedReview(review, topMatch.id);
+      }
     }
   }
 
@@ -145,19 +409,21 @@
   }
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
+<svelte:window onkeydowncapture={handleWindowKeydown} />
 
 <div
   class="lv-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-xs"
 >
   <div
+    bind:this={dialogEl}
     use:focusTrap={{ trap: true }}
+    onkeydown={handleLightboxKeydown}
     role="dialog"
     aria-modal="true"
     aria-labelledby="photo-lightbox-title"
     data-testid="classroom-photo-lightbox"
     tabindex="-1"
-    class="lv-modal-enter flex h-[86vh] w-full max-w-5xl overflow-hidden rounded-2xl border border-slate-700/40 bg-white shadow-2xl"
+    class="lv-modal-enter flex h-[86vh] w-full max-w-5xl overflow-hidden rounded-2xl border border-slate-700/40 bg-white shadow-2xl focus:outline-none"
   >
     <!-- Image stage -->
     <div class="relative flex min-w-0 flex-1 items-center justify-center bg-slate-950 p-4">
@@ -217,11 +483,17 @@
 
           {#each photoSuggestions as suggestion (suggestion.faceId)}
             {@const stu = classroom.studentById.get(suggestion.studentId)}
+            {@const isFocused = focusedFace?.faceId === suggestion.faceId}
             {#if stu}
               <div
                 data-testid="lightbox-face-box-suggestion-{stu.id}"
+                data-focused={isFocused ? 'true' : 'false'}
                 style={faceBoxOverlayStyle(suggestion.faceBox)}
-                class="absolute rounded-md border-2 border-dashed border-teal-300 bg-teal-400/10"
+                onclick={() => focusFace(suggestion.faceId)}
+                role="presentation"
+                class="absolute rounded-md border-2 border-dashed transition {isFocused
+                  ? 'border-teal-200 bg-teal-400/20 ring-2 ring-teal-300/80'
+                  : 'border-teal-300 bg-teal-400/10'}"
               >
                 <div
                   class="absolute -bottom-6 left-0 flex items-center overflow-hidden rounded-full bg-teal-600 text-[10px] font-semibold text-white shadow-md"
@@ -230,7 +502,10 @@
                     type="button"
                     data-testid="lightbox-box-accept-{stu.id}"
                     disabled={photosStore.isMutating}
-                    onclick={() => void photosStore.acceptFaceChip(suggestion)}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      void photosStore.acceptFaceChip(suggestion);
+                    }}
                     class="px-2 py-0.5 whitespace-nowrap hover:bg-teal-500 disabled:opacity-50"
                   >
                     {stu.shortName} ✓
@@ -240,12 +515,14 @@
                     data-testid="lightbox-box-reject-{stu.id}"
                     aria-label="Reject {stu.shortName} on photo"
                     disabled={photosStore.isMutating}
-                    onclick={() =>
+                    onclick={(e) => {
+                      e.stopPropagation();
                       void photosStore.rejectFaceSuggestion(
                         suggestion.photoId,
                         suggestion.studentId,
                         suggestion.faceBox
-                      )}
+                      );
+                    }}
                     class="border-l border-teal-400/50 px-1.5 py-0.5 hover:bg-rose-600 disabled:opacity-50"
                   >
                     ×
@@ -256,17 +533,16 @@
           {/each}
 
           {#each photoReviews as review (review.faceId)}
-            {@const isFocused = activeReviewFaceId === review.faceId}
+            {@const isFocused = focusedFace?.faceId === review.faceId}
             <button
               type="button"
               data-testid="lightbox-face-box-review-{review.faceId}"
+              data-focused={isFocused ? 'true' : 'false'}
               aria-label="Review detected face"
               style={faceBoxOverlayStyle(review.faceBox)}
-              onclick={() =>
-                (activeReviewFaceId =
-                  activeReviewFaceId === review.faceId ? null : review.faceId)}
+              onclick={() => focusFace(review.faceId)}
               class="absolute rounded-md border-2 border-dashed transition {isFocused
-                ? 'border-amber-300 bg-amber-400/20 ring-2 ring-amber-300/60'
+                ? 'border-amber-300 bg-amber-400/25 ring-2 ring-amber-300/80'
                 : 'border-amber-400 bg-amber-400/10 hover:bg-amber-400/20'}"
             >
               <span
@@ -320,114 +596,215 @@
 
       <div class="flex-1 space-y-5 overflow-y-auto p-4">
         <!-- On-device Face Suggestions & Review for this Photo -->
-        {#if photoSuggestions.length > 0 || photoReviews.length > 0}
+        {#if pendingFaces.length > 0}
           <div
             data-testid="lightbox-face-suggestions"
             class="space-y-2.5 rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-3"
           >
-            <div class="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
-              <ScanFace class="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-              <span>Face Suggestions</span>
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                <ScanFace class="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                <span>Face Suggestions</span>
+              </div>
+              {#if batchAcceptCount > 0}
+                <button
+                  type="button"
+                  data-testid="lightbox-accept-all-suggestions"
+                  disabled={photosStore.isMutating}
+                  onclick={() => void photosStore.acceptAllPhotoFaceSuggestions(photo.id)}
+                  class="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-emerald-800 shadow-2xs transition hover:bg-emerald-50 disabled:opacity-50"
+                >
+                  <span>Accept all</span>
+                  <kbd class="rounded bg-emerald-100/90 px-1 font-sans text-[9px] font-semibold text-emerald-900">⌘↵</kbd>
+                </button>
+              {/if}
             </div>
 
-            {#if photoSuggestions.length > 0}
-              <div class="flex flex-wrap gap-1.5">
-                {#each photoSuggestions as suggestion (suggestion.faceId)}
+            <div class="space-y-2">
+              {#each pendingFaces as faceItem, faceIdx (faceItem.faceId)}
+                {@const isFocused = focusedFace?.faceId === faceItem.faceId}
+                {#if faceItem.kind === 'suggestion'}
+                  {@const suggestion = faceItem.suggestion}
                   {@const stu = classroom.studentById.get(suggestion.studentId)}
                   {#if stu}
-                    <span
-                      class="inline-flex items-center overflow-hidden rounded-full border border-dashed border-emerald-400 bg-white text-xs font-semibold text-emerald-900"
+                    <div
+                      data-testid="lightbox-suggestion-item-{suggestion.faceId}"
+                      data-focused={isFocused ? 'true' : 'false'}
+                      onclick={() => focusFace(suggestion.faceId)}
+                      role="presentation"
+                      class="flex items-center justify-between gap-2 rounded-lg border bg-white p-2 transition {isFocused
+                        ? 'border-emerald-400 ring-2 ring-emerald-300/70'
+                        : 'border-emerald-200'}"
                     >
-                      <button
-                        type="button"
-                        disabled={photosStore.isMutating}
-                        onclick={() => void photosStore.acceptFaceChip(suggestion)}
-                        class="px-2.5 py-0.5 hover:bg-emerald-50 disabled:opacity-50"
+                      <span
+                        class="inline-flex items-center overflow-hidden rounded-full border border-dashed border-emerald-400 bg-emerald-50/60 text-xs font-semibold text-emerald-900"
                       >
-                        {stu.shortName} ✓
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="Reject {stu.shortName} suggestion"
-                        disabled={photosStore.isMutating}
-                        onclick={() =>
-                          void photosStore.rejectFaceSuggestion(
-                            suggestion.photoId,
-                            suggestion.studentId,
-                            suggestion.faceBox
-                          )}
-                        class="border-l border-emerald-200 px-1.5 py-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
-                      >
-                        ×
-                      </button>
-                    </span>
-                  {/if}
-                {/each}
-              </div>
-            {/if}
-
-            {#each photoReviews as review (review.faceId)}
-              {@const candidateIds = new Set(review.candidates.map((c) => c.studentId))}
-              <div
-                data-testid="lightbox-review-item-{review.faceId}"
-                class="space-y-1.5 rounded-lg border bg-white p-2 {activeReviewFaceId === review.faceId
-                  ? 'border-amber-400 ring-1 ring-amber-300'
-                  : 'border-amber-200'}"
-              >
-                <div class="text-[11px] font-semibold text-amber-950">Borderline face match</div>
-                <div class="flex flex-wrap gap-1">
-                  {#each review.candidates as cand (cand.studentId)}
-                    {@const stu = classroom.studentById.get(cand.studentId)}
-                    {#if stu}
-                      <button
-                        type="button"
-                        disabled={photosStore.isMutating}
-                        onclick={() => void photosStore.acceptReviewCandidate(review, stu.id)}
-                        class="rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50"
-                      >
-                        {stu.shortName} ({formatMatchConfidencePercent(cand.score)})
-                      </button>
-                    {/if}
-                  {/each}
-                  <button
-                    type="button"
-                    disabled={photosStore.isMutating}
-                    onclick={() =>
-                      (lightboxNotListedFaceId =
-                        lightboxNotListedFaceId === review.faceId ? null : review.faceId)}
-                    class="rounded-full border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    Not listed
-                  </button>
-                  <button
-                    type="button"
-                    disabled={photosStore.isMutating}
-                    onclick={() => void photosStore.dismissReviewFace(review)}
-                    class="rounded-full border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-500 hover:bg-rose-50 hover:text-rose-700"
-                  >
-                    Dismiss
-                  </button>
-                </div>
-
-                {#if lightboxNotListedFaceId === review.faceId}
-                  <div class="flex flex-wrap gap-1 border-t border-slate-100 pt-1.5">
-                    {#each detail.roster as entry (entry.studentId)}
-                      {@const stu = classroom.studentById.get(entry.studentId)}
-                      {#if stu && !taggedStudentIds.has(stu.id) && !candidateIds.has(stu.id)}
                         <button
                           type="button"
                           disabled={photosStore.isMutating}
-                          onclick={() => void photosStore.acceptNotListedReview(review, stu.id)}
-                          class="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-emerald-50 hover:text-emerald-900"
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            void photosStore.acceptFaceChip(suggestion);
+                          }}
+                          class="inline-flex items-center gap-1 px-2.5 py-0.5 hover:bg-emerald-100 disabled:opacity-50"
                         >
-                          {stu.shortName}
+                          {#if isFocused}
+                            <kbd class="rounded bg-emerald-200/80 px-1 font-sans text-[9px] font-bold text-emerald-950">1</kbd>
+                          {/if}
+                          <span>{stu.shortName} ✓</span>
                         </button>
-                      {/if}
-                    {/each}
+                        <button
+                          type="button"
+                          aria-label="Reject {stu.shortName} suggestion"
+                          disabled={photosStore.isMutating}
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            void photosStore.rejectFaceSuggestion(
+                              suggestion.photoId,
+                              suggestion.studentId,
+                              suggestion.faceBox
+                            );
+                          }}
+                          class="inline-flex items-center gap-0.5 border-l border-emerald-200 px-1.5 py-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+                        >
+                          <span>×</span>
+                          {#if isFocused}
+                            <kbd class="rounded bg-slate-100 px-1 font-sans text-[9px] font-semibold text-slate-500">X</kbd>
+                          {/if}
+                        </button>
+                      </span>
+                      <span class="text-[10px] font-medium text-slate-400 tabular-nums">
+                        {faceIdx + 1}/{pendingFaces.length}
+                      </span>
+                    </div>
+                  {/if}
+                {:else}
+                  {@const review = faceItem.review}
+                  {@const filteredNotListed = getNotListedStudentsForReview(review)}
+                  <div
+                    data-testid="lightbox-review-item-{review.faceId}"
+                    data-focused={isFocused ? 'true' : 'false'}
+                    onclick={() => focusFace(review.faceId)}
+                    role="presentation"
+                    class="space-y-1.5 rounded-lg border bg-white p-2 transition {isFocused
+                      ? 'border-amber-400 ring-2 ring-amber-300/80'
+                      : 'border-amber-200'}"
+                  >
+                    <div class="flex items-center justify-between gap-2 text-[11px] font-semibold text-amber-950">
+                      <span>Borderline face match</span>
+                      <span class="text-[10px] font-medium text-slate-400 tabular-nums">
+                        {faceIdx + 1}/{pendingFaces.length}
+                      </span>
+                    </div>
+                    <div class="flex flex-wrap gap-1">
+                      {#each review.candidates as cand, candIdx (cand.studentId)}
+                        {@const stu = classroom.studentById.get(cand.studentId)}
+                        {#if stu}
+                          <button
+                            type="button"
+                            disabled={photosStore.isMutating}
+                            onclick={(e) => {
+                              e.stopPropagation();
+                              void photosStore.acceptReviewCandidate(review, stu.id);
+                            }}
+                            class="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50"
+                          >
+                            {#if isFocused && candIdx < 3}
+                              <kbd class="rounded bg-emerald-200/80 px-1 font-sans text-[9px] font-bold text-emerald-950">{candIdx + 1}</kbd>
+                            {/if}
+                            <span>{stu.shortName} ({formatMatchConfidencePercent(cand.score)})</span>
+                          </button>
+                        {/if}
+                      {/each}
+                      <button
+                        type="button"
+                        data-testid="lightbox-not-listed-button-{review.faceId}"
+                        disabled={photosStore.isMutating}
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          focusFace(review.faceId);
+                          if (lightboxNotListedFaceId === review.faceId) {
+                            closeNotListedPicker(false);
+                          } else {
+                            lightboxNotListedFaceId = review.faceId;
+                            lightboxNotListedQuery = '';
+                          }
+                        }}
+                        class="inline-flex items-center gap-1 rounded-full border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        <span>Not listed</span>
+                        {#if isFocused}
+                          <kbd class="rounded bg-slate-100 px-1 font-sans text-[9px] font-semibold text-slate-500">N</kbd>
+                        {/if}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={photosStore.isMutating}
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          void photosStore.dismissReviewFace(review);
+                        }}
+                        class="inline-flex items-center gap-1 rounded-full border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-500 hover:bg-rose-50 hover:text-rose-700"
+                      >
+                        <span>Dismiss</span>
+                        {#if isFocused}
+                          <kbd class="rounded bg-slate-100 px-1 font-sans text-[9px] font-semibold text-slate-500">X</kbd>
+                        {/if}
+                      </button>
+                    </div>
+
+                    {#if lightboxNotListedFaceId === review.faceId}
+                      <div
+                        data-testid="lightbox-not-listed-picker-{review.faceId}"
+                        class="space-y-1.5 border-t border-slate-100 pt-1.5"
+                      >
+                        <input
+                          bind:this={notListedInputEl}
+                          bind:value={lightboxNotListedQuery}
+                          type="text"
+                          data-testid="lightbox-not-listed-search-{review.faceId}"
+                          placeholder="Filter students… (↵ to tag)"
+                          onkeydown={(e) => handleNotListedInputKeydown(e, review)}
+                          class="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] text-slate-800 placeholder:text-slate-400 focus:border-emerald-400 focus:bg-white focus:outline-none"
+                        />
+                        <div class="flex flex-wrap gap-1">
+                          {#if filteredNotListed.length === 0}
+                            <span class="text-[10px] text-slate-400">No matching students.</span>
+                          {:else}
+                            {#each filteredNotListed as stu, idx (stu.id)}
+                              <button
+                                type="button"
+                                data-testid="lightbox-not-listed-student-{stu.id}"
+                                disabled={photosStore.isMutating}
+                                onclick={(e) => {
+                                  e.stopPropagation();
+                                  closeNotListedPicker(true);
+                                  void photosStore.acceptNotListedReview(review, stu.id);
+                                }}
+                                class="rounded-full border px-2 py-0.5 text-[10px] font-medium transition {idx === 0 && lightboxNotListedQuery.trim().length > 0
+                                  ? 'border-emerald-400 bg-emerald-50 text-emerald-900'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-emerald-50 hover:text-emerald-900'}"
+                              >
+                                {stu.shortName}
+                              </button>
+                            {/each}
+                          {/if}
+                        </div>
+                      </div>
+                    {/if}
                   </div>
                 {/if}
-              </div>
-            {/each}
+              {/each}
+            </div>
+
+            {#if pendingFaces.length > 1}
+              <p class="text-[10px] text-slate-500">
+                <kbd class="rounded bg-white px-1 py-0.5 font-sans font-semibold text-slate-600 shadow-2xs">Tab</kbd>
+                next face ·
+                <kbd class="rounded bg-white px-1 py-0.5 font-sans font-semibold text-slate-600 shadow-2xs">⇧→</kbd>
+                next pending photo
+              </p>
+            {/if}
           </div>
         {/if}
 

@@ -286,9 +286,22 @@ public actor CoreMLFaceEngine {
             )
         }
 
-        let planeSize = inputSize * inputSize
-        let ptr = inputArray.dataPointer.bindMemory(to: Float.self, capacity: 3 * planeSize)
-        ptr.initialize(repeating: 0.0, count: 3 * planeSize)
+        let sC = inputArray.strides[1].intValue
+        let sH = inputArray.strides[2].intValue
+        let sW = inputArray.strides[3].intValue
+        let ptr = inputArray.dataPointer.bindMemory(
+            to: Float.self,
+            capacity: max(inputArray.strides[0].intValue, 3 * sC)
+        )
+        for c in 0..<3 {
+            let cBase = c * sC
+            for y in 0..<inputSize {
+                let rowBase = cBase + y * sH
+                for x in 0..<inputSize {
+                    ptr[rowBase + x * sW] = 0.0
+                }
+            }
+        }
 
         let srcW = image.decodedWidth
         let srcH = image.decodedHeight
@@ -301,7 +314,7 @@ public actor CoreMLFaceEngine {
             let y0 = Int(floor(sy))
             let y1 = min(y0 + 1, srcH - 1)
             let fy = sy - Float(y0)
-            let rowOffset = dy * inputSize
+            let rowOffset = dy * sH
 
             for dx in 0..<scaledW {
                 let sx = min(max((Float(dx) + 0.5) * invScaleX - 0.5, 0.0), Float(srcW - 1))
@@ -326,11 +339,11 @@ public actor CoreMLFaceEngine {
                 let b = w00 * Float(srcRGB[i00 + 2]) + w10 * Float(srcRGB[i10 + 2])
                     + w01 * Float(srcRGB[i01 + 2]) + w11 * Float(srcRGB[i11 + 2])
 
-                let dstPos = rowOffset + dx
+                let dstPos = rowOffset + dx * sW
                 // YuNet expects BGR channel order in [0, 255].
                 ptr[dstPos] = b
-                ptr[planeSize + dstPos] = g
-                ptr[2 * planeSize + dstPos] = r
+                ptr[sC + dstPos] = g
+                ptr[2 * sC + dstPos] = r
             }
         }
 
@@ -360,10 +373,10 @@ public actor CoreMLFaceEngine {
                 )
             }
 
-            let cls = readFloats(clsArr)
-            let obj = readFloats(objArr)
-            let bbox = readFloats(bboxArr)
-            let kps = readFloats(kpsArr)
+            let cls = Self.readFloats(clsArr)
+            let obj = Self.readFloats(objArr)
+            let bbox = Self.readFloats(bboxArr)
+            let kps = Self.readFloats(kpsArr)
 
             let cols = inputSize / stride
             let rows = inputSize / stride
@@ -458,13 +471,24 @@ public actor CoreMLFaceEngine {
             )
         }
 
-        let ptr = inputArray.dataPointer.bindMemory(to: Float.self, capacity: 3 * planeSize)
+        let sC = inputArray.strides[1].intValue
+        let sH = inputArray.strides[2].intValue
+        let sW = inputArray.strides[3].intValue
+        let ptr = inputArray.dataPointer.bindMemory(
+            to: Float.self,
+            capacity: max(inputArray.strides[0].intValue, 3 * sC)
+        )
         // SFace expects RGB float32 [0, 255] (its first graph nodes apply (x - 127.5) / 128.0).
-        for i in 0..<planeSize {
-            let src = i * 3
-            ptr[i] = Float(alignedRGB[src])
-            ptr[planeSize + i] = Float(alignedRGB[src + 1])
-            ptr[2 * planeSize + i] = Float(alignedRGB[src + 2])
+        for y in 0..<side {
+            let yOff = y * sH
+            let srcRow = y * side
+            for x in 0..<side {
+                let dst = yOff + x * sW
+                let src = (srcRow + x) * 3
+                ptr[dst] = Float(alignedRGB[src])
+                ptr[sC + dst] = Float(alignedRGB[src + 1])
+                ptr[2 * sC + dst] = Float(alignedRGB[src + 2])
+            }
         }
 
         let outputProvider: MLFeatureProvider
@@ -483,7 +507,7 @@ public actor CoreMLFaceEngine {
             throw FaceCoreMLError.inferenceFailed("SFace output missing 'embedding' tensor.")
         }
 
-        let raw = readFloats(embArray)
+        let raw = Self.readFloats(embArray)
         guard raw.count == FaceModelConstants.embeddingDim,
               let normalized = FaceGeometry.l2Normalize(raw)
         else {
@@ -494,19 +518,90 @@ public actor CoreMLFaceEngine {
         return normalized
     }
 
-    private func readFloats(_ array: MLMultiArray) -> [Float] {
+    /// Unpacks an `MLMultiArray` into a contiguous row-major `[Float]` buffer while respecting
+    /// `array.strides` (CoreML IOSurface-backed outputs such as YuNet `kps_*` pad inner dimensions
+    /// to 64-byte alignment, e.g. `shape=[1, N, 10]` with `strides=[N*16, 16, 1]`).
+    internal static func readFloats(_ array: MLMultiArray) -> [Float] {
         let count = array.count
+        guard count > 0 else { return [] }
+
+        let shape = array.shape.map(\.intValue)
+        let strides = array.strides.map(\.intValue)
+        guard shape.count == strides.count, !shape.isEmpty else {
+            return (0..<count).map { array[$0].floatValue }
+        }
+
+        // Fast path when memory is tightly packed in row-major order.
+        var isContiguous = true
+        var expectedStride = 1
+        for d in stride(from: shape.count - 1, through: 0, by: -1) {
+            if shape[d] > 1 && strides[d] != expectedStride {
+                isContiguous = false
+                break
+            }
+            expectedStride *= shape[d]
+        }
+
         var out = [Float](repeating: 0.0, count: count)
+        if isContiguous {
+            switch array.dataType {
+            case .float32:
+                let ptr = array.dataPointer.bindMemory(to: Float.self, capacity: count)
+                for i in 0..<count { out[i] = ptr[i] }
+            case .float16:
+                let ptr = array.dataPointer.bindMemory(to: Float16.self, capacity: count)
+                for i in 0..<count { out[i] = Float(ptr[i]) }
+            case .double:
+                let ptr = array.dataPointer.bindMemory(to: Double.self, capacity: count)
+                for i in 0..<count { out[i] = Float(ptr[i]) }
+            default:
+                for i in 0..<count { out[i] = array[i].floatValue }
+            }
+            return out
+        }
+
+        // Stride-aware N-D unpacking for padded buffers.
+        let rank = shape.count
+        let innerLen = shape[rank - 1]
+        let innerStride = strides[rank - 1]
+        let outerCount = count / innerLen
+        var maxOffset = 0
+        for d in 0..<rank {
+            maxOffset += max(shape[d] - 1, 0) * strides[d]
+        }
+        let bufferCapacity = maxOffset + 1
+
+        var coords = [Int](repeating: 0, count: max(rank - 1, 0))
+        func unpack(_ readElement: (Int) -> Float) {
+            for outer in 0..<outerCount {
+                var baseOffset = 0
+                for d in 0..<coords.count {
+                    baseOffset += coords[d] * strides[d]
+                }
+                let outBase = outer * innerLen
+                for i in 0..<innerLen {
+                    out[outBase + i] = readElement(baseOffset + i * innerStride)
+                }
+                for d in stride(from: coords.count - 1, through: 0, by: -1) {
+                    coords[d] += 1
+                    if coords[d] < shape[d] {
+                        break
+                    }
+                    coords[d] = 0
+                }
+            }
+        }
+
         switch array.dataType {
         case .float32:
-            let ptr = array.dataPointer.bindMemory(to: Float.self, capacity: count)
-            for i in 0..<count { out[i] = ptr[i] }
+            let ptr = array.dataPointer.bindMemory(to: Float.self, capacity: bufferCapacity)
+            unpack { ptr[$0] }
         case .float16:
-            let ptr = array.dataPointer.bindMemory(to: Float16.self, capacity: count)
-            for i in 0..<count { out[i] = Float(ptr[i]) }
+            let ptr = array.dataPointer.bindMemory(to: Float16.self, capacity: bufferCapacity)
+            unpack { Float(ptr[$0]) }
         case .double:
-            let ptr = array.dataPointer.bindMemory(to: Double.self, capacity: count)
-            for i in 0..<count { out[i] = Float(ptr[i]) }
+            let ptr = array.dataPointer.bindMemory(to: Double.self, capacity: bufferCapacity)
+            unpack { Float(ptr[$0]) }
         default:
             for i in 0..<count { out[i] = array[i].floatValue }
         }
