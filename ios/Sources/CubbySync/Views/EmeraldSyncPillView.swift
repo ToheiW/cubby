@@ -36,9 +36,9 @@ public enum CubbySyncTheme: Sendable {
 /// Persistent top-bar icon-only **Sync** trigger (`ADR-0015`, `ADR-0016`, Ticket 08).
 ///
 /// Sits natively inside the system toolbar pill alongside Settings without a nested capsule or
-/// status text: lights up **Emerald** with a subtle live dot or compact pending count badge when
-/// the paired MacBook is nearby, shows a spinner or determinate ring while syncing, and preserves
-/// full phase/progress announcements for VoiceOver.
+/// numeric count badge: shows a sync-arrows icon when local changes need to be synced, a
+/// checkmark icon when up to date, a spinner or determinate ring while syncing, and preserves
+/// full phase/status announcements for VoiceOver.
 public struct EmeraldSyncPillView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     public let store: SyncStore
@@ -58,15 +58,13 @@ public struct EmeraldSyncPillView: View {
     public var body: some View {
         Button(action: handleTap) {
             statusIcon
-                .overlay(alignment: .topTrailing) {
-                    statusBadgeOverlay
-                }
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: store.state)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: store.isPairedMacNearby)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: hasPendingChanges)
         .accessibilityLabel(accessibilityLabelText)
         .accessibilityHint(accessibilityHintText)
     }
@@ -102,11 +100,7 @@ public struct EmeraldSyncPillView: View {
                 .font(.body)
                 .foregroundStyle(.orange)
         case .idle, .browsing:
-            if store.lastCompletion != nil {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.body)
-                    .foregroundStyle(CubbySyncTheme.emerald)
-            } else if store.oversizedInboxBanner != nil {
+            if store.oversizedInboxBanner != nil {
                 Image(systemName: "externaldrive.badge.exclamationmark")
                     .font(.body)
                     .foregroundStyle(.orange)
@@ -114,45 +108,24 @@ public struct EmeraldSyncPillView: View {
                 Image(systemName: "qrcode")
                     .font(.body)
                     .foregroundStyle(.secondary)
-            } else if store.isPairedMacNearby {
+            } else if hasPendingChanges {
                 Image(systemName: "arrow.triangle.2.circlepath")
-                    .font(.body.weight(.medium))
+                    .font(store.isPairedMacNearby ? .body.weight(.medium) : .body)
+                    .foregroundStyle(store.isPairedMacNearby ? CubbySyncTheme.emerald : .primary)
+            } else if store.lastCompletion != nil {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.body)
                     .foregroundStyle(CubbySyncTheme.emerald)
             } else {
-                Image(systemName: "arrow.triangle.2.circlepath")
+                Image(systemName: "checkmark.circle")
                     .font(.body)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(store.isPairedMacNearby ? CubbySyncTheme.emerald : .secondary)
             }
         }
     }
 
-    @ViewBuilder
-    private var statusBadgeOverlay: some View {
-        if shouldShowPendingBadge {
-            let countText = store.pendingUnsyncedEditCount > 99
-                ? "99+"
-                : "\(store.pendingUnsyncedEditCount)"
-            Text(countText)
-                .font(.system(size: 10, weight: .bold))
-                .monospacedDigit()
-                .foregroundStyle(store.isPairedMacNearby ? Color.white : Color.primary)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(
-                            store.isPairedMacNearby
-                                ? CubbySyncTheme.emerald
-                                : Color.secondary.opacity(0.28)
-                        )
-                )
-                .offset(x: 8, y: -6)
-        } else if shouldShowNearbyDot {
-            Circle()
-                .fill(CubbySyncTheme.emerald)
-                .frame(width: 7, height: 7)
-                .offset(x: 4, y: -3)
-        }
+    private var hasPendingChanges: Bool {
+        store.isPaired && store.pendingUnsyncedEditCount > 0
     }
 
     private var statusDescription: String {
@@ -174,27 +147,11 @@ public struct EmeraldSyncPillView: View {
             if !store.isPaired {
                 return "Pair Mac"
             }
-            if let completion = store.lastCompletion {
-                return completion.summaryText
+            if hasPendingChanges {
+                return "Changes to sync"
             }
-            return "Sync"
+            return "Up to date"
         }
-    }
-
-    private var shouldShowPendingBadge: Bool {
-        store.isPaired && !store.state.isActiveTransfer && store.pendingUnsyncedEditCount > 0
-    }
-
-    private var shouldShowNearbyDot: Bool {
-        store.isPaired
-            && store.isPairedMacNearby
-            && !store.state.isActiveTransfer
-            && store.lastCompletion == nil
-            && store.oversizedInboxBanner == nil
-            && {
-                if case .failed = store.state { return false }
-                return true
-            }()
     }
 
     private var accessibilityLabelText: String {
@@ -202,7 +159,7 @@ public struct EmeraldSyncPillView: View {
             return "Pair with MacBook Cubby"
         }
         if store.isPairedMacNearby {
-            return "MacBook nearby. \(statusDescription). \(store.pendingUnsyncedEditCount) pending edits."
+            return "MacBook nearby. \(statusDescription)."
         }
         return "Sync status: \(statusDescription)."
     }

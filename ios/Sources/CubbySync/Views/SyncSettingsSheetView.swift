@@ -97,7 +97,11 @@ public struct SyncSettingsSheetView<AdditionalSections: View>: View {
                     }
                     Spacer()
                     if store.pendingUnsyncedEditCount > 0 {
-                        Text("\(store.pendingUnsyncedEditCount) pending")
+                        Text("Changes to sync")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Up to date")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
                     }
@@ -265,14 +269,14 @@ public struct SyncSettingsSheetView<AdditionalSections: View>: View {
 
     private var unpairDialogTitle: String {
         if case .awaitingConfirmation(let count) = store.unpairState, count > 0 {
-            return "Discard \(count) Unsynced Edit\(count == 1 ? "" : "s")?"
+            return "Discard Unsynced Changes?"
         }
         return "Unpair & Switch Vault?"
     }
 
     private var unpairDialogMessage: String {
         if case .awaitingConfirmation(let count) = store.unpairState, count > 0 {
-            return "You have \(count) local edit\(count == 1 ? "" : "s") that have not synced to your MacBook yet. Resetting local Vault storage will permanently discard them on this iPhone."
+            return "You have local changes that have not synced to your MacBook yet. Resetting local Vault storage will permanently discard them on this iPhone."
         }
         return "This removes paired MacBook credentials and resets local iPhone Vault storage."
     }

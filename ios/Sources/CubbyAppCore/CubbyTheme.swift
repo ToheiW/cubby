@@ -121,6 +121,29 @@ public enum CubbyTheme {
     /// Primary app accent alias (now Mist Steel; kept so existing view references stay uniform).
     public static var emerald: Color { accent }
 
+    /// Adaptive Muted Plum accent (`#6F5B7B` light / `#B19CC2` dark) used when previewing a
+    /// non-today day in the **Timetable** so Today stays unmistakably Mist Steel.
+    public static var previewAccent: Color {
+        adaptiveColor(
+            light: (0.435, 0.357, 0.482),
+            dark: (0.694, 0.612, 0.761)
+        )
+    }
+
+    /// Deeper Muted Plum emphasis tint (`#584664` light / `#C4B2D3` dark) for high-contrast
+    /// non-today nav titles, buttons, and weekday section headers.
+    public static var previewAccentEmphasis: Color {
+        adaptiveColor(
+            light: (0.345, 0.275, 0.392),
+            dark: (0.769, 0.698, 0.827)
+        )
+    }
+
+    /// Subtle Muted Plum wash applied to the pinned **Timetable** header when previewing another day.
+    public static var previewHeaderTint: Color {
+        previewAccent.opacity(0.08)
+    }
+
     /// Literal emerald swatch used only for user-selected `"emerald"` / `"green"` / `"mint"` themes & events.
     private static let literalEmerald = Color(red: 0.063, green: 0.725, blue: 0.506)
 
@@ -387,6 +410,25 @@ public nonisolated enum CubbyISODate: Sendable {
         case 7: "Sun"
         default: ""
         }
+    }
+
+    public static func shortWeekdayLetter(for weekday: UInt8) -> String {
+        switch weekday {
+        case 1: "M"
+        case 2: "T"
+        case 3: "W"
+        case 4: "T"
+        case 5: "F"
+        case 6: "S"
+        case 7: "S"
+        default: ""
+        }
+    }
+
+    public static func shortWeekdayLabel(from isoDate: String) -> String {
+        guard let parsed = parse(isoDate) else { return "" }
+        let weekday = isoWeekday(year: parsed.year, month: parsed.month, day: parsed.day)
+        return shortWeekdayLabel(for: UInt8(weekday))
     }
 
     /// Returns 1 = Monday ... 7 = Sunday for the given Gregorian year/month/day.

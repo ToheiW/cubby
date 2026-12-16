@@ -47,4 +47,36 @@ struct TeachingDayTests {
         #expect(TeachingDay(slots: rows, minute: 570).current.isEmpty)
         #expect(TeachingDay(slots: rows, minute: 580).current.map(\.id) == ["b"])
     }
+
+    @Test func dayOrientationFormattingAndWeekdayLetters() {
+        #expect(
+            TimetableDayOrientation.compactPreviewTitle(
+                isoDate: "2026-12-18",
+                fallbackDayName: "Friday"
+            ) == "Fri · Dec 18"
+        )
+        #expect(
+            TimetableDayOrientation.compactPreviewTitle(
+                isoDate: "invalid",
+                fallbackDayName: "Monday"
+            ) == "Monday · invalid"
+        )
+        #expect(
+            TimetableDayOrientation.sectionTitle("Slots", dayName: "Friday", isViewingToday: true)
+                == "Slots"
+        )
+        #expect(
+            TimetableDayOrientation.sectionTitle("Slots", dayName: "Friday", isViewingToday: false)
+                == "Friday Slots"
+        )
+        #expect(
+            TimetableDayOrientation.sectionTitle(
+                "Calendar Events",
+                dayName: "Thursday",
+                isViewingToday: false
+            ) == "Thursday Calendar Events"
+        )
+        #expect((1 ... 5).map { CubbyISODate.shortWeekdayLetter(for: UInt8($0)) } == ["M", "T", "W", "T", "F"])
+        #expect(CubbyISODate.shortWeekdayLabel(from: "2026-12-16") == "Wed")
+    }
 }

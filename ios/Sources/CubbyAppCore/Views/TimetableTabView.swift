@@ -16,6 +16,19 @@ public struct TimetableTabView: View {
     @Bindable public var store: TimetableStore
     public let environment: CubbyAppEnvironment
     public let showsNavigationTitle: Bool
+    @State private var isStripCollapsed = false
+
+    private var isPreviewingOtherDay: Bool {
+        !store.isViewingToday
+    }
+
+    private var dayAccent: Color {
+        isPreviewingOtherDay ? CubbyTheme.previewAccent : CubbyTheme.accent
+    }
+
+    private var dayAccentEmphasis: Color {
+        isPreviewingOtherDay ? CubbyTheme.previewAccentEmphasis : CubbyTheme.accentEmphasis
+    }
 
     public init(
         store: TimetableStore,
@@ -28,54 +41,87 @@ public struct TimetableTabView: View {
     }
 
     public var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
-                if let banner = environment.syncStore?.oversizedInboxBanner {
-                    OversizedInboxWarningBannerView(banner: banner) {
-                        environment.syncStore?.dismissOversizedInboxBanner()
-                    }
-                }
-
-                if let today = store.todayView {
-                    dayHeaderRow(today: today)
-                    weekdayReadinessStrip(days: today.weekReadinessStrip, activeDate: today.date)
-
-                    if let dayOffReason = store.dayOffBannerReason {
-                        dayOffBanner(today: today, reason: dayOffReason)
-                    } else if store.shouldShowWeekendPreviewPrompt {
-                        weekendPreviewBanner(today: today)
-                    }
-
-                    TimelineView(.everyMinute) { context in
-                        schedule(today, at: context.date)
-                            .onChange(of: CubbyISODate.todayISO(now: context.date), initial: true) { _, date in
-                                if store.selectedDateISO == nil, today.date != date, !store.isLoading {
-                                    Task { await store.refresh() }
-                                }
-                            }
-                    }
-                } else if store.isLoading {
-                    ProgressView("Loading Timetable…")
-                        .frame(maxWidth: .infinity, minHeight: 220)
-                } else if let errorMessage = store.errorMessage {
-                    ContentUnavailableView(
-                        "Timetable Unavailable",
-                        systemImage: "exclamationmark.triangle",
-                        description: Text(errorMessage)
-                    )
-                }
+        VStack(spacing: 0) {
+            if let today = store.todayView {
+                pinnedWeekdayHeader(today: today)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    if let banner = environment.syncStore?.oversizedInboxBanner {
+                        OversizedInboxWarningBannerView(banner: banner) {
+                            environment.syncStore?.dismissOversizedInboxBanner()
+                        }
+                    }
+
+                    if let today = store.todayView {
+                        if showsNavigationTitle {
+                            dayHeaderRow(today: today)
+                        }
+
+                        if let dayOffReason = store.dayOffBannerReason {
+                            dayOffBanner(today: today, reason: dayOffReason)
+                        } else if store.shouldShowWeekendPreviewPrompt {
+                            weekendPreviewBanner(today: today)
+                        }
+
+                        TimelineView(.everyMinute) { context in
+                            schedule(today, at: context.date)
+                                .onChange(of: CubbyISODate.todayISO(now: context.date), initial: true) { _, date in
+                                    if store.selectedDateISO == nil, today.date != date, !store.isLoading {
+                                        Task { await store.refresh() }
+                                    }
+                                }
+                        }
+                    } else if store.isLoading {
+                        ProgressView("Loading Timetable…")
+                            .frame(maxWidth: .infinity, minHeight: 220)
+                    } else if let errorMessage = store.errorMessage {
+                        ContentUnavailableView(
+                            "Timetable Unavailable",
+                            systemImage: "exclamationmark.triangle",
+                            description: Text(errorMessage)
+                        )
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+            .modifier(TimetableScrollCollapseModifier(isCollapsed: $isStripCollapsed, reduceMotion: reduceMotion))
+            .refreshable {
+                await store.refresh()
+            }
         }
         .background(CubbyTheme.groupedBackground)
         .modifier(OptionalNavigationTitleModifier(title: showsNavigationTitle ? "Timetable" : nil))
-        .refreshable {
-            await store.refresh()
-        }
         .task {
             if store.todayView == nil {
                 await store.load()
+            }
+        }
+    }
+
+    // MARK: - Pinned Collapsible Weekday Strip
+
+    private func pinnedWeekdayHeader(today: TodayView) -> some View {
+        VStack(spacing: 0) {
+            weekdayReadinessStrip(
+                days: today.weekReadinessStrip,
+                activeDate: today.date,
+                compact: isStripCollapsed
+            )
+            .padding(.horizontal, 16)
+            .padding(.top, isStripCollapsed ? 2 : 4)
+            .padding(.bottom, isStripCollapsed ? 8 : 10)
+
+            Divider()
+        }
+        .background {
+            ZStack {
+                CubbyTheme.groupedBackground
+                if isPreviewingOtherDay {
+                    CubbyTheme.previewHeaderTint
+                }
             }
         }
     }
@@ -128,39 +174,65 @@ public struct TimetableTabView: View {
 
     private func weekdayReadinessStrip(
         days: [MobileDayReadiness],
-        activeDate: String
+        activeDate: String,
+        compact: Bool
     ) -> some View {
         let stripDays = days.filter { (1 ... 5).contains($0.weekday) }
-        return HStack(spacing: 8) {
+        let todayISO = store.effectiveTodayISO
+        return HStack(spacing: compact ? 6 : 8) {
             ForEach(stripDays, id: \.date) { day in
                 let isSelected = day.date == activeDate
+                let isActualToday = day.date == todayISO
                 Button {
                     CubbyTheme.triggerSelectionHaptic()
                     Task { await store.selectDate(day.date) }
                 } label: {
-                    VStack(spacing: 4) {
-                        Text(CubbyISODate.shortWeekdayLabel(for: day.weekday))
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(isSelected ? Color.white : .secondary)
+                    Group {
+                        if compact {
+                            HStack(spacing: 4) {
+                                Text(CubbyISODate.shortWeekdayLetter(for: day.weekday))
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(isSelected ? Color.white.opacity(0.88) : .secondary)
+                                Text(CubbyISODate.shortDayNumber(from: day.date))
+                                    .font(.caption.weight(.semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(isSelected ? Color.white : .primary)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 34)
+                        } else {
+                            VStack(spacing: 4) {
+                                Text(CubbyISODate.shortWeekdayLabel(for: day.weekday))
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(isSelected ? Color.white : .secondary)
 
-                        Text(CubbyISODate.shortDayNumber(from: day.date))
-                            .font(.subheadline.weight(.semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(isSelected ? Color.white : .primary)
+                                Text(CubbyISODate.shortDayNumber(from: day.date))
+                                    .font(.subheadline.weight(.semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(isSelected ? Color.white : .primary)
 
-                        readinessDot(for: day, isSelected: isSelected)
+                                readinessDot(for: day, isSelected: isSelected)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 58)
+                            .padding(.vertical, 4)
+                        }
                     }
-                    .frame(maxWidth: .infinity, minHeight: 58)
-                    .padding(.vertical, 4)
                     .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(isSelected ? CubbyTheme.emerald : CubbyTheme.secondaryGroupedBackground)
+                        RoundedRectangle(cornerRadius: compact ? 10 : 12, style: .continuous)
+                            .fill(isSelected ? dayAccent : CubbyTheme.secondaryGroupedBackground)
                     )
+                    .overlay {
+                        if !isSelected && isActualToday {
+                            RoundedRectangle(cornerRadius: compact ? 10 : 12, style: .continuous)
+                                .strokeBorder(CubbyTheme.accent, lineWidth: 1.5)
+                        }
+                    }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(readinessAccessibilityLabel(for: day))
+                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
             }
         }
+        .accessibilityIdentifier("cubby.timetable.weekdayStrip")
     }
 
     @ViewBuilder
@@ -271,11 +343,16 @@ public struct TimetableTabView: View {
 
     // MARK: - Today's Calendar Events
 
-    private func todayEventsSection(events: [MobileCalendarEvent]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Calendar Events")
+    private func todayEventsSection(events: [MobileCalendarEvent], today: TodayView) -> some View {
+        let title = TimetableDayOrientation.sectionTitle(
+            "Calendar Events",
+            dayName: today.dayName,
+            isViewingToday: store.isViewingToday
+        )
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(title)
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(isPreviewingOtherDay ? dayAccentEmphasis : .secondary)
                 .textCase(.uppercase)
 
             VStack(spacing: 0) {
@@ -351,10 +428,10 @@ public struct TimetableTabView: View {
                 }
             }
             if !today.calendarEvents.isEmpty {
-                todayEventsSection(events: today.calendarEvents)
+                todayEventsSection(events: today.calendarEvents, today: today)
             }
             if !today.morningProps.isEmpty {
-                morningPropsSection(props: today.morningProps, expanded: store.morningPropsExpanded)
+                morningPropsSection(props: today.morningProps, expanded: store.morningPropsExpanded, today: today)
             }
             if live {
                 compactSlots("Later today", slots: day.later, today: today)
@@ -442,8 +519,13 @@ public struct TimetableTabView: View {
         }
     }
 
-    private func morningPropsSection(props: [MobileMorningProp], expanded: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+    private func morningPropsSection(props: [MobileMorningProp], expanded: Bool, today: TodayView) -> some View {
+        let heading = TimetableDayOrientation.sectionTitle(
+            "Morning Props",
+            dayName: today.dayName,
+            isViewingToday: store.isViewingToday
+        )
+        return VStack(alignment: .leading, spacing: 0) {
             Button {
                 if reduceMotion {
                     store.morningPropsExpanded = !expanded
@@ -456,17 +538,17 @@ public struct TimetableTabView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "shippingbox")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(CubbyTheme.emerald)
-                    Text("Morning Props")
+                        .foregroundStyle(dayAccent)
+                    Text(heading)
                         .font(.headline)
                         .foregroundStyle(.primary)
                     Text("\(props.count)")
                         .font(.caption.weight(.semibold))
                         .monospacedDigit()
-                        .foregroundStyle(CubbyTheme.emerald)
+                        .foregroundStyle(dayAccent)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2)
-                        .background(CubbyTheme.emerald.opacity(0.14), in: Capsule())
+                        .background(dayAccent.opacity(0.14), in: Capsule())
 
                     Spacer()
 
@@ -479,7 +561,7 @@ public struct TimetableTabView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Morning Props, \(props.count) items")
+            .accessibilityLabel("\(heading), \(props.count) items")
 
             if expanded {
                 Divider()
@@ -488,7 +570,7 @@ public struct TimetableTabView: View {
                         HStack(alignment: .top, spacing: 10) {
                             Image(systemName: "circle")
                                 .font(.caption)
-                                .foregroundStyle(CubbyTheme.emerald)
+                                .foregroundStyle(dayAccent)
                                 .padding(.top, 3)
                                 .accessibilityHidden(true)
 
@@ -524,11 +606,26 @@ public struct TimetableTabView: View {
     // MARK: - Chronological Slots
 
     private func slotsSection(today: TodayView) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Slots")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .textCase(.uppercase)
+        let heading = TimetableDayOrientation.sectionTitle(
+            "Slots",
+            dayName: today.dayName,
+            isViewingToday: store.isViewingToday
+        )
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(heading)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(isPreviewingOtherDay ? dayAccentEmphasis : .secondary)
+                    .textCase(.uppercase)
+
+                if isPreviewingOtherDay {
+                    Spacer()
+                    Text(CubbyISODate.readableDateLabel(from: today.date))
+                        .font(.caption.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(dayAccentEmphasis)
+                }
+            }
 
             if today.slots.isEmpty {
                 ContentUnavailableView(
@@ -560,7 +657,7 @@ public struct TimetableTabView: View {
                 Text(slot.displayTime)
                     .font(.subheadline.weight(.semibold))
                     .monospacedDigit()
-                    .foregroundStyle(CubbyTheme.emerald)
+                    .foregroundStyle(dayAccent)
 
                 if let label = slot.effectiveLabel, !label.isEmpty {
                     Text(label)
@@ -621,7 +718,7 @@ public struct TimetableTabView: View {
                     HStack(spacing: 10) {
                         Image(systemName: iconName(for: item))
                             .font(.body.weight(.semibold))
-                            .foregroundStyle(CubbyTheme.emerald)
+                            .foregroundStyle(dayAccent)
                             .frame(width: 24)
 
                         VStack(alignment: .leading, spacing: 2) {
@@ -834,6 +931,37 @@ public struct TimetableTabView: View {
             return start
         default:
             return nil
+        }
+    }
+}
+
+private struct TimetableScrollCollapseModifier: ViewModifier {
+    @Binding var isCollapsed: Bool
+    let reduceMotion: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, macOS 15.0, *) {
+            content.onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentOffset.y + geometry.contentInsets.top
+            } action: { _, offsetY in
+                let nextCollapsed: Bool
+                if isCollapsed {
+                    nextCollapsed = offsetY > 16
+                } else {
+                    nextCollapsed = offsetY > 44
+                }
+                guard nextCollapsed != isCollapsed else { return }
+                if reduceMotion {
+                    isCollapsed = nextCollapsed
+                } else {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        isCollapsed = nextCollapsed
+                    }
+                }
+            }
+        } else {
+            content
         }
     }
 }
