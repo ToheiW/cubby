@@ -114,6 +114,14 @@ public enum CubbyTheme {
         )
     }
 
+    /// High-contrast foreground on `CubbyTheme.accent` fills (`#FFFFFF` light / `#0F1C24` dark, >= 5:1 in both modes).
+    public static var onAccent: Color {
+        adaptiveColor(
+            light: (1.0, 1.0, 1.0),
+            dark: (0.059, 0.110, 0.141)
+        )
+    }
+
     /// Deep slate card surface (`#2B4657`) and icy mist foreground (`#B8D4E6`) for the active live-slot card.
     public static let accentDeepCard = Color(red: 0.169, green: 0.275, blue: 0.341)
     public static let accentSoftHighlight = Color(red: 0.722, green: 0.831, blue: 0.902)
@@ -328,6 +336,13 @@ public enum CubbyTheme {
         #endif
     }
 
+    public static func triggerErrorHaptic() {
+        #if canImport(UIKit)
+        let generator = UINotificationFeedbackGenerator()
+        generator.notificationOccurred(.error)
+        #endif
+    }
+
     private static func parseHexColor(_ raw: String) -> Color? {
         var hex = raw
         if hex.hasPrefix("#") {
@@ -505,16 +520,17 @@ public nonisolated enum CubbyISODate: Sendable {
         }
     }
 
-    public static func weekdayRangeLabel(weekStartISO: String) -> String {
-        let fridayISO = shiftDays(weekStartISO, by: 4)
-        guard let start = parse(weekStartISO), let end = parse(fridayISO) else {
+    public static func weekdayRangeLabel(weekStartISO: String, lastWeekday: UInt8 = 5) -> String {
+        let clampedOffset = max(0, min(6, Int(lastWeekday) - 1))
+        let endISO = shiftDays(weekStartISO, by: clampedOffset)
+        guard let start = parse(weekStartISO), let end = parse(endISO) else {
             return weekStartISO
         }
         let startReadable = readableDateLabel(from: weekStartISO)
         if start.month == end.month {
             return "\(startReadable) – \(end.day)"
         }
-        return "\(startReadable) – \(readableDateLabel(from: fridayISO))"
+        return "\(startReadable) – \(readableDateLabel(from: endISO))"
     }
 
     public static func formatByteCount(_ bytes: Int64) -> String {

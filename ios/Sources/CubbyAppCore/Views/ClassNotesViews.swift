@@ -1,41 +1,86 @@
 import CubbyClient
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// `Class → Notes` workspace:
 /// 1. Top horizontal **Coverage Radar** strip (under-target students first; tap prefills `@Name `)
-/// 2. Compact amber **Unsorted Notes** banner (when > 0) opening the queue sheet
-/// 3. Fast one-handed Rust-backed quick-capture composer with above-keyboard `@Student`/`#domain`
-///    chips, inline disambiguation pills, `Quote`/`Milestone`/`Star` toggles, and 1-tap `Unsorted`
-/// 4. Day-grouped **Daily Log** feed supporting tap-to-edit and confirmed delete.
+/// 2. Compact high-contrast **Unsorted Notes** banner (when > 0) opening the queue sheet
+/// 3. Fast one-handed Rust-backed quick-capture composer with labeled 44pt controls,
+///    above-keyboard `@Student`/`#domain` autocomplete, actionable disambiguation & recovery,
+///    and clear Unsorted mode / submission confirmation
+/// 4. Day-grouped **Daily Log** feed with wrapping pills, timestamps, quick context actions,
+///    tap-to-edit, and confirmed delete.
 struct ClassNotesViewContent: View {
     @Bindable var store: ClassStore
     @FocusState private var isComposerFocused: Bool
     @State private var isUnsortedSheetPresented = false
     @State private var editingObservation: MobileObservation?
+    @State private var observationPendingDelete: MobileObservation?
     @State private var captureErrorMessage: String?
+    @State private var captureConfirmationMessage: String?
+    @State private var confirmationDismissTask: Task<Void, Never>?
+    @State private var isRadarInfoPresented = false
+    @State private var isComposerVisible = true
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                if !store.coverageRadar.isEmpty {
-                    coverageRadarStrip
+        ScrollViewReader { scrollProxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    if !store.coverageRadar.isEmpty {
+                        coverageRadarStrip
+                    }
+
+                    if store.unsortedBadgeCount > 0 {
+                        unsortedBanner
+                    }
+
+                    quickCaptureComposerCard
+                        .id("cubby.class.composerAnchor")
+                        .onAppear { isComposerVisible = true }
+                        .onDisappear { isComposerVisible = false }
+
+                    if let confirmation = captureConfirmationMessage {
+                        captureConfirmationBanner(message: confirmation)
+                    }
+
+                    dailyLogSection
                 }
-
-                if store.unsortedBadgeCount > 0 {
-                    unsortedBanner
-                }
-
-                quickCaptureComposerCard
-
-                dailyLogSection
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-        }
-        .scrollDismissesKeyboard(.interactively)
-        .background(CubbyTheme.groupedBackground)
-        .refreshable {
-            await store.refresh()
+            .scrollDismissesKeyboard(.interactively)
+            .background(CubbyTheme.groupedBackground)
+            .refreshable {
+                await store.refresh()
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if !isComposerVisible && !isComposerFocused {
+                    Button {
+                        CubbyTheme.triggerLightImpactHaptic()
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
+                            scrollProxy.scrollTo("cubby.class.composerAnchor", anchor: .top)
+                        }
+                        isComposerFocused = true
+                    } label: {
+                        Label("Log Observation", systemImage: "square.and.pencil")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .tint(CubbyTheme.emerald)
+                    .shadow(color: Color.black.opacity(0.14), radius: 8, x: 0, y: 4)
+                    .padding(.trailing, 16)
+                    .padding(.bottom, 16)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    .accessibilityIdentifier("cubby.class.floatingLogButton")
+                }
+            }
         }
         .onAppear {
             if store.consumePendingComposerFocus() {
@@ -47,14 +92,35 @@ struct ClassNotesViewContent: View {
                 isComposerFocused = true
             }
         }
+        .onDisappear {
+            confirmationDismissTask?.cancel()
+            confirmationDismissTask = nil
+        }
         .sheet(isPresented: $isUnsortedSheetPresented) {
             UnsortedNotesQueueSheet(store: store)
         }
         .sheet(item: $editingObservation) { obs in
             ObservationEditSheet(store: store, observation: obs)
         }
+        .confirmationDialog(
+            "Delete this Observation?",
+            isPresented: Binding(
+                get: { observationPendingDelete != nil },
+                set: { if !$0 { observationPendingDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Delete Observation", role: .destructive) {
+                if let target = observationPendingDelete {
+                    observationPendingDelete = nil
+                    Task { await deleteObservationFromFeed(target) }
+                }
+            }
+        } message: {
+            Text("This removes the Observation from your Daily Log and Coverage Radar.")
+        }
         .alert(
-            "Couldn’t Save Note",
+            store.isUnsortedMode ? "Couldn’t Save Unsorted Note" : "Couldn’t Save Observation",
             isPresented: Binding(
                 get: { captureErrorMessage != nil },
                 set: { if !$0 { captureErrorMessage = nil } }
@@ -77,12 +143,34 @@ struct ClassNotesViewContent: View {
 
     private var coverageRadarStrip: some View {
         let underTargetCount = store.coverageRadar.filter(\.belowTarget).count
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
                 Text("Coverage Radar")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .textCase(.uppercase)
+
+                Button {
+                    isRadarInfoPresented = true
+                } label: {
+                    Image(systemName: "info.circle")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 32, minHeight: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("About Coverage Radar")
+                .popover(isPresented: $isRadarInfoPresented) {
+                    Text(
+                        "Counts Observations since each Student’s last Monthly Report (or the last 30 days). Tap a Student to prefill @Name."
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(.primary)
+                    .padding(14)
+                    .frame(maxWidth: 280)
+                    .presentationCompactAdaptation(.popover)
+                }
 
                 Spacer()
 
@@ -91,8 +179,8 @@ struct ClassNotesViewContent: View {
                         ? "\(underTargetCount) under target"
                         : "All on target"
                 )
-                .font(.caption.weight(.medium))
-                .foregroundStyle(underTargetCount > 0 ? Color.orange : CubbyTheme.emerald)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(underTargetCount > 0 ? CubbyTheme.warning : CubbyTheme.accentEmphasis)
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -102,12 +190,12 @@ struct ClassNotesViewContent: View {
                             CubbyTheme.triggerSelectionHaptic()
                             Task { await store.prefillForStudent(item.mentionLabel) }
                         } label: {
-                            HStack(spacing: 7) {
+                            HStack(spacing: 8) {
                                 StudentAvatarView(
                                     name: item.shortName,
                                     colorToken: item.avatarColor,
                                     localImagePath: item.avatarLocalPath,
-                                    size: 24
+                                    size: 26
                                 )
 
                                 Text(item.shortName)
@@ -118,22 +206,13 @@ struct ClassNotesViewContent: View {
                                 Text("\(item.observationCount)/\(item.target)")
                                     .font(.caption.weight(.semibold))
                                     .monospacedDigit()
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(
-                                        Capsule()
-                                            .fill(
-                                                item.belowTarget
-                                                    ? Color.orange.opacity(0.18)
-                                                    : CubbyTheme.emerald.opacity(0.16)
-                                            )
-                                    )
                                     .foregroundStyle(
-                                        item.belowTarget ? Color.orange : CubbyTheme.emerald
+                                        item.belowTarget ? CubbyTheme.warning : CubbyTheme.accentEmphasis
                                     )
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
+                            .padding(.leading, 8)
+                            .padding(.trailing, 12)
+                            .frame(minHeight: 44)
                             .background(
                                 Capsule()
                                     .fill(CubbyTheme.secondaryGroupedBackground)
@@ -142,7 +221,7 @@ struct ClassNotesViewContent: View {
                                 Capsule()
                                     .strokeBorder(
                                         item.belowTarget
-                                            ? Color.orange.opacity(0.35)
+                                            ? CubbyTheme.warning.opacity(0.4)
                                             : CubbyTheme.separator.opacity(0.6),
                                         lineWidth: 1
                                     )
@@ -152,6 +231,7 @@ struct ClassNotesViewContent: View {
                         .accessibilityLabel(
                             "\(item.shortName), \(item.observationCount) of \(item.target) observations"
                         )
+                        .accessibilityHint("Prefills this student in the composer")
                         .accessibilityIdentifier("cubby.class.radarChip.\(item.studentId)")
                     }
                 }
@@ -161,7 +241,7 @@ struct ClassNotesViewContent: View {
         .accessibilityIdentifier("cubby.class.coverageRadar")
     }
 
-    // MARK: - 2. Compact Amber Unsorted Notes Banner
+    // MARK: - 2. Compact High-Contrast Unsorted Notes Banner
 
     private var unsortedBanner: some View {
         let count = store.unsortedBadgeCount
@@ -172,7 +252,7 @@ struct ClassNotesViewContent: View {
             HStack(spacing: 10) {
                 Image(systemName: "tray.full.fill")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(CubbyTheme.warning)
 
                 Text(count == 1 ? "1 Unsorted Note waiting" : "\(count) Unsorted Notes waiting")
                     .font(.subheadline.weight(.semibold))
@@ -182,21 +262,21 @@ struct ClassNotesViewContent: View {
 
                 Text("Review")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(CubbyTheme.warning)
 
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.orange.opacity(0.8))
+                    .foregroundStyle(CubbyTheme.warning)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 11)
+            .frame(minHeight: 44)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.orange.opacity(0.13))
+                    .fill(CubbyTheme.warningTint)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
+                    .strokeBorder(CubbyTheme.warning.opacity(0.35), lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
@@ -207,10 +287,33 @@ struct ClassNotesViewContent: View {
 
     private var quickCaptureComposerCard: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if store.isUnsortedMode {
+                HStack(spacing: 8) {
+                    Label("Unsorted Mode · saves to queue", systemImage: "tray.and.arrow.down.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(CubbyTheme.warning)
+                    Spacer()
+                    Button("Exit") {
+                        CubbyTheme.triggerSelectionHaptic()
+                        store.isUnsortedMode = false
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(CubbyTheme.warning)
+                    .frame(minWidth: 44, minHeight: 32)
+                    .contentShape(Rectangle())
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(CubbyTheme.warningTint)
+                )
+            }
+
             TextField(
                 store.isUnsortedMode
-                    ? "Dictate or jot a raw unsorted note…"
-                    : "Log an observation… (@Student #domain)",
+                    ? "Dictate or jot a raw Unsorted Note…"
+                    : "Log an Observation… (@Student #domain)",
                 text: Binding(
                     get: { store.draftText },
                     set: { newText in
@@ -244,49 +347,49 @@ struct ClassNotesViewContent: View {
                 parsedAttributionPreview(parse: parse)
             }
 
-            inlineQuickInsertChipStrip
-
             Divider()
 
-            HStack(spacing: 6) {
-                if !store.isUnsortedMode {
-                    composerTogglePill(
-                        title: "Quote",
-                        systemImage: "quote.opening",
-                        isActive: store.isQuote,
-                        tint: .indigo
-                    ) {
-                        store.isQuote.toggle()
-                    }
-                    composerTogglePill(
-                        title: "Milestone",
-                        systemImage: "flag.fill",
-                        isActive: store.isMilestone,
-                        tint: CubbyTheme.emerald
-                    ) {
-                        store.isMilestone.toggle()
-                    }
-                    composerTogglePill(
-                        title: "Star",
-                        systemImage: "star.fill",
-                        isActive: store.isStarred,
-                        tint: .orange
-                    ) {
-                        store.isStarred.toggle()
+            HStack(alignment: .center, spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        if !store.isUnsortedMode {
+                            composerTogglePill(
+                                title: "Quote",
+                                systemImage: "quote.opening",
+                                isActive: store.isQuote,
+                                tint: .indigo
+                            ) {
+                                store.isQuote.toggle()
+                            }
+                            composerTogglePill(
+                                title: "Milestone",
+                                systemImage: "flag.fill",
+                                isActive: store.isMilestone,
+                                tint: CubbyTheme.accentEmphasis
+                            ) {
+                                store.isMilestone.toggle()
+                            }
+                            composerTogglePill(
+                                title: "Star",
+                                systemImage: "star.fill",
+                                isActive: store.isStarred,
+                                tint: CubbyTheme.warning
+                            ) {
+                                store.isStarred.toggle()
+                            }
+                        }
+
+                        composerTogglePill(
+                            title: "Unsorted",
+                            systemImage: "tray.and.arrow.down.fill",
+                            isActive: store.isUnsortedMode,
+                            tint: CubbyTheme.warning
+                        ) {
+                            store.isUnsortedMode.toggle()
+                        }
+                        .accessibilityIdentifier("cubby.class.unsortedToggle")
                     }
                 }
-
-                composerTogglePill(
-                    title: "Unsorted",
-                    systemImage: "tray.and.arrow.down.fill",
-                    isActive: store.isUnsortedMode,
-                    tint: .orange
-                ) {
-                    store.isUnsortedMode.toggle()
-                }
-                .accessibilityIdentifier("cubby.class.unsortedToggle")
-
-                Spacer(minLength: 4)
 
                 Button {
                     Task { await submitCapture() }
@@ -300,11 +403,11 @@ struct ClassNotesViewContent: View {
                                 .font(.subheadline.weight(.semibold))
                         }
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(store.isUnsortedMode ? .orange : CubbyTheme.emerald)
+                .tint(store.isUnsortedMode ? CubbyTheme.warning : CubbyTheme.emerald)
                 .disabled(!store.canSubmitCapture)
                 .accessibilityIdentifier("cubby.class.submitCaptureButton")
             }
@@ -317,19 +420,39 @@ struct ClassNotesViewContent: View {
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(
-                    store.isUnsortedMode ? Color.orange.opacity(0.45) : CubbyTheme.separator.opacity(0.5),
+                    store.isUnsortedMode ? CubbyTheme.warning.opacity(0.45) : CubbyTheme.separator.opacity(0.5),
                     lineWidth: 1
                 )
         )
     }
 
+    private func captureConfirmationBanner(message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(CubbyTheme.accentEmphasis)
+            Text(message)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.primary)
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(CubbyTheme.emerald.opacity(0.12))
+        )
+        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+        .accessibilityIdentifier("cubby.class.captureConfirmation")
+    }
+
     private func disambiguationBanner(mentions: [MobileAmbiguousMention]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(mentions.enumerated()), id: \.offset) { _, mention in
-                VStack(alignment: .leading, spacing: 5) {
-                    Label("Which student is \(mention.rawToken)?", systemImage: "questionmark.circle.fill")
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("Which Student is \(mention.rawToken)?", systemImage: "questionmark.circle.fill")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(CubbyTheme.warning)
 
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
@@ -342,9 +465,9 @@ struct ClassNotesViewContent: View {
                                 } label: {
                                     Text(candidate.fullName)
                                         .font(.caption.weight(.semibold))
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(Capsule().fill(Color.orange.opacity(0.18)))
+                                        .padding(.horizontal, 12)
+                                        .frame(minHeight: 36)
+                                        .background(Capsule().fill(CubbyTheme.warningTint))
                                         .foregroundStyle(.primary)
                                 }
                                 .buttonStyle(.plain)
@@ -359,31 +482,76 @@ struct ClassNotesViewContent: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.orange.opacity(0.10))
+                .fill(CubbyTheme.warningTint)
         )
     }
 
     private func unmatchedMentionBanner(mentions: [MobileUnmatchedMention]) -> some View {
         let tokens = mentions.map(\.rawToken).joined(separator: ", ")
-        return HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.caption)
-                .foregroundStyle(.orange)
-            Text("Unknown mention \(tokens)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Button("Use Unsorted") {
-                store.isUnsortedMode = true
+        let firstToken = mentions.first?.rawToken
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(CubbyTheme.warning)
+                Text("Unknown mention \(tokens)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
             }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.orange)
+
+            NotesFlowLayout(horizontalSpacing: 8, verticalSpacing: 6) {
+                if let firstToken, !store.students.isEmpty {
+                    Menu {
+                        ForEach(store.students, id: \.id) { student in
+                            Button(student.fullName) {
+                                CubbyTheme.triggerSelectionHaptic()
+                                Task { await store.replaceUnmatchedMention(firstToken, with: student) }
+                            }
+                        }
+                    } label: {
+                        Label("Pick Student", systemImage: "person.crop.circle.badge.checkmark")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 32)
+                            .background(Capsule().fill(CubbyTheme.secondaryGroupedBackground))
+                            .foregroundStyle(CubbyTheme.accentEmphasis)
+                    }
+                }
+
+                if let firstToken {
+                    Button {
+                        CubbyTheme.triggerSelectionHaptic()
+                        Task { await store.stripTriggerFromToken(firstToken) }
+                    } label: {
+                        Text("Keep as Text")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 32)
+                            .background(Capsule().fill(CubbyTheme.secondaryGroupedBackground))
+                            .foregroundStyle(.primary)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    CubbyTheme.triggerSelectionHaptic()
+                    store.isUnsortedMode = true
+                } label: {
+                    Text("Use Unsorted")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 32)
+                        .background(Capsule().fill(CubbyTheme.secondaryGroupedBackground))
+                        .foregroundStyle(CubbyTheme.warning)
+                }
+                .buttonStyle(.plain)
+            }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.orange.opacity(0.08))
+                .fill(CubbyTheme.warningTint)
         )
     }
 
@@ -394,46 +562,60 @@ struct ClassNotesViewContent: View {
         let uniqueDomains = parse.domainNames.filter { seenDomains.insert($0.lowercased()).inserted }
         let unmatchedLower = Set(parse.unmatchedDomainNames.map { $0.lowercased() })
 
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(uniqueMentions, id: \.studentId) { match in
-                    Text("@\(match.readableName)")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(CubbyTheme.emerald.opacity(0.15)))
-                        .foregroundStyle(CubbyTheme.accentEmphasis)
-                }
-                ForEach(uniqueDomains, id: \.self) { domainName in
-                    let isUnmatched = unmatchedLower.contains(domainName.lowercased())
-                    if isUnmatched {
+        return NotesFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+            ForEach(uniqueMentions, id: \.studentId) { match in
+                Text("@\(match.readableName)")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(CubbyTheme.emerald.opacity(0.15)))
+                    .foregroundStyle(CubbyTheme.accentEmphasis)
+            }
+            ForEach(uniqueDomains, id: \.self) { domainName in
+                let isUnmatched = unmatchedLower.contains(domainName.lowercased())
+                if isUnmatched {
+                    Menu {
+                        if !store.domains.isEmpty {
+                            Menu("Replace with Learning Domain") {
+                                ForEach(store.domains, id: \.id) { domain in
+                                    Button("#\(domain.name)") {
+                                        CubbyTheme.triggerSelectionHaptic()
+                                        Task {
+                                            await store.removeUnmatchedDomainTag(domainName)
+                                            await store.insertDomainChip(domain)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Button("Remove #\(domainName)", role: .destructive) {
+                            CubbyTheme.triggerSelectionHaptic()
+                            Task { await store.removeUnmatchedDomainTag(domainName) }
+                        }
+                    } label: {
                         Label("#\(domainName) (not in domains)", systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption2.weight(.semibold))
+                            .font(.caption.weight(.semibold))
                             .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(Color.orange.opacity(0.16)))
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(CubbyTheme.warningTint))
                             .overlay(
                                 Capsule()
-                                    .strokeBorder(Color.orange.opacity(0.45), lineWidth: 1)
+                                    .strokeBorder(CubbyTheme.warning.opacity(0.45), lineWidth: 1)
                             )
-                            .foregroundStyle(.orange)
-                            .accessibilityLabel("Unmatched Learning Domain \(domainName), will not be saved")
-                            .accessibilityIdentifier("cubby.class.unmatchedDomain.\(domainName)")
-                    } else {
-                        Text("#\(domainName)")
-                            .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(Color.secondary.opacity(0.14)))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(CubbyTheme.warning)
                     }
+                    .accessibilityLabel("Unmatched Learning Domain \(domainName), tap to fix or remove")
+                    .accessibilityIdentifier("cubby.class.unmatchedDomain.\(domainName)")
+                } else {
+                    Text("#\(domainName)")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                        .foregroundStyle(.secondary)
                 }
             }
         }
-    }
-
-    private var inlineQuickInsertChipStrip: some View {
-        quickInsertChipsScrollView
     }
 
     private var keyboardQuickInsertBar: some View {
@@ -458,8 +640,8 @@ struct ClassNotesViewContent: View {
                             let prefix = ac.trigger?.kind == .student ? "@" : "#"
                             Text("\(prefix)\(suggestion.label)")
                                 .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
                                 .background(
                                     Capsule()
                                         .fill(
@@ -473,7 +655,25 @@ struct ClassNotesViewContent: View {
                         .buttonStyle(.plain)
                     }
                 } else {
-                    // Quick-insert students (ordered under-target first via radar) + domains
+                    // Surface #Learning Domains first (not in Coverage Radar), then @Students.
+                    ForEach(store.domains, id: \.id) { domain in
+                        Button {
+                            CubbyTheme.triggerSelectionHaptic()
+                            Task { await store.insertDomainChip(domain) }
+                        } label: {
+                            Text("#\(domain.name)")
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(
+                                    Capsule()
+                                        .fill(CubbyTheme.color(for: domain.color).opacity(0.14))
+                                )
+                                .foregroundStyle(CubbyTheme.color(for: domain.color))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
                     let orderedStudents = orderedQuickInsertStudents
                     ForEach(orderedStudents, id: \.id) { student in
                         Button {
@@ -482,28 +682,10 @@ struct ClassNotesViewContent: View {
                         } label: {
                             Text("@\(student.shortName)")
                                 .font(.caption.weight(.medium))
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
                                 .background(Capsule().fill(CubbyTheme.emerald.opacity(0.12)))
                                 .foregroundStyle(CubbyTheme.accentEmphasis)
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    ForEach(store.domains, id: \.id) { domain in
-                        Button {
-                            CubbyTheme.triggerSelectionHaptic()
-                            Task { await store.insertDomainChip(domain) }
-                        } label: {
-                            Text("#\(domain.name)")
-                                .font(.caption.weight(.medium))
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(
-                                    Capsule()
-                                        .fill(CubbyTheme.color(for: domain.color).opacity(0.14))
-                                )
-                                .foregroundStyle(CubbyTheme.color(for: domain.color))
                         }
                         .buttonStyle(.plain)
                     }
@@ -530,15 +712,21 @@ struct ClassNotesViewContent: View {
             action()
         } label: {
             Label(title, systemImage: systemImage)
-                .labelStyle(.iconOnly)
                 .font(.caption.weight(.semibold))
-                .frame(minWidth: 32, minHeight: 30)
-                .padding(.horizontal, 4)
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 34)
                 .background(
                     Capsule()
-                        .fill(isActive ? tint.opacity(0.22) : Color.secondary.opacity(0.10))
+                        .fill(isActive ? tint.opacity(0.18) : Color.secondary.opacity(0.10))
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(isActive ? tint.opacity(0.45) : Color.clear, lineWidth: 1)
                 )
                 .foregroundStyle(isActive ? tint : .secondary)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
@@ -546,11 +734,67 @@ struct ClassNotesViewContent: View {
     }
 
     private func submitCapture() async {
+        let wasUnsorted = store.isUnsortedMode
         do {
-            _ = try await store.submitQuickCapture()
+            let outcome = try await store.submitQuickCapture()
             CubbyTheme.triggerSuccessHaptic()
+            let confirmationText: String
+            switch outcome {
+            case .createdObservation:
+                confirmationText = "Observation logged to Daily Log"
+            case .createdUnsortedNote:
+                confirmationText = "Saved to Unsorted Notes"
+            }
+            showConfirmation(confirmationText)
         } catch {
-            captureErrorMessage = error.localizedDescription
+            captureErrorMessage = friendlyClassNotesError(
+                error,
+                fallback: wasUnsorted
+                    ? "Couldn’t save this Unsorted Note. Please try again."
+                    : "Couldn’t save this Observation. Please try again."
+            )
+        }
+    }
+
+    private func showConfirmation(_ message: String) {
+        confirmationDismissTask?.cancel()
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+            captureConfirmationMessage = message
+        }
+        #if canImport(UIKit)
+        UIAccessibility.post(notification: .announcement, argument: message)
+        #endif
+        confirmationDismissTask = Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                captureConfirmationMessage = nil
+            }
+        }
+    }
+
+    private func toggleStarFromFeed(_ observation: MobileObservation) async {
+        do {
+            _ = try await store.toggleObservationStarred(observation)
+            CubbyTheme.triggerSelectionHaptic()
+        } catch {
+            captureErrorMessage = friendlyClassNotesError(
+                error,
+                fallback: "Couldn’t update this Observation. Please try again."
+            )
+        }
+    }
+
+    private func deleteObservationFromFeed(_ observation: MobileObservation) async {
+        do {
+            try await store.deleteObservation(id: observation.id)
+            CubbyTheme.triggerLightImpactHaptic()
+            showConfirmation("Observation deleted")
+        } catch {
+            captureErrorMessage = friendlyClassNotesError(
+                error,
+                fallback: "Couldn’t delete this Observation. Please try again."
+            )
         }
     }
 
@@ -564,12 +808,16 @@ struct ClassNotesViewContent: View {
                 Image(systemName: "note.text")
                     .font(.title2)
                     .foregroundStyle(.secondary)
-                Text("No observations yet")
+                Text("No Observations yet")
                     .font(.subheadline.weight(.semibold))
-                Text("Tap a student in the Coverage Radar or type @Student above to capture a moment.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
+                Text(
+                    store.students.isEmpty
+                        ? "Jot a Whole Class or Unsorted Note above, or add Students in Roster to enable Coverage Radar."
+                        : "Tap a Student in Coverage Radar or type @Student above to log an Observation."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 28)
@@ -583,9 +831,16 @@ struct ClassNotesViewContent: View {
                         .padding(.top, 4)
 
                     ForEach(section.observations, id: \.id) { obs in
-                        ObservationRowCard(observation: obs) {
-                            editingObservation = obs
-                        }
+                        ObservationRowCard(
+                            observation: obs,
+                            onTap: { editingObservation = obs },
+                            onToggleStar: {
+                                Task { await toggleStarFromFeed(obs) }
+                            },
+                            onDelete: {
+                                observationPendingDelete = obs
+                            }
+                        )
                     }
                 }
             }
@@ -598,40 +853,44 @@ struct ClassNotesViewContent: View {
 struct ObservationRowCard: View {
     let observation: MobileObservation
     let onTap: () -> Void
+    var onToggleStar: (() -> Void)? = nil
+    var onDelete: (() -> Void)? = nil
 
     var body: some View {
         Button(action: onTap) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    if observation.studentNames.isEmpty {
-                        Text("Whole Class")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(Color.secondary.opacity(0.14)))
-                            .foregroundStyle(.secondary)
-                    } else {
-                        let studentPairs: [(id: String, name: String)] =
-                            observation.studentIds.count == observation.studentNames.count
-                            ? Array(zip(observation.studentIds, observation.studentNames)).map {
-                                (id: $0.0, name: $0.1)
-                            }
-                            : observation.studentNames.enumerated().map {
-                                (id: "\($0.offset)-\($0.element)", name: $0.element)
-                            }
-                        ForEach(studentPairs, id: \.id) { student in
-                            Text(student.name)
+                HStack(alignment: .top, spacing: 8) {
+                    NotesFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+                        if observation.studentNames.isEmpty {
+                            Text("Whole Class")
                                 .font(.caption.weight(.semibold))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
-                                .background(Capsule().fill(CubbyTheme.emerald.opacity(0.14)))
-                                .foregroundStyle(CubbyTheme.accentEmphasis)
+                                .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            let studentPairs: [(id: String, name: String)] =
+                                observation.studentIds.count == observation.studentNames.count
+                                ? Array(zip(observation.studentIds, observation.studentNames)).map {
+                                    (id: $0.0, name: $0.1)
+                                }
+                                : observation.studentNames.enumerated().map {
+                                    (id: "\($0.offset)-\($0.element)", name: $0.element)
+                                }
+                            ForEach(studentPairs, id: \.id) { student in
+                                Text(student.name)
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Capsule().fill(CubbyTheme.emerald.opacity(0.14)))
+                                    .foregroundStyle(CubbyTheme.accentEmphasis)
+                            }
                         }
                     }
 
-                    Spacer()
+                    Spacer(minLength: 4)
 
-                    HStack(spacing: 5) {
+                    HStack(spacing: 6) {
                         if observation.isQuote {
                             Image(systemName: "quote.opening")
                                 .font(.caption2.weight(.semibold))
@@ -641,16 +900,23 @@ struct ObservationRowCard: View {
                         if observation.isMilestone {
                             Image(systemName: "flag.fill")
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(CubbyTheme.emerald)
+                                .foregroundStyle(CubbyTheme.accentEmphasis)
                                 .accessibilityLabel("Milestone")
                         }
                         if observation.starred {
                             Image(systemName: "star.fill")
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(CubbyTheme.warning)
                                 .accessibilityLabel("Starred")
                         }
+                        if let timeLabel = formatObservationTime(observation.observedAt) {
+                            Text(timeLabel)
+                                .font(.caption2)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                 }
 
                 Text(observation.rawText)
@@ -660,7 +926,7 @@ struct ObservationRowCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 if observation.contextText != nil || !observation.domains.isEmpty {
-                    HStack(spacing: 6) {
+                    NotesFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
                         ForEach(observation.domains, id: \.id) { domain in
                             Text("#\(domain.name)")
                                 .font(.caption2.weight(.semibold))
@@ -677,7 +943,6 @@ struct ObservationRowCard: View {
                             Text(context)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
                         }
                     }
                 }
@@ -689,6 +954,41 @@ struct ObservationRowCard: View {
             )
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            Button {
+                onTap()
+            } label: {
+                Label("Edit Observation", systemImage: "pencil")
+            }
+
+            if let onToggleStar {
+                Button {
+                    onToggleStar()
+                } label: {
+                    Label(
+                        observation.starred ? "Remove Star" : "Star Observation",
+                        systemImage: observation.starred ? "star.slash" : "star"
+                    )
+                }
+            }
+
+            #if canImport(UIKit)
+            Button {
+                UIPasteboard.general.string = observation.rawText
+            } label: {
+                Label("Copy Text", systemImage: "doc.on.doc")
+            }
+            #endif
+
+            if let onDelete {
+                Divider()
+                Button(role: .destructive) {
+                    onDelete()
+                } label: {
+                    Label("Delete Observation", systemImage: "trash")
+                }
+            }
+        }
         .accessibilityIdentifier("cubby.class.observation.\(observation.id)")
     }
 }
@@ -748,46 +1048,17 @@ struct ObservationEditSheet: View {
                 }
 
                 if !store.students.isEmpty {
-                    Section("Students") {
-                        ForEach(store.students, id: \.id) { student in
-                            Button {
-                                toggle(&selectedStudentIds, id: student.id)
-                            } label: {
-                                HStack {
-                                    Text(student.fullName)
-                                        .foregroundStyle(.primary)
-                                    Spacer()
-                                    if selectedStudentIds.contains(student.id) {
-                                        Image(systemName: "checkmark")
-                                            .foregroundStyle(CubbyTheme.emerald)
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    ObservationStudentSelectionSection(
+                        students: store.students,
+                        selectedStudentIds: $selectedStudentIds
+                    )
                 }
 
                 if !store.domains.isEmpty {
-                    Section("Learning Domains") {
-                        ForEach(store.domains, id: \.id) { domain in
-                            Button {
-                                toggle(&selectedDomainIds, id: domain.id)
-                            } label: {
-                                HStack {
-                                    Circle()
-                                        .fill(CubbyTheme.color(for: domain.color))
-                                        .frame(width: 8, height: 8)
-                                    Text(domain.name)
-                                        .foregroundStyle(.primary)
-                                    Spacer()
-                                    if selectedDomainIds.contains(domain.id) {
-                                        Image(systemName: "checkmark")
-                                            .foregroundStyle(CubbyTheme.emerald)
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    ObservationDomainSelectionSection(
+                        domains: store.domains,
+                        selectedDomainIds: $selectedDomainIds
+                    )
                 }
 
                 Section {
@@ -803,7 +1074,7 @@ struct ObservationEditSheet: View {
                             Task { await performDelete() }
                         }
                     } message: {
-                        Text("This removes the observation from your Daily Log and Coverage Radar.")
+                        Text("This removes the Observation from your Daily Log and Coverage Radar.")
                     }
                 }
             }
@@ -836,14 +1107,6 @@ struct ObservationEditSheet: View {
         }
     }
 
-    private func toggle(_ set: inout Set<String>, id: String) {
-        if set.contains(id) {
-            set.remove(id)
-        } else {
-            set.insert(id)
-        }
-    }
-
     private func performSave() async {
         isSaving = true
         defer { isSaving = false }
@@ -867,7 +1130,10 @@ struct ObservationEditSheet: View {
             onSaved?()
             dismiss()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = friendlyClassNotesError(
+                error,
+                fallback: "Couldn’t update this Observation. Please try again."
+            )
         }
     }
 
@@ -880,17 +1146,19 @@ struct ObservationEditSheet: View {
             onDeleted?()
             dismiss()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = friendlyClassNotesError(
+                error,
+                fallback: "Couldn’t delete this Observation. Please try again."
+            )
         }
     }
 }
 
-// MARK: - Unsorted Notes Queue Sheet & Promote Sheet
+// MARK: - Unsorted Notes Queue Sheet & Pushed Promote View
 
 struct UnsortedNotesQueueSheet: View {
     @Bindable var store: ClassStore
     @Environment(\.dismiss) private var dismiss
-    @State private var promotingNote: MobileUnsortedNote?
     @State private var notePendingDismiss: MobileUnsortedNote?
     @State private var errorMessage: String?
 
@@ -904,9 +1172,15 @@ struct UnsortedNotesQueueSheet: View {
                             dismiss()
                             store.requestTriageWithGemini()
                         } label: {
-                            Label("Triage with Gemini", systemImage: "sparkles")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(CubbyTheme.emerald)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Label("Triage with Gemini", systemImage: "sparkles")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(CubbyTheme.accentEmphasis)
+                                Text("Suggest Students, Learning Domains, and cleaned text for waiting notes.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 2)
                         }
                         .accessibilityIdentifier("cubby.class.triageWithGeminiButton")
                     }
@@ -921,39 +1195,48 @@ struct UnsortedNotesQueueSheet: View {
                 } else {
                     ForEach(store.unsortedNotes, id: \.id) { note in
                         VStack(alignment: .leading, spacing: 10) {
-                            Text(note.rawText)
-                                .font(.body)
-                                .foregroundStyle(.primary)
-
-                            HStack(spacing: 12) {
-                                Button {
-                                    CubbyTheme.triggerSelectionHaptic()
-                                    promotingNote = note
-                                } label: {
-                                    Label("Promote", systemImage: "arrow.up.circle.fill")
-                                        .font(.caption.weight(.semibold))
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .tint(CubbyTheme.emerald)
-                                .controlSize(.small)
-
-                                Button(role: .destructive) {
-                                    notePendingDismiss = note
-                                } label: {
-                                    Label("Dismiss", systemImage: "trash")
-                                        .font(.caption.weight(.semibold))
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-
-                                Spacer()
-
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(note.rawText)
+                                    .font(.body)
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 8)
                                 Text(CubbyISODate.readableDateLabel(from: String(note.capturedAt.prefix(10))))
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
+
+                            HStack(spacing: 12) {
+                                NavigationLink {
+                                    PromoteUnsortedNoteView(store: store, note: note)
+                                } label: {
+                                    Label("Promote to Observation", systemImage: "arrow.up.circle.fill")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(CubbyTheme.accentEmphasis)
+                                        .frame(minHeight: 44)
+                                }
+
+                                Spacer()
+
+                                Button(role: .destructive) {
+                                    notePendingDismiss = note
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.subheadline)
+                                        .frame(minWidth: 44, minHeight: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("Dismiss Unsorted Note")
+                            }
                         }
                         .padding(.vertical, 4)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                notePendingDismiss = note
+                            } label: {
+                                Label("Dismiss", systemImage: "trash")
+                            }
+                        }
                     }
                 }
             }
@@ -965,9 +1248,6 @@ struct UnsortedNotesQueueSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
-            }
-            .sheet(item: $promotingNote) { note in
-                PromoteUnsortedNoteSheet(store: store, note: note)
             }
             .confirmationDialog(
                 "Dismiss Unsorted Note?",
@@ -1005,12 +1285,15 @@ struct UnsortedNotesQueueSheet: View {
             try await store.dismissUnsortedNote(id: note.id)
             CubbyTheme.triggerLightImpactHaptic()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = friendlyClassNotesError(
+                error,
+                fallback: "Couldn’t dismiss this Unsorted Note. Please try again."
+            )
         }
     }
 }
 
-private struct PromoteUnsortedNoteSheet: View {
+private struct PromoteUnsortedNoteView: View {
     let store: ClassStore
     let note: MobileUnsortedNote
     @Environment(\.dismiss) private var dismiss
@@ -1032,112 +1315,71 @@ private struct PromoteUnsortedNoteSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("Observation Text") {
-                    TextField("Observation", text: $rawText, axis: .vertical)
-                        .lineLimit(3...8)
-                    TextField("Context (optional)", text: $contextText)
-                }
-
-                Section("Flags") {
-                    Toggle("Quote", isOn: $isQuote)
-                    Toggle("Milestone", isOn: $isMilestone)
-                    Toggle("Starred", isOn: $starred)
-                }
-
-                if !store.students.isEmpty {
-                    Section("Students") {
-                        ForEach(store.students, id: \.id) { student in
-                            Button {
-                                toggle(&selectedStudentIds, id: student.id)
-                            } label: {
-                                HStack {
-                                    Text(student.fullName)
-                                        .foregroundStyle(.primary)
-                                    Spacer()
-                                    if selectedStudentIds.contains(student.id) {
-                                        Image(systemName: "checkmark")
-                                            .foregroundStyle(CubbyTheme.emerald)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if !store.domains.isEmpty {
-                    Section("Learning Domains") {
-                        ForEach(store.domains, id: \.id) { domain in
-                            Button {
-                                toggle(&selectedDomainIds, id: domain.id)
-                            } label: {
-                                HStack {
-                                    Circle()
-                                        .fill(CubbyTheme.color(for: domain.color))
-                                        .frame(width: 8, height: 8)
-                                    Text(domain.name)
-                                        .foregroundStyle(.primary)
-                                    Spacer()
-                                    if selectedDomainIds.contains(domain.id) {
-                                        Image(systemName: "checkmark")
-                                            .foregroundStyle(CubbyTheme.emerald)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+        Form {
+            Section("Observation") {
+                TextField("Observation text", text: $rawText, axis: .vertical)
+                    .lineLimit(3...8)
+                TextField("Context (optional, e.g. Block corner)", text: $contextText)
             }
-            .navigationTitle("Promote to Observation")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Promote") {
-                        Task { await promote() }
-                    }
-                    .disabled(rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
-                }
+
+            Section("Flags") {
+                Toggle("Quote", isOn: $isQuote)
+                Toggle("Milestone", isOn: $isMilestone)
+                Toggle("Starred", isOn: $starred)
             }
-            .task {
-                // Pre-parse any @Student or #domain mentions present in the raw note via Rust.
-                if let parsed = try? await store.parseRawTextForActiveClass(note.rawText) {
-                    if !parsed.studentIds.isEmpty {
-                        selectedStudentIds = Set(parsed.studentIds)
-                    }
-                    if !parsed.resolvedDomainIds.isEmpty {
-                        selectedDomainIds = Set(parsed.resolvedDomainIds)
-                    }
-                    let cleaned = parsed.body.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !cleaned.isEmpty {
-                        rawText = cleaned
-                    }
-                }
-            }
-            .alert(
-                "Couldn’t Promote Note",
-                isPresented: Binding(
-                    get: { errorMessage != nil },
-                    set: { if !$0 { errorMessage = nil } }
+
+            if !store.students.isEmpty {
+                ObservationStudentSelectionSection(
+                    students: store.students,
+                    selectedStudentIds: $selectedStudentIds
                 )
-            ) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(errorMessage ?? "")
+            }
+
+            if !store.domains.isEmpty {
+                ObservationDomainSelectionSection(
+                    domains: store.domains,
+                    selectedDomainIds: $selectedDomainIds
+                )
             }
         }
-    }
-
-    private func toggle(_ set: inout Set<String>, id: String) {
-        if set.contains(id) {
-            set.remove(id)
-        } else {
-            set.insert(id)
+        .navigationTitle("Promote to Observation")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Promote") {
+                    Task { await promote() }
+                }
+                .disabled(rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
+            }
+        }
+        .task {
+            // Pre-parse any @Student or #domain mentions present in the raw note via Rust.
+            if let parsed = try? await store.parseRawTextForActiveClass(note.rawText) {
+                if selectedStudentIds.isEmpty && !parsed.studentIds.isEmpty {
+                    selectedStudentIds = Set(parsed.studentIds)
+                }
+                if selectedDomainIds.isEmpty && !parsed.resolvedDomainIds.isEmpty {
+                    selectedDomainIds = Set(parsed.resolvedDomainIds)
+                }
+                let cleaned = parsed.body.trimmingCharacters(in: .whitespacesAndNewlines)
+                // Only replace rawText if the teacher has not already started editing it.
+                if rawText == note.rawText, !cleaned.isEmpty {
+                    rawText = cleaned
+                }
+            }
+        }
+        .alert(
+            "Couldn’t Promote Note",
+            isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(errorMessage ?? "")
         }
     }
 
@@ -1162,8 +1404,326 @@ private struct PromoteUnsortedNoteSheet: View {
             CubbyTheme.triggerSuccessHaptic()
             dismiss()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = friendlyClassNotesError(
+                error,
+                fallback: "Couldn’t promote this Unsorted Note. Please try again."
+            )
         }
     }
 }
 
+// MARK: - Compact Searchable Student & Learning Domain Pickers
+
+private struct ObservationStudentSelectionSection: View {
+    let students: [MobileStudentSummary]
+    @Binding var selectedStudentIds: Set<String>
+
+    private var selectedStudents: [MobileStudentSummary] {
+        students.filter { selectedStudentIds.contains($0.id) }
+    }
+
+    var body: some View {
+        Section("Students") {
+            if !selectedStudents.isEmpty {
+                NotesFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+                    ForEach(selectedStudents, id: \.id) { student in
+                        Button {
+                            CubbyTheme.triggerSelectionHaptic()
+                            selectedStudentIds.remove(student.id)
+                        } label: {
+                            HStack(spacing: 5) {
+                                StudentAvatarView(
+                                    name: student.shortName,
+                                    colorToken: student.avatarColor,
+                                    localImagePath: student.avatarLocalPath,
+                                    size: 20
+                                )
+                                Text(student.shortName)
+                                    .font(.caption.weight(.semibold))
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(CubbyTheme.accentEmphasis.opacity(0.75))
+                            }
+                            .padding(.leading, 4)
+                            .padding(.trailing, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(CubbyTheme.emerald.opacity(0.14)))
+                            .foregroundStyle(CubbyTheme.accentEmphasis)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove \(student.fullName)")
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+
+            NavigationLink {
+                StudentMultiPickerView(students: students, selectedStudentIds: $selectedStudentIds)
+            } label: {
+                HStack {
+                    Text(selectedStudents.isEmpty ? "Whole Class (select Students)" : "Edit Students")
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    if !selectedStudents.isEmpty {
+                        Text("\(selectedStudents.count)")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct StudentMultiPickerView: View {
+    let students: [MobileStudentSummary]
+    @Binding var selectedStudentIds: Set<String>
+    @State private var searchText = ""
+
+    private var filteredStudents: [MobileStudentSummary] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return students }
+        return students.filter {
+            $0.fullName.localizedCaseInsensitiveContains(query)
+                || $0.shortName.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    var body: some View {
+        List {
+            ForEach(filteredStudents, id: \.id) { student in
+                let isSelected = selectedStudentIds.contains(student.id)
+                Button {
+                    CubbyTheme.triggerSelectionHaptic()
+                    if isSelected {
+                        selectedStudentIds.remove(student.id)
+                    } else {
+                        selectedStudentIds.insert(student.id)
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        StudentAvatarView(
+                            name: student.shortName,
+                            colorToken: student.avatarColor,
+                            localImagePath: student.avatarLocalPath,
+                            size: 28
+                        )
+                        Text(student.fullName)
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        if isSelected {
+                            Image(systemName: "checkmark")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(CubbyTheme.accentEmphasis)
+                        }
+                    }
+                }
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .searchable(text: $searchText, prompt: "Search Students")
+        .navigationTitle("Students")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+}
+
+private struct ObservationDomainSelectionSection: View {
+    let domains: [MobileLearningDomain]
+    @Binding var selectedDomainIds: Set<String>
+
+    private var selectedDomains: [MobileLearningDomain] {
+        domains.filter { selectedDomainIds.contains($0.id) }
+    }
+
+    var body: some View {
+        Section("Learning Domains") {
+            if !selectedDomains.isEmpty {
+                NotesFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+                    ForEach(selectedDomains, id: \.id) { domain in
+                        let color = CubbyTheme.color(for: domain.color)
+                        Button {
+                            CubbyTheme.triggerSelectionHaptic()
+                            selectedDomainIds.remove(domain.id)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("#\(domain.name)")
+                                    .font(.caption.weight(.semibold))
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(color.opacity(0.75))
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(color.opacity(0.14)))
+                            .foregroundStyle(color)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove \(domain.name)")
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+
+            NavigationLink {
+                DomainMultiPickerView(domains: domains, selectedDomainIds: $selectedDomainIds)
+            } label: {
+                HStack {
+                    Text(selectedDomains.isEmpty ? "Select Learning Domains" : "Edit Learning Domains")
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    if !selectedDomains.isEmpty {
+                        Text("\(selectedDomains.count)")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct DomainMultiPickerView: View {
+    let domains: [MobileLearningDomain]
+    @Binding var selectedDomainIds: Set<String>
+    @State private var searchText = ""
+
+    private var filteredDomains: [MobileLearningDomain] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return domains }
+        return domains.filter { $0.name.localizedCaseInsensitiveContains(query) }
+    }
+
+    var body: some View {
+        List {
+            ForEach(filteredDomains, id: \.id) { domain in
+                let isSelected = selectedDomainIds.contains(domain.id)
+                Button {
+                    CubbyTheme.triggerSelectionHaptic()
+                    if isSelected {
+                        selectedDomainIds.remove(domain.id)
+                    } else {
+                        selectedDomainIds.insert(domain.id)
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        Circle()
+                            .fill(CubbyTheme.color(for: domain.color))
+                            .frame(width: 10, height: 10)
+                        Text(domain.name)
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        if isSelected {
+                            Image(systemName: "checkmark")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(CubbyTheme.accentEmphasis)
+                        }
+                    }
+                }
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .searchable(text: $searchText, prompt: "Search Learning Domains")
+        .navigationTitle("Learning Domains")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+}
+
+// MARK: - Wrapping Flow Layout & Formatting Helpers
+
+private struct NotesFlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 6
+    var verticalSpacing: CGFloat = 6
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var currentX: CGFloat = 0
+        var currentY: CGFloat = 0
+        var lineHeight: CGFloat = 0
+        var measuredWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if currentX > 0 && currentX + size.width > maxWidth {
+                currentX = 0
+                currentY += lineHeight + verticalSpacing
+                lineHeight = 0
+            }
+            measuredWidth = max(measuredWidth, currentX + size.width)
+            currentX += size.width + horizontalSpacing
+            lineHeight = max(lineHeight, size.height)
+        }
+
+        return CGSize(
+            width: maxWidth.isFinite ? maxWidth : measuredWidth,
+            height: currentY + lineHeight
+        )
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        var currentX = bounds.minX
+        var currentY = bounds.minY
+        var lineHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if currentX > bounds.minX && currentX + size.width > bounds.maxX {
+                currentX = bounds.minX
+                currentY += lineHeight + verticalSpacing
+                lineHeight = 0
+            }
+            subview.place(
+                at: CGPoint(x: currentX, y: currentY),
+                proposal: ProposedViewSize(width: size.width, height: size.height)
+            )
+            currentX += size.width + horizontalSpacing
+            lineHeight = max(lineHeight, size.height)
+        }
+    }
+}
+
+private func formatObservationTime(_ isoTimestamp: String) -> String? {
+    let trimmed = isoTimestamp.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.contains("T") else { return nil }
+
+    let fractionalFormatter = ISO8601DateFormatter()
+    fractionalFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let date = fractionalFormatter.date(from: trimmed) {
+        return date.formatted(date: .omitted, time: .shortened)
+    }
+
+    let standardFormatter = ISO8601DateFormatter()
+    standardFormatter.formatOptions = [.withInternetDateTime]
+    if let date = standardFormatter.date(from: trimmed) {
+        return date.formatted(date: .omitted, time: .shortened)
+    }
+
+    return nil
+}
+
+private func friendlyClassNotesError(_ error: Error, fallback: String) -> String {
+    if let ffiError = error as? CubbyFfiError {
+        switch ffiError {
+        case .Validation(let message):
+            let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? fallback : trimmed
+        default:
+            return fallback
+        }
+    }
+    return fallback
+}

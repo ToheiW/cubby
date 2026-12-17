@@ -22,10 +22,13 @@ public struct PlanTabView: View {
         self.prepStore = prepStore
     }
 
-    private var isPreviewingOtherDay: Bool {
-        environment.selectedPlanSegment == .timetable
-            && timetableStore.todayView != nil
-            && !timetableStore.isViewingToday
+    private var isPreviewingOtherPeriod: Bool {
+        switch environment.selectedPlanSegment {
+        case .timetable:
+            timetableStore.todayView != nil && !timetableStore.isViewingToday
+        case .prep:
+            prepStore.checklist != nil && !prepStore.isViewingCurrentWeek
+        }
     }
 
     public var body: some View {
@@ -42,7 +45,9 @@ public struct PlanTabView: View {
             .background(pinnedHeaderBackground)
             .accessibilityIdentifier("cubby.plan.segmentPicker")
 
-            if environment.selectedPlanSegment == .prep || timetableStore.todayView == nil {
+            if (environment.selectedPlanSegment == .timetable && timetableStore.todayView == nil)
+                || (environment.selectedPlanSegment == .prep && prepStore.checklist == nil)
+            {
                 Divider()
             }
 
@@ -72,7 +77,7 @@ public struct PlanTabView: View {
                     .accessibilityHidden(true)
             }
             leadingPlanTitleItem
-            trailingTimetableActionItems
+            trailingPlanActionItems
         }
         #endif
         .task {
@@ -85,7 +90,7 @@ public struct PlanTabView: View {
     private var pinnedHeaderBackground: some View {
         ZStack {
             CubbyTheme.groupedBackground
-            if isPreviewingOtherDay {
+            if isPreviewingOtherPeriod {
                 CubbyTheme.previewHeaderTint
             }
         }
@@ -168,7 +173,7 @@ public struct PlanTabView: View {
     }
 
     @ToolbarContentBuilder
-    private var trailingTimetableActionItems: some ToolbarContent {
+    private var trailingPlanActionItems: some ToolbarContent {
         if environment.selectedPlanSegment == .timetable, let today = timetableStore.todayView {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if !timetableStore.isViewingToday {
@@ -199,6 +204,68 @@ public struct PlanTabView: View {
                 .accessibilityLabel("Print \(today.dayName)")
                 .accessibilityIdentifier("cubby.timetable.printDayPill")
             }
+        } else if environment.selectedPlanSegment == .prep, let checklist = prepStore.checklist {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if !prepStore.isViewingCurrentWeek {
+                    Button {
+                        CubbyTheme.triggerSelectionHaptic()
+                        Task { await prepStore.jumpToCurrentWeek() }
+                    } label: {
+                        Text("This Week")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(CubbyTheme.previewAccentEmphasis)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(CubbyTheme.previewAccent.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Jump back to This Week")
+                    .accessibilityIdentifier("cubby.prep.thisWeek")
+                }
+
+                let activePrintCount = prepStore.remainingPrintCount(for: prepStore.selectedFilter)
+                if activePrintCount > 0 || checklist.remainingPrintCount > 0 {
+                    Button {
+                        CubbyTheme.triggerLightImpactHaptic()
+                        switch prepStore.selectedFilter {
+                        case .weekday(let weekday):
+                            let iso = prepStore.isoDate(for: weekday)
+                            environment.presentPrintBatch(for: .timetableDay(isoDate: iso))
+                        case .all, .unscheduledTray:
+                            environment.presentPrintBatch(
+                                for: .timetableWeekRemaining(weekStartDate: checklist.weekStartDate)
+                            )
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "printer")
+                                .font(.subheadline.weight(.semibold))
+                            if activePrintCount > 0 {
+                                Text("\(activePrintCount)")
+                                    .font(.caption.weight(.semibold))
+                                    .monospacedDigit()
+                            }
+                        }
+                        .foregroundStyle(activePrintCount > 0 ? CubbyTheme.accentEmphasis : .primary)
+                    }
+                    .accessibilityLabel(prepPrintAccessibilityLabel(activeCount: activePrintCount))
+                    .accessibilityIdentifier("cubby.prep.printRemaining")
+                }
+            }
+        }
+    }
+
+    private func prepPrintAccessibilityLabel(activeCount: Int) -> String {
+        switch prepStore.selectedFilter {
+        case .weekday(let weekday):
+            let dayName = CubbyISODate.fullWeekdayLabel(for: weekday)
+            return activeCount > 0
+                ? "Print \(dayName), \(activeCount) remaining"
+                : "Print \(dayName)"
+        case .all, .unscheduledTray:
+            return activeCount > 0
+                ? "Print Week Remaining, \(activeCount) Assets"
+                : "Print Week Remaining"
         }
     }
     #endif

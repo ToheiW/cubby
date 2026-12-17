@@ -473,6 +473,62 @@ struct ClassStoreTests {
         #expect(!store.hasBlockingAmbiguities)
         #expect(cls.id == store.selectedClass?.id)
     }
+
+    @Test("Unsorted mode resets after submit, unmatched tokens recover cleanly, and star toggles inline")
+    func unsortedResetUnmatchedTokenRecoveryAndQuickStar() async throws {
+        let tempDir = try OperateTestTempDir(prefix: "cubby-class-polish")
+        defer { tempDir.cleanup() }
+
+        let client = try await CubbyClient.openOrCreate(at: tempDir.url)
+        _ = try await client.createClass(
+            CreateMobileClassInput(
+                name: "K2 Otters",
+                academicYear: nil,
+                coverageRadarTarget: 3,
+                initialStudentNames: ["Maya Chen", "Leo Park"]
+            )
+        )
+
+        let store = ClassStore(client: client, todayOverride: "2026-04-20")
+        await store.load()
+        let maya = try #require(store.students.first(where: { $0.shortName == "Maya" }))
+
+        // Submitting in Unsorted mode resets isUnsortedMode so the next Observation isn't misrouted.
+        store.isUnsortedMode = true
+        await store.updateDraftText("Quick hallway reminder")
+        _ = try await store.submitQuickCapture()
+        #expect(!store.isUnsortedMode)
+        #expect(store.unsortedBadgeCount == 1)
+
+        // Unmatched @mention can be replaced with a student or stripped to plain text.
+        await store.updateDraftText("@Mya built a bridge #FakeDomain")
+        #expect(store.hasUnmatchedMentions)
+        await store.replaceUnmatchedMention("@Mya", with: maya)
+        #expect(!store.hasUnmatchedMentions)
+        #expect(store.draftText.contains("@Maya"))
+
+        // Unmatched #domain tag can be removed cleanly.
+        await store.removeUnmatchedDomainTag("FakeDomain")
+        #expect(!store.draftText.contains("#FakeDomain"))
+
+        // Strip leading @ trigger to keep plain text.
+        await store.updateDraftText("@someone waved hello")
+        await store.stripTriggerFromToken("@someone")
+        #expect(store.draftText == "someone waved hello")
+        #expect(!store.hasUnmatchedMentions)
+
+        // Quick-toggling star preserves text and flips starred flag.
+        await store.updateDraftText("@Maya counted to twenty")
+        let outcome = try await store.submitQuickCapture()
+        guard case .createdObservation(let obs, _, _) = outcome else {
+            Issue.record("Expected createdObservation")
+            return
+        }
+        #expect(!obs.starred)
+        let starred = try await store.toggleObservationStarred(obs)
+        #expect(starred.starred)
+        #expect(starred.rawText == obs.rawText)
+    }
 }
 
 // MARK: - Local SQLite Seeding Helpers (for Mac-managed read-only records in real Vault tests)

@@ -439,6 +439,43 @@ public final class ClassStore {
         await updateDraftText(updated)
     }
 
+    /// Replaces an unmatched `@token` in `draftText` with a chosen student's formatted `@Student` token.
+    public func replaceUnmatchedMention(
+        _ rawToken: String,
+        with student: MobileStudentSummary
+    ) async {
+        let replacement = CubbyClient.formatQuickCaptureToken(kind: .student, label: student.mentionLabel)
+        let updated = draftText.replacingOccurrences(of: rawToken, with: replacement)
+        await updateDraftText(updated)
+    }
+
+    /// Strips the leading `@` or `#` trigger from an unmatched token so it becomes plain text.
+    public func stripTriggerFromToken(_ rawToken: String) async {
+        guard rawToken.hasPrefix("@") || rawToken.hasPrefix("#") else { return }
+        let plain = String(rawToken.dropFirst())
+        let updated = draftText.replacingOccurrences(of: rawToken, with: plain)
+        await updateDraftText(updated)
+    }
+
+    /// Removes an unmatched `#domain` tag cleanly from `draftText` so it isn't silently dropped on save.
+    public func removeUnmatchedDomainTag(_ domainName: String) async {
+        let escaped = NSRegularExpression.escapedPattern(for: domainName)
+        let pattern = "(?i)(?:^|\\s)#(?:\"\(escaped)\"|\(escaped))(?=\\s|$)"
+        let updated: String
+        if let regex = try? NSRegularExpression(pattern: pattern) {
+            let range = NSRange(draftText.startIndex..., in: draftText)
+            updated = regex
+                .stringByReplacingMatches(in: draftText, range: range, withTemplate: "")
+                .replacingOccurrences(of: "  ", with: " ")
+                .trimmingCharacters(in: .whitespaces)
+        } else {
+            updated = draftText
+                .replacingOccurrences(of: "#\(domainName)", with: "", options: .caseInsensitive)
+                .trimmingCharacters(in: .whitespaces)
+        }
+        await updateDraftText(updated)
+    }
+
     @discardableResult
     public func submitQuickCapture() async throws -> MobileQuickCaptureOutcome {
         guard !isSubmittingCapture else {
@@ -468,6 +505,7 @@ public final class ClassStore {
         parseTask = nil
         parseGeneration &+= 1
         draftText = ""
+        isUnsortedMode = false
         isQuote = false
         isMilestone = false
         isStarred = false
@@ -495,6 +533,25 @@ public final class ClassStore {
         try await client.deleteObservation(observationId: id)
         await refresh()
         onVaultDidMutate?()
+    }
+
+    /// Quick-toggles the `starred` flag on an existing **Observation** without altering other fields.
+    @discardableResult
+    public func toggleObservationStarred(_ observation: MobileObservation) async throws -> MobileObservation {
+        try await updateObservation(
+            UpdateMobileObservationInput(
+                id: observation.id,
+                rawText: observation.rawText,
+                studentIds: observation.studentIds,
+                domainIds: observation.domainIds,
+                isQuote: observation.isQuote,
+                isMilestone: observation.isMilestone,
+                starred: !observation.starred,
+                contextText: observation.contextText,
+                clearContextText: false,
+                observedAt: nil
+            )
+        )
     }
 
     // MARK: - Unsorted Notes Triage & Ticket 08 Hook

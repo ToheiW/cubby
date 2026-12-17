@@ -318,6 +318,76 @@ struct ActivityFaceReviewLauncherBanner: View {
     }
 }
 
+// MARK: - Compact Fullscreen Untagged Photo Review Launcher Banner
+
+struct ActivityUntaggedReviewLauncherBanner: View {
+    let untaggedCount: Int
+    let missingStudentCount: Int
+    let onLaunchReview: () -> Void
+
+    @ScaledMetric(relativeTo: .subheadline) private var badgeSize: CGFloat = 34
+
+    private var subtitleText: String {
+        if missingStudentCount > 0 {
+            return "\(missingStudentCount) student\(missingStudentCount == 1 ? "" : "s") still missing · Tap to tag"
+        }
+        return "No face detected · Tap to tag manually"
+    }
+
+    var body: some View {
+        if untaggedCount > 0 {
+            Button {
+                CubbyTheme.triggerSelectionHaptic()
+                onLaunchReview()
+            } label: {
+                HStack(spacing: 12) {
+                    Text("\(untaggedCount)")
+                        .font(.subheadline.weight(.bold))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .frame(minWidth: badgeSize, minHeight: badgeSize)
+                        .background(Capsule().fill(CubbyTheme.warning))
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Tag \(untaggedCount) untagged photo\(untaggedCount == 1 ? "" : "s")")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text(subtitleText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    HStack(spacing: 4) {
+                        Text("Review")
+                            .font(.subheadline.weight(.semibold))
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.bold))
+                    }
+                    .foregroundStyle(CubbyTheme.warning)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .frame(minHeight: 54)
+                .background(CubbyTheme.secondaryGroupedBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(CubbyTheme.warning.opacity(0.32), lineWidth: 1)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .accessibilityIdentifier("cubby.photos.untaggedReviewBanner")
+        }
+    }
+}
+
 // MARK: - Clean Non-Interactive Pending Face Badge on Photo Grid Cards
 
 struct PhotoCardPendingFaceBadge: View {

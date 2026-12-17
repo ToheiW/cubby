@@ -332,6 +332,38 @@ public nonisolated struct ParentAlbumGroupedRows: Equatable, Sendable {
     }
 }
 
+/// Grid filter for **Classroom Photos** inside a **Photo Activity**.
+///
+/// In `.all` mode, untagged photos are sorted to the top (preserving relative order within
+/// untagged and tagged groups) so photos without a recognised face aren't missed.
+public nonisolated enum ActivityPhotoFilter: Equatable, Sendable {
+    case all
+    case untagged
+    case student(String)
+
+    public var studentId: String? {
+        if case .student(let id) = self {
+            return id
+        }
+        return nil
+    }
+
+    public func apply(to photos: [MobileClassroomPhoto]) -> [MobileClassroomPhoto] {
+        switch self {
+        case .all:
+            let untagged = photos.filter { $0.tags.isEmpty }
+            let tagged = photos.filter { !$0.tags.isEmpty }
+            return untagged + tagged
+        case .untagged:
+            return photos.filter { $0.tags.isEmpty }
+        case .student(let studentId):
+            return photos.filter { photo in
+                photo.tags.contains(where: { $0.studentId == studentId })
+            }
+        }
+    }
+}
+
 /// `@Observable` `@MainActor` store powering Tab 2's **`Class → Photos`** segment (`ADR-0016`,
 /// Phase 3 Ticket 04).
 ///

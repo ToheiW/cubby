@@ -111,6 +111,7 @@ public final class PrepStore {
     public var hideReady = false
     public private(set) var isLoading = false
     public private(set) var errorMessage: String?
+    public private(set) var pendingAssetIds: Set<String> = []
 
     public var onVaultDidMutate: (@MainActor () -> Void)?
 
@@ -137,6 +138,7 @@ public final class PrepStore {
         hideReady = false
         isLoading = false
         errorMessage = nil
+        pendingAssetIds = []
     }
 
     public var effectiveTodayISO: String {
@@ -148,7 +150,17 @@ public final class PrepStore {
     }
 
     public var activeWeekStartISO: String {
-        checklist?.weekStartDate ?? selectedWeekStartISO ?? currentWeekStartISO
+        selectedWeekStartISO ?? checklist?.weekStartDate ?? currentWeekStartISO
+    }
+
+    /// True while a week switch is in flight and `checklist` still reflects a different week.
+    public var isSwitchingWeek: Bool {
+        guard isLoading, let loadedWeek = checklist?.weekStartDate else { return false }
+        return activeWeekStartISO != loadedWeek
+    }
+
+    public func clearError() {
+        errorMessage = nil
     }
 
     public var isViewingCurrentWeek: Bool {
@@ -156,7 +168,13 @@ public final class PrepStore {
     }
 
     public var weekRangeLabel: String {
-        CubbyISODate.weekdayRangeLabel(weekStartISO: activeWeekStartISO)
+        let maxScheduledWeekday = checklist?.items.flatMap(\.scheduledWeekdays).max() ?? 5
+        let maxDayWeekday = checklist?.days.map(\.weekday).max() ?? 5
+        let lastWeekday = max(5, max(maxDayWeekday, maxScheduledWeekday))
+        return CubbyISODate.weekdayRangeLabel(
+            weekStartISO: activeWeekStartISO,
+            lastWeekday: lastWeekday
+        )
     }
 
     public var remainingBadgeCount: Int {
@@ -198,6 +216,37 @@ public final class PrepStore {
             let trayItems = checklist.items.filter(\.inUnscheduledTray)
             if trayItems.isEmpty { return .empty }
             return trayItems.allSatisfy(\.isReady) ? .ready : .pending
+        }
+    }
+
+    public func isoDate(for weekday: UInt8) -> String {
+        if let day = checklist?.days.first(where: { $0.weekday == weekday }) {
+            return day.date
+        }
+        return CubbyISODate.shiftDays(activeWeekStartISO, by: Int(weekday) - 1)
+    }
+
+    public func remainingPrintCount(for filter: PrepDayFilter) -> Int {
+        guard let checklist else { return 0 }
+        let items: [MobilePrepChecklistItem]
+        switch filter {
+        case .all:
+            return Int(checklist.remainingPrintCount)
+        case .weekday(let weekday):
+            items = checklist.items.filter { $0.scheduledWeekdays.contains(weekday) }
+        case .unscheduledTray:
+            items = checklist.items.filter(\.inUnscheduledTray)
+        }
+        return items.reduce(into: 0) { count, item in
+            guard !item.alreadyMade else { return }
+            let hasPendingPrint = item.steps.contains { step in
+                step.step.caseInsensitiveCompare("print") == .orderedSame
+                    && !step.isCompleted
+                    && !step.satisfiedByAlreadyMade
+            }
+            if hasPendingPrint {
+                count += 1
+            }
         }
     }
 
@@ -359,8 +408,14 @@ public final class PrepStore {
 
     // MARK: - Prep Step & Already Made Mutations
 
-    public func togglePrepStep(assetId: String, step: String) async {
-        let weekStart = activeWeekStartISO
+    @discardableResult
+    public func togglePrepStep(assetId: String, step: String) async -> Bool {
+        guard !isSwitchingWeek, let weekStart = checklist?.weekStartDate else { return false }
+        guard !pendingAssetIds.contains(assetId) else { return false }
+        pendingAssetIds.insert(assetId)
+        defer { pendingAssetIds.remove(assetId) }
+        errorMessage = nil
+
         do {
             let updated = try await client.togglePrepStep(
                 weekStartDate: weekStart,
@@ -369,24 +424,78 @@ public final class PrepStore {
             )
             checklist = updated
             onVaultDidMutate?()
+            return true
         } catch {
             CubbyLog.ui.error(
                 "PrepStore failed toggling Prep Step assetId=\(assetId, privacy: .public): \(error.localizedDescription, privacy: .public)"
             )
             errorMessage = error.localizedDescription
+            return false
         }
     }
 
-    public func setAssetAlreadyMade(assetId: String, alreadyMade: Bool) async {
+    @discardableResult
+    public func setAssetAlreadyMade(assetId: String, alreadyMade: Bool) async -> Bool {
+        guard !isSwitchingWeek, let weekStart = checklist?.weekStartDate else { return false }
+        guard !pendingAssetIds.contains(assetId) else { return false }
+        pendingAssetIds.insert(assetId)
+        defer { pendingAssetIds.remove(assetId) }
+        errorMessage = nil
+
         do {
             _ = try await client.setAssetAlreadyMade(assetId: assetId, alreadyMade: alreadyMade)
-            await load(weekDate: activeWeekStartISO)
+            await load(weekDate: weekStart)
             onVaultDidMutate?()
+            return true
         } catch {
             CubbyLog.ui.error(
                 "PrepStore failed setting Already Made assetId=\(assetId, privacy: .public): \(error.localizedDescription, privacy: .public)"
             )
             errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    /// Marks every remaining incomplete **Prep Step** complete for all unready rows in `section`.
+    @discardableResult
+    public func markSectionReady(_ section: PrepDaySection) async -> Bool {
+        guard !isSwitchingWeek, let weekStart = checklist?.weekStartDate else { return false }
+        let targets: [(assetId: String, step: String)] = section.rows.flatMap { row in
+            guard !row.item.alreadyMade else { return [(String, String)]() }
+            return row.item.steps
+                .filter { !$0.isCompleted && !$0.satisfiedByAlreadyMade }
+                .map { (row.item.assetId, $0.step) }
+        }
+        guard !targets.isEmpty else { return true }
+        let targetAssetIds = Set(targets.map(\.assetId))
+        guard pendingAssetIds.isDisjoint(with: targetAssetIds) else { return false }
+        pendingAssetIds.formUnion(targetAssetIds)
+        defer { pendingAssetIds.subtract(targetAssetIds) }
+        errorMessage = nil
+
+        var latestChecklist = checklist
+        do {
+            for target in targets {
+                latestChecklist = try await client.togglePrepStep(
+                    weekStartDate: weekStart,
+                    assetId: target.assetId,
+                    step: target.step
+                )
+            }
+            if let latestChecklist {
+                checklist = latestChecklist
+            }
+            onVaultDidMutate?()
+            return true
+        } catch {
+            if let latestChecklist {
+                checklist = latestChecklist
+            }
+            CubbyLog.ui.error(
+                "PrepStore failed batch-completing section=\(section.id, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+            errorMessage = error.localizedDescription
+            return false
         }
     }
 }

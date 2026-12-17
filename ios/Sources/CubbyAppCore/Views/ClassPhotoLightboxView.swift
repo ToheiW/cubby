@@ -9,6 +9,7 @@ public nonisolated struct PhotoLightboxPresentation: Identifiable, Equatable, Se
     public enum Mode: Equatable, Sendable {
         case browse(initialPhotoId: String)
         case reviewFaces
+        case reviewUntagged
     }
 
     public let id: String
@@ -21,6 +22,8 @@ public nonisolated struct PhotoLightboxPresentation: Identifiable, Equatable, Se
             self.id = "browse:\(initialPhotoId)"
         case .reviewFaces:
             self.id = "reviewFaces"
+        case .reviewUntagged:
+            self.id = "reviewUntagged"
         }
     }
 }
@@ -179,6 +182,10 @@ public nonisolated struct PhotoLightboxSession: Equatable, Sendable {
                 )
                 return (counts.suggestions + counts.reviews) > 0 ? photo.id : nil
             }
+        case .reviewUntagged:
+            return displayedPhotos.compactMap { photo in
+                photo.tags.isEmpty ? photo.id : nil
+            }
         }
     }
 
@@ -250,7 +257,7 @@ public nonisolated struct PhotoLightboxSession: Equatable, Sendable {
                 isChromeHidden = false
                 isReviewComplete = true
             }
-        case .browse:
+        case .browse, .reviewUntagged:
             selectedFaceBoxId = nil
             isFocusedOnFace = false
         }
@@ -365,7 +372,7 @@ struct ClassPhotoLightboxView: View {
         let initialId: String? = switch presentation.mode {
         case .browse(let id):
             photoIds.contains(id) ? id : photoIds.first
-        case .reviewFaces:
+        case .reviewFaces, .reviewUntagged:
             photoIds.first
         }
 
@@ -658,6 +665,16 @@ struct ClassPhotoLightboxView: View {
                             .font(.caption2.weight(.medium))
                             .monospacedDigit()
                             .foregroundStyle(.white.opacity(0.7))
+                    } else if session.mode == .reviewUntagged {
+                        let remainingUntagged = orderedSessionPhotos.filter { $0.tags.isEmpty }.count
+                        Text(
+                            remainingUntagged > 0
+                                ? "\(remainingUntagged) untagged left"
+                                : "All tagged"
+                        )
+                        .font(.caption2.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(remainingUntagged > 0 ? Color.white.opacity(0.7) : CubbyTheme.emerald)
                     }
                 }
             }

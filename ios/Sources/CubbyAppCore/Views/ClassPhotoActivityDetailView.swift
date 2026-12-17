@@ -52,7 +52,7 @@ struct ClassPhotoActivityDetailView: View {
     @State private var detail: PhotoActivityDetailView?
     @State private var isLoading = false
     @State private var errorMessage: String?
-    @State private var filterStudentId: String?
+    @State private var photoFilter: ActivityPhotoFilter = .all
     @State private var untaggedHintStudentId: String?
     @State private var selectionMode: SelectionMode = .none
     @State private var parentSelection = ParentAlbumSelection()
@@ -107,17 +107,20 @@ struct ClassPhotoActivityDetailView: View {
         )
     }
 
+    private var untaggedPhotoCount: Int {
+        allPhotos.reduce(0) { $0 + ($1.tags.isEmpty ? 1 : 0) }
+    }
+
     private var displayedPhotos: [MobileClassroomPhoto] {
-        guard let filterStudentId else {
-            return allPhotos
-        }
-        return allPhotos.filter { photo in
-            photo.tags.contains(where: { $0.studentId == filterStudentId })
-        }
+        photoFilter.apply(to: allPhotos)
+    }
+
+    private var displayedUntaggedCount: Int {
+        displayedPhotos.reduce(0) { $0 + ($1.tags.isEmpty ? 1 : 0) }
     }
 
     private var filteredStudent: MobileActivityRosterStudent? {
-        guard let filterStudentId else { return nil }
+        guard let filterStudentId = photoFilter.studentId else { return nil }
         return roster.first(where: { $0.studentId == filterStudentId })
     }
 
@@ -504,6 +507,12 @@ struct ClassPhotoActivityDetailView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(CubbyTheme.accentEmphasis)
                         .lineLimit(1)
+                } else if photoFilter == .untagged {
+                    Label("Untagged (\(untaggedPhotoCount))", systemImage: "line.3.horizontal.decrease.circle.fill")
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(CubbyTheme.warning)
+                        .lineLimit(1)
                 } else {
                     Text(
                         activeActivity.missingCount > 0
@@ -520,11 +529,11 @@ struct ClassPhotoActivityDetailView: View {
 
                 Spacer(minLength: 4)
 
-                if filterStudentId != nil {
+                if photoFilter != .all {
                     Button {
                         CubbyTheme.triggerSelectionHaptic()
                         withAnimation(animationForTransitions) {
-                            filterStudentId = nil
+                            photoFilter = .all
                         }
                     } label: {
                         Text("Show All")
@@ -559,11 +568,11 @@ struct ClassPhotoActivityDetailView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    if filterStudentId != nil {
+                    if photoFilter != .all {
                         Button {
                             CubbyTheme.triggerSelectionHaptic()
                             withAnimation(animationForTransitions) {
-                                filterStudentId = nil
+                                photoFilter = .all
                             }
                         } label: {
                             Text("All")
@@ -577,6 +586,10 @@ struct ClassPhotoActivityDetailView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Show all photos")
+                    }
+
+                    if untaggedPhotoCount > 0 || photoFilter == .untagged {
+                        untaggedFilterChip
                     }
 
                     ForEach(roster) { student in
@@ -598,8 +611,62 @@ struct ClassPhotoActivityDetailView: View {
         .accessibilityIdentifier("cubby.photos.rosterStrip")
     }
 
+    private var untaggedFilterChip: some View {
+        let isFiltered = photoFilter == .untagged
+
+        return Button {
+            CubbyTheme.triggerSelectionHaptic()
+            withAnimation(animationForTransitions) {
+                untaggedHintStudentId = nil
+                photoFilter = isFiltered ? .all : .untagged
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "tag.slash")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(CubbyTheme.warning)
+                    .accessibilityHidden(true)
+
+                Text("Untagged")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                Text("\(untaggedPhotoCount)")
+                    .font(.caption2.weight(.bold))
+                    .monospacedDigit()
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(CubbyTheme.warningTint))
+                    .foregroundStyle(CubbyTheme.warning)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                Capsule().fill(
+                    isFiltered
+                        ? CubbyTheme.warningTint
+                        : CubbyTheme.tertiaryGroupedBackground
+                )
+            )
+            .overlay(
+                Capsule().strokeBorder(
+                    isFiltered ? CubbyTheme.warning : CubbyTheme.warning.opacity(0.45),
+                    lineWidth: isFiltered ? 1.5 : 1
+                )
+            )
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Untagged photos, \(untaggedPhotoCount)")
+        .accessibilityHint("Filters to photos with no students tagged yet")
+        .accessibilityAddTraits(isFiltered ? .isSelected : [])
+        .accessibilityIdentifier("cubby.photos.untaggedFilterChip")
+    }
+
     private func rosterChip(_ student: MobileActivityRosterStudent) -> some View {
-        let isFiltered = filterStudentId == student.studentId
+        let isFiltered = photoFilter == .student(student.studentId)
         let badgeTint = student.isPhotographed ? CubbyTheme.accentEmphasis : CubbyTheme.warning
         let badgeFill = student.isPhotographed ? CubbyTheme.emerald.opacity(0.15) : CubbyTheme.warningTint
         let hasManualOnly = student.photoCount > 0 && student.taggedPhotoCount == 0
@@ -607,14 +674,14 @@ struct ClassPhotoActivityDetailView: View {
         return Button {
             CubbyTheme.triggerSelectionHaptic()
             withAnimation(animationForTransitions) {
-                if filterStudentId == student.studentId {
-                    filterStudentId = nil
+                if photoFilter == .student(student.studentId) {
+                    photoFilter = .all
                     untaggedHintStudentId = nil
                 } else if student.taggedPhotoCount == 0 {
-                    filterStudentId = nil
+                    photoFilter = .all
                     untaggedHintStudentId = student.studentId
                 } else {
-                    filterStudentId = student.studentId
+                    photoFilter = .student(student.studentId)
                     untaggedHintStudentId = nil
                 }
             }
@@ -679,9 +746,18 @@ struct ClassPhotoActivityDetailView: View {
     }
 
     private func untaggedStudentInlineCue(_ student: MobileActivityRosterStudent) -> some View {
-        let message = student.photoCount > 0
-            ? "\(student.shortName) has \(student.photoCount) counted in Roster, 0 tagged in photos yet."
-            : "\(student.shortName) has 0 photos counted or tagged yet."
+        let message: String = {
+            if untaggedPhotoCount > 0 {
+                let untaggedLabel = "\(untaggedPhotoCount) untagged photo\(untaggedPhotoCount == 1 ? "" : "s")"
+                if student.photoCount > 0 {
+                    return "\(student.shortName) has \(student.photoCount) counted in Roster, 0 tagged yet · \(untaggedLabel) here."
+                }
+                return "\(student.shortName) has 0 tagged photos yet — check \(untaggedLabel) in this Activity."
+            }
+            return student.photoCount > 0
+                ? "\(student.shortName) has \(student.photoCount) counted in Roster, 0 tagged in photos yet."
+                : "\(student.shortName) has 0 photos counted or tagged yet."
+        }()
 
         return HStack(spacing: 8) {
             Text(message)
@@ -690,6 +766,22 @@ struct ClassPhotoActivityDetailView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             Spacer(minLength: 4)
+
+            if untaggedPhotoCount > 0 {
+                Button("Check Untagged") {
+                    CubbyTheme.triggerSelectionHaptic()
+                    withAnimation(animationForTransitions) {
+                        untaggedHintStudentId = nil
+                        photoFilter = .untagged
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(CubbyTheme.warning)
+                .padding(.horizontal, 8)
+                .frame(minHeight: 36)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(CubbyTheme.warningTint))
+                .accessibilityIdentifier("cubby.photos.checkUntaggedFromCueButton")
+            }
 
             Button("Roster") {
                 CubbyTheme.triggerSelectionHaptic()
@@ -760,6 +852,14 @@ struct ClassPhotoActivityDetailView: View {
                 reviewCount: pendingFaceTotals.reviews,
                 onLaunchReview: {
                     lightboxPresentation = PhotoLightboxPresentation(mode: .reviewFaces)
+                }
+            )
+        } else if displayedUntaggedCount > 0 {
+            ActivityUntaggedReviewLauncherBanner(
+                untaggedCount: displayedUntaggedCount,
+                missingStudentCount: Int(activeActivity.missingCount),
+                onLaunchReview: {
+                    lightboxPresentation = PhotoLightboxPresentation(mode: .reviewUntagged)
                 }
             )
         }
@@ -1312,6 +1412,22 @@ struct ClassPhotoActivityDetailView: View {
                             .padding(.vertical, 3)
                             .background(Capsule().fill(CubbyTheme.photoOverlayScrim))
                             .padding(5)
+                    } else if pendingTotal == 0 && !isManage {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(CubbyTheme.warning)
+                                .frame(width: 6, height: 6)
+                            Text("Untagged")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(CubbyTheme.photoOverlayScrim))
+                        .padding(5)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                     }
                 }
                 .overlay(alignment: .topTrailing) {
@@ -1506,29 +1622,21 @@ struct ClassPhotoActivityDetailView: View {
 
     private var emptyPhotosState: some View {
         VStack(spacing: 14) {
-            Image(systemName: filterStudentId == nil ? "photo.badge.plus" : "person.crop.rectangle")
+            Image(systemName: emptyPhotosIcon)
                 .font(.largeTitle)
                 .foregroundStyle(CubbyTheme.emerald)
                 .accessibilityHidden(true)
 
-            Text(
-                filterStudentId == nil
-                    ? "No Photos Yet"
-                    : "No Photos Tagged with \(filteredStudent?.shortName ?? "Student")"
-            )
-            .font(.headline)
+            Text(emptyPhotosTitle)
+                .font(.headline)
 
-            Text(
-                filterStudentId == nil
-                    ? "Import classroom photos directly from your Photo Library to track student coverage."
-                    : "Show all photos to see every shot in this Activity."
-            )
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: 280)
+            Text(emptyPhotosSubtitle)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 280)
 
-            if filterStudentId == nil {
+            if photoFilter == .all {
                 #if canImport(PhotosUI)
                 PhotosPicker(
                     selection: $pickerItems,
@@ -1549,7 +1657,7 @@ struct ClassPhotoActivityDetailView: View {
                 Button("Show All Photos") {
                     CubbyTheme.triggerSelectionHaptic()
                     withAnimation(animationForTransitions) {
-                        filterStudentId = nil
+                        photoFilter = .all
                     }
                 }
                 .font(.subheadline.weight(.semibold))
@@ -1561,6 +1669,39 @@ struct ClassPhotoActivityDetailView: View {
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(CubbyTheme.groupedBackground)
+    }
+
+    private var emptyPhotosIcon: String {
+        switch photoFilter {
+        case .all:
+            return "photo.badge.plus"
+        case .untagged:
+            return "checkmark.circle"
+        case .student:
+            return "person.crop.rectangle"
+        }
+    }
+
+    private var emptyPhotosTitle: String {
+        switch photoFilter {
+        case .all:
+            return "No Photos Yet"
+        case .untagged:
+            return "All Photos Tagged"
+        case .student:
+            return "No Photos Tagged with \(filteredStudent?.shortName ?? "Student")"
+        }
+    }
+
+    private var emptyPhotosSubtitle: String {
+        switch photoFilter {
+        case .all:
+            return "Import classroom photos directly from your Photo Library to track student coverage."
+        case .untagged:
+            return "Every photo in this Activity has at least one student tagged."
+        case .student:
+            return "Show all photos to see every shot in this Activity."
+        }
     }
 
     private func floatingToastPill(message: String) -> some View {
@@ -1618,7 +1759,7 @@ struct ClassPhotoActivityDetailView: View {
         guard store.canPickForParents(photos: allPhotos) else { return }
         CubbyTheme.triggerSelectionHaptic()
         withAnimation(animationForTransitions) {
-            filterStudentId = nil
+            photoFilter = .all
             untaggedHintStudentId = nil
             parentsUncoveredOnly = false
             hasSharedCurrentSelection = false
@@ -1631,7 +1772,7 @@ struct ClassPhotoActivityDetailView: View {
     private func enterManageBatchMode() {
         CubbyTheme.triggerSelectionHaptic()
         withAnimation(animationForTransitions) {
-            filterStudentId = nil
+            photoFilter = .all
             untaggedHintStudentId = nil
             batchSelectedPhotoIds.removeAll()
             selectionMode = .manageBatch
@@ -1645,7 +1786,7 @@ struct ClassPhotoActivityDetailView: View {
             parentsUncoveredOnly = false
             hasSharedCurrentSelection = false
             batchSelectedPhotoIds.removeAll()
-            filterStudentId = nil
+            photoFilter = .all
             selectionMode = .none
         }
     }

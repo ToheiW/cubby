@@ -338,4 +338,45 @@ struct PhotoLightboxSessionTests {
         #expect(abs(offset.width) <= maxX + 0.01)
         #expect(abs(offset.height) <= maxY + 0.01)
     }
+
+    @Test("ActivityPhotoFilter sorts untagged photos to the top in all mode and filters cleanly")
+    func activityPhotoFilterSortsUntaggedFirstAndFilters() {
+        let miaTag = Self.makeConfirmedTag(photoId: "p1", studentId: "s1", shortName: "Mia")
+        let leoTag = Self.makeConfirmedTag(photoId: "p3", studentId: "s2", shortName: "Leo")
+
+        let p1Tagged = Self.makePhoto(id: "p1", tags: [miaTag])
+        let p2Untagged = Self.makePhoto(id: "p2")
+        let p3Tagged = Self.makePhoto(id: "p3", tags: [leoTag])
+        let p4Untagged = Self.makePhoto(id: "p4")
+        let photos = [p1Tagged, p2Untagged, p3Tagged, p4Untagged]
+
+        // .all places untagged photos first while preserving relative order within each group
+        let allOrdered = ActivityPhotoFilter.all.apply(to: photos)
+        #expect(allOrdered.map(\.id) == ["p2", "p4", "p1", "p3"])
+
+        // .untagged returns only untagged photos
+        let untaggedOnly = ActivityPhotoFilter.untagged.apply(to: photos)
+        #expect(untaggedOnly.map(\.id) == ["p2", "p4"])
+
+        // .student returns only photos tagged with that student
+        let miaOnly = ActivityPhotoFilter.student("s1").apply(to: photos)
+        #expect(miaOnly.map(\.id) == ["p1"])
+    }
+
+    @Test("Review untagged lightbox mode scopes initial queue to untagged photos")
+    func reviewUntaggedModeScopesQueueToUntaggedPhotos() {
+        let miaTag = Self.makeConfirmedTag(photoId: "p1", studentId: "s1", shortName: "Mia")
+        let p1Tagged = Self.makePhoto(id: "p1", tags: [miaTag])
+        let p2Untagged = Self.makePhoto(id: "p2")
+        let p3Untagged = Self.makePhoto(id: "p3")
+
+        let untaggedIds = PhotoLightboxSession.initialPhotoIds(
+            mode: .reviewUntagged,
+            displayedPhotos: [p1Tagged, p2Untagged, p3Untagged],
+            canAnalyzePhoto: { $0.fileState == .available },
+            suggestionsByPhoto: [:],
+            reviewQueue: []
+        )
+        #expect(untaggedIds == ["p2", "p3"])
+    }
 }

@@ -131,5 +131,16 @@ struct RootTabsAndPlanShellTests {
         #expect(env.selectedTab == .plan)
         #expect(env.selectedPlanSegment == .timetable)
         #expect(timetableStore.todayView?.date == "2026-04-22")
+
+        // Day-scoped print count, batch completion, and weekday range formatting
+        #expect(prepStore.remainingPrintCount(for: .weekday(1)) == 1)
+        #expect(prepStore.remainingPrintCount(for: .weekday(2)) == 0)
+        #expect(CubbyISODate.weekdayRangeLabel(weekStartISO: "2026-04-20", lastWeekday: 5) == "Apr 20 – 24")
+        #expect(CubbyISODate.weekdayRangeLabel(weekStartISO: "2026-04-20", lastWeekday: 6) == "Apr 20 – 25")
+
+        let mondaySection = try #require(prepStore.sections.first(where: { $0.filter == .weekday(1) }))
+        let batchSucceeded = await prepStore.markSectionReady(mondaySection)
+        #expect(batchSucceeded)
+        #expect(prepStore.remainingBadgeCount == 0)
     }
 }
