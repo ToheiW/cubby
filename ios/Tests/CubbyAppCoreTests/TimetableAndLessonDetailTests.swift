@@ -491,4 +491,101 @@ struct TimetableAndLessonDetailTests {
         #expect(planningOrigin.endTime == "11:15")
         #expect(planningOrigin.effectiveLabel == "Quick Review")
     }
+
+    @Test func `Timetable placed item resolves cover thumbnail, content preview, and visual/audio rails`() async throws {
+        let tempDir = try OperateTestTempDir(prefix: "cubby-timetable-cards")
+        defer { tempDir.cleanup() }
+
+        let client = try await CubbyClient.openOrCreate(at: tempDir.url)
+
+        try await callRealMCPTool(
+            client: client,
+            name: "manage_timetable_week",
+            argumentsJSON: """
+                {
+                  "week_date": "2026-04-20",
+                  "action": "upsert_row",
+                  "start_time": "09:00",
+                  "end_time": "09:45",
+                  "default_label": "IB · Senses"
+                }
+                """
+        )
+        try await callRealMCPTool(
+            client: client,
+            name: "create_lesson",
+            argumentsJSON: """
+                {
+                  "title": "Mystery Sound Match",
+                  "aims_markdown": "  Identify 6 everyday sounds with eyes closed.  ",
+                  "props": ["Blindfolds", "Tambourine"]
+                }
+                """
+        )
+        let library = try await client.library()
+        let lesson = try #require(library.lessons.first(where: { $0.title == "Mystery Sound Match" }))
+
+        let worksheet = try await client.saveGeneratedPdfAsset(
+            SaveGeneratedPdfAssetInput(
+                filename: "sound-match.pdf",
+                pdfBytes: Data("%PDF-1.4\n%%EOF\n".utf8),
+                title: "Sound Match Sheet",
+                notesMarkdown: "Print 18 copies.",
+                themeIds: [],
+                tagNames: ["Worksheet"],
+                lessonId: lesson.id,
+                groupId: nil
+            )
+        )
+
+        let week = try await client.timetableWeek(weekDate: "2026-04-20")
+        let rowId = try #require(week.rows.first?.id)
+        try await callRealMCPTool(
+            client: client,
+            name: "schedule_timetable_items",
+            argumentsJSON: """
+                {
+                  "week_date": "2026-04-20",
+                  "operations": [
+                    {
+                      "action": "add",
+                      "destination": "slot",
+                      "week_row_id": "\(rowId)",
+                      "weekday": "monday",
+                      "item_kind": "lesson",
+                      "item_id": "\(lesson.id)"
+                    }
+                  ]
+                }
+                """
+        )
+
+        let today = try await client.today(dateOverride: "2026-04-20")
+        let item = try #require(today.slots.first?.items.first)
+
+        #expect(item.coverThumbnailPath != nil)
+        #expect(item.coverThumbnailPath == worksheet.localFilePath)
+        #expect(item.contentPreviewMarkdown == "Identify 6 everyday sounds with eyes closed.")
+        #expect(item.railVisualAssets.map(\.id) == [worksheet.id])
+        #expect(item.railAudioAssets.isEmpty)
+        #expect(item.fallbackSymbolName == "book.closed.fill")
+    }
+
+    @Test func `Timetable markdown snippet renders headings, bullets, numbered items, and inline styles cleanly`() {
+        let source = """
+            ## Warm-up
+
+            - Sing **Hello Song**
+            - Pass *tambourine*
+
+            1. Match sounds
+            2. Share pairs
+            """
+        let rendered = timetableMarkdownSnippet(source)
+        let plain = String(rendered.characters)
+
+        #expect(!plain.contains("##"))
+        #expect(!plain.contains("**"))
+        #expect(plain.contains("Warm-up\n• Sing Hello Song\n• Pass tambourine\n1. Match sounds\n2. Share pairs"))
+    }
 }

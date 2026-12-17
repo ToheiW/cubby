@@ -1,0 +1,3382 @@
+<!DOCTYPE html>
+<html lang="en" data-studio-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cubby iOS — Ask Gemini Interactive Prototype</title>
+  <style>
+    /* =========================================================================
+       Design Tokens — Studio Shell & Authentic iOS Mist Steel System
+       ========================================================================= */
+    :root {
+      /* Studio Shell (Light) */
+      --studio-bg: #F3F5F7;
+      --studio-surface: #FFFFFF;
+      --studio-surface-subtle: #EAEEF2;
+      --studio-border: rgba(24, 39, 54, 0.11);
+      --studio-ink: #16232E;
+      --studio-ink-muted: #526373;
+      --studio-accent: #385A70;
+      --studio-accent-soft: rgba(75, 114, 138, 0.12);
+      --studio-focus: #4B728A;
+      --studio-shadow: 0 24px 60px -16px rgba(17, 32, 46, 0.18), 0 4px 16px -4px rgba(17, 32, 46, 0.08);
+
+      /* iOS Semantic System Colors (Light) */
+      --ios-bg: #FFFFFF;
+      --ios-grouped: #F2F2F7;
+      --ios-secondary-bg: #F2F2F7;
+      --ios-tertiary-bg: #E5E5EA;
+      --ios-elevated: #FFFFFF;
+      --ios-sheet-bg: #F2F2F7;
+      --ios-separator: rgba(60, 60, 67, 0.18);
+      --ios-label: #1C1C1E;
+      --ios-secondary-label: #636366;
+      --ios-tertiary-label: #8E8E93;
+      --ios-chrome-blur: rgba(249, 249, 251, 0.86);
+      --ios-tabbar-blur: rgba(249, 249, 251, 0.90);
+
+      /* Cubby Mist Steel Tokens (Light) */
+      --cubby-accent: #4B728A;           /* 5.26:1 on white */
+      --cubby-accent-emphasis: #385A70;  /* 7.36:1 on white */
+      --cubby-bubble-bg: #4B728A;        /* 5.26:1 with #FFFFFF */
+      --cubby-bubble-fg: #FFFFFF;
+      --cubby-accent-soft: rgba(75, 114, 138, 0.11);
+      --cubby-accent-stroke: rgba(75, 114, 138, 0.24);
+      --cubby-sync-bg: rgba(75, 114, 138, 0.12);
+
+      /* Status Colors (Light, AA-checked) */
+      --ios-red: #D70015;
+      --ios-orange: #B25000;
+      --ios-orange-bg: rgba(255, 149, 0, 0.14);
+      --ios-orange-btn-bg: #B25000;
+      --ios-orange-btn-fg: #FFFFFF;
+      --ios-green: #248A3D;
+      --ios-green-bg: rgba(52, 199, 89, 0.14);
+
+      /* Buggy "Before" colors (reproducing exact code values) */
+      --before-bubble-bg: #4B728A;
+      --before-bubble-fg: #FFFFFF;
+      --before-banner-orange: #FF9500;
+
+      /* Typography scale (Dynamic Type ready) */
+      --dt-scale: 1;
+      --ios-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", system-ui, sans-serif;
+    }
+
+    html[data-ios-theme="dark"] {
+      --studio-bg: #10151B;
+      --studio-surface: #182028;
+      --studio-surface-subtle: #202B36;
+      --studio-border: rgba(196, 218, 235, 0.12);
+      --studio-ink: #EEF3F7;
+      --studio-ink-muted: #9EB0C0;
+      --studio-accent: #85AFC8;
+      --studio-accent-soft: rgba(133, 175, 200, 0.16);
+      --studio-focus: #9BC0D6;
+      --studio-shadow: 0 28px 70px -14px rgba(0, 0, 0, 0.65), 0 6px 20px -4px rgba(0, 0, 0, 0.4);
+
+      /* iOS Semantic System Colors (Dark) */
+      --ios-bg: #000000;
+      --ios-grouped: #000000;
+      --ios-secondary-bg: #1C1C1E;
+      --ios-tertiary-bg: #2C2C2E;
+      --ios-elevated: #1C1C1E;
+      --ios-sheet-bg: #1C1C1E;
+      --ios-separator: rgba(84, 84, 88, 0.55);
+      --ios-label: #F2F2F7;
+      --ios-secondary-label: #AEAEB2;
+      --ios-tertiary-label: #8E8E93;
+      --ios-chrome-blur: rgba(24, 24, 26, 0.86);
+      --ios-tabbar-blur: rgba(24, 24, 26, 0.92);
+
+      /* Cubby Mist Steel Tokens (Dark — Fixed AA contrast) */
+      --cubby-accent: #85AFC8;           /* 8.3:1 on #000, 6.7:1 on #1C1C1E */
+      --cubby-accent-emphasis: #9BC0D6;
+      --cubby-bubble-bg: #2B4657;        /* CubbyTheme.accentDeepCard: 9.8:1 with #FFFFFF */
+      --cubby-bubble-fg: #FFFFFF;
+      --cubby-accent-soft: rgba(133, 175, 200, 0.14);
+      --cubby-accent-stroke: rgba(133, 175, 200, 0.28);
+      --cubby-sync-bg: rgba(133, 175, 200, 0.16);
+
+      --ios-red: #FF453A;
+      --ios-orange: #FF9F0A;
+      --ios-orange-bg: rgba(255, 159, 10, 0.18);
+      --ios-orange-btn-bg: #FF9F0A;
+      --ios-orange-btn-fg: #1C1C1E;      /* 9.6:1 contrast on orange */
+      --ios-green: #30D158;
+      --ios-green-bg: rgba(48, 209, 88, 0.18);
+
+      /* Buggy "Before" colors in Dark Mode (reproducing 2.37:1 bug!) */
+      --before-bubble-bg: #85AFC8;
+      --before-bubble-fg: #FFFFFF;
+      --before-banner-orange: #FF9F0A;
+    }
+
+    html[data-dt="large"] {
+      --dt-scale: 1.2;
+    }
+
+    /* Browser surfaces */
+    ::selection {
+      background: var(--cubby-accent-soft);
+      color: var(--studio-ink);
+    }
+
+    *:focus-visible {
+      outline: 2px solid var(--studio-focus);
+      outline-offset: 2px;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      min-height: 100%;
+      background: var(--studio-bg);
+      color: var(--studio-ink);
+      font-family: var(--ios-font);
+      -webkit-font-smoothing: antialiased;
+      font-feature-settings: "cv02", "cv03", "cv04";
+      transition: background 220ms ease, color 220ms ease;
+    }
+
+    /* Custom subtle scrollbars */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(120, 140, 155, 0.28); border-radius: 99px; }
+
+    /* =========================================================================
+       Studio Layout
+       ========================================================================= */
+    .studio {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 24px 28px 40px;
+      display: grid;
+      grid-template-columns: 300px minmax(390px, 430px) 1fr;
+      gap: 28px;
+      align-items: start;
+    }
+
+    @media (max-width: 1120px) {
+      .studio {
+        grid-template-columns: 280px 1fr;
+      }
+      .notes-panel {
+        grid-column: 1 / -1;
+      }
+    }
+
+    @media (max-width: 780px) {
+      .studio {
+        grid-template-columns: 1fr;
+        padding: 16px;
+        gap: 20px;
+      }
+    }
+
+    /* Top Header across studio */
+    .studio-header {
+      grid-column: 1 / -1;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--studio-border);
+    }
+
+    .studio-title-group h1 {
+      font-size: 1.35rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.2;
+    }
+
+    .studio-title-group p {
+      margin-top: 4px;
+      font-size: 0.9rem;
+      color: var(--studio-ink-muted);
+    }
+
+    .studio-controls-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    /* Segmented control for Studio */
+    .seg {
+      display: inline-flex;
+      background: var(--studio-surface-subtle);
+      padding: 3px;
+      border-radius: 10px;
+      border: 1px solid var(--studio-border);
+    }
+
+    .seg button {
+      border: none;
+      background: transparent;
+      color: var(--studio-ink-muted);
+      font-family: inherit;
+      font-size: 0.84rem;
+      font-weight: 600;
+      padding: 7px 14px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: background 180ms ease, color 180ms ease, box-shadow 180ms ease;
+    }
+
+    .seg button[aria-pressed="true"] {
+      background: var(--studio-surface);
+      color: var(--studio-ink);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.10);
+    }
+
+    .seg button[data-mode="after"][aria-pressed="true"] {
+      color: var(--studio-accent);
+    }
+
+    .toggle-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--studio-border);
+      background: var(--studio-surface);
+      color: var(--studio-ink);
+      font-family: inherit;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 160ms ease, border-color 160ms ease;
+    }
+
+    .toggle-pill:hover {
+      border-color: var(--studio-accent);
+    }
+
+    .toggle-pill[aria-pressed="true"] {
+      background: var(--studio-accent-soft);
+      border-color: var(--studio-accent);
+      color: var(--studio-accent);
+    }
+
+    /* Left Rail: Scenarios & Interactive Triggers */
+    .rail {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .panel {
+      background: var(--studio-surface);
+      border: 1px solid var(--studio-border);
+      border-radius: 16px;
+      padding: 16px;
+    }
+
+    .panel h2 {
+      font-size: 0.92rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      margin-bottom: 10px;
+      color: var(--studio-ink);
+    }
+
+    .scenario-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .scenario-btn {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 11px;
+      padding: 10px 12px;
+      cursor: pointer;
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      color: var(--studio-ink);
+      font-family: inherit;
+      transition: background 150ms ease, border-color 150ms ease;
+    }
+
+    .scenario-btn:hover {
+      background: var(--studio-surface-subtle);
+    }
+
+    .scenario-btn[aria-current="true"] {
+      background: var(--studio-accent-soft);
+      border-color: var(--cubby-accent-stroke);
+    }
+
+    .scenario-btn .sc-icon {
+      width: 20px;
+      height: 20px;
+      flex-shrink: 0;
+      margin-top: 1px;
+      color: var(--studio-accent);
+    }
+
+    .scenario-btn .sc-title {
+      font-size: 0.88rem;
+      font-weight: 600;
+      display: block;
+    }
+
+    .scenario-btn .sc-sub {
+      font-size: 0.77rem;
+      color: var(--studio-ink-muted);
+      display: block;
+      margin-top: 2px;
+      line-height: 1.35;
+    }
+
+    .quick-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .quick-btn {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      padding: 9px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--studio-border);
+      background: var(--studio-surface-subtle);
+      color: var(--studio-ink);
+      font-family: inherit;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 150ms ease, background 150ms ease;
+    }
+
+    .quick-btn:hover {
+      border-color: var(--studio-accent);
+    }
+
+    .quick-btn span.hint {
+      font-size: 0.74rem;
+      font-weight: 500;
+      color: var(--studio-ink-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Right Panel: Findings Checklist */
+    .notes-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .finding-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .finding-item {
+      border: 1px solid var(--studio-border);
+      border-radius: 12px;
+      padding: 11px 13px;
+      background: var(--studio-surface);
+      cursor: pointer;
+      text-align: left;
+      width: 100%;
+      font-family: inherit;
+      color: var(--studio-ink);
+      transition: border-color 160ms ease, background 160ms ease;
+    }
+
+    .finding-item:hover {
+      border-color: var(--studio-accent);
+      background: var(--studio-accent-soft);
+    }
+
+    .finding-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 4px;
+    }
+
+    .finding-id {
+      font-size: 0.72rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--studio-accent-soft);
+      color: var(--studio-accent);
+    }
+
+    .finding-item.is-before .finding-id {
+      background: rgba(215, 0, 21, 0.12);
+      color: var(--ios-red);
+    }
+
+    .finding-title {
+      font-size: 0.85rem;
+      font-weight: 650;
+      line-height: 1.25;
+    }
+
+    .finding-desc {
+      font-size: 0.79rem;
+      color: var(--studio-ink-muted);
+      line-height: 1.42;
+    }
+
+    .legend-bar {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 0.78rem;
+      color: var(--studio-ink-muted);
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--studio-surface-subtle);
+    }
+
+    .legend-dot {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 99px;
+      margin-right: 5px;
+      vertical-align: middle;
+    }
+
+    /* =========================================================================
+       iPhone 15 Pro Hardware Frame (390 × 844 logical pt)
+       ========================================================================= */
+    .phone-stage {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .iphone-bezel {
+      width: 414px;
+      padding: 12px;
+      border-radius: 56px;
+      background: linear-gradient(155deg, #2C3138 0%, #171A1F 55%, #23272D 100%);
+      box-shadow: var(--studio-shadow), inset 0 0 0 1.5px rgba(255, 255, 255, 0.14);
+      position: relative;
+      flex-shrink: 0;
+    }
+
+    .iphone-screen {
+      width: 390px;
+      height: 844px;
+      border-radius: 45px;
+      background: var(--ios-bg);
+      color: var(--ios-label);
+      overflow: hidden;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      font-size: calc(17px * var(--dt-scale));
+      transition: background 200ms ease, color 200ms ease;
+    }
+
+    .stage-caption {
+      font-size: 0.8rem;
+      color: var(--studio-ink-muted);
+      font-variant-numeric: tabular-nums;
+      text-align: center;
+    }
+
+    /* Status bar + Dynamic Island */
+    .ios-statusbar {
+      height: 54px;
+      padding: 14px 26px 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 15px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+      position: relative;
+      z-index: 30;
+      user-select: none;
+    }
+
+    .dynamic-island {
+      width: 120px;
+      height: 34px;
+      background: #000000;
+      border-radius: 20px;
+      position: absolute;
+      left: 50%;
+      top: 11px;
+      transform: translateX(-50%);
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+    }
+
+    .status-icons {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* Home Indicator */
+    .home-indicator-wrap {
+      height: 22px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      position: relative;
+      z-index: 40;
+      background: inherit;
+    }
+
+    .home-indicator {
+      width: 134px;
+      height: 5px;
+      border-radius: 99px;
+      background: var(--ios-label);
+      opacity: 0.25;
+    }
+
+    /* =========================================================================
+       Touch Target X-Ray Mode (highlights >=44pt green vs <44pt red)
+       ========================================================================= */
+    .iphone-screen.xray-targets [data-tap] {
+      position: relative;
+    }
+
+    .iphone-screen.xray-targets [data-tap="ok"]::after {
+      content: attr(data-tap-size);
+      position: absolute;
+      inset: 0;
+      border: 1.5px dashed #248A3D;
+      background: rgba(52, 199, 89, 0.14);
+      border-radius: inherit;
+      font-size: 9px;
+      font-weight: 700;
+      color: #166534;
+      display: flex;
+      align-items: flex-start;
+      justify-content: flex-end;
+      padding: 1px 3px;
+      pointer-events: none;
+      z-index: 90;
+    }
+
+    html[data-ios-theme="dark"] .iphone-screen.xray-targets [data-tap="ok"]::after {
+      color: #86EFAC;
+    }
+
+    .iphone-screen.xray-targets [data-tap="fail"]::after {
+      content: attr(data-tap-size);
+      position: absolute;
+      inset: 0;
+      border: 2px solid #D70015;
+      background: rgba(255, 59, 48, 0.24);
+      border-radius: inherit;
+      font-size: 9px;
+      font-weight: 800;
+      color: #FFFFFF;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+      display: flex;
+      align-items: flex-start;
+      justify-content: flex-end;
+      padding: 1px 3px;
+      pointer-events: none;
+      z-index: 90;
+    }
+
+    /* Spotlight ring when clicking a finding */
+    @keyframes spotlightPulse {
+      0% { box-shadow: 0 0 0 0 rgba(75, 114, 138, 0.75); }
+      70% { box-shadow: 0 0 0 10px rgba(75, 114, 138, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(75, 114, 138, 0); }
+    }
+
+    .spotlight-hit {
+      outline: 2.5px solid var(--cubby-accent) !important;
+      outline-offset: 2px;
+      animation: spotlightPulse 900ms ease-out 2;
+      border-radius: 12px;
+    }
+
+    /* =========================================================================
+       iOS Navigation Bars & Tab Bar
+       ========================================================================= */
+    .ios-navbar {
+      min-height: 44px;
+      padding: 0 12px 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: var(--ios-chrome-blur);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border-bottom: 0.5px solid var(--ios-separator);
+      flex-shrink: 0;
+      position: relative;
+      z-index: 20;
+    }
+
+    .ios-nav-left, .ios-nav-right {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .ios-compact-title {
+      font-size: calc(22px * var(--dt-scale));
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      padding-left: 4px;
+      color: var(--ios-label);
+      white-space: nowrap;
+    }
+
+    .ios-inline-title {
+      font-size: calc(17px * var(--dt-scale));
+      font-weight: 600;
+      color: var(--ios-label);
+      position: absolute;
+      left: 50%;
+      transform: translateX(-50%);
+      white-space: nowrap;
+      pointer-events: none;
+    }
+
+    .ios-icon-btn {
+      min-width: 44px;
+      min-height: 44px;
+      border: none;
+      background: transparent;
+      color: var(--cubby-accent);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 10px;
+      cursor: pointer;
+      font-family: inherit;
+      transition: background 120ms ease, opacity 120ms ease;
+    }
+
+    .ios-icon-btn:active {
+      background: var(--cubby-accent-soft);
+      opacity: 0.7;
+    }
+
+    .ios-text-btn {
+      min-height: 44px;
+      padding: 0 8px;
+      border: none;
+      background: transparent;
+      color: var(--cubby-accent);
+      font-family: inherit;
+      font-size: calc(16px * var(--dt-scale));
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border-radius: 10px;
+    }
+
+    .ios-text-btn.bold { font-weight: 600; }
+
+    .sync-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 6px 10px;
+      min-height: 32px;
+      border-radius: 99px;
+      background: var(--cubby-sync-bg);
+      color: var(--cubby-accent);
+      font-size: 12px;
+      font-weight: 600;
+      border: none;
+      cursor: pointer;
+    }
+
+    .sync-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 99px;
+      background: var(--ios-green);
+    }
+
+    /* Before mode: crowded 5-icon navbar */
+    .before-nav-tight .ios-icon-btn {
+      min-width: 36px;
+      padding: 0 2px;
+    }
+
+    /* Compact single-row Model/Audience pill in After mode */
+    .meta-pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-height: 44px;
+      padding: 0 10px;
+      border: none;
+      background: transparent;
+      color: var(--ios-secondary-label);
+      font-family: inherit;
+      font-size: calc(13px * var(--dt-scale));
+      font-weight: 600;
+      cursor: pointer;
+      border-radius: 10px;
+    }
+
+    .meta-pill-btn .dot-sep { opacity: 0.5; }
+    .meta-pill-btn .meta-accent { color: var(--cubby-accent); }
+
+    /* Before mode: permanent 45pt sub-header bar */
+    .before-subheader {
+      min-height: 44px;
+      padding: 0 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 0.5px solid var(--ios-separator);
+      font-size: calc(15px * var(--dt-scale));
+      font-weight: 600;
+      color: var(--cubby-accent);
+      flex-shrink: 0;
+    }
+
+    .before-subheader button {
+      border: none;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-height: 44px;
+      cursor: pointer;
+    }
+
+    /* Tab Bar (5 tabs matching CubbyRootView) */
+    .ios-tabbar {
+      height: 54px;
+      padding: 4px 6px 0;
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      background: var(--ios-tabbar-blur);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border-top: 0.5px solid var(--ios-separator);
+      flex-shrink: 0;
+      z-index: 20;
+    }
+
+    .ios-tab {
+      border: none;
+      background: transparent;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      color: var(--ios-tertiary-label);
+      font-family: inherit;
+      font-size: 10px;
+      font-weight: 500;
+      cursor: pointer;
+      position: relative;
+    }
+
+    .ios-tab.active {
+      color: var(--cubby-accent);
+      font-weight: 600;
+    }
+
+    .tab-badge {
+      position: absolute;
+      top: 2px;
+      right: 16px;
+      min-width: 16px;
+      height: 16px;
+      padding: 0 4px;
+      border-radius: 99px;
+      background: #FF3B30;
+      color: #FFFFFF;
+      font-size: 10px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* =========================================================================
+       Conversation Feed & Messages
+       ========================================================================= */
+    .chat-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      background: var(--ios-bg);
+    }
+
+    .msg-row {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .msg-row.user {
+      align-items: flex-end;
+    }
+
+    .msg-row.assistant {
+      align-items: flex-start;
+    }
+
+    .sent-ctx-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 99px;
+      background: var(--ios-secondary-bg);
+      color: var(--ios-secondary-label);
+      font-size: calc(11.5px * var(--dt-scale));
+      font-weight: 500;
+      max-width: 90%;
+    }
+
+    .sent-ctx-badge svg { color: var(--cubby-accent); flex-shrink: 0; }
+
+    .user-bubble {
+      background: var(--cubby-bubble-bg);
+      color: var(--cubby-bubble-fg);
+      padding: 10px 14px;
+      border-radius: 18px;
+      font-size: calc(16px * var(--dt-scale));
+      line-height: 1.4;
+      max-width: 78%;
+      word-wrap: break-word;
+    }
+
+    .user-bubble.before-style {
+      background: var(--before-bubble-bg);
+      color: var(--before-bubble-fg);
+      max-width: 100%;
+    }
+
+    /* Tool Activity Pill */
+    .tool-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 12px;
+      min-height: 44px;
+      border-radius: 99px;
+      border: none;
+      background: transparent;
+      color: var(--ios-secondary-label);
+      font-family: inherit;
+      font-size: calc(12.5px * var(--dt-scale));
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .tool-pill-visual {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: 99px;
+      background: var(--ios-secondary-bg);
+    }
+
+    .tool-pill.before-small {
+      min-height: 32px;
+      padding: 5px 10px;
+      background: var(--ios-secondary-bg);
+    }
+
+    .tool-details {
+      padding-left: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: calc(12px * var(--dt-scale));
+      color: var(--ios-secondary-label);
+    }
+
+    /* Assistant Prose */
+    .assistant-prose {
+      font-size: calc(16px * var(--dt-scale));
+      line-height: 1.48;
+      color: var(--ios-label);
+      width: 100%;
+    }
+
+    .assistant-prose h3 {
+      font-size: calc(17px * var(--dt-scale));
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+
+    .assistant-prose p + p, .assistant-prose ul {
+      margin-top: 8px;
+    }
+
+    .assistant-prose ul {
+      padding-left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    /* Subtle reply action row (After: Copy + Create PDF in context/quiet row) */
+    .reply-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      margin-top: 2px;
+    }
+
+    .reply-action-btn {
+      min-height: 44px;
+      padding: 0 10px;
+      border: none;
+      background: transparent;
+      color: var(--ios-secondary-label);
+      font-family: inherit;
+      font-size: calc(13px * var(--dt-scale));
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      border-radius: 10px;
+      cursor: pointer;
+    }
+
+    .reply-action-btn:hover {
+      background: var(--ios-secondary-bg);
+      color: var(--cubby-accent);
+    }
+
+    .before-create-pdf {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 0 12px;
+      min-height: 36px;
+      border-radius: 99px;
+      border: none;
+      background: var(--ios-secondary-bg);
+      color: var(--cubby-accent);
+      font-family: inherit;
+      font-size: calc(12px * var(--dt-scale));
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    /* =========================================================================
+       Temporary Preview Card — After (Clean, <=4 actions) vs Before (9 buttons)
+       ========================================================================= */
+    .preview-card {
+      width: 100%;
+      background: var(--ios-secondary-bg);
+      border: 1px solid var(--ios-separator);
+      border-radius: 16px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      position: relative;
+    }
+
+    .preview-tap-header {
+      width: 100%;
+      border: none;
+      background: var(--ios-elevated);
+      border: 1px solid var(--ios-separator);
+      border-radius: 12px;
+      padding: 12px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      text-align: left;
+      cursor: pointer;
+      min-height: 64px;
+      color: var(--ios-label);
+      font-family: inherit;
+    }
+
+    .preview-thumb {
+      width: 44px;
+      height: 56px;
+      border-radius: 7px;
+      background: #FFFFFF;
+      border: 1px solid rgba(0, 0, 0, 0.12);
+      padding: 5px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      flex-shrink: 0;
+      box-shadow: 0 2px 5px rgba(0, 0, 0, 0.06);
+    }
+
+    .preview-thumb-bar {
+      height: 4px;
+      border-radius: 2px;
+      background: #4B728A;
+      width: 72%;
+    }
+
+    .preview-thumb-line {
+      height: 2.5px;
+      border-radius: 2px;
+      background: #CBD5E1;
+    }
+
+    .preview-thumb-grid {
+      margin-top: 2px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 3px;
+      flex: 1;
+    }
+
+    .preview-thumb-box {
+      border: 1px solid #CBD5E1;
+      border-radius: 2px;
+    }
+
+    .preview-meta {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .preview-title {
+      font-size: calc(15px * var(--dt-scale));
+      font-weight: 600;
+      color: var(--ios-label);
+      line-height: 1.25;
+    }
+
+    .preview-sub {
+      margin-top: 3px;
+      font-size: calc(12px * var(--dt-scale));
+      color: var(--ios-secondary-label);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .preview-sub .saved-tag {
+      color: var(--cubby-accent);
+      font-weight: 600;
+    }
+
+    .preview-version-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 2px 0;
+    }
+
+    .ver-circle-btn {
+      min-width: 44px;
+      min-height: 44px;
+      border-radius: 99px;
+      border: none;
+      background: transparent;
+      color: var(--ios-label);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .ver-circle-btn .inner-circle {
+      width: 30px;
+      height: 30px;
+      border-radius: 99px;
+      background: var(--ios-tertiary-bg);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .ver-circle-btn:disabled {
+      opacity: 0.35;
+      cursor: default;
+    }
+
+    .preview-actions-after {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .ios-btn-prominent {
+      flex: 1;
+      min-height: 44px;
+      padding: 0 14px;
+      border-radius: 12px;
+      border: none;
+      background: var(--cubby-bubble-bg);
+      color: var(--cubby-bubble-fg);
+      font-family: inherit;
+      font-size: calc(14.5px * var(--dt-scale));
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+
+    .ios-btn-secondary {
+      min-height: 44px;
+      padding: 0 14px;
+      border-radius: 12px;
+      border: none;
+      background: var(--ios-tertiary-bg);
+      color: var(--ios-label);
+      font-family: inherit;
+      font-size: calc(14.5px * var(--dt-scale));
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+
+    .ios-btn-more {
+      min-width: 44px;
+      min-height: 44px;
+      border-radius: 12px;
+      border: none;
+      background: var(--ios-tertiary-bg);
+      color: var(--ios-label);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    /* Native iOS Popover Menu */
+    .ios-popover {
+      position: absolute;
+      right: 14px;
+      bottom: 62px;
+      width: 215px;
+      background: var(--ios-elevated);
+      border: 0.5px solid var(--ios-separator);
+      border-radius: 14px;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.22);
+      z-index: 50;
+      overflow: hidden;
+      animation: popIn 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .ios-popover.top-right {
+      top: 50px;
+      bottom: auto;
+      right: 12px;
+      width: 224px;
+    }
+
+    @keyframes popIn {
+      from { opacity: 0; transform: scale(0.94); }
+      to { opacity: 1; transform: scale(1); }
+    }
+
+    .popover-item {
+      width: 100%;
+      min-height: 44px;
+      padding: 10px 14px;
+      border: none;
+      border-bottom: 0.5px solid var(--ios-separator);
+      background: transparent;
+      color: var(--ios-label);
+      font-family: inherit;
+      font-size: 15px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+      text-align: left;
+    }
+
+    .popover-item:last-child { border-bottom: none; }
+    .popover-item:hover { background: var(--cubby-accent-soft); }
+    .popover-item.destructive { color: var(--ios-red); }
+    .popover-section-label {
+      padding: 7px 14px 4px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ios-secondary-label);
+      background: var(--ios-secondary-bg);
+    }
+
+    /* Before mode: 9-button wall */
+    .before-preview-row {
+      display: flex;
+      gap: 6px;
+    }
+
+    .before-btn {
+      flex: 1;
+      min-height: 40px;
+      padding: 0 6px;
+      border-radius: 10px;
+      border: none;
+      background: var(--ios-tertiary-bg);
+      color: var(--cubby-accent);
+      font-family: inherit;
+      font-size: calc(12px * var(--dt-scale));
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      cursor: pointer;
+    }
+
+    .before-btn.prominent {
+      background: var(--before-bubble-bg);
+      color: var(--before-bubble-fg);
+    }
+
+    .before-ver-btn {
+      width: 36px;
+      height: 36px;
+      border-radius: 99px;
+      border: none;
+      background: var(--ios-tertiary-bg);
+      color: var(--ios-secondary-label);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      opacity: 0.45;
+    }
+
+    /* =========================================================================
+       Empty State & Contextual Starter Chips (Unified inside Scroll Canvas)
+       ========================================================================= */
+    .empty-canvas {
+      padding: 20px 4px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .empty-canvas h2 {
+      font-size: calc(21px * var(--dt-scale));
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--ios-label);
+    }
+
+    .empty-canvas p {
+      font-size: calc(15px * var(--dt-scale));
+      line-height: 1.45;
+      color: var(--ios-secondary-label);
+      margin-top: 6px;
+    }
+
+    .starter-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 4px;
+    }
+
+    .starter-chip {
+      width: 100%;
+      min-height: 44px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--ios-separator);
+      background: var(--ios-secondary-bg);
+      color: var(--ios-label);
+      font-family: inherit;
+      font-size: calc(14.5px * var(--dt-scale));
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      text-align: left;
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease;
+    }
+
+    .starter-chip:hover {
+      background: var(--cubby-accent-soft);
+      border-color: var(--cubby-accent-stroke);
+    }
+
+    .starter-chip svg { color: var(--cubby-accent); flex-shrink: 0; }
+
+    /* =========================================================================
+       Composer Area & Planning Context Pill
+       ========================================================================= */
+    .composer-wrap {
+      border-top: 0.5px solid var(--ios-separator);
+      background: var(--ios-bg);
+      padding: 8px 12px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    /* Compact After Context Pill */
+    .context-pill-bar {
+      width: 100%;
+      min-height: 44px;
+      padding: 8px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--cubby-accent-stroke);
+      background: var(--cubby-accent-soft);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      cursor: pointer;
+      text-align: left;
+      font-family: inherit;
+      color: var(--ios-label);
+    }
+
+    .context-pill-bar .ctx-text {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .context-pill-bar .ctx-title {
+      font-size: calc(14px * var(--dt-scale));
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      display: block;
+    }
+
+    .context-pill-bar .ctx-sub {
+      font-size: calc(12px * var(--dt-scale));
+      color: var(--ios-secondary-label);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      display: block;
+    }
+
+    .undo-context-bar {
+      width: 100%;
+      min-height: 44px;
+      padding: 4px 12px;
+      border-radius: 12px;
+      background: var(--ios-secondary-bg);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: calc(13.5px * var(--dt-scale));
+      color: var(--ios-secondary-label);
+    }
+
+    .undo-context-bar button {
+      min-height: 44px;
+      padding: 0 10px;
+      border: none;
+      background: transparent;
+      color: var(--cubby-accent);
+      font-family: inherit;
+      font-size: calc(14px * var(--dt-scale));
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    /* Photo attachment thumbnail strip (After) */
+    .photo-strip {
+      display: flex;
+      gap: 10px;
+      overflow-x: auto;
+      padding: 2px 2px 4px;
+    }
+
+    .photo-thumb-item {
+      position: relative;
+      width: 60px;
+      height: 60px;
+      border-radius: 12px;
+      overflow: visible;
+      flex-shrink: 0;
+    }
+
+    .photo-thumb-img {
+      width: 60px;
+      height: 60px;
+      border-radius: 12px;
+      border: 1px solid var(--ios-separator);
+      background: linear-gradient(135deg, #D9E6EE 0%, #B8D0DE 100%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      color: #2B4657;
+      font-size: 9px;
+      font-weight: 700;
+    }
+
+    .photo-thumb-remove {
+      position: absolute;
+      top: -10px;
+      right: -10px;
+      min-width: 44px;
+      min-height: 44px;
+      border: none;
+      background: transparent;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .photo-thumb-remove .x-badge {
+      width: 22px;
+      height: 22px;
+      border-radius: 99px;
+      background: var(--ios-label);
+      color: var(--ios-bg);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+    }
+
+    /* Before attachment chip (28x28 fail) */
+    .before-attach-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 8px 4px 10px;
+      border-radius: 99px;
+      background: var(--ios-secondary-bg);
+      font-size: 12px;
+      color: var(--ios-label);
+    }
+
+    .before-attach-x {
+      width: 28px;
+      height: 28px;
+      border: none;
+      background: transparent;
+      color: var(--ios-secondary-label);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    /* Before horizontal shortcut strip */
+    .before-shortcut-strip {
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      padding: 2px 0;
+    }
+
+    .before-shortcut-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 12px;
+      min-height: 36px;
+      border-radius: 99px;
+      border: 1px solid var(--ios-separator);
+      background: var(--ios-secondary-bg);
+      color: var(--ios-label);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .composer-row {
+      display: flex;
+      align-items: flex-end;
+      gap: 6px;
+    }
+
+    .composer-input {
+      flex: 1;
+      min-height: 44px;
+      max-height: 110px;
+      padding: 10px 14px;
+      border-radius: 18px;
+      border: none;
+      background: var(--ios-secondary-bg);
+      color: var(--ios-label);
+      font-family: inherit;
+      font-size: calc(16px * var(--dt-scale));
+      line-height: 1.35;
+      resize: none;
+    }
+
+    .composer-input::placeholder {
+      color: var(--ios-secondary-label);
+    }
+
+    .send-btn {
+      min-width: 44px;
+      min-height: 44px;
+      border: none;
+      background: transparent;
+      color: var(--cubby-accent);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .send-btn:disabled {
+      opacity: 0.35;
+      cursor: default;
+    }
+
+    /* =========================================================================
+       Status & Global Banners
+       ========================================================================= */
+    .status-banner {
+      padding: 8px 14px;
+      background: var(--ios-secondary-bg);
+      border-top: 0.5px solid var(--ios-separator);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: calc(13px * var(--dt-scale));
+      color: var(--ios-label);
+      flex-shrink: 0;
+    }
+
+    .status-banner.warning {
+      background: var(--ios-orange-bg);
+    }
+
+    .status-banner .banner-cta {
+      min-height: 44px;
+      padding: 0 10px;
+      border: none;
+      background: transparent;
+      color: var(--cubby-accent);
+      font-family: inherit;
+      font-size: calc(13.5px * var(--dt-scale));
+      font-weight: 600;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    .before-unpadded-unavailable {
+      border: none;
+      background: transparent;
+      color: var(--cubby-accent);
+      font-family: inherit;
+      font-size: 15px;
+      font-weight: 600;
+      min-height: 44px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+
+    /* Global Floating Banner */
+    .global-banner {
+      position: absolute;
+      top: 58px;
+      left: 14px;
+      right: 14px;
+      padding: 10px 10px 10px 14px;
+      border-radius: 16px;
+      background: var(--ios-chrome-blur);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      border: 1px solid var(--cubby-accent-stroke);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      z-index: 45;
+    }
+
+    .global-banner.confirmation {
+      border-color: rgba(255, 149, 0, 0.45);
+    }
+
+    .global-banner-msg {
+      flex: 1;
+      font-size: calc(14px * var(--dt-scale));
+      font-weight: 500;
+      line-height: 1.3;
+      color: var(--ios-label);
+    }
+
+    .global-banner-cta {
+      min-height: 44px;
+      padding: 0 14px;
+      border-radius: 99px;
+      border: none;
+      background: var(--cubby-bubble-bg);
+      color: var(--cubby-bubble-fg);
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .global-banner.confirmation .global-banner-cta {
+      background: var(--ios-orange-btn-bg);
+      color: var(--ios-orange-btn-fg);
+    }
+
+    .global-banner.before-banner .global-banner-cta {
+      min-height: 34px;
+      background: var(--before-bubble-bg);
+      color: #FFFFFF;
+    }
+
+    .global-banner.before-banner.confirmation .global-banner-cta {
+      background: var(--before-banner-orange);
+      color: #FFFFFF;
+    }
+
+    /* =========================================================================
+       Lesson Detail Backdrop + Sheet Presentation (.medium vs .large)
+       ========================================================================= */
+    .lesson-backdrop {
+      position: absolute;
+      inset: 0;
+      background: var(--ios-grouped);
+      display: flex;
+      flex-direction: column;
+      z-index: 10;
+    }
+
+    .lesson-backdrop-dim {
+      position: absolute;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.32);
+      z-index: 15;
+    }
+
+    .ios-sheet-container {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      top: 62px; /* .large detent */
+      background: var(--ios-bg);
+      border-radius: 20px 20px 0 0;
+      box-shadow: 0 -8px 32px rgba(0, 0, 0, 0.24);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      z-index: 25;
+      transition: top 280ms cubic-bezier(0.32, 0.72, 0, 1);
+    }
+
+    .ios-sheet-container.detent-medium {
+      top: 416px; /* .medium detent (~428pt remaining) */
+    }
+
+    .sheet-grabber {
+      width: 36px;
+      height: 5px;
+      border-radius: 99px;
+      background: var(--ios-tertiary-label);
+      opacity: 0.45;
+      margin: 8px auto 4px;
+      flex-shrink: 0;
+    }
+
+    /* Nested modal sheet inside iPhone (Context Inspector / Quick Look / Chat History) */
+    .nested-sheet-backdrop {
+      position: absolute;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.36);
+      z-index: 60;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      animation: fadeBg 180ms ease;
+    }
+
+    @keyframes fadeBg {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+
+    .nested-sheet {
+      background: var(--ios-sheet-bg);
+      border-radius: 20px 20px 0 0;
+      max-height: 82%;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      animation: slideUp 260ms cubic-bezier(0.32, 0.72, 0, 1);
+    }
+
+    @keyframes slideUp {
+      from { transform: translateY(48px); opacity: 0.7; }
+      to { transform: translateY(0); opacity: 1; }
+    }
+
+    .nested-sheet-body {
+      overflow-y: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    /* iOS Inset Grouped Form */
+    .ios-group {
+      background: var(--ios-elevated);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+
+    .ios-group-header {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--ios-secondary-label);
+      padding: 0 14px 6px;
+    }
+
+    .ios-group-footer {
+      font-size: 12.5px;
+      color: var(--ios-secondary-label);
+      padding: 6px 14px 0;
+      line-height: 1.4;
+    }
+
+    .ios-row {
+      min-height: 44px;
+      padding: 10px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      border-bottom: 0.5px solid var(--ios-separator);
+      background: transparent;
+      width: 100%;
+      border-left: none;
+      border-right: none;
+      border-top: none;
+      font-family: inherit;
+      font-size: calc(16px * var(--dt-scale));
+      color: var(--ios-label);
+      text-align: left;
+    }
+
+    .ios-row:last-child { border-bottom: none; }
+    .ios-row.tappable { cursor: pointer; }
+    .ios-row.tappable:active { background: var(--cubby-accent-soft); }
+    .ios-row.destructive { color: var(--ios-red); font-weight: 500; justify-content: center; }
+
+    /* Native iOS Confirmation Dialog (Action Sheet) */
+    .ios-action-sheet-wrap {
+      padding: 0 10px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      animation: slideUp 220ms cubic-bezier(0.32, 0.72, 0, 1);
+    }
+
+    .ios-action-sheet-card {
+      background: var(--ios-elevated);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+
+    .ios-action-sheet-msg {
+      padding: 14px 16px;
+      text-align: center;
+      border-bottom: 0.5px solid var(--ios-separator);
+    }
+
+    .ios-action-sheet-msg strong {
+      display: block;
+      font-size: 14px;
+      margin-bottom: 4px;
+    }
+
+    .ios-action-sheet-msg span {
+      font-size: 13px;
+      color: var(--ios-secondary-label);
+      line-height: 1.35;
+    }
+
+    .ios-action-sheet-btn {
+      width: 100%;
+      min-height: 54px;
+      border: none;
+      border-bottom: 0.5px solid var(--ios-separator);
+      background: var(--ios-elevated);
+      color: var(--cubby-accent);
+      font-family: inherit;
+      font-size: 17px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .ios-action-sheet-btn:last-child { border-bottom: none; }
+    .ios-action-sheet-btn.destructive { color: var(--ios-red); font-weight: 600; }
+    .ios-action-sheet-btn.cancel { border-radius: 14px; font-weight: 600; }
+
+    /* Setup View */
+    .setup-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 24px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      background: var(--ios-bg);
+    }
+
+    .setup-field-row {
+      display: flex;
+      gap: 8px;
+      align-items: stretch;
+    }
+
+    .ios-field {
+      flex: 1;
+      min-height: 44px;
+      padding: 0 12px;
+      border-radius: 10px;
+      border: 1px solid var(--ios-separator);
+      background: var(--ios-secondary-bg);
+      color: var(--ios-label);
+      font-family: inherit;
+      font-size: 15px;
+    }
+
+    /* Inline Print Confirmation Card */
+    .print-card {
+      width: 100%;
+      padding: 14px;
+      border-radius: 16px;
+      background: var(--ios-secondary-bg);
+      border: 1px solid var(--ios-separator);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    /* Before expanded context inline box */
+    .before-inline-ctx {
+      background: var(--cubby-accent-soft);
+      border: 1px solid var(--cubby-accent-stroke);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+
+    .before-inline-ctx-head {
+      display: flex;
+      align-items: center;
+      padding: 4px 8px 4px 12px;
+    }
+
+    .before-inline-ctx-scroll {
+      max-height: 155px;
+      overflow-y: auto;
+      padding: 10px 12px;
+      border-top: 0.5px solid var(--ios-separator);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 12px;
+    }
+
+    /* Search field */
+    .ios-search {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 12px;
+      min-height: 38px;
+      border-radius: 10px;
+      background: var(--ios-tertiary-bg);
+      color: var(--ios-secondary-label);
+    }
+
+    .ios-search input {
+      border: none;
+      background: transparent;
+      flex: 1;
+      font-family: inherit;
+      font-size: 15px;
+      color: var(--ios-label);
+      outline: none;
+    }
+
+    .toast-pill {
+      position: absolute;
+      bottom: 84px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--ios-label);
+      color: var(--ios-bg);
+      padding: 8px 14px;
+      border-radius: 99px;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+      z-index: 80;
+      white-space: nowrap;
+      animation: popIn 160ms ease;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="studio">
+    <header class="studio-header">
+      <div class="studio-title-group">
+        <h1>Cubby iOS — Ask Gemini Redesign Prototype</h1>
+        <p>Interactive comparison of the critique findings (F1–F10) across iPhone 15 Pro (390 × 844 pt), Light/Dark Mode, and Dynamic Type.</p>
+      </div>
+      <div class="studio-controls-top">
+        <div class="seg" role="group" aria-label="Comparison version">
+          <button type="button" data-mode="after" aria-pressed="true" onclick="setMode('after')">After (Proposed)</button>
+          <button type="button" data-mode="before" aria-pressed="false" onclick="setMode('before')">Before (Current)</button>
+        </div>
+        <button type="button" class="toggle-pill" id="btn-theme" aria-pressed="false" onclick="toggleTheme()">
+          <span id="theme-icon"></span>
+          <span id="theme-label">Dark Mode</span>
+        </button>
+        <button type="button" class="toggle-pill" id="btn-xray" aria-pressed="false" onclick="toggleXray()">
+          <span>44pt Touch X-Ray</span>
+        </button>
+        <button type="button" class="toggle-pill" id="btn-dt" aria-pressed="false" onclick="toggleDT()">
+          <span>Large Text</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Left Rail: Scenarios -->
+    <aside class="rail">
+      <section class="panel">
+        <h2>Screens & Flows</h2>
+        <div class="scenario-list" id="scenario-list"></div>
+      </section>
+
+      <section class="panel">
+        <h2>Interactive Demos</h2>
+        <div class="quick-actions" id="quick-actions"></div>
+      </section>
+    </aside>
+
+    <!-- Center Stage: iPhone 15 Pro -->
+    <section class="phone-stage">
+      <div class="iphone-bezel">
+        <div class="iphone-screen" id="iphone-screen"></div>
+      </div>
+      <p class="stage-caption" id="stage-caption">iPhone 15 Pro · 390 × 844 pt · After (Proposed) · Light Mode</p>
+    </section>
+
+    <!-- Right Rail: Live Findings -->
+    <aside class="notes-panel">
+      <section class="panel">
+        <h2 id="findings-heading">Fixes Shown on This Screen</h2>
+        <div class="finding-list" id="finding-list"></div>
+      </section>
+      <div class="legend-bar" id="xray-legend" style="display:none;">
+        <span><span class="legend-dot" style="background:#248A3D;"></span>Green: ≥ 44×44 pt HIG pass</span>
+        <span><span class="legend-dot" style="background:#D70015;"></span>Red: &lt; 44 pt HIG fail</span>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    /* =========================================================================
+       Authored SVG Icons (SF-Symbol-aligned stroke geometry, zero emoji)
+       ========================================================================= */
+    const ICONS = {
+      sparkles: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.3L19 10l-5.1 1.7L12 17l-1.9-5.3L5 10l5.1-1.7L12 3z"/><path d="M19 3l.7 2L22 5.7l-2.3.7-.7 2-.7-2L16 5.7l2.3-.7.7-2z"/></svg>`,
+      gear: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
+      history: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>`,
+      compose: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`,
+      ellipsis: `<svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>`,
+      chevDown: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`,
+      chevUp: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/></svg>`,
+      chevRight: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>`,
+      chevLeft: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>`,
+      photoPlus: `<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="16" height="14" rx="2.5"/><circle cx="8.5" cy="10" r="1.5"/><path d="m21 15-4.5-4.5L9 18"/><path d="M19 3v5M16.5 5.5h5"/></svg>`,
+      photo: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="m21 15-5-5L5 19"/></svg>`,
+      send: `<svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="11"/><path d="M12 7v10M8 11l4-4 4 4" stroke="var(--ios-bg)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`,
+      book: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>`,
+      printer: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>`,
+      doc: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>`,
+      copy: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+      x: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
+      check: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+      checkCircle: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="16 9 10.5 15 8 12.5"/></svg>`,
+      warn: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
+      wifiOff: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="2" y1="2" x2="22" y2="22"/><path d="M8.5 16.5a5 5 0 0 1 7 0"/><path d="M2 8.82a15 15 0 0 1 4.17-2.65"/><path d="M10.66 5c4.01-.36 8.14.9 11.34 3.76"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>`,
+      users: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
+      eye: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`,
+      share: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>`,
+      refresh: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`,
+      wand: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m15 4-1 2 2 1-2 1 1 2-2-1-1 2-1-2-2 1 1-2-2-1 2-1-1-2 2 1 1-2 1 2 2-1z"/><path d="M3 21 13 11"/></svg>`,
+      save: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
+      lock: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
+      search: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>`,
+      trash: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>`,
+      clock: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`,
+      box: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>`,
+      paste: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg>`,
+      external: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
+      tabPlan: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="8" y1="14" x2="14" y2="14"/></svg>`,
+      tabClass: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
+      tabLibrary: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>`,
+      tabCal: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>`,
+      moon: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`,
+      sun: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>`
+    };
+
+    /* =========================================================================
+       Application State
+       ========================================================================= */
+    const state = {
+      mode: 'after',          // 'after' | 'before'
+      scenario: 'tab-chat',   // 'tab-chat' | 'lesson-sheet' | 'setup-settings' | 'edge-states'
+      theme: 'light',         // 'light' | 'dark'
+      xray: false,
+      largeText: false,
+
+      // Interactive chat state
+      model: 'Hydrogen',
+      audience: 'Lower · Ages 4–5',
+      toolExpanded: false,
+      previewVersions: [
+        { num: 1, title: 'The Five Senses — Mystery Box Worksheet', source: null, saved: false, attached: false }
+      ],
+      previewIndex: 0,
+      previewMenuOpen: false,
+      headerMenuOpen: false,
+      draftText: '',
+      attachments: [
+        { id: 'p1', label: 'SenseCards', ext: 'jpg', color: '#D9E6EE' }
+      ],
+      extraMessages: [],
+
+      // Lesson sheet state
+      lessonHasMessages: false,
+      contextRemoved: false,
+      beforeCtxExpanded: false,
+      contextSheetOpen: false,
+      selectedAssets: new Set(['a1']),
+      showPrintConfirm: false,
+      quickLookOpen: false,
+
+      // Setup & Settings state
+      setupMode: 'setup',     // 'setup' | 'settings'
+      apiKeyInput: '',
+      keyVerified: false,
+      confirmDialog: null,    // null | 'remove-key' | 'delete-chat'
+
+      // Edge states
+      edgeSub: 'banner',      // 'banner' | 'offline' | 'history'
+      historySearch: '',
+      chats: [
+        { id: 'c1', title: 'Five Senses — Mystery Box', time: '12m ago', msgs: 4, unsavedPdfs: 1, active: true },
+        { id: 'c2', title: 'Christmas Craft Prep Checklist', time: 'Yesterday', msgs: 7, unsavedPdfs: 0, active: false },
+        { id: 'c3', title: 'K2 Bears Unsorted Notes Triage', time: '3 days ago', msgs: 5, unsavedPdfs: 0, active: false }
+      ],
+
+      toast: null
+    };
+
+    const SCENARIOS = [
+      {
+        id: 'tab-chat',
+        icon: 'sparkles',
+        title: 'Gemini Tab (Active Chat)',
+        sub: 'Header fix, Dark Mode bubbles, simplified PDF preview card & real photo thumbnails'
+      },
+      {
+        id: 'lesson-sheet',
+        icon: 'book',
+        title: 'Ask Gemini Sheet (Lesson)',
+        sub: 'Full-height sheet vs. cramped .medium, Lesson context sheet & Undo removal'
+      },
+      {
+        id: 'setup-settings',
+        icon: 'lock',
+        title: 'API Key Setup & Settings',
+        sub: 'Guided AI Studio onboarding, Paste button, saved-key status & confirmation dialogs'
+      },
+      {
+        id: 'edge-states',
+        icon: 'history',
+        title: 'Banners, Offline & History',
+        sub: 'De-duplicated banner copy, styled alerts, searchable chat list & unsaved PDF warning'
+      }
+    ];
+
+    const FINDINGS_BY_SCENARIO = {
+      'tab-chat': [
+        { id: 'F1', target: 'spot-navbar', title: 'Unified tab header, zero duplicate gear', desc: 'Restores left-aligned bold title + trailing Sync/Settings matching sibling tabs; moves Chats/New/Model/Audience into a single calm action pair.' },
+        { id: 'F3', target: 'spot-preview', title: 'Preview card cut from 9 buttons to 2 + menu', desc: 'Hides the disabled Version 1 of 1 stepper until refined; tapping the document thumbnail opens Quick Look directly.' },
+        { id: 'F5', target: 'spot-bubble', title: 'Dark Mode contrast & ≥44 pt touch targets', desc: 'User bubbles switch to deep Mist Steel (#2B4657) in Dark Mode (9.8:1 vs. 2.37:1 before); every pill and remove button hits 44×44 pt.' },
+        { id: 'F6', target: 'spot-tool', title: 'Teacher copy instead of ms timings', desc: 'Replaces "✓ 3 Vault actions · 412 ms" with "Checked Library & Tuesday\'s Timetable" and replaces stamped "Create PDF" with quiet Copy / Create PDF actions.' },
+        { id: 'F7', target: 'spot-attachments', title: 'Real photo thumbnails above composer', desc: 'Shows visual 60×60 thumbnails with 44 pt hit-area remove badges instead of identical "Photo.jpg" capsules.' }
+      ],
+      'lesson-sheet': [
+        { id: 'F2', target: 'spot-sheet', title: 'Large detent & compact Lesson pill', desc: 'Opens at .large instead of .medium (~400 pt), folding Model/Audience into one header menu and moving Lesson details into a clean sheet.' },
+        { id: 'F4', target: 'spot-ctx-pill', title: 'Reversible context removal with Undo', desc: 'Removes the mis-tappable × next to the expand chevron; removing context inside the sheet leaves a 1-tap Undo bar.' },
+        { id: 'F8', target: 'spot-starters', title: 'Context-aware starter prompts', desc: 'Unifies empty prompt + Lesson-scoped starters inside the scroll view instead of showing "for this lesson" on general chats.' },
+        { id: 'F6', target: 'spot-ctx-pill', title: 'Canonical Glossary & zero prompt leaks', desc: 'Says "Props for this Lesson" (not "(not assumed on hand)"), "Assets" (not "files"), and "Name and notes included" (not "Metadata only").' }
+      ],
+      'setup-settings': [
+        { id: 'F9', target: 'spot-setup', title: 'Actionable API key onboarding', desc: 'Adds concise Google AI Studio steps, a native Paste button, plain-English "Save API Key" copy, and instant verification feedback.' },
+        { id: 'F4', target: 'spot-remove-key', title: 'Confirmation before removing API key', desc: 'Gates "Remove Saved Key" behind a native iOS confirmation dialog so one accidental tap cannot wipe credentials.' },
+        { id: 'F9', target: 'spot-saved-status', title: 'Saved-key status without dead Save button', desc: 'Shows masked "Saved (AIza••••9f2K)" state in Settings and separates Audience Profiles cleanly.' }
+      ],
+      'edge-states': [
+        { id: 'F6', target: 'spot-global-banner', title: 'No duplicated "· View [View]" banner copy', desc: 'Fixes both the copy duplication and Dark Mode orange/blue button contrast (9.6:1 dark ink on orange) with a 44 pt dismiss hit area.' },
+        { id: 'F7', target: 'spot-offline-banner', title: 'Properly styled unavailable/offline states', desc: 'Gives Model Unavailable a full-width tinted warning surface with clear recovery action instead of an unpadded bare button.' },
+        { id: 'F4', target: 'spot-history', title: 'Searchable chats + unsaved PDF warning', desc: 'Adds .searchable, message/preview counts, and confirms before deleting a chat that owns unsaved Temporary Preview PDFs.' }
+      ]
+    };
+
+    /* =========================================================================
+       Top Studio Controls
+       ========================================================================= */
+    function setMode(mode) {
+      state.mode = mode;
+      state.previewMenuOpen = false;
+      state.headerMenuOpen = false;
+      state.contextSheetOpen = false;
+      state.confirmDialog = null;
+      document.querySelectorAll('.seg button[data-mode]').forEach(btn => {
+        btn.setAttribute('aria-pressed', String(btn.dataset.mode === mode));
+      });
+      renderAll();
+    }
+
+    function toggleTheme() {
+      state.theme = state.theme === 'light' ? 'dark' : 'light';
+      document.documentElement.setAttribute('data-ios-theme', state.theme);
+      document.getElementById('btn-theme').setAttribute('aria-pressed', String(state.theme === 'dark'));
+      renderAll();
+    }
+
+    function toggleXray() {
+      state.xray = !state.xray;
+      document.getElementById('btn-xray').setAttribute('aria-pressed', String(state.xray));
+      document.getElementById('xray-legend').style.display = state.xray ? 'flex' : 'none';
+      renderAll();
+    }
+
+    function toggleDT() {
+      state.largeText = !state.largeText;
+      document.documentElement.setAttribute('data-dt', state.largeText ? 'large' : 'default');
+      document.getElementById('btn-dt').setAttribute('aria-pressed', String(state.largeText));
+      renderAll();
+    }
+
+    function setScenario(id) {
+      state.scenario = id;
+      state.previewMenuOpen = false;
+      state.headerMenuOpen = false;
+      state.contextSheetOpen = false;
+      state.quickLookOpen = false;
+      state.confirmDialog = null;
+      renderAll();
+    }
+
+    function showToast(msg) {
+      state.toast = msg;
+      renderPhone();
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => {
+        state.toast = null;
+        renderPhone();
+      }, 2100);
+    }
+
+    function spotlight(targetId) {
+      const el = document.getElementById(targetId);
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.classList.remove('spotlight-hit');
+      void el.offsetWidth;
+      el.classList.add('spotlight-hit');
+      setTimeout(() => el.classList.remove('spotlight-hit'), 1900);
+    }
+
+    /* =========================================================================
+       Interactive Prototype Actions
+       ========================================================================= */
+    function addRefinedVersion() {
+      const nextNum = state.previewVersions.length + 1;
+      state.previewVersions.push({
+        num: nextNum,
+        title: 'The Five Senses — Mystery Box Worksheet',
+        source: `Refined from V${state.previewIndex + 1}`,
+        saved: false,
+        attached: false
+      });
+      state.previewIndex = state.previewVersions.length - 1;
+      state.previewMenuOpen = false;
+      showToast(`Created Version ${nextNum} — switcher now visible`);
+      renderPhone();
+    }
+
+    function resetPreviewVersions() {
+      state.previewVersions = [
+        { num: 1, title: 'The Five Senses — Mystery Box Worksheet', source: null, saved: false, attached: false }
+      ];
+      state.previewIndex = 0;
+      renderPhone();
+    }
+
+    function attachPreview() {
+      const v = state.previewVersions[state.previewIndex];
+      v.saved = true;
+      v.attached = true;
+      state.previewMenuOpen = false;
+      showToast('Attached to "The Five Senses — Mystery Box"');
+      renderPhone();
+    }
+
+    function savePreview() {
+      const v = state.previewVersions[state.previewIndex];
+      v.saved = true;
+      state.previewMenuOpen = false;
+      showToast('Saved to Vault');
+      renderPhone();
+    }
+
+    function addSamplePhoto() {
+      if (state.attachments.length >= 3) {
+        showToast('3 photos attached');
+        return;
+      }
+      const samples = [
+        { id: 'p1', label: 'SenseCards', ext: 'jpg', color: '#D9E6EE' },
+        { id: 'p2', label: 'CraftTray', ext: 'jpg', color: '#E4DFEE' },
+        { id: 'p3', label: 'BoardNote', ext: 'png', color: '#DCECE2' }
+      ];
+      const next = samples.find(s => !state.attachments.some(a => a.id === s.id)) || samples[0];
+      state.attachments.push(next);
+      renderPhone();
+    }
+
+    function removeAttachment(id) {
+      state.attachments = state.attachments.filter(a => a.id !== id);
+      renderPhone();
+    }
+
+    function fillStarter(text) {
+      state.draftText = text;
+      renderPhone();
+      const input = document.getElementById('live-composer');
+      if (input) input.focus();
+    }
+
+    function sendComposerMessage() {
+      const text = state.draftText.trim();
+      if (!text && state.attachments.length === 0) return;
+      state.extraMessages.push({
+        role: 'user',
+        text: text || '(Attached photo)',
+        hadContext: state.scenario === 'lesson-sheet' && !state.contextRemoved
+      });
+      state.draftText = '';
+      state.attachments = [];
+      state.lessonHasMessages = true;
+      state.extraMessages.push({
+        role: 'assistant',
+        text: state.scenario === 'lesson-sheet'
+          ? 'Here is a calm 5-minute warm-up for K2 Bears using only your Mystery Box prop: pass the closed box around the circle, let three children feel one hidden object without peeking, and name one texture word (soft, bumpy, smooth) before revealing it together.'
+          : 'Tomorrow (Wednesday) has 2 Assets still needing prep: "Weather Flashcards" (Cut & Laminate) and "Raindrop Counting Sheet" (Print 18 copies). Would you like me to prepare a print batch?'
+      });
+      renderPhone();
+      setTimeout(() => {
+        const sc = document.querySelector('.chat-scroll');
+        if (sc) sc.scrollTop = sc.scrollHeight;
+      }, 30);
+    }
+
+    function pasteDemoKey() {
+      state.apiKeyInput = 'AIzaSyD-CubbyDemoKey9f2K';
+      state.keyVerified = false;
+      renderPhone();
+    }
+
+    function saveAndVerifyKey() {
+      if (!state.apiKeyInput.trim()) return;
+      state.keyVerified = true;
+      showToast('Key verified · 3 Gemini models ready');
+      renderPhone();
+    }
+
+    /* =========================================================================
+       Render Helpers (iOS Chrome)
+       ========================================================================= */
+    function renderStatusBar() {
+      return `
+        <div class="ios-statusbar">
+          <span>9:41</span>
+          <div class="dynamic-island" aria-hidden="true"></div>
+          <div class="status-icons" aria-hidden="true">
+            <svg width="16" height="11" viewBox="0 0 18 12" fill="currentColor"><rect x="0" y="7" width="3" height="5" rx="0.8"/><rect x="4.5" y="5" width="3" height="7" rx="0.8"/><rect x="9" y="2.5" width="3" height="9.5" rx="0.8"/><rect x="13.5" y="0" width="3" height="12" rx="0.8"/></svg>
+            <svg width="24" height="12" viewBox="0 0 26 12" fill="none"><rect x="0.75" y="0.75" width="21.5" height="10.5" rx="2.8" stroke="currentColor" stroke-width="1.3"/><rect x="2.6" y="2.6" width="16" height="6.8" rx="1.4" fill="currentColor"/><path d="M23.5 4v4a1.5 1.5 0 0 0 0-4z" fill="currentColor"/></svg>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderTabBar(activeTab = 'gemini') {
+      const tabs = [
+        { id: 'plan', label: 'Plan', icon: 'tabPlan', badge: 2 },
+        { id: 'class', label: 'Class', icon: 'tabClass', badge: 0 },
+        { id: 'gemini', label: 'Gemini', icon: 'sparkles', badge: 0 },
+        { id: 'library', label: 'Library', icon: 'tabLibrary', badge: 0 },
+        { id: 'calendar', label: 'Calendar', icon: 'tabCal', badge: 0 }
+      ];
+      return `
+        <nav class="ios-tabbar" aria-label="Cubby tabs">
+          ${tabs.map(t => `
+            <button type="button" class="ios-tab ${t.id === activeTab ? 'active' : ''}" data-tap="ok" data-tap-size="78×49" onclick="showToast('${t.label} tab')">
+              ${ICONS[t.icon]}
+              <span>${t.label}</span>
+              ${t.badge ? `<span class="tab-badge">${t.badge}</span>` : ''}
+            </button>
+          `).join('')}
+        </nav>
+        <div class="home-indicator-wrap"><div class="home-indicator"></div></div>
+      `;
+    }
+
+    function renderPreviewCard() {
+      const v = state.previewVersions[state.previewIndex];
+      const count = state.previewVersions.length;
+
+      if (state.mode === 'before') {
+        return `
+          <div class="preview-card" id="spot-preview">
+            <div style="display:flex;gap:10px;align-items:flex-start;">
+              <div style="color:var(--cubby-accent);padding-top:2px;">${ICONS.doc}</div>
+              <div class="preview-meta">
+                <div class="preview-title">${v.title}</div>
+                <div class="preview-sub">
+                  <strong>A4 PDF</strong>
+                  ${v.source ? `<span class="saved-tag">· ${v.source}</span>` : ''}
+                  <span>${v.saved ? '· Saved' : '· Temporary preview'}</span>
+                </div>
+              </div>
+            </div>
+            <!-- Always rendered even for 1 of 1! -->
+            <div class="preview-version-bar">
+              <button type="button" class="before-ver-btn" data-tap="fail" data-tap-size="36×36" disabled>${ICONS.chevLeft}</button>
+              <span style="font-size:12px;font-weight:600;color:var(--ios-secondary-label);font-variant-numeric:tabular-nums;">Version ${v.num} of ${count}</span>
+              <button type="button" class="before-ver-btn" data-tap="fail" data-tap-size="36×36" disabled>${ICONS.chevRight}</button>
+            </div>
+            <div class="before-preview-row">
+              <button type="button" class="before-btn" data-tap="fail" data-tap-size="102×40" onclick="state.quickLookOpen=true;renderPhone()">${ICONS.eye} Preview</button>
+              <button type="button" class="before-btn" data-tap="fail" data-tap-size="102×40" onclick="showToast('Print batch opened')">${ICONS.printer} Print</button>
+              <button type="button" class="before-btn" data-tap="fail" data-tap-size="102×40" onclick="showToast('Share sheet opened')">${ICONS.share} Share</button>
+            </div>
+            <div class="before-preview-row">
+              <button type="button" class="before-btn" data-tap="fail" data-tap-size="158×40" onclick="addRefinedVersion()">${ICONS.refresh} Regenerate</button>
+              <button type="button" class="before-btn" data-tap="fail" data-tap-size="158×40" onclick="addRefinedVersion()">${ICONS.wand} Refine</button>
+            </div>
+            <div class="before-preview-row">
+              <button type="button" class="before-btn" data-tap="fail" data-tap-size="158×40" onclick="savePreview()">${ICONS.save} ${v.saved ? 'Saved to Vault' : 'Save to Vault'}</button>
+              <button type="button" class="before-btn prominent" data-tap="fail" data-tap-size="158×40" onclick="attachPreview()">${ICONS.book} ${v.attached ? 'Attach Another' : 'Attach to Lesson'}</button>
+            </div>
+          </div>
+        `;
+      }
+
+      // AFTER: Clean 2-action + overflow menu + tap thumbnail to preview + version bar ONLY when >1 version
+      return `
+        <div class="preview-card" id="spot-preview">
+          <button type="button" class="preview-tap-header" data-tap="ok" data-tap-size="328×72" onclick="state.quickLookOpen=true;renderPhone()">
+            <div class="preview-thumb" aria-hidden="true">
+              <div class="preview-thumb-bar"></div>
+              <div class="preview-thumb-line"></div>
+              <div class="preview-thumb-grid">
+                <div class="preview-thumb-box"></div>
+                <div class="preview-thumb-box"></div>
+                <div class="preview-thumb-box"></div>
+                <div class="preview-thumb-box"></div>
+              </div>
+            </div>
+            <div class="preview-meta">
+              <div class="preview-title">${v.title}</div>
+              <div class="preview-sub">
+                <span>A4 PDF · Tap to preview</span>
+                ${v.source ? `<span class="saved-tag">· ${v.source}</span>` : ''}
+                ${v.saved ? `<span class="saved-tag">· Saved</span>` : ''}
+              </div>
+            </div>
+            <span style="color:var(--ios-tertiary-label);">${ICONS.chevRight}</span>
+          </button>
+
+          ${count > 1 ? `
+            <div class="preview-version-bar">
+              <button type="button" class="ver-circle-btn" data-tap="ok" data-tap-size="44×44" ${state.previewIndex === 0 ? 'disabled' : ''} onclick="state.previewIndex=Math.max(0,state.previewIndex-1);renderPhone()" aria-label="Previous version">
+                <span class="inner-circle">${ICONS.chevLeft}</span>
+              </button>
+              <span style="font-size:13px;font-weight:600;color:var(--ios-secondary-label);font-variant-numeric:tabular-nums;">Version ${v.num} of ${count}</span>
+              <button type="button" class="ver-circle-btn" data-tap="ok" data-tap-size="44×44" ${state.previewIndex === count - 1 ? 'disabled' : ''} onclick="state.previewIndex=Math.min(${count - 1},state.previewIndex+1);renderPhone()" aria-label="Next version">
+                <span class="inner-circle">${ICONS.chevRight}</span>
+              </button>
+            </div>
+          ` : ''}
+
+          <div class="preview-actions-after">
+            <button type="button" class="ios-btn-prominent" data-tap="ok" data-tap-size="184×44" onclick="attachPreview()">
+              ${v.attached ? ICONS.checkCircle : ICONS.book}
+              <span>${v.attached ? 'Attached to Lesson' : 'Attach to Lesson'}</span>
+            </button>
+            <button type="button" class="ios-btn-secondary" data-tap="ok" data-tap-size="86×44" onclick="state.showPrintConfirm=true;renderPhone()">
+              ${ICONS.printer}
+              <span>Print</span>
+            </button>
+            <button type="button" class="ios-btn-more" data-tap="ok" data-tap-size="44×44" aria-label="More PDF actions" onclick="state.previewMenuOpen=!state.previewMenuOpen;renderPhone()">
+              ${ICONS.ellipsis}
+            </button>
+          </div>
+
+          ${state.previewMenuOpen ? `
+            <div class="ios-popover" role="menu">
+              <button type="button" class="popover-item" onclick="addRefinedVersion()"><span>Refine this version…</span>${ICONS.wand}</button>
+              <button type="button" class="popover-item" onclick="addRefinedVersion()"><span>Regenerate A4 PDF</span>${ICONS.refresh}</button>
+              <button type="button" class="popover-item" onclick="savePreview()"><span>${v.saved ? 'Saved to Vault' : 'Save to Vault'}</span>${ICONS.save}</button>
+              <button type="button" class="popover-item" onclick="state.previewMenuOpen=false;showToast('Opened iOS Share Sheet')"><span>Share PDF…</span>${ICONS.share}</button>
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    function renderComposer(isLessonSheet = false) {
+      const hasContent = state.draftText.trim().length > 0 || state.attachments.length > 0;
+      return `
+        <div class="composer-wrap">
+          ${isLessonSheet ? renderLessonContextArea() : ''}
+          ${state.mode === 'before' && !state.lessonHasMessages && isLessonSheet ? `
+            <div class="before-shortcut-strip">
+              <button type="button" class="before-shortcut-chip" data-tap="fail" data-tap-size="96×36" onclick="fillStarter('Create a printable A4 worksheet for this lesson.')">${ICONS.doc} Worksheet</button>
+              <button type="button" class="before-shortcut-chip" data-tap="fail" data-tap-size="98×36" onclick="fillStarter('Create printable A4 flashcards with cutting guides for this lesson.')">Flashcards</button>
+              <button type="button" class="before-shortcut-chip" data-tap="fail" data-tap-size="108×36" onclick="fillStarter('Suggest ways to differentiate this lesson.')">Differentiate</button>
+              <button type="button" class="before-shortcut-chip" data-tap="fail" data-tap-size="132×36" onclick="fillStarter('Suggest a five-minute activity for this lesson.')">Five-minute activity</button>
+            </div>
+          ` : ''}
+          ${state.attachments.length > 0 ? (
+            state.mode === 'before' ? `
+              <div style="display:flex;gap:8px;overflow-x:auto;" id="spot-attachments">
+                ${state.attachments.map(a => `
+                  <span class="before-attach-chip">
+                    <span style="color:var(--cubby-accent);">${ICONS.photo}</span>
+                    <span>Photo.${a.ext}</span>
+                    <button type="button" class="before-attach-x" data-tap="fail" data-tap-size="28×28" onclick="removeAttachment('${a.id}')">${ICONS.x}</button>
+                  </span>
+                `).join('')}
+              </div>
+            ` : `
+              <div class="photo-strip" id="spot-attachments">
+                ${state.attachments.map(a => `
+                  <div class="photo-thumb-item">
+                    <div class="photo-thumb-img" style="background:linear-gradient(145deg, ${a.color}, #B8D0DE);">
+                      ${ICONS.photo}
+                      <span>${a.label}</span>
+                    </div>
+                    <button type="button" class="photo-thumb-remove" data-tap="ok" data-tap-size="44×44" aria-label="Remove ${a.label}" onclick="removeAttachment('${a.id}')">
+                      <span class="x-badge">${ICONS.x}</span>
+                    </button>
+                  </div>
+                `).join('')}
+              </div>
+            `
+          ) : ''}
+
+          <div class="composer-row">
+            <button type="button" class="ios-icon-btn" data-tap="ok" data-tap-size="44×44" aria-label="Attach photo" onclick="addSamplePhoto()">
+              ${ICONS.photoPlus}
+            </button>
+            <textarea
+              id="live-composer"
+              class="composer-input"
+              rows="1"
+              placeholder="${state.mode === 'before' ? 'Ask Cubby to plan or create…' : 'Message Cubby…'}"
+              oninput="state.draftText=this.value;document.getElementById('live-send').disabled=(!this.value.trim() && state.attachments.length===0);"
+              onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault();sendComposerMessage();}"
+            >${state.draftText}</textarea>
+            <button
+              type="button"
+              id="live-send"
+              class="send-btn"
+              data-tap="ok"
+              data-tap-size="44×44"
+              aria-label="Send message"
+              ${hasContent ? '' : 'disabled'}
+              onclick="sendComposerMessage()"
+            >${ICONS.send}</button>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderLessonContextArea() {
+      if (state.contextRemoved) {
+        if (state.mode === 'before') return ''; // Permanently gone in Before!
+        return `
+          <div class="undo-context-bar" id="spot-ctx-pill">
+            <span>Lesson context removed</span>
+            <button type="button" data-tap="ok" data-tap-size="64×44" onclick="state.contextRemoved=false;showToast('Lesson context restored');renderPhone()">Undo</button>
+          </div>
+        `;
+      }
+
+      const selCount = state.selectedAssets.size;
+      if (state.mode === 'before') {
+        return `
+          <div class="before-inline-ctx" id="spot-ctx-pill">
+            <div class="before-inline-ctx-head">
+              <button type="button" style="flex:1;display:flex;align-items:center;gap:8px;border:none;background:transparent;text-align:left;min-height:44px;cursor:pointer;color:var(--ios-label);font-family:inherit;" data-tap="ok" data-tap-size="286×44" onclick="state.beforeCtxExpanded=!state.beforeCtxExpanded;renderPhone()">
+                <span style="color:var(--cubby-accent);">${ICONS.book}</span>
+                <span style="flex:1;min-width:0;">
+                  <strong style="display:block;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">The Five Senses — Mystery Box · 3 Assets</strong>
+                  <span style="display:block;font-size:11.5px;color:var(--ios-secondary-label);">Tue · 09:30 (30 min) · 2 Props · ${selCount} file included</span>
+                </span>
+                ${state.beforeCtxExpanded ? ICONS.chevUp : ICONS.chevDown}
+              </button>
+              <button type="button" style="min-width:44px;min-height:44px;border:none;background:transparent;color:var(--ios-secondary-label);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;" data-tap="ok" data-tap-size="44×44" title="Irreversible remove!" onclick="state.contextRemoved=true;showToast('Context removed (no Undo in current app)');renderPhone()">${ICONS.x}</button>
+            </div>
+            ${state.beforeCtxExpanded ? `
+              <div class="before-inline-ctx-scroll">
+                <div><strong style="color:var(--ios-secondary-label);">Required Props (not assumed on hand)</strong><br/>• Mystery touch box · Blindfolds</div>
+                <div>
+                  <strong style="color:var(--ios-secondary-label);">Include files with request</strong>
+                  <div style="font-size:11px;color:var(--ios-secondary-label);margin-bottom:4px;">Asset details are listed automatically. Select files to attach their contents.</div>
+                  <button type="button" style="width:100%;min-height:36px;border:none;background:transparent;display:flex;align-items:center;gap:8px;text-align:left;color:var(--ios-label);font-family:inherit;cursor:pointer;" data-tap="fail" data-tap-size="310×36" onclick="toggleAsset('a1')">
+                    <span style="color:var(--cubby-accent);">${state.selectedAssets.has('a1') ? ICONS.checkCircle : ICONS.doc}</span>
+                    <span><strong>Texture Flashcards.pdf</strong> · PDF</span>
+                  </button>
+                  <div style="min-height:36px;display:flex;align-items:center;gap:8px;color:var(--ios-secondary-label);" data-tap="fail" data-tap-size="310×36">
+                    <span>${ICONS.doc}</span>
+                    <span><strong>Senses Song.docx</strong> · DOCUMENT · Metadata only</span>
+                  </div>
+                </div>
+                <button type="button" style="min-height:38px;border-radius:10px;border:none;background:rgba(215,0,21,0.12);color:var(--ios-red);font-family:inherit;font-size:12.5px;font-weight:600;cursor:pointer;" data-tap="fail" data-tap-size="310×38" onclick="state.contextRemoved=true;renderPhone()">Remove context</button>
+              </div>
+            ` : ''}
+          </div>
+        `;
+      }
+
+      // AFTER: Compact single-line pill that opens a dedicated Lesson Context Sheet (no accidental ×)
+      return `
+        <button type="button" class="context-pill-bar" id="spot-ctx-pill" data-tap="ok" data-tap-size="366×48" onclick="state.contextSheetOpen=true;renderPhone()">
+          <span style="color:var(--cubby-accent);flex-shrink:0;">${ICONS.book}</span>
+          <span class="ctx-text">
+            <span class="ctx-title">The Five Senses — Mystery Box</span>
+            <span class="ctx-sub">Tue 09:30 (30 min) · 2 Props · ${selCount} of 3 Assets attached</span>
+          </span>
+          <span style="font-size:13px;font-weight:600;color:var(--cubby-accent);flex-shrink:0;">Inspect</span>
+        </button>
+      `;
+    }
+
+    function toggleAsset(id) {
+      if (state.selectedAssets.has(id)) state.selectedAssets.delete(id);
+      else state.selectedAssets.add(id);
+      renderPhone();
+    }
+
+    /* =========================================================================
+       Scenario Renderers
+       ========================================================================= */
+    function renderTabChatScreen() {
+      const isBefore = state.mode === 'before';
+
+      const navbar = isBefore ? `
+        <div class="ios-navbar before-nav-tight" id="spot-navbar">
+          <div class="ios-nav-left">
+            <button type="button" class="sync-pill" data-tap="fail" data-tap-size="68×32" onclick="showToast('Sync status')"><span class="sync-dot"></span>Synced</button>
+            <button type="button" class="ios-icon-btn" data-tap="fail" data-tap-size="36×44" title="App Settings (Gear #1)" onclick="showToast('App Settings (Sync & Printers)')">${ICONS.gear}</button>
+          </div>
+          <span class="ios-inline-title">Gemini</span>
+          <div class="ios-nav-right">
+            <button type="button" class="ios-icon-btn" data-tap="fail" data-tap-size="36×44" onclick="setScenario('edge-states');state.edgeSub='history';renderAll()">${ICONS.history}</button>
+            <button type="button" class="ios-icon-btn" data-tap="fail" data-tap-size="36×44" onclick="showToast('New Chat')">${ICONS.compose}</button>
+            <button type="button" class="ios-icon-btn" data-tap="fail" data-tap-size="36×44" title="Gemini Settings (Gear #2!)" onclick="setScenario('setup-settings');state.setupMode='settings';renderAll()">${ICONS.gear}</button>
+          </div>
+        </div>
+        <div class="before-subheader">
+          <button type="button" data-tap="ok" data-tap-size="112×44" onclick="showToast('Model Picker')">${state.model} ${ICONS.chevDown}</button>
+          <button type="button" data-tap="ok" data-tap-size="96×44" onclick="showToast('Audience Menu')">${ICONS.users} Lower ${ICONS.chevDown}</button>
+        </div>
+      ` : `
+        <div class="ios-navbar" id="spot-navbar">
+          <div class="ios-nav-left">
+            <span class="ios-compact-title">Cubby</span>
+            <button type="button" class="meta-pill-btn" data-tap="ok" data-tap-size="122×44" onclick="state.headerMenuOpen=!state.headerMenuOpen;renderPhone()">
+              <span class="meta-accent">${state.model}</span>
+              <span class="dot-sep">·</span>
+              <span>Lower</span>
+              ${ICONS.chevDown}
+            </button>
+          </div>
+          <div class="ios-nav-right">
+            <button type="button" class="ios-icon-btn" data-tap="ok" data-tap-size="44×44" aria-label="New chat" onclick="showToast('Started new chat')">${ICONS.compose}</button>
+            <button type="button" class="ios-icon-btn" data-tap="ok" data-tap-size="44×44" aria-label="Chats and settings" onclick="state.headerMenuOpen=!state.headerMenuOpen;renderPhone()">${ICONS.ellipsis}</button>
+          </div>
+          ${state.headerMenuOpen ? `
+            <div class="ios-popover top-right" role="menu">
+              <div class="popover-section-label">Conversation</div>
+              <button type="button" class="popover-item" onclick="state.headerMenuOpen=false;state.scenario='edge-states';state.edgeSub='history';renderAll()"><span>Planning Chats</span>${ICONS.history}</button>
+              <button type="button" class="popover-item" onclick="state.headerMenuOpen=false;showToast('Switched model')"><span>Model · ${state.model}</span>${ICONS.sparkles}</button>
+              <button type="button" class="popover-item" onclick="state.headerMenuOpen=false;showToast('Audience: ${state.audience}')"><span>Audience · Lower</span>${ICONS.users}</button>
+              <div class="popover-section-label">App</div>
+              <button type="button" class="popover-item" onclick="state.headerMenuOpen=false;showToast('Synced with MacBook 2m ago')"><span>Vault Sync · Synced</span><span class="sync-dot"></span></button>
+              <button type="button" class="popover-item" onclick="state.headerMenuOpen=false;state.scenario='setup-settings';state.setupMode='settings';renderAll()"><span>Settings & API Key</span>${ICONS.gear}</button>
+            </div>
+          ` : ''}
+        </div>
+      `;
+
+      const toolPill = isBefore ? `
+        <button type="button" class="tool-pill before-small" id="spot-tool" data-tap="fail" data-tap-size="184×32" onclick="state.toolExpanded=!state.toolExpanded;renderPhone()">
+          <span>✓ 3 Vault actions · 412 ms</span>
+          ${state.toolExpanded ? ICONS.chevUp : ICONS.chevDown}
+        </button>
+        ${state.toolExpanded ? `
+          <div class="tool-details">
+            <span>✓ search_library · 148 ms</span>
+            <span>✓ get_timetable_week · 94 ms</span>
+            <span>✓ create_pdf_preview · 170 ms</span>
+          </div>
+        ` : ''}
+      ` : `
+        <button type="button" class="tool-pill" id="spot-tool" data-tap="ok" data-tap-size="250×44" onclick="state.toolExpanded=!state.toolExpanded;renderPhone()">
+          <span class="tool-pill-visual">
+            ${ICONS.check}
+            <span>Checked Library &amp; Tuesday's Timetable</span>
+            ${state.toolExpanded ? ICONS.chevUp : ICONS.chevDown}
+          </span>
+        </button>
+        ${state.toolExpanded ? `
+          <div class="tool-details">
+            <span>• Found Lesson "The Five Senses — Mystery Box"</span>
+            <span>• Checked Tuesday 09:30 slot duration (30 min)</span>
+            <span>• Rendered printable A4 worksheet</span>
+          </div>
+        ` : ''}
+      `;
+
+      return `
+        ${renderStatusBar()}
+        ${navbar}
+        <div class="chat-scroll">
+          <div class="msg-row user">
+            <div class="sent-ctx-badge">
+              ${ICONS.book}
+              <span>The Five Senses — Mystery Box · Tue 09:30</span>
+            </div>
+            <div class="user-bubble ${isBefore ? 'before-style' : ''}" id="spot-bubble">
+              Make a printable A4 matching worksheet for Lower (ages 4–5) with large tracing boxes and four texture pictures.
+            </div>
+          </div>
+
+          <div class="msg-row assistant">
+            ${toolPill}
+            <div class="assistant-prose">
+              <p>I created a portrait A4 worksheet sized for 4–5 year olds with bold outlines, a worked example at the top, and four texture matching rows (<em>soft, bumpy, smooth, rough</em>) ready for grayscale school printing.</p>
+            </div>
+            ${renderPreviewCard()}
+          </div>
+
+          <div class="msg-row user">
+            <div class="user-bubble ${isBefore ? 'before-style' : ''}">
+              What physical props should I set out on the carpet before circle time?
+            </div>
+          </div>
+
+          <div class="msg-row assistant">
+            <div class="assistant-prose">
+              <ul>
+                <li><strong>Mystery touch box</strong> with 4 classroom objects (cotton ball, pinecone, smooth pebble, sandpaper square)</li>
+                <li><strong>2 blindfolds</strong> for volunteer turns</li>
+              </ul>
+            </div>
+            ${isBefore ? `
+              <button type="button" class="before-create-pdf" data-tap="fail" data-tap-size="108×36" onclick="showToast('Stamps Create PDF under every reply!')">${ICONS.doc} Create PDF</button>
+            ` : `
+              <div class="reply-actions">
+                <button type="button" class="reply-action-btn" data-tap="ok" data-tap-size="74×44" onclick="showToast('Copied to clipboard')">${ICONS.copy} Copy</button>
+                <button type="button" class="reply-action-btn" data-tap="ok" data-tap-size="106×44" onclick="showToast('Creating A4 PDF…')">${ICONS.doc} Make PDF</button>
+              </div>
+            `}
+          </div>
+
+          ${state.showPrintConfirm ? renderPrintConfirmationCard() : ''}
+
+          ${state.extraMessages.map(m => `
+            <div class="msg-row ${m.role}">
+              ${m.role === 'user'
+                ? `<div class="user-bubble ${isBefore ? 'before-style' : ''}">${m.text}</div>`
+                : `<div class="assistant-prose"><p>${m.text}</p></div>`
+              }
+            </div>
+          `).join('')}
+        </div>
+        ${renderComposer(false)}
+        ${renderTabBar('gemini')}
+        ${state.quickLookOpen ? renderQuickLookSheet() : ''}
+      `;
+    }
+
+    function renderPrintConfirmationCard() {
+      return `
+        <div class="print-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span style="color:var(--cubby-accent);">${ICONS.printer}</span>
+              <div>
+                <div style="font-size:15px;font-weight:700;">Print Worksheet</div>
+                <div style="font-size:12px;color:var(--ios-secondary-label);">Staffroom Canon A4</div>
+              </div>
+            </div>
+            <span style="font-size:12.5px;font-weight:600;color:var(--ios-secondary-label);font-variant-numeric:tabular-nums;">18 sheets</span>
+          </div>
+          <div style="font-size:13.5px;">
+            <strong>The Five Senses — Mystery Box Worksheet</strong>
+            <div style="font-size:12px;color:var(--ios-secondary-label);font-variant-numeric:tabular-nums;">18 copies · Grayscale · Single-sided · A4</div>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="ios-btn-secondary" style="flex:1;" data-tap="ok" data-tap-size="152×44" onclick="state.showPrintConfirm=false;renderPhone()">Cancel</button>
+            <button type="button" class="ios-btn-prominent" style="flex:1;" data-tap="ok" data-tap-size="152×44" onclick="state.showPrintConfirm=false;showToast('Sent 18 sheets to printer')">Print 18 Sheets</button>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderLessonSheetScreen() {
+      const isBefore = state.mode === 'before';
+      return `
+        <div class="lesson-backdrop">
+          ${renderStatusBar()}
+          <div class="ios-navbar">
+            <button type="button" class="ios-text-btn" data-tap="ok" data-tap-size="62×44">${ICONS.chevLeft} Plan</button>
+            <span class="ios-inline-title">The Five Senses</span>
+            <div class="ios-nav-right">
+              <button type="button" class="ios-icon-btn" data-tap="ok" data-tap-size="44×44">${ICONS.printer}</button>
+              <button type="button" class="ios-icon-btn" data-tap="ok" data-tap-size="44×44">${ICONS.ellipsis}</button>
+            </div>
+          </div>
+          <div style="padding:16px;display:flex;flex-direction:column;gap:14px;">
+            <div>
+              <div class="ios-group-header">PROPS</div>
+              <div class="ios-group">
+                <div class="ios-row"><span>Mystery touch box</span><span style="color:var(--cubby-accent);">${ICONS.box}</span></div>
+                <div class="ios-row"><span>2 Blindfolds</span><span style="color:var(--cubby-accent);">${ICONS.box}</span></div>
+              </div>
+            </div>
+            <div>
+              <div class="ios-group-header">ASSETS</div>
+              <div class="ios-group">
+                <div class="ios-row"><span>Texture Flashcards.pdf</span><span style="color:var(--ios-secondary-label);font-size:13px;">PDF</span></div>
+                <div class="ios-row"><span>Senses Song.docx</span><span style="color:var(--ios-secondary-label);font-size:13px;">Document</span></div>
+                <div class="ios-row"><span>Touch Craft Cutouts (Asset Group)</span><span style="color:var(--ios-secondary-label);font-size:13px;">2 Assets</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="lesson-backdrop-dim"></div>
+
+        <div class="ios-sheet-container ${isBefore ? 'detent-medium' : ''}" id="spot-sheet">
+          <div class="sheet-grabber"></div>
+          <div class="ios-navbar" style="background:var(--ios-bg);">
+            <button type="button" class="ios-text-btn" data-tap="ok" data-tap-size="56×44" onclick="setScenario('tab-chat')">Done</button>
+            <span class="ios-inline-title">${isBefore ? (state.lessonHasMessages ? 'Planning Chat' : 'Ask Gemini') : 'Ask Cubby'}</span>
+            ${isBefore ? `<span style="width:44px;"></span>` : `
+              <button type="button" class="meta-pill-btn" data-tap="ok" data-tap-size="96×44" onclick="showToast('Model: ${state.model} · Audience: Lower')">
+                <span class="meta-accent">${state.model}</span>
+                ${ICONS.chevDown}
+              </button>
+            `}
+          </div>
+
+          ${isBefore ? `
+            <div class="before-subheader">
+              <button type="button" data-tap="ok" data-tap-size="110×44">${state.model} ${ICONS.chevDown}</button>
+              <button type="button" data-tap="ok" data-tap-size="94×44">${ICONS.users} Lower ${ICONS.chevDown}</button>
+            </div>
+          ` : ''}
+
+          <div class="chat-scroll">
+            ${!state.lessonHasMessages ? `
+              <div class="empty-canvas" id="spot-starters">
+                <div>
+                  <h2>${isBefore ? 'Ready to plan' : 'Plan for The Five Senses'}</h2>
+                  <p>${isBefore
+                    ? 'Ask Cubby to search your library, schedule lessons on your timetable, draft a printable A4 worksheet PDF, or check this week\'s prep.'
+                    : 'Draft printable A4 resources, quick activities, or adaptations using this Lesson and Tuesday\'s 09:30 slot.'
+                  }</p>
+                </div>
+                ${!isBefore ? `
+                  <div class="starter-grid">
+                    <button type="button" class="starter-chip" data-tap="ok" data-tap-size="350×46" onclick="fillStarter('Create a printable A4 worksheet for The Five Senses — Mystery Box.')">${ICONS.doc}<span>Create a printable A4 worksheet</span></button>
+                    <button type="button" class="starter-chip" data-tap="ok" data-tap-size="350×46" onclick="fillStarter('Suggest a 5-minute circle time warm-up using the Mystery Box.')">${ICONS.clock}<span>Suggest a 5-minute warm-up</span></button>
+                    <button type="button" class="starter-chip" data-tap="ok" data-tap-size="350×46" onclick="fillStarter('Adapt this lesson for both Nursery (3–4) and Lower (4–5) learners.')">${ICONS.users}<span>Differentiate by readiness</span></button>
+                    <button type="button" class="starter-chip" data-tap="ok" data-tap-size="350×46" onclick="fillStarter('Create printable A4 flashcards with cutting guides for the five senses.')">${ICONS.sparkles}<span>Make printable A4 flashcards</span></button>
+                  </div>
+                ` : ''}
+              </div>
+            ` : state.extraMessages.map(m => `
+              <div class="msg-row ${m.role}">
+                ${m.role === 'user'
+                  ? `<div class="user-bubble ${isBefore ? 'before-style' : ''}">${m.text}</div>`
+                  : `<div class="assistant-prose"><p>${m.text}</p></div>`
+                }
+              </div>
+            `).join('')}
+          </div>
+
+          ${renderComposer(true)}
+          <div class="home-indicator-wrap"><div class="home-indicator"></div></div>
+        </div>
+
+        ${state.contextSheetOpen ? renderContextInspectorSheet() : ''}
+      `;
+    }
+
+    function renderContextInspectorSheet() {
+      const a1 = state.selectedAssets.has('a1');
+      const a3 = state.selectedAssets.has('a3');
+      return `
+        <div class="nested-sheet-backdrop" onclick="if(event.target===this){state.contextSheetOpen=false;renderPhone();}">
+          <div class="nested-sheet">
+            <div class="sheet-grabber"></div>
+            <div class="ios-navbar" style="background:var(--ios-sheet-bg);">
+              <span style="width:52px;"></span>
+              <span class="ios-inline-title">Lesson Context</span>
+              <button type="button" class="ios-text-btn bold" data-tap="ok" data-tap-size="56×44" onclick="state.contextSheetOpen=false;renderPhone()">Done</button>
+            </div>
+            <div class="nested-sheet-body">
+              <div>
+                <div class="ios-group-header">SCHEDULED SLOT</div>
+                <div class="ios-group">
+                  <div class="ios-row">
+                    <div>
+                      <div style="font-weight:600;">Tuesday · Dec 15</div>
+                      <div style="font-size:13px;color:var(--ios-secondary-label);font-variant-numeric:tabular-nums;">09:30–10:00 (30 min) · Circle Time</div>
+                    </div>
+                    <span style="color:var(--cubby-accent);">${ICONS.clock}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div class="ios-group-header">PROPS FOR THIS LESSON</div>
+                <div class="ios-group">
+                  <div class="ios-row"><span>Mystery touch box</span><span style="color:var(--cubby-accent);">${ICONS.box}</span></div>
+                  <div class="ios-row"><span>2 Blindfolds</span><span style="color:var(--cubby-accent);">${ICONS.box}</span></div>
+                </div>
+              </div>
+
+              <div>
+                <div class="ios-group-header">LINKED ASSETS</div>
+                <div class="ios-group">
+                  <button type="button" class="ios-row tappable" data-tap="ok" data-tap-size="358×56" onclick="toggleAsset('a1')">
+                    <div>
+                      <div style="font-weight:600;">Texture Flashcards.pdf</div>
+                      <div style="font-size:12.5px;color:var(--ios-secondary-label);">PDF · ${a1 ? 'Full file attached' : 'Tap to attach full file'}</div>
+                    </div>
+                    <span style="color:${a1 ? 'var(--cubby-accent)' : 'var(--ios-tertiary-label)'};">${a1 ? ICONS.checkCircle : ICONS.doc}</span>
+                  </button>
+                  <button type="button" class="ios-row tappable" data-tap="ok" data-tap-size="358×56" onclick="toggleAsset('a3')">
+                    <div>
+                      <div style="font-weight:600;">Touch Craft Cutouts</div>
+                      <div style="font-size:12.5px;color:var(--ios-secondary-label);">Asset Group · 2 Assets · ${a3 ? 'Attached' : 'Tap to attach'}</div>
+                    </div>
+                    <span style="color:${a3 ? 'var(--cubby-accent)' : 'var(--ios-tertiary-label)'};">${a3 ? ICONS.checkCircle : ICONS.doc}</span>
+                  </button>
+                  <div class="ios-row" style="opacity:0.7;">
+                    <div>
+                      <div style="font-weight:500;">Senses Song.docx</div>
+                      <div style="font-size:12.5px;color:var(--ios-secondary-label);">Document · Name and notes included</div>
+                    </div>
+                  </div>
+                </div>
+                <div class="ios-group-footer">Lesson title, aims, and Asset notes are shared automatically. Select PDFs or images above if you want Cubby to read their contents.</div>
+              </div>
+
+              <div class="ios-group">
+                <button type="button" class="ios-row tappable destructive" data-tap="ok" data-tap-size="358×48" onclick="state.contextRemoved=true;state.contextSheetOpen=false;showToast('Context removed — tap Undo to restore');renderPhone()">
+                  Remove Lesson Context
+                </button>
+              </div>
+            </div>
+            <div class="home-indicator-wrap"><div class="home-indicator"></div></div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderSetupSettingsScreen() {
+      const isBefore = state.mode === 'before';
+      if (state.setupMode === 'setup') {
+        return `
+          ${renderStatusBar()}
+          <div class="ios-navbar">
+            <span class="${isBefore ? 'ios-inline-title' : 'ios-compact-title'}">${isBefore ? 'Gemini' : 'Cubby'}</span>
+            ${!isBefore ? `<button type="button" class="ios-text-btn" data-tap="ok" data-tap-size="78×44" onclick="state.setupMode='settings';renderPhone()">Settings</button>` : ''}
+          </div>
+          <div class="setup-scroll" id="spot-setup">
+            <div style="color:var(--cubby-accent);">${ICONS.sparkles}</div>
+            <div>
+              <h2 style="font-size:22px;font-weight:700;letter-spacing:-0.02em;">${isBefore ? 'Set Up Gemini Co-Planner' : 'Connect Gemini'}</h2>
+              <p style="margin-top:8px;font-size:15px;line-height:1.45;color:var(--ios-secondary-label);">
+                ${isBefore
+                  ? 'Plan lessons, schedule your timetable, and generate printable A4 PDF worksheets directly from your iPhone Vault. Your other tabs remain available offline anytime.'
+                  : 'Draft printable A4 worksheets, adapt lessons, and check your Timetable from your iPhone. All other tabs keep working offline.'
+                }
+              </p>
+            </div>
+
+            ${!isBefore ? `
+              <div class="ios-group" style="border:1px solid var(--ios-separator);">
+                <div class="ios-row" style="font-size:14px;">
+                  <span>1. Create a free key in Google AI Studio</span>
+                  <button type="button" class="ios-text-btn" style="font-size:14px;" data-tap="ok" data-tap-size="74×44" onclick="showToast('Opens aistudio.google.com/apikey')">Open ${ICONS.external}</button>
+                </div>
+                <div class="ios-row" style="font-size:14px;">
+                  <span>2. Copy it, then tap Paste below</span>
+                </div>
+              </div>
+            ` : ''}
+
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              <div class="setup-field-row">
+                <input
+                  id="api-key-input"
+                  type="password"
+                  class="ios-field"
+                  value="${state.apiKeyInput}"
+                  placeholder="Paste Gemini API key"
+                  oninput="state.apiKeyInput=this.value;state.keyVerified=false;document.getElementById('save-key-btn').disabled=!this.value.trim();const vb=document.getElementById('key-verified-badge');if(vb)vb.style.display='none';"
+                />
+                ${!isBefore ? `
+                  <button type="button" class="ios-btn-secondary" data-tap="ok" data-tap-size="82×44" onclick="pasteDemoKey()">
+                    ${ICONS.paste}<span>Paste</span>
+                  </button>
+                ` : ''}
+              </div>
+
+              ${state.keyVerified ? `
+                <div id="key-verified-badge" style="display:flex;align-items:center;gap:6px;font-size:13.5px;font-weight:600;color:var(--ios-green);">
+                  ${ICONS.checkCircle}
+                  <span>Key verified · 3 models ready on this iPhone</span>
+                </div>
+              ` : ''}
+
+              <button
+                id="save-key-btn"
+                type="button"
+                class="ios-btn-prominent"
+                style="width:100%;"
+                data-tap="ok"
+                data-tap-size="350×46"
+                ${state.apiKeyInput.trim() ? '' : 'disabled'}
+                onclick="saveAndVerifyKey()"
+              >${isBefore ? 'Save Key to Keychain' : 'Save & Verify Key'}</button>
+
+              <div style="display:flex;align-items:flex-start;gap:8px;font-size:13px;color:var(--ios-secondary-label);line-height:1.4;">
+                <span style="flex-shrink:0;margin-top:1px;">${ICONS.lock}</span>
+                <span>${isBefore
+                  ? 'Stored privately in iOS Keychain on this device only—never synced into your Vault.'
+                  : 'Saved privately on this iPhone only. Never synced to your MacBook Vault.'
+                }</span>
+              </div>
+            </div>
+          </div>
+          ${renderTabBar('gemini')}
+        `;
+      }
+
+      // Settings Sheet View
+      return `
+        ${renderStatusBar()}
+        <div class="ios-navbar" style="background:var(--ios-sheet-bg);">
+          <button type="button" class="ios-text-btn" data-tap="ok" data-tap-size="56×44" onclick="state.setupMode='setup';renderPhone()">Done</button>
+          <span class="ios-inline-title">Gemini Settings</span>
+          ${isBefore
+            ? `<button type="button" class="ios-text-btn" style="opacity:0.35;" disabled>Save</button>`
+            : `<span style="width:52px;"></span>`
+          }
+        </div>
+        <div style="flex:1;overflow-y:auto;padding:16px;background:var(--ios-sheet-bg);display:flex;flex-direction:column;gap:20px;">
+          <div>
+            <div class="ios-group-header">PLANNING PROFILES</div>
+            <div class="ios-group">
+              <button type="button" class="ios-row tappable" data-tap="ok" data-tap-size="358×48" onclick="showToast('Audience Profiles (Pre-Nursery to Adults)')">
+                <span style="display:flex;align-items:center;gap:10px;"><span style="color:var(--cubby-accent);">${ICONS.users}</span> Audience Profiles</span>
+                <span style="color:var(--ios-tertiary-label);display:flex;align-items:center;gap:4px;font-size:14px;">Lower ${ICONS.chevRight}</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="spot-saved-status">
+            <div class="ios-group-header">GEMINI API KEY</div>
+            <div class="ios-group">
+              ${isBefore ? `
+                <div class="ios-row">
+                  <input type="password" style="border:none;background:transparent;font-family:inherit;font-size:16px;color:var(--ios-label);width:100%;" placeholder="Gemini API Key" />
+                </div>
+              ` : `
+                <div class="ios-row">
+                  <div>
+                    <div style="font-weight:600;display:flex;align-items:center;gap:6px;"><span style="color:var(--ios-green);">${ICONS.checkCircle}</span> API Key Connected</div>
+                    <div style="font-size:13px;color:var(--ios-secondary-label);font-variant-numeric:tabular-nums;">AIza••••••••9f2K · Stored on this iPhone</div>
+                  </div>
+                  <button type="button" class="ios-text-btn" style="font-size:14.5px;" data-tap="ok" data-tap-size="74×44" onclick="state.setupMode='setup';renderPhone()">Replace</button>
+                </div>
+              `}
+            </div>
+            <div class="ios-group-footer">${isBefore ? 'Stored privately in iOS Keychain on this device only.' : 'Stored privately on this iPhone only. Updating replaces the saved key after verifying.'}</div>
+          </div>
+
+          <div class="ios-group" id="spot-remove-key">
+            <button type="button" class="ios-row tappable destructive" data-tap="ok" data-tap-size="358×48" onclick="${isBefore ? "state.setupMode='setup';state.apiKeyInput='';showToast('Key deleted immediately — no confirmation!');renderPhone()" : "state.confirmDialog='remove-key';renderPhone()"}">
+              Remove Saved Key
+            </button>
+          </div>
+        </div>
+        ${renderTabBar('gemini')}
+        ${state.confirmDialog === 'remove-key' ? renderConfirmDialog('remove-key') : ''}
+      `;
+    }
+
+    function renderEdgeStatesScreen() {
+      const isBefore = state.mode === 'before';
+
+      if (state.edgeSub === 'history') {
+        const q = state.historySearch.trim().toLowerCase();
+        const filtered = state.chats.filter(c => !q || c.title.toLowerCase().includes(q));
+        return `
+          ${renderStatusBar()}
+          <div class="ios-navbar" style="background:var(--ios-sheet-bg);">
+            <button type="button" class="ios-text-btn" data-tap="ok" data-tap-size="56×44" onclick="setScenario('tab-chat')">Done</button>
+            <span class="ios-inline-title">Planning Chats</span>
+            <button type="button" class="ios-text-btn bold" data-tap="ok" data-tap-size="52×44" onclick="showToast('New chat')">New</button>
+          </div>
+          <div style="flex:1;overflow-y:auto;padding:12px 16px;background:var(--ios-sheet-bg);display:flex;flex-direction:column;gap:12px;" id="spot-history">
+            ${!isBefore ? `
+              <div class="ios-search">
+                ${ICONS.search}
+                <input id="history-search-input" type="text" placeholder="Search Planning Chats" value="${state.historySearch}" oninput="state.historySearch=this.value;const pos=this.selectionStart;renderPhone();const el=document.getElementById('history-search-input');if(el){el.focus();el.setSelectionRange(pos,pos);}" />
+              </div>
+            ` : ''}
+            <div class="ios-group">
+              ${filtered.map(c => `
+                <div class="ios-row" style="gap:8px;">
+                  <button type="button" style="flex:1;border:none;background:transparent;text-align:left;font-family:inherit;color:var(--ios-label);cursor:pointer;min-height:44px;" data-tap="ok" data-tap-size="270×48" onclick="setScenario('tab-chat')">
+                    <div style="font-size:15.5px;font-weight:600;display:flex;align-items:center;gap:6px;">
+                      <span>${c.title}</span>
+                      ${c.active ? `<span style="color:var(--cubby-accent);">${ICONS.check}</span>` : ''}
+                    </div>
+                    <div style="font-size:12.5px;color:var(--ios-secondary-label);margin-top:2px;">
+                      ${isBefore
+                        ? c.time
+                        : `${c.time} · ${c.msgs} messages${c.unsavedPdfs ? ` · ${c.unsavedPdfs} unsaved PDF` : ''}`
+                      }
+                    </div>
+                  </button>
+                  <button type="button" class="ios-icon-btn" style="color:var(--ios-red);" data-tap="ok" data-tap-size="44×44" aria-label="Delete ${c.title}" onclick="${c.unsavedPdfs && !isBefore ? "state.confirmDialog='delete-chat';renderPhone()" : `deleteChat('${c.id}')`}">
+                    ${ICONS.trash}
+                  </button>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+          ${renderTabBar('gemini')}
+          ${state.confirmDialog === 'delete-chat' ? renderConfirmDialog('delete-chat') : ''}
+        `;
+      }
+
+      // Banners & Offline / Model Unavailable view
+      return `
+        ${renderStatusBar()}
+        ${renderGlobalBanner(state.edgeSub === 'banner' ? 'confirm' : 'ready')}
+        <div class="ios-navbar">
+          <span class="ios-compact-title">Plan</span>
+          <div class="ios-nav-right">
+            <button type="button" class="sync-pill" data-tap="ok" data-tap-size="74×32"><span class="sync-dot"></span>Synced</button>
+            <button type="button" class="ios-icon-btn" data-tap="ok" data-tap-size="44×44">${ICONS.gear}</button>
+          </div>
+        </div>
+        <div class="chat-scroll" style="padding-top:78px;">
+          <div style="font-size:14px;color:var(--ios-secondary-label);line-height:1.45;">
+            Previewing global completion/confirmation banners above another tab, plus inline <strong>Model unavailable</strong> and <strong>Offline</strong> states below.
+          </div>
+
+          <div class="ios-group" style="border:1px solid var(--ios-separator);">
+            <div class="ios-row">
+              <div>
+                <div style="font-weight:600;">Tuesday · 09:30 Circle Time</div>
+                <div style="font-size:13px;color:var(--ios-secondary-label);">The Five Senses — Mystery Box</div>
+              </div>
+              <span style="color:var(--ios-tertiary-label);">${ICONS.chevRight}</span>
+            </div>
+          </div>
+        </div>
+
+        <div id="spot-offline-banner">
+          ${isBefore ? `
+            <button type="button" class="before-unpadded-unavailable" data-tap="ok" data-tap-size="390×44" onclick="showToast('Unstyled bare button between dividers')">
+              ${ICONS.warn} Model unavailable · Choose another
+            </button>
+          ` : `
+            <div class="status-banner warning">
+              <span style="color:var(--ios-orange);flex-shrink:0;">${ICONS.warn}</span>
+              <span style="flex:1;"><strong>Hydrogen</strong> isn't available for this key.</span>
+              <button type="button" class="banner-cta" data-tap="ok" data-tap-size="96×44" onclick="showToast('Opened Model Picker')">Choose Model</button>
+            </div>
+            <div class="status-banner">
+              <span style="color:var(--ios-orange);flex-shrink:0;">${ICONS.wifiOff}</span>
+              <span style="flex:1;color:var(--ios-secondary-label);">Offline — keep editing your draft. Saved PDFs stay printable offline.</span>
+            </div>
+          `}
+        </div>
+
+        ${renderComposer(false)}
+        ${renderTabBar('plan')}
+      `;
+    }
+
+    function renderGlobalBanner(kind) {
+      const isBefore = state.mode === 'before';
+      const isConfirm = kind === 'confirm';
+      const msg = isBefore
+        ? (isConfirm ? 'Gemini needs your confirmation · Review' : 'Mystery Box Worksheet ready · View')
+        : (isConfirm ? 'Cubby is ready to print 18 sheets' : 'Mystery Box Worksheet is ready');
+      const cta = isConfirm ? 'Review' : 'View';
+
+      return `
+        <div class="global-banner ${isConfirm ? 'confirmation' : ''} ${isBefore ? 'before-banner' : ''}" id="spot-global-banner">
+          <span style="color:${isConfirm ? 'var(--ios-orange)' : 'var(--cubby-accent)'};flex-shrink:0;">${isConfirm ? ICONS.warn : ICONS.sparkles}</span>
+          <span class="global-banner-msg">${msg}</span>
+          <button type="button" class="global-banner-cta" data-tap="${isBefore ? 'fail' : 'ok'}" data-tap-size="${isBefore ? '68×34' : '74×44'}" onclick="setScenario('tab-chat')">${cta}</button>
+          <button type="button" class="ios-icon-btn" style="color:var(--ios-secondary-label);${isBefore ? 'min-width:32px;min-height:32px;' : ''}" data-tap="${isBefore ? 'fail' : 'ok'}" data-tap-size="${isBefore ? '32×32' : '44×44'}" aria-label="Dismiss banner" onclick="showToast('Banner dismissed (confirmation stays safely paused)')">${ICONS.x}</button>
+        </div>
+      `;
+    }
+
+    function renderConfirmDialog(kind) {
+      const isKey = kind === 'remove-key';
+      return `
+        <div class="nested-sheet-backdrop" onclick="if(event.target===this){state.confirmDialog=null;renderPhone();}">
+          <div class="ios-action-sheet-wrap">
+            <div class="ios-action-sheet-card">
+              <div class="ios-action-sheet-msg">
+                <strong>${isKey ? 'Remove Gemini API Key?' : 'Delete Chat & Unsaved PDF?'}</strong>
+                <span>${isKey
+                  ? 'Your saved key will be removed from this iPhone. Existing Planning Chats stay on device.'
+                  : '"Five Senses — Mystery Box" contains 1 unsaved Temporary Preview PDF that will be permanently deleted.'
+                }</span>
+              </div>
+              <button type="button" class="ios-action-sheet-btn destructive" data-tap="ok" data-tap-size="370×54" onclick="${isKey ? "state.confirmDialog=null;state.setupMode='setup';state.apiKeyInput='';showToast('API key removed');renderPhone()" : "state.confirmDialog=null;deleteChat('c1')"}">
+                ${isKey ? 'Remove API Key' : 'Delete Chat & Preview'}
+              </button>
+            </div>
+            <button type="button" class="ios-action-sheet-btn cancel" data-tap="ok" data-tap-size="370×54" onclick="state.confirmDialog=null;renderPhone()">Cancel</button>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderQuickLookSheet() {
+      const v = state.previewVersions[state.previewIndex];
+      return `
+        <div class="nested-sheet-backdrop" onclick="if(event.target===this){state.quickLookOpen=false;renderPhone();}">
+          <div class="nested-sheet" style="height:82%;">
+            <div class="sheet-grabber"></div>
+            <div class="ios-navbar" style="background:var(--ios-sheet-bg);">
+              <button type="button" class="ios-text-btn" data-tap="ok" data-tap-size="56×44" onclick="state.quickLookOpen=false;renderPhone()">Done</button>
+              <span class="ios-inline-title">Quick Look · A4</span>
+              <button type="button" class="ios-icon-btn" data-tap="ok" data-tap-size="44×44" onclick="state.quickLookOpen=false;state.showPrintConfirm=true;renderPhone()">${ICONS.printer}</button>
+            </div>
+            <div style="flex:1;padding:18px;display:flex;justify-content:center;align-items:flex-start;overflow-y:auto;">
+              <div style="width:100%;aspect-ratio:210/297;background:#FFFFFF;color:#1C1C1E;border-radius:10px;padding:22px;box-shadow:0 8px 28px rgba(0,0,0,0.16);display:flex;flex-direction:column;gap:14px;">
+                <div style="display:flex;justify-content:space-between;align-items:baseline;border-bottom:2px solid #4B728A;padding-bottom:8px;">
+                  <strong style="font-size:17px;">${v.title}</strong>
+                  <span style="font-size:11px;color:#526373;">V${v.num} · Ages 4–5</span>
+                </div>
+                <p style="font-size:13px;color:#334155;">Draw a line from each picture to its texture word.</p>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;flex:1;">
+                  <div style="border:1.5px dashed #94A3B8;border-radius:10px;padding:12px;display:flex;align-items:center;justify-content:center;font-weight:600;">Cotton Ball</div>
+                  <div style="border:1.5px solid #4B728A;border-radius:10px;padding:12px;display:flex;align-items:center;justify-content:center;font-weight:700;color:#385A70;">SOFT</div>
+                  <div style="border:1.5px dashed #94A3B8;border-radius:10px;padding:12px;display:flex;align-items:center;justify-content:center;font-weight:600;">Pinecone</div>
+                  <div style="border:1.5px solid #4B728A;border-radius:10px;padding:12px;display:flex;align-items:center;justify-content:center;font-weight:700;color:#385A70;">BUMPY</div>
+                  <div style="border:1.5px dashed #94A3B8;border-radius:10px;padding:12px;display:flex;align-items:center;justify-content:center;font-weight:600;">Pebble</div>
+                  <div style="border:1.5px solid #4B728A;border-radius:10px;padding:12px;display:flex;align-items:center;justify-content:center;font-weight:700;color:#385A70;">SMOOTH</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function deleteChat(id) {
+      state.chats = state.chats.filter(c => c.id !== id);
+      showToast('Deleted chat');
+      renderPhone();
+    }
+
+    /* =========================================================================
+       Render Studio Panels & Phone
+       ========================================================================= */
+    function renderRail() {
+      document.getElementById('scenario-list').innerHTML = SCENARIOS.map(s => `
+        <button type="button" class="scenario-btn" aria-current="${state.scenario === s.id}" onclick="setScenario('${s.id}')">
+          <span class="sc-icon">${ICONS[s.icon]}</span>
+          <span>
+            <span class="sc-title">${s.title}</span>
+            <span class="sc-sub">${s.sub}</span>
+          </span>
+        </button>
+      `).join('');
+
+      const actionsByScenario = {
+        'tab-chat': [
+          { label: 'Simulate "Refine" (adds Version 2)', hint: `V${state.previewVersions.length}`, fn: 'addRefinedVersion()' },
+          { label: 'Reset to 1 Version (hides stepper)', hint: 'F3', fn: 'resetPreviewVersions()' },
+          { label: 'Toggle Print Confirmation Card', hint: state.showPrintConfirm ? 'On' : 'Off', fn: 'state.showPrintConfirm=!state.showPrintConfirm;renderPhone()' },
+          { label: 'Attach Sample Photo Thumbnail', hint: `${state.attachments.length}/3`, fn: 'addSamplePhoto()' }
+        ],
+        'lesson-sheet': [
+          { label: 'Open Lesson Context Inspector', hint: 'Sheet', fn: 'state.contextSheetOpen=true;renderPhone()' },
+          { label: 'Remove Lesson Context (test Undo)', hint: 'F4', fn: 'state.contextRemoved=true;renderPhone()' },
+          { label: 'Reset Empty Lesson State', hint: 'Clear', fn: 'state.lessonHasMessages=false;state.extraMessages=[];state.contextRemoved=false;renderPhone()' }
+        ],
+        'setup-settings': [
+          { label: 'Show First-Run API Key Setup', hint: 'F9', fn: "state.setupMode='setup';renderAll()" },
+          { label: 'Show Gemini Settings Sheet', hint: 'F4', fn: "state.setupMode='settings';renderAll()" },
+          { label: 'Trigger Remove Key Confirmation', hint: 'Dialog', fn: "state.setupMode='settings';state.confirmDialog='remove-key';renderAll()" }
+        ],
+        'edge-states': [
+          { label: 'Confirmation Banner + Alerts', hint: 'F6/F7', fn: "state.edgeSub='banner';renderAll()" },
+          { label: 'Completion Ready Banner', hint: 'F6', fn: "state.edgeSub='ready';renderAll()" },
+          { label: 'Searchable Planning Chats', hint: 'F4/F8', fn: "state.edgeSub='history';renderAll()" }
+        ]
+      };
+
+      document.getElementById('quick-actions').innerHTML = actionsByScenario[state.scenario].map(a => `
+        <button type="button" class="quick-btn" onclick="${a.fn}">
+          <span>${a.label}</span>
+          <span class="hint">${a.hint}</span>
+        </button>
+      `).join('');
+    }
+
+    function renderFindings() {
+      const items = FINDINGS_BY_SCENARIO[state.scenario];
+      document.getElementById('findings-heading').textContent =
+        state.mode === 'after' ? 'Fixes Shown on This Screen' : 'Issues Exposed in Current Build';
+      document.getElementById('finding-list').innerHTML = items.map(f => `
+        <button type="button" class="finding-item ${state.mode === 'before' ? 'is-before' : ''}" onclick="spotlight('${f.target}')">
+          <div class="finding-head">
+            <span class="finding-id">${f.id}</span>
+            <span class="finding-title">${f.title}</span>
+          </div>
+          <p class="finding-desc">${f.desc}</p>
+        </button>
+      `).join('');
+    }
+
+    function renderPhone() {
+      const screen = document.getElementById('iphone-screen');
+      screen.classList.toggle('xray-targets', state.xray);
+
+      let html = '';
+      if (state.scenario === 'tab-chat') html = renderTabChatScreen();
+      else if (state.scenario === 'lesson-sheet') html = renderLessonSheetScreen();
+      else if (state.scenario === 'setup-settings') html = renderSetupSettingsScreen();
+      else html = renderEdgeStatesScreen();
+
+      if (state.toast) {
+        html += `<div class="toast-pill" role="status">${state.toast}</div>`;
+      }
+      screen.innerHTML = html;
+
+      // Update caption & theme button
+      document.getElementById('theme-icon').innerHTML = state.theme === 'dark' ? ICONS.sun : ICONS.moon;
+      document.getElementById('theme-label').textContent = state.theme === 'dark' ? 'Light Mode' : 'Dark Mode';
+      document.getElementById('stage-caption').textContent =
+        `iPhone 15 Pro · 390 × 844 pt · ${state.mode === 'after' ? 'After (Proposed)' : 'Before (Current)'} · ${state.theme === 'dark' ? 'Dark' : 'Light'} Mode${state.largeText ? ' · Large Text' : ''}`;
+    }
+
+    function renderAll() {
+      renderRail();
+      renderPhone();
+      renderFindings();
+    }
+
+    renderAll();
+  </script>
+</body>
+</html>

@@ -55,8 +55,9 @@ struct GeminiModelPicker: View {
                 Button {
                     Task { await store.refreshModels() }
                 } label: {
-                    HStack {
+                    HStack(spacing: 8) {
                         Label("Refresh models", systemImage: "arrow.clockwise")
+                        Spacer()
                         if store.refreshingModels { ProgressView() }
                     }
                     .frame(minHeight: 44)

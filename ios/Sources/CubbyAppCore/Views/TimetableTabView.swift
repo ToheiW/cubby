@@ -88,6 +88,7 @@ public struct TimetableTabView: View {
                 .padding(.vertical, 12)
             }
             .modifier(TimetableScrollCollapseModifier(isCollapsed: $isStripCollapsed, reduceMotion: reduceMotion))
+            .thumbnailViewport()
             .refreshable {
                 await store.refresh()
             }
@@ -434,7 +435,7 @@ public struct TimetableTabView: View {
                 morningPropsSection(props: today.morningProps, expanded: store.morningPropsExpanded, today: today)
             }
             if live {
-                compactSlots("Later today", slots: day.later, today: today)
+                fullSlotsSection("Later today", slots: day.later, today: today)
                 compactSlots("Earlier", slots: day.earlier, today: today, past: true)
                 compactSlots("Other slots", slots: day.other, today: today)
             } else {
@@ -444,43 +445,35 @@ public struct TimetableTabView: View {
     }
 
     private func nextSlot(_ slot: MobileTodaySlot, today: TodayView, startsIn: Int?) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("UP NEXT").accessibilityAddTraits(.isHeader)
-                Spacer()
-                Text(slot.displayTime).monospacedDigit()
-            }
-            .font(.subheadline.bold())
-            .foregroundStyle(CubbyTheme.accentEmphasis)
-            if let startsIn {
-                Text("Starts in \(Duration.seconds(startsIn * 60).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated)))")
-                    .font(.subheadline)
-            }
-            if let note = slot.freeformNote, !note.isEmpty { Text(note) }
-            ForEach(slot.items, id: \.id) { item in
-                Button { handlePlacedItemPrimaryTap(item, slot: slot, today: today) } label: {
-                    HStack {
-                        Text(item.title).font(.headline).multilineTextAlignment(.leading)
-                        Spacer()
-                        Image(systemName: "chevron.right").foregroundStyle(.secondary)
-                    }
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                if let subtitle = placedItemSubtitle(item) {
-                    Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
-                }
-                if let group = item.assetGroup {
-                    ForEach(group.assets, id: \.id) { asset in
-                        Button(asset.title) { environment.openAssetQuickAction(asset) }
-                    }
-                }
-            }
-            if let label = slot.effectiveLabel { Text(label).font(.subheadline).foregroundStyle(.secondary) }
+        let startsInText = startsIn.map {
+            "Starts in \(Duration.seconds($0 * 60).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated)))"
         }
-        .padding(14)
-        .background(CubbyTheme.secondaryGroupedBackground, in: RoundedRectangle(cornerRadius: 16))
+        return slotRow(
+            slot: slot,
+            today: today,
+            badgeText: "UP NEXT",
+            rightMeta: startsInText
+        )
+    }
+
+    @ViewBuilder
+    private func fullSlotsSection(
+        _ title: String,
+        slots: [MobileTodaySlot],
+        today: TodayView
+    ) -> some View {
+        if !slots.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(title.uppercased())
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.isHeader)
+
+                ForEach(slots, id: \.weekRowId) { slot in
+                    slotRow(slot: slot, today: today)
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -500,21 +493,56 @@ public struct TimetableTabView: View {
                     ForEach(slots, id: \.weekRowId) { slot in
                         if slot.weekRowId != slots.first?.weekRowId { Divider() }
                         DisclosureGroup {
-                            slotRow(slot: slot, today: today)
+                            slotRow(slot: slot, today: today, showsCardContainer: false)
                         } label: {
-                            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                Text(slot.displayTime.prefix(5)).monospacedDigit().foregroundStyle(.secondary)
-                                Text(slot.items.first?.title ?? slot.effectiveLabel ?? slot.freeformNote ?? "Open Slot")
-                                    .fontWeight(.medium)
-                                    .foregroundStyle(past ? Color.secondary : Color.primary)
-                                if slot.items.count > 1 { Text("+\(slot.items.count - 1)") }
+                            HStack(alignment: .center, spacing: 10) {
+                                if let firstItem = slot.items.first {
+                                    TimetableCoverThumbnail(
+                                        environment: environment,
+                                        path: firstItem.coverThumbnailPath,
+                                        symbol: firstItem.fallbackSymbolName,
+                                        size: CGSize(width: 32, height: 40),
+                                        accent: dayAccent,
+                                        dimmed: past
+                                    )
+                                }
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(slot.displayTime.prefix(5))
+                                            .font(.caption.weight(.semibold))
+                                            .monospacedDigit()
+                                            .foregroundStyle(past ? Color.secondary : dayAccent)
+                                        if let label = slot.effectiveLabel, !label.isEmpty {
+                                            Text("· \(label)")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+
+                                    HStack(spacing: 6) {
+                                        Text(slot.items.first?.title ?? slot.effectiveLabel ?? slot.freeformNote ?? "Open Slot")
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(past ? Color.secondary : Color.primary)
+                                            .lineLimit(1)
+                                        if slot.items.count > 1 {
+                                            Text("+\(slot.items.count - 1)")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
                             }
                             .frame(minHeight: 48)
                         }
                     }
                 }
                 .padding(.horizontal, 14)
-                .background(CubbyTheme.secondaryGroupedBackground, in: RoundedRectangle(cornerRadius: 14))
+                .background(
+                    CubbyTheme.secondaryGroupedBackground,
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                )
             }
         }
     }
@@ -651,23 +679,46 @@ public struct TimetableTabView: View {
         }
     }
 
-    private func slotRow(slot: MobileTodaySlot, today: TodayView) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+    private func slotRow(
+        slot: MobileTodaySlot,
+        today: TodayView,
+        badgeText: String? = nil,
+        rightMeta: String? = nil,
+        showsCardContainer: Bool = true
+    ) -> some View {
+        let content = VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if let badgeText {
+                    Text(badgeText)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(dayAccentEmphasis)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("·")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+
                 Text(slot.displayTime)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.caption.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(dayAccent)
 
                 if let label = slot.effectiveLabel, !label.isEmpty {
-                    Text(label)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
+                    Text("· \(label)")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
 
-                Spacer()
+                Spacer(minLength: 6)
 
-                if slot.effectiveNoPlanNeeded && slot.items.isEmpty {
+                if let rightMeta {
+                    Text(rightMeta)
+                        .font(.caption.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                } else if slot.effectiveNoPlanNeeded && slot.items.isEmpty {
                     Text("No plan needed")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -683,7 +734,7 @@ public struct TimetableTabView: View {
             }
 
             if !slot.items.isEmpty {
-                VStack(spacing: 0) {
+                VStack(spacing: 12) {
                     ForEach(Array(slot.items.enumerated()), id: \.element.id) { index, item in
                         placedItemRow(item: item, slot: slot, today: today)
                         if index < slot.items.count - 1 {
@@ -697,11 +748,20 @@ public struct TimetableTabView: View {
                     .foregroundStyle(.tertiary)
             }
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(CubbyTheme.secondaryGroupedBackground)
-        )
+
+        return Group {
+            if showsCardContainer {
+                content
+                    .padding(14)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(CubbyTheme.secondaryGroupedBackground)
+                    )
+            } else {
+                content
+                    .padding(.vertical, 8)
+            }
+        }
     }
 
     @ViewBuilder
@@ -710,33 +770,38 @@ public struct TimetableTabView: View {
         slot: MobileTodaySlot,
         today: TodayView
     ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 12) {
                 Button {
                     handlePlacedItemPrimaryTap(item, slot: slot, today: today)
                 } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: iconName(for: item))
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(dayAccent)
-                            .frame(width: 24)
+                    HStack(alignment: .top, spacing: 12) {
+                        TimetableCoverThumbnail(
+                            environment: environment,
+                            path: item.coverThumbnailPath,
+                            symbol: item.fallbackSymbolName,
+                            size: CGSize(width: 48, height: 60),
+                            accent: dayAccent
+                        )
 
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: 4) {
                             Text(item.title)
-                                .font(.body.weight(.medium))
+                                .font(.headline)
                                 .foregroundStyle(.primary)
                                 .multilineTextAlignment(.leading)
 
-                            if let subtitle = placedItemSubtitle(item) {
-                                Text(subtitle)
-                                    .font(.caption)
+                            if let preview = item.contentPreviewMarkdown {
+                                Text(timetableMarkdownSnippet(preview))
+                                    .font(.subheadline)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
                             }
                         }
+
                         Spacer(minLength: 4)
                     }
-                    .frame(minHeight: 44)
+                    .frame(minHeight: 44, alignment: .top)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -747,86 +812,40 @@ public struct TimetableTabView: View {
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.tertiary)
+                        .padding(.top, 4)
                         .accessibilityHidden(true)
                 }
             }
 
-            // 1-tap classroom Audio & Quick Look chips for Lessons
-            if item.itemKind == .lesson
-                && (!item.lessonAudioAssets.isEmpty || !item.lessonPreviewAssets.isEmpty)
-            {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(item.lessonAudioAssets, id: \.id) { audioAsset in
-                            let isPlaying = environment.audioPlayerStore.isPlaying(assetId: audioAsset.id)
-                            Button {
-                                CubbyTheme.triggerLightImpactHaptic()
-                                environment.openAssetQuickAction(audioAsset)
-                            } label: {
-                                Label(
-                                    audioAsset.title,
-                                    systemImage: isPlaying ? "pause.fill" : "play.fill"
-                                )
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(isPlaying ? Color.white : CubbyTheme.emerald)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 44)
-                                .background(
-                                    Capsule()
-                                        .fill(isPlaying ? CubbyTheme.emerald : CubbyTheme.emerald.opacity(0.14))
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-
-                        ForEach(item.lessonPreviewAssets, id: \.id) { previewAsset in
-                            Button {
-                                environment.openAssetQuickAction(previewAsset)
-                            } label: {
-                                Label(
-                                    previewAsset.title,
-                                    systemImage: CubbyTheme.symbolName(for: previewAsset.kind)
-                                )
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.primary)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 44)
-                                .background(CubbyTheme.groupedBackground, in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
+            if !item.propLabels.isEmpty || item.remainingPrepCount > 0 || item.isMissing {
+                HStack(alignment: .center, spacing: 8) {
+                    TimetablePropsLine(labels: item.propLabels)
+                    Spacer(minLength: 0)
+                    if item.isMissing {
+                        Label("Missing", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
+                    }
+                    if item.remainingPrepCount > 0 {
+                        Text("\(item.remainingPrepCount) prep left")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.orange.opacity(0.14), in: Capsule())
                     }
                 }
             }
 
-            // 1-tap child Asset chips for scheduled Asset Groups
-            if item.itemKind == .assetGroup, let group = item.assetGroup, !group.assets.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(group.assets, id: \.id) { childAsset in
-                            Button {
-                                environment.openAssetQuickAction(childAsset)
-                            } label: {
-                                Label(
-                                    childAsset.title,
-                                    systemImage: childAsset.kind == .audio
-                                        ? (environment.audioPlayerStore.isPlaying(assetId: childAsset.id)
-                                            ? "pause.fill" : "play.fill")
-                                        : CubbyTheme.symbolName(for: childAsset.kind)
-                                )
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.primary)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 44)
-                                .background(CubbyTheme.groupedBackground, in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
+            if item.itemKind != .asset {
+                TimetableAssetRail(
+                    item: item,
+                    environment: environment,
+                    accent: dayAccent,
+                    accentEmphasis: dayAccentEmphasis
+                )
             }
         }
-        .padding(.vertical, 6)
     }
 
     @ViewBuilder
@@ -899,28 +918,6 @@ public struct TimetableTabView: View {
                 environment.openAssetQuickAction(firstAsset)
             }
         }
-    }
-
-    private func iconName(for item: MobileTimetablePlacedItem) -> String {
-        switch item.itemKind {
-        case .lesson: "book.closed.fill"
-        case .asset: CubbyTheme.symbolName(for: item.assetKind ?? .other)
-        case .assetGroup: "square.stack.3d.up.fill"
-        }
-    }
-
-    private func placedItemSubtitle(_ item: MobileTimetablePlacedItem) -> String? {
-        var parts: [String] = []
-        if !item.propLabels.isEmpty {
-            parts.append("Props: \(item.propLabels.joined(separator: ", "))")
-        }
-        if item.remainingPrepCount > 0 {
-            parts.append("\(item.remainingPrepCount) prep left")
-        }
-        if item.isMissing {
-            parts.append("File missing locally")
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private func formatEventTime(_ event: MobileCalendarEvent) -> String? {

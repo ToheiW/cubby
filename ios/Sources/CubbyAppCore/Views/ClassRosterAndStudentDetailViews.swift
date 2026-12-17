@@ -102,7 +102,7 @@ struct StudentAvatarView: View {
                     .fill(CubbyTheme.color(for: colorToken).opacity(0.22))
                     .overlay {
                         Text(initials.isEmpty ? "?" : initials)
-                            .font(.system(size: max(10, size * 0.42), weight: .semibold))
+                            .font(.system(size: max(11, size * 0.42), weight: .semibold))
                             .foregroundStyle(CubbyTheme.color(for: colorToken))
                     }
             }

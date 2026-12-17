@@ -137,13 +137,15 @@ nonisolated final class CubbyAppSmokeUITests: XCTestCase {
         saveScreenshotIfRequested(named: "lesson-detail-more-menu.png")
         askGemini.tap()
 
-        // Verify Planning Context card appears above composer and expands/collapses.
+        // Verify Planning Context pill appears above composer and opens the Lesson Context sheet.
         let contextToggle = app.buttons["cubby.gemini.contextCard.toggle"]
-        XCTAssertTrue(contextToggle.waitForExistence(timeout: 5), "Expected Planning Context card above composer")
+        XCTAssertTrue(contextToggle.waitForExistence(timeout: 5), "Expected Planning Context pill above composer")
         contextToggle.tap()
-        XCTAssertTrue(app.staticTexts["Required Props (not assumed on hand)"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["Props for this Lesson"].waitForExistence(timeout: 3))
         saveScreenshotIfRequested(named: "gemini-sheet-context-expanded.png")
-        contextToggle.tap()
+        let contextDone = app.buttons["cubby.gemini.contextCard.done"]
+        XCTAssertTrue(contextDone.waitForExistence(timeout: 3))
+        contextDone.tap()
 
         // Verify editable shortcut chip populates composer without auto-sending.
         let worksheetChip = app.buttons["cubby.gemini.shortcut.worksheet"]
@@ -210,16 +212,18 @@ nonisolated final class CubbyAppSmokeUITests: XCTestCase {
         XCTAssertTrue(bannerAction.waitForExistence(timeout: 8), "Expected completion banner after delayed response finished while sheet was closed")
         bannerAction.tap()
 
-        // 3. Verify Temporary Preview card appears with Version 1 of 1, Share button, and Regenerate -> Version 2 of 2 navigation.
-        let positionLabel = app.staticTexts["cubby.gemini.preview.position"]
-        XCTAssertTrue(positionLabel.waitForExistence(timeout: 8), "Expected Temporary Preview version label")
-        XCTAssertEqual(positionLabel.label, "Version 1 of 1")
-        XCTAssertTrue(app.buttons["cubby.gemini.preview.share"].exists, "Expected native Share action on preview card")
+        // 3. Verify Temporary Preview card appears (version switcher hidden on V1), overflow menu offers Share & Regenerate -> Version 2 of 2 navigation.
+        let morePreviewButton = app.buttons["cubby.gemini.preview.more"]
+        XCTAssertTrue(morePreviewButton.waitForExistence(timeout: 8), "Expected Temporary Preview overflow menu")
+        morePreviewButton.tap()
+        XCTAssertTrue(app.buttons["cubby.gemini.preview.share"].waitForExistence(timeout: 3), "Expected native Share action in preview menu")
 
         let regenerateButton = app.buttons["cubby.gemini.preview.regenerate"]
         XCTAssertTrue(regenerateButton.waitForExistence(timeout: 3))
         regenerateButton.tap()
 
+        let positionLabel = app.staticTexts["cubby.gemini.preview.position"]
+        XCTAssertTrue(positionLabel.waitForExistence(timeout: 8), "Expected Temporary Preview version label once V2 exists")
         let v2Predicate = NSPredicate(format: "label == 'Version 2 of 2'")
         expectation(for: v2Predicate, evaluatedWith: positionLabel)
         waitForExpectations(timeout: 8)

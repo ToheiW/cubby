@@ -581,6 +581,110 @@ struct ClassPhotosStoreTests {
         let detailB = try await store.loadActivityDetail(activityId: activityB.id)
         #expect(detailB.photos.count == 1)
     }
+
+    @Test("Pick for Parents groups photos by student in stable rows with group-photo cross-coverage and uncovered-only filter")
+    func pickForParentsGroupedStudentRowsAndCompanionLabels() async throws {
+        let tempDir = try OperateTestTempDir(prefix: "cubby-photos-parent-rows")
+        defer { tempDir.cleanup() }
+
+        let client = try await CubbyClient.openOrCreate(at: tempDir.url)
+        _ = try await client.createClass(
+            CreateMobileClassInput(
+                name: "K2 Bears",
+                academicYear: "2026-2027",
+                coverageRadarTarget: 3,
+                initialStudentNames: ["Chloe Wu", "Noah Kim", "Emma Patel", "Liam Chen"]
+            )
+        )
+
+        let store = ClassPhotosStore(client: client, todayOverride: "2026-10-15")
+        await store.load()
+        _ = try await store.createSemester(name: "2026–27 Fall")
+
+        let activity = try await store.createPhotoActivity(
+            name: "Autumn Leaf Rubbings",
+            activityDate: "2026-10-14",
+            category: .art
+        )
+
+        let photos = try await store.stageAndImportPhotos(
+            activityId: activity.id,
+            payloads: [
+                StagedPhotoPayload(filename: "group_chloe_noah.jpg", data: Data("p1".utf8)),
+                StagedPhotoPayload(filename: "solo_emma.jpg", data: Data("p2".utf8)),
+                StagedPhotoPayload(filename: "group_all_three.jpg", data: Data("p3".utf8)),
+                StagedPhotoPayload(filename: "scene_untagged.jpg", data: Data("p4".utf8)),
+            ]
+        )
+
+        var detail = try await store.loadActivityDetail(activityId: activity.id)
+        let chloe = try #require(detail.roster.first(where: { $0.shortName == "Chloe" }))
+        let noah = try #require(detail.roster.first(where: { $0.shortName == "Noah" }))
+        let emma = try #require(detail.roster.first(where: { $0.shortName == "Emma" }))
+        let liam = try #require(detail.roster.first(where: { $0.shortName == "Liam" }))
+
+        // Tag p0: Chloe + Noah; p1: Emma; p2: Chloe + Noah + Emma; p3: untagged; Liam has 0 tags
+        _ = try await store.setPhotoTag(photoId: photos[0].id, studentId: chloe.studentId, tagged: true)
+        _ = try await store.setPhotoTag(photoId: photos[0].id, studentId: noah.studentId, tagged: true)
+        _ = try await store.setPhotoTag(photoId: photos[1].id, studentId: emma.studentId, tagged: true)
+        _ = try await store.setPhotoTag(photoId: photos[2].id, studentId: chloe.studentId, tagged: true)
+        _ = try await store.setPhotoTag(photoId: photos[2].id, studentId: noah.studentId, tagged: true)
+        _ = try await store.setPhotoTag(photoId: photos[2].id, studentId: emma.studentId, tagged: true)
+
+        detail = try await store.loadActivityDetail(activityId: activity.id)
+
+        var selection = ParentAlbumSelection()
+        selection.begin()
+        selection.toggle(photoId: photos[0].id) // Covers Chloe + Noah; Emma still uncovered
+
+        // Initial row order puts uncovered (Emma) first, then covered (Chloe, Noah) alphabetically
+        let rowOrder = selection.initialRowStudentOrder(photos: detail.photos, roster: detail.roster)
+        #expect(rowOrder == [emma.studentId, chloe.studentId, noah.studentId])
+
+        let grouped = selection.groupedRows(
+            photos: detail.photos,
+            roster: detail.roster,
+            rowOrder: rowOrder
+        )
+        #expect(grouped.studentRows.map(\.id) == [emma.studentId, chloe.studentId, noah.studentId])
+        #expect(grouped.studentRows[0].pickedCount == 0)
+        #expect(!grouped.studentRows[0].isCovered)
+        #expect(grouped.studentRows[1].pickedCount == 1)
+        #expect(grouped.studentRows[1].isCovered)
+        #expect(grouped.studentRows[2].pickedCount == 1)
+        #expect(grouped.studentRows[2].isCovered)
+        #expect(grouped.untaggedPhotos.map(\.id) == [photos[3].id])
+        #expect(grouped.untaggedStudents.map(\.studentId) == [liam.studentId])
+
+        // Filtering uncoveredOnly shows only Emma
+        let uncoveredOnly = selection.groupedRows(
+            photos: detail.photos,
+            roster: detail.roster,
+            rowOrder: rowOrder,
+            uncoveredOnly: true
+        )
+        #expect(uncoveredOnly.studentRows.map(\.id) == [emma.studentId])
+
+        // Picking Emma's solo photo covers Emma while keeping the locked rowOrder stable
+        selection.toggle(photoId: photos[1].id)
+        let afterEmma = selection.groupedRows(
+            photos: detail.photos,
+            roster: detail.roster,
+            rowOrder: rowOrder
+        )
+        #expect(afterEmma.studentRows.map(\.id) == [emma.studentId, chloe.studentId, noah.studentId])
+        #expect(afterEmma.studentRows.allSatisfy { $0.isCovered })
+
+        // Companion labels for 2-student and 3-student group shots
+        let p0 = try #require(detail.photos.first(where: { $0.id == photos[0].id }))
+        let p1 = try #require(detail.photos.first(where: { $0.id == photos[1].id }))
+        let p2 = try #require(detail.photos.first(where: { $0.id == photos[2].id }))
+        #expect(ParentAlbumSelection.companionNamesLabel(in: p0, excluding: chloe.studentId) == "with Noah")
+        #expect(ParentAlbumSelection.companionNamesLabel(in: p1, excluding: emma.studentId) == nil)
+        let threeLabel = try #require(ParentAlbumSelection.companionNamesLabel(in: p2, excluding: chloe.studentId))
+        #expect(threeLabel.hasPrefix("with "))
+        #expect(threeLabel.hasSuffix(" +1"))
+    }
 }
 
 private func executePhotosSQLite(_ statements: [String], vaultURL: URL) throws {

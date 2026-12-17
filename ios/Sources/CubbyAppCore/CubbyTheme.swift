@@ -121,6 +121,23 @@ public enum CubbyTheme {
     /// Primary app accent alias (now Mist Steel; kept so existing view references stay uniform).
     public static var emerald: Color { accent }
 
+    /// High-contrast semantic amber/warning tint (`#B45309` light, >= 5:1 on white / `#F59E0B` dark)
+    /// for missing-photo counts, uncovered parent-pick badges, and attention states.
+    public static var warning: Color {
+        adaptiveColor(
+            light: (0.706, 0.325, 0.035),
+            dark: (0.961, 0.620, 0.043)
+        )
+    }
+
+    /// Subtle semantic warning capsule background.
+    public static var warningTint: Color {
+        warning.opacity(0.14)
+    }
+
+    /// High-contrast dark scrim used behind photo tile pills, selection rings, and report stars.
+    public static let photoOverlayScrim = Color.black.opacity(0.72)
+
     /// Adaptive Muted Plum accent (`#6F5B7B` light / `#B19CC2` dark) used when previewing a
     /// non-today day in the **Timetable** so Today stays unmistakably Mist Steel.
     public static var previewAccent: Color {

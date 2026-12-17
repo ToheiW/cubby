@@ -127,7 +127,7 @@ public struct LessonDetailView: View {
                 lessonId: store.lessonId,
                 slotContext: store.slotContext
             )
-            .presentationDetents([.medium, .large])
+            .presentationDetents([.large])
             .presentationDragIndicator(.visible)
         }
         .overlay(alignment: .top) {

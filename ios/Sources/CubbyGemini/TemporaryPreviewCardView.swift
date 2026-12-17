@@ -1,14 +1,12 @@
 import CubbyClient
 import SwiftUI
 
-private enum PreviewCardTheme {
-    static var emerald: Color { CubbyGeminiTheme.accent }
-}
-
 /// Interactive Temporary Preview card (`ADR-0018`) for one generated material inside a
-/// Planning Chat. Supports chronological version navigation (`"Version X of Y"`),
-/// `"Refined from Vn"` source badges, offline Quick Look preview, direct printing,
-/// native sharing, Regenerate, Refine, Save to Vault, and Attach to Lesson.
+/// Planning Chat.
+///
+/// Tap the document header to open Quick Look Preview directly; keep at most two visible primary
+/// actions (`Attach to Lesson` + `Print`) plus an overflow menu (`Refine`, `Regenerate`,
+/// `Save to Vault`, `Share`) and show the version switcher only once multiple versions exist.
 public struct TemporaryPreviewCardView: View {
     @Bindable var store: GeminiStore
     let material: TemporaryPreviewMaterial
@@ -42,173 +40,119 @@ public struct TemporaryPreviewCardView: View {
                 version.attachedLessonIds.contains($0)
             } ?? false
 
-            VStack(alignment: .leading, spacing: 10) {
-                // Header: icon, title, saved/attached pills
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "doc.richtext.fill")
-                        .font(.title2)
-                        .foregroundStyle(PreviewCardTheme.emerald)
-                        .frame(width: 28, height: 28)
-                        .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 12) {
+                // Tappable document preview header (1 tap -> Quick Look Preview)
+                Button {
+                    CubbyGeminiTheme.triggerLightImpactHaptic()
+                    onPreviewLocalPdf?(version.localFilePath, version.title, version.filename)
+                } label: {
+                    HStack(spacing: 12) {
+                        miniA4Thumbnail
+                            .accessibilityHidden(true)
 
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(version.title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .multilineTextAlignment(.leading)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(version.title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.leading)
 
-                        HStack(spacing: 6) {
-                            Text("A4 PDF")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-
-                            if let sourceLabel = version.sourceLabel, !sourceLabel.isEmpty {
-                                Text("· \(sourceLabel)")
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(PreviewCardTheme.emerald)
-                                    .accessibilityIdentifier("cubby.gemini.preview.sourceLabel")
-                            }
-
-                            if isSaved {
-                                Label("Saved", systemImage: "checkmark.circle.fill")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(PreviewCardTheme.emerald)
-                            } else {
-                                Text("· Temporary preview")
-                                    .font(.caption2)
+                            HStack(spacing: 5) {
+                                Text(onPreviewLocalPdf != nil ? "A4 PDF · Tap to preview" : "A4 PDF")
+                                    .font(.caption)
                                     .foregroundStyle(.secondary)
+
+                                if let sourceLabel = version.sourceLabel, !sourceLabel.isEmpty {
+                                    Text("· \(sourceLabel)")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(CubbyGeminiTheme.accent)
+                                        .accessibilityIdentifier("cubby.gemini.preview.sourceLabel")
+                                }
+
+                                if isSaved {
+                                    Label("Saved", systemImage: "checkmark.circle.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(CubbyGeminiTheme.accent)
+                                }
                             }
                         }
-                    }
 
-                    Spacer(minLength: 4)
-                }
+                        Spacer(minLength: 4)
 
-                // Version navigator ("Version X of Y")
-                HStack(spacing: 8) {
-                    Button {
-                        actionError = nil
-                        statusFeedback = nil
-                        Task { await store.showPreviousVersion(materialId: material.id) }
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.caption.weight(.semibold))
-                            .frame(minWidth: 36, minHeight: 36)
-                            .background(secondarySurfaceColor, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!material.canGoPrevious)
-                    .accessibilityLabel("Previous version")
-                    .accessibilityIdentifier("cubby.gemini.preview.previous")
-
-                    Text(material.positionLabel)
-                        .font(.caption.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .accessibilityIdentifier("cubby.gemini.preview.position")
-
-                    Button {
-                        actionError = nil
-                        statusFeedback = nil
-                        Task { await store.showNextVersion(materialId: material.id) }
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .frame(minWidth: 36, minHeight: 36)
-                            .background(secondarySurfaceColor, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!material.canGoNext)
-                    .accessibilityLabel("Next version")
-                    .accessibilityIdentifier("cubby.gemini.preview.next")
-                }
-
-                // Primary offline-capable actions: Preview, Print, Share
-                HStack(spacing: 8) {
-                    if let onPreviewLocalPdf {
-                        Button {
-                            onPreviewLocalPdf(version.localFilePath, version.title, version.filename)
-                        } label: {
-                            Label("Preview", systemImage: "eye")
+                        if onPreviewLocalPdf != nil {
+                            Image(systemName: "chevron.right")
                                 .font(.caption.weight(.semibold))
-                                .frame(maxWidth: .infinity, minHeight: 40)
+                                .foregroundStyle(.tertiary)
                         }
-                        .buttonStyle(.bordered)
-                        .accessibilityIdentifier("cubby.gemini.preview.open")
                     }
+                    .padding(12)
+                    .frame(minHeight: 60, alignment: .leading)
+                    .background(
+                        CubbyGeminiTheme.primaryBackground,
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(onPreviewLocalPdf == nil)
+                .accessibilityLabel("Preview \(version.title)")
+                .accessibilityIdentifier("cubby.gemini.preview.open")
 
-                    if let onPrintLocalPdf {
+                // Version navigator — shown only once 2+ versions exist
+                if material.versions.count > 1 {
+                    HStack(spacing: 8) {
                         Button {
-                            onPrintLocalPdf(version.localFilePath, version.title)
+                            CubbyGeminiTheme.triggerSelectionHaptic()
+                            actionError = nil
+                            statusFeedback = nil
+                            Task { await store.showPreviousVersion(materialId: material.id) }
                         } label: {
-                            Label("Print", systemImage: "printer")
+                            Image(systemName: "chevron.left")
                                 .font(.caption.weight(.semibold))
-                                .frame(maxWidth: .infinity, minHeight: 40)
+                                .frame(width: 30, height: 30)
+                                .background(CubbyGeminiTheme.tertiaryBackground, in: Circle())
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.bordered)
-                        .accessibilityIdentifier("cubby.gemini.preview.print")
-                    }
+                        .buttonStyle(.plain)
+                        .disabled(!material.canGoPrevious)
+                        .accessibilityLabel("Previous version")
+                        .accessibilityIdentifier("cubby.gemini.preview.previous")
 
-                    ShareLink(
-                        item: fileURL,
-                        preview: SharePreview(version.title)
-                    ) {
-                        Label("Share", systemImage: "square.and.arrow.up")
-                            .font(.caption.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 40)
+                        Text(material.positionLabel)
+                            .font(.footnote.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .accessibilityIdentifier("cubby.gemini.preview.position")
+
+                        Button {
+                            CubbyGeminiTheme.triggerSelectionHaptic()
+                            actionError = nil
+                            statusFeedback = nil
+                            Task { await store.showNextVersion(materialId: material.id) }
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .frame(width: 30, height: 30)
+                                .background(CubbyGeminiTheme.tertiaryBackground, in: Circle())
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!material.canGoNext)
+                        .accessibilityLabel("Next version")
+                        .accessibilityIdentifier("cubby.gemini.preview.next")
                     }
-                    .buttonStyle(.bordered)
-                    .accessibilityIdentifier("cubby.gemini.preview.share")
                 }
 
-                // Iteration actions: Regenerate, Refine
+                // Focused primary row: Attach to Lesson + Print + Overflow Menu (all >= 44 pt)
                 HStack(spacing: 8) {
                     Button {
-                        actionError = nil
-                        statusFeedback = nil
-                        Task { await store.regeneratePreview(materialId: material.id) }
-                    } label: {
-                        Label("Regenerate", systemImage: "arrow.clockwise")
-                            .font(.caption.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 40)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(store.isBusy || store.isOffline)
-                    .accessibilityIdentifier("cubby.gemini.preview.regenerate")
-
-                    Button {
-                        actionError = nil
-                        statusFeedback = nil
-                        refineInstructions = ""
-                        isRefineSheetPresented = true
-                    } label: {
-                        Label("Refine", systemImage: "wand.and.stars")
-                            .font(.caption.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 40)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(store.isBusy || store.isOffline)
-                    .accessibilityIdentifier("cubby.gemini.preview.refine")
-                }
-
-                // Vault write actions: Save to Vault, Attach to Lesson
-                HStack(spacing: 8) {
-                    Button {
-                        saveDisplayedVersion()
-                    } label: {
-                        Label(
-                            isSaved ? "Saved to Vault" : "Save to Vault",
-                            systemImage: isSaved ? "checkmark.circle.fill" : "square.and.arrow.down"
-                        )
-                        .font(.caption.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 40)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(isMutatingVault || isSaved)
-                    .accessibilityIdentifier("cubby.gemini.preview.save")
-
-                    Button {
+                        CubbyGeminiTheme.triggerLightImpactHaptic()
                         if material.sourceLessonId != nil && !isAttachedToSource {
                             attachDisplayedVersion(lessonId: nil)
                         } else {
@@ -219,13 +163,94 @@ public struct TemporaryPreviewCardView: View {
                             isAttachedToSource ? "Attach Another" : "Attach to Lesson",
                             systemImage: isAttachedToSource ? "link.badge.plus" : "book.closed"
                         )
-                        .font(.caption.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(CubbyGeminiTheme.bubbleForeground)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .padding(.horizontal, 12)
+                        .background(
+                            CubbyGeminiTheme.bubbleBackground,
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(PreviewCardTheme.emerald)
+                    .buttonStyle(.plain)
                     .disabled(isMutatingVault)
                     .accessibilityIdentifier("cubby.gemini.preview.attach")
+
+                    if let onPrintLocalPdf {
+                        Button {
+                            CubbyGeminiTheme.triggerLightImpactHaptic()
+                            onPrintLocalPdf(version.localFilePath, version.title)
+                        } label: {
+                            Label("Print", systemImage: "printer")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .frame(minHeight: 44)
+                                .padding(.horizontal, 14)
+                                .background(
+                                    CubbyGeminiTheme.tertiaryBackground,
+                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("cubby.gemini.preview.print")
+                    }
+
+                    Menu {
+                        Button {
+                            actionError = nil
+                            statusFeedback = nil
+                            refineInstructions = ""
+                            isRefineSheetPresented = true
+                        } label: {
+                            Label("Refine this version…", systemImage: "wand.and.stars")
+                        }
+                        .disabled(store.isBusy || store.isOffline)
+                        .accessibilityIdentifier("cubby.gemini.preview.refine")
+
+                        Button {
+                            actionError = nil
+                            statusFeedback = nil
+                            Task { await store.regeneratePreview(materialId: material.id) }
+                        } label: {
+                            Label("Regenerate A4 PDF", systemImage: "arrow.clockwise")
+                        }
+                        .disabled(store.isBusy || store.isOffline)
+                        .accessibilityIdentifier("cubby.gemini.preview.regenerate")
+
+                        Divider()
+
+                        Button {
+                            saveDisplayedVersion()
+                        } label: {
+                            Label(
+                                isSaved ? "Saved to Vault" : "Save to Vault",
+                                systemImage: isSaved ? "checkmark.circle.fill" : "square.and.arrow.down"
+                            )
+                        }
+                        .disabled(isMutatingVault || isSaved)
+                        .accessibilityIdentifier("cubby.gemini.preview.save")
+
+                        ShareLink(
+                            item: fileURL,
+                            preview: SharePreview(version.title)
+                        ) {
+                            Label("Share PDF…", systemImage: "square.and.arrow.up")
+                        }
+                        .accessibilityIdentifier("cubby.gemini.preview.share")
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .background(
+                                CubbyGeminiTheme.tertiaryBackground,
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            )
+                    }
+                    .accessibilityLabel("More PDF actions")
+                    .accessibilityIdentifier("cubby.gemini.preview.more")
                 }
 
                 if isMutatingVault {
@@ -241,7 +266,7 @@ public struct TemporaryPreviewCardView: View {
                 if let statusFeedback {
                     Label(statusFeedback, systemImage: "checkmark.circle.fill")
                         .font(.caption)
-                        .foregroundStyle(PreviewCardTheme.emerald)
+                        .foregroundStyle(CubbyGeminiTheme.accent)
                 }
 
                 if let actionError {
@@ -251,9 +276,12 @@ public struct TemporaryPreviewCardView: View {
                 }
             }
             .padding(14)
-            .background(cardSurfaceColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(
+                CubbyGeminiTheme.secondaryBackground,
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
             )
             .accessibilityElement(children: .contain)
@@ -269,17 +297,49 @@ public struct TemporaryPreviewCardView: View {
         }
     }
 
+    private var miniA4Thumbnail: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(CubbyGeminiTheme.accent)
+                .frame(width: 24, height: 3.5)
+            RoundedRectangle(cornerRadius: 1)
+                .fill(Color.secondary.opacity(0.35))
+                .frame(height: 2)
+            HStack(spacing: 3) {
+                RoundedRectangle(cornerRadius: 2)
+                    .stroke(Color.secondary.opacity(0.35), lineWidth: 0.8)
+                RoundedRectangle(cornerRadius: 2)
+                    .stroke(Color.secondary.opacity(0.35), lineWidth: 0.8)
+            }
+            HStack(spacing: 3) {
+                RoundedRectangle(cornerRadius: 2)
+                    .stroke(Color.secondary.opacity(0.35), lineWidth: 0.8)
+                RoundedRectangle(cornerRadius: 2)
+                    .stroke(Color.secondary.opacity(0.35), lineWidth: 0.8)
+            }
+        }
+        .padding(5)
+        .frame(width: 40, height: 52)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(Color.secondary.opacity(0.22), lineWidth: 1)
+        )
+    }
+
     // MARK: - Refine Sheet
 
     private func refinePromptSheet(version: TemporaryPreviewVersion) -> some View {
         NavigationStack {
             Form {
                 Section {
-                    Text("Refining Version \(version.versionNumber) (\(version.title)). Your new version will be added without replacing earlier attempts.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    Text(
+                        "Refining Version \(version.versionNumber) (\(version.title)). Your new version will be added without replacing earlier attempts."
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 }
-                Section("What should Gemini change?") {
+                Section("What should Cubby change?") {
                     TextEditor(text: $refineInstructions)
                         .frame(minHeight: 140)
                         .accessibilityIdentifier("cubby.gemini.refine.instructions")
@@ -322,6 +382,7 @@ public struct TemporaryPreviewCardView: View {
             defer { isMutatingVault = false }
             do {
                 let asset = try await store.savePreviewToVault(materialId: material.id)
+                CubbyGeminiTheme.triggerSuccessHaptic()
                 statusFeedback = "Saved \"\(asset.title)\" to Vault"
             } catch {
                 actionError = error.localizedDescription
@@ -337,6 +398,7 @@ public struct TemporaryPreviewCardView: View {
             defer { isMutatingVault = false }
             do {
                 _ = try await store.attachPreviewToLesson(materialId: material.id, lessonId: lessonId)
+                CubbyGeminiTheme.triggerSuccessHaptic()
                 if let lessonTitle {
                     statusFeedback = "Attached to \"\(lessonTitle)\""
                 } else {
@@ -348,21 +410,5 @@ public struct TemporaryPreviewCardView: View {
                 actionError = error.localizedDescription
             }
         }
-    }
-
-    private var cardSurfaceColor: Color {
-        #if canImport(UIKit)
-        Color(uiColor: .secondarySystemBackground)
-        #else
-        Color(nsColor: .controlBackgroundColor)
-        #endif
-    }
-
-    private var secondarySurfaceColor: Color {
-        #if canImport(UIKit)
-        Color(uiColor: .tertiarySystemBackground)
-        #else
-        Color(nsColor: .textBackgroundColor)
-        #endif
     }
 }

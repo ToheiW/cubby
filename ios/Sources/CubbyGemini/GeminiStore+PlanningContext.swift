@@ -142,7 +142,7 @@ extension GeminiStore {
 
         \(lines)
 
-        Check my Class roster and Learning Domains first (`get_classroom_roster`), split multi-Student notes accurately with `triage_unsorted_note` without guessing ambiguous student names, and ask me before calling `dismiss_unsorted_note` on anything that shouldn't become an Observation.
+        Check my Class roster and Learning Domains first, split multi-Student notes accurately into separate Observations without guessing ambiguous student names, and ask me before dismissing anything that shouldn't become an Observation.
         """
     }
 
@@ -284,6 +284,13 @@ extension GeminiStore {
         contextUpdateNotice = nil
         unavailableSourceNotice = nil
         scheduleScopedDraftSave()
+    }
+
+    /// Re-attaches the originating Lesson's Planning Context when the teacher taps Undo.
+    public func restorePlanningContext() async {
+        guard case .lesson = currentScope, isContextRemoved else { return }
+        isContextRemoved = false
+        await refreshPlanningContext()
     }
 
     /// Refreshes attached Planning Context from the local Vault with zero network traffic.

@@ -339,6 +339,36 @@ public final class GeminiStore {
         hasConfiguredAPIKey = false
     }
 
+    /// Masked summary of the saved API key (e.g. `"AIza••••9f2K"`) for Settings status display.
+    public var maskedAPIKeyHint: String? {
+        guard hasConfiguredAPIKey,
+              let key = (try? keychain.readGeminiAPIKey())?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !key.isEmpty
+        else {
+            return nil
+        }
+        if key.count <= 8 {
+            return "Saved on this iPhone"
+        }
+        return "\(key.prefix(4))••••\(key.suffix(4))"
+    }
+
+    /// Returns true if the given chat owns any Temporary Preview version that has not yet been
+    /// saved as a Vault Asset, so UI can warn before deleting the chat.
+    public func hasUnsavedPreviews(inThreadId threadId: String) async -> Bool {
+        if activeThreadId == threadId {
+            return previewsByMaterialId.values.contains { material in
+                material.threadId == threadId && material.versions.contains(where: { $0.savedAssetId == nil })
+            }
+        }
+        guard let materials = try? await chatDatabase.loadPreviewMaterials(threadId: threadId) else {
+            return false
+        }
+        return materials.contains { material in
+            material.versions.contains(where: { $0.savedAssetId == nil })
+        }
+    }
+
     // MARK: - Model picker
 
     private func validateCatalogKey() {

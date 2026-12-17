@@ -107,26 +107,31 @@ struct ActivityFaceProgressBarView: View {
             HStack(spacing: 10) {
                 ProgressView(value: Double(completed), total: Double(max(1, total)))
                     .tint(CubbyTheme.emerald)
-                    .frame(maxWidth: 110)
+                    .frame(maxWidth: 96)
 
                 Text("Matching faces \(completed)/\(max(1, total))")
                     .font(.caption.weight(.medium))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
 
                 Spacer(minLength: 4)
 
-                Button("Pause") {
+                Button {
                     CubbyTheme.triggerSelectionHaptic()
                     onPause()
+                } label: {
+                    Text("Pause")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(CubbyTheme.accentEmphasis)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(CubbyTheme.emerald)
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("cubby.photos.faceAnalysisPauseButton")
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 7)
+            .padding(.vertical, 2)
             .background(CubbyTheme.secondaryGroupedBackground)
             .accessibilityIdentifier("cubby.photos.faceAnalysisProgressBar")
 
@@ -134,26 +139,32 @@ struct ActivityFaceProgressBarView: View {
             HStack(spacing: 8) {
                 Image(systemName: "battery.25percent")
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(CubbyTheme.warning)
+                    .accessibilityHidden(true)
 
-                Text("Paused (\(reason)) —")
+                Text("Paused (\(reason))")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
 
-                Button("Resume") {
+                Spacer(minLength: 4)
+
+                Button {
                     CubbyTheme.triggerSelectionHaptic()
                     onResume()
+                } label: {
+                    Text("Resume")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(CubbyTheme.accentEmphasis)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(CubbyTheme.emerald)
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("cubby.photos.faceAnalysisResumeButton")
-
-                Spacer(minLength: 0)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .background(Color.orange.opacity(0.08))
+            .padding(.vertical, 2)
+            .background(CubbyTheme.warningTint)
             .accessibilityIdentifier("cubby.photos.faceAnalysisSystemPausedStrip")
 
         case .pausedByUser(let completed, let total):
@@ -161,25 +172,31 @@ struct ActivityFaceProgressBarView: View {
                 Image(systemName: "pause.circle")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
 
                 Text("Face matching paused (\(completed)/\(max(1, total)))")
                     .font(.caption.weight(.medium))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
 
                 Spacer(minLength: 4)
 
-                Button("Resume") {
+                Button {
                     CubbyTheme.triggerSelectionHaptic()
                     onResume()
+                } label: {
+                    Text("Resume")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(CubbyTheme.accentEmphasis)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(CubbyTheme.emerald)
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("cubby.photos.faceAnalysisResumeButton")
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 7)
+            .padding(.vertical, 2)
             .background(CubbyTheme.secondaryGroupedBackground)
             .accessibilityIdentifier("cubby.photos.faceAnalysisUserPausedStrip")
 
@@ -187,20 +204,26 @@ struct ActivityFaceProgressBarView: View {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(CubbyTheme.warning)
+                    .accessibilityHidden(true)
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
                 Spacer(minLength: 4)
-                Button("Retry") {
+                Button {
                     onResume()
+                } label: {
+                    Text("Retry")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(CubbyTheme.accentEmphasis)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(CubbyTheme.emerald)
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 7)
+            .padding(.vertical, 2)
             .background(CubbyTheme.secondaryGroupedBackground)
 
         case .idle, .completed:
@@ -216,6 +239,8 @@ struct ActivityFaceReviewLauncherBanner: View {
     let reviewCount: Int
     let onLaunchReview: () -> Void
 
+    @ScaledMetric(relativeTo: .subheadline) private var badgeSize: CGFloat = 34
+
     private var totalCount: Int {
         suggestionCount + reviewCount
     }
@@ -223,16 +248,20 @@ struct ActivityFaceReviewLauncherBanner: View {
     private var subtitleText: String {
         switch (suggestionCount, reviewCount) {
         case (let s, 0) where s > 0:
-            return "\(s) suggested match\(s == 1 ? "" : "es") · Tap for fullscreen"
+            return "\(s) suggested match\(s == 1 ? "" : "es") · Tap to confirm"
         case (0, let r) where r > 0:
-            return "\(r) face\(r == 1 ? "" : "s") to identify · Tap for fullscreen"
+            return "\(r) face\(r == 1 ? "" : "s") to identify · Tap to review"
         default:
             return "\(suggestionCount) suggested · \(reviewCount) to identify"
         }
     }
 
     private var accentColor: Color {
-        suggestionCount > 0 ? CubbyTheme.emerald : .orange
+        suggestionCount > 0 ? CubbyTheme.accentEmphasis : CubbyTheme.warning
+    }
+
+    private var badgeFill: Color {
+        suggestionCount > 0 ? CubbyTheme.emerald : CubbyTheme.warning
     }
 
     var body: some View {
@@ -242,15 +271,13 @@ struct ActivityFaceReviewLauncherBanner: View {
                 onLaunchReview()
             } label: {
                 HStack(spacing: 12) {
-                    ZStack {
-                        Circle()
-                            .fill(accentColor)
-                            .frame(width: 34, height: 34)
-                        Text("\(totalCount)")
-                            .font(.subheadline.weight(.bold))
-                            .monospacedDigit()
-                            .foregroundStyle(.white)
-                    }
+                    Text("\(totalCount)")
+                        .font(.subheadline.weight(.bold))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .frame(minWidth: badgeSize, minHeight: badgeSize)
+                        .background(Capsule().fill(badgeFill))
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Review \(totalCount) face\(totalCount == 1 ? "" : "s")")
@@ -259,7 +286,7 @@ struct ActivityFaceReviewLauncherBanner: View {
                         Text(subtitleText)
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .lineLimit(2)
                     }
 
                     Spacer(minLength: 8)
@@ -302,7 +329,7 @@ struct PhotoCardPendingFaceBadge: View {
     }
 
     private var dotColor: Color {
-        suggestionCount > 0 ? CubbyTheme.emerald : .orange
+        suggestionCount > 0 ? CubbyTheme.emerald : CubbyTheme.warning
     }
 
     var body: some View {
@@ -312,7 +339,7 @@ struct PhotoCardPendingFaceBadge: View {
                     .fill(dotColor)
                     .frame(width: 6, height: 6)
                 Image(systemName: "face.smiling")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(.white)
                 Text("\(totalCount)")
                     .font(.caption2.weight(.bold))
@@ -321,7 +348,7 @@ struct PhotoCardPendingFaceBadge: View {
             }
             .padding(.horizontal, 7)
             .padding(.vertical, 4)
-            .background(Capsule().fill(Color.black.opacity(0.72)))
+            .background(Capsule().fill(CubbyTheme.photoOverlayScrim))
             .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
             .padding(5)
             .allowsHitTesting(false)

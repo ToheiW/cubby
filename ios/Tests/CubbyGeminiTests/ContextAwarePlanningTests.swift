@@ -170,6 +170,13 @@ struct ContextAwarePlanningTests {
         #expect(store.isContextRemoved)
         #expect(store.planningContext == nil)
 
+        // Explicit Undo restores Planning Context cleanly on demand
+        await store.restorePlanningContext()
+        #expect(!store.isContextRemoved)
+        #expect(store.planningContext?.lessonId == lesson.id)
+        store.removePlanningContext()
+        #expect(store.isContextRemoved)
+
         // Reopen Thursday draft -> restored, then SEND first message!
         #expect(await store.openContextualDraft(lessonId: lesson.id, slot: thursdaySlot))
         #expect(store.draftText.contains("Keep props minimal."))
@@ -457,7 +464,8 @@ struct ContextAwarePlanningTests {
 
         #expect(store.isAwaitingConfirmation)
         let confirmBanner = try #require(store.activeBanner)
-        #expect(confirmBanner.message == "Gemini needs your confirmation · Review")
+        #expect(confirmBanner.message == "Gemini needs your confirmation")
+        #expect(confirmBanner.actionLabel == "Review")
 
         // Dismiss banner -> Todo MUST still exist and turnState MUST remain .awaitingConfirmation!
         store.dismissBanner()

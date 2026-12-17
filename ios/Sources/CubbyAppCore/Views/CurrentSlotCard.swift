@@ -37,68 +37,83 @@ struct CurrentSlotCard: View {
                 Text(note)
             }
             ForEach(period.slot.items, id: \.id) { item in
-                if item.id != period.slot.items.first?.id { Divider().overlay(.white.opacity(0.3)) }
-                Button { open(item) } label: {
-                    Text(item.title)
-                        .font(.title2.bold())
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                if item.id != period.slot.items.first?.id {
+                    Divider().overlay(.white.opacity(0.26))
                 }
-                .accessibilityAddTraits(.isHeader)
-                if let aims = item.lesson?.aimsMarkdown, !aims.isEmpty {
-                    Text((try? AttributedString(markdown: aims)) ?? AttributedString(aims))
-                        .lineLimit(3)
-                        .lineSpacing(2)
-                        .tint(highlight)
+                VStack(alignment: .leading, spacing: 10) {
+                    Button { open(item) } label: {
+                        HStack(alignment: .top, spacing: 12) {
+                            TimetableCoverThumbnail(
+                                environment: environment,
+                                path: item.coverThumbnailPath,
+                                symbol: item.fallbackSymbolName,
+                                size: CGSize(width: 54, height: 68),
+                                onDarkSurface: true
+                            )
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                if item.id == period.slot.items.first?.id,
+                                   let label = period.slot.effectiveLabel,
+                                   !label.isEmpty
+                                {
+                                    Text(label)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(highlight)
+                                }
+
+                                Text(item.title)
+                                    .font(.title3.bold())
+                                    .multilineTextAlignment(.leading)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                                if let preview = item.contentPreviewMarkdown {
+                                    Text(timetableMarkdownSnippet(preview))
+                                        .font(.subheadline)
+                                        .foregroundStyle(.white.opacity(0.9))
+                                        .lineLimit(3)
+                                        .lineSpacing(2)
+                                        .tint(highlight)
+                                        .multilineTextAlignment(.leading)
+                                }
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityAddTraits(.isHeader)
+
+                    TimetablePropsLine(labels: item.propLabels, onDarkSurface: true)
+
+                    if item.isMissing || item.remainingPrepCount > 0 {
+                        HStack(spacing: 10) {
+                            if item.isMissing {
+                                Label("File missing locally", systemImage: "exclamationmark.triangle.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.orange)
+                            }
+                            if item.remainingPrepCount > 0 {
+                                Text("\(item.remainingPrepCount) prep left")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.orange.opacity(0.24), in: Capsule())
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                    }
+
+                    TimetableAssetRail(
+                        item: item,
+                        environment: environment,
+                        onDarkSurface: true,
+                        showsNotesButton: item.itemKind == .lesson,
+                        openNotes: { open(item) }
+                    )
                 }
-                if item.isMissing { Text("File missing locally").font(.subheadline) }
-                if item.remainingPrepCount > 0 {
-                    Text("\(item.remainingPrepCount) prep left").font(.subheadline.bold())
-                }
-                shortcuts(item)
             }
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white)
-        .padding(18)
-        .background(cardSurface, in: RoundedRectangle(cornerRadius: 21))
-    }
-
-    private func shortcuts(_ item: MobileTimetablePlacedItem) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                if item.itemKind == .lesson {
-                    Button { open(item) } label: {
-                        Label("Notes", systemImage: "book.fill")
-                            .foregroundStyle(cardSurface)
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 44)
-                            .background(.white, in: Capsule())
-                    }
-                }
-                ForEach(resources(item), id: \.id) { asset in
-                    let playing = environment.audioPlayerStore.isPlaying(assetId: asset.id)
-                    let symbol = asset.kind == .audio
-                        ? (playing ? "pause.fill" : "play.fill") : CubbyTheme.symbolName(for: asset.kind)
-                    Button { environment.openAssetQuickAction(asset) } label: {
-                        Label(asset.title, systemImage: symbol)
-                            .lineLimit(1)
-                            .frame(maxWidth: 200)
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 44)
-                            .background(.white.opacity(0.15), in: Capsule())
-                    }
-                }
-            }
-            .font(.subheadline.weight(.semibold))
-        }
-    }
-
-    private func resources(_ item: MobileTimetablePlacedItem) -> [MobileAssetSummary] {
-        switch item.itemKind {
-        case .lesson: item.lessonAudioAssets + item.lessonPreviewAssets
-        case .assetGroup: item.assetGroup?.assets ?? []
-        case .asset: item.asset.map { [$0] } ?? []
-        }
+        .padding(16)
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: 21, style: .continuous))
     }
 }

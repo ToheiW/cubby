@@ -60,7 +60,7 @@ public nonisolated struct ToolActivitySummary: Identifiable, Codable, Equatable,
 
     public var pillText: String {
         let prefix = succeeded ? "✓" : "✕"
-        return "\(prefix) \(displayLabel) · \(durationMilliseconds) ms"
+        return "\(prefix) \(displayLabel)"
     }
 }
 
@@ -360,9 +360,9 @@ public nonisolated struct GeminiGlobalBanner: Identifiable, Equatable, Hashable,
         case .resultReady(let title, _):
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
             let subject = trimmed.isEmpty ? "Reply" : trimmed
-            return "\(subject) ready · View"
+            return "\(subject) is ready"
         case .confirmationNeeded:
-            return "Gemini needs your confirmation · Review"
+            return "Gemini needs your confirmation"
         }
     }
 

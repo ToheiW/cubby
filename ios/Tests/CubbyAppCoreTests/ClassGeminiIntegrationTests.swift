@@ -75,7 +75,8 @@ struct ClassGeminiIntegrationTests {
         #expect(geminiStore.draftText.contains(note1.id))
         #expect(geminiStore.draftText.contains(note2.rawText))
         #expect(geminiStore.draftText.contains(note2.id))
-        #expect(geminiStore.draftText.contains("triage_unsorted_note"))
+        #expect(geminiStore.draftText.contains("structured Observations"))
+        #expect(!geminiStore.draftText.contains("triage_unsorted_note"))
     }
 
     @Test("Mutating Classroom MCP tools executed by Gemini automatically refresh ClassStore")

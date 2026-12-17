@@ -191,6 +191,145 @@ public nonisolated struct ParentAlbumSelection: Equatable, Sendable {
             shareFileURLs: shareURLs
         )
     }
+
+    /// Computes a stable initial ordering of tagged student IDs for grouped Pick-for-Parents rows:
+    /// uncovered tagged students first, then covered tagged students, alphabetical within each group.
+    public func initialRowStudentOrder(
+        photos: [MobileClassroomPhoto],
+        roster: [MobileActivityRosterStudent]
+    ) -> [String] {
+        let cov = coverage(photos: photos, roster: roster)
+        let taggedStudents = roster.filter { cov.taggedStudentIds.contains($0.studentId) }
+        return taggedStudents
+            .sorted { lhs, rhs in
+                let lhsCovered = cov.coveredStudentIds.contains(lhs.studentId)
+                let rhsCovered = cov.coveredStudentIds.contains(rhs.studentId)
+                if lhsCovered != rhsCovered {
+                    return !lhsCovered
+                }
+                return lhs.shortName.localizedCaseInsensitiveCompare(rhs.shortName) == .orderedAscending
+            }
+            .map(\.studentId)
+    }
+
+    /// Groups activity photos into per-student rows using a stable `rowOrder` (preventing rows from
+    /// jumping under the user's thumb while picking), plus trailing untagged photos and untagged students.
+    public func groupedRows(
+        photos: [MobileClassroomPhoto],
+        roster: [MobileActivityRosterStudent],
+        rowOrder: [String],
+        uncoveredOnly: Bool = false
+    ) -> ParentAlbumGroupedRows {
+        var photosByStudent: [String: [MobileClassroomPhoto]] = [:]
+        var untaggedPhotos: [MobileClassroomPhoto] = []
+
+        for photo in photos {
+            if photo.tags.isEmpty {
+                untaggedPhotos.append(photo)
+            } else {
+                var seenStudentIds: Set<String> = []
+                for tag in photo.tags where seenStudentIds.insert(tag.studentId).inserted {
+                    photosByStudent[tag.studentId, default: []].append(photo)
+                }
+            }
+        }
+
+        let rosterById = Dictionary(uniqueKeysWithValues: roster.map { ($0.studentId, $0) })
+        var orderedIds: [String] = []
+        var seenOrderIds: Set<String> = []
+        for id in rowOrder where photosByStudent[id] != nil && rosterById[id] != nil {
+            if seenOrderIds.insert(id).inserted {
+                orderedIds.append(id)
+            }
+        }
+        for student in roster where photosByStudent[student.studentId] != nil {
+            if seenOrderIds.insert(student.studentId).inserted {
+                orderedIds.append(student.studentId)
+            }
+        }
+
+        let studentRows: [ParentAlbumStudentRow] = orderedIds.compactMap { studentId in
+            guard let student = rosterById[studentId],
+                  let studentPhotos = photosByStudent[studentId],
+                  !studentPhotos.isEmpty
+            else {
+                return nil
+            }
+            let pickedCount = studentPhotos.reduce(0) { acc, photo in
+                acc + (selectedPhotoIds.contains(photo.id) ? 1 : 0)
+            }
+            let row = ParentAlbumStudentRow(
+                student: student,
+                photos: studentPhotos,
+                pickedCount: pickedCount
+            )
+            if uncoveredOnly && row.isCovered {
+                return nil
+            }
+            return row
+        }
+
+        let untaggedStudents = roster.filter { photosByStudent[$0.studentId] == nil }
+        return ParentAlbumGroupedRows(
+            studentRows: studentRows,
+            untaggedPhotos: untaggedPhotos,
+            untaggedStudents: untaggedStudents
+        )
+    }
+
+    /// Formats companion student names for a group photo inside a student's row (e.g. `"with Noah"` or `"with Noah +1"`).
+    public static func companionNamesLabel(
+        in photo: MobileClassroomPhoto,
+        excluding studentId: String
+    ) -> String? {
+        var others: [String] = []
+        var seen: Set<String> = [studentId]
+        for tag in photo.tags where seen.insert(tag.studentId).inserted {
+            others.append(tag.studentShortName)
+        }
+        guard let first = others.first else { return nil }
+        if others.count == 1 {
+            return "with \(first)"
+        }
+        return "with \(first) +\(others.count - 1)"
+    }
+}
+
+/// One student's horizontal photo row inside **Pick for Parents** mode.
+public nonisolated struct ParentAlbumStudentRow: Identifiable, Equatable, Sendable {
+    public let student: MobileActivityRosterStudent
+    public let photos: [MobileClassroomPhoto]
+    public let pickedCount: Int
+
+    public var id: String { student.studentId }
+    public var isCovered: Bool { pickedCount > 0 }
+
+    public init(
+        student: MobileActivityRosterStudent,
+        photos: [MobileClassroomPhoto],
+        pickedCount: Int
+    ) {
+        self.student = student
+        self.photos = photos
+        self.pickedCount = pickedCount
+    }
+}
+
+/// Complete grouped-by-student model for **Pick for Parents** mode.
+public nonisolated struct ParentAlbumGroupedRows: Equatable, Sendable {
+    public let studentRows: [ParentAlbumStudentRow]
+    public let untaggedPhotos: [MobileClassroomPhoto]
+    public let untaggedStudents: [MobileActivityRosterStudent]
+
+    public init(
+        studentRows: [ParentAlbumStudentRow],
+        untaggedPhotos: [MobileClassroomPhoto],
+        untaggedStudents: [MobileActivityRosterStudent]
+    ) {
+        self.studentRows = studentRows
+        self.untaggedPhotos = untaggedPhotos
+        self.untaggedStudents = untaggedStudents
+    }
 }
 
 /// `@Observable` `@MainActor` store powering Tab 2's **`Class → Photos`** segment (`ADR-0016`,

@@ -264,6 +264,9 @@ public struct CubbyRootView: View {
                 if let geminiStore = environment.geminiStore {
                     GeminiTabView(
                         store: geminiStore,
+                        onOpenAppSettings: {
+                            environment.isSettingsSheetPresented = true
+                        },
                         onPrintAsset: { assetId in
                             environment.presentPrintBatch(for: .asset(assetId: assetId))
                         },
@@ -288,9 +291,6 @@ public struct CubbyRootView: View {
                         description: Text("Local chat storage could not be initialized.")
                     )
                 }
-            }
-            .toolbar {
-                leadingSyncAndSettingsToolbar
             }
         }
         .audioMiniPlayer(environment.audioPlayerStore)

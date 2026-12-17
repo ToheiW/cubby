@@ -1,9 +1,5 @@
 import SwiftUI
 
-private enum BannerTheme {
-    static var emerald: Color { CubbyGeminiTheme.accent }
-}
-
 /// Discreet global banner shown when a Gemini result finishes or pauses for confirmation while
 /// the Gemini sheet/tab is not currently viewing that conversation.
 ///
@@ -29,7 +25,15 @@ public struct GeminiGlobalBannerView: View {
     }
 
     private var accentColor: Color {
-        isConfirmation ? .orange : BannerTheme.emerald
+        isConfirmation ? CubbyGeminiTheme.confirmationActionBackground : CubbyGeminiTheme.accent
+    }
+
+    private var actionBackground: Color {
+        isConfirmation ? CubbyGeminiTheme.confirmationActionBackground : CubbyGeminiTheme.bubbleBackground
+    }
+
+    private var actionForeground: Color {
+        isConfirmation ? CubbyGeminiTheme.confirmationActionForeground : CubbyGeminiTheme.bubbleForeground
     }
 
     private var symbolName: String {
@@ -50,33 +54,37 @@ public struct GeminiGlobalBannerView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             Button {
+                CubbyGeminiTheme.triggerLightImpactHaptic()
                 onAction()
             } label: {
                 Text(banner.actionLabel)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 34)
-                    .background(accentColor, in: Capsule())
+                    .foregroundStyle(actionForeground)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 44)
+                    .background(actionBackground, in: Capsule())
+                    .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("cubby.gemini.banner.action")
 
             Button {
+                CubbyGeminiTheme.triggerLightImpactHaptic()
                 onDismiss()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.caption.weight(.bold))
+                    .font(.footnote.weight(.bold))
                     .foregroundStyle(.secondary)
-                    .frame(minWidth: 32, minHeight: 32)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Dismiss banner")
             .accessibilityIdentifier("cubby.gemini.banner.dismiss")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .padding(.vertical, 6)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
