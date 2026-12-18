@@ -4,7 +4,7 @@ import Observation
 import os
 
 /// `@Observable` `@MainActor` store powering Tab 1 (**Timetable**): Today-first vertical view,
-/// Mon–Fri readiness strip, weekend *"Preview Monday"* & Day-Off prompts, collapsible **Morning
+/// active-day readiness strip, weekend *"Preview Monday"* & Day-Off prompts, collapsible **Morning
 /// Props**, chronological **Slots**, and the **Prep Checklist** detent sheet (`ADR-0016`, Ticket 10).
 @Observable
 public final class TimetableStore {
@@ -54,9 +54,17 @@ public final class TimetableStore {
         return todayView.date == effectiveTodayISO
     }
 
+    public var isScheduledTeachingDay: Bool {
+        guard let todayView else { return false }
+        if todayView.isDayOff { return false }
+        if !todayView.isWeekend { return true }
+        return !todayView.slots.isEmpty
+            || todayView.weekReadinessStrip.contains { $0.weekday == todayView.weekday }
+    }
+
     public var shouldShowWeekendPreviewPrompt: Bool {
         guard let todayView else { return false }
-        return todayView.isWeekend && !todayView.isDayOff
+        return todayView.isWeekend && !todayView.isDayOff && !isScheduledTeachingDay
     }
 
     public var dayOffBannerReason: String? {
@@ -102,6 +110,15 @@ public final class TimetableStore {
     public func jumpToToday() async {
         selectedDateISO = defaultTodayOverride
         await load(dateOverride: defaultTodayOverride)
+    }
+
+    public func shiftWeek(by deltaWeeks: Int) async {
+        let shifted = CubbyISODate.shiftDays(activeDateISO, by: deltaWeeks * 7)
+        if shifted == effectiveTodayISO {
+            await jumpToToday()
+        } else {
+            await selectDate(shifted)
+        }
     }
 
     /// Jumps straight to `nextMondayDate` from a weekend or Day-Off banner.

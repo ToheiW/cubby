@@ -126,6 +126,20 @@ struct TimetableAndLessonDetailTests {
         #expect(store.morningPropsExpanded)
         await store.selectDate("2026-04-21")
         #expect(!store.morningPropsExpanded)
+
+        await store.shiftWeek(by: 1)
+        #expect(store.todayView?.date == "2026-04-28")
+        #expect(!store.isViewingToday)
+
+        await store.shiftWeek(by: -1)
+        #expect(store.todayView?.date == "2026-04-21")
+
+        await store.jumpToToday()
+        await store.shiftWeek(by: 1)
+        #expect(store.todayView?.date == "2026-04-27")
+        await store.shiftWeek(by: -1)
+        #expect(store.todayView?.date == "2026-04-20")
+        #expect(store.isViewingToday)
     }
 
     @Test func `Weekend shows Preview Monday prompt and jumps straight to Monday Slots; Day Off shows reason`() async throws {
@@ -183,6 +197,92 @@ struct TimetableAndLessonDetailTests {
         let tuesday = try #require(store.todayView)
         #expect(tuesday.isDayOff)
         #expect(store.dayOffBannerReason == "Spring Field Trip")
+    }
+
+    @Test func `Extra Saturday demo class appears in week strip and suppresses Weekend Preview banner`() async throws {
+        let tempDir = try OperateTestTempDir(prefix: "cubby-timetable-saturday-extra")
+        defer { tempDir.cleanup() }
+
+        let client = try await CubbyClient.openOrCreate(at: tempDir.url)
+
+        try await callRealMCPTool(
+            client: client,
+            name: "manage_timetable_week",
+            argumentsJSON: """
+                {
+                  "week_date": "2026-04-20",
+                  "action": "upsert_row",
+                  "start_time": "10:00",
+                  "end_time": "10:45",
+                  "default_label": "Demo Class"
+                }
+                """
+        )
+        try await callRealMCPTool(
+            client: client,
+            name: "manage_timetable_week",
+            argumentsJSON: """
+                {
+                  "week_date": "2026-04-20",
+                  "action": "toggle_extra_day",
+                  "weekday": "saturday",
+                  "enabled": true
+                }
+                """
+        )
+
+        try await callRealMCPTool(
+            client: client,
+            name: "create_lesson",
+            argumentsJSON: """
+                {
+                  "title": "Saturday Open House Demo",
+                  "aims_markdown": "Welcome prospective families."
+                }
+                """
+        )
+        let library = try await client.library()
+        let lesson = try #require(library.lessons.first(where: { $0.title == "Saturday Open House Demo" }))
+        let week = try await client.timetableWeek(weekDate: "2026-04-20")
+        let rowId = try #require(week.rows.first?.id)
+        try await callRealMCPTool(
+            client: client,
+            name: "schedule_timetable_items",
+            argumentsJSON: """
+                {
+                  "week_date": "2026-04-20",
+                  "operations": [
+                    {
+                      "action": "add",
+                      "destination": "slot",
+                      "week_row_id": "\(rowId)",
+                      "weekday": "saturday",
+                      "item_kind": "lesson",
+                      "item_id": "\(lesson.id)"
+                    }
+                  ]
+                }
+                """
+        )
+
+        // Friday 2026-04-24: Saturday 2026-04-25 must be present in the week readiness strip.
+        let store = TimetableStore(client: client, defaultTodayOverride: "2026-04-24")
+        await store.load()
+
+        let friday = try #require(store.todayView)
+        #expect(friday.weekReadinessStrip.contains { $0.weekday == 6 && $0.date == "2026-04-25" })
+
+        // Selecting Saturday 2026-04-25 loads the demo class and does NOT show the off-weekend banner.
+        await store.selectDate("2026-04-25")
+        let saturday = try #require(store.todayView)
+        #expect(saturday.date == "2026-04-25")
+        #expect(saturday.dayName == "Saturday")
+        #expect(saturday.isWeekend)
+        #expect(store.isScheduledTeachingDay)
+        #expect(!store.shouldShowWeekendPreviewPrompt)
+        #expect(saturday.slots.contains { slot in
+            slot.items.contains { $0.targetId == lesson.id }
+        })
     }
 
     @Test func `Prep Checklist toggles Print, Laminate, Cut steps and Already Made with real Vault persistence`() async throws {

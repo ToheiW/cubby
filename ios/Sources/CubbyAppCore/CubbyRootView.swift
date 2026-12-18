@@ -378,7 +378,6 @@ public struct CubbyRootView: View {
         } label: {
             Image(systemName: "gearshape")
                 .font(.body)
-                .frame(minWidth: 44, minHeight: 44)
         }
         .accessibilityLabel("Settings")
         .accessibilityIdentifier("cubby.toolbar.settings")

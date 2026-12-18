@@ -6,7 +6,7 @@ import SwiftUI
 /// Folds `TimetableTabView` and `PrepTabView` behind a top segmented control inside a single
 /// `NavigationStack` while keeping the `Plan` tab badge synced to `PrepStore.remainingBadgeCount`.
 /// On the `Timetable` segment, the leading navigation title displays the active day directly
-/// (*Wednesday Dec 16* on Today; Muted Plum *Fri · Dec 18* + `Today` pill on other days).
+/// (*Wednesday Dec 16* on Today; Muted Plum *Fri · Dec 18* on other days).
 public struct PlanTabView: View {
     @Bindable public var environment: CubbyAppEnvironment
     @Bindable public var timetableStore: TimetableStore
@@ -161,45 +161,49 @@ public struct PlanTabView: View {
             }
         case .timetable:
             if let today = timetableStore.todayView {
-                if timetableStore.isViewingToday {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(today.dayName)
-                            .font(.title2.weight(.bold))
-                            .foregroundStyle(.primary)
-                        Text(CubbyISODate.readableDateLabel(from: today.date))
-                            .font(.subheadline.weight(.medium))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    if timetableStore.isViewingToday {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(today.dayName)
+                                .font(.title2.weight(.bold))
+                                .foregroundStyle(.primary)
+                            Text(CubbyISODate.readableDateLabel(from: today.date))
+                                .font(.subheadline.weight(.medium))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .fixedSize()
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("\(today.dayName), \(CubbyISODate.readableDateLabel(from: today.date))")
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("cubby.timetable.navDayTitle")
+                    } else {
+                        let compactLabel = TimetableDayOrientation.compactPreviewTitle(
+                            isoDate: today.date,
+                            fallbackDayName: today.dayName
+                        )
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(CubbyTheme.previewAccent)
+                                .frame(width: 7, height: 7)
+                                .accessibilityHidden(true)
+                            Text(compactLabel)
+                                .font(.title3.weight(.bold))
+                                .monospacedDigit()
+                                .foregroundStyle(CubbyTheme.previewAccentEmphasis)
+                        }
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .fixedSize()
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("Previewing \(today.dayName), \(CubbyISODate.readableDateLabel(from: today.date))")
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("cubby.timetable.navDayTitle")
                     }
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    .fixedSize()
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(today.dayName), \(CubbyISODate.readableDateLabel(from: today.date))")
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("cubby.timetable.navDayTitle")
-                } else {
-                    let compactLabel = TimetableDayOrientation.compactPreviewTitle(
-                        isoDate: today.date,
-                        fallbackDayName: today.dayName
-                    )
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(CubbyTheme.previewAccent)
-                            .frame(width: 7, height: 7)
-                            .accessibilityHidden(true)
-                        Text(compactLabel)
-                            .font(.title3.weight(.bold))
-                            .monospacedDigit()
-                            .foregroundStyle(CubbyTheme.previewAccentEmphasis)
-                    }
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    .fixedSize()
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("Previewing \(today.dayName), \(CubbyISODate.readableDateLabel(from: today.date))")
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("cubby.timetable.navDayTitle")
+
+                    timetableWeekSwitcher
                 }
             } else {
                 Text("Plan")
@@ -211,27 +215,47 @@ public struct PlanTabView: View {
         }
     }
 
+    private var timetableWeekSwitcher: some View {
+        HStack(spacing: 0) {
+            Button {
+                CubbyTheme.triggerSelectionHaptic()
+                Task { await timetableStore.shiftWeek(by: -1) }
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Previous Timetable Week")
+            .accessibilityIdentifier("cubby.timetable.prevWeek")
+
+            Divider()
+                .frame(height: 14)
+
+            Button {
+                CubbyTheme.triggerSelectionHaptic()
+                Task { await timetableStore.shiftWeek(by: 1) }
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Next Timetable Week")
+            .accessibilityIdentifier("cubby.timetable.nextWeek")
+        }
+        .background(CubbyTheme.secondaryGroupedBackground, in: Capsule())
+        .fixedSize()
+    }
+
     @ToolbarContentBuilder
     private var trailingPlanActionItems: some ToolbarContent {
         if environment.selectedPlanSegment == .timetable, let today = timetableStore.todayView {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if !timetableStore.isViewingToday {
-                    Button {
-                        CubbyTheme.triggerSelectionHaptic()
-                        Task { await timetableStore.jumpToToday() }
-                    } label: {
-                        Text("Today")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(CubbyTheme.previewAccentEmphasis)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(CubbyTheme.previewAccent.opacity(0.14), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Jump back to Today")
-                    .accessibilityIdentifier("cubby.timetable.jumpToTodayPill")
-                }
-
                 Button {
                     CubbyTheme.triggerLightImpactHaptic()
                     environment.presentPrintBatch(for: .timetableDay(isoDate: today.date))

@@ -456,6 +456,15 @@ describe('Classroom → Reports → Semester Photo Studio & Export (real Rust st
     await user.click(within(chosen).getByRole('button', { name: 'Edit selections for Story Circle' }));
     expect(screen.getByTestId(`picker-photo-tile-${eng1Photos[0].id}`)).toHaveFocus();
 
+    const toggle = within(chosen).getByRole('button', { name: 'Show selected photos' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(chosen.querySelector('img')).toBeNull();
+    expect(within(chosen).getAllByText('2 selected')).toHaveLength(2);
+    expect(within(chosen).getByText('English')).toBeVisible();
+    expect(within(chosen).getByText('IB')).toBeVisible();
+    toggle.focus();
+    await user.keyboard('{Enter}');
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
     const previews = within(chosen).getAllByRole('button', { name: /Preview selected photo/ });
     expect(previews).toHaveLength(4);
     previews[0].focus();
@@ -463,6 +472,10 @@ describe('Classroom → Reports → Semester Photo Studio & Export (real Rust st
     expect(screen.getByRole('dialog', { name: 'Photo preview' })).toBeVisible();
     await user.keyboard('{Escape}');
     expect(previews[0]).toHaveFocus();
+    await user.click(within(chosen).getByRole('button', { name: 'Hide selected photos' }));
+    expect(previews[0]).not.toBeInTheDocument();
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await user.click(toggle);
     expect(screen.getByTestId('picker-report-status-badge')).toHaveTextContent('Ready');
 
     const markDone = async () => {
@@ -554,6 +567,9 @@ describe('Classroom → Reports → Semester Photo Studio & Export (real Rust st
       );
     });
     expect(englishCard()).toHaveTextContent('Used by 2 students');
+    expect(screen.getByRole('button', { name: 'Show selected photos' })).toHaveAttribute(
+      'aria-expanded', 'false'
+    );
     await user.click(screen.getByTestId(`picker-photo-tile-${ibPhotos[0].id}`));
     await waitFor(() => {
       expect(screen.getByTestId(`picker-photo-tile-${ibPhotos[0].id}`)).toHaveAttribute(

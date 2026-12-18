@@ -58,10 +58,7 @@ public struct EmeraldSyncPillView: View {
     public var body: some View {
         Button(action: handleTap) {
             statusIcon
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: store.state)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: store.isPairedMacNearby)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: hasPendingChanges)

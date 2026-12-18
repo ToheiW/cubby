@@ -5,7 +5,7 @@ import SwiftUI
 /// Tab 1 — **Timetable** (default launch tab, `ADR-0016`, Ticket 10).
 ///
 /// Opens focused on **Today** in one clean vertical scroll:
-/// - Compact Mon–Fri readiness strip (tap any weekday to jump)
+/// - Compact active-day readiness strip (tap any scheduled day to jump, including extra Sat/Sun days)
 /// - Single-tap **Prep Checklist** pill opening a `.presentationDetents([.medium, .large])` sheet
 /// - Weekend *"Weekend — Preview Monday"* prompt or Day-Off reason banner
 /// - Today's **Calendar Events**
@@ -171,17 +171,17 @@ public struct TimetableTabView: View {
         }
     }
 
-    // MARK: - Mon–Fri Readiness Strip
+    // MARK: - Active-Day Readiness Strip
 
     private func weekdayReadinessStrip(
         days: [MobileDayReadiness],
         activeDate: String,
         compact: Bool
     ) -> some View {
-        let stripDays = days.filter { (1 ... 5).contains($0.weekday) }
         let todayISO = store.effectiveTodayISO
-        return HStack(spacing: compact ? 6 : 8) {
-            ForEach(stripDays, id: \.date) { day in
+        let isDense = days.count > 5
+        return HStack(spacing: compact ? (isDense ? 4 : 6) : (isDense ? 6 : 8)) {
+            ForEach(days, id: \.date) { day in
                 let isSelected = day.date == activeDate
                 let isActualToday = day.date == todayISO
                 Button {
@@ -190,7 +190,7 @@ public struct TimetableTabView: View {
                 } label: {
                     Group {
                         if compact {
-                            HStack(spacing: 4) {
+                            HStack(spacing: isDense ? 2 : 4) {
                                 Text(CubbyISODate.shortWeekdayLetter(for: day.weekday))
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(isSelected ? Color.white.opacity(0.88) : .secondary)
@@ -199,17 +199,23 @@ public struct TimetableTabView: View {
                                     .monospacedDigit()
                                     .foregroundStyle(isSelected ? Color.white : .primary)
                             }
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                             .frame(maxWidth: .infinity, minHeight: 34)
                         } else {
                             VStack(spacing: 4) {
                                 Text(CubbyISODate.shortWeekdayLabel(for: day.weekday))
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(isSelected ? Color.white : .secondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
 
                                 Text(CubbyISODate.shortDayNumber(from: day.date))
                                     .font(.subheadline.weight(.semibold))
                                     .monospacedDigit()
                                     .foregroundStyle(isSelected ? Color.white : .primary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
 
                                 readinessDot(for: day, isSelected: isSelected)
                             }
@@ -660,7 +666,7 @@ public struct TimetableTabView: View {
                     "No Slots Scheduled",
                     systemImage: "calendar.day.timeline.left",
                     description: Text(
-                        today.isWeekend || today.isDayOff
+                        store.shouldShowWeekendPreviewPrompt || today.isDayOff
                             ? "Enjoy the break, or preview Monday's timetable above."
                             : "No teaching Slots are scheduled for \(today.dayName)."
                     )

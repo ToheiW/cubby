@@ -31,6 +31,7 @@
   let showAllPhotosByActivity = $state<Record<string, boolean>>({});
   let showUntaggedActivities = $state(false);
 
+  let showSelectedPhotos = $state(false);
   let preview = $state<ClassroomPhoto | null>(null);
   let expanded = $state<Record<string, boolean>>({});
   const detail = $derived(
@@ -77,9 +78,14 @@
     void reports.selectedStudentId;
     void reports.activeSemester?.id;
     preview = null;
+    showSelectedPhotos = false;
     expanded = {};
     showAllPhotosByActivity = {};
     showUntaggedActivities = false;
+  });
+
+  $effect(() => {
+    if (!selectedActivities.length) showSelectedPhotos = false;
   });
 
   $effect(() => {
@@ -422,75 +428,100 @@
       />
     {/if}
     <div
-      class="min-h-0 flex-1 scroll-pt-[calc(6rem+clamp(6rem,16vh,9rem))] overflow-y-auto px-5 pb-5"
+      class="min-h-0 flex-1 overflow-y-auto px-5 pb-5 {showSelectedPhotos
+        ? 'scroll-pt-[calc(4rem+clamp(6rem,16vh,9rem))]'
+        : 'scroll-pt-14'}"
     >
       <div class="mx-auto flex w-full max-w-5xl flex-col gap-5">
-        <div
-          role="group"
-          aria-label="Chosen activities"
-          class="sticky top-0 z-10 grid grid-cols-2 gap-x-5 gap-y-2 border-b border-slate-200 bg-[#f5f6f8] py-3"
-        >
-          {#each selectedActivities as group (group.activityId)}
-            {@const catOpt = getActivityCategoryOption(group.category)}
-            <div class="min-w-0">
-              <div class="mb-2 flex items-center gap-2 text-xs">
-                {#if catOpt}
-                  <span
-                    class="rounded-full border px-2 py-0.5 text-[11px] font-semibold {catOpt.badgeClass}"
-                    >{catOpt.label}</span
-                  >
-                {/if}
-                <strong class="truncate" title={group.activityName}>{group.activityName}</strong>
-                <span
-                  class="ml-auto shrink-0 font-medium tabular-nums {group.meetsPhotoCount
-                    ? 'text-emerald-800'
-                    : 'text-amber-800'}"
-                >
-                  {group.photoIds.length} selected
-                </span>
-                <button
-                  type="button"
-                  aria-label={'Edit selections for ' + group.activityName}
-                  class="rounded px-1.5 py-1 font-semibold text-emerald-800 hover:bg-emerald-100"
-                  onclick={() => editActivity(group.activityId)}>Edit</button
-                >
-              </div>
-              <div class="flex gap-1.5">
-                {#each group.photoIds as id (id)}
-                  {@const photo = photosById.get(id)}
-                  {#if photo && photo.fileState === 'available'}
-                    <button
-                      type="button"
-                      aria-label={'Preview selected photo ' + photo.originalFilename}
-                      class="h-[clamp(6rem,16vh,9rem)] min-w-0 flex-1 overflow-hidden rounded-lg bg-slate-200 hover:ring-2 hover:ring-emerald-600"
-                      onclick={() => (preview = photo)}
-                    >
-                      <CachedPhotoImage
-                        relativePath={photo.relativePath}
-                        fallbackUrl={reports.resolveMediaUrl(photo.relativePath)}
-                        alt=""
-                        eager
-                        imgClass="h-full w-full object-contain"
-                      />
-                    </button>
-                  {:else}
+        {#if selectedActivities.length}
+          <div
+            role="group"
+            aria-label="Chosen activities"
+            class="sticky top-0 z-10 flex items-start gap-4 border-b border-slate-200 bg-[#f5f6f8] py-2"
+          >
+            {#each selectedActivities as group (group.activityId)}
+              {@const catOpt = getActivityCategoryOption(group.category)}
+              <div class="min-w-0 flex-1">
+                <div class="flex h-8 items-center gap-2 text-xs">
+                  {#if catOpt}
                     <span
-                      class="grid h-[clamp(6rem,16vh,9rem)] min-w-0 flex-1 place-items-center rounded-lg bg-slate-200 text-center text-xs text-slate-700 [overflow-wrap:anywhere]"
-                      >{photo?.fileState === 'pruned' ? 'Archived externally' : 'Unavailable'}</span
+                      class="rounded-full border px-2 py-0.5 text-[11px] font-semibold {catOpt.badgeClass}"
+                      >{catOpt.label}</span
                     >
                   {/if}
-                {/each}
+                  <button
+                    type="button"
+                    aria-label={'Edit selections for ' + group.activityName}
+                    title={group.activityName}
+                    class="truncate rounded py-1 font-semibold hover:underline"
+                    onclick={() => editActivity(group.activityId)}>{group.activityName}</button
+                  >
+                  <span
+                    class="ml-auto shrink-0 font-medium tabular-nums {group.meetsPhotoCount
+                      ? 'text-emerald-800'
+                      : 'text-amber-800'}"
+                  >
+                    {group.photoIds.length} selected
+                  </span>
+                </div>
+                {#if showSelectedPhotos}
+                  <div class="mt-2 flex gap-1.5">
+                    {#each group.photoIds as id (id)}
+                      {@const photo = photosById.get(id)}
+                      {#if photo && photo.fileState === 'available'}
+                        <button
+                          type="button"
+                          aria-label={'Preview selected photo ' + photo.originalFilename}
+                          class="h-[clamp(6rem,16vh,9rem)] min-w-0 flex-1 overflow-hidden rounded-lg bg-slate-200 hover:ring-2 hover:ring-emerald-600"
+                          onclick={() => (preview = photo)}
+                        >
+                          <CachedPhotoImage
+                            relativePath={photo.relativePath}
+                            fallbackUrl={reports.resolveMediaUrl(photo.relativePath)}
+                            alt=""
+                            eager
+                            imgClass="h-full w-full object-contain"
+                          />
+                        </button>
+                      {:else}
+                        <span
+                          class="grid h-[clamp(6rem,16vh,9rem)] min-w-0 flex-1 place-items-center rounded-lg bg-slate-200 text-center text-xs text-slate-700 [overflow-wrap:anywhere]"
+                          >{photo?.fileState === 'pruned'
+                            ? 'Archived externally'
+                            : 'Unavailable'}</span
+                        >
+                      {/if}
+                    {/each}
+                  </div>
+                {/if}
               </div>
-            </div>
-          {/each}
-          <p
-            role="status"
-            aria-atomic="true"
-            class="col-span-2 max-h-16 overflow-auto text-xs leading-5 text-slate-700 [overflow-wrap:anywhere]"
-          >
-            {readinessGuidance()}
-          </p>
-        </div>
+            {/each}
+            <button
+              type="button"
+              aria-expanded={showSelectedPhotos}
+              aria-label={showSelectedPhotos ? 'Hide selected photos' : 'Show selected photos'}
+              title={showSelectedPhotos ? 'Hide selected photos' : 'Show selected photos'}
+              class="grid size-8 shrink-0 place-items-center rounded-lg text-slate-600 hover:bg-slate-200"
+              onclick={() => (showSelectedPhotos = !showSelectedPhotos)}
+            >
+              <ChevronDown
+                class="size-4 {showSelectedPhotos ? 'rotate-180' : ''}"
+                aria-hidden="true"
+              />
+            </button>
+          </div>
+        {/if}
+
+        <p
+          role="status"
+          aria-atomic="true"
+          class={report.isReady
+            ? 'sr-only'
+            : 'text-xs leading-5 text-slate-700 [overflow-wrap:anywhere] ' +
+              (selectedActivities.length ? '-my-2' : 'pt-3')}
+        >
+          {readinessGuidance()}
+        </p>
 
         <!-- Categorized Photo Activities -->
         {#if detail.activities.length === 0}
