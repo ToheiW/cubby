@@ -6,6 +6,78 @@ import { StdioVaultClient } from './test/stdioVaultClient';
 import { renderApp } from './test/testVaultHarness';
 
 describe('Classroom Daily Log, Triple-Entry Quick Capture, Coverage Radar & Student Peek', () => {
+  it('retries a failed query, locks pending edits and reveals a filtered save', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { vaultName: 'DailyLogRecovery' });
+    const cls = await ctx.bridge.mutate({
+      op: 'createClass',
+      input: { name: 'K2', academicYear: '2026-27', coverageRadarTarget: 3 },
+    });
+    for (const name of ['Maya', 'Max']) {
+      await ctx.bridge.mutate({
+        op: 'createStudent',
+        input: { classId: cls.id, fullName: name + ' Lee', shortName: name },
+      });
+    }
+
+    const query = ctx.vault.query;
+    let failedQueries = 0;
+    ctx.vault.query = (request) => {
+      if (request.op === 'listObservations') {
+        failedQueries++;
+        return Promise.reject(new Error('Disk unavailable'));
+      }
+      return query(request);
+    };
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /classroom/i }));
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    expect(screen.queryByTestId('daily-log-empty')).not.toBeInTheDocument();
+    expect(failedQueries).toBe(1);
+    ctx.vault.query = query;
+    await user.click(retry);
+    await screen.findByTestId('daily-log-empty');
+
+    const quotes = screen.getByTestId('daily-log-filter-quotes');
+    await user.click(quotes);
+    await user.click(screen.getByTestId('daily-log-composer-collapsed'));
+    const input = screen.getByTestId('daily-log-composer-input');
+    await user.type(input, '@Ma');
+    const list = await screen.findByRole('listbox', { name: 'Quick capture suggestions' });
+    expect(input).toHaveAttribute('aria-controls', list.id);
+    await user.keyboard('{ArrowDown}');
+    expect(input).toHaveAttribute('aria-activedescendant',
+      within(list).getByRole('option', { selected: true }).id);
+    await user.clear(input);
+    await user.type(input, '@Maya built a bridge');
+    const bar = screen.getByTestId('daily-log-quick-capture');
+    await user.click(within(bar).getByRole('button', { name: 'Now' }));
+    await fireEvent.input(screen.getByLabelText('Observation time'), { target: { value: '10:30' } });
+    expect(bar).toHaveTextContent('Today · 10:30');
+    await waitFor(() => expect(screen.getByTestId('daily-log-composer-submit')).toBeEnabled());
+
+    const mutate = ctx.vault.mutate;
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    ctx.vault.mutate = async (request) => {
+      if (request.op === 'createObservation') await gate;
+      return mutate(request);
+    };
+    await user.click(screen.getByTestId('daily-log-composer-submit'));
+    expect(screen.getByTestId('inline-capture-context-input')).toBeDisabled();
+    expect(screen.getByTestId('inline-capture-toggle-quote')).toBeDisabled();
+    resume();
+    await within(bar).findByText('Logged for Maya');
+    expect(quotes).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('daily-log-feed')).not.toHaveTextContent('built a bridge');
+    await user.click(within(bar).getByRole('button', { name: 'View' }));
+    const card = (await screen.findByText('built a bridge')).closest('article');
+    await waitFor(() => expect(card).toHaveFocus());
+    await user.click(input);
+    await user.keyboard('{Escape}');
+    expect(screen.getByTestId('daily-log-composer-collapsed')).toHaveFocus();
+  });
+
   it('supports triple-entry quick capture (⌘K leading @, global ⌘J modal, inline Daily Log bar), Vim g-chords, and ⌘K Student/Observation search', async () => {
     const user = userEvent.setup();
     const ctx = await renderApp(App, { vaultName: 'ClassroomTripleCaptureVault' });
@@ -190,6 +262,8 @@ describe('Classroom Daily Log, Triple-Entry Quick Capture, Coverage Radar & Stud
       expect(screen.getByTestId('daily-log-feed')).toHaveTextContent('#Drama');
     });
 
+    expect(await screen.findByText('Logged for Leo C.')).toBeInTheDocument();
+
     // Verify Maya's observation is attributed and Leo C.'s observation is attributed
     expect(screen.getByTestId(`radar-student-pill-${maya.id}`)).toHaveTextContent('1/3');
     expect(screen.getByTestId(`radar-student-pill-${leoC.id}`)).toHaveTextContent('1/3');
@@ -305,6 +379,23 @@ describe('Classroom Daily Log, Triple-Entry Quick Capture, Coverage Radar & Stud
     await user.click(within(peek).getByTestId('student-peek-log-button'));
     const inlineInput = await screen.findByTestId('daily-log-composer-input');
     expect(inlineInput).toHaveValue('@Maya ');
+    await user.type(inlineInput, 'played outside');
+    await user.type(screen.getByTestId('inline-capture-context-input'), 'Garden');
+    await user.click(screen.getByTestId('inline-capture-toggle-quote'));
+    await user.click(within(peek).getByTestId('student-peek-log-button'));
+    await user.click(await screen.findByRole('button', { name: 'Start separate observation' }));
+    expect(await screen.findByTestId('quick-capture-modal-input')).toHaveValue('@Maya ');
+    expect(screen.getByTestId('quick-capture-context-input')).toHaveValue('');
+    await user.keyboard('{Escape}');
+    expect(inlineInput).toHaveValue('@Maya played outside');
+    expect(screen.getByTestId('inline-capture-context-input')).toHaveValue('Garden');
+    expect(screen.getByTestId('inline-capture-toggle-quote')).toHaveAttribute('aria-pressed', 'true');
+    await user.clear(inlineInput);
+    await user.type(inlineInput, 'played outside');
+    await user.click(within(peek).getByTestId('student-peek-log-button'));
+    await user.click(await screen.findByRole('button', { name: /Add @Maya to this note/ }));
+    expect(inlineInput).toHaveValue('@Maya played outside');
+    expect(inlineInput).toHaveFocus();
 
     // Inline Edit on regularObs, then simulate external vault_db_watcher write (e.g. iPhone sync / MCP)
     const feed = screen.getByTestId('daily-log-feed');
@@ -420,6 +511,7 @@ describe('Classroom Daily Log, Triple-Entry Quick Capture, Coverage Radar & Stud
     });
     await user.click(within(bar).getByRole('button', { name: /^cancel$/i }));
     expect(bar).toHaveAttribute('data-expanded', 'false');
+    expect(screen.getByTestId('daily-log-composer-collapsed')).toHaveFocus();
 
     // Switch to Students tab and back to Daily Log -> bar stays collapsed!
     await user.click(screen.getByRole('tab', { name: /students/i }));

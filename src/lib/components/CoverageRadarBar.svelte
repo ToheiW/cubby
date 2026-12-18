@@ -47,7 +47,7 @@
         {/each}
       </select>
 
-      <span class="text-[11px] text-slate-400">Target {target}</span>
+      <span class="text-[11px] text-slate-600">Target {target}</span>
     </div>
 
     <!-- Filter chips: Needs Notes | No Quote Yet | All -->
@@ -75,7 +75,7 @@
         >
           <span>{filter.label}</span>
           <span
-            class="tabular-nums {active ? 'text-slate-300' : 'text-slate-400'}"
+            class="tabular-nums {active ? 'text-slate-300' : 'text-slate-600'}"
           >
             {badgeCount}
           </span>
@@ -86,7 +86,7 @@
 
   <!-- Student pills -->
   {#if !radar}
-    <p class="mt-2.5 text-xs text-slate-400">Loading coverage…</p>
+    <p class="mt-2.5 text-xs text-slate-600">Loading coverage…</p>
   {:else if radar.students.length === 0}
     <p class="mt-2.5 text-xs text-slate-500">
       No active Students yet. Add Students in the Students tab to track coverage.

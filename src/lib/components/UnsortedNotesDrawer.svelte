@@ -24,7 +24,10 @@
 
   const classroom = useClassroomStore();
 
-  let collapsedByUser = $state(false);
+  let collapsedByUser = $state(true);
+  let confirmId = $state<string | null>(null);
+  let cancelDelete = $state<HTMLButtonElement>();
+  let deleteTrigger: HTMLButtonElement;
   let pasteText = $state('');
   let pasteError = $state<string | null>(null);
   let isSavingPaste = $state(false);
@@ -53,6 +56,8 @@
     const nextClassId = classroom.activeClass?.id ?? null;
     if (nextClassId !== lastClassId) {
       lastClassId = nextClassId;
+      collapsedByUser = true;
+      confirmId = null;
       pasteText = '';
       pasteError = null;
       pasteOpen = false;
@@ -62,6 +67,7 @@
 
   // If the triaged note was removed externally via live sync, clear activeTriage cleanly
   $effect(() => {
+    if (confirmId && !waitingNotes.some(n => n.id === confirmId)) confirmId = null;
     if (activeTriage && !waitingNotes.some((n) => n.id === activeTriage?.noteId)) {
       activeTriage = null;
     }
@@ -109,6 +115,7 @@
   }
 
   function openTriage(noteId: string, mode: 'convert' | 'split') {
+    confirmId = null;
     if (activeTriage?.noteId === noteId && activeTriage.mode === mode) {
       activeTriage = null;
       return;
@@ -116,8 +123,13 @@
     activeTriage = { noteId, mode };
   }
 
+  function cancelConfirmation() {
+    confirmId = null;
+    deleteTrigger?.focus();
+  }
+
   async function handleDismiss(noteId: string) {
-    if (dismissingId) {
+    if (dismissingId || confirmId !== noteId) {
       return;
     }
     dismissingId = noteId;
@@ -148,6 +160,7 @@
         onclick={() => {
           if (isExpanded) {
             pasteOpen = false;
+            confirmId = null;
             collapsedByUser = true;
           } else {
             collapsedByUser = false;
@@ -168,11 +181,11 @@
           >
             {waitingNotes.length}
           </span>
-          <span class="hidden truncate text-xs text-amber-800/90 sm:inline">
-            waiting to convert, split, or dismiss
+          <span class="ml-auto text-xs font-semibold text-amber-900">
+            {isExpanded ? 'Hide' : 'Review'}
           </span>
         {/if}
-        <span class="ml-auto text-amber-700">
+        <span class="text-amber-700">
           {#if isExpanded}
             <ChevronDown class="h-4 w-4" aria-hidden="true" />
           {:else}
@@ -307,15 +320,37 @@
                 <button
                   type="button"
                   data-testid={`unsorted-dismiss-btn-${note.id}`}
-                  disabled={dismissingId === note.id}
-                  onclick={() => void handleDismiss(note.id)}
+                  disabled={!!dismissingId}
+                  aria-expanded={confirmId === note.id}
+                  onclick={(event) => {
+                    deleteTrigger = event.currentTarget;
+                    confirmId = note.id;
+                    void tick().then(() => cancelDelete?.focus());
+                  }}
                   class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
                 >
                   <Trash2 class="h-3 w-3" aria-hidden="true" />
-                  <span>Dismiss</span>
+                  <span>Delete note</span>
                 </button>
               </div>
             </div>
+
+            {#if confirmId === note.id}
+              <div role="alertdialog" tabindex="-1" aria-label="Delete this note permanently?"
+                onkeydown={(event) => {
+                  if (event.key === 'Escape' && !dismissingId) {
+                    event.stopPropagation();
+                    cancelConfirmation();
+                  }
+                }}
+                class="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-rose-50 p-3 text-xs text-rose-950">
+                <span class="mr-auto font-medium">Delete this note permanently?</span>
+                <button type="button" bind:this={cancelDelete} disabled={!!dismissingId}
+                  onclick={cancelConfirmation} class="rounded-lg bg-white px-3 py-1.5 font-semibold">Cancel</button>
+                <button type="button" disabled={!!dismissingId} onclick={() => void handleDismiss(note.id)}
+                  class="rounded-lg bg-rose-700 px-3 py-1.5 font-semibold text-white">Delete permanently</button>
+              </div>
+            {/if}
 
             {#if isTriaging && activeTriage}
               <UnsortedNoteTriageEditor

@@ -35,6 +35,16 @@
 
   const classroom = useClassroomStore();
 
+  let card: HTMLElement;
+  $effect(() => {
+    if (highlighted && classroom.pendingObservationFocus === observation.id &&
+        !classroom.isLoadingDailyLog && !classroom.dailyLogError) {
+      classroom.pendingObservationFocus = null;
+      card.focus({ preventScroll: true });
+      card.scrollIntoView?.({ block: 'nearest' });
+    }
+  });
+
   let editing = $state(false);
   let confirmDelete = $state(false);
   let draftText = $state('');
@@ -195,6 +205,8 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <article
+  bind:this={card}
+  tabindex="-1"
   data-testid={`observation-card-${observation.id}`}
   onkeydown={handleCardKeydown}
   class="group rounded-2xl border bg-white transition {highlighted
@@ -262,7 +274,7 @@
       <!-- Date & time -->
       <div class="flex flex-wrap items-center gap-2 text-xs text-slate-600">
         <label class="flex items-center gap-1">
-          <Calendar class="h-3 w-3 text-slate-400" aria-hidden="true" />
+          <Calendar class="h-3 w-3 text-slate-600" aria-hidden="true" />
           <input
             type="date"
             aria-label="Edit observation date"
@@ -271,7 +283,7 @@
           />
         </label>
         <label class="flex items-center gap-1">
-          <Clock class="h-3 w-3 text-slate-400" aria-hidden="true" />
+          <Clock class="h-3 w-3 text-slate-600" aria-hidden="true" />
           <input
             type="time"
             aria-label="Edit observation time"
@@ -284,7 +296,7 @@
       <!-- Students picker -->
       {#if classroom.activeStudents.length > 0}
         <div class="flex flex-wrap items-center gap-1">
-          <span class="mr-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+          <span class="mr-1 text-[10px] font-semibold uppercase tracking-wider text-slate-600">
             Students
           </span>
           {#each classroom.activeStudents as s (s.id)}
@@ -306,7 +318,7 @@
       <!-- Domains picker -->
       {#if classroom.learningDomains.length > 0}
         <div class="flex flex-wrap items-center gap-1">
-          <span class="mr-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+          <span class="mr-1 text-[10px] font-semibold uppercase tracking-wider text-slate-600">
             Domains
           </span>
           {#each classroom.learningDomains as d (d.id)}
@@ -411,7 +423,7 @@
 
       <div class="flex shrink-0 items-center gap-1">
         {#if formattedTime}
-          <span class="mr-1 text-[11px] tabular-nums text-slate-400">{formattedTime}</span>
+          <span class="mr-1 text-[11px] tabular-nums text-slate-600">{formattedTime}</span>
         {/if}
 
         <button
@@ -436,7 +448,7 @@
           data-testid={`edit-observation-button-${observation.id}`}
           aria-label="Edit observation"
           onclick={startEditing}
-          class="rounded-md p-1 text-slate-400 opacity-0 transition hover:bg-slate-100 hover:text-slate-700 group-hover:opacity-100 focus:opacity-100"
+          class="rounded-md p-1 text-slate-600 opacity-0 transition hover:bg-slate-100 hover:text-slate-700 group-hover:opacity-100 focus:opacity-100"
         >
           <Pencil class="h-3.5 w-3.5" aria-hidden="true" />
         </button>
@@ -447,7 +459,7 @@
           data-testid={`delete-observation-button-${observation.id}`}
           aria-label="Delete observation"
           onclick={() => (confirmDelete = !confirmDelete)}
-          class="rounded-md p-1 text-slate-400 opacity-0 transition hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100 focus:opacity-100"
+          class="rounded-md p-1 text-slate-600 opacity-0 transition hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100 focus:opacity-100"
         >
           <Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
         </button>
@@ -457,15 +469,15 @@
     <!-- Prose body -->
     <p
       class="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-slate-800 {observation.isQuote
-        ? 'border-l-2 border-violet-300 pl-3 italic text-slate-900'
+        ? 'italic text-slate-900'
         : ''}"
     >
-      {#if observation.isQuote}“{observation.rawText}”{:else}{observation.rawText}{/if}
+      {observation.rawText}
     </p>
 
     {#if observation.contextText}
       <p class="mt-1.5 text-xs text-slate-500">
-        <span class="font-medium text-slate-400">Context:</span>
+        <span class="font-medium text-slate-600">Context:</span>
         {observation.contextText}
       </p>
     {/if}

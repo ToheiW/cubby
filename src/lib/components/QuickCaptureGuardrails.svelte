@@ -7,16 +7,18 @@
     controller: QuickCaptureController;
     onApplySuggestion: (index: number) => void;
     onApplyResolvedText: (resolvedText: string) => void;
+    listId?: string;
     compact?: boolean;
   }
 
-  let { controller, onApplySuggestion, onApplyResolvedText, compact = false }: Props = $props();
+  let { listId, controller, onApplySuggestion, onApplyResolvedText, compact = false }: Props = $props();
 </script>
 
 {#if controller.mode === 'observation'}
   <!-- Rust-backed @Student / #domain autocomplete dropdown -->
   {#if controller.suggestions.length > 0}
     <div
+      id={listId}
       role="listbox"
       aria-label="Quick capture suggestions"
       data-testid="quick-capture-autocomplete"
@@ -27,6 +29,7 @@
         {@const color = getClassroomColorOption(suggestion.color)}
         <button
           type="button"
+          id={listId ? listId + '-' + idx : undefined}
           role="option"
           aria-selected={active}
           data-testid="quick-capture-suggestion"
@@ -58,7 +61,7 @@
               <span class="truncate font-semibold text-slate-900">#{suggestion.label}</span>
             {/if}
           </span>
-          <span class="shrink-0 text-[10px] font-medium text-slate-400">
+          <span class="shrink-0 text-[10px] font-medium text-slate-600">
             {suggestion.kind === 'student' ? 'Student' : 'Domain'}
           </span>
         </button>
@@ -166,7 +169,7 @@
       class="rounded-xl border border-slate-200/80 bg-slate-50/80 {compact ? 'px-3 py-2' : 'px-3.5 py-2.5'}"
     >
       <div class="flex flex-wrap items-center gap-1.5">
-        <span class="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+        <span class="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-600">
           <Sparkles class="h-3 w-3 text-emerald-600" aria-hidden="true" />
           Preview
         </span>
@@ -206,7 +209,7 @@
         data-testid="quick-capture-clean-prose"
         class="mt-1 whitespace-pre-wrap text-xs leading-relaxed {controller.cleanProsePreview
           ? 'text-slate-700'
-          : 'italic text-slate-400'}"
+          : 'italic text-slate-600'}"
       >
         {controller.cleanProsePreview || 'Keep typing to add the observation note…'}
       </p>

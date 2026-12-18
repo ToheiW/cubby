@@ -68,6 +68,8 @@ describe('Classroom Unsorted Notes Inline Triage & Atomic Split', () => {
 
     // Amber Unsorted Notes drawer shows the waiting note with source and timestamp
     const drawer = await screen.findByTestId('unsorted-notes-drawer');
+    expect(drawer).toHaveAttribute('data-expanded', 'false');
+    await user.click(within(drawer).getByRole('button', { name: /Review/ }));
     expect(drawer).toHaveAttribute('data-expanded', 'true');
     expect(drawer).toHaveTextContent('@Leo shared puzzle pieces #Social');
     expect(drawer).toHaveTextContent('Quick Capture');
@@ -226,7 +228,13 @@ describe('Classroom Unsorted Notes Inline Triage & Atomic Split', () => {
     const syncedCard = within(screen.getByTestId('unsorted-notes-drawer')).getByTestId(
       `unsorted-note-card-${syncedNoteId}`
     );
-    await user.click(within(syncedCard).getByTestId(`unsorted-dismiss-btn-${syncedNoteId}`));
+    const deleteNote = within(syncedCard).getByRole('button', { name: 'Delete note' });
+    await user.click(deleteNote);
+    expect(within(syncedCard).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(deleteNote).toHaveFocus();
+    await user.click(deleteNote);
+    await user.click(within(syncedCard).getByRole('button', { name: 'Delete permanently' }));
 
     await waitFor(() => {
       expect(screen.queryByTestId('unsorted-notes-drawer')).not.toBeInTheDocument();
@@ -264,6 +272,7 @@ describe('Classroom Unsorted Notes Inline Triage & Atomic Split', () => {
     const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
     await user.click(within(nav).getByRole('button', { name: /classroom/i }));
 
+    await user.click(await screen.findByTestId('unsorted-drawer-toggle'));
     await user.click(await screen.findByTestId(`unsorted-split-btn-${note.id}`));
     const splitEditor = await screen.findByTestId('unsorted-split-editor');
     const commitBtn = within(splitEditor).getByTestId('unsorted-split-submit');

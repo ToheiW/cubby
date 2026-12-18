@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ClipboardList, ClipboardPaste, Quote, Search, Star, Trophy, X } from 'lucide-svelte';
+  import { ClipboardList, ClipboardPaste, LoaderCircle, Quote, Search, Star, Trophy, X } from 'lucide-svelte';
   import { useClassroomStore } from '$lib/context/appContext';
   import { groupObservationsByDate } from '$lib/utils/dailyLogFormat';
   import CoverageRadarBar from './CoverageRadarBar.svelte';
@@ -13,7 +13,10 @@
 
   $effect(() => {
     const activeClassId = classroom.activeClass?.id ?? null;
-    if (activeClassId && !classroom.hasLoadedDailyLog && !classroom.isLoadingDailyLog) {
+    if (
+      activeClassId && !classroom.hasLoadedDailyLog &&
+      !classroom.isLoadingDailyLog && !classroom.dailyLogError
+    ) {
       void classroom.loadDailyLog();
     }
   });
@@ -42,13 +45,11 @@
   <!-- Main Daily Log scroll column -->
   <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-5 py-4">
     <div class="mx-auto flex w-full max-w-4xl flex-col gap-4">
-      <!-- 1. Collapsible Amber Unsorted Notes Triage Banner / Drawer -->
-      <UnsortedNotesDrawer bind:pasteOpen={pasteRawNoteOpen} />
-
-      <!-- 2. Compact Inline Quick Capture Composer + Paste Raw Note -->
       <div class="flex items-start gap-2.5">
         <div class="min-w-0 flex-1">
-          <DailyLogQuickCaptureBar />
+          {#key classroom.activeClass?.id}
+            <DailyLogQuickCaptureBar />
+          {/key}
         </div>
         <button
           type="button"
@@ -64,19 +65,22 @@
         </button>
       </div>
 
-      <!-- 2. Open-Window Coverage Radar Bar -->
+      <UnsortedNotesDrawer bind:pasteOpen={pasteRawNoteOpen} />
       <CoverageRadarBar />
 
-      <!-- 3. Daily Log Search & Filters -->
+      <!-- Daily Log Search & Filters -->
       <div
         data-testid="daily-log-filters"
         class="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200/90 bg-white px-3.5 py-2.5 shadow-2xs"
       >
         <div class="relative min-w-[180px] flex-1">
-          <Search
-            class="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
-            aria-hidden="true"
-          />
+          <span class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-slate-600" aria-hidden="true">
+            {#if classroom.isLoadingDailyLog}
+              <LoaderCircle class="h-3.5 w-3.5 motion-safe:animate-spin" />
+            {:else}
+              <Search class="h-3.5 w-3.5" />
+            {/if}
+          </span>
           <input
             type="search"
             data-testid="daily-log-search-input"
@@ -84,7 +88,7 @@
             placeholder="Search observations or context…"
             value={classroom.logSearchQuery}
             oninput={(e) => classroom.setLogSearchQuery(e.currentTarget.value)}
-            class="w-full rounded-lg border border-slate-200 bg-slate-50/70 py-1.5 pl-8 pr-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none"
+            class="w-full rounded-lg border border-slate-200 bg-slate-50/70 py-1.5 pl-8 pr-2.5 text-xs text-slate-800 placeholder:text-slate-600 focus:border-emerald-500 focus:bg-white focus:outline-none"
           />
         </div>
 
@@ -93,7 +97,7 @@
           data-testid="daily-log-student-filter"
           value={studentSelectValue}
           onchange={(e) => handleStudentFilterChange(e.currentTarget.value)}
-          class="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-emerald-500 focus:outline-none"
+          class="max-w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-emerald-500 focus:outline-none"
         >
           <option value="">All Students</option>
           <option value="__whole_class__">Whole Class</option>
@@ -108,7 +112,7 @@
           value={classroom.logDomainId ?? ''}
           onchange={(e) =>
             classroom.setLogDomainId(e.currentTarget.value || null)}
-          class="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-emerald-500 focus:outline-none"
+          class="max-w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-emerald-500 focus:outline-none"
         >
           <option value="">All Domains</option>
           {#each classroom.learningDomains as domain (domain.id)}
@@ -116,66 +120,86 @@
           {/each}
         </select>
 
-        <button
-          type="button"
-          data-testid="daily-log-filter-quotes"
-          aria-pressed={classroom.logQuotesOnly}
-          onclick={() => classroom.toggleLogQuotesOnly()}
-          class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition {classroom.logQuotesOnly
-            ? 'border-violet-300 bg-violet-50 text-violet-800'
-            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}"
-        >
-          <Quote class="h-3 w-3" aria-hidden="true" />
-          <span>Quotes</span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="daily-log-filter-milestones"
-          aria-pressed={classroom.logMilestonesOnly}
-          onclick={() => classroom.toggleLogMilestonesOnly()}
-          class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition {classroom.logMilestonesOnly
-            ? 'border-amber-300 bg-amber-50 text-amber-800'
-            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}"
-        >
-          <Trophy class="h-3 w-3" aria-hidden="true" />
-          <span>Milestones</span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="daily-log-filter-starred"
-          aria-pressed={classroom.logStarredOnly}
-          onclick={() => classroom.toggleLogStarredOnly()}
-          class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition {classroom.logStarredOnly
-            ? 'border-amber-300 bg-amber-50 text-amber-800'
-            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}"
-        >
-          <Star
-            class="h-3 w-3 {classroom.logStarredOnly ? 'fill-amber-400 text-amber-500' : ''}"
-            aria-hidden="true"
-          />
-          <span>Starred</span>
-        </button>
-
-        {#if classroom.hasActiveLogFilters}
+        <div class="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            data-testid="daily-log-clear-filters"
-            onclick={() => classroom.clearLogFilters()}
-            class="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+            data-testid="daily-log-filter-quotes"
+            aria-pressed={classroom.logQuotesOnly}
+            onclick={() => classroom.toggleLogQuotesOnly()}
+            class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition {classroom.logQuotesOnly
+              ? 'border-violet-300 bg-violet-50 text-violet-800'
+              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}"
           >
-            <X class="h-3 w-3" aria-hidden="true" />
-            <span>Clear</span>
+            <Quote class="h-3 w-3" aria-hidden="true" />
+            <span>Quotes</span>
           </button>
-        {/if}
+
+          <button
+            type="button"
+            data-testid="daily-log-filter-milestones"
+            aria-pressed={classroom.logMilestonesOnly}
+            onclick={() => classroom.toggleLogMilestonesOnly()}
+            class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition {classroom.logMilestonesOnly
+              ? 'border-amber-300 bg-amber-50 text-amber-800'
+              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}"
+          >
+            <Trophy class="h-3 w-3" aria-hidden="true" />
+            <span>Milestones</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="daily-log-filter-starred"
+            aria-pressed={classroom.logStarredOnly}
+            onclick={() => classroom.toggleLogStarredOnly()}
+            class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition {classroom.logStarredOnly
+              ? 'border-amber-300 bg-amber-50 text-amber-800'
+              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}"
+          >
+            <Star
+              class="h-3 w-3 {classroom.logStarredOnly ? 'fill-amber-400 text-amber-500' : ''}"
+              aria-hidden="true"
+            />
+            <span>Starred</span>
+          </button>
+
+          {#if classroom.hasActiveLogFilters}
+            <button
+              type="button"
+              data-testid="daily-log-clear-filters"
+              onclick={() => classroom.clearLogFilters()}
+              class="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+            >
+              <X class="h-3 w-3" aria-hidden="true" />
+              <span>Clear</span>
+            </button>
+          {/if}
+        </div>
       </div>
 
-      <!-- 4. Chronological Observation Feed -->
-      <div data-testid="daily-log-feed" class="space-y-5 pb-6">
+      <!-- Chronological Observation Feed -->
+      <div role="status" class="sr-only">
+        {#if classroom.isLoadingDailyLog}
+          Updating observations…
+        {:else if classroom.hasLoadedDailyLog && !classroom.dailyLogError}
+          {classroom.observations.length} {classroom.observations.length === 1 ? 'observation' : 'observations'}
+        {/if}
+      </div>
+      {#if classroom.dailyLogError}
+        <div role="alert" class="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-rose-50 p-4 text-sm text-rose-900">
+          <div>
+            <p class="font-semibold">Couldn’t load Daily Log</p>
+            <p class="break-words text-xs">{classroom.dailyLogError}</p>
+            {#if classroom.hasLoadedDailyLog}<p class="text-xs">Showing previous results.</p>{/if}
+          </div>
+          <button type="button" class="rounded-lg border border-rose-300 bg-white px-3 py-1.5 font-semibold"
+            onclick={() => void classroom.loadDailyLog()}>Retry</button>
+        </div>
+      {/if}
+      <div data-testid="daily-log-feed" aria-busy={classroom.isLoadingDailyLog} class="space-y-5 pb-6">
         {#if classroom.isLoadingDailyLog && !classroom.hasLoadedDailyLog}
-          <div class="py-10 text-center text-sm text-slate-400">Loading Daily Log…</div>
-        {:else if classroom.observations.length === 0}
+          <div class="py-10 text-center text-sm text-slate-600">Loading Daily Log…</div>
+        {:else if classroom.observations.length === 0 && !classroom.dailyLogError && !classroom.isLoadingDailyLog}
           <div
             data-testid="daily-log-empty"
             class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-200 bg-white/80 px-6 py-12 text-center"
@@ -213,7 +237,7 @@
                 <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">
                   {group.label}
                 </h2>
-                <span class="text-[11px] tabular-nums text-slate-400">
+                <span class="text-[11px] tabular-nums text-slate-600">
                   {group.observations.length}
                 </span>
               </div>

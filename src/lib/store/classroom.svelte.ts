@@ -120,6 +120,8 @@ export class ClassroomStore {
   observations = $state<Observation[]>([]);
   unsortedNotes = $state<UnsortedNote[]>([]);
   hasLoadedDailyLog = $state<boolean>(false);
+  dailyLogError = $state<string | null>(null);
+  pendingObservationFocus = $state<string | null>(null);
   isLoadingDailyLog = $state<boolean>(false);
 
   logSearchQuery = $state<string>('');
@@ -524,6 +526,14 @@ export class ClassroomStore {
   }
 
   private resetPerClassTransientState(): void {
+    this.dailyLogSeq++;
+    this.dailyLogError = null;
+    this.hasLoadedDailyLog = false;
+    this.isLoadingDailyLog = false;
+    this.inlineComposerPrefill = null;
+    this.coverageRadar = null;
+    this.observations = [];
+    this.unsortedNotes = [];
     this.inspectedStudentId = null;
     this.inspectedStudentDetail = null;
     this.peekedStudentId = null;
@@ -537,6 +547,7 @@ export class ClassroomStore {
     this.logQuotesOnly = false;
     this.logMilestonesOnly = false;
     this.logStarredOnly = false;
+    this.pendingObservationFocus = null;
     this.highlightedObservationId = null;
     this.selectedCycleKey = null;
     this.selectedReportId = null;
@@ -708,9 +719,8 @@ export class ClassroomStore {
 
     const generation = this.deps.getVaultGeneration();
     const seq = ++this.dailyLogSeq;
-    if (!this.hasLoadedDailyLog) {
-      this.isLoadingDailyLog = true;
-    }
+    this.dailyLogError = null;
+    this.isLoadingDailyLog = true;
 
     const classId = activeClass.id;
     const window = this.radarWindow;
@@ -763,7 +773,7 @@ export class ClassroomStore {
       if (generation !== this.deps.getVaultGeneration() || seq !== this.dailyLogSeq) {
         return;
       }
-      this.errorMessage = formatError(err);
+      this.dailyLogError = formatError(err);
     } finally {
       if (generation === this.deps.getVaultGeneration() && seq === this.dailyLogSeq) {
         this.isLoadingDailyLog = false;
@@ -825,6 +835,7 @@ export class ClassroomStore {
     this.logQuotesOnly = false;
     this.logMilestonesOnly = false;
     this.logStarredOnly = false;
+    this.pendingObservationFocus = null;
     this.highlightedObservationId = null;
     void this.loadDailyLog();
   }
@@ -942,6 +953,7 @@ export class ClassroomStore {
     this.logQuotesOnly = false;
     this.logMilestonesOnly = false;
     this.logStarredOnly = false;
+    this.pendingObservationFocus = observationId;
     this.highlightedObservationId = observationId;
     this.activeTab = 'dailyLog';
     await this.loadDailyLog();
@@ -1005,6 +1017,7 @@ export class ClassroomStore {
         observationId,
       });
       if (this.highlightedObservationId === observationId) {
+        this.pendingObservationFocus = null;
         this.highlightedObservationId = null;
       }
       return true;
@@ -1871,6 +1884,7 @@ export class ClassroomStore {
     this.coverageRadar = null;
     this.observations = [];
     this.unsortedNotes = [];
+    this.dailyLogError = null;
     this.hasLoadedDailyLog = false;
     this.isLoadingDailyLog = false;
     this.logSearchQuery = '';
@@ -1884,6 +1898,7 @@ export class ClassroomStore {
     this.peekedStudentDetail = null;
     this.isLoadingPeek = false;
     this.inlineComposerPrefill = null;
+    this.pendingObservationFocus = null;
     this.highlightedObservationId = null;
     this.pendingReportStudentId = null;
     this.reportCycles = [];
