@@ -5,9 +5,11 @@ import SwiftUI
 /// day-and-**Lesson** grouped **Asset** cards, wrapping 1-tap **Prep Step** pills, `Hide ready`
 /// filter, and `•••` actions for **Already Made**, **Lesson**, **Asset**, Quick Look, and Printing.
 public struct PrepTabView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable public var store: PrepStore
     public let environment: CubbyAppEnvironment
     public let showsNavigationTitle: Bool
+    @State private var isStripCollapsed = false
     @State private var pendingClearAlreadyMadeItem: MobilePrepChecklistItem?
 
     public init(
@@ -24,7 +26,6 @@ public struct PrepTabView: View {
         VStack(spacing: 0) {
             if let checklist = store.checklist {
                 pinnedHeader(checklist: checklist)
-                Divider()
                 contentScrollView(checklist: checklist)
             } else if store.isLoading {
                 ProgressView("Loading Prep Checklist…")
@@ -85,7 +86,7 @@ public struct PrepTabView: View {
         }
     }
 
-    // MARK: - Pinned Header (Week Switcher + Hide Ready, Day Strip)
+    // MARK: - Pinned Collapsible Day Readiness Strip (Matches TimetableTabView)
 
     private var headerBackground: some View {
         ZStack {
@@ -97,42 +98,69 @@ public struct PrepTabView: View {
     }
 
     private func pinnedHeader(checklist: PrepChecklistView) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                weekSwitcher
+        VStack(spacing: 0) {
+            dayReadinessStrip(checklist: checklist, compact: isStripCollapsed)
+                .padding(.horizontal, 16)
+                .padding(.top, isStripCollapsed ? 2 : 4)
+                .padding(.bottom, isStripCollapsed ? 8 : 10)
 
-                Spacer(minLength: 8)
+            Divider()
+        }
+        .background { headerBackground }
+    }
 
-                if showsNavigationTitle, !store.isViewingCurrentWeek {
-                    Button("This Week") {
-                        CubbyTheme.triggerSelectionHaptic()
-                        Task { await store.jumpToCurrentWeek() }
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(CubbyTheme.previewAccentEmphasis)
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 44)
-                    .background(CubbyTheme.previewAccent.opacity(0.14), in: Capsule())
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("cubby.prep.thisWeek")
+    @ViewBuilder
+    private func dayReadinessStrip(checklist: PrepChecklistView, compact: Bool) -> some View {
+        let filters = store.visibleDayFilters
+        if filters.count <= 7 {
+            HStack(spacing: compact ? 6 : 8) {
+                ForEach(filters, id: \.id) { filter in
+                    dayFilterChip(
+                        filter: filter,
+                        checklist: checklist,
+                        compact: compact,
+                        fillsWidth: true
+                    )
                 }
-
-                hideReadyToggleButton
             }
-
-            // Day Filter Strip
+        } else {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(store.visibleDayFilters, id: \.id) { filter in
-                        dayFilterChip(filter: filter, checklist: checklist)
+                HStack(spacing: compact ? 6 : 8) {
+                    ForEach(filters, id: \.id) { filter in
+                        dayFilterChip(
+                            filter: filter,
+                            checklist: checklist,
+                            compact: compact,
+                            fillsWidth: false
+                        )
                     }
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 10)
-        .background(headerBackground)
+    }
+
+    private var weekControlsRow: some View {
+        HStack(spacing: 8) {
+            weekSwitcher
+
+            Spacer(minLength: 8)
+
+            if showsNavigationTitle, !store.isViewingCurrentWeek {
+                Button("This Week") {
+                    CubbyTheme.triggerSelectionHaptic()
+                    Task { await store.jumpToCurrentWeek() }
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(CubbyTheme.previewAccentEmphasis)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 44)
+                .background(CubbyTheme.previewAccent.opacity(0.14), in: Capsule())
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("cubby.prep.thisWeek")
+            }
+
+            hideReadyToggleButton
+        }
     }
 
     private var hideReadyToggleButton: some View {
@@ -219,7 +247,12 @@ public struct PrepTabView: View {
         .background(CubbyTheme.secondaryGroupedBackground, in: Capsule())
     }
 
-    private func dayFilterChip(filter: PrepDayFilter, checklist: PrepChecklistView) -> some View {
+    private func dayFilterChip(
+        filter: PrepDayFilter,
+        checklist: PrepChecklistView,
+        compact: Bool,
+        fillsWidth: Bool
+    ) -> some View {
         let isSelected = store.selectedFilter == filter
         let state = store.readinessState(for: filter)
         let isToday: Bool = {
@@ -234,29 +267,38 @@ public struct PrepTabView: View {
             CubbyTheme.triggerSelectionHaptic()
             store.selectedFilter = filter
         } label: {
-            VStack(spacing: 3) {
-                Text(filter.shortLabel)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(isSelected ? CubbyTheme.onAccent : .primary)
-
-                if filter == .all {
-                    Text("\(checklist.readyAssets)/\(checklist.totalAssets)")
-                        .font(.caption2.weight(.medium))
-                        .monospacedDigit()
-                        .foregroundStyle(isSelected ? CubbyTheme.onAccent.opacity(0.88) : .secondary)
+            Group {
+                if compact {
+                    compactChipLabel(filter: filter, isSelected: isSelected)
+                        .frame(
+                            minWidth: fillsWidth ? nil : 44,
+                            maxWidth: fillsWidth ? .infinity : nil,
+                            minHeight: 34
+                        )
+                        .padding(.horizontal, fillsWidth ? 2 : 8)
                 } else {
-                    dayReadinessDot(state: state, isSelected: isSelected)
+                    expandedChipLabel(
+                        filter: filter,
+                        checklist: checklist,
+                        state: state,
+                        isSelected: isSelected
+                    )
+                    .frame(
+                        minWidth: fillsWidth ? nil : 48,
+                        maxWidth: fillsWidth ? .infinity : nil,
+                        minHeight: 58
+                    )
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, fillsWidth ? 2 : 8)
                 }
             }
-            .frame(minWidth: 48, minHeight: 44)
-            .padding(.horizontal, 8)
             .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: compact ? 10 : 12, style: .continuous)
                     .fill(isSelected ? chipAccent : CubbyTheme.secondaryGroupedBackground)
             )
             .overlay {
                 if !isSelected && isToday {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    RoundedRectangle(cornerRadius: compact ? 10 : 12, style: .continuous)
                         .strokeBorder(CubbyTheme.accent, lineWidth: 1.5)
                 }
             }
@@ -265,6 +307,71 @@ public struct PrepTabView: View {
         .accessibilityLabel(dayFilterAccessibilityLabel(filter: filter, state: state, checklist: checklist))
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .accessibilityIdentifier("cubby.prep.dayFilter.\(filter.id)")
+    }
+
+    @ViewBuilder
+    private func compactChipLabel(filter: PrepDayFilter, isSelected: Bool) -> some View {
+        switch filter {
+        case .all:
+            Text("All")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(isSelected ? CubbyTheme.onAccent : .primary)
+                .lineLimit(1)
+        case .weekday(let weekday):
+            HStack(spacing: 3) {
+                Text(CubbyISODate.shortWeekdayLetter(for: weekday))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(isSelected ? CubbyTheme.onAccent.opacity(0.88) : .secondary)
+                Text(CubbyISODate.shortDayNumber(from: store.isoDate(for: weekday)))
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(isSelected ? CubbyTheme.onAccent : .primary)
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+        case .unscheduledTray:
+            Image(systemName: "tray")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(isSelected ? CubbyTheme.onAccent : .primary)
+        }
+    }
+
+    @ViewBuilder
+    private func expandedChipLabel(
+        filter: PrepDayFilter,
+        checklist: PrepChecklistView,
+        state: PrepDayReadinessState,
+        isSelected: Bool
+    ) -> some View {
+        VStack(spacing: 4) {
+            Text(filter.shortLabel)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(isSelected ? CubbyTheme.onAccent : .secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+
+            switch filter {
+            case .all:
+                Text("\(checklist.readyAssets)/\(checklist.totalAssets)")
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(isSelected ? CubbyTheme.onAccent : .primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            case .weekday(let weekday):
+                Text(CubbyISODate.shortDayNumber(from: store.isoDate(for: weekday)))
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(isSelected ? CubbyTheme.onAccent : .primary)
+                    .lineLimit(1)
+            case .unscheduledTray:
+                Image(systemName: "tray")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(isSelected ? CubbyTheme.onAccent : .primary)
+            }
+
+            dayReadinessDot(state: state, isSelected: isSelected)
+        }
     }
 
     @ViewBuilder
@@ -299,12 +406,16 @@ public struct PrepTabView: View {
                     prepErrorBanner(message: errorMessage)
                 }
 
-                if checklist.totalAssets > 0 {
-                    Text(summaryText(for: checklist))
-                        .font(.footnote.weight(.medium))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 4)
+                VStack(alignment: .leading, spacing: 6) {
+                    weekControlsRow
+
+                    if checklist.totalAssets > 0 {
+                        Text(summaryText(for: checklist))
+                            .font(.footnote.weight(.medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 4)
+                    }
                 }
 
                 if checklist.items.isEmpty {
@@ -326,8 +437,9 @@ public struct PrepTabView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 14)
+            .padding(.vertical, 12)
         }
+        .modifier(PlanStripScrollCollapseModifier(isCollapsed: $isStripCollapsed, reduceMotion: reduceMotion))
         .refreshable {
             await store.refresh()
         }
@@ -468,7 +580,7 @@ public struct PrepTabView: View {
                 }
             }
             .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(CubbyTheme.secondaryGroupedBackground)
             )
         }

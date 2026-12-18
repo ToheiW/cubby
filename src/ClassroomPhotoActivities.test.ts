@@ -266,39 +266,65 @@ describe('Classroom Photo Activities, Semesters, Unassigned Filing & Pick for Pa
       expect(screen.getByTestId(`roster-photo-count-${leo.id}`)).toHaveTextContent('3');
     });
 
-    // ── Ephemeral "Pick for Parents" single-album selection ──
+    // ── Ephemeral "Pick for Parents" single-album selection (student-grouped rows) ──
     await user.click(screen.getByTestId('pick-for-parents-toggle'));
     expect(await screen.findByTestId('parent-picks-coverage-banner')).toHaveTextContent(
       'Album picks: 0 / 3 kids covered'
     );
+    expect(await screen.findByTestId('parent-pick-rows-view')).toBeInTheDocument();
 
-    // Checking the group photo (Maya + Leo) marks BOTH covered immediately, leaving Zoe highlighted as "Needs pick"
+    // Each tagged student gets their own horizontal row; group photo shows companion badge
+    const mayaRow = screen.getByTestId(`parent-student-row-${maya.id}`);
+    const leoRow = screen.getByTestId(`parent-student-row-${leo.id}`);
+    const zoeRow = screen.getByTestId(`parent-student-row-${zoe.id}`);
+    expect(
+      within(mayaRow).getByTestId(`parent-row-companion-badge-${maya.id}-${groupPhoto.id}`)
+    ).toHaveTextContent('with Leo');
+    expect(
+      within(leoRow).getByTestId(`parent-row-companion-badge-${leo.id}-${groupPhoto.id}`)
+    ).toHaveTextContent('with Maya');
+
+    // Checking the group photo (Maya + Leo) in Maya's row marks BOTH rows & roster covered immediately
     await user.click(
-      within(screen.getByTestId(`activity-photo-card-${groupPhoto.id}`)).getByRole('button', {
-        name: /IMG_001\.jpg/i,
+      within(
+        within(mayaRow).getByTestId(`parent-row-photo-tile-${maya.id}-${groupPhoto.id}`)
+      ).getByRole('button', {
+        name: /Maya: IMG_001\.jpg/i,
       })
     );
     expect(screen.getByTestId('parent-picks-coverage-banner')).toHaveTextContent(
       'Album picks: 2 / 3 kids covered'
     );
+    expect(screen.getByTestId(`parent-row-covered-badge-${maya.id}`)).toHaveTextContent('1 picked');
+    expect(screen.getByTestId(`parent-row-covered-badge-${leo.id}`)).toHaveTextContent('1 picked');
+    expect(screen.getByTestId(`parent-row-need-badge-${zoe.id}`)).toHaveTextContent('Need');
     expect(screen.getByTestId(`roster-covered-badge-${maya.id}`)).toBeInTheDocument();
     expect(screen.getByTestId(`roster-covered-badge-${leo.id}`)).toBeInTheDocument();
     expect(screen.getByTestId(`roster-uncovered-badge-${zoe.id}`)).toBeInTheDocument();
 
-    // Clicking Zoe on the roster jumps straight to Zoe's photos
-    await user.click(screen.getByTestId(`roster-filter-student-${zoe.id}`));
-    expect(await screen.findByTestId('active-student-photo-filter-bar')).toHaveTextContent('Zoe');
-    expect(within(screen.getByTestId('activity-photo-grid')).getAllByRole('img')).toHaveLength(1);
+    // Toggling "Need only" hides covered rows (Maya, Leo) and leaves only Zoe's row
+    await user.click(screen.getByTestId('parent-need-only-toggle'));
+    expect(screen.queryByTestId(`parent-student-row-${maya.id}`)).toBeNull();
+    expect(screen.queryByTestId(`parent-student-row-${leo.id}`)).toBeNull();
+    expect(screen.getByTestId(`parent-student-row-${zoe.id}`)).toBeInTheDocument();
 
-    // Check Zoe's photo -> 3 / 3 kids covered!
+    // Check Zoe's photo -> 3 / 3 kids covered and "All Tagged Students Covered" card appears!
     await user.click(
-      within(screen.getByTestId(`activity-photo-card-${zoePhoto.id}`)).getByRole('button', {
-        name: /IMG_001\.jpg/i,
+      within(
+        within(zoeRow).getByTestId(`parent-row-photo-tile-${zoe.id}-${zoePhoto.id}`)
+      ).getByRole('button', {
+        name: /Zoe: IMG_001\.jpg/i,
       })
     );
     expect(screen.getByTestId('parent-picks-coverage-banner')).toHaveTextContent(
       'Album picks: 3 / 3 kids covered'
     );
+    expect(await screen.findByTestId('parent-all-covered-card')).toBeInTheDocument();
+
+    // Clicking "Show All Student Rows" restores all rows
+    await user.click(screen.getByTestId('parent-show-all-rows-button'));
+    expect(screen.getByTestId(`parent-student-row-${maya.id}`)).toBeInTheDocument();
+    expect(screen.getByTestId(`parent-student-row-${zoe.id}`)).toBeInTheDocument();
 
     // Export Selected to Folder (copy_into with -2 collision suffix) + Reveal in Finder
     const exportDir = path.join(ctx.paths.exportsDir, 'ParentAlbumOut');
@@ -321,9 +347,9 @@ describe('Classroom Photo Activities, Semesters, Unassigned Filing & Pick for Pa
       expect(batches[0]).toEqual([groupPhoto.id, zoePhoto.id]);
     });
 
-    // Exit Pick for Parents and clear filter
+    // Exit Pick for Parents -> returns to normal grid
     await user.click(screen.getByTestId('pick-for-parents-toggle'));
-    await user.click(screen.getByRole('button', { name: /show all/i }));
+    expect(await screen.findByTestId('activity-photo-grid')).toBeInTheDocument();
 
     // Non-destructive Activity Delete -> moves all 3 photos to Unassigned without trashing photo files!
     await user.click(screen.getByTestId('delete-activity-button'));
@@ -607,5 +633,97 @@ describe('Classroom Photo Activities, Semesters, Unassigned Filing & Pick for Pa
     expect(moveRes).toHaveLength(1);
     expect(moveRes[0].skippedAsDuplicate).toBe(true);
     expect(moveRes[0].photo.activityId).toBeNull();
+  });
+
+  it('surfaces untagged photos at the top of the Activity grid and Pick for Parents view with banner, filter, and review launcher', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { vaultName: 'PhotoUntaggedTopVault' });
+
+    const cls = await ctx.bridge.mutate({
+      op: 'createClass',
+      input: { name: 'K2 Bears', academicYear: '2026-27', coverageRadarTarget: 3 },
+    });
+    const maya = await ctx.bridge.mutate({
+      op: 'createStudent',
+      input: { classId: cls.id, fullName: 'Maya Lin', shortName: 'Maya', avatarColor: 'emerald' },
+    });
+    const sem = await ctx.bridge.mutate({
+      op: 'createSemester',
+      input: { name: '2026–27 Fall', startDate: '2026-09-01', endDate: '2027-01-31' },
+    });
+    const act = await ctx.bridge.mutate({
+      op: 'createPhotoActivity',
+      input: {
+        classId: cls.id,
+        semesterId: sem.id,
+        name: 'Garden Walk',
+        activityDate: '2026-10-12',
+        category: 'ib',
+      },
+    });
+
+    const taggedFile = await ctx.createFixtureFile('untagged-top/tagged.jpg', {
+      content: 'tagged-photo-bytes',
+    });
+    const untaggedFile = await ctx.createFixtureFile('untagged-top/missed.jpg', {
+      content: 'missed-photo-bytes',
+    });
+    const imported = await ctx.bridge.mutate({
+      op: 'importClassroomPhotos',
+      sourcePaths: [taggedFile, untaggedFile],
+      activityId: act.id,
+    });
+    const taggedPhoto = imported.imported.find((p) => p.originalFilename === 'tagged.jpg')!;
+    const untaggedPhoto = imported.imported.find((p) => p.originalFilename === 'missed.jpg')!;
+
+    await ctx.bridge.mutate({
+      op: 'upsertPhotoTag',
+      input: {
+        photoId: taggedPhoto.id,
+        studentId: maya.id,
+        source: 'manual',
+      },
+    });
+
+    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+    await user.click(within(nav).getByRole('button', { name: /classroom/i }));
+    const header = await screen.findByTestId('classroom-header');
+    await user.click(await within(header).findByRole('tab', { name: /photo activities/i }));
+    await user.click(await screen.findByTestId(`photo-activity-card-${act.id}`));
+    await screen.findByTestId('photo-activity-workspace');
+
+    // Untagged banner is shown at the top and untagged photo is sorted first in the grid
+    const banner = await screen.findByTestId('untagged-photos-banner');
+    expect(banner).toHaveTextContent(/Tag 1 untagged photo/i);
+    expect(screen.getByTestId(`photo-untagged-badge-${untaggedPhoto.id}`)).toHaveTextContent(
+      'Untagged'
+    );
+    expect(screen.queryByTestId(`photo-untagged-badge-${taggedPhoto.id}`)).toBeNull();
+
+    const grid = screen.getByTestId('activity-photo-grid');
+    const cardTestIds = Array.from(grid.children).map((el) => el.getAttribute('data-testid'));
+    expect(cardTestIds).toEqual([
+      `activity-photo-card-${untaggedPhoto.id}`,
+      `activity-photo-card-${taggedPhoto.id}`,
+    ]);
+
+    // "Untagged only" filters down to just the untagged photo
+    await user.click(screen.getByTestId('untagged-only-filter-toggle'));
+    expect(within(screen.getByTestId('activity-photo-grid')).getAllByRole('img')).toHaveLength(1);
+    expect(screen.getByTestId(`activity-photo-card-${untaggedPhoto.id}`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`activity-photo-card-${taggedPhoto.id}`)).toBeNull();
+
+    // "Review" opens the lightbox directly on the untagged photo
+    await user.click(screen.getByTestId('review-untagged-photos-button'));
+    const lightbox = await screen.findByTestId('classroom-photo-lightbox');
+    expect(lightbox).toHaveTextContent('missed.jpg');
+    await user.keyboard('{Escape}');
+
+    // In Pick for Parents mode, the Untagged Photos row appears at the top above student rows
+    await user.click(screen.getByTestId('pick-for-parents-toggle'));
+    const rowsView = await screen.findByTestId('parent-pick-rows-view');
+    const rowTestIds = Array.from(rowsView.children).map((el) => el.getAttribute('data-testid'));
+    expect(rowTestIds[0]).toBe('parent-untagged-photos-row');
+    expect(rowTestIds[1]).toBe(`parent-student-row-${maya.id}`);
   });
 });

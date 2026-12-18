@@ -33,6 +33,8 @@ pub struct ExportSemesterPhotoReportsInput {
     pub semester_id: String,
     pub scope: PhotoReportExportScope,
     pub destination_dir: String,
+    // Desktop sends an empty list first. None preserves legacy and archive exports.
+    pub approved_replacements: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -54,6 +56,8 @@ pub struct StudentPhotoReportExportSummary {
 pub struct ExportSemesterPhotoReportsResult {
     pub destination_dir: String,
     pub scope: PhotoReportExportScope,
+    // If nonempty the export was paused before copying any files.
+    pub conflicts: Vec<String>,
     pub exported_student_count: usize,
     pub total_copied_count: usize,
     pub total_missing_count: usize,
@@ -279,6 +283,8 @@ impl Vault {
         fs::create_dir_all(dest_path)?;
         let canon_dest = fs::canonicalize(dest_path)?;
 
+        let mut copies = Vec::new();
+        let mut conflicts = Vec::new();
         let mut student_summaries = Vec::with_capacity(selected_reports.len());
         let mut total_copied_count = 0usize;
         let mut total_missing_count = 0usize;
@@ -295,7 +301,9 @@ impl Vault {
             };
             let folder_name = safe_name(raw_student_name, "Student");
             let student_dir = canon_dest.join(&folder_name);
-            fs::create_dir_all(&student_dir)?;
+            if student_dir.is_symlink() {
+                return Err(VaultError::Validation(format!("Choose a different export folder. {folder_name} is a symbolic link.")));
+            }
 
             let mut copied_count = 0usize;
             let mut missing_filenames = Vec::new();
@@ -327,7 +335,14 @@ impl Vault {
                         None => format!("{folder_name} {activity_safe} {order_num}"),
                     };
                     let target_path = student_dir.join(&filename);
-                    fs::copy(&source_path, &target_path)?;
+                    if target_path.is_symlink() || (target_path.exists() && !target_path.is_file()) {
+                        return Err(VaultError::Validation(format!("Choose a different export folder. Cannot replace {filename}.")));
+                    }
+                    let exists = target_path.try_exists()?;
+                    if exists {
+                        conflicts.push(target_path.to_string_lossy().into_owned());
+                    }
+                    copies.push((source_path, target_path.clone(), exists));
                     if first_copied_path.is_none() {
                         first_copied_path = Some(target_path.to_string_lossy().into_owned());
                     }
@@ -348,6 +363,36 @@ impl Vault {
             });
         }
 
+        // Recompute on confirmation so a new conflict cannot inherit a previous approval.
+        conflicts.sort();
+        conflicts.dedup();
+        if !conflicts.is_empty()
+            && input.approved_replacements.as_ref().is_some_and(|paths| paths != &conflicts)
+        {
+            return Ok(ExportSemesterPhotoReportsResult {
+                destination_dir: canon_dest.to_string_lossy().into_owned(),
+                scope: input.scope,
+                conflicts,
+                exported_student_count: 0,
+                total_copied_count: 0,
+                total_missing_count: 0,
+                student_summaries: Vec::new(),
+                first_copied_path: None,
+            });
+        }
+        for summary in &student_summaries {
+            fs::create_dir_all(&summary.folder_path)?;
+        }
+        for (source, target, exists) in copies {
+            if input.approved_replacements.is_some() && !exists {
+                let mut original = fs::File::open(source)?;
+                let mut output = fs::File::create_new(&target)?;
+                std::io::copy(&mut original, &mut output)?;
+            } else {
+                fs::copy(source, target)?;
+            }
+        }
+
         // Warnings-first sorting while preserving alphabetical student order within each group.
         student_summaries.sort_by(|a, b| {
             let a_clean = a.warnings.is_empty() && a.missing_filenames.is_empty();
@@ -360,6 +405,7 @@ impl Vault {
         Ok(ExportSemesterPhotoReportsResult {
             destination_dir: canon_dest.to_string_lossy().into_owned(),
             scope: input.scope,
+            conflicts: Vec::new(),
             exported_student_count: student_summaries.len(),
             total_copied_count,
             total_missing_count,
@@ -621,13 +667,21 @@ mod tests {
         .expect("stale file");
 
         // 1. Scope = Done -> only Amy
+        let mut request = ExportSemesterPhotoReportsInput {
+            class_id: class.id.clone(),
+            semester_id: sem.id.clone(),
+            scope: PhotoReportExportScope::Done,
+            approved_replacements: Some(Vec::new()),
+            destination_dir: dest_dir.to_string_lossy().into_owned(),
+        };
+        let paused = vault.export_semester_photo_reports(request.clone()).unwrap();
+        assert_eq!(paused.conflicts.len(), 1);
+        assert_eq!(paused.total_copied_count, 0);
+        assert_eq!(fs::read(&paused.conflicts[0]).unwrap(), b"stale-version");
+        assert_eq!(fs::read_dir(&amy_dir).unwrap().count(), 2);
+        request.approved_replacements = Some(paused.conflicts);
         let done_res = vault
-            .export_semester_photo_reports(ExportSemesterPhotoReportsInput {
-                class_id: class.id.clone(),
-                semester_id: sem.id.clone(),
-                scope: PhotoReportExportScope::Done,
-                destination_dir: dest_dir.to_string_lossy().into_owned(),
-            })
+            .export_semester_photo_reports(request)
             .expect("export done");
         assert_eq!(done_res.exported_student_count, 1);
         assert_eq!(done_res.total_copied_count, 4);
@@ -657,6 +711,7 @@ mod tests {
                 class_id: class.id.clone(),
                 semester_id: sem.id.clone(),
                 scope: PhotoReportExportScope::Ready,
+                approved_replacements: None,
                 destination_dir: dest_dir.to_string_lossy().into_owned(),
             })
             .expect("export ready");
@@ -689,6 +744,7 @@ mod tests {
                 class_id: class.id.clone(),
                 semester_id: sem.id.clone(),
                 scope: PhotoReportExportScope::All,
+                approved_replacements: None,
                 destination_dir: dest_dir.to_string_lossy().into_owned(),
             })
             .expect("export all");
@@ -829,6 +885,7 @@ mod tests {
                 class_id: class.id.clone(),
                 semester_id: sem.id.clone(),
                 scope: PhotoReportExportScope::All,
+                approved_replacements: None,
                 destination_dir: dest_dir.to_string_lossy().into_owned(),
             })
             .expect("copy_reports must succeed with warning for pruned photo");

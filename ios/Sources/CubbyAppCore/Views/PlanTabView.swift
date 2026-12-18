@@ -115,11 +115,50 @@ public struct PlanTabView: View {
     private var leadingTitleView: some View {
         switch environment.selectedPlanSegment {
         case .prep:
-            Text("Prep")
-                .font(.title2.weight(.bold))
-                .foregroundStyle(.primary)
-                .fixedSize()
-                .accessibilityAddTraits(.isHeader)
+            if prepStore.checklist != nil {
+                if prepStore.isViewingCurrentWeek {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("Prep")
+                            .font(.title2.weight(.bold))
+                            .foregroundStyle(.primary)
+                        Text(prepStore.weekRangeLabel)
+                            .font(.subheadline.weight(.medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .fixedSize()
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Prep, \(prepStore.weekRangeLabel)")
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("cubby.prep.navWeekTitle")
+                } else {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(CubbyTheme.previewAccent)
+                            .frame(width: 7, height: 7)
+                            .accessibilityHidden(true)
+                        Text(prepStore.weekRangeLabel)
+                            .font(.title3.weight(.bold))
+                            .monospacedDigit()
+                            .foregroundStyle(CubbyTheme.previewAccentEmphasis)
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .fixedSize()
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Previewing Prep week, \(prepStore.weekRangeLabel)")
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("cubby.prep.navWeekTitle")
+                }
+            } else {
+                Text("Prep")
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(.primary)
+                    .fixedSize()
+                    .accessibilityAddTraits(.isHeader)
+            }
         case .timetable:
             if let today = timetableStore.todayView {
                 if timetableStore.isViewingToday {
@@ -293,6 +332,39 @@ struct OptionalNavigationTitleModifier: ViewModifier {
     func body(content: Content) -> some View {
         if let title {
             content.navigationTitle(title)
+        } else {
+            content
+        }
+    }
+}
+
+/// Shared scroll-collapse modifier used by both **Timetable** and **Prep** pinned readiness strips
+/// so switching segments inside **Plan** keeps identical header geometry and collapse behavior.
+struct PlanStripScrollCollapseModifier: ViewModifier {
+    @Binding var isCollapsed: Bool
+    let reduceMotion: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, macOS 15.0, *) {
+            content.onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentOffset.y + geometry.contentInsets.top
+            } action: { _, offsetY in
+                let nextCollapsed: Bool
+                if isCollapsed {
+                    nextCollapsed = offsetY > 16
+                } else {
+                    nextCollapsed = offsetY > 44
+                }
+                guard nextCollapsed != isCollapsed else { return }
+                if reduceMotion {
+                    isCollapsed = nextCollapsed
+                } else {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        isCollapsed = nextCollapsed
+                    }
+                }
+            }
         } else {
             content
         }

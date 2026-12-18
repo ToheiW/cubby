@@ -1,10 +1,10 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import {
     AlertCircle,
     Archive,
     ArrowLeft,
     ArrowUpCircle,
-    Check,
     CheckCircle2,
     Copy,
     FolderOpen,
@@ -28,6 +28,7 @@
   import CachedPhotoImage from './CachedPhotoImage.svelte';
   import ClassroomPhotoLightbox from './ClassroomPhotoLightbox.svelte';
   import FileDropOverlay from './FileDropOverlay.svelte';
+  import ParentPickRowsView from './ParentPickRowsView.svelte';
   import PhotoActivityFormModal from './PhotoActivityFormModal.svelte';
   import ReviewSuggestionsBar from './ReviewSuggestionsBar.svelte';
   import StudentAvatar from './StudentAvatar.svelte';
@@ -82,12 +83,20 @@
   }
 
   function handlePhotoCardClick(photoId: string) {
-    const photo = detail?.photos.find((p) => p.id === photoId);
-    if (photosStore.parentPickMode && photo?.fileState === 'available') {
-      photosStore.toggleParentPhotoPick(photoId);
-    } else {
-      photosStore.openLightbox(photoId);
+    photosStore.openLightbox(photoId);
+  }
+
+  async function handleRosterStudentClick(studentId: string) {
+    if (photosStore.parentPickMode) {
+      if (photosStore.parentUncoveredOnly && photosStore.parentCoveredStudentIds.has(studentId)) {
+        photosStore.setParentUncoveredOnly(false);
+        await tick();
+      }
+      const rowEl = document.getElementById(`parent-row-${studentId}`);
+      rowEl?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+      return;
     }
+    photosStore.toggleFilteredStudent(studentId);
   }
 </script>
 
@@ -244,7 +253,8 @@
         <ul class="flex-1 divide-y divide-slate-100 overflow-y-auto">
           {#each photosStore.visibleRoster as entry (entry.studentId)}
             {@const student = classroom.studentById.get(entry.studentId)}
-            {@const isFiltered = photosStore.filteredStudentId === entry.studentId}
+            {@const isFiltered =
+              !photosStore.parentPickMode && photosStore.filteredStudentId === entry.studentId}
             {@const isMissing = entry.photoCount === 0}
             {@const isParentCovered = photosStore.parentCoveredStudentIds.has(entry.studentId)}
             {@const isUncoveredPhotographed =
@@ -266,7 +276,7 @@
                 <button
                   type="button"
                   data-testid="roster-filter-student-{student.id}"
-                  onclick={() => photosStore.toggleFilteredStudent(student.id)}
+                  onclick={() => void handleRosterStudentClick(student.id)}
                   class="flex min-w-0 flex-1 items-center gap-2 text-left"
                 >
                   <StudentAvatar {student} size="sm" />
@@ -392,13 +402,28 @@
             data-testid="parent-picks-action-bar"
             class="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50/90 px-5 py-2.5"
           >
-            <div class="flex items-center gap-2 text-xs">
+            <div class="flex flex-wrap items-center gap-2 text-xs">
               <span class="font-semibold text-emerald-950 tabular-nums">
                 {photosStore.parentSelectedPhotoIds.length} photo{photosStore.parentSelectedPhotoIds
                   .length === 1
                   ? ''
                   : 's'} selected
               </span>
+              {#if photosStore.parentTotalPhotographedKids > 0}
+                <button
+                  type="button"
+                  data-testid="parent-need-only-toggle"
+                  aria-pressed={photosStore.parentUncoveredOnly}
+                  onclick={() => photosStore.toggleParentUncoveredOnly()}
+                  class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition {photosStore.parentUncoveredOnly
+                    ? 'border-amber-500 bg-amber-500 text-white hover:bg-amber-600'
+                    : 'border-emerald-300 bg-white text-emerald-900 hover:bg-emerald-100/70'}"
+                >
+                  {photosStore.parentUncoveredOnly
+                    ? `Need only (${photosStore.uncoveredPhotographedStudentIds.size})`
+                    : 'Need only'}
+                </button>
+              {/if}
               {#if photosStore.lastParentExportResult}
                 <button
                   type="button"
@@ -529,7 +554,7 @@
         <ReviewSuggestionsBar />
 
         <!-- Active student filter pill -->
-        {#if filteredStudent}
+        {#if filteredStudent && !photosStore.parentPickMode}
           <div
             data-testid="active-student-photo-filter-bar"
             class="flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-5 py-2 text-xs"
@@ -546,6 +571,56 @@
               <X class="h-3 w-3" />
               <span>Show all</span>
             </button>
+          </div>
+        {:else if !photosStore.parentPickMode && photosStore.untaggedPhotoCount > 0}
+          <div
+            data-testid="untagged-photos-banner"
+            class="flex flex-wrap items-center justify-between gap-3 border-b border-amber-200 bg-amber-50/90 px-5 py-2.5 text-xs"
+          >
+            <div class="flex min-w-0 items-center gap-2.5">
+              <span
+                class="inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full bg-amber-500 px-2 text-[11px] font-bold text-white tabular-nums"
+              >
+                {photosStore.untaggedPhotoCount}
+              </span>
+              <div class="min-w-0">
+                <div class="font-semibold text-amber-950">
+                  Tag {photosStore.untaggedPhotoCount} untagged photo{photosStore.untaggedPhotoCount === 1
+                    ? ''
+                    : 's'}
+                </div>
+                <p class="truncate text-[11px] text-amber-900/80">
+                  {#if missingStudentCount > 0}
+                    {missingStudentCount} student{missingStudentCount === 1 ? '' : 's'} still missing ·
+                    Shown first so nothing is missed
+                  {:else}
+                    Shown first so no untagged photos are missed
+                  {/if}
+                </p>
+              </div>
+            </div>
+
+            <div class="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                data-testid="untagged-only-filter-toggle"
+                aria-pressed={photosStore.untaggedOnlyFilter}
+                onclick={() => photosStore.toggleUntaggedOnlyFilter()}
+                class="inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold transition {photosStore.untaggedOnlyFilter
+                  ? 'border-amber-600 bg-amber-600 text-white hover:bg-amber-700'
+                  : 'border-amber-300 bg-white text-amber-950 hover:bg-amber-100/70'}"
+              >
+                <span>{photosStore.untaggedOnlyFilter ? 'Showing untagged' : 'Untagged only'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="review-untagged-photos-button"
+                onclick={() => photosStore.openFirstUntaggedPhoto()}
+                class="inline-flex h-7 items-center gap-1 rounded-lg bg-amber-600 px-2.5 text-[11px] font-semibold text-white transition hover:bg-amber-700"
+              >
+                <span>Review</span>
+              </button>
+            </div>
           </div>
         {/if}
 
@@ -575,17 +650,26 @@
                 <span>Import Photos</span>
               </button>
             </div>
+          {:else if photosStore.parentPickMode}
+            <ParentPickRowsView />
           {:else if photosStore.visibleActivityPhotos.length === 0}
             <div
               class="mx-auto mt-10 max-w-md rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center"
             >
-              <h3 class="text-sm font-semibold text-slate-900">
-                No tagged photos for {filteredStudent?.shortName ?? 'this Student'} yet
-              </h3>
-              <p class="mt-1 text-xs text-slate-500">
-                Open any photo to tag {filteredStudent?.shortName ?? 'Students'}, or show all
-                activity photos.
-              </p>
+              {#if photosStore.untaggedOnlyFilter}
+                <h3 class="text-sm font-semibold text-slate-900">All photos are tagged</h3>
+                <p class="mt-1 text-xs text-slate-500">
+                  Every photo in this Activity has at least one Student tagged.
+                </p>
+              {:else}
+                <h3 class="text-sm font-semibold text-slate-900">
+                  No tagged photos for {filteredStudent?.shortName ?? 'this Student'} yet
+                </h3>
+                <p class="mt-1 text-xs text-slate-500">
+                  Open any photo to tag {filteredStudent?.shortName ?? 'Students'}, or show all
+                  activity photos.
+                </p>
+              {/if}
               <button
                 type="button"
                 onclick={() => photosStore.clearFilteredStudent()}
@@ -604,9 +688,9 @@
                 {@const isAvailable = isAvailablePhotoState(photo.fileState)}
                 {@const imgUrl = isAvailable ? photosStore.resolveMediaUrl(photo.relativePath) : ''}
                 {@const tags = photosStore.tagsByPhotoId.get(photo.id) ?? []}
+                {@const isUntagged = tags.length === 0}
                 {@const suggestions = isAvailable ? (photosStore.suggestionsByPhotoId.get(photo.id) ?? []) : []}
                 {@const unreadableReason = isAvailable ? photosStore.unreadableByPhotoId.get(photo.id) : undefined}
-                {@const isPicked = photosStore.parentSelectedPhotoIdSet.has(photo.id)}
                 {@const reportSelectedSet = photosStore.reportSelectionsByPhotoId.get(photo.id)}
                 {@const starTargetStudentId =
                   detail.activity.category !== null
@@ -621,9 +705,9 @@
                 {@const isStarredAny = (reportSelectedSet?.size ?? 0) > 0}
                 <div
                   data-testid="activity-photo-card-{photo.id}"
-                  data-picked={isPicked ? 'true' : 'false'}
-                  class="group relative flex flex-col overflow-hidden rounded-xl border bg-white shadow-2xs transition {isPicked
-                    ? 'border-emerald-500 ring-2 ring-emerald-500/35'
+                  data-untagged={isUntagged ? 'true' : 'false'}
+                  class="group relative flex flex-col overflow-hidden rounded-xl border bg-white shadow-2xs transition {isUntagged
+                    ? 'border-amber-300/90 ring-1 ring-amber-200/70 hover:border-amber-400'
                     : 'border-slate-200 hover:border-slate-300'}"
                 >
                   <button
@@ -657,16 +741,13 @@
                       </div>
                     {/if}
 
-                    {#if photosStore.parentPickMode && isAvailable}
+                    {#if isUntagged}
                       <span
-                        data-testid="parent-pick-checkbox-{photo.id}"
-                        class="absolute top-2 left-2 flex h-5 w-5 items-center justify-center rounded-md border text-white shadow-xs transition {isPicked
-                          ? 'border-emerald-600 bg-emerald-600'
-                          : 'border-white/90 bg-slate-900/45 group-hover:bg-slate-900/65'}"
+                        data-testid="photo-untagged-badge-{photo.id}"
+                        class="absolute bottom-2 left-2 inline-flex items-center gap-1.5 rounded-full bg-slate-900/75 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-[2px]"
                       >
-                        {#if isPicked}
-                          <Check class="h-3.5 w-3.5" aria-hidden="true" />
-                        {/if}
+                        <span class="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true"></span>
+                        <span>Untagged</span>
                       </span>
                     {/if}
                     {#if isStarredAny && !starTargetStudent}
@@ -715,15 +796,6 @@
                       <span class="truncate text-[11px] font-medium text-slate-700">
                         {photo.originalFilename}
                       </span>
-                      {#if photosStore.parentPickMode}
-                        <button
-                          type="button"
-                          onclick={() => photosStore.openLightbox(photo.id)}
-                          class="shrink-0 text-[10px] font-semibold text-slate-500 hover:text-slate-900"
-                        >
-                          Inspect
-                        </button>
-                      {/if}
                     </div>
 
                     {#if unreadableReason}

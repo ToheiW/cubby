@@ -439,6 +439,7 @@ impl Vault {
                             class_id,
                             semester_id: semester_id.to_string(),
                             scope: PhotoReportExportScope::All,
+                            approved_replacements: None,
                             destination_dir: target_dir.to_string_lossy().into_owned(),
                         },
                     )?;

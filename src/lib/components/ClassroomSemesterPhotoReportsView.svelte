@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { statusBadgeClasses, statusBadgeLabel } from '$lib/utils/semesterPhotoDisplay';
+  import { tick } from 'svelte';
   import {
     CalendarRange,
     ChevronDown,
@@ -11,7 +13,6 @@
   import { hasBlockingModalOpen } from '$lib/commands/shortcuts';
   import { useClassroomStore } from '$lib/context/appContext';
   import type {
-    PhotoReportStatus,
     SemesterPhotoReportStatusFilter,
     SemesterPhotoReportStudentEntry,
   } from '$lib/types';
@@ -46,13 +47,12 @@
     count: (o: NonNullable<typeof overview>) => number;
   }[] = [
     { id: 'all', label: 'All', count: (o) => o.totalStudents },
-    { id: 'notReady', label: 'Not Ready', count: (o) => o.notReadyCount },
-    { id: 'ready', label: 'Ready', count: (o) => o.readyCount },
-    { id: 'notDone', label: 'Not Done', count: (o) => o.totalStudents - o.doneCount },
-    { id: 'readyNotDone', label: 'Ready, not Done', count: (o) => o.readyNotDoneCount },
-    { id: 'withOnePhoto', label: 'With one photo', count: (o) => o.withOnePhotoCount },
+    { id: 'notReady', label: 'Needs changes', count: (o) => o.notReadyCount },
+    { id: 'readyNotDone', label: 'Ready for sign-off', count: (o) => o.readyNotDoneCount },
     { id: 'done', label: 'Done', count: (o) => o.doneCount },
   ];
+
+  const primary = $derived(STATUS_FILTER_PILLS.some((pill) => pill.id === reports.statusFilter));
 
   async function handleFirstRunSemesterCreate(event: SubmitEvent) {
     event.preventDefault();
@@ -104,26 +104,13 @@
     }
   }
 
-  function statusBadgeLabel(status: PhotoReportStatus): string {
-    switch (status) {
-      case 'done':
-        return 'Done ✓';
-      case 'ready':
-        return 'Ready';
-      case 'notReady':
-        return 'Not Ready';
-    }
-  }
+  const categories = ['english', 'ib', 'art'] as const;
 
-  function statusBadgeClasses(status: PhotoReportStatus): string {
-    switch (status) {
-      case 'done':
-        return 'bg-emerald-100 text-emerald-800';
-      case 'ready':
-        return 'bg-sky-100 text-sky-800';
-      case 'notReady':
-        return 'bg-amber-100 text-amber-800';
-    }
+  async function returnToOverview() {
+    const id = reports.selectedStudentId;
+    reports.closeStudentPicker();
+    await tick();
+    (document.getElementById('report-row-' + id) ?? searchInputEl)?.focus();
   }
 
   function categoryActivityName(
@@ -162,7 +149,7 @@
     </div>
   {:else if reports.semesters.length === 0}
     <!-- Zero-Semester first-run setup card -->
-    <div class="flex flex-1 items-center justify-center px-6 py-10">
+    <div class="flex min-h-0 flex-1 items-center-safe justify-center overflow-y-auto px-6 py-6">
       <div
         data-testid="semester-first-run-card"
         class="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xs"
@@ -237,8 +224,10 @@
       </div>
     </div>
   {:else if !reports.activeSemester}
-    <div class="flex flex-1 items-center justify-center px-6 py-10">
-      <div class="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xs">
+    <div class="flex min-h-0 flex-1 items-center-safe justify-center overflow-y-auto px-6 py-6">
+      <div
+        class="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xs"
+      >
         <h2 class="text-sm font-semibold text-slate-900">All Semesters are archived</h2>
         <p class="mt-1 text-xs text-slate-500">
           Restore a Semester or create a new one in Manage Class → Semesters.
@@ -253,7 +242,7 @@
       </div>
     </div>
   {:else if reports.selectedStudentId}
-    <SemesterPhotoReportPickerView />
+    <SemesterPhotoReportPickerView {returnToOverview} />
   {:else if overview}
     <div class="flex-1 overflow-y-auto px-5 py-4">
       <div class="mx-auto flex w-full max-w-5xl flex-col gap-4">
@@ -327,55 +316,48 @@
           </div>
         {/if}
 
-        <!-- Stats Bar + Optional >1 Semester Switcher + Export Reports -->
-        <div
-          data-testid="semester-photo-reports-stats"
-          class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-2xs"
-        >
-          <div class="flex flex-wrap items-center gap-4 text-xs">
-            <div>
-              <span class="text-slate-500">Students</span>
-              <span class="ml-1.5 font-bold tabular-nums text-slate-900">
-                {overview.totalStudents}
-              </span>
-            </div>
-            <div>
-              <span class="text-slate-500">Done</span>
-              <span class="ml-1.5 font-bold tabular-nums text-emerald-700">
-                {overview.doneCount}
-              </span>
-            </div>
-            <div>
-              <span class="text-slate-500">Ready</span>
-              <span class="ml-1.5 font-bold tabular-nums text-sky-700">
-                {overview.readyCount}
-              </span>
-            </div>
-            <div>
-              <span class="text-slate-500">Not Ready</span>
-              <span class="ml-1.5 font-bold tabular-nums text-amber-700">
-                {overview.notReadyCount}
-              </span>
-            </div>
-
-            {#if reports.hasMultipleSemesters}
-              <select
-                aria-label="Active Semester"
-                data-testid="semester-switcher"
-                value={reports.activeSemester.id}
-                onchange={handleSemesterSelectChange}
-                class="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
-              >
-                {#each reports.semesters as sem (sem.id)}
-                  <option value={sem.id}>
-                    {sem.archived ? `${sem.name} (Archived)` : sem.name}
-                  </option>
-                {/each}
-                <option value="__manage_semesters__">Manage Semesters…</option>
-              </select>
-            {/if}
+        <div class="flex flex-wrap items-center gap-3">
+          {#if reports.hasMultipleSemesters}
+            <select
+              aria-label="Active Semester"
+              data-testid="semester-switcher"
+              value={reports.activeSemester.id}
+              onchange={handleSemesterSelectChange}
+              class="h-8 max-w-56 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+            >
+              {#each reports.semesters as sem (sem.id)}
+                <option value={sem.id}>
+                  {sem.archived ? `${sem.name} (Archived)` : sem.name}
+                </option>
+              {/each}
+              <option value="__manage_semesters__">Manage Semesters…</option>
+            </select>
+          {:else}
+            <h2
+              class="min-w-0 max-w-56 truncate text-sm font-semibold"
+              title={reports.activeSemester.name}
+            >
+              {reports.activeSemester.name}
+            </h2>
+          {/if}
+          <div class="flex-1"></div>
+          <div class="relative w-52">
+            <Search
+              class="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+              aria-hidden="true"
+            />
+            <input
+              bind:this={searchInputEl}
+              type="search"
+              data-testid="semester-report-search-input"
+              aria-label="Search students"
+              placeholder="Search students (⌘F)…"
+              value={reports.searchQuery}
+              oninput={(e) => reports.setSearchQuery(e.currentTarget.value)}
+              onkeydown={handleSearchKeydown}
+              class="w-full rounded-lg border border-slate-200 bg-slate-50/70 py-1.5 pl-8 pr-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none"
+            />
           </div>
-
           <button
             type="button"
             data-testid="open-export-semester-reports-button"
@@ -388,17 +370,145 @@
           </button>
         </div>
 
+        <div data-testid="semester-photo-reports-stats" class="flex flex-wrap items-center gap-2">
+          <div
+            data-testid="semester-report-status-filters"
+            role="group"
+            aria-label="Filter student reports by status"
+            class="flex flex-wrap items-center gap-1"
+          >
+            {#each STATUS_FILTER_PILLS as pill (pill.id)}
+              {@const active = reports.statusFilter === pill.id}
+              {@const count = pill.count(overview)}
+              <button
+                type="button"
+                data-testid="semester-report-filter-{pill.id}"
+                aria-pressed={active}
+                onclick={() => reports.setStatusFilter(pill.id)}
+                class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition {active
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-slate-100/80 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'}"
+              >
+                <span>{pill.label}</span>
+                <span class="tabular-nums opacity-75">{count}</span>
+              </button>
+            {/each}
+          </div>
+
+          <select
+            aria-label="More report filters"
+            class="h-8 max-w-full rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 {primary
+              ? 'w-28'
+              : ''}"
+            value={primary ? '' : reports.statusFilter}
+            onchange={(event) =>
+              reports.setStatusFilter(
+                (event.currentTarget.value || 'all') as SemesterPhotoReportStatusFilter
+              )}
+          >
+            <option value="">More filters</option>
+            <option value="notDone">Not done ({overview.totalStudents - overview.doneCount})</option
+            >
+            <option value="ready">Ready including done ({overview.readyCount})</option>
+            <option value="withOnePhoto"
+              >Activity with 1 photo ({overview.withOnePhotoCount})</option
+            >
+          </select>
+        </div>
+
+        <!-- Student Overview Table -->
+        {#if reports.filteredStudents.length === 0}
+          <div
+            data-testid="semester-report-empty-list"
+            class="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500"
+          >
+            {#if reports.students.length === 0}
+              No active Students in this Class yet.
+            {:else}
+              No Students match the current filter or search.
+            {/if}
+          </div>
+        {:else}
+          <div
+            data-testid="semester-report-student-list"
+            class="overflow-x-auto rounded-xl border border-slate-200 bg-white"
+          >
+            <table class="w-full border-collapse text-left text-xs [overflow-wrap:anywhere]">
+              <thead>
+                <tr
+                  class="border-b border-slate-200 bg-slate-50/70 text-[11px] font-semibold text-slate-500"
+                >
+                  <th class="w-[22%] px-4 py-2.5">Student</th>
+                  <th class="px-3 py-2.5">English</th>
+                  <th class="px-3 py-2.5">IB</th>
+                  <th class="px-3 py-2.5">Art</th>
+                  <th class="px-4 py-2.5 text-right">Status</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                {#each reports.filteredStudents as entry (entry.student.id)}
+                  <tr
+                    data-testid="semester-report-student-row-{entry.student.id}"
+                    onclick={() => void reports.openStudentPicker(entry.student.id)}
+                    class="cursor-pointer transition hover:bg-slate-50/90"
+                  >
+                    <td class="px-4 py-3">
+                      <button
+                        type="button"
+                        id={'report-row-' + entry.student.id}
+                        data-testid="semester-report-student-open-{entry.student.id}"
+                        aria-label={'Choose photos for ' + entry.student.fullName}
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          void reports.openStudentPicker(entry.student.id);
+                        }}
+                        class="flex items-center gap-2.5 text-left"
+                      >
+                        <StudentAvatar student={entry.student} size="sm" />
+                        <div>
+                          <div class="font-semibold text-slate-900">{entry.student.fullName}</div>
+                          {#if entry.student.shortName !== entry.student.fullName}
+                            <div class="text-[11px] text-slate-500">{entry.student.shortName}</div>
+                          {/if}
+                        </div>
+                      </button>
+                    </td>
+
+                    {#each categories as category (category)}
+                      {@const activity = categoryActivityName(entry, category)}
+                      <td class="px-3 py-3 tabular-nums">
+                        <div class="font-semibold text-slate-900">
+                          {entry.selectedCounts[category]} selected
+                        </div>
+                        <div class="text-[11px] text-slate-500">
+                          {entry.taggedCounts[category]} tagged{activity ? ` · ${activity}` : ''}
+                        </div>
+                      </td>
+                    {/each}
+                    <td class="whitespace-nowrap px-4 py-3 text-right">
+                      <span
+                        class="inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold {statusBadgeClasses(
+                          entry.report.status
+                        )}"
+                      >
+                        {statusBadgeLabel(entry.report.status)}
+                      </span>
+                      <ChevronRight class="ml-1 inline size-4 text-slate-500" aria-hidden="true" />
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {/if}
         <!-- Collapsible Used Activities card -->
-        <div
-          data-testid="used-activities-card"
-          class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs"
-        >
+        <div data-testid="used-activities-card" class="overflow-hidden border-t border-slate-200">
           <button
             type="button"
             data-testid="used-activities-toggle"
             aria-expanded={reports.usedActivitiesExpanded}
             onclick={() => reports.toggleUsedActivitiesExpanded()}
-            class="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-xs font-semibold text-slate-800 transition hover:bg-slate-50/80"
+            class="flex w-full items-center justify-between gap-2 py-2.5 text-left text-xs font-semibold text-slate-800 transition hover:bg-slate-50/80"
           >
             <span class="inline-flex items-center gap-2">
               {#if reports.usedActivitiesExpanded}
@@ -452,168 +562,6 @@
             </div>
           {/if}
         </div>
-
-        <!-- Status Filter Pills & Search -->
-        <div
-          class="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-2xs"
-        >
-          <div
-            data-testid="semester-report-status-filters"
-            role="group"
-            aria-label="Filter student reports by status"
-            class="flex flex-wrap items-center gap-1"
-          >
-            {#each STATUS_FILTER_PILLS as pill (pill.id)}
-              {@const active = reports.statusFilter === pill.id}
-              {@const count = pill.count(overview)}
-              <button
-                type="button"
-                data-testid="semester-report-filter-{pill.id}"
-                aria-pressed={active}
-                onclick={() => reports.setStatusFilter(pill.id)}
-                class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition {active
-                  ? 'bg-slate-900 text-white'
-                  : 'bg-slate-100/80 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'}"
-              >
-                <span>{pill.label}</span>
-                <span class="tabular-nums opacity-75">{count}</span>
-              </button>
-            {/each}
-          </div>
-
-          <div class="relative min-w-[190px] flex-1 sm:max-w-xs">
-            <Search
-              class="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
-              aria-hidden="true"
-            />
-            <input
-              bind:this={searchInputEl}
-              type="search"
-              data-testid="semester-report-search-input"
-              aria-label="Search students"
-              placeholder="Search students (⌘F)…"
-              value={reports.searchQuery}
-              oninput={(e) => reports.setSearchQuery(e.currentTarget.value)}
-              onkeydown={handleSearchKeydown}
-              class="w-full rounded-lg border border-slate-200 bg-slate-50/70 py-1.5 pl-8 pr-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none"
-            />
-          </div>
-        </div>
-
-        <!-- Student Overview Table -->
-        {#if reports.filteredStudents.length === 0}
-          <div
-            data-testid="semester-report-empty-list"
-            class="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500"
-          >
-            {#if reports.students.length === 0}
-              No active Students in this Class yet.
-            {:else}
-              No Students match the current filter or search.
-            {/if}
-          </div>
-        {:else}
-          <div
-            data-testid="semester-report-student-list"
-            class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs"
-          >
-            <table class="w-full border-collapse text-left text-xs">
-              <thead>
-                <tr class="border-b border-slate-200 bg-slate-50/70 text-[11px] font-semibold text-slate-500">
-                  <th class="px-4 py-2.5">Student</th>
-                  <th class="px-3 py-2.5">English</th>
-                  <th class="px-3 py-2.5">IB</th>
-                  <th class="px-3 py-2.5">Art</th>
-                  <th class="px-4 py-2.5 text-right">Status</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-slate-100">
-                {#each reports.filteredStudents as entry (entry.student.id)}
-                  {@const engAct = categoryActivityName(entry, 'english')}
-                  {@const ibAct = categoryActivityName(entry, 'ib')}
-                  {@const artAct = categoryActivityName(entry, 'art')}
-                  <tr
-                    data-testid="semester-report-student-row-{entry.student.id}"
-                    onclick={() => void reports.openStudentPicker(entry.student.id)}
-                    class="cursor-pointer transition hover:bg-slate-50/90"
-                  >
-                    <td class="px-4 py-3">
-                      <button
-                        type="button"
-                        data-testid="semester-report-student-open-{entry.student.id}"
-                        onclick={(e) => {
-                          e.stopPropagation();
-                          void reports.openStudentPicker(entry.student.id);
-                        }}
-                        class="flex items-center gap-2.5 text-left"
-                      >
-                        <StudentAvatar student={entry.student} size="sm" />
-                        <div>
-                          <div class="font-semibold text-slate-900">{entry.student.fullName}</div>
-                          {#if entry.student.shortName !== entry.student.fullName}
-                            <div class="text-[11px] text-slate-500">{entry.student.shortName}</div>
-                          {/if}
-                        </div>
-                      </button>
-                    </td>
-
-                    <td class="px-3 py-3 tabular-nums">
-                      <div class="font-semibold text-slate-900">
-                        {entry.selectedCounts.english} picked
-                      </div>
-                      <div
-                        class="text-[11px] {entry.taggedCounts.english === 0 &&
-                        entry.selectedCounts.english === 0
-                          ? 'text-amber-700'
-                          : 'text-slate-500'}"
-                      >
-                        {entry.taggedCounts.english} tagged{engAct ? ` · ${engAct}` : ''}
-                      </div>
-                    </td>
-
-                    <td class="px-3 py-3 tabular-nums">
-                      <div class="font-semibold text-slate-900">
-                        {entry.selectedCounts.ib} picked
-                      </div>
-                      <div
-                        class="text-[11px] {entry.taggedCounts.ib === 0 &&
-                        entry.selectedCounts.ib === 0
-                          ? 'text-amber-700'
-                          : 'text-slate-500'}"
-                      >
-                        {entry.taggedCounts.ib} tagged{ibAct ? ` · ${ibAct}` : ''}
-                      </div>
-                    </td>
-
-                    <td class="px-3 py-3 tabular-nums">
-                      <div class="font-semibold text-slate-900">
-                        {entry.selectedCounts.art} picked
-                      </div>
-                      <div
-                        class="text-[11px] {entry.taggedCounts.art === 0 &&
-                        entry.selectedCounts.art === 0
-                          ? 'text-amber-700'
-                          : 'text-slate-500'}"
-                      >
-                        {entry.taggedCounts.art} tagged{artAct ? ` · ${artAct}` : ''}
-                      </div>
-                    </td>
-
-                    <td class="px-4 py-3 text-right">
-                      <span
-                        class="inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold {statusBadgeClasses(
-                          entry.report.status
-                        )}"
-                      >
-                        {statusBadgeLabel(entry.report.status)}
-                      </span>
-                    </td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
-        {/if}
       </div>
     </div>
   {/if}

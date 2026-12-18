@@ -595,8 +595,8 @@ export type EnrolmentRejectionReason = "notFrontal" | "tooSmall" | "lowScore" | 
  * Summary returned by [`Vault::export_semester_archive`].
  */
 export type ExportSemesterArchiveResult = { semesterId: string; semesterName: string; destinationDir: string; exportedPhotoCount: number; exportedBytes: number; exportedReportPhotoCount: number; missingFilenames: string[]; warnings: string[] }
-export type ExportSemesterPhotoReportsInput = { classId: string; semesterId: string; scope: PhotoReportExportScope; destinationDir: string }
-export type ExportSemesterPhotoReportsResult = { destinationDir: string; scope: PhotoReportExportScope; exportedStudentCount: number; totalCopiedCount: number; totalMissingCount: number; studentSummaries: StudentPhotoReportExportSummary[]; firstCopiedPath: string | null }
+export type ExportSemesterPhotoReportsInput = { classId: string; semesterId: string; scope: PhotoReportExportScope; destinationDir: string; approvedReplacements: string[] | null }
+export type ExportSemesterPhotoReportsResult = { destinationDir: string; scope: PhotoReportExportScope; conflicts: string[]; exportedStudentCount: number; totalCopiedCount: number; totalMissingCount: number; studentSummaries: StudentPhotoReportExportSummary[]; firstCopiedPath: string | null }
 /**
  * Summary returned by per-student privacy purge and post-sync reconciliation operations.
  */

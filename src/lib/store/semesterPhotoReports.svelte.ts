@@ -115,6 +115,7 @@ export class SemesterPhotoReportsStore {
   // Export Reports modal state
   exportModalOpen = $state<boolean>(false);
   exportScope = $state<PhotoReportExportScope>('done');
+  exportConflict = $state<{ destinationDir: string; paths: string[] } | null>(null);
   exportResult = $state<ExportSemesterPhotoReportsResult | null>(null);
   isExporting = $state<boolean>(false);
 
@@ -243,6 +244,7 @@ export class SemesterPhotoReportsStore {
     this.isTogglingDone = false;
     this.exportModalOpen = false;
     this.exportResult = null;
+    this.exportConflict = null;
     this.isExporting = false;
     this.errorMessage = null;
   }
@@ -351,6 +353,8 @@ export class SemesterPhotoReportsStore {
       this.pickerDetail?.student.id === studentId &&
       this.pickerDetail?.semester.id === semesterId;
     if (!isSame) {
+      this.pickerDetail = null;
+      this.errorMessage = null;
       this.isLoadingPicker = true;
     }
 
@@ -363,7 +367,8 @@ export class SemesterPhotoReportsStore {
       if (
         generation !== this.deps.getVaultGeneration() ||
         seq !== this.pickerSeq ||
-        this.selectedStudentId !== studentId
+        this.selectedStudentId !== studentId ||
+        this.activeSemester?.id !== semesterId
       ) {
         return;
       }
@@ -690,6 +695,7 @@ export class SemesterPhotoReportsStore {
   openExportModal(): void {
     this.exportScope = resolveSmartDefaultExportScope(this.overview);
     this.exportResult = null;
+    this.exportConflict = null;
     this.errorMessage = null;
     this.exportModalOpen = true;
   }
@@ -701,26 +707,33 @@ export class SemesterPhotoReportsStore {
   setExportScope(scope: PhotoReportExportScope): void {
     this.exportScope = scope;
     this.exportResult = null;
+    this.exportConflict = null;
   }
 
-  async chooseFolderAndExport(): Promise<ExportSemesterPhotoReportsResult | null> {
+  async chooseFolderAndExport(replace = false): Promise<ExportSemesterPhotoReportsResult | null> {
     const generation = this.deps.getVaultGeneration();
     const classId = this.deps.getActiveClassId();
     const semesterId = this.activeSemester?.id;
     const scope = this.exportScope;
-    if (!classId || !semesterId) {
+    const approved = replace ? this.exportConflict : null;
+    if (!classId || !semesterId || this.isExporting || (replace && !approved)) {
       return null;
     }
-    const destinationDir = await this.deps.shell.pickFolder({
-      title: 'Export Semester Photo Reports',
-    });
-    if (!destinationDir || generation !== this.deps.getVaultGeneration()) {
-      return null;
-    }
+    const isCurrent = () =>
+      generation === this.deps.getVaultGeneration() &&
+      this.exportModalOpen &&
+      classId === this.deps.getActiveClassId() &&
+      semesterId === this.activeSemester?.id &&
+      scope === this.exportScope;
 
     this.isExporting = true;
     try {
-      const result = await this.runMutation(async (mutGen) => {
+      const result = await this.runMutation(async () => {
+        const destinationDir = approved?.destinationDir ?? await this.deps.shell.pickFolder({
+          title: 'Export Semester Photo Reports',
+        });
+        if (!destinationDir || !isCurrent()) return null;
+
         const exported = await this.deps.vault.mutate({
           op: 'exportSemesterPhotoReports',
           input: {
@@ -728,17 +741,19 @@ export class SemesterPhotoReportsStore {
             semesterId,
             scope,
             destinationDir,
+            approvedReplacements: approved?.paths ?? [],
           },
         });
-        if (mutGen !== this.deps.getVaultGeneration()) {
-          return exported;
+        if (!isCurrent()) return null;
+        if (exported.conflicts.length) {
+          this.exportConflict = {
+            destinationDir: exported.destinationDir,
+            paths: exported.conflicts,
+          };
+          return null;
         }
+        this.exportConflict = null;
         this.exportResult = exported;
-        const warnSuffix =
-          exported.totalMissingCount > 0 ? ` (${exported.totalMissingCount} missing)` : '';
-        this.deps.notifyToast(
-          `Exported ${exported.exportedStudentCount} student report${exported.exportedStudentCount === 1 ? '' : 's'} (${exported.totalCopiedCount} photo${exported.totalCopiedCount === 1 ? '' : 's'})${warnSuffix}.`
-        );
         return exported;
       });
       return result;

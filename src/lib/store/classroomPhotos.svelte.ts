@@ -21,12 +21,18 @@ import type {
   PhotoActivitySummary,
   PhotoTag,
   Semester,
+  Student,
   UpdatePhotoActivityInput,
   UpdateSemesterInput,
 } from '$lib/types';
 import { readPreferredSemesterId, writePreferredSemesterId } from '$lib/types/classroomCatalog';
 import { isAvailablePhotoState } from '$lib/utils/classroomStorageDisplay';
 import { planBatchAcceptPhotoFaces } from '$lib/utils/faceTaggingShortcuts';
+import {
+  buildParentAlbumGroupedRows,
+  computeInitialParentRowOrder,
+  type ParentAlbumGroupedRows,
+} from '$lib/utils/parentAlbumRows';
 
 export interface ClassroomPhotosStoreDeps {
   vault: VaultClient;
@@ -34,6 +40,7 @@ export interface ClassroomPhotosStoreDeps {
   getVaultPath: () => string | null;
   getVaultGeneration: () => number;
   getActiveClassId: () => string | null;
+  getStudentById?: () => ReadonlyMap<string, Student>;
   notifyToast: (message: string) => void;
   onFaceReferencesChanged?: () => void;
   onToggleReportPhoto?: (
@@ -69,13 +76,17 @@ export class ClassroomPhotosStore {
 
   // Two-pane Activity workspace transient state
   missingOnlyFilter = $state<boolean>(false);
-  filteredStudentId = $state<string | null>(null);
+  activityPhotoFilter = $state<
+    { kind: 'all' } | { kind: 'untagged' } | { kind: 'student'; studentId: string }
+  >({ kind: 'all' });
   lightboxPhotoId = $state<string | null>(null);
   lightboxInitialFaceId = $state<string | null>(null);
 
   // Ephemeral "Pick for Parents" single-album selection (zero vault.db persistence)
   parentPickMode = $state<boolean>(false);
   parentSelectedPhotoIds = $state<string[]>([]);
+  parentRowOrder = $state<string[]>([]);
+  parentUncoveredOnly = $state<boolean>(false);
   lastParentExportResult = $state<CopyPhotosIntoFolderResult | null>(null);
 
   // On-device CoreML Face Analysis, Suggestions & Review Queue state
@@ -128,16 +139,43 @@ export class ClassroomPhotosStore {
     return roster;
   });
 
+  filteredStudentId = $derived(
+    this.activityPhotoFilter.kind === 'student' ? this.activityPhotoFilter.studentId : null
+  );
+
+  untaggedOnlyFilter = $derived(this.activityPhotoFilter.kind === 'untagged');
+
+  untaggedActivityPhotos = $derived.by(() => {
+    const photos = this.activeActivityDetail?.photos ?? [];
+    return photos.filter((photo) => (this.tagsByPhotoId.get(photo.id)?.length ?? 0) === 0);
+  });
+
+  untaggedPhotoCount = $derived(this.untaggedActivityPhotos.length);
+
   visibleActivityPhotos = $derived.by(() => {
     const photos = this.activeActivityDetail?.photos ?? [];
-    const studentId = this.filteredStudentId;
-    if (!studentId) {
-      return photos;
+    const filter = this.activityPhotoFilter;
+    if (filter.kind === 'student') {
+      return photos.filter((photo) => {
+        const tags = this.tagsByPhotoId.get(photo.id);
+        return tags ? tags.some((t) => t.studentId === filter.studentId) : false;
+      });
     }
-    return photos.filter((photo) => {
-      const tags = this.tagsByPhotoId.get(photo.id);
-      return tags ? tags.some((t) => t.studentId === studentId) : false;
-    });
+    if (filter.kind === 'untagged') {
+      return photos.filter((photo) => (this.tagsByPhotoId.get(photo.id)?.length ?? 0) === 0);
+    }
+    // In "all" mode, sort untagged photos to the top (preserving relative order within
+    // untagged and tagged groups) so any untagged photo is immediately visible.
+    const untagged: ClassroomPhoto[] = [];
+    const tagged: ClassroomPhoto[] = [];
+    for (const photo of photos) {
+      if ((this.tagsByPhotoId.get(photo.id)?.length ?? 0) === 0) {
+        untagged.push(photo);
+      } else {
+        tagged.push(photo);
+      }
+    }
+    return [...untagged, ...tagged];
   });
 
   hasAvailablePhotos = $derived(
@@ -206,6 +244,23 @@ export class ClassroomPhotosStore {
       }
     }
     return uncovered;
+  });
+
+  parentGroupedRows = $derived.by((): ParentAlbumGroupedRows => {
+    const detail = this.activeActivityDetail;
+    const studentById = this.deps.getStudentById?.() ?? new Map<string, Student>();
+    if (!detail) {
+      return { studentRows: [], untaggedPhotos: [], untaggedStudents: [] };
+    }
+    return buildParentAlbumGroupedRows({
+      photos: detail.photos,
+      roster: detail.roster,
+      tagsByPhotoId: this.tagsByPhotoId,
+      studentById,
+      selectedPhotoIds: this.parentSelectedPhotoIdSet,
+      rowOrder: this.parentRowOrder,
+      uncoveredOnly: this.parentUncoveredOnly,
+    });
   });
 
   suggestionsByPhotoId = $derived.by(() => {
@@ -382,11 +437,13 @@ export class ClassroomPhotosStore {
     this.reviewBarExpanded = false;
     this.reviewIndex = 0;
     this.missingOnlyFilter = false;
-    this.filteredStudentId = null;
+    this.activityPhotoFilter = { kind: 'all' };
     this.lightboxPhotoId = null;
     this.lightboxInitialFaceId = null;
     this.parentPickMode = false;
     this.parentSelectedPhotoIds = [];
+    this.parentRowOrder = [];
+    this.parentUncoveredOnly = false;
     this.lastParentExportResult = null;
   }
 
@@ -537,14 +594,17 @@ export class ClassroomPhotosStore {
       if (this.parentSelectedPhotoIds.some((id) => !photoIds.has(id))) {
         this.parentSelectedPhotoIds = this.parentSelectedPhotoIds.filter((id) => photoIds.has(id));
       }
+      if (this.parentPickMode && this.parentRowOrder.length === 0) {
+        this.parentRowOrder = this.computeCurrentParentRowOrder();
+      }
       if (this.lightboxPhotoId && !photoIds.has(this.lightboxPhotoId)) {
         this.lightboxPhotoId = null;
       }
       if (
-        this.filteredStudentId &&
+        this.activityPhotoFilter.kind === 'student' &&
         !detail.roster.some((entry) => entry.studentId === this.filteredStudentId)
       ) {
-        this.filteredStudentId = null;
+        this.activityPhotoFilter = { kind: 'all' };
       }
       await this.loadActivityFaceState(activityId, { autoStart: false });
     } catch (err) {
@@ -586,11 +646,13 @@ export class ClassroomPhotosStore {
     this.reviewBarExpanded = false;
     this.reviewIndex = 0;
     this.missingOnlyFilter = false;
-    this.filteredStudentId = null;
+    this.activityPhotoFilter = { kind: 'all' };
     this.lightboxPhotoId = null;
     this.lightboxInitialFaceId = null;
     this.parentPickMode = false;
     this.parentSelectedPhotoIds = [];
+    this.parentRowOrder = [];
+    this.parentUncoveredOnly = false;
     this.lastParentExportResult = null;
     await this.loadActivityDetail(activityId);
     if (this.activeActivityId === activityId) {
@@ -606,11 +668,13 @@ export class ClassroomPhotosStore {
     this.reviewBarExpanded = false;
     this.reviewIndex = 0;
     this.missingOnlyFilter = false;
-    this.filteredStudentId = null;
+    this.activityPhotoFilter = { kind: 'all' };
     this.lightboxPhotoId = null;
     this.lightboxInitialFaceId = null;
     this.parentPickMode = false;
     this.parentSelectedPhotoIds = [];
+    this.parentRowOrder = [];
+    this.parentUncoveredOnly = false;
     this.lastParentExportResult = null;
     this.detailSeq += 1;
     this.faceStateSeq += 1;
@@ -1040,11 +1104,27 @@ export class ClassroomPhotosStore {
   }
 
   toggleFilteredStudent(studentId: string): void {
-    this.filteredStudentId = this.filteredStudentId === studentId ? null : studentId;
+    this.activityPhotoFilter =
+      this.activityPhotoFilter.kind === 'student' &&
+      this.activityPhotoFilter.studentId === studentId
+        ? { kind: 'all' }
+        : { kind: 'student', studentId };
+  }
+
+  toggleUntaggedOnlyFilter(): void {
+    this.activityPhotoFilter =
+      this.activityPhotoFilter.kind === 'untagged' ? { kind: 'all' } : { kind: 'untagged' };
   }
 
   clearFilteredStudent(): void {
-    this.filteredStudentId = null;
+    this.activityPhotoFilter = { kind: 'all' };
+  }
+
+  openFirstUntaggedPhoto(): void {
+    const first = this.untaggedActivityPhotos[0];
+    if (first) {
+      this.openLightbox(first.id);
+    }
   }
 
   openLightbox(photoId: string, options?: { focusFaceId?: string | null }): void {
@@ -1059,15 +1139,43 @@ export class ClassroomPhotosStore {
 
   // ── Ephemeral "Pick for Parents" Single-Album Mode ──
 
+  private computeCurrentParentRowOrder(): string[] {
+    const detail = this.activeActivityDetail;
+    const studentById = this.deps.getStudentById?.() ?? new Map<string, Student>();
+    if (!detail) {
+      return [];
+    }
+    return computeInitialParentRowOrder(
+      detail.roster,
+      this.tagsByPhotoId,
+      detail.photos,
+      studentById,
+      this.parentSelectedPhotoIdSet
+    );
+  }
+
   toggleParentPickMode(): void {
     if (!this.parentPickMode && !this.hasAvailablePhotos) {
       return;
     }
     this.parentPickMode = !this.parentPickMode;
     this.lastParentExportResult = null;
-    if (!this.parentPickMode) {
+    if (this.parentPickMode) {
+      this.parentUncoveredOnly = false;
+      this.parentRowOrder = this.computeCurrentParentRowOrder();
+    } else {
       this.parentSelectedPhotoIds = [];
+      this.parentRowOrder = [];
+      this.parentUncoveredOnly = false;
     }
+  }
+
+  toggleParentUncoveredOnly(): void {
+    this.parentUncoveredOnly = !this.parentUncoveredOnly;
+  }
+
+  setParentUncoveredOnly(value: boolean): void {
+    this.parentUncoveredOnly = value;
   }
 
   toggleParentPhotoPick(photoId: string): void {

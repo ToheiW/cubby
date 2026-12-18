@@ -371,17 +371,24 @@ describe('Classroom Storage Panel, Semester Archiving, Export & Prune Modal & Pr
     );
     expect(within(unselCard).getByTestId(`card-report-star-${pUnsel.id}`)).toBeDisabled();
 
-    // In Pick for Parents mode, pruned pUnsel cannot be picked; available pSel can be picked & copied to clipboard
+    // In Pick for Parents mode (student-grouped rows), pruned pUnsel cannot be picked; available pSel can be picked & copied to clipboard
     await user.click(screen.getByTestId('pick-for-parents-toggle'));
-    expect(within(unselCard).queryByTestId(`parent-pick-checkbox-${pUnsel.id}`)).toBeNull();
-    const selCard = await screen.findByTestId(`activity-photo-card-${pSel.id}`);
-    await user.click(within(selCard).getByRole('button', { name: /selected\.jpg/i }));
+    const miaRow = await screen.findByTestId(`parent-student-row-${mia.id}`);
+    const parentUnselTile = within(miaRow).getByTestId(
+      `parent-row-photo-tile-${mia.id}-${pUnsel.id}`
+    );
+    expect(within(parentUnselTile).queryByTestId(`parent-pick-checkbox-${pUnsel.id}`)).toBeNull();
+    const parentSelTile = within(miaRow).getByTestId(`parent-row-photo-tile-${mia.id}-${pSel.id}`);
+    await user.click(within(parentSelTile).getByRole('button', { name: /Maya: selected\.jpg/i }));
     await user.click(screen.getByTestId('copy-parent-picks-clipboard-button'));
     expect(ctx.shell.getCopiedClassroomPhotoBatches()).toEqual([[pSel.id]]);
     await user.click(screen.getByTestId('pick-for-parents-toggle'));
 
     // Open Lightbox on pruned photo: shows "Archived externally", tags, disabled star toggle (unstarred + pruned), and disabled "Set as Activity Cover"
-    await user.click(within(unselCard).getByRole('button', { name: /archived externally|unselected\.jpg/i }));
+    const unselCardAfter = await screen.findByTestId(`activity-photo-card-${pUnsel.id}`);
+    await user.click(
+      within(unselCardAfter).getByRole('button', { name: /archived externally|unselected\.jpg/i })
+    );
     const lightbox = await screen.findByTestId('classroom-photo-lightbox');
     expect(within(lightbox).getByTestId('lightbox-pruned-placeholder')).toHaveTextContent(
       /archived externally/i

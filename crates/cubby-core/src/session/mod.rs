@@ -5634,6 +5634,7 @@ mod tests {
                     class_id: cls.id.clone(),
                     semester_id: sem.id.clone(),
                     scope: PhotoReportExportScope::Done,
+                    approved_replacements: None,
                     destination_dir: export_dir.to_string_lossy().into_owned(),
                 },
             }))

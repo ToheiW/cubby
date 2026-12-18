@@ -18,7 +18,7 @@ async function openSemesterPhotoReports(user: ReturnType<typeof userEvent.setup>
 }
 
 describe('Classroom → Reports → Semester Photo Studio & Export (real Rust stdio bridge)', () => {
-  it('supports zero-Semester setup, overview stats, Used activities, all 7 status filter pills, Cmd+F/Esc search, dismissible notices, and vault-changed refresh', async () => {
+  it('supports zero-Semester setup, overview stats, Used activities, primary and extra status filters, Cmd+F/Esc search, dismissible notices, and vault-changed refresh', async () => {
     const user = userEvent.setup();
     const ctx = await renderApp(App, { vaultName: 'SemesterReportsOverviewVault' });
 
@@ -164,15 +164,15 @@ describe('Classroom → Reports → Semester Photo Studio & Export (real Rust st
 
     await waitFor(() => {
       const stats = screen.getByTestId('semester-photo-reports-stats');
-      expect(stats).toHaveTextContent('Students 3');
+      expect(stats).toHaveTextContent('All 3');
       expect(stats).toHaveTextContent('Done 1');
-      expect(stats).toHaveTextContent('Ready 2');
-      expect(stats).toHaveTextContent('Not Ready 1');
+      expect(stats).toHaveTextContent('Ready for sign-off 1');
+      expect(stats).toHaveTextContent('Needs changes 1');
     });
 
     // Verify available tagged counts & selected picks per student
     const amyRow = screen.getByTestId(`semester-report-student-row-${amy.id}`);
-    expect(amyRow).toHaveTextContent('2 picked');
+    expect(amyRow).toHaveTextContent('2 selected');
     expect(amyRow).toHaveTextContent('2 tagged · Story Circle');
     expect(amyRow).toHaveTextContent('2 tagged · Leaf Walk');
     expect(amyRow).toHaveTextContent('Done ✓');
@@ -188,7 +188,7 @@ describe('Classroom → Reports → Semester Photo Studio & Export (real Rust st
     expect(usedList).toHaveTextContent('Story Circle');
     expect(usedList).toHaveTextContent('Clay Pots');
 
-    // Verify all 7 status filter pills
+    // Verify primary and extra status filters
     const expectVisibleStudents = (names: string[]) => {
       for (const candidate of [
         { id: amy.id, name: 'Amy Chen' },
@@ -207,16 +207,16 @@ describe('Classroom → Reports → Semester Photo Studio & Export (real Rust st
     await user.click(screen.getByTestId('semester-report-filter-notReady'));
     expectVisibleStudents(['Cara Lin']);
 
-    await user.click(screen.getByTestId('semester-report-filter-ready'));
+    await user.selectOptions(await screen.findByLabelText('More report filters'), 'ready');
     expectVisibleStudents(['Amy Chen', 'Ben Park']);
 
-    await user.click(screen.getByTestId('semester-report-filter-notDone'));
+    await user.selectOptions(await screen.findByLabelText('More report filters'), 'notDone');
     expectVisibleStudents(['Ben Park', 'Cara Lin']);
 
     await user.click(screen.getByTestId('semester-report-filter-readyNotDone'));
     expectVisibleStudents(['Ben Park']);
 
-    await user.click(screen.getByTestId('semester-report-filter-withOnePhoto'));
+    await user.selectOptions(await screen.findByLabelText('More report filters'), 'withOnePhoto');
     expectVisibleStudents(['Cara Lin']);
 
     await user.click(screen.getByTestId('semester-report-filter-done'));
@@ -356,6 +356,21 @@ describe('Classroom → Reports → Semester Photo Studio & Export (real Rust st
       })
     ).imported;
 
+    // With no tags, selecting the first candidate must leave the other choices visible.
+    await openSemesterPhotoReports(user);
+    await user.click(await screen.findByTestId(`semester-report-student-open-${maya.id}`));
+    const first = await screen.findByTestId(`picker-photo-tile-${eng1Photos[0].id}`);
+    await user.click(first);
+    await waitFor(() => expect(first).toHaveAttribute('aria-pressed', 'true'));
+    expect(screen.getByTestId(`picker-photo-tile-${eng1Photos[1].id}`)).toBeVisible();
+    expect(screen.getByTestId(`picker-photo-tile-${ibPhotos[1].id}`)).toBeVisible();
+    expect(screen.getByText(/Add 1 more photo in Story Circle/)).toBeVisible();
+    await user.click(first);
+    await waitFor(() => expect(first).toHaveAttribute('aria-pressed', 'false'));
+    await user.click(screen.getByTestId('semester-report-back-overview-button'));
+
+    expect(screen.getByTestId(`semester-report-student-open-${maya.id}`)).toHaveFocus();
+
     // Tag Maya in eng1, eng2, ib[0..3], art; tag Leo in eng1, ib[0], ib[4]
     for (const p of [...eng1Photos, ...eng2Photos, ibPhotos[0], ibPhotos[1], ibPhotos[2], ibPhotos[3], ...artPhotos]) {
       await ctx.bridge.mutate({
@@ -370,10 +385,10 @@ describe('Classroom → Reports → Semester Photo Studio & Export (real Rust st
       });
     }
 
-    await openSemesterPhotoReports(user);
+    ctx.shell.emitVaultChanged();
 
     // Filter by Not Done, then click Leo to open Class Stepper
-    await user.click(await screen.findByTestId('semester-report-filter-notDone'));
+    await user.selectOptions(await screen.findByLabelText('More report filters'), 'notDone');
     await user.click(await screen.findByTestId(`semester-report-student-open-${leo.id}`));
 
     await screen.findByTestId('semester-photo-report-picker');
@@ -384,13 +399,23 @@ describe('Classroom → Reports → Semester Photo Studio & Export (real Rust st
     // Open Class Stepper menu and switch to Maya via keyboard/click
     await user.click(trigger);
     const menu = await screen.findByTestId('semester-report-student-stepper-menu');
+    const failure = vi.spyOn(ctx.vault, 'query').mockRejectedValueOnce(new Error('Load failed'));
     await user.click(within(menu).getByRole('option', { name: /maya: chen\/wu/i }));
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    failure.mockRestore();
+    expect(screen.queryByTestId('semester-report-mark-done-button')).toBeNull();
+    expect(screen.queryByTestId(`picker-photo-tile-${eng1Photos[0].id}`)).toBeNull();
+    await user.click(retry);
 
     await waitFor(() => {
       expect(screen.getByTestId('semester-report-student-stepper-trigger')).toHaveTextContent(
         'Maya: Chen/Wu'
       );
     });
+
+    const englishCard = () => screen.getByTestId(`picker-activity-card-${eng1.id}`);
+    expect(englishCard()).toHaveTextContent('Used by 0 students');
+    await waitFor(() => expect(screen.getByTestId('semester-report-student-stepper-trigger')).toHaveFocus());
 
     // Pick 2 English (eng1) + 2 IB photos -> becomes Ready; same-category eng2 & 3rd-category art disabled
     await user.click(screen.getByTestId(`picker-photo-tile-${eng1Photos[0].id}`));
@@ -404,6 +429,8 @@ describe('Classroom → Reports → Semester Photo Studio & Export (real Rust st
     await waitFor(() => {
       expect(screen.getByTestId(`picker-photo-tile-${eng2Photos[0].id}`)).toBeDisabled();
     });
+
+    expect(englishCard()).toHaveTextContent('Used by 1 student');
 
     await user.click(screen.getByTestId(`picker-photo-tile-${ibPhotos[0].id}`));
     await waitFor(() => {
@@ -421,8 +448,32 @@ describe('Classroom → Reports → Semester Photo Studio & Export (real Rust st
       expect(screen.getByTestId('semester-report-mark-done-button')).toBeEnabled();
     });
 
+    const chosen = screen.getByRole('group', { name: 'Chosen activities' });
+    expect(chosen).toHaveClass('sticky', 'top-0');
+    expect(chosen).toHaveTextContent(eng1.name);
+    expect(chosen).toHaveTextContent(ib.name);
+
+    await user.click(within(chosen).getByRole('button', { name: 'Edit selections for Story Circle' }));
+    expect(screen.getByTestId(`picker-photo-tile-${eng1Photos[0].id}`)).toHaveFocus();
+
+    const previews = within(chosen).getAllByRole('button', { name: /Preview selected photo/ });
+    expect(previews).toHaveLength(4);
+    previews[0].focus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('dialog', { name: 'Photo preview' })).toBeVisible();
+    await user.keyboard('{Escape}');
+    expect(previews[0]).toHaveFocus();
+    expect(screen.getByTestId('picker-report-status-badge')).toHaveTextContent('Ready');
+
+    const markDone = async () => {
+      const button = screen.getByRole('button', { name: 'Mark Done' });
+      await waitFor(() => expect(button).toBeEnabled());
+      await user.click(button);
+      await screen.findByRole('button', { name: 'Reopen report' });
+    };
+
     // Mark Done ✓ -> shows quick Undo banner -> test Undo then Mark Done again
-    await user.click(screen.getByTestId('semester-report-mark-done-button'));
+    await markDone();
     const undoBanner = await screen.findByTestId('semester-report-quick-undo-banner');
     expect(undoBanner).toHaveTextContent('Marked Maya Done');
     expect(screen.getByTestId('picker-report-status-badge')).toHaveTextContent('Done ✓');
@@ -432,7 +483,7 @@ describe('Classroom → Reports → Semester Photo Studio & Export (real Rust st
       expect(screen.getByTestId('picker-report-status-badge')).toHaveTextContent('Ready');
     });
 
-    await user.click(screen.getByTestId('semester-report-mark-done-button'));
+    await markDone();
     await waitFor(() => {
       expect(screen.getByTestId('picker-report-status-badge')).toHaveTextContent('Done ✓');
     });
@@ -444,7 +495,7 @@ describe('Classroom → Reports → Semester Photo Studio & Export (real Rust st
     });
 
     // Mark Done again, then click 4th IB photo -> opens 4th-photo confirmation modal
-    await user.click(screen.getByTestId('semester-report-mark-done-button'));
+    await markDone();
     await waitFor(() => {
       expect(screen.getByTestId('picker-report-status-badge')).toHaveTextContent('Done ✓');
     });
@@ -466,7 +517,7 @@ describe('Classroom → Reports → Semester Photo Studio & Export (real Rust st
     await user.click(screen.getByTestId('confirm-fourth-photo-button'));
     await waitFor(() => {
       expect(screen.queryByTestId('fourth-photo-confirm-modal')).not.toBeInTheDocument();
-      expect(screen.getByTestId('picker-report-status-badge')).toHaveTextContent('Not Ready');
+      expect(screen.getByTestId('picker-report-status-badge')).toHaveTextContent('Needs changes');
     });
 
     // Deselect 4th IB photo -> back to Ready -> Mark Done ✓
@@ -474,7 +525,7 @@ describe('Classroom → Reports → Semester Photo Studio & Export (real Rust st
     await waitFor(() => {
       expect(screen.getByTestId('picker-report-status-badge')).toHaveTextContent('Ready');
     });
-    await user.click(screen.getByTestId('semester-report-mark-done-button'));
+    await markDone();
     await waitFor(() => {
       expect(screen.getByTestId('picker-report-status-badge')).toHaveTextContent('Done ✓');
     });
@@ -486,6 +537,8 @@ describe('Classroom → Reports → Semester Photo Studio & Export (real Rust st
         'Leo Park'
       );
     });
+    expect(chosen).not.toBeInTheDocument();
+    expect(englishCard()).toHaveTextContent('Used by 1 student');
     await user.click(screen.getByTestId(`picker-photo-tile-${eng1Photos[0].id}`));
     await waitFor(() => {
       expect(screen.getByTestId(`picker-photo-tile-${eng1Photos[0].id}`)).toHaveAttribute(
@@ -500,6 +553,7 @@ describe('Classroom → Reports → Semester Photo Studio & Export (real Rust st
         'true'
       );
     });
+    expect(englishCard()).toHaveTextContent('Used by 2 students');
     await user.click(screen.getByTestId(`picker-photo-tile-${ibPhotos[0].id}`));
     await waitFor(() => {
       expect(screen.getByTestId(`picker-photo-tile-${ibPhotos[0].id}`)).toHaveAttribute(
@@ -587,10 +641,24 @@ describe('Classroom → Reports → Semester Photo Studio & Export (real Rust st
 
     await user.click(within(exportModal).getByTestId('export-reports-choose-folder-button'));
 
+    const replace = await within(exportModal).findByRole('button', {
+      name: 'Replace matching files',
+    });
+    expect(exportModal).toHaveTextContent('Replace 1 existing file?');
+    expect(fs.readFileSync(path.join(exportDestDir, 'Maya_ Chen_Wu', 'Maya_ Chen_Wu Story Circle 1.jpg'), 'utf8')).toBe('stale-data');
+    expect(fs.existsSync(path.join(exportDestDir, 'Leo Park'))).toBe(false);
+    // Recheck the folder when confirming. New conflicts require new approval.
+    fs.writeFileSync(path.join(exportDestDir, 'Maya_ Chen_Wu', 'Maya_ Chen_Wu Story Circle 2.png'), 'late');
+    await user.click(replace);
+    await within(exportModal).findByText('Replace 2 existing files?');
+    await user.click(replace);
+
     await waitFor(() => {
       expect(pickFolderSpy).toHaveBeenCalledTimes(1);
       expect(within(exportModal).getByTestId('export-reports-summary')).toBeInTheDocument();
     });
+
+    expect(within(exportModal).getByTestId('export-reports-summary')).toHaveFocus();
 
     // Verify warnings-first ordering: Leo (missing file warning) appears BEFORE Maya (clean)
     const summaryRows = within(exportModal)

@@ -306,6 +306,7 @@ export class ClassroomStore {
       getVaultPath: this.deps.getVaultPath,
       getVaultGeneration: this.deps.getVaultGeneration,
       getActiveClassId: () => this.activeClass?.id ?? null,
+      getStudentById: () => this.studentById,
       notifyToast: (message) => this.showCaptureToast(message),
       onFaceReferencesChanged: () => {
         void this.loadWorkspace();

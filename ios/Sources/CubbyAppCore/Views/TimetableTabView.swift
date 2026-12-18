@@ -87,7 +87,7 @@ public struct TimetableTabView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
-            .modifier(TimetableScrollCollapseModifier(isCollapsed: $isStripCollapsed, reduceMotion: reduceMotion))
+            .modifier(PlanStripScrollCollapseModifier(isCollapsed: $isStripCollapsed, reduceMotion: reduceMotion))
             .thumbnailViewport()
             .refreshable {
                 await store.refresh()
@@ -928,37 +928,6 @@ public struct TimetableTabView: View {
             return start
         default:
             return nil
-        }
-    }
-}
-
-private struct TimetableScrollCollapseModifier: ViewModifier {
-    @Binding var isCollapsed: Bool
-    let reduceMotion: Bool
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if #available(iOS 18.0, macOS 15.0, *) {
-            content.onScrollGeometryChange(for: CGFloat.self) { geometry in
-                geometry.contentOffset.y + geometry.contentInsets.top
-            } action: { _, offsetY in
-                let nextCollapsed: Bool
-                if isCollapsed {
-                    nextCollapsed = offsetY > 16
-                } else {
-                    nextCollapsed = offsetY > 44
-                }
-                guard nextCollapsed != isCollapsed else { return }
-                if reduceMotion {
-                    isCollapsed = nextCollapsed
-                } else {
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        isCollapsed = nextCollapsed
-                    }
-                }
-            }
-        } else {
-            content
         }
     }
 }
