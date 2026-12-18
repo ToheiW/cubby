@@ -5,20 +5,66 @@ import Foundation
 // A separate generation keeps executable code and binary output out of chat history.
 // Only Google's sandbox runs the code. Never evaluate model text on the device.
 extension URLSessionGeminiTransport {
+    static let pdfInstructions = """
+                Use Python code execution and ReportLab with pageCompression=1 to create one finished A4 PDF.
+                Draw in points on 595.28 x 841.89 pages in a single code-execution pass. Measure text, wrap it,
+                and verify bounds mathematically in Python—do not render pages to images or run visual inspection loops.
+                Respect requested page count. Save worksheet.pdf and return it as application/pdf.
+                Do not print base64 or PDF bytes to stdout. Keep your final reply to one short sentence. Do not use HTML.
+                """
+
+    static let pdfInstructionsWithStdoutFallback = """
+                Use Python code execution and ReportLab with pageCompression=1 to create one finished A4 PDF.
+                Draw in points on 595.28 x 841.89 pages in a single code-execution pass. Measure text, wrap it,
+                and verify bounds mathematically in Python—do not render pages to images or run visual inspection loops.
+                Respect requested page count. Save worksheet.pdf and return it as application/pdf.
+                Also print one line prefixed CUBBY_PDF_GZ: followed by base64 of raw-deflated worksheet.pdf bytes
+                (zlib.compress(data, 9)[2:-4]). Never transcribe base64 into your chat reply. Do not use HTML.
+                """
+
+    static let pdfMissingError = "Gemini did not return a PDF. Nothing was saved."
+    static let interactionPDFMissingError = "Gemini finished without a PDF."
+
+    static func supportsThinkingLevel(_ model: String) -> Bool {
+        model.hasPrefix("gemini-4-") || model.hasPrefix("gemini-3.8-") || model.hasPrefix("gemini-3-")
+    }
+
     public func generatePDF(apiKey: String, model: String, brief: String) async throws -> Data {
+        try await generatePDF(apiKey: apiKey, model: model, brief: brief, thinkingLevel: "low")
+    }
+
+    func generatePDF(apiKey: String, model: String, brief: String, thinkingLevel: String) async throws -> Data {
+        do {
+            return try await generatePDF(
+                apiKey: apiKey, model: model, brief: brief,
+                includeStdoutFallback: false, thinkingLevel: thinkingLevel
+            )
+        } catch GeminiTransportError.decodingError(Self.pdfMissingError) {
+            return try await generatePDF(
+                apiKey: apiKey, model: model, brief: brief,
+                includeStdoutFallback: true, thinkingLevel: thinkingLevel
+            )
+        }
+    }
+
+    func generatePDF(
+        apiKey: String,
+        model: String,
+        brief: String,
+        includeStdoutFallback: Bool,
+        thinkingLevel: String = "low"
+    ) async throws -> Data {
         var request = try Self.modelRequest(model: model, apiKey: apiKey, baseURL: baseURL, streaming: false)
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
+        let instructions = includeStdoutFallback ? Self.pdfInstructionsWithStdoutFallback : Self.pdfInstructions
+        var body: [String: Any] = [
             "tools": [["codeExecution": [String: String]()]],
-            "systemInstruction": ["parts": [["text": """
-                Use Python code execution and ReportLab to create one finished A4 PDF.
-                Draw in points on 595.28 x 841.89 pages. Measure text, wrap it, and check all
-                elements fit inside their containers and page margins. Respect requested page count.
-                Save worksheet.pdf and return it as application/pdf. Also print the complete PDF
-                bytes as one base64 line prefixed CUBBY_PDF: from Python, for clients without
-                file output. Never transcribe base64 into your chat reply. Do not use HTML.
-                """]]],
+            "systemInstruction": ["parts": [["text": instructions]]],
             "contents": [["role": "user", "parts": [["text": brief]]]],
-        ])
+        ]
+        if Self.supportsThinkingLevel(model) {
+            body["generationConfig"] = ["thinkingConfig": ["thinkingLevel": thinkingLevel.uppercased()]]
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let response = try await checkedResponse(request)
         switch try Self.pdfOutput(response) {
         case .bytes(let data):
@@ -36,14 +82,14 @@ extension URLSessionGeminiTransport {
     private func checkedResponse(_ original: URLRequest) async throws -> Data {
         // Unlike streaming chat, Gemini may send no bytes until the whole worksheet is ready.
         var request = original
-        request.timeoutInterval = 300
+        request.timeoutInterval = 600
         let (data, response) = try await session.data(for: request)
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else {
             throw GeminiTransportError.decodingError("Missing PDF response.")
         }
         guard (200 ..< 300).contains(http.statusCode) else {
-            throw Self.mapHTTPError(statusCode: http.statusCode, body: String(decoding: data.prefix(4096), as: UTF8.self))
+            throw GeminiRetry.httpError(http, body: String(decoding: data.prefix(4096), as: UTF8.self))
         }
         return data
     }
@@ -77,16 +123,32 @@ extension URLSessionGeminiTransport {
             if let result = part["codeExecutionResult"] as? [String: Any],
                 result["outcome"] as? String == "OUTCOME_OK",
                 let output = result["output"] as? String,
-                let line = output.split(whereSeparator: \.isNewline).last(where: { $0.hasPrefix("CUBBY_PDF:") }),
-                let bytes = Data(base64Encoded: String(line.dropFirst("CUBBY_PDF:".count)))
+                let bytes = Self.decodeStdoutPDF(output)
             {
                 fallback = .bytes(bytes)
             }
         }
         guard let fallback else {
-            throw GeminiTransportError.decodingError("Gemini did not return a PDF. Nothing was saved.")
+            throw GeminiTransportError.decodingError(Self.pdfMissingError)
         }
         return fallback
+    }
+
+    static func decodeStdoutPDF(_ output: String) -> Data? {
+        for line in output.split(whereSeparator: \.isNewline).reversed() {
+            if line.hasPrefix("CUBBY_PDF_GZ:"),
+                let compressed = Data(base64Encoded: String(line.dropFirst("CUBBY_PDF_GZ:".count))),
+                let inflated = try? (compressed as NSData).decompressed(using: .zlib) as Data
+            {
+                return inflated
+            }
+            if line.hasPrefix("CUBBY_PDF:"),
+                let bytes = Data(base64Encoded: String(line.dropFirst("CUBBY_PDF:".count)))
+            {
+                return bytes
+            }
+        }
+        return nil
     }
 }
 
@@ -107,6 +169,84 @@ nonisolated enum GeminiPDF {
             guard abs(min(box.width, box.height) - A4PaperMetrics.widthPoints) < 1,
                 abs(max(box.width, box.height) - A4PaperMetrics.heightPoints) < 1
             else { throw GeminiTransportError.decodingError("Gemini returned a non-A4 page.") }
+        }
+    }
+}
+
+extension URLSessionGeminiTransport {
+    // Only the reviewed, standalone PDF brief crosses this boundary. No chat or MCP context.
+    func startPDF(
+        apiKey: String,
+        model: String,
+        brief: String,
+        includeStdoutFallback: Bool = false,
+        thinkingLevel: String = "low"
+    ) async throws -> String {
+        var request = interactionRequest(apiKey: apiKey)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let instructions = includeStdoutFallback ? Self.pdfInstructionsWithStdoutFallback : Self.pdfInstructions
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "model": model, "input": brief, "background": true, "store": true,
+            "system_instruction": instructions,
+            "tools": [["type": "code_execution"]],
+            "generation_config": ["thinking_level": thinkingLevel.lowercased()],
+        ])
+        let data = try await checkedResponse(request)
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let id = root["id"] as? String, Self.validInteractionID(id)
+        else { throw GeminiTransportError.decodingError("Missing PDF job identifier.") }
+        return id
+    }
+
+    static func validInteractionID(_ id: String) -> Bool {
+        id.wholeMatch(of: #/[a-zA-Z0-9_=-]+/#) != nil
+    }
+
+    private func interactionRequest(apiKey: String) -> URLRequest {
+        var request = URLRequest(url: baseURL.appending(path: "v1beta/interactions"))
+        request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+        request.setValue("2026-05-20", forHTTPHeaderField: "Api-Revision")
+        return request
+    }
+
+    func cancelPDF(apiKey: String, id: String) async {
+        guard Self.validInteractionID(id) else { return }
+        var request = interactionRequest(apiKey: apiKey)
+        request.httpMethod = "POST"
+        request.url?.append(path: id + "/cancel")
+        _ = try? await session.data(for: request)
+    }
+
+    func readPDF(apiKey: String, id: String) async throws -> Data? {
+        guard Self.validInteractionID(id) else { throw GeminiTransportError.decodingError("Invalid PDF job.") }
+        var request = interactionRequest(apiKey: apiKey)
+        request.url?.append(path: id)
+        return try Self.interactionPDF(await checkedResponse(request))
+    }
+
+    static func interactionPDF(_ data: Data) throws -> Data? {
+        let root = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        switch root?["status"] as? String {
+        case "in_progress", "queued": return nil
+        case "completed":
+            let steps = root?["steps"] as? [[String: Any]] ?? []
+            for step in steps.reversed() where step["type"] as? String == "code_execution_result" {
+                let result = step["result"]
+                let items = result as? [[String: Any]] ?? []
+                for item in items where item["mime_type"] as? String == "application/pdf" {
+                    if let encoded = item["data"] as? String, let bytes = Data(base64Encoded: encoded) {
+                        return bytes
+                    }
+                }
+                for output in [result as? String].compactMap({ $0 }) + items.compactMap({ $0["text"] as? String }) {
+                    if let bytes = Self.decodeStdoutPDF(output) {
+                        return bytes
+                    }
+                }
+            }
+            throw GeminiTransportError.decodingError(Self.interactionPDFMissingError)
+        default: throw GeminiTransportError.decodingError("The background PDF job failed or expired.")
         }
     }
 }

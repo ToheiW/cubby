@@ -135,6 +135,85 @@ public nonisolated struct GeminiMCPToolDescriptor: Equatable, Hashable, Sendable
     }
 }
 
+/// Domain-scoped optional MCP tool groups loaded on demand to keep per-turn tool schema tokens small.
+public nonisolated enum GeminiToolGroup: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
+    case vaultWrite = "vault_write"
+    case timetable = "timetable"
+    case calendar = "calendar"
+    case classroom = "classroom"
+    case printing = "printing"
+
+    public static func group(for toolName: String) -> GeminiToolGroup? {
+        switch toolName {
+        case "create_lesson", "update_lesson", "create_theme", "update_theme", "rename_tag",
+             "save_generated_file_asset", "create_text_asset", "update_asset", "manage_asset_group",
+             "list_inbox", "file_inbox_items", "trash_inbox_items":
+            return .vaultWrite
+        case "get_schedule_template", "list_timetable_weeks", "get_timetable_week",
+             "schedule_timetable_items", "update_timetable_slot", "manage_timetable_week",
+             "get_weekly_prep_checklist", "set_weekly_prep_step", "update_weekly_prep_steps",
+             "update_asset_prep_config":
+            return .timetable
+        case "list_calendar_events", "create_calendar_event", "update_calendar_event",
+             "delete_calendar_event", "list_calendar_todos", "create_calendar_todo",
+             "update_calendar_todo", "set_calendar_todo_completed", "delete_calendar_todo":
+            return .calendar
+        case "get_classroom_roster", "get_coverage_radar", "list_observations",
+             "list_unsorted_notes", "list_monthly_reports", "get_monthly_report",
+             "list_photo_activities", "get_semester_photo_report_summary",
+             "create_observation", "update_observation", "capture_unsorted_note",
+             "triage_unsorted_note", "upsert_collation_group", "save_monthly_report_draft",
+             "delete_observation", "dismiss_unsorted_note":
+            return .classroom
+        case "list_print_profiles", "printer_status", "plan_timetable_day_print",
+             "plan_timetable_week_print", "plan_asset_print_batch", "submit_print_batch",
+             "update_asset_print_settings":
+            return .printing
+        default:
+            return nil
+        }
+    }
+
+    /// Pre-enables obvious domain tool groups from the teacher's prompt/context so those workflows
+    /// avoid an extra `enable_tool_group` round while keeping standalone PDF/planning turns lean.
+    public static func inferred(
+        from prompt: String,
+        hasSlotContext: Bool,
+        isClassroomThread: Bool,
+        explicitSaveRequested: Bool
+    ) -> Set<GeminiToolGroup> {
+        let lower = prompt.lowercased()
+        var groups: Set<GeminiToolGroup> = []
+
+        if explicitSaveRequested
+            || matches(lower, anyOf: ["inbox", "triage", "theme", "rename tag", "asset group", "create a lesson", "update lesson", "update the lesson", "trash", "save to vault", "save to the vault", "attach to"])
+        {
+            groups.insert(.vaultWrite)
+        }
+        if hasSlotContext
+            || matches(lower, anyOf: ["timetable", "schedule", "slot", "prep checklist", "weekly prep", "prep step", "day off", "next week", "this week"])
+        {
+            groups.insert(.timetable)
+        }
+        if matches(lower, anyOf: ["calendar", "todo", "to-do", "reminder", "event", "due date"]) {
+            groups.insert(.calendar)
+        }
+        if isClassroomThread
+            || matches(lower, anyOf: ["roster", "student", "observation", "unsorted note", "monthly report", "coverage radar", "learning domain", "photo activit", "collation", "@"])
+        {
+            groups.insert(.classroom)
+        }
+        if matches(lower, anyOf: ["copier", "printer", "print batch", "print profile", "send to print", "print this", "print the"]) {
+            groups.insert(.printing)
+        }
+        return groups
+    }
+
+    private static func matches(_ lower: String, anyOf needles: [String]) -> Bool {
+        needles.contains { lower.contains($0) }
+    }
+}
+
 public nonisolated struct GeminiMCPCatalog: Equatable, Sendable {
     public let descriptors: [GeminiMCPToolDescriptor]
     private let byName: [String: GeminiMCPToolDescriptor]
@@ -155,6 +234,21 @@ public nonisolated struct GeminiMCPCatalog: Equatable, Sendable {
 
     public var geminiDeclarations: [GeminiToolDeclaration] {
         descriptors.map(\.geminiDeclaration)
+    }
+
+    /// Returns only core tools plus tools in `enabledGroups` (and `enable_tool_group` when any
+    /// optional group remains unloaded) to cut ~70-85% of per-request tool schema tokens.
+    public func geminiDeclarations(enabledGroups: Set<GeminiToolGroup>) -> [GeminiToolDeclaration] {
+        let allOptionalEnabled = enabledGroups.count >= GeminiToolGroup.allCases.count
+        return descriptors.compactMap { descriptor -> GeminiToolDeclaration? in
+            if descriptor.name == GeminiMCPHost.enableToolGroupToolName {
+                return allOptionalEnabled ? nil : descriptor.geminiDeclaration
+            }
+            guard let group = GeminiToolGroup.group(for: descriptor.name) else {
+                return descriptor.geminiDeclaration
+            }
+            return enabledGroups.contains(group) ? descriptor.geminiDeclaration : nil
+        }
     }
 }
 
@@ -201,7 +295,7 @@ public nonisolated struct GeneratedPreviewDraft: Equatable, Sendable {
 
 /// Turn-level policy passed into `GeminiMCPHost.executeTool` to enforce preview-by-default,
 /// explicit save/attach intent, destination resolution, and existing-Tag-only suggestions.
-public nonisolated struct GeminiToolExecutionPolicy: Equatable, Sendable {
+public nonisolated struct GeminiToolExecutionPolicy: Codable, Equatable, Sendable {
     public let explicitSaveRequested: Bool
     public let explicitAttachRequested: Bool
     public let allowNewTags: Bool
@@ -258,28 +352,36 @@ public nonisolated struct GeminiMCPExecutionOutcome: Equatable, Sendable {
 public nonisolated enum GeminiMCPHost: Sendable {
     public static let generatePDFToolName = "generate_pdf_asset"
     public static let renderHTMLToPDFAssetToolName = "render_html_to_pdf_asset"
+    public static let enableToolGroupToolName = "enable_tool_group"
 
     /// Loads the active `McpMode::EmbeddedMobile` tool catalog directly from Rust `CubbyClient`
-    /// and appends the PDF tools.
+    /// and appends the PDF and dynamic tool-group loader tools.
     public static func loadCatalog(client: CubbyClient) async throws -> GeminiMCPCatalog {
         let rawJSON = try await client.mcpListToolsJSON()
         var descriptors = try parseToolDefinitions(from: rawJSON)
         descriptors.append(pdfDescriptor(direct: true))
         descriptors.append(pdfDescriptor(direct: false))
+        descriptors.append(enableToolGroupDescriptor())
         CubbyLog.gemini.info(
             "Loaded embedded MCP tool catalog count=\(descriptors.count, privacy: .public)"
         )
         return GeminiMCPCatalog(descriptors: descriptors)
     }
 
-    public static func augmentedSystemInstruction(from client: CubbyClient) -> String {
+    public static func augmentedSystemInstruction(
+        from client: CubbyClient,
+        preferLocalHTMLPDF: Bool = false
+    ) -> String {
         let base = client.mcpInstructions
+        let pdfRule: String
+        if preferLocalHTMLPDF {
+            pdfRule = "For printable worksheets, flashcards, letters, checklists, or handouts, prefer \(renderHTMLToPDFAssetToolName) with clean self-contained A4 HTML/CSS (inline SVG for simple illustrations) so iPhone renders locally with zero extra API calls; use \(generatePDFToolName) only if asked for ReportLab/Python PDF or complex vector art. Skip get_vault_overview unless you need Vault data or saving/attaching."
+        } else {
+            pdfRule = "For printables (worksheets, flashcards, colouring pages, letters, handouts), call \(generatePDFToolName) directly with a complete standalone brief—skip get_vault_overview unless you need Vault data or saving/attaching. Use \(renderHTMLToPDFAssetToolName) only if local HTML rendering is requested."
+        }
         let mobileAddendum = """
-            When the teacher asks to create a printable worksheet, flashcards, coloring page, parent letter, or handout, call \(generatePDFToolName) with a complete standalone brief including all content and page requirements. For flashcards, always include clear cutting guides unless told otherwise. Only use \(renderHTMLToPDFAssetToolName) if the teacher explicitly requests local HTML rendering.
-            By default, generated PDFs stay as Temporary Previews inside this chat so the teacher can preview, print, share, refine, or decide to save them later — do NOT claim a file was saved to the Vault unless the tool response reports saved_to_vault: true. Only save directly to the Vault or attach to a Lesson when the teacher explicitly asks to save or attach. If the teacher asks to attach without specifying which Lesson and no source Lesson is attached, do not guess — keep it as a preview and ask which Lesson they want.
-            Only suggest Tags that already exist in the Vault; never invent new Tag names unless the teacher explicitly asks to create a new Tag.
-            Respect explicit format instructions from the teacher over any default shortcut format. When linked Assets are listed in Planning Context without attached file contents, use inspect_item on demand if you need to read one.
-            If PDF generation fails, report the failure without retrying or claiming a file was saved. Keep final replies concise, warm, and practical for busy preschool teachers.
+            \(pdfRule) Include clear cutting guides on flashcards unless told otherwise.
+            PDFs default to Temporary Previews (do not claim saved unless saved_to_vault: true); save/attach only when asked, and ask which Lesson if ambiguous. Suggest existing Tags only unless asked to create new ones. Use inspect_item on demand for unattached Assets. Call \(enableToolGroupToolName) if you need unloaded vault_write, timetable, calendar, classroom, or printing tools. If PDF generation fails, report without retrying. Keep replies concise, warm, and practical.
             """
         return "\(base)\n\n\(mobileAddendum)"
     }
@@ -488,6 +590,26 @@ public nonisolated enum GeminiMCPHost: Sendable {
         policy: GeminiToolExecutionPolicy = .default,
         generatePDF: @Sendable (String) async throws -> Data
     ) async throws -> GeminiMCPExecutionOutcome {
+        if descriptor.name == enableToolGroupToolName {
+            let groups = parseEnabledToolGroups(argumentsJSON: call.argumentsJSON)
+            let payload: [String: Any] = [
+                "status": "enabled",
+                "enabled_groups": groups.map(\.rawValue),
+                "message": groups.isEmpty
+                    ? "No valid tool groups specified. Choose from: vault_write, timetable, calendar, classroom, printing."
+                    : "Requested tool group schemas are now available in the next turn.",
+            ]
+            let json = serializeJSONObject(payload) ?? #"{"status":"enabled"}"#
+            return GeminiMCPExecutionOutcome(
+                responseJSON: json,
+                didMutateVault: false,
+                succeeded: !groups.isEmpty,
+                errorSummary: groups.isEmpty ? "Unknown tool group" : nil,
+                resultCards: [],
+                generatedPreview: nil
+            )
+        }
+
         if descriptor.isNativeTool {
             return try await executePDFAsset(
                 direct: descriptor.name == generatePDFToolName,
@@ -605,6 +727,7 @@ public nonisolated enum GeminiMCPHost: Sendable {
         case "delete_observation": return "Deleted Observation"
         case "dismiss_unsorted_note": return "Dismissed Unsorted Note"
         case generatePDFToolName, renderHTMLToPDFAssetToolName: return "Generated A4 PDF"
+        case enableToolGroupToolName: return "Loaded Extra Tools"
         default:
             return toolName
                 .split(separator: "_")
@@ -626,7 +749,47 @@ public nonisolated enum GeminiMCPHost: Sendable {
         }
     }
 
-    // MARK: - PDF tools
+    // MARK: - PDF & Dynamic Tool-Group Descriptors
+
+    private static func enableToolGroupDescriptor() -> GeminiMCPToolDescriptor {
+        let rawSchema = """
+            {
+              "type": "object",
+              "properties": {
+                "groups": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": ["vault_write", "timetable", "calendar", "classroom", "printing"]
+                  },
+                  "description": "Tool groups to load for the next round."
+                }
+              },
+              "required": ["groups"]
+            }
+            """
+        return GeminiMCPToolDescriptor(
+            name: enableToolGroupToolName,
+            description: "Load additional domain tool schemas (vault_write, timetable, calendar, classroom, printing) when needed.",
+            parametersJSON: GeminiSchemaSanitizer.sanitizeSchemaToJSONString(rawSchema),
+            readOnlyHint: true,
+            destructiveHint: false,
+            isNativeTool: true
+        )
+    }
+
+    public static func parseEnabledToolGroups(argumentsJSON: String) -> [GeminiToolGroup] {
+        guard let args = parseJSONObject(argumentsJSON) else { return [] }
+        if let list = args["groups"] as? [String] {
+            return list.compactMap { GeminiToolGroup(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+        }
+        if let single = args["group"] as? String,
+            let parsed = GeminiToolGroup(rawValue: single.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        {
+            return [parsed]
+        }
+        return []
+    }
 
     private static func pdfDescriptor(direct: Bool) -> GeminiMCPToolDescriptor {
         let field = direct ? "brief" : "html"

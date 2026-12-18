@@ -6,7 +6,7 @@ public enum GeminiRole: String, Codable, Equatable, Hashable, Sendable {
     case tool
 }
 
-public struct GeminiAttachment: Equatable, Hashable, Sendable {
+public struct GeminiAttachment: Codable, Equatable, Hashable, Sendable {
     public let mimeType: String
     public let data: Data
 
@@ -29,19 +29,21 @@ public struct GeminiToolDeclaration: Equatable, Hashable, Sendable {
     }
 }
 
-public struct GeminiFunctionCall: Equatable, Hashable, Sendable {
+public struct GeminiFunctionCall: Codable, Equatable, Hashable, Sendable {
     public let id: String?
     public let name: String
     public let argumentsJSON: String
+    public let thoughtSignature: String?
 
-    public init(id: String? = nil, name: String, argumentsJSON: String) {
+    public init(id: String? = nil, name: String, argumentsJSON: String, thoughtSignature: String? = nil) {
+        self.thoughtSignature = thoughtSignature
         self.id = id
         self.name = name
         self.argumentsJSON = argumentsJSON
     }
 }
 
-public struct GeminiFunctionResponse: Equatable, Hashable, Sendable {
+public struct GeminiFunctionResponse: Codable, Equatable, Hashable, Sendable {
     public let id: String?
     public let name: String
     public let responseJSON: String
@@ -53,14 +55,14 @@ public struct GeminiFunctionResponse: Equatable, Hashable, Sendable {
     }
 }
 
-public enum GeminiMessagePart: Equatable, Hashable, Sendable {
+public enum GeminiMessagePart: Codable, Equatable, Hashable, Sendable {
     case text(String)
     case inlineData(GeminiAttachment)
     case functionCall(GeminiFunctionCall)
     case functionResponse(GeminiFunctionResponse)
 }
 
-public struct GeminiContentTurn: Equatable, Hashable, Sendable {
+public struct GeminiContentTurn: Codable, Equatable, Hashable, Sendable {
     public let role: GeminiRole
     public let parts: [GeminiMessagePart]
 
@@ -76,19 +78,22 @@ public struct GeminiStreamRequest: Equatable, Hashable, Sendable {
     public let systemInstruction: String
     public let contents: [GeminiContentTurn]
     public let tools: [GeminiToolDeclaration]
+    public let thinkingLevel: String?
 
     public init(
         apiKey: String,
         model: String,
         systemInstruction: String,
         contents: [GeminiContentTurn],
-        tools: [GeminiToolDeclaration]
+        tools: [GeminiToolDeclaration],
+        thinkingLevel: String? = nil
     ) {
         self.apiKey = apiKey
         self.model = model
         self.systemInstruction = systemInstruction
         self.contents = contents
         self.tools = tools
+        self.thinkingLevel = thinkingLevel
     }
 }
 

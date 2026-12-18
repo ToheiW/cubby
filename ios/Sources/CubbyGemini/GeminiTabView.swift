@@ -134,6 +134,7 @@ public struct GeminiTabView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focusedField: FocusedField?
 
+    @AppStorage("geminiPDFAlerts") private var pdfAlerts = false
     @State private var showModels = false
     @State private var showThreadsSheet = false
     @State private var showAPIKeySheet = false
@@ -167,6 +168,18 @@ public struct GeminiTabView: View {
         self.onPrintAsset = onPrintAsset
         self.onPrintLocalPdf = onPrintLocalPdf
         self.onPreviewLocalPdf = onPreviewLocalPdf
+    }
+
+    @ViewBuilder private var pdfAlertSetting: some View {
+        #if os(iOS)
+        Toggle("Notify when PDFs are ready", isOn: Binding(
+            get: { pdfAlerts },
+            set: { enabled in
+                if enabled { Task { pdfAlerts = await GeminiBackground.enableAlerts() } }
+                else { pdfAlerts = false }
+            }
+        ))
+        #endif
     }
 
     public var body: some View {
@@ -259,6 +272,9 @@ public struct GeminiTabView: View {
             onReturnToActive: {},
             onContinueAfterCancel: { _ in }
         )
+        .onDisappear {
+            dismissKeyboard()
+        }
         .task {
             if !store.isLoaded { await store.load() }
         }
@@ -334,6 +350,7 @@ public struct GeminiTabView: View {
         Menu {
             if store.hasConfiguredAPIKey {
                 Section("Conversation") {
+                    pdfAlertSetting
                     Button {
                         dismissKeyboard()
                         threadSearchText = ""
@@ -347,6 +364,30 @@ public struct GeminiTabView: View {
                         showModels = true
                     } label: {
                         Label("Model · \(store.modelTitle)", systemImage: "sparkles")
+                    }
+                    .disabled(!store.canChangeModel)
+
+                    Picker("Thinking", selection: Binding(
+                        get: { store.thinkingLevel },
+                        set: { level in
+                            CubbyGeminiTheme.triggerSelectionHaptic()
+                            Task { await store.selectThinkingLevel(level) }
+                        }
+                    )) {
+                        ForEach(GeminiThinkingLevel.allCases, id: \.self) { level in
+                            Text(level.label).tag(level)
+                        }
+                    }
+                    .disabled(!store.canChangeModel)
+
+                    Toggle(isOn: Binding(
+                        get: { store.preferLocalHTMLPDF },
+                        set: { enabled in
+                            CubbyGeminiTheme.triggerSelectionHaptic()
+                            Task { await store.setPreferLocalHTMLPDF(enabled) }
+                        }
+                    )) {
+                        Label("HTML-First Local PDF", systemImage: "doc.plaintext")
                     }
                     .disabled(!store.canChangeModel)
 
@@ -395,6 +436,7 @@ public struct GeminiTabView: View {
 
     private var sheetModelAudienceMenu: some View {
         Menu {
+            pdfAlertSetting
             Button {
                 dismissKeyboard()
                 showModels = true
@@ -402,6 +444,32 @@ public struct GeminiTabView: View {
                 Label("Choose Model (\(store.modelTitle))", systemImage: "sparkles")
             }
             .disabled(!store.canChangeModel)
+
+            Section("Thinking & PDF") {
+                Picker("Thinking", selection: Binding(
+                    get: { store.thinkingLevel },
+                    set: { level in
+                        CubbyGeminiTheme.triggerSelectionHaptic()
+                        Task { await store.selectThinkingLevel(level) }
+                    }
+                )) {
+                    ForEach(GeminiThinkingLevel.allCases, id: \.self) { level in
+                        Text(level.label).tag(level)
+                    }
+                }
+                .disabled(!store.canChangeModel)
+
+                Toggle(isOn: Binding(
+                    get: { store.preferLocalHTMLPDF },
+                    set: { enabled in
+                        CubbyGeminiTheme.triggerSelectionHaptic()
+                        Task { await store.setPreferLocalHTMLPDF(enabled) }
+                    }
+                )) {
+                    Label("HTML-First Local PDF", systemImage: "doc.plaintext")
+                }
+                .disabled(!store.canChangeModel)
+            }
 
             Section("Audience") {
                 Picker("Audience", selection: Binding(
@@ -555,8 +623,11 @@ public struct GeminiTabView: View {
             .frame(maxWidth: 560, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .scrollDismissesKeyboard(.interactively)
+        .scrollDismissesKeyboard(.immediately)
         .scrollBounceBehavior(.always, axes: .vertical)
+        .onTapGesture {
+            dismissKeyboard()
+        }
     }
 
     // MARK: - Conversation Feed
@@ -614,7 +685,7 @@ public struct GeminiTabView: View {
                         HStack(spacing: 8) {
                             ProgressView()
                                 .controlSize(.small)
-                            Text(activity.displayLabel)
+                            Text(store.progressText ?? activity.displayLabel)
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
@@ -628,7 +699,7 @@ public struct GeminiTabView: View {
                         HStack(spacing: 8) {
                             ProgressView()
                                 .controlSize(.small)
-                            Text("Thinking…")
+                            Text(store.progressText ?? "Thinking…")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
@@ -669,9 +740,14 @@ public struct GeminiTabView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 16)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .scrollDismissesKeyboard(.interactively)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                dismissKeyboard()
+            }
+            .scrollDismissesKeyboard(.immediately)
             .scrollBounceBehavior(.always, axes: .vertical)
             .onChange(of: store.messages.count) { _, _ in
                 scrollToBottom(proxy: proxy)
@@ -907,7 +983,13 @@ public struct GeminiTabView: View {
                     .padding(.top, 10)
                     .padding(.bottom, 2)
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
+
+            composerModeBar
+                .padding(.horizontal, 12)
+                .padding(.top, shouldShowPlanningContextCard || !store.pendingAttachments.isEmpty ? 0 : 8)
+                .fixedSize(horizontal: false, vertical: true)
 
             HStack(alignment: .bottom, spacing: 8) {
                 #if canImport(PhotosUI)
@@ -968,6 +1050,97 @@ public struct GeminiTabView: View {
             .padding(.vertical, 8)
         }
         .background(CubbyGeminiTheme.primaryBackground)
+    }
+
+    private var composerModeBar: some View {
+        HStack(spacing: 8) {
+            Menu {
+                Picker("Thinking Level", selection: Binding(
+                    get: { store.thinkingLevel },
+                    set: { level in
+                        CubbyGeminiTheme.triggerSelectionHaptic()
+                        dismissKeyboard()
+                        Task { await store.selectThinkingLevel(level) }
+                    }
+                )) {
+                    ForEach(GeminiThinkingLevel.allCases, id: \.self) { level in
+                        Text(level.label).tag(level)
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "brain")
+                        .font(.caption.weight(.semibold))
+                    Text("Think: \(store.thinkingLevel.title)")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.secondary)
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(CubbyGeminiTheme.secondaryBackground, in: Capsule())
+            }
+            .disabled(!store.canChangeModel)
+            .accessibilityLabel("Thinking level \(store.thinkingLevel.title)")
+            .accessibilityIdentifier("cubby.gemini.thinking")
+
+            Button {
+                CubbyGeminiTheme.triggerSelectionHaptic()
+                dismissKeyboard()
+                Task { await store.setPreferLocalHTMLPDF(!store.preferLocalHTMLPDF) }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: store.preferLocalHTMLPDF ? "bolt.fill" : "doc.plaintext")
+                        .font(.caption.weight(.semibold))
+                    Text(store.preferLocalHTMLPDF ? "HTML PDF: On" : "HTML PDF")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(store.preferLocalHTMLPDF ? CubbyGeminiTheme.accent : .secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    store.preferLocalHTMLPDF
+                        ? CubbyGeminiTheme.accent.opacity(0.14)
+                        : CubbyGeminiTheme.secondaryBackground,
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule()
+                        .stroke(
+                            store.preferLocalHTMLPDF ? CubbyGeminiTheme.accent.opacity(0.45) : .clear,
+                            lineWidth: 1
+                        )
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(!store.canChangeModel)
+            .accessibilityLabel("HTML-first local PDF rendering")
+            .accessibilityValue(store.preferLocalHTMLPDF ? "On" : "Off")
+            .accessibilityIdentifier("cubby.gemini.htmlPdfToggle")
+
+            Spacer(minLength: 0)
+
+            if focusedField != nil {
+                Button {
+                    CubbyGeminiTheme.triggerLightImpactHaptic()
+                    dismissKeyboard()
+                } label: {
+                    Image(systemName: "keyboard.chevron.compact.down")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(CubbyGeminiTheme.secondaryBackground, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss keyboard")
+                .accessibilityIdentifier("cubby.gemini.dismissKeyboard")
+            }
+        }
     }
 
     private func attachmentThumbnailTile(_ attachment: ComposerImageAttachment) -> some View {
@@ -1246,6 +1419,14 @@ public struct GeminiTabView: View {
 
     private func dismissKeyboard() {
         focusedField = nil
+        #if canImport(UIKit)
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder),
+            to: nil,
+            from: nil,
+            for: nil
+        )
+        #endif
     }
 
     private var isAwaitingConfirmation: Bool {

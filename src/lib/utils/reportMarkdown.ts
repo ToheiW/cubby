@@ -204,3 +204,14 @@ export function markdownToPlainText(markdown: string): string {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
+
+const segmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
+
+export function reportWordCount(text: string): string {
+  if (!text.trim()) return 'Empty';
+  let count = 0;
+  for (const segment of segmenter.segment(text)) {
+    if (segment.isWordLike) count++;
+  }
+  return count === 1 ? '1 word' : `${count} words`;
+}

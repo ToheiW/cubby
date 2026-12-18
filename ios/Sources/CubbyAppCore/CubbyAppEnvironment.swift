@@ -235,6 +235,7 @@ public final class CubbyAppEnvironment {
     /// Invoked whenever `scenePhase` returns to `.active` to ingest any files staged by
     /// `CubbyShareExtension` while `CubbyApp` was backgrounded or suspended.
     public func handleForegroundReturn() async {
+        await geminiStore?.resumeSavedWork()
         if client == nil {
             await bootstrapIfNeeded()
             return
@@ -887,6 +888,7 @@ public final class CubbyAppEnvironment {
                 guard let self else { return }
                 self.isNetworkOffline = offline
                 self.geminiStore?.isOffline = offline
+                if !offline { await self.geminiStore?.resumeSavedWork() }
             }
         }
         #endif

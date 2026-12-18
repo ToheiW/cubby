@@ -797,3 +797,38 @@ public nonisolated struct GeminiChatDatabase: Sendable {
         #endif
     }
 }
+
+extension GeminiChatDatabase {
+    // Atomic sidecar on the chat queue so a cancellation cannot race a pending checkpoint.
+    private nonisolated func jobURL(_ scope: String) -> URL {
+        databaseURL.appendingPathExtension(scope + ".job")
+    }
+
+    func saveJob(_ job: GeminiJob, scope: String) async throws {
+        try await runSerialized {
+            var url = jobURL(scope)
+            var options: Data.WritingOptions = .atomic
+            #if os(iOS)
+            options.insert(.completeFileProtectionUntilFirstUserAuthentication)
+            #endif
+            try JSONEncoder().encode(job).write(to: url, options: options)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try url.setResourceValues(values)
+        }
+    }
+
+    func loadJob(scope: String) async throws -> GeminiJob? {
+        try await runSerialized {
+            let url = jobURL(scope)
+            guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+            return try JSONDecoder().decode(GeminiJob.self, from: Data(contentsOf: url))
+        }
+    }
+
+    func clearJob(scope: String) {
+        queue.async {
+            try? FileManager.default.removeItem(at: jobURL(scope))
+        }
+    }
+}

@@ -6,10 +6,11 @@
     ChevronRight,
     Layers,
     Pencil,
+    Pin,
     Quote,
     Sparkles,
     Star,
-    Trash2,
+
     TrendingUp,
     UnfoldVertical,
     FoldVertical,
@@ -26,6 +27,7 @@
   interface Props {
     reportId: string;
     sectionKey: string;
+    sectionName: string;
     observations: ReportObservationItem[];
     collationGroups: CollationGroup[];
     domainById: Map<string, LearningDomain>;
@@ -37,13 +39,14 @@
       summaryText?: string
     ) => Promise<boolean>;
     onUpdateGroupSummary: (groupId: string, summaryText: string) => Promise<boolean>;
-    onDeleteGroup: (groupId: string) => Promise<void>;
+    onDeleteGroup: (groupId: string) => Promise<boolean>;
     onSetUnfolded: (observationId: string, unfolded: boolean) => Promise<void>;
   }
 
   let {
     reportId,
     sectionKey,
+    sectionName,
     observations,
     collationGroups,
     domainById,
@@ -55,6 +58,7 @@
     onSetUnfolded,
   }: Props = $props();
 
+  let pinnedId = $state<string | null>(null);
   let selectedIds = $state<string[]>([]);
   let pendingGroupType = $state<CollationGroupType | null>(null);
   let newProgressionSummary = $state('');
@@ -62,10 +66,24 @@
   let editingGroupId = $state<string | null>(null);
   let editingSummaryDraft = $state('');
 
+  let removedGroup = $state<CollationGroup | null>(null);
+
+  async function ungroup(group: CollationGroup) {
+    const id = reportId;
+    if (await onDeleteGroup(group.id) && id === reportId) removedGroup = group;
+  }
+
+  async function undoUngroup(group: CollationGroup) {
+    if (await onCreateGroup(group.groupType, group.observationIds, group.summaryText ?? undefined)
+      && removedGroup?.id === group.id) removedGroup = null;
+  }
+
   let lastReportId = '';
   $effect(() => {
     const currentReportId = reportId;
     if (lastReportId && currentReportId !== lastReportId) {
+      pinnedId = null;
+      removedGroup = null;
       selectedIds = [];
       pendingGroupType = null;
       newProgressionSummary = '';
@@ -227,12 +245,12 @@
               class="mt-1.5 inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800"
             >
               <AlertTriangle class="h-3 w-3 shrink-0 text-amber-600" aria-hidden="true" />
-              <span>⚠ Used in {formatPreviousPeriod(item)}</span>
+              <span>Used in {formatPreviousPeriod(item)}</span>
             </div>
           {/if}
 
           <p
-            class="mt-1.5 whitespace-pre-wrap text-xs leading-relaxed text-slate-800 {obs.isQuote
+            class="mt-1.5 whitespace-pre-wrap wrap-anywhere text-[13px] leading-relaxed text-slate-800 {obs.isQuote
               ? 'italic text-slate-900'
               : ''}"
           >
@@ -261,11 +279,13 @@
         <button
           type="button"
           data-testid={`cite-obs-btn-${obs.id}`}
+          title="Track use in this report without inserting text"
+          aria-label={`${item.citedInReport ? 'Cited' : 'Cite'} observation from ${extractIsoDate(obs.observedAt)}. Tracks use without inserting text.`}
           aria-pressed={item.citedInReport}
           disabled={isMutating}
           onclick={() => onToggleCite(obs.id)}
           class="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition disabled:opacity-60 {item.citedInReport
-            ? 'border-emerald-500 bg-emerald-600 text-white hover:bg-emerald-700'
+            ? 'border-emerald-500 bg-emerald-700 text-white hover:bg-emerald-700'
             : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}"
         >
           {#if item.citedInReport}
@@ -276,6 +296,13 @@
           {/if}
         </button>
 
+        <button type="button" aria-pressed={pinnedId === obs.id}
+          aria-label={`Pin observation from ${extractIsoDate(obs.observedAt)}`}
+          title="Keep this observation visible while writing"
+          onclick={() => pinnedId = pinnedId === obs.id ? null : obs.id}
+          class="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 aria-pressed:bg-emerald-100 aria-pressed:text-emerald-800">
+          <Pin size={14} aria-hidden="true" />
+        </button>
         {#if inGroup}
           <button
             type="button"
@@ -305,10 +332,28 @@
 {/snippet}
 
 <div data-testid={`evidence-column-${sectionKey}`} class="space-y-2.5">
-  {#if validSelectedIds.length >= 2}
+  {#if pinnedId && itemById.has(pinnedId) && !validSelectedIds.length}
+    <div class="sticky top-0 z-10 flex items-start justify-between gap-2 rounded-lg bg-emerald-50 p-2 text-xs text-emerald-950">
+      <p class="max-h-24 overflow-auto wrap-anywhere">{itemById.get(pinnedId)?.observation.rawText}</p>
+      <button class="font-medium underline" onclick={() => pinnedId = null}>Unpin</button>
+    </div>
+  {/if}
+  {#if removedGroup}
+    <div role="status" class="bg-slate-50 p-2 text-xs text-slate-700">
+      Ungrouped. All observations kept.
+      <button class="font-semibold underline" disabled={isMutating}
+        onclick={() => removedGroup && void undoUngroup(removedGroup)}>Undo</button>
+    </div>
+  {/if}
+  {#if validSelectedIds.length === 1}
+    <p role="status" class="sticky top-0 z-10 bg-emerald-50 p-2 text-xs text-emerald-900">
+      Select one more observation to group them.
+      <button class="font-semibold underline" onclick={clearSelection}>Clear</button>
+    </p>
+  {:else if validSelectedIds.length >= 2}
     <div
       data-testid={`group-selection-bar-${sectionKey}`}
-      class="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5"
+      class="sticky top-0 z-10 max-h-[35vh] overflow-auto rounded-xl border border-emerald-200 bg-emerald-50 p-2.5"
     >
       <div class="flex flex-wrap items-center justify-between gap-2">
         <span class="text-xs font-semibold text-emerald-900">
@@ -319,7 +364,7 @@
             type="button"
             disabled={isMutating}
             onclick={() => (pendingGroupType = 'progression')}
-            class="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-emerald-700"
+            class="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-emerald-700"
           >
             <TrendingUp class="h-3 w-3" aria-hidden="true" />
             <span>Group as Progression</span>
@@ -363,7 +408,7 @@
                 newProgressionSummary = '';
               }
             }}
-            class="min-w-0 flex-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
+            class="min-w-0 flex-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-600 focus:border-emerald-500 focus:outline-none"
           />
           <button
             type="button"
@@ -429,12 +474,12 @@
           {/if}
           <button
             type="button"
-            aria-label="Delete collation group"
+            title="Keep all observations and remove this grouping"
             disabled={isMutating}
-            onclick={() => void onDeleteGroup(row.group.id)}
-            class="rounded-md p-1 text-slate-400 hover:bg-white hover:text-rose-600"
+            onclick={() => void ungroup(row.group)}
+            class="rounded-md p-1 text-xs font-medium text-slate-700 hover:bg-white"
           >
-            <Trash2 class="h-3 w-3" aria-hidden="true" />
+            Ungroup
           </button>
         </div>
       </div>
@@ -504,7 +549,7 @@
         <p class="mt-1.5 truncate text-xs text-slate-600">
           {row.foldedMembers[0].observation.rawText}
           {#if row.foldedMembers.length > 1}
-            <span class="text-slate-400"> (+{row.foldedMembers.length - 1} more)</span>
+            <span class="text-slate-600"> (+{row.foldedMembers.length - 1} more)</span>
           {/if}
         </p>
       {/if}
@@ -512,8 +557,8 @@
   {/each}
 
   {#if standaloneObservations.length === 0 && groupRenderRows.length === 0}
-    <p class="rounded-xl border border-dashed border-slate-200 px-3 py-4 text-center text-xs text-slate-400">
-      No observations in this window yet.
+    <p class="text-xs text-slate-600">
+      No observations for {sectionName}.
     </p>
   {:else}
     {#each standaloneObservations as item (item.observation.id)}

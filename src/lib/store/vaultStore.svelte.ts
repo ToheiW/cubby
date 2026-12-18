@@ -846,6 +846,7 @@ export class VaultStore {
   }
 
   async searchAllLessons(): Promise<void> {
+    if (this.classroom.isReportEditorDirty && !(await this.classroom.flushReportDraft())) return;
     this.navSelection = { kind: 'all' };
     this.activeTagId = null;
     this.lessonEditor.close();
@@ -853,6 +854,7 @@ export class VaultStore {
   }
 
   async searchAllAssets(): Promise<void> {
+    if (this.classroom.isReportEditorDirty && !(await this.classroom.flushReportDraft())) return;
     this.navSelection = { kind: 'all' };
     this.assetFilterTagIds = [];
     this.assetFilterKind = null;
@@ -993,6 +995,8 @@ export class VaultStore {
   }
 
   async selectNav(selection: NavSelection): Promise<void> {
+    if (this.navSelection.kind === 'classroom' && selection.kind !== 'classroom' &&
+        this.classroom.isReportEditorDirty && !(await this.classroom.flushReportDraft())) return;
     this.navSelection = selection;
     if (selection.kind === 'all' || selection.kind === 'theme') {
       this.activeTab = 'assets';
@@ -1002,6 +1006,7 @@ export class VaultStore {
   }
 
   async openInboxItem(relativePath: string): Promise<void> {
+    if (this.classroom.isReportEditorDirty && !(await this.classroom.flushReportDraft())) return;
     this.inspector.close();
     this.lessonEditor.close();
     this.navSelection = { kind: 'inbox' };
@@ -1016,6 +1021,7 @@ export class VaultStore {
   }
 
   async openTagFilter(tagId: string): Promise<void> {
+    if (this.classroom.isReportEditorDirty && !(await this.classroom.flushReportDraft())) return;
     this.inspector.close();
     this.lessonEditor.close();
     this.navSelection = { kind: 'all' };

@@ -1,5 +1,5 @@
 import CubbyClient
-import CubbyGemini
+@testable import CubbyGemini
 import Foundation
 import SQLite3
 import Testing
@@ -292,6 +292,7 @@ struct GeminiStoreEndToEndTests {
         store.draftText = "Yes, really delete the glue sticks todo."
         await store.sendDraft()
 
+        #expect(store.background.step == nil)
         guard case .awaitingConfirmation(let pendingConfirm) = store.turnState else {
             Issue.record("Expected awaitingConfirmation before confirm")
             return
@@ -407,7 +408,9 @@ struct GeminiStoreEndToEndTests {
         }
 
         #expect(store.turnState == .streaming)
+        #expect(store.background.step == .thinking)
         store.cancelCurrentTurn()
+        #expect(store.background.step == nil)
         await sendTask.value
 
         #expect(store.turnState == .idle)

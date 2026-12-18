@@ -69,9 +69,15 @@ struct GeminiPDFTests {
             return try URLSessionGeminiTransport.pdfOutput(Data(json.utf8))
         }
         let payload = Data("abc".utf8)
+        let deflated = try (payload as NSData).compressed(using: .zlib) as Data
+        let deflatedB64 = deflated.base64EncodedString()
         #expect(try parse(#"{"inlineData":{"mimeType":"application/pdf","data":"YWJj"}}"#) == .bytes(payload))
         #expect(try parse(#"{"codeExecutionResult":{"outcome":"OUTCOME_OK","output":"CUBBY_PDF:YWJj"}}"#) == .bytes(payload))
+        #expect(try parse(#"{"codeExecutionResult":{"outcome":"OUTCOME_OK","output":"CUBBY_PDF_GZ:\#(deflatedB64)"}}"#) == .bytes(payload))
         #expect(try parse(#"{"fileData":{"mimeType":"application/pdf","fileUri":"https://generativelanguage.googleapis.com/v1beta/files/abc"}}"#) == .file("abc"))
+        #expect(!URLSessionGeminiTransport.pdfInstructions.contains("CUBBY_PDF:"))
+        #expect(URLSessionGeminiTransport.pdfInstructions.contains("pageCompression=1"))
+        #expect(URLSessionGeminiTransport.pdfInstructionsWithStdoutFallback.contains("CUBBY_PDF_GZ:"))
         for part in [
             #"{"text":"CUBBY_PDF:YWJj"}"#,
             #"{"thought":true,"inlineData":{"mimeType":"application/pdf","data":"YWJj"}}"#,
@@ -92,7 +98,7 @@ private nonisolated final class PDFProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.userAuthenticationRequired))
             return
         }
-        #expect(request.timeoutInterval == 300, "PDF request \(request.httpMethod ?? "") needs time for Gemini code execution and delivery")
+        #expect(request.timeoutInterval == 600, "PDF request \(request.httpMethod ?? "") needs time for Gemini code execution and delivery")
         let data: Data
         switch (request.httpMethod, url.absoluteString) {
         case ("POST", "https://generativelanguage.googleapis.com/v1beta/models/test-model:generateContent"):
@@ -351,5 +357,245 @@ extension GeminiPDFTests {
         #expect(hw.themeIds.contains(theme.id))
         #expect(hw.tags.map(\.name).contains("TakeHome"))
         #expect(hw.tags.map(\.name).contains("Geometry"))
+    }
+
+    @Test @MainActor func pdfTurnSkipsSummaryRoundUsesFlashModelStabilizesPromptAndPrunesHistory() async throws {
+        let workspace = try await GeminiTestWorkspace.create(prefix: "cubby-pdf-tokens")
+        defer { workspace.cleanup() }
+
+        let pdfBytes = try worksheet()
+        let call = GeminiFunctionCall(
+            id: "ws-fast",
+            name: GeminiMCPHost.generatePDFToolName,
+            argumentsJSON: #"{"title":"Shapes","brief":"Draw 3 big circles."}"#
+        )
+        let vaultCall = GeminiFunctionCall(
+            id: "vault-1",
+            name: "get_vault_overview",
+            argumentsJSON: "{}"
+        )
+        let transport = ScriptedGeminiTransport(turns: [
+            // Turn 1: standalone PDF preview -> should complete in ONE streamGenerateContent request!
+            .events([.functionCall(call), .completed(finishReason: "STOP")]),
+            // Turn 2 (with shortcut): regular text reply to compare static systemInstruction
+            .events([.textDelta("Shortcut reply"), .completed(finishReason: "STOP")]),
+            // Turn 3 (with photo attachment + Vault tool call): Round 0 gets inlineData, Round 1 strips it!
+            .events([.functionCall(vaultCall), .completed(finishReason: "STOP")]),
+            .events([.textDelta("Done inspecting photo"), .completed(finishReason: "STOP")]),
+        ])
+        transport.pdfResponse = pdfBytes
+        transport.models = ["gemini-4-hydrogen", "gemini-2.5-flash", "gemini-3.8-flash"]
+
+        let store = GeminiStore(
+            client: workspace.client,
+            transport: transport,
+            keychain: InMemoryGeminiKeychainStore(initialAPIKey: "test"),
+            pdfRenderer: StubA4PdfRenderer(),
+            chatDatabase: workspace.chatDatabase
+        )
+        await store.load()
+        await store.refreshModels()
+        #expect(store.modelName == "gemini-4-hydrogen")
+        #expect(store.preferredPDFModel(fallback: "gemini-4-hydrogen") == "gemini-3.8-flash")
+
+        // #1 + Flash model: standalone PDF skips post-PDF summary round and uses Flash for makePDF.
+        store.draftText = "Make a circle tracing worksheet"
+        await store.sendDraft()
+        #expect(transport.recordedRequests.count == 1)
+        #expect(transport.pdfModels == ["gemini-3.8-flash"])
+        let pdfReply = try #require(store.messages.last(where: { $0.role == .model }))
+        #expect(pdfReply.previewMaterialIds.count == 1)
+        #expect(!pdfReply.text.isEmpty)
+
+        // #2: mobile instructions allow skipping get_vault_overview for standalone preview PDFs.
+        #expect(transport.recordedRequests[0].systemInstruction.contains("skip get_vault_overview"))
+
+        // #6: shortcut guidance goes in user turn so systemInstruction stays byte-identical.
+        store.startNewThread()
+        store.applyShortcut(.flashcards)
+        await store.sendDraft()
+        #expect(transport.recordedRequests.count == 2)
+        #expect(transport.recordedRequests[1].systemInstruction == transport.recordedRequests[0].systemInstruction)
+        let shortcutUserTurn = try #require(transport.recordedRequests[1].contents.last)
+        let shortcutTexts = shortcutUserTurn.parts.compactMap { part -> String? in
+            if case .text(let text) = part { return text }
+            return nil
+        }
+        #expect(shortcutTexts.contains(where: { $0.contains(PlanningShortcut.flashcards.formatGuidance) }))
+
+        // #8a: inlineData is sent in Round 0 and stripped in Round 1 of a multi-round tool loop.
+        let photo = ComposerImageAttachment(
+            mimeType: "image/jpeg",
+            data: Data([0xFF, 0xD8, 0xFF, 0xE0]),
+            displayName: "sketch.jpg"
+        )
+        store.pendingAttachments.append(photo)
+        store.draftText = "Check my Vault and turn this sketch into notes"
+        await store.sendDraft()
+        #expect(transport.recordedRequests.count == 4)
+        let round0HasInline = transport.recordedRequests[2].contents.flatMap(\.parts).contains {
+            if case .inlineData = $0 { return true }
+            return false
+        }
+        let round1HasInline = transport.recordedRequests[3].contents.flatMap(\.parts).contains {
+            if case .inlineData = $0 { return true }
+            return false
+        }
+        #expect(round0HasInline)
+        #expect(!round1HasInline)
+
+        // #8b: buildHistoryContents deduplicates identical PlanningContext and caps history length.
+        let ctx = PlanningContextSnapshot(
+            vaultId: "v1",
+            lessonId: "l1",
+            lessonTitle: "Shapes",
+            aimsMarkdown: "Recognize circles",
+            themeIds: [],
+            themeNames: [],
+            lessonTags: [],
+            requiredProps: [],
+            slot: nil,
+            standaloneAssets: [],
+            assetGroups: [],
+            selectedAssetIds: []
+        )
+        var history: [GeminiChatMessage] = []
+        for idx in 0..<15 {
+            history.append(GeminiChatMessage(threadId: "t1", role: .user, text: "Prompt \(idx)", sentContext: ctx))
+            history.append(GeminiChatMessage(threadId: "t1", role: .model, text: "Reply \(idx)"))
+        }
+        let built = GeminiStore.buildHistoryContents(
+            from: history,
+            activeContextText: ctx.formattedPromptContext(),
+            maxHistoryMessages: 20
+        )
+        #expect(built.count == 20)
+        let repeatedContextCount = built.flatMap(\.parts).filter {
+            if case .text(let t) = $0 { return t == ctx.formattedPromptContext() }
+            return false
+        }.count
+        #expect(repeatedContextCount == 0)
+
+        let builtWithoutActive = GeminiStore.buildHistoryContents(
+            from: history,
+            activeContextText: nil,
+            maxHistoryMessages: 20
+        )
+        let dedupedContextCount = builtWithoutActive.flatMap(\.parts).filter {
+            if case .text(let t) = $0 { return t == ctx.formattedPromptContext() }
+            return false
+        }.count
+        #expect(dedupedContextCount == 1)
+    }
+
+    @Test @MainActor func dynamicToolGroupsThinkingLevelHTMLFirstToggleAndCompactHistoryWorkEndToEnd() async throws {
+        let workspace = try await GeminiTestWorkspace.create(prefix: "cubby-aggressive-tokens")
+        defer { workspace.cleanup() }
+
+        let pdfBytes = try worksheet()
+        let renderer = StubA4PdfRenderer()
+        renderer.stubPDFData = pdfBytes
+
+        let enableClassroomCall = GeminiFunctionCall(
+            id: "enable-1",
+            name: GeminiMCPHost.enableToolGroupToolName,
+            argumentsJSON: #"{"groups":["classroom"]}"#
+        )
+        let htmlPdfCall = GeminiFunctionCall(
+            id: "html-fast-1",
+            name: GeminiMCPHost.renderHTMLToPDFAssetToolName,
+            argumentsJSON: #"{"title":"Parent Letter","html":"<h1>Hello Families</h1>","filename":"letter.pdf"}"#
+        )
+        let transport = ScriptedGeminiTransport(turns: [
+            // Turn 1: general prompt -> starts with only core tools; calls enable_tool_group(["classroom"]) -> Round 1 gets classroom tools!
+            .events([.functionCall(enableClassroomCall), .completed(finishReason: "STOP")]),
+            .events([.textDelta("Classroom tools loaded."), .completed(finishReason: "STOP")]),
+            // Turn 2 (HTML-first ON): single-round HTML PDF skips summary round!
+            .events([.functionCall(htmlPdfCall), .completed(finishReason: "STOP")]),
+        ])
+
+        let store = GeminiStore(
+            client: workspace.client,
+            transport: transport,
+            keychain: InMemoryGeminiKeychainStore(initialAPIKey: "test"),
+            pdfRenderer: renderer,
+            chatDatabase: workspace.chatDatabase
+        )
+        await store.load()
+
+        // Default thinking level is .low and HTML-first is false.
+        #expect(store.thinkingLevel == .low)
+        #expect(!store.preferLocalHTMLPDF)
+
+        // Change thinking level to .minimal and enable HTML-first local PDF; verify persistence across reload.
+        await store.selectThinkingLevel(.minimal)
+        await store.setPreferLocalHTMLPDF(true)
+        let reopened = GeminiStore(
+            client: workspace.client,
+            transport: transport,
+            keychain: InMemoryGeminiKeychainStore(initialAPIKey: "test"),
+            pdfRenderer: renderer,
+            chatDatabase: workspace.chatDatabase
+        )
+        await reopened.load()
+        #expect(reopened.thinkingLevel == .minimal)
+        #expect(reopened.preferLocalHTMLPDF)
+
+        // #1: General prompt starts with only core tools (no classroom/calendar/printing schemas),
+        // then dynamically unlocks classroom tools after enable_tool_group.
+        reopened.draftText = "Help me organize ideas"
+        await reopened.sendDraft()
+        #expect(transport.recordedRequests.count == 2)
+        let round0ToolNames = Set(transport.recordedRequests[0].tools.map(\.name))
+        let round1ToolNames = Set(transport.recordedRequests[1].tools.map(\.name))
+        #expect(round0ToolNames.count <= 9)
+        #expect(round0ToolNames.contains(GeminiMCPHost.enableToolGroupToolName))
+        #expect(!round0ToolNames.contains("get_classroom_roster"))
+        #expect(round1ToolNames.contains("get_classroom_roster"))
+
+        // Thinking level reaches request and encodes into REST JSON for Gemini 4 models.
+        #expect(transport.recordedRequests[0].thinkingLevel == "MINIMAL")
+        let encodedBody = try URLSessionGeminiTransport.encodeRequestBody(transport.recordedRequests[0])
+        let encodedJSON = try #require(JSONSerialization.jsonObject(with: encodedBody) as? [String: Any])
+        let genConfig = try #require(encodedJSON["generationConfig"] as? [String: Any])
+        let thinkingConfig = try #require(genConfig["thinkingConfig"] as? [String: Any])
+        #expect(thinkingConfig["thinkingLevel"] as? String == "MINIMAL")
+
+        // HTML-first toggle instructs preferring render_html_to_pdf_asset and skips post-PDF summary round.
+        #expect(transport.recordedRequests[0].systemInstruction.contains("prefer render_html_to_pdf_asset"))
+        reopened.startNewThread()
+        reopened.draftText = "Write a parent letter for Friday"
+        await reopened.sendDraft()
+        #expect(transport.recordedRequests.count == 3)
+        #expect(renderer.renderedHTMLDocuments.count == 1)
+        let htmlReply = try #require(reopened.messages.last(where: { $0.role == .model }))
+        #expect(htmlReply.previewMaterialIds.count == 1)
+        #expect(!htmlReply.text.isEmpty)
+
+        // #8: Default history window is 8 messages and trims older verbose assistant replies.
+        let longReply = String(repeating: "A", count: 1_200)
+        var longHistory: [GeminiChatMessage] = []
+        for idx in 0..<8 {
+            longHistory.append(GeminiChatMessage(threadId: "t", role: .user, text: "Q\(idx)"))
+            longHistory.append(GeminiChatMessage(threadId: "t", role: .model, text: longReply))
+        }
+        let compacted = GeminiStore.buildHistoryContents(from: longHistory)
+        #expect(compacted.count == 8)
+        let olderModelText: String? = {
+            if case .text(let t) = compacted[1].parts.first { return t }
+            return nil
+        }()
+        let latestModelText: String? = {
+            if case .text(let t) = compacted[7].parts.first { return t }
+            return nil
+        }()
+        #expect(olderModelText?.contains("[earlier reply trimmed]") == true)
+        #expect(latestModelText == longReply)
+
+        // Oversized tool JSON is compacted safely.
+        let oversized = String(repeating: "x", count: 12_000)
+        let compactedTool = GeminiStore.compactToolResponseJSON(oversized, maxChars: 200)
+        #expect(compactedTool.contains("\"truncated\":true"))
+        #expect(compactedTool.count < 600)
     }
 }

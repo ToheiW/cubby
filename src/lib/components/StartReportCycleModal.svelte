@@ -34,8 +34,10 @@
   const initialCutoff = getLocalTodayIsoDate();
 
   let periodEnd = $state(initialCutoff);
-  let periodLabel = $state(defaultPeriodLabelForCutoff(initialCutoff));
-  let defaultFirstPeriodStart = $state(defaultFirstStartForCutoff(initialCutoff));
+  let labelOverride = $state<string>();
+  let firstStartOverride = $state<string>();
+  const periodLabel = $derived(labelOverride ?? defaultPeriodLabelForCutoff(periodEnd));
+  const defaultFirstPeriodStart = $derived(firstStartOverride ?? defaultFirstStartForCutoff(periodEnd));
   let perStudentStartOverrides = $state<Record<string, string>>({});
   let perStudentEndOverrides = $state<Record<string, string>>({});
   let formError = $state<string | null>(null);
@@ -127,6 +129,10 @@
     formError = null;
     isSubmitting = true;
     try {
+      if (!(await classroom.flushReportDraft())) {
+        formError = 'Could not save the current report. Return to the draft and retry.';
+        return;
+      }
       const result = await classroom.startReportCycle({
         classId: activeClass.id,
         periodEnd: periodEnd.trim(),
@@ -185,7 +191,7 @@
         aria-label="Close Start Report Cycle modal"
         disabled={isSubmitting}
         onclick={onClose}
-        class="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
+        class="rounded-lg p-1.5 text-slate-600 transition hover:bg-slate-100 hover:text-slate-600"
       >
         <X class="h-4 w-4" aria-hidden="true" />
       </button>
@@ -219,8 +225,8 @@
             <input
               type="text"
               placeholder="e.g. October 2026"
-              bind:value={periodLabel}
-              class="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+              value={periodLabel} oninput={(e) => (labelOverride = e.currentTarget.value)}
+              class="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-600 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
             />
           </label>
 
@@ -228,7 +234,7 @@
             <span class="block text-xs font-medium text-slate-700">First-report start date</span>
             <input
               type="date"
-              bind:value={defaultFirstPeriodStart}
+              value={defaultFirstPeriodStart} oninput={(e) => (firstStartOverride = e.currentTarget.value)}
               class="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
             />
           </label>
@@ -301,7 +307,7 @@
                         setStudentStartOverride(row.student.id, event.currentTarget.value)}
                       class="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-800 focus:border-emerald-500 focus:outline-none"
                     />
-                    <span class="text-xs text-slate-400">→</span>
+                    <span class="text-xs text-slate-600">→</span>
                     <input
                       type="date"
                       aria-label={`${row.student.fullName} period end`}
@@ -339,7 +345,7 @@
         <button
           type="submit"
           disabled={isSubmitting || studentRows.length === 0}
-          class="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-60"
+          class="rounded-xl bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-60"
         >
           {isSubmitting ? 'Starting…' : `Start Cycle (${studentRows.length})`}
         </button>

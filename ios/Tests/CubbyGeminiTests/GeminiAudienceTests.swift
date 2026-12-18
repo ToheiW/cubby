@@ -9,9 +9,12 @@ struct GeminiAudienceTests {
         let preferences = try JSONDecoder().decode(GeminiModelPreferences.self, from: legacy)
         #expect(preferences.byThread["thread"] == "old")
         let automatic = preferences.instructions(for: .auto)
+        let autoPDF = preferences.pdfGuidance(for: .auto)
+        #expect(autoPDF == GeminiAudience.shared)
         for profile in GeminiAudience.allCases {
             #expect(automatic.contains(profile.label))
             #expect(automatic.contains(profile.suggested))
+            #expect(!autoPDF.contains(profile.suggested))
             let manual = preferences.instructions(for: profile)
             #expect(manual.contains(GeminiAudience.shared))
             #expect(manual.contains(profile.suggested))

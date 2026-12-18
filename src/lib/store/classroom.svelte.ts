@@ -151,6 +151,7 @@ export class ClassroomStore {
   isLoadingReports = $state<boolean>(false);
   isLoadingReportDetail = $state<boolean>(false);
   isReportEditorDirty = $state<boolean>(false);
+  externalReportText = $state('');
   hasExternalReportUpdate = $state<boolean>(false);
   reportReloadSeq = $state<number>(0);
 
@@ -411,14 +412,24 @@ export class ClassroomStore {
     }
   }
 
-  setActiveTab(tab: ClassroomTab): void {
+  private reportNavigation = 0;
+
+  async flushReportDraft(): Promise<boolean> {
+    const navigation = ++this.reportNavigation;
+    const generation = this.getVaultGeneration();
+    const saved = !this.isReportEditorDirty || await this.reportDraftFlusher?.();
+    return Boolean(saved && navigation === this.reportNavigation &&
+      generation === this.getVaultGeneration() && !this.isReportEditorDirty);
+  }
+
+  async setActiveTab(tab: ClassroomTab): Promise<void> {
     if (
       this.activeTab === 'reports' &&
       tab !== 'reports' &&
       this.reportsSubTab === 'monthlyNarrative' &&
       this.isReportEditorDirty
     ) {
-      void this.reportDraftFlusher?.();
+      if (!(await this.flushReportDraft())) return;
     }
     this.activeTab = tab;
     if (tab !== 'students') {
@@ -443,12 +454,12 @@ export class ClassroomStore {
     }
   }
 
-  setReportsSubTab(subTab: ClassroomReportsSubTab): void {
+  async setReportsSubTab(subTab: ClassroomReportsSubTab): Promise<void> {
     if (this.reportsSubTab === subTab) {
       return;
     }
     if (this.reportsSubTab === 'monthlyNarrative' && this.isReportEditorDirty) {
-      void this.reportDraftFlusher?.();
+      if (!(await this.flushReportDraft())) return;
     }
     this.reportsSubTab = subTab;
     if (this.activeClass) {
@@ -700,7 +711,7 @@ export class ClassroomStore {
 
   async selectActiveClass(classId: string): Promise<void> {
     if (this.activeTab === 'reports' && this.isReportEditorDirty) {
-      await this.reportDraftFlusher?.();
+      if (!(await this.flushReportDraft())) return;
     }
     this.preferredClassId = classId;
     this.resetPerClassTransientState();
@@ -1584,6 +1595,7 @@ export class ClassroomStore {
         this.isReportEditorDirty
       ) {
         if (!structuralEqual(this.activeReportDetail, detail)) {
+          this.externalReportText = detail.report.draftText;
           this.hasExternalReportUpdate = true;
         }
         return;
@@ -1619,7 +1631,6 @@ export class ClassroomStore {
     if (!this.selectedReportId) {
       return;
     }
-    this.hasExternalReportUpdate = false;
     await this.loadReportDetail(this.selectedReportId, { forceResetBuffer: true });
   }
 
@@ -1663,10 +1674,12 @@ export class ClassroomStore {
 
   async startReportCycle(input: StartReportCycleInput): Promise<StartReportCycleResult | null> {
     return this.runMutation(async () => {
+      const generation = this.getVaultGeneration();
       const result = await this.deps.vault.mutate({
         op: 'startReportCycle',
         input,
       });
+      if (generation !== this.getVaultGeneration() || this.activeClass?.id !== input.classId) return result;
       this.selectedCycleKey = result.cycleKey;
       const preferredReport =
         result.reports.find(
@@ -1918,6 +1931,7 @@ export class ClassroomStore {
     this.mutatingCount = 0;
     this.suppressNextSnapshotReload = false;
     this.reportDraftFlusher = null;
+    this.externalReportText = '';
     this.errorMessage = null;
   }
 }

@@ -2,46 +2,6 @@ import CubbyClient
 import Foundation
 import os
 
-/// Thread-safe bounded cache preserving Gemini `thoughtSignature` tokens on `functionCall`
-/// parts across multi-turn tool loops without altering `CubbyClient`'s public port types.
-private nonisolated final class ThoughtSignatureCache: Sendable {
-    private struct State: Sendable {
-        var signaturesByKey: [String: String] = [:]
-        var insertionOrder: [String] = []
-    }
-
-    static let shared = ThoughtSignatureCache()
-    private static let maxEntries = 128
-
-    private let state = OSAllocatedUnfairLock(initialState: State())
-
-    func store(_ signature: String, for call: GeminiFunctionCall) {
-        let key = Self.cacheKey(for: call)
-        state.withLock { state in
-            if state.signaturesByKey[key] == nil {
-                state.insertionOrder.append(key)
-            }
-            state.signaturesByKey[key] = signature
-            while state.insertionOrder.count > Self.maxEntries {
-                let oldest = state.insertionOrder.removeFirst()
-                state.signaturesByKey.removeValue(forKey: oldest)
-            }
-        }
-    }
-
-    func signature(for call: GeminiFunctionCall) -> String? {
-        let key = Self.cacheKey(for: call)
-        return state.withLock { $0.signaturesByKey[key] }
-    }
-
-    private static func cacheKey(for call: GeminiFunctionCall) -> String {
-        if let id = call.id, !id.isEmpty {
-            return "id:\(id)|\(call.name)"
-        }
-        return "call:\(call.name)|\(call.argumentsJSON)"
-    }
-}
-
 /// Live `GeminiTransport` adapter streaming Gemini `streamGenerateContent?alt=sse` over
 /// `URLSession.bytes(for:)` with cooperative cancellation, sanitized MCP tool declarations,
 /// thinking-model `thought: true` filtering + `thoughtSignature` preservation, multimodal
@@ -54,10 +14,13 @@ public nonisolated struct URLSessionGeminiTransport: GeminiTransport, Sendable {
 
     public init(
         baseURL: URL = Self.defaultBaseURL,
-        session: URLSession = .shared
+        session: URLSession? = nil
     ) {
         self.baseURL = baseURL
-        self.session = session
+        let config = URLSessionConfiguration.ephemeral
+        config.waitsForConnectivity = true
+        config.timeoutIntervalForResource = 720
+        self.session = session ?? URLSession(configuration: config)
     }
 
     public func listModels(apiKey: String) async throws -> [String] {
@@ -134,7 +97,7 @@ public nonisolated struct URLSessionGeminiTransport: GeminiTransport, Sendable {
 
                     guard (200 ..< 300).contains(httpResponse.statusCode) else {
                         let snippet = try await Self.readErrorSnippet(from: bytes)
-                        throw Self.mapHTTPError(statusCode: httpResponse.statusCode, body: snippet)
+                        throw GeminiRetry.httpError(httpResponse, body: snippet)
                     }
 
                     var lastFinishReason: String?
@@ -177,18 +140,17 @@ public nonisolated struct URLSessionGeminiTransport: GeminiTransport, Sendable {
                         }
                     }
 
-                    if !pendingDataLines.isEmpty {
-                        let payload = pendingDataLines.joined(separator: "\n")
-                        if let finish = try Self.emitSSEPayload(payload, to: continuation) {
-                            lastFinishReason = finish
-                        }
-                    }
-
                     try Task.checkCancellation()
+                    // Complete JSON is emitted above. A leftover fragment indicates a dropped stream.
+                    guard pendingDataLines.isEmpty, lastFinishReason != nil else {
+                        throw URLError(.networkConnectionLost)
+                    }
                     continuation.yield(.completed(finishReason: lastFinishReason))
                     continuation.finish()
                 } catch is CancellationError {
                     continuation.finish(throwing: GeminiTransportError.cancelled)
+                } catch let delay as GeminiRetry.Delay {
+                    continuation.finish(throwing: delay)
                 } catch let transportError as GeminiTransportError {
                     continuation.finish(throwing: transportError)
                 } catch let urlError as URLError {
@@ -293,7 +255,7 @@ public nonisolated struct URLSessionGeminiTransport: GeminiTransport, Sendable {
                         callDict["id"] = id
                     }
                     var partDict: [String: Any] = ["functionCall": callDict]
-                    if let signature = ThoughtSignatureCache.shared.signature(for: call) {
+                    if let signature = call.thoughtSignature {
                         partDict["thoughtSignature"] = signature
                     }
                     encodedParts.append(partDict)
@@ -336,6 +298,17 @@ public nonisolated struct URLSessionGeminiTransport: GeminiTransport, Sendable {
             }
             payload["tools"] = [
                 ["functionDeclarations": declarations]
+            ]
+        }
+
+        if let level = request.thinkingLevel?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !level.isEmpty,
+            Self.supportsThinkingLevel(request.model)
+        {
+            payload["generationConfig"] = [
+                "thinkingConfig": [
+                    "thinkingLevel": level.uppercased()
+                ]
             ]
         }
 
@@ -398,12 +371,10 @@ public nonisolated struct URLSessionGeminiTransport: GeminiTransport, Sendable {
                     let callId = functionCall["id"] as? String
                     let argsObject = functionCall["args"] ?? [String: Any]()
                     let argsJSON = serializeJSON(argsObject) ?? "{}"
-                    let call = GeminiFunctionCall(id: callId, name: name, argumentsJSON: argsJSON)
-                    if let thoughtSignature = part["thoughtSignature"] as? String,
-                        !thoughtSignature.isEmpty
-                    {
-                        ThoughtSignatureCache.shared.store(thoughtSignature, for: call)
-                    }
+                    let call = GeminiFunctionCall(
+                        id: callId, name: name, argumentsJSON: argsJSON,
+                        thoughtSignature: part["thoughtSignature"] as? String
+                    )
                     events.append(.functionCall(call))
                 }
             }

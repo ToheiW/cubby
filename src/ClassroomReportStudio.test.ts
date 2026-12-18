@@ -135,12 +135,19 @@ describe('Classroom Report Studio (real Rust stdio bridge)', () => {
     await openClassroomReports(user);
 
     // 1. Open Start Report Cycle modal and verify auto-chaining + per-student override
+    const settings = await screen.findByRole('button', { name: 'Cycle settings' });
+    await user.click(settings);
+    await user.keyboard('{Escape}');
+    expect(settings).toHaveFocus();
+    await user.keyboard('{Enter}');
     await user.click(screen.getByTestId('start-report-cycle-button'));
     const modal = await screen.findByTestId('start-report-cycle-modal');
 
     const cutoffInput = within(modal).getByLabelText(/cutoff date/i);
     await fireEvent.input(cutoffInput, { target: { value: '2026-10-31' } });
     const labelInput = within(modal).getByLabelText(/period label/i);
+    expect(labelInput).toHaveValue('October 2026');
+    expect(within(modal).getByLabelText(/first-report start date/i)).toHaveValue('2026-10-01');
     await user.clear(labelInput);
     await user.type(labelInput, 'October 2026');
     const firstStartInput = within(modal).getByLabelText(/first-report start date/i);
@@ -165,6 +172,7 @@ describe('Classroom Report Studio (real Rust stdio bridge)', () => {
     const stepper = await screen.findByTestId('report-class-stepper');
     expect(stepper).toHaveTextContent('Leo Park');
     expect(stepper).toHaveTextContent('(1 of 2)');
+    await user.click(screen.getByRole('button', { name: 'Report dates and observations' }));
     expect(screen.getByLabelText(/report period start/i)).toHaveValue('2026-10-03');
 
     await user.click(screen.getByTestId('report-student-stepper-trigger'));
@@ -177,15 +185,21 @@ describe('Classroom Report Studio (real Rust stdio bridge)', () => {
       expect(screen.getByTestId('report-class-stepper')).toHaveTextContent('Maya Chen');
       expect(screen.getByTestId('report-class-stepper')).toHaveTextContent('(2 of 2)');
     });
+    await user.click(screen.getByRole('button', { name: 'Report dates and observations' }));
     expect(screen.getByLabelText(/report period start/i)).toHaveValue('2026-09-30');
 
     // 3. Widen Maya's report window to 2026-09-15 so oldQuote enters the window and shows warning badge
     await fireEvent.change(screen.getByLabelText(/report period start/i), {
+      target: {value:'2026-11-01'},
+    });
+    expect(screen.getByText(/end date must be on or after/i)).toBeInTheDocument();
+    await fireEvent.change(screen.getByLabelText(/report period start/i), {
       target: { value: '2026-09-15' },
     });
 
+    await user.keyboard('{Escape}');
     const quoteWarning = await screen.findByTestId(`quote-reuse-warning-${oldQuote.id}`);
-    expect(quoteWarning).toHaveTextContent('⚠ Used in September 2026');
+    expect(quoteWarning).toHaveTextContent('Used in September 2026');
     expect(screen.queryByTestId(`quote-reuse-warning-${motorQuote.id}`)).not.toBeInTheDocument();
 
     // Verify Unmapped / General bucket shows untagged observation
@@ -206,7 +220,10 @@ describe('Classroom Report Studio (real Rust stdio bridge)', () => {
     const socialRow = screen.getByTestId(`report-section-row-${socialSection.id}`);
     const social1Card = within(socialRow).getByTestId(`report-obs-card-${social1.id}`);
     const social2Card = within(socialRow).getByTestId(`report-obs-card-${social2.id}`);
+    await user.click(within(social1Card).getByRole('button', {name: /pin observation/i}));
+    await user.click(within(socialRow).getByRole('button', {name: 'Unpin'}));
     await user.click(within(social1Card).getByRole('checkbox'));
+    expect(within(socialRow).getByText(/select one more/i)).toBeInTheDocument();
     await user.click(within(social2Card).getByRole('checkbox'));
 
     await user.click(within(socialRow).getByRole('button', { name: /group as progression/i }));
@@ -280,16 +297,25 @@ describe('Classroom Report Studio (real Rust stdio bridge)', () => {
     );
 
     // Copy Markdown & Copy Plain Text
+    await user.click(screen.getByRole('button', { name: 'Copy' }));
     await user.click(screen.getByTestId('copy-markdown-btn'));
     expect(clipboardSpy).toHaveBeenLastCalledWith(
       expect.stringContaining('### Social & Self-Help')
     );
+    await user.click(screen.getByRole('button', { name: 'Copy' }));
     await user.click(screen.getByTestId('copy-plain-text-btn'));
     const plainTextArg = clipboardSpy.mock.calls.at(-1)?.[0] as string;
     expect(plainTextArg).not.toContain('###');
     expect(plainTextArg).not.toContain('**');
     expect(plainTextArg).toContain('Social & Self-Help');
     expect(plainTextArg).toContain('Maya showed steady leadership during group cleanup.');
+
+    clipboardSpy.mockRejectedValueOnce(new Error('blocked'));
+    await user.click(screen.getByRole('button', { name: 'Copy' }));
+    await user.click(screen.getByTestId('copy-plain-text-btn'));
+    expect(await screen.findByLabelText('Report to copy manually')).toHaveValue(plainTextArg);
+    expect(screen.queryByTestId('copy-feedback-pill')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Dismiss' }));
 
     // Save Draft -> sets teacher_edited = true and status = draft
     await user.click(screen.getByTestId('save-report-draft-btn'));
@@ -417,6 +443,8 @@ describe('Classroom Report Studio (real Rust stdio bridge)', () => {
       'Draft refreshed from MCP. Plus local teacher note.'
     );
 
+    await user.click(within(banner).getByRole('button', { name: 'Compare' }));
+    expect((screen.getByLabelText('Incoming draft') as HTMLTextAreaElement).value).toContain('Brand new external revision');
     // Clicking Reload loads the fresh external revision and clears the banner
     await user.click(within(banner).getByRole('button', { name: /^reload$/i }));
     await waitFor(() => {
@@ -425,6 +453,10 @@ describe('Classroom Report Studio (real Rust stdio bridge)', () => {
       );
       expect(screen.queryByTestId('report-external-update-banner')).not.toBeInTheDocument();
     });
+    await user.click(screen.getByRole('button', { name: 'Restore my draft' }));
+    expect(screen.getByTestId(`section-editor-${overviewSection.id}`)).toHaveValue(
+      'Draft refreshed from MCP. Plus local teacher note.'
+    );
   });
 
   it('fixes S7 flushing dirty draft on tab switch and S2 moving deleted section prose to Unsectioned', async () => {
@@ -460,6 +492,17 @@ describe('Classroom Report Studio (real Rust stdio bridge)', () => {
     const motorEditor = await screen.findByTestId(`section-editor-${motorSection.id}`);
     expect(motorEditor).toHaveValue('Maya holds scissors smoothly.');
 
+    ctx.vault.setFault('updateMonthlyReport', 'Disk full');
+    await user.type(motorEditor, ' Still editing.');
+    await user.click(screen.getByRole('tab', {name: /daily log/i}));
+    expect(await screen.findByRole('button', {name: 'Retry save'})).toBeInTheDocument();
+    expect(motorEditor).toHaveValue('Maya holds scissors smoothly. Still editing.');
+    ctx.vault.clearFaults();
+    await user.click(screen.getByRole('button', { name: 'Retry save' }));
+    await waitFor(() => expect(screen.getByTestId('save-report-draft-btn')).toHaveTextContent('Saved'));
+    await user.clear(motorEditor);
+    await user.type(motorEditor, 'Maya holds scissors smoothly.');
+
     // S7: Dirty edits are flushed automatically when switching to Daily Log tab
     await user.type(motorEditor, ' Cuts along curves.');
     await user.click(screen.getByRole('tab', { name: /daily log/i }));
@@ -487,5 +530,50 @@ describe('Classroom Report Studio (real Rust stdio bridge)', () => {
     await waitFor(() => {
       expect(unsectioned).toHaveValue('### Motor Skills\n\nMaya holds scissors smoothly. Cuts along curves.');
     });
+  });
+
+  it('keeps newer edits during a delayed save and blocks navigation until the latest text saves', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { vaultName: 'ReportSaveRace' });
+    const created = await ctx.bridge.mutate({
+      op: 'createClassWithStudents',
+      input: {
+        name: 'K2', academicYear: '2026-27', coverageRadarTarget: 3,
+        initialStudents: [{ fullName: 'Amy Lee', shortName: 'Amy' }, { fullName: 'Ben Kim', shortName: 'Ben' }],
+      },
+    });
+    await ctx.bridge.mutate({
+      op: 'startReportCycle',
+      input: { classId: created.class.id, periodEnd: '2026-10-31',
+        defaultFirstPeriodStart: '2026-10-01', studentOverrides: [] },
+    });
+    await openClassroomReports(user);
+    const editor = await screen.findByRole('textbox', { name: 'Overview narrative' });
+    await user.click(screen.getByTestId('toggle-report-done-btn'));
+    expect(screen.getByText(/this report is empty/i)).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await user.type(editor, 'First');
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const mutate = ctx.vault.mutate;
+    let writes = 0;
+    ctx.vault.mutate = async request => {
+      if (request.op === 'updateMonthlyReport') {
+        writes++;
+        await gate;
+      }
+      return mutate(request);
+    };
+    await user.click(screen.getByRole('tab', { name: /daily log/i }));
+    await user.type(editor, ' and second');
+    release();
+    await waitFor(() => expect(screen.getByTestId('save-report-draft-btn')).toBeEnabled());
+    expect(editor).toHaveValue('First and second');
+    expect(writes).toBe(1);
+    await user.click(screen.getByRole('button', {name: 'Next unfinished'}));
+    await waitFor(() => expect(screen.getByTestId('report-class-stepper')).toHaveTextContent('Ben Kim'));
+    expect(writes).toBe(2);
+    await user.click(screen.getByRole('button', {name:'Previous student'}));
+    await waitFor(() => expect(screen.getByRole('textbox', {name: 'Overview narrative'})).toHaveValue('First and second'));
   });
 });

@@ -397,8 +397,48 @@ public nonisolated struct GeminiChatThread: Identifiable, Codable, Equatable, Ha
     }
 }
 
+public nonisolated enum GeminiThinkingLevel: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
+    case minimal
+    case low
+    case medium
+    case high
+
+    public var title: String {
+        switch self {
+        case .minimal: "Minimal"
+        case .low: "Low"
+        case .medium: "Medium"
+        case .high: "High"
+        }
+    }
+
+    public var detail: String {
+        switch self {
+        case .minimal: "Fastest · fewest tokens"
+        case .low: "Balanced · low tokens"
+        case .medium: "Standard reasoning"
+        case .high: "Deepest reasoning"
+        }
+    }
+
+    public var label: String { "\(title) · \(detail)" }
+
+    /// REST value for `v1beta/models/...:streamGenerateContent` `generationConfig.thinkingConfig.thinkingLevel`.
+    public var generateContentValue: String { rawValue.uppercased() }
+
+    /// REST value for `v1beta/interactions` `generation_config.thinking_level`.
+    public var interactionsValue: String { rawValue }
+
+    /// Caps standalone PDF code-gen thinking at `low` (or `minimal` when the user chose `minimal`).
+    public var pdfValue: String {
+        self == .minimal ? "minimal" : "low"
+    }
+}
+
 public nonisolated enum GeminiDefaults: Sendable {
     public static let defaultModel = "gemini-4-hydrogen"
+    public static let defaultPDFModel = "gemini-3.8-flash"
+    public static let defaultThinkingLevel: GeminiThinkingLevel = .low
     public static let maxToolRounds = 12
     public static let defaultThreadTitle = "New Planning Chat"
 }

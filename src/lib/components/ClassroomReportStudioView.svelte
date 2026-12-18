@@ -1,7 +1,6 @@
 <script lang="ts">
   import {
     BookOpenText,
-    Check,
     CheckCircle2,
     ChevronDown,
     ChevronLeft,
@@ -23,13 +22,14 @@
   import { formatShortWindowRange } from '$lib/utils/dailyLogFormat';
   import {
     markdownToPlainText,
+    reportWordCount,
     parseReportDraftMarkdown,
     serializeReportDraftMarkdown,
     type ReportMarkdownSectionDef,
   } from '$lib/utils/reportMarkdown';
   import ReportEvidenceColumn from './ReportEvidenceColumn.svelte';
   import StartReportCycleModal from './StartReportCycleModal.svelte';
-  import StudentAvatar from './StudentAvatar.svelte';
+
 
   const classroom = useClassroomStore();
 
@@ -37,6 +37,7 @@
   type StudioOverlay =
     | { kind: 'none' }
     | { kind: 'studentMenu' }
+    | { kind: 'settings' | 'copy' | 'dates' | 'compare' | 'empty' }
     | { kind: 'startCycleModal' };
 
   let viewMode = $state<EditorViewMode>('sections');
@@ -58,12 +59,58 @@
   let hasUnsavedEdits = $state<boolean>(false);
   let isSavingDraft = $state<boolean>(false);
 
-  const activeDetail = $derived(classroom.activeReportDetail);
+  const activeDetail = $derived(classroom.activeReportDetail?.report.id === classroom.selectedReportId
+    ? classroom.activeReportDetail : null);
+  let manualCopy = $state<string | null>(null);
+  let copyRequest = 0;
+  let dateError = $state('');
+  let saveFailed = $state(false);
+  let recovered = $state<{ id: string; text: string } | null>(null);
+  let unsavedSnapshot: { id: string; text: string; status: MonthlyReportStatus; generation: number } | null = null;
+  let pendingSave: Promise<boolean> | null = null;
+  let scrollArea = $state<HTMLDivElement>();
+  let visit = 0;
+  let menuTrigger: HTMLButtonElement | null = null;
+
+  function toggleMenu(kind: 'settings' | 'copy' | 'dates', trigger: HTMLButtonElement) {
+    menuTrigger = trigger;
+    activeOverlay = activeOverlay.kind === kind ? { kind: 'none' } : { kind };
+  }
+
+  function closeMenu() {
+    activeOverlay = { kind: 'none' };
+    menuTrigger?.focus();
+  }
+
+  function jumpTo(id: string) {
+    const editor = document.getElementById('section-editor-' + id);
+    editor?.closest('section')?.scrollIntoView?.({ block: 'start' });
+    editor?.focus({ preventScroll: true });
+  }
+
+  async function reloadExternal() {
+    if (!activeReport) return;
+    recovered = { id: activeReport.id, text: currentDraftMarkdown };
+    activeOverlay = { kind: 'none' };
+    await classroom.reloadActiveReportFromExternal();
+  }
+
+  function restoreDraft() {
+    if (!recovered || recovered.id !== activeReport?.id) return;
+    hydrateEditorFromDetail(recovered.text, sectionDefs);
+    markDirty();
+    recovered = null;
+  }
   const activeReport = $derived(activeDetail?.report ?? null);
   const activeStudent = $derived(activeDetail?.student ?? null);
   const selectedCycle = $derived(classroom.selectedReportCycle);
   const cycleEntries = $derived(classroom.selectedCycleEntries);
   const currentIndex = $derived(classroom.selectedReportIndex);
+  const nextUnfinished = $derived(
+    [...cycleEntries.slice(currentIndex + 1), ...cycleEntries.slice(0, currentIndex)]
+      .find(entry => entry.status !== 'done')
+  );
+  const firstEvidence = $derived(activeDetail?.sections.find(row => row.observations.length)?.section);
 
   const sectionDefs = $derived.by<ReportMarkdownSectionDef[]>(() =>
     (activeDetail?.sections ?? []).map((entry) => ({
@@ -96,6 +143,17 @@
     );
   });
 
+  const rows = $derived(activeDetail ? [
+    ...activeDetail.sections.map(row => ({
+      key: row.section.id, name: row.section.name, domains: row.section.domainIds,
+      observations: row.observations, groups: row.collationGroups, general: false,
+    })),
+    ...(showUnmappedRow ? [{
+      key: 'unsectioned', name: 'Unmapped / General', domains: [],
+      observations: activeDetail.unmappedObservations, groups: activeDetail.unmappedCollationGroups, general: true,
+    }] : []),
+  ] : []);
+
   function hydrateEditorFromDetail(draftText: string, sections: readonly ReportMarkdownSectionDef[]) {
     const parsed = parseReportDraftMarkdown(draftText, sections);
     localSectionBodies = parsed.sectionBodies;
@@ -103,6 +161,7 @@
     localFullMarkdown = draftText;
     hydratedDraftSnapshot = draftText;
     hydratedSectionsSignature = sections.map((s) => `${s.id}:${s.name}`).join('\0');
+    unsavedSnapshot = null;
     hasUnsavedEdits = false;
     classroom.setReportEditorDirty(false);
   }
@@ -117,14 +176,13 @@
 
   // Close student stepper menu on outside pointerdown
   $effect(() => {
-    if (activeOverlay.kind !== 'studentMenu') {
+    if (!['studentMenu', 'settings', 'copy', 'dates'].includes(activeOverlay.kind)) {
       return;
     }
     const handlePointerDown = (event: PointerEvent) => {
       if (
-        stepperContainerEl &&
         event.target instanceof Node &&
-        !stepperContainerEl.contains(event.target)
+        !(activeOverlay.kind === 'studentMenu' ? stepperContainerEl : menuTrigger?.parentElement)?.contains(event.target)
       ) {
         activeOverlay = { kind: 'none' };
       }
@@ -141,6 +199,17 @@
     const reloadSeq = classroom.reportReloadSeq;
     const sections = sectionDefs;
 
+    if (hydratedReportId !== (detail?.report.id ?? null)) {
+      visit++;
+      copyRequest++;
+      copyFeedback = null;
+      manualCopy = null;
+      dateError = '';
+      saveFailed = false;
+      recovered = null;
+      if (scrollArea) scrollArea.scrollTop = 0;
+      if (activeOverlay.kind !== 'startCycleModal' && activeOverlay.kind !== 'settings') activeOverlay = { kind: 'none' };
+    }
     if (!detail) {
       hydratedReportId = null;
       hydratedDraftSnapshot = '';
@@ -148,6 +217,7 @@
       localSectionBodies = {};
       localUnsectionedText = '';
       localFullMarkdown = '';
+      unsavedSnapshot = null;
       hasUnsavedEdits = false;
       classroom.setReportEditorDirty(false);
       return;
@@ -178,17 +248,13 @@
       if (copyTimer !== null) {
         clearTimeout(copyTimer);
       }
-      if (hasUnsavedEdits && activeReport) {
-        const nextDraft = currentDraftMarkdown;
-        const nextStatus: MonthlyReportStatus =
-          activeReport.status === 'todo' && nextDraft.trim().length > 0
-            ? 'draft'
-            : activeReport.status;
+      visit++;
+      copyRequest++;
+      // OS-driven unmounts can bypass navigation. Never read destroyed derivations here.
+      const snapshot = unsavedSnapshot;
+      if (snapshot && !pendingSave && snapshot.generation === classroom.getVaultGeneration()) {
         void classroom.updateMonthlyReport({
-          id: activeReport.id,
-          draftText: nextDraft,
-          teacherEdited: true,
-          status: nextStatus,
+          id: snapshot.id, draftText: snapshot.text, teacherEdited: true, status: snapshot.status,
         });
       }
       classroom.setReportEditorDirty(false);
@@ -196,6 +262,12 @@
   });
 
   function markDirty() {
+    if (!activeReport) return;
+    const text = currentDraftMarkdown;
+    unsavedSnapshot = {
+      id: activeReport.id, text, generation: classroom.getVaultGeneration(),
+      status: activeReport.status === 'todo' && text.trim() ? 'draft' : activeReport.status,
+    };
     hasUnsavedEdits = true;
     classroom.setReportEditorDirty(true);
   }
@@ -238,7 +310,16 @@
     viewMode = nextMode;
   }
 
-  async function saveDraft(explicitStatus?: MonthlyReportStatus): Promise<boolean> {
+  function saveDraft(explicitStatus?: MonthlyReportStatus): Promise<boolean> {
+    if (!pendingSave) {
+      pendingSave = persistDraft(explicitStatus).finally(() => { pendingSave = null; });
+    }
+    return pendingSave;
+  }
+
+  async function persistDraft(explicitStatus?: MonthlyReportStatus): Promise<boolean> {
+    const currentVisit = visit;
+    saveFailed = false;
     if (!activeReport) {
       return false;
     }
@@ -260,18 +341,20 @@
         status: nextStatus,
       });
       if (
-        updated &&
+        currentVisit === visit && updated &&
         classroom.getVaultGeneration() === vaultGeneration &&
         activeReport?.id === savedReportId
       ) {
         hydratedDraftSnapshot = updated.draftText;
         if (currentDraftMarkdown === nextDraft) {
+          unsavedSnapshot = null;
           hasUnsavedEdits = false;
           classroom.setReportEditorDirty(false);
         }
-        return true;
+        return !hasUnsavedEdits;
       }
-      return Boolean(updated);
+      if (currentVisit === visit && classroom.getVaultGeneration() === vaultGeneration) saveFailed = true;
+      return false;
     } finally {
       isSavingDraft = false;
     }
@@ -295,7 +378,11 @@
       return;
     }
 
-    // Mark Done ✓ (also persists any unsaved edits with teacherEdited: true)
+    if (!currentDraftMarkdown.trim() && activeOverlay.kind !== 'empty') {
+      activeOverlay = { kind: 'empty' };
+      return;
+    }
+    activeOverlay = { kind: 'none' };
     if (hasUnsavedEdits) {
       await saveDraft('done');
     } else {
@@ -313,14 +400,17 @@
     if (!activeReport) {
       return;
     }
+    dateError = '';
     const value = inputEl.value.trim();
     if (!value) {
+      dateError = 'Enter both dates for this report.';
       inputEl.value = activeReport[field];
       return;
     }
     const nextStart = field === 'periodStart' ? value : activeReport.periodStart;
     const nextEnd = field === 'periodEnd' ? value : activeReport.periodEnd;
     if (nextEnd < nextStart) {
+      dateError = 'The end date must be on or after the start date.';
       inputEl.value = activeReport[field];
       return;
     }
@@ -329,7 +419,8 @@
       periodStart: nextStart,
       periodEnd: nextEnd,
     });
-    if (!updated) {
+    if (!updated && inputEl.isConnected) {
+      dateError = 'Date change failed. Try again.';
       inputEl.value = activeReport[field];
     }
   }
@@ -388,52 +479,38 @@
     if (reportId === classroom.selectedReportId) {
       return;
     }
-    if (hasUnsavedEdits) {
-      const saved = await saveDraft();
-      if (!saved) {
-        return;
-      }
-    }
+    if (hasUnsavedEdits && !(await classroom.flushReportDraft())) return;
     await classroom.selectReport(reportId);
   }
 
   async function handleStepStudent(delta: -1 | 1) {
     activeOverlay = { kind: 'none' };
-    if (hasUnsavedEdits) {
-      const saved = await saveDraft();
-      if (!saved) {
-        return;
-      }
-    }
+    if (hasUnsavedEdits && !(await classroom.flushReportDraft())) return;
     await classroom.stepReport(delta);
   }
 
   async function handleSelectCycle(cycleKey: string) {
     activeOverlay = { kind: 'none' };
-    if (hasUnsavedEdits) {
-      const saved = await saveDraft();
-      if (!saved) {
-        return;
-      }
-    }
+    if (hasUnsavedEdits && !(await classroom.flushReportDraft())) return;
     await classroom.selectReportCycle(cycleKey);
   }
 
   async function copyText(text: string, label: string) {
+    closeMenu();
+    const request = ++copyRequest;
+    copyFeedback = null;
+    manualCopy = null;
+    if (copyTimer) clearTimeout(copyTimer);
     try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-      }
+      await navigator.clipboard.writeText(text);
+      if (request !== copyRequest) return;
       copyFeedback = label;
-      if (copyTimer !== null) {
-        clearTimeout(copyTimer);
-      }
-      copyTimer = setTimeout(() => {
-        copyTimer = null;
-        copyFeedback = null;
-      }, 2200);
+      copyTimer = setTimeout(() => { copyFeedback = null; }, 2200);
     } catch {
-      copyFeedback = 'Clipboard unavailable';
+      if (request !== copyRequest) return;
+      manualCopy = text;
+      await tick();
+      if (request === copyRequest) document.querySelector<HTMLTextAreaElement>('#manual-copy')?.select();
     }
   }
 
@@ -467,7 +544,7 @@
   }
 
   async function handleDeleteGroup(groupId: string) {
-    await classroom.deleteCollationGroup(groupId);
+    return classroom.deleteCollationGroup(groupId);
   }
 
   async function handleSetUnfolded(observationId: string, unfolded: boolean) {
@@ -481,6 +558,19 @@
     if (event.defaultPrevented) {
       return;
     }
+    if (hasBlockingModalOpen() || activeOverlay.kind === 'startCycleModal') return;
+    if (event.key === 'Escape' && activeOverlay.kind !== 'none' && activeOverlay.kind !== 'studentMenu') {
+      event.preventDefault();
+      closeMenu();
+      return;
+    }
+    if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key === 'ArrowRight'
+        && activeOverlay.kind === 'none' && activeReport && nextUnfinished && !isSavingDraft && !(event.target instanceof HTMLTextAreaElement)
+        && !(event.target instanceof HTMLInputElement)) {
+      event.preventDefault();
+      void handleSelectStudentReport(nextUnfinished.reportId);
+      return;
+    }
     if (event.key === 'Escape' && activeOverlay.kind === 'studentMenu') {
       event.preventDefault();
       event.stopPropagation();
@@ -488,9 +578,7 @@
       return;
     }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
-      if (hasBlockingModalOpen() || activeOverlay.kind === 'startCycleModal') {
-        return;
-      }
+
       if (activeReport && hasUnsavedEdits && !isSavingDraft) {
         event.preventDefault();
         void saveDraft();
@@ -520,14 +608,14 @@
 
 <div
   data-testid="classroom-report-studio-view"
-  class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+  class="studio flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white"
 >
   <!-- Top Studio Navigation Bar: Class Stepper + Cycle/History selector + Actions -->
   <div
     data-testid="report-studio-topbar"
-    class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-2.5"
+    class="flex flex-wrap items-center justify-between gap-2 bg-white px-4 pt-3 pb-2"
   >
-    <div class="flex flex-wrap items-center gap-2.5">
+    <div class="flex min-w-0 flex-1 items-center gap-2">
       {#if selectedCycle && cycleEntries.length > 0 && activeStudent && activeReport}
         <!-- Class Stepper: ← Student (i of N) → -->
         <div
@@ -550,12 +638,16 @@
             type="button"
             data-testid="report-student-stepper-trigger"
             aria-haspopup="listbox"
+            disabled={isSavingDraft}
             aria-expanded={activeOverlay.kind === 'studentMenu'}
             onclick={() =>
               activeOverlay.kind === 'studentMenu' ? closeStudentMenu(false) : openStudentMenu()}
             class="inline-flex items-center gap-2 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-900 transition hover:bg-white"
           >
-            <span>{activeStudent.fullName}</span>
+            <span class="max-w-[11vw] truncate lg:max-w-[16vw] text-sm" title={activeStudent.fullName}>{activeStudent.fullName}</span>
+            {#if activeStudent.pronouns}
+              <span class="hidden max-w-24 truncate font-normal text-slate-600 lg:inline">{activeStudent.pronouns}</span>
+            {/if}
             <span class="font-normal tabular-nums text-slate-500">
               ({currentIndex + 1} of {cycleEntries.length})
             </span>
@@ -566,7 +658,7 @@
             >
               {activeReport.status}
             </span>
-            <ChevronDown class="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+            <ChevronDown class="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
           </button>
 
           <button
@@ -586,7 +678,7 @@
               aria-label="Students in report cycle"
               tabindex="-1"
               onkeydown={handleStudentMenuKeydown}
-              class="absolute left-0 top-full z-30 mt-1.5 w-64 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg"
+              class="absolute left-0 top-full z-30 mt-1.5 max-h-[55vh] w-64 overflow-y-auto rounded-xl border border-slate-200 bg-white py-1 shadow-lg"
             >
               {#each cycleEntries as entry, idx (entry.reportId)}
                 {@const isCurrent = entry.reportId === classroom.selectedReportId}
@@ -617,14 +709,26 @@
         </div>
       {/if}
 
+      {#if nextUnfinished && activeReport}
+        <button class="control whitespace-nowrap" disabled={isSavingDraft}
+          aria-keyshortcuts="Meta+Shift+ArrowRight" title="Next unfinished student (⌘⇧→ outside text fields)"
+          onclick={() => void handleSelectStudentReport(nextUnfinished.reportId)}>
+          Next unfinished <ChevronRight size={14} />
+        </button>
+      {/if}
+      <div class="ml-auto"></div>
       {#if classroom.reportCycles.length > 0 && selectedCycle}
         <label class="inline-flex items-center gap-1.5 text-xs text-slate-600">
           <span class="sr-only">Report cycle</span>
           <select
             aria-label="Report cycle"
             value={selectedCycle.cycleKey}
-            onchange={(event) => void handleSelectCycle(event.currentTarget.value)}
-            class="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-emerald-500 focus:outline-none"
+            onchange={(event) => {
+              const key = event.currentTarget.value;
+              event.currentTarget.value = selectedCycle.cycleKey;
+              void handleSelectCycle(key);
+            }}
+            class="max-w-[20vw] truncate rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700" disabled={isSavingDraft}
           >
             {#each classroom.reportCycles as cycle (cycle.cycleKey)}
               <option value={cycle.cycleKey}>{formatCycleOptionLabel(cycle)}</option>
@@ -634,26 +738,23 @@
       {/if}
     </div>
 
-    <div class="flex flex-wrap items-center gap-2">
-      <button
-        type="button"
-        data-testid="configure-sections-button"
-        onclick={() => classroom.openManageClass('reportSections')}
-        class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
-      >
-        <SlidersHorizontal class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-        <span>Configure Sections</span>
+    <div class="relative">
+      <button class="control" aria-label="Cycle settings" title="Cycle settings"
+        aria-expanded={activeOverlay.kind === 'settings'} onclick={e => toggleMenu('settings', e.currentTarget)}>
+        <SlidersHorizontal size={16} />
       </button>
-
-      <button
-        type="button"
-        data-testid="start-report-cycle-button"
-        onclick={() => (activeOverlay = { kind: 'startCycleModal' })}
-        class="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700"
-      >
-        <Plus class="h-3.5 w-3.5" aria-hidden="true" />
-        <span>Start Report Cycle</span>
-      </button>
+      {#if activeOverlay.kind === 'settings'}
+        <div class="popup">
+          <button class="control" data-testid="start-report-cycle-button"
+            onclick={() => (activeOverlay = { kind: 'startCycleModal' })}>
+            <Plus size={15} /> Start Report Cycle
+          </button>
+          <button class="control" data-testid="configure-sections-button"
+            onclick={() => { closeMenu(); classroom.openManageClass('reportSections'); }}>
+            <SlidersHorizontal size={15} /> Configure Sections
+          </button>
+        </div>
+      {/if}
     </div>
   </div>
 
@@ -667,26 +768,35 @@
       <div class="flex items-center gap-2">
         <RefreshCw class="h-3.5 w-3.5 text-amber-600" aria-hidden="true" />
         <span class="font-medium">
-          External update available — your unsaved edits have been preserved.
+          External update available. Reload replaces your draft and keeps a recovery copy here.
         </span>
       </div>
-      <div class="flex items-center gap-2">
-        <button
-          type="button"
-          onclick={() => void classroom.reloadActiveReportFromExternal()}
-          class="rounded-lg bg-amber-600 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-amber-700"
-        >
-          Reload
+      <div class="flex gap-2">
+        <button class="control" onclick={() => activeOverlay = { kind: activeOverlay.kind === 'compare' ? 'none' : 'compare' }}>
+          {activeOverlay.kind === 'compare' ? 'Hide comparison' : 'Compare'}
         </button>
-        <button
-          type="button"
-          onclick={() => classroom.dismissExternalReportUpdate()}
-          class="rounded-lg px-2 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100"
-        >
-          Dismiss
-        </button>
+        <button class="control" disabled={isSavingDraft || classroom.isLoadingReportDetail} onclick={reloadExternal}>Reload</button>
+        <button class="control" onclick={() => { classroom.dismissExternalReportUpdate(); activeOverlay = {kind:'none'}; }}>Keep mine</button>
       </div>
+      {#if activeOverlay.kind === 'compare'}
+        <div class="grid w-full grid-cols-2 gap-3">
+          <label>My draft<textarea class="block h-24 w-full bg-white p-2" readonly value={currentDraftMarkdown}></textarea></label>
+          <label>Incoming draft<textarea class="block h-24 w-full bg-white p-2" readonly value={classroom.externalReportText}></textarea></label>
+        </div>
+      {/if}
     </div>
+  {:else if recovered && recovered.id === activeReport?.id}
+    <div role="status" class="bg-amber-50 px-4 py-2 text-xs text-amber-950">
+      Previous draft available until you leave this report.
+      <button class="font-semibold underline" onclick={restoreDraft}>Restore my draft</button>
+      <button class="ml-3 underline" onclick={() => recovered = null}>Dismiss</button>
+    </div>
+  {/if}
+  {#if saveFailed}
+    <p role="alert" class="bg-rose-50 px-4 py-2 text-xs text-rose-800">
+      Draft could not be saved. Your edits are still here.
+      <button class="font-semibold underline" onclick={() => void saveDraft()}>Retry save</button>
+    </p>
   {/if}
 
   {#if classroom.isLoadingReports && !classroom.hasLoadedReports}
@@ -715,7 +825,7 @@
           <button
             type="button"
             onclick={() => (activeOverlay = { kind: 'startCycleModal' })}
-            class="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700"
+            class="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700"
           >
             <Plus class="h-3.5 w-3.5" aria-hidden="true" />
             <span>Start First Report Cycle</span>
@@ -724,33 +834,31 @@
       </div>
     </div>
   {:else if activeDetail && activeReport && activeStudent}
-    <!-- Active Report Sub-header: Student + Editable Window + View Toggle + Export + Save/Done -->
-    <div
-      data-testid="report-active-toolbar"
-      class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 bg-slate-50/70 px-5 py-2.5"
-    >
-      <div class="flex flex-wrap items-center gap-3">
-        <StudentAvatar student={activeStudent} size="sm" />
-        <div>
-          <div class="flex flex-wrap items-center gap-2">
-            <h2 class="text-sm font-semibold text-slate-900">{activeStudent.fullName}</h2>
-            {#if activeStudent.pronouns}
-              <span class="text-xs text-slate-500">({activeStudent.pronouns})</span>
-            {/if}
-            {#if activeReport.teacherEdited}
-              <span
-                data-testid="report-teacher-edited-badge"
-                class="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700"
-              >
-                Teacher edited
-              </span>
-            {/if}
-          </div>
-          <div class="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-            <span>Window:</span>
-            <input
+    <div data-testid="report-active-toolbar" class="flex flex-wrap items-center gap-2 border-b border-slate-200 px-4 pb-2">
+      {#if viewMode === 'sections'}
+        <select class="control w-24" aria-label="Jump to section"
+          onchange={event => { jumpTo(event.currentTarget.value); event.currentTarget.value = ''; }}>
+          <option value="">Sections</option>
+          {#each activeDetail.sections as row (row.section.id)}
+            <option value={row.section.id}>{row.section.name} · {row.observations.length}</option>
+          {/each}
+          {#if showUnmappedRow}
+            <option value="unsectioned">General · {activeDetail.unmappedObservations.length}</option>
+          {/if}
+        </select>
+      {/if}
+      <div class="relative">
+        <button class="control" aria-label="Report dates and observations" aria-expanded={activeOverlay.kind === 'dates'}
+          onclick={e => toggleMenu('dates', e.currentTarget)}>
+          <span class="hidden min-[1100px]:inline">{formatShortWindowRange(activeReport.periodStart, activeReport.periodEnd)} · </span>
+          {activeDetail.allObservations.length} {activeDetail.allObservations.length === 1 ? 'observation' : 'observations'}
+          <ChevronDown size={13} />
+        </button>
+        {#if activeOverlay.kind === 'dates'}
+          <div class="popup left-0 right-auto! w-max">
+            <div class="flex items-center gap-2 p-2 text-xs">            <input
               type="date"
-              aria-label="Report period start"
+              aria-label="Report period start" max={activeReport.periodEnd}
               value={activeReport.periodStart}
               onchange={(event) => void handleWindowChange('periodStart', event.currentTarget)}
               class="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-700 focus:border-emerald-500 focus:outline-none"
@@ -758,20 +866,18 @@
             <span>–</span>
             <input
               type="date"
-              aria-label="Report period end"
+              aria-label="Report period end" min={activeReport.periodStart}
               value={activeReport.periodEnd}
               onchange={(event) => void handleWindowChange('periodEnd', event.currentTarget)}
               class="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-700 focus:border-emerald-500 focus:outline-none"
             />
-            <span class="ml-1 tabular-nums text-slate-400">
-              · {activeDetail.allObservations.length}
-              {activeDetail.allObservations.length === 1 ? 'observation' : 'observations'}
-            </span>
-          </div>
-        </div>
-      </div>
 
-      <div class="flex flex-wrap items-center gap-2">
+            </div>
+            {#if dateError}<p class="p-2 text-xs text-rose-800" role="alert">{dateError}</p>{/if}
+          </div>
+        {/if}
+      </div>
+      <div class="ml-auto flex items-center gap-1.5">
         <!-- 1-click Section View | Full Markdown toggle -->
         <div
           role="group"
@@ -783,72 +889,59 @@
             data-testid="toggle-section-view-btn"
             aria-pressed={viewMode === 'sections'}
             onclick={() => switchViewMode('sections')}
-            class="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition {viewMode ===
+            class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition {viewMode ===
             'sections'
               ? 'bg-white text-slate-900 shadow-2xs'
               : 'text-slate-600 hover:text-slate-900'}"
           >
-            <LayoutList class="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Section View</span>
+            <LayoutList class="hidden h-3.5 w-3.5 lg:block" aria-hidden="true" />
+            <span>Draft</span>
           </button>
           <button
             type="button"
             data-testid="toggle-full-markdown-btn"
             aria-pressed={viewMode === 'markdown'}
             onclick={() => switchViewMode('markdown')}
-            class="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition {viewMode ===
+            class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition {viewMode ===
             'markdown'
               ? 'bg-white text-slate-900 shadow-2xs'
               : 'text-slate-600 hover:text-slate-900'}"
           >
-            <FileText class="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Full Markdown</span>
+            <FileText class="hidden h-3.5 w-3.5 lg:block" aria-hidden="true" />
+            <span>Markdown</span>
           </button>
         </div>
 
-        <button
-          type="button"
-          data-testid="copy-markdown-btn"
-          onclick={() => void copyText(currentDraftMarkdown, 'Copied Markdown')}
-          class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
-        >
-          <Copy class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-          <span>Copy Markdown</span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="copy-plain-text-btn"
-          onclick={() =>
-            void copyText(markdownToPlainText(currentDraftMarkdown), 'Copied Plain Text')}
-          class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
-        >
-          <Copy class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-          <span>Copy Plain Text</span>
-        </button>
-
-        {#if copyFeedback}
-          <span
-            role="status"
-            data-testid="copy-feedback-pill"
-            class="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800"
-          >
-            <Check class="h-3 w-3" aria-hidden="true" />
-            <span>{copyFeedback}</span>
-          </span>
+        <div class="relative">
+          <button class="control" aria-expanded={activeOverlay.kind === 'copy'} onclick={e => toggleMenu('copy', e.currentTarget)}>
+            <Copy size={14} /> Copy <ChevronDown size={13} />
+          </button>
+          {#if activeOverlay.kind === 'copy'}
+            <div class="popup">
+              <button class="control" data-testid="copy-plain-text-btn"
+                onclick={() => void copyText(markdownToPlainText(currentDraftMarkdown), 'Copied plain text')}>Copy Plain Text</button>
+              <button class="control" data-testid="copy-markdown-btn"
+                onclick={() => void copyText(currentDraftMarkdown, 'Copied Markdown')}>Copy Markdown</button>
+            </div>
+          {/if}
+          {#if copyFeedback}
+            <span role="status" data-testid="copy-feedback-pill" class="absolute top-full right-0 z-20 whitespace-nowrap rounded-lg bg-emerald-800 px-3 py-2 text-xs text-white">{copyFeedback}</span>
+          {/if}
+        </div>
+        {#if activeReport.teacherEdited}
+          <span data-testid="report-teacher-edited-badge" class="hidden text-xs text-slate-600 min-[1320px]:inline">Teacher edited</span>
         {/if}
-
         <button
           type="button"
           data-testid="save-report-draft-btn"
           disabled={!hasUnsavedEdits || isSavingDraft}
           onclick={() => void saveDraft()}
-          class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition disabled:opacity-50 {hasUnsavedEdits
+          class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition disabled:opacity-90 {hasUnsavedEdits
             ? 'border-slate-900 bg-slate-900 text-white hover:bg-slate-800'
             : 'border-slate-200 bg-white text-slate-500'}"
         >
           <Save class="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{isSavingDraft ? 'Saving…' : hasUnsavedEdits ? 'Save Draft' : 'Saved'}</span>
+          <span>{isSavingDraft ? 'Saving…' : hasUnsavedEdits ? 'Save' : 'Saved'}</span>
         </button>
 
         <button
@@ -859,169 +952,106 @@
           class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60 {activeReport.status ===
           'done'
             ? 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-            : 'bg-emerald-600 text-white hover:bg-emerald-700'}"
+            : 'bg-emerald-700 text-white hover:bg-emerald-700'}"
         >
           {#if activeReport.status === 'done'}
             <RotateCcw class="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Done ✓ · Reopen</span>
+            <span>Reopen</span>
           {:else}
             <CheckCircle2 class="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Mark Done ✓</span>
+            <span>Mark Done</span>
           {/if}
         </button>
       </div>
     </div>
 
-    <!-- Main Zen Workspace -->
-    <div class="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+    {#if activeOverlay.kind === 'empty'}
+      <div role="alert" class="flex items-center gap-3 bg-amber-50 px-4 py-2 text-xs text-amber-950">
+        This report is empty. Mark it done anyway?
+        <button class="control" onclick={() => activeOverlay = {kind:'none'}}>Cancel</button>
+        <button class="control" onclick={() => void toggleDoneStatus()}>Finish empty report</button>
+      </div>
+    {/if}
+    {#if manualCopy !== null}
+      <div class="bg-rose-50 px-4 py-2 text-xs text-rose-900">
+        <p role="alert">Clipboard unavailable. Select the report below and press ⌘C.</p>
+        <textarea id="manual-copy" aria-label="Report to copy manually" class="my-1 w-full bg-white p-2" readonly value={manualCopy}></textarea>
+        <button class="underline" onclick={() => manualCopy = null}>Dismiss</button>
+      </div>
+    {/if}
+    <div bind:this={scrollArea} class="min-h-0 flex-1 overflow-y-auto px-5">
       {#if viewMode === 'sections'}
-        <div data-testid="report-section-view" class="mx-auto max-w-6xl space-y-5">
-          {#each activeDetail.sections as sectionEntry (`${activeReport.id}:${sectionEntry.section.id}`)}
-            {@const sec = sectionEntry.section}
-            <section
-              data-testid={`report-section-row-${sec.id}`}
-              class="grid grid-cols-1 gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs lg:grid-cols-12"
-            >
-              <!-- Left: Collated Evidence for this Report Section -->
-              <div class="min-w-0 space-y-3 lg:col-span-5">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <h3 class="text-sm font-semibold text-slate-900">{sec.name}</h3>
-                  <span class="text-[11px] font-medium tabular-nums text-slate-500">
-                    {sectionEntry.observations.length}
-                    {sectionEntry.observations.length === 1 ? 'note' : 'notes'}
-                  </span>
-                </div>
-
-                {#if sec.domainIds.length > 0}
-                  <div class="flex flex-wrap items-center gap-1">
-                    {#each sec.domainIds as domainId (domainId)}
-                      {@const domain = classroom.domainById.get(domainId)}
-                      {#if domain}
-                        {@const palette = getClassroomColorOption(domain.colorToken)}
-                        <span
-                          class="rounded-full px-2 py-0.5 text-[10px] font-semibold {palette.badgeBgClass} {palette.badgeTextClass}"
-                        >
-                          #{domain.name}
-                        </span>
-                      {/if}
-                    {/each}
-                  </div>
-                {/if}
-
-                <ReportEvidenceColumn
-                  reportId={activeReport.id}
-                  sectionKey={sec.id}
-                  observations={sectionEntry.observations}
-                  collationGroups={sectionEntry.collationGroups}
-                  domainById={classroom.domainById}
-                  isMutating={classroom.isMutating}
-                  onToggleCite={(obsId) =>
-                    void classroom.toggleCiteObservation(activeReport.id, obsId)}
-                  onCreateGroup={handleCreateGroup}
-                  onUpdateGroupSummary={handleUpdateGroupSummary}
-                  onDeleteGroup={handleDeleteGroup}
-                  onSetUnfolded={handleSetUnfolded}
-                />
+        <div data-testid="report-section-view" class="mx-auto max-w-6xl divide-y divide-slate-200">
+          {#each rows as row (`${activeReport.id}:${row.key}`)}
+            {@const count = row.observations.length}
+            {@const body = row.general ? localUnsectionedText : localSectionBodies[row.key] ?? ''}
+            <section data-testid={row.general ? 'report-unmapped-section-row' : `report-section-row-${row.key}`}
+              class="py-4">
+              <div class="mb-2 flex flex-wrap items-center gap-2">
+                <h3 class="text-[15px] font-semibold text-slate-900">{row.name}</h3>
+                {#each row.domains as id (id)}
+                  {@const domain = classroom.domainById.get(id)}
+                  {#if domain}
+                    <span class="rounded-full px-2 py-0.5 text-[11px] font-medium {getClassroomColorOption(domain.colorToken).badgeBgClass} {getClassroomColorOption(domain.colorToken).badgeTextClass}">{domain.name}</span>
+                  {/if}
+                {/each}
               </div>
-
-              <!-- Right: Synced Narrative Editor Block for `### <Section Name>` -->
-              <div class="flex min-w-0 flex-col lg:col-span-7">
-                <div class="mb-2 flex items-center justify-between">
-                  <label
-                    for={`section-editor-${sec.id}`}
-                    class="text-xs font-semibold text-slate-600"
-                  >
-                    ### {sec.name}
-                  </label>
-                  <span class="text-[11px] tabular-nums text-slate-400">
-                    {(localSectionBodies[sec.id] ?? '').trim()
-                      ? `${(localSectionBodies[sec.id] ?? '').trim().split(/\s+/).length} words`
-                      : 'Empty'}
-                  </span>
+              <div class="grid grid-cols-[minmax(0,5fr)_minmax(0,7fr)] items-start gap-5">
+                <div class="min-w-0">
+                  {#if count}
+                    <div class="mb-2 flex flex-wrap items-center gap-x-2 text-xs text-slate-600">
+                      <span class="font-medium">{count} {count === 1 ? 'observation' : 'observations'}</span>
+                      <span title="Cite records use without inserting text.">Cite tracks use only.</span>
+                    </div>
+                  {/if}
+                  {#if row.general}
+                    <p class="mb-2 text-xs text-slate-600">Observations without a matching section appear here.</p>
+                  {/if}
+                  <div class="max-h-[48vh] overflow-y-auto pr-1">
+                    <ReportEvidenceColumn
+                      reportId={activeReport.id}
+                      sectionKey={row.general ? 'unmapped' : row.key}
+                      sectionName={row.name}
+                      observations={row.observations}
+                      collationGroups={row.groups}
+                      domainById={classroom.domainById}
+                      isMutating={classroom.isMutating}
+                      onToggleCite={(id) => void classroom.toggleCiteObservation(activeReport.id, id)}
+                      onCreateGroup={handleCreateGroup}
+                      onUpdateGroupSummary={handleUpdateGroupSummary}
+                      onDeleteGroup={handleDeleteGroup}
+                      onSetUnfolded={handleSetUnfolded}
+                    />
+                  </div>
+                  {#if !count && row === rows[0] && (firstEvidence || activeDetail.unmappedObservations.length)}
+                    <button class="mt-2 text-left text-xs font-medium text-emerald-800 underline underline-offset-2"
+                      onclick={() => jumpTo(firstEvidence?.id ?? 'unsectioned')}>
+                      Go to {firstEvidence?.name ?? 'General'} · {rows.find(r => r.key === firstEvidence?.id)?.observations.length ?? activeDetail.unmappedObservations.length} observations
+                    </button>
+                  {/if}
                 </div>
-                <textarea
-                  id={`section-editor-${sec.id}`}
-                  data-testid={`section-editor-${sec.id}`}
-                  aria-label={`${sec.name} narrative`}
-                  rows={7}
-                  placeholder={`Write ${activeStudent.shortName}’s ${sec.name} narrative…`}
-                  value={localSectionBodies[sec.id] ?? ''}
-                  oninput={(event) =>
-                    handleSectionBodyInput(sec.id, event.currentTarget.value)}
-                  class="min-h-[168px] w-full flex-1 resize-y rounded-xl border border-slate-200 bg-slate-50/40 px-3.5 py-3 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/15"
-                ></textarea>
+                <div class="sticky top-2 min-w-0">
+                  <div class="mb-2 flex justify-between text-xs text-slate-600">
+                    <label class="font-medium" for={`section-editor-${row.key}`}>{row.general ? 'Additional text' : 'Draft'}</label>
+                    <span class="tabular-nums">{reportWordCount(body)}</span>
+                  </div>
+                  <textarea id={`section-editor-${row.key}`} data-testid={`section-editor-${row.key}`}
+                    aria-label={row.general ? 'Unsectioned narrative notes' : `${row.name} narrative`}
+                    rows={count ? 7 : 2}
+                    placeholder={row.general ? 'Optional introduction or text outside the sections…' : `Write ${activeStudent.shortName}’s ${row.name} narrative…`}
+                    value={body}
+                    oninput={e => row.general ? handleUnsectionedInput(e.currentTarget.value) : handleSectionBodyInput(row.key, e.currentTarget.value)}
+                    class="writing block w-full resize-y rounded-xl border border-slate-200 bg-slate-50/50 px-3 py-2 text-sm leading-relaxed text-slate-900 placeholder:text-slate-600 focus:border-emerald-700 focus:bg-white"
+                  ></textarea>
+                </div>
               </div>
             </section>
           {/each}
-
-          {#if showUnmappedRow}
-            <section
-              data-testid="report-unmapped-section-row"
-              class="grid grid-cols-1 gap-4 rounded-2xl border border-dashed border-slate-300 bg-white/90 p-4 shadow-2xs lg:grid-cols-12"
-            >
-              <!-- Left: Unmapped / General observations -->
-              <div class="min-w-0 space-y-3 lg:col-span-5">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <h3 class="text-sm font-semibold text-slate-800">Unmapped / General</h3>
-                  <span class="text-[11px] font-medium tabular-nums text-slate-500">
-                    {activeDetail.unmappedObservations.length}
-                    {activeDetail.unmappedObservations.length === 1 ? 'note' : 'notes'}
-                  </span>
-                </div>
-                <p class="text-xs text-slate-500">
-                  Observations without a domain mapped to a Report Section stay visible here so
-                  nothing is missed.
-                </p>
-
-                {#key activeReport.id}
-                  <ReportEvidenceColumn
-                    reportId={activeReport.id}
-                    sectionKey="unmapped"
-                    observations={activeDetail.unmappedObservations}
-                    collationGroups={activeDetail.unmappedCollationGroups}
-                    domainById={classroom.domainById}
-                    isMutating={classroom.isMutating}
-                    onToggleCite={(obsId) =>
-                      void classroom.toggleCiteObservation(activeReport.id, obsId)}
-                    onCreateGroup={handleCreateGroup}
-                    onUpdateGroupSummary={handleUpdateGroupSummary}
-                    onDeleteGroup={handleDeleteGroup}
-                    onSetUnfolded={handleSetUnfolded}
-                  />
-                {/key}
-              </div>
-
-              <!-- Right: Preserved Unsectioned Prose -->
-              <div class="flex min-w-0 flex-col lg:col-span-7">
-                <div class="mb-2 flex items-center justify-between">
-                  <label
-                    for="section-editor-unsectioned"
-                    class="text-xs font-semibold text-slate-600"
-                  >
-                    Unsectioned / Additional Notes
-                  </label>
-                  <span class="text-[11px] text-slate-400">
-                    Preserved outside known ### headings
-                  </span>
-                </div>
-                <textarea
-                  id="section-editor-unsectioned"
-                  data-testid="section-editor-unsectioned"
-                  aria-label="Unsectioned narrative notes"
-                  rows={5}
-                  placeholder="Optional intro greeting or prose outside configured ### section headings…"
-                  value={localUnsectionedText}
-                  oninput={(event) => handleUnsectionedInput(event.currentTarget.value)}
-                  class="min-h-[128px] w-full flex-1 resize-y rounded-xl border border-slate-200 bg-slate-50/40 px-3.5 py-3 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/15"
-                ></textarea>
-              </div>
-            </section>
-          {/if}
         </div>
       {:else}
         <!-- Full Markdown View -->
         <div data-testid="report-full-markdown-view" class="mx-auto max-w-3xl">
-          <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+          <div class="py-4">
             <div class="mb-2.5 flex items-center justify-between">
               <label
                 for="full-markdown-editor"
@@ -1029,10 +1059,8 @@
               >
                 Full Report Markdown (### Section Headings)
               </label>
-              <span class="text-xs tabular-nums text-slate-400">
-                {localFullMarkdown.trim()
-                  ? `${localFullMarkdown.trim().split(/\s+/).length} words`
-                  : 'Empty'}
+              <span class="text-xs tabular-nums text-slate-600">
+                {reportWordCount(localFullMarkdown)}
               </span>
             </div>
             <textarea
@@ -1043,19 +1071,66 @@
               placeholder="### Overview&#10;&#10;Write the monthly report narrative in Markdown…"
               value={localFullMarkdown}
               oninput={(event) => handleFullMarkdownInput(event.currentTarget.value)}
-              class="min-h-[420px] w-full resize-y rounded-xl border border-slate-200 bg-slate-50/40 px-4 py-3.5 font-mono text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/15"
+              class="min-h-[420px] w-full resize-y rounded-xl border border-slate-200 bg-slate-50/40 px-4 py-3.5 font-mono text-sm leading-relaxed text-slate-900 placeholder:text-slate-600 focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/15"
             ></textarea>
           </div>
         </div>
       {/if}
     </div>
   {:else}
-    <div class="flex flex-1 items-center justify-center text-sm text-slate-500">
-      Loading Student report…
+    <div class="flex flex-1 items-center justify-center gap-2 text-sm text-slate-600" role="status">
+      {#if classroom.selectedReportId && !classroom.isLoadingReportDetail}
+        Could not load {cycleEntries[currentIndex]?.studentFullName ?? 'this report'}.
+        <button class="control" onclick={() => classroom.selectedReportId && void classroom.selectReport(classroom.selectedReportId)}>Retry</button>
+      {:else}
+        Loading {cycleEntries[currentIndex]?.studentFullName ?? 'report'}…
+      {/if}
     </div>
   {/if}
 
   {#if activeOverlay.kind === 'startCycleModal'}
-    <StartReportCycleModal onClose={() => (activeOverlay = { kind: 'none' })} />
+    <StartReportCycleModal onClose={closeMenu} />
   {/if}
 </div>
+
+<style>
+  .studio :is(button, select, textarea, input):focus-visible {
+    outline: 2px solid var(--color-emerald-700);
+    outline-offset: 1px;
+  }
+  .studio select {
+    appearance: none;
+    background-color: var(--color-slate-100);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23475569' stroke-width='1.5'%3E%3Cpath d='M2 4l4 4 4-4'/%3E%3C/svg%3E");
+    background-position: right 0.5rem center;
+    background-repeat: no-repeat;
+    background-size: 0.75rem;
+    padding-right: 1.5rem;
+  }
+  .control {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.375rem 0.5rem;
+    border-radius: 0.5rem;
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: 1.125rem;
+    color: var(--color-slate-700);
+  }
+  .control:hover, .control[aria-expanded='true'] { background: var(--color-slate-100); }
+  .popup {
+    position: absolute;
+    z-index: 30;
+    top: calc(100% + 0.375rem);
+    right: 0;
+    min-width: 10rem;
+    padding: 0.25rem;
+    border-radius: 0.75rem;
+    background: white;
+    box-shadow: 0 4px 18px #0f172a24, 0 1px 3px #0f172a14;
+  }
+  .popup .control { width: 100%; white-space: nowrap; }
+  .writing { field-sizing: content; min-height: 4.25rem; max-height: 48vh; caret-color: var(--color-emerald-800); }
+  .writing[rows='7'] { min-height: 10rem; }
+</style>

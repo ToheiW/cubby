@@ -148,6 +148,14 @@ public struct CubbyRootView: View {
             }
         }
         .onChange(of: environment.selectedTab) { _, _ in
+            #if canImport(UIKit)
+            UIApplication.shared.sendAction(
+                #selector(UIResponder.resignFirstResponder),
+                to: nil,
+                from: nil,
+                for: nil
+            )
+            #endif
             environment.syncGeminiPresentationMode()
         }
         .onChange(of: environment.isLessonGeminiSheetPresented) { _, _ in

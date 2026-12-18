@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   markdownToPlainText,
+  reportWordCount,
   parseReportDraftMarkdown,
   serializeReportDraftMarkdown,
   type ReportMarkdownSectionDef,
@@ -138,4 +139,10 @@ describe('reportMarkdown section-sync utility', () => {
     expect(plain).toContain('- Helped clean up messy tables');
     expect(plain).toContain('1. Zipped jacket independently');
   });
+});
+
+it('counts words in bilingual narratives without relying on spaces', () => {
+  expect(reportWordCount(' ')).toBe('Empty');
+  expect(reportWordCount('Wonderful!')).toBe('1 word');
+  expect(parseInt(reportWordCount('今天我们一起画画。'))).toBeGreaterThan(1);
 });

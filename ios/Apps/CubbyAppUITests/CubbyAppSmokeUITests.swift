@@ -265,6 +265,122 @@ nonisolated final class CubbyAppSmokeUITests: XCTestCase {
     }
 
     @MainActor
+    func testGeminiComposerKeyboardDismissesAndKeepsNavigationAccessible() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitest-context-aware-gemini", "--uitest-with-api-key"]
+        app.launch()
+
+        let tabBar = app.tabBars.firstMatch
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 10), "Expected 5-tab bar after Vault boot")
+
+        let geminiTab = tabBar.buttons["Gemini"]
+        XCTAssertTrue(geminiTab.waitForExistence(timeout: 5))
+        geminiTab.tap()
+
+        let thinkingButton = app.buttons["cubby.gemini.thinking"]
+        let htmlPdfToggle = app.buttons["cubby.gemini.htmlPdfToggle"]
+        XCTAssertTrue(thinkingButton.waitForExistence(timeout: 5), "Expected Thinking level control")
+        XCTAssertTrue(htmlPdfToggle.waitForExistence(timeout: 5), "Expected HTML PDF toggle")
+
+        let composer = app.textFields["cubby.gemini.composer"].exists
+            ? app.textFields["cubby.gemini.composer"]
+            : app.textViews["cubby.gemini.composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5), "Expected Gemini composer")
+
+        // Mode bar must stay compact directly above the composer (never expanding vertically
+        // to crush the conversation ScrollView and trap the keyboard).
+        let modeToComposerGap = composer.frame.minY - thinkingButton.frame.maxY
+        XCTAssertLessThan(
+            modeToComposerGap,
+            40,
+            "composerModeBar expanded vertically (gap=\(modeToComposerGap)pt) and crushed conversation space"
+        )
+        XCTAssertGreaterThan(
+            thinkingButton.frame.minY,
+            app.frame.height * 0.55,
+            "composerModeBar should sit compactly near the bottom composer, not mid-screen"
+        )
+
+        // Tapping a starter button inside conversationBody must still populate composer & open keyboard
+        // (proving tap-to-dismiss on the ScrollView never steals button taps).
+        let firstStarter = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'cubby.gemini.starter.'")).firstMatch
+        if firstStarter.waitForExistence(timeout: 3) {
+            firstStarter.tap()
+            let keyboardAfterStarter = app.keyboards.firstMatch
+            XCTAssertTrue(keyboardAfterStarter.waitForExistence(timeout: 5), "Tapping starter button should focus composer and open keyboard")
+            let starterDismiss = app.buttons["cubby.gemini.dismissKeyboard"]
+            XCTAssertTrue(starterDismiss.waitForExistence(timeout: 3))
+            starterDismiss.tap()
+            let dismissed = NSPredicate(format: "exists == false")
+            XCTAssertEqual(
+                XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: dismissed, object: keyboardAfterStarter)], timeout: 3),
+                .completed,
+                "Dismiss button should hide keyboard after starter focus"
+            )
+        }
+
+        // Open keyboard via composer.
+        composer.tap()
+        composer.typeText("Test worksheet")
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "Expected software keyboard after focusing composer")
+
+        // Interactive drag-down on the upper conversation feed must dismiss the keyboard.
+        let dragStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28))
+        let dragEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+        dragStart.press(forDuration: 0.05, thenDragTo: dragEnd)
+
+        let dismissedByDrag = NSPredicate(format: "exists == false")
+        let dragResult = XCTWaiter.wait(
+            for: [XCTNSPredicateExpectation(predicate: dismissedByDrag, object: keyboard)],
+            timeout: 3
+        )
+        if dragResult != .completed {
+            // Also verify explicit dismiss button works if drag did not dismiss (will fail below if neither worked).
+            XCTFail("Dragging down on the Gemini conversation feed failed to dismiss the keyboard")
+        }
+
+        // Re-focus composer and verify tapping the conversation background dismisses the keyboard.
+        composer.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "Expected keyboard on second composer focus")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.22)).tap()
+        let tapDismissResult = XCTWaiter.wait(
+            for: [XCTNSPredicateExpectation(predicate: dismissedByDrag, object: keyboard)],
+            timeout: 3
+        )
+        XCTAssertEqual(tapDismissResult, .completed, "Tapping conversation area should dismiss the keyboard")
+
+        // Re-focus composer and verify the explicit 1-tap dismiss keyboard button hides it cleanly.
+        composer.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "Expected keyboard on third composer focus")
+        let dismissButton = app.buttons["cubby.gemini.dismissKeyboard"]
+        XCTAssertTrue(dismissButton.waitForExistence(timeout: 3), "Expected explicit keyboard dismiss button while composer is focused")
+        dismissButton.tap()
+
+        let dismissResult = XCTWaiter.wait(
+            for: [XCTNSPredicateExpectation(predicate: dismissedByDrag, object: keyboard)],
+            timeout: 3
+        )
+        XCTAssertEqual(dismissResult, .completed, "Expected keyboard to dismiss after tapping dismiss button")
+
+        // Re-focus composer, toggle HTML PDF pill, and verify keyboard dismisses cleanly and toggle updates.
+        composer.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "Expected keyboard before tapping HTML PDF toggle")
+        htmlPdfToggle.tap()
+        let toggleDismissResult = XCTWaiter.wait(
+            for: [XCTNSPredicateExpectation(predicate: dismissedByDrag, object: keyboard)],
+            timeout: 3
+        )
+        XCTAssertEqual(toggleDismissResult, .completed, "Tapping HTML PDF toggle should dismiss the keyboard")
+
+        // Verify the rest of the app remains cleanly navigable after dismissing the keyboard.
+        let planTab = tabBar.buttons["Plan"]
+        XCTAssertTrue(planTab.isHittable, "Tab bar should be immediately navigable after dismissing keyboard")
+        planTab.tap()
+        XCTAssertTrue(app.navigationBars["Plan"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     private func openSeededLesson(in app: XCUIApplication) {
         let firstMatch = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Colour Patterns'")).firstMatch
         XCTAssertTrue(firstMatch.waitForExistence(timeout: 10), "Expected seeded Colour Patterns Lesson on Timetable")

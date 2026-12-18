@@ -24,7 +24,7 @@ extension GeminiStore {
         messageId: String,
         sourceLessonId: String?
     ) async throws -> TemporaryPreviewMaterial {
-        let materialId = UUID().uuidString
+        let materialId = currentJob?.previewID ?? UUID().uuidString
         let written = try await previewStorage.writePreviewPDF(
             data: draft.pdfData,
             threadId: threadId,
@@ -111,11 +111,12 @@ extension GeminiStore {
         )
     }
 
-    private func appendPreviewVersion(
+    func appendPreviewVersion(
         materialId: String,
-        refinementInstructions: String?
+        refinementInstructions: String?,
+        recovering: GeminiJob? = nil
     ) async {
-        guard !isOffline, !isBusy, !isAwaitingConfirmation, !modelUnavailable else { return }
+        guard !resumePending, !isOffline, !isBusy, !isAwaitingConfirmation, !modelUnavailable else { return }
         guard let initialMaterial = previewsByMaterialId[materialId],
             let baseVersion = initialMaterial.displayedVersion
         else {
@@ -131,13 +132,15 @@ extension GeminiStore {
             return
         }
 
-        let requestId = UUID().uuidString
+        let requestId = recovering?.request ?? UUID().uuidString
         activeRequestId = requestId
         let generation = advanceTurnGeneration()
+        background.advance(to: .generating)
 
         let task = Task { @MainActor in
             defer {
                 if self.isCurrentTurn(generation) {
+                    self.discardJob()
                     self.activeTask = nil
                 }
             }
@@ -191,13 +194,14 @@ extension GeminiStore {
                 let pdfData: Data
                 switch effectiveMode {
                 case .directPDF:
-                    let guidance = self.turnGuidance.isEmpty ? self.guidanceForCurrentThread() : self.turnGuidance
+                    let guidance = self.preferences.pdfGuidance(for: self.audience)
                     let brief = "\(baseVersion.title)\n\(effectiveInstructions)\n\n\(guidance)"
-                    pdfData = try await self.transport.generatePDF(
-                        apiKey: apiKey,
-                        model: self.modelName,
-                        brief: brief
-                    )
+                    let job = recovering ?? GeminiJob(
+                        request: requestId, thread: initialMaterial.threadId, model: self.modelName,
+                        guidance: guidance, stage: .version(material: materialId, base: baseVersion.id,
+                            refinement: refinementInstructions, number: nextNumber))
+                    try await self.checkpoint(job)
+                    pdfData = try await self.makePDF(apiKey: apiKey, brief: brief, generation: generation)
                     try await GeminiPDF.validate(pdfData)
                 case .htmlRender:
                     pdfData = try await self.pdfRenderer.renderHTMLToA4PDF(
@@ -244,6 +248,8 @@ extension GeminiStore {
                 self.previewsByMaterialId[updatedMaterial.id] = updatedMaterial
                 self.activeTurnCreatedPreviewTitle = newVersion.title
                 self.activeTurnCreatedPreviewMaterialId = updatedMaterial.id
+                self.finishJob()
+                GeminiBackground.notify()
                 self.turnState = .idle
                 self.emitCompletionBannerIfHidden(
                     threadId: updatedMaterial.threadId,
@@ -283,13 +289,7 @@ extension GeminiStore {
         }
 
         activeTask = task
-        await task.value
-    }
-
-    private func guidanceForCurrentThread() -> String {
-        let shared = guidance(for: nil)
-        let profile = guidance(for: audience)
-        return "\(shared)\n\n\(profile)"
+        if recovering == nil { await task.value }
     }
 
     // MARK: - Explicit Save to Vault & Attach to Lesson

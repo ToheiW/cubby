@@ -82,6 +82,7 @@ nonisolated enum ScriptedGeminiTurn: Sendable {
 /// Thread-safe scripted `GeminiTransport` test double recording every outgoing request.
 nonisolated final class ScriptedGeminiTransport: GeminiTransport {
     var pdfBriefs: [String] { state.withLock { $0.pdfBriefs } }
+    var pdfModels: [String] { state.withLock { $0.pdfModels } }
 
     var pdfResponse: Data? {
         get { state.withLock { $0.pdfResponse } }
@@ -89,7 +90,10 @@ nonisolated final class ScriptedGeminiTransport: GeminiTransport {
     }
 
     func generatePDF(apiKey: String, model: String, brief: String) async throws -> Data {
-        state.withLock { $0.pdfBriefs.append(brief) }
+        state.withLock {
+            $0.pdfBriefs.append(brief)
+            $0.pdfModels.append(model)
+        }
         guard let pdfResponse else { throw GeminiTransportError.decodingError("No PDF") }
         return pdfResponse
     }
@@ -107,6 +111,7 @@ nonisolated final class ScriptedGeminiTransport: GeminiTransport {
     private struct State: Sendable {
         var pdfResponse: Data?
         var pdfBriefs: [String] = []
+        var pdfModels: [String] = []
         var models: [String]?
         var turns: [ScriptedGeminiTurn]
         var recordedRequests: [GeminiStreamRequest] = []
