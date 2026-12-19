@@ -442,6 +442,7 @@ public enum MobilePrintBatchTarget: Codable, Equatable, Hashable, Identifiable, 
     case assetGroup(groupId: String)
     case asset(assetId: String)
     case localPdf(filePath: String, title: String)
+    case inboxFile(relativePath: String, filePath: String, title: String, kind: MobilePrintAssetKind)
 
     public var id: String {
         switch self {
@@ -451,6 +452,7 @@ public enum MobilePrintBatchTarget: Codable, Equatable, Hashable, Identifiable, 
         case .assetGroup(let groupId): "group:\(groupId)"
         case .asset(let assetId): "asset:\(assetId)"
         case .localPdf(let filePath, _): "local-pdf:\(filePath)"
+        case .inboxFile(let relativePath, _, _, _): "inbox-file:\(relativePath)"
         }
     }
 }

@@ -585,4 +585,52 @@ describe('Classroom Report Studio (real Rust stdio bridge)', () => {
     await user.click(screen.getByRole('button', {name:'Previous student'}));
     await waitFor(() => expect(screen.getByRole('textbox', {name: 'Overview narrative'})).toHaveValue('First and second'));
   });
+
+  it('maps AI-drafted reports using ## headings into their matching Report Sections instead of Unmapped / General', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderApp(App, { vaultName: 'ReportAiHeadingMappingVault' });
+    const created = await ctx.bridge.mutate({
+      op: 'createClassWithStudents',
+      input: {
+        name: 'K2 Bears',
+        academicYear: '2026-27',
+        coverageRadarTarget: 3,
+        initialStudents: [{ fullName: 'Abby Lin', shortName: 'Abby', pronouns: 'she/her' }],
+      },
+    });
+    const abby = created.students[0];
+    const overviewSection = created.reportSections.find((s) => s.name === 'Overview')!;
+    const languageSection = created.reportSections.find((s) => s.name === 'Language & Inquiry')!;
+
+    await ctx.bridge.mutate({
+      op: 'createMonthlyReport',
+      input: {
+        classId: created.class.id,
+        studentId: abby.id,
+        periodStart: '2026-12-01',
+        periodEnd: '2026-12-18',
+        periodLabel: 'December 2026',
+        status: 'draft',
+        draftText: [
+          '## Overview',
+          'Abby had a wonderful December.',
+          '',
+          '## Language & Inquiry',
+          'Abby asks curious questions in English and Chinese.',
+        ].join('\n'),
+      },
+    });
+
+    await openClassroomReports(user);
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`section-editor-${overviewSection.id}`)).toHaveValue(
+        'Abby had a wonderful December.'
+      );
+      expect(screen.getByTestId(`section-editor-${languageSection.id}`)).toHaveValue(
+        'Abby asks curious questions in English and Chinese.'
+      );
+    });
+    expect(screen.queryByTestId('report-unmapped-section-row')).not.toBeInTheDocument();
+  });
 });

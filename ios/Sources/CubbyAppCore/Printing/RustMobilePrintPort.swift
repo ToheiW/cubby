@@ -51,6 +51,38 @@ public nonisolated final class RustMobilePrintPort: MobilePrintPort, MobilePrint
     }
 
     public func resolveBatch(target: MobilePrintBatchTarget) async throws -> MobileResolvedPrintBatch {
+        if case .inboxFile(let relativePath, let filePath, let rawTitle, let kind) = target {
+            guard kind == .pdf || kind == .image else {
+                throw MobilePrintError.fileMissing(rawTitle)
+            }
+            let trimmedTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayTitle = trimmedTitle.isEmpty ? "Print Inbox File" : trimmedTitle
+            let resolvedURL = try confinedVaultInboxFileURL(
+                rawPath: filePath,
+                title: displayTitle
+            )
+            let item = MobilePrintBatchItem(
+                assetId: "inbox:\(relativePath)",
+                title: displayTitle,
+                kind: kind,
+                filename: resolvedURL.lastPathComponent,
+                localFilePath: resolvedURL.path,
+                slotLabels: [],
+                profileId: nil,
+                profileName: nil,
+                settings: .default,
+                alreadyReadyReason: nil,
+                isUnsavedLocalFile: true
+            )
+            return MobileResolvedPrintBatch(
+                target: target,
+                title: displayTitle,
+                weekStartDate: nil,
+                items: [item],
+                skipped: []
+            )
+        }
+
         if case .localPdf(let filePath, let rawTitle) = target {
             let trimmedTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             let displayTitle = trimmedTitle.isEmpty ? "Print Preview" : trimmedTitle
@@ -184,7 +216,12 @@ public nonisolated final class RustMobilePrintPort: MobilePrintPort, MobilePrint
 
         case .pdf:
             let url: URL
-            if item.isUnsavedLocalFile {
+            if item.assetId.hasPrefix("inbox:") {
+                url = try confinedVaultInboxFileURL(
+                    rawPath: item.localFilePath,
+                    title: item.title
+                )
+            } else if item.isUnsavedLocalFile {
                 url = try confinedLocalPreviewPdfURL(
                     rawPath: item.localFilePath,
                     title: item.title
@@ -337,6 +374,26 @@ public nonisolated final class RustMobilePrintPort: MobilePrintPort, MobilePrint
         return candidate
     }
 
+    private func confinedVaultInboxFileURL(rawPath: String?, title: String) throws -> URL {
+        guard let rawPath, !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw MobilePrintError.fileMissing(title)
+        }
+        let candidate = URL(fileURLWithPath: rawPath).standardizedFileURL.resolvingSymlinksInPath()
+        let inboxRoot = client.vaultURL
+            .appendingPathComponent("inbox", isDirectory: true)
+            .standardizedFileURL
+            .resolvingSymlinksInPath()
+        let rootPrefix = inboxRoot.path.hasSuffix("/") ? inboxRoot.path : inboxRoot.path + "/"
+        var isDirectory: ObjCBool = false
+        guard candidate.path.hasPrefix(rootPrefix),
+              FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory),
+              !isDirectory.boolValue
+        else {
+            throw MobilePrintError.fileMissing(title)
+        }
+        return candidate
+    }
+
     private func confinedVaultFileURL(for item: MobilePrintBatchItem) throws -> URL {
         guard let rawPath = item.localFilePath, !rawPath.isEmpty else {
             throw MobilePrintError.fileMissing(item.title)
@@ -372,6 +429,8 @@ public nonisolated final class RustMobilePrintPort: MobilePrintPort, MobilePrint
         case .asset(let assetId):
             return .asset(assetId: assetId, weekStartDate: nil)
         case .localPdf(_, let title):
+            throw MobilePrintError.fileMissing(title)
+        case .inboxFile(_, _, let title, _):
             throw MobilePrintError.fileMissing(title)
         }
     }

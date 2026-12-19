@@ -305,6 +305,15 @@ public nonisolated struct CubbyAppShortcuts: AppShortcutsProvider {
             shortTitle: "Import Classroom Photos",
             systemImageName: "photo.on.rectangle.angled"
         )
+        AppShortcut(
+            intent: SaveToCubbyInboxIntent(),
+            phrases: [
+                "Save to \(.applicationName) Inbox",
+                "Convert HTML to PDF in \(.applicationName)",
+            ],
+            shortTitle: "Save to Cubby Inbox",
+            systemImageName: "doc.text.fill"
+        )
     }
 }
 #endif

@@ -8,55 +8,44 @@
     ChevronUp,
     ExternalLink,
     Loader2,
-    PackageCheck,
     Printer,
     RefreshCw,
     RotateCcw,
-    Save,
-    Settings,
-    SlidersHorizontal,
     X,
-    XCircle,
   } from 'lucide-svelte';
   import { useDesktopShell, useVaultStore } from '$lib/context/appContext';
   import { useShellModals } from '$lib/context/shellModals';
   import type {
-    BatchItemInput,
     BatchItemOutcome,
     BatchPlan,
     BatchSubmitReport,
-    PrepPrintState,
     PrintBatchSlotContext,
-    PrintProfile,
     PrintSettings,
-    PrintSettingsPatch,
     PrinterConfig,
     PrinterPreflightDiagnostics,
     PrinterStatus,
     ResolvePrintBatchInput,
-    ResolvedPrintBatchItem,
     ResolvedVaultPrintBatch,
-    ScalingMode,
   } from '$lib/types';
   import { focusTrap } from '$lib/utils/focusTrap';
-  import {
-    DUPLEX_MODE_OPTIONS,
-    PAPER_SIZE_OPTIONS,
-    PAPER_SOURCE_OPTIONS,
-    SCALING_MODE_OPTIONS,
-    formatDuplexMode,
-    formatPaperSize,
-    formatPaperSource,
-    formatScalingMode,
-  } from '$lib/utils/printSettingsFormat';
-  import {
-    validateCopies,
-    validatePageRange,
-    type CopiesValidationResult,
-    type PageRangeValidationResult,
-  } from '$lib/utils/printValidation';
+  import { validateCopies, validatePageRange } from '$lib/utils/printValidation';
   import { formatWeekDateRange } from '$lib/utils/timetableDate';
-  import PrinterStatusBanner from './PrinterStatusBanner.svelte';
+  import PrintBatchPreflightBanner from './PrintBatchPreflightBanner.svelte';
+  import PrintBatchRow from './PrintBatchRow.svelte';
+  import {
+    FOCUS_RING,
+    LARGE_BATCH_SHEET_THRESHOLD,
+    WEEKDAY_SHORT_LABELS,
+    buildBatchItemInputs,
+    computeOverridesPatch,
+    estimateRowSheets,
+    getKnownMaxPages,
+    getRowValidation,
+    isAlreadyPreppedState,
+    isSafetyCapError,
+    type EditableBatchRow,
+    type SkippedDisplayItem,
+  } from './printBatchHelpers';
 
   interface Props {
     input: ResolvePrintBatchInput;
@@ -64,38 +53,6 @@
     printersRefreshToken?: number;
     onClose: () => void;
   }
-
-  interface EditableBatchRow {
-    assetId: string;
-    title: string;
-    filename: string | null;
-    kind: ResolvedPrintBatchItem['kind'];
-    filePath: string;
-    estimatedPages: number;
-    slotContexts: PrintBatchSlotContext[];
-    prepPrintState: PrepPrintState;
-    inAlreadyPreppedGroup: boolean;
-    checked: boolean;
-    printProfileId: string | null;
-    settings: PrintSettings;
-    copiesText: string;
-    savedProfileId: string | null;
-    savedSettings: PrintSettings;
-    isSavingDefault: boolean;
-    savedDefaultFeedback: boolean;
-  }
-
-  interface SkippedDisplayItem {
-    assetId: string;
-    title: string;
-    reason: string;
-    fileExists: boolean;
-    slotContexts: PrintBatchSlotContext[];
-  }
-
-  const FOCUS_RING =
-    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/40 focus-visible:ring-offset-1';
-  const LARGE_BATCH_SHEET_THRESHOLD = 50;
 
   let {
     input,
@@ -185,12 +142,6 @@
     Boolean(executionPhase === 'done' && lastReport && !lastReport.haltedOnError)
   );
 
-  function isAlreadyPreppedState(state: PrepPrintState): boolean {
-    return (
-      state === 'alreadyPrinted' || state === 'alreadyMade' || state === 'noPrintNeeded'
-    );
-  }
-
   const needsPrintRows = $derived(rows.filter((r) => !r.inAlreadyPreppedGroup));
   const alreadyPreppedRows = $derived(rows.filter((r) => r.inAlreadyPreppedGroup));
   const hasAlreadyPreppedRows = $derived(alreadyPreppedRows.length > 0);
@@ -234,54 +185,6 @@
   const someRowsGrayscale = $derived(
     editableGrayscaleScopeRows.some((r) => r.settings.colorMode === 'grayscale')
   );
-
-  function getKnownMaxPages(row: EditableBatchRow): number | null {
-    if (row.kind === 'office') {
-      return null;
-    }
-    if (row.kind === 'pdf' && row.estimatedPages <= 1) {
-      return null;
-    }
-    return Math.max(1, row.estimatedPages);
-  }
-
-  function hasUnknownPageCount(row: EditableBatchRow): boolean {
-    return row.kind === 'office';
-  }
-
-  function getRowValidation(row: EditableBatchRow): {
-    page: PageRangeValidationResult;
-    copies: CopiesValidationResult;
-    hasError: boolean;
-  } {
-    const page = validatePageRange(
-      row.settings.pageRange,
-      getKnownMaxPages(row),
-      Math.max(1, row.estimatedPages)
-    );
-    const copies = validateCopies(row.copiesText);
-    return {
-      page,
-      copies,
-      hasError: !page.valid || !copies.valid,
-    };
-  }
-
-  function estimateRowSheets(row: EditableBatchRow): number {
-    const pageCheck = validatePageRange(
-      row.settings.pageRange,
-      getKnownMaxPages(row),
-      Math.max(1, row.estimatedPages)
-    );
-    const pages = pageCheck.pages;
-    const sheetsPerCopy =
-      row.settings.duplexMode === 'oneSided' ? pages : Math.ceil(pages / 2);
-    const copiesCheck = validateCopies(row.copiesText);
-    const copies = copiesCheck.valid
-      ? copiesCheck.copies
-      : Math.max(1, Math.trunc(Number(row.settings.copies) || 1));
-    return sheetsPerCopy * copies;
-  }
 
   const totalEstimatedSheets = $derived(
     checkedRows.reduce((sum, row) => sum + estimateRowSheets(row), 0)
@@ -383,47 +286,6 @@
     return null;
   });
 
-  function settingsEqual(a: PrintSettings, b: PrintSettings): boolean {
-    return (
-      a.paperSize === b.paperSize &&
-      a.paperSource === b.paperSource &&
-      a.copies === b.copies &&
-      a.colorMode === b.colorMode &&
-      a.duplexMode === b.duplexMode &&
-      (a.pageRange ?? '').trim() === (b.pageRange ?? '').trim() &&
-      a.scalingMode === b.scalingMode &&
-      a.collate === b.collate
-    );
-  }
-
-  function isRowDirty(row: EditableBatchRow): boolean {
-    return (
-      row.printProfileId !== row.savedProfileId ||
-      row.copiesText.trim() !== String(row.savedSettings.copies) ||
-      !settingsEqual(row.settings, row.savedSettings)
-    );
-  }
-
-  function isProfileEdited(row: EditableBatchRow): boolean {
-    if (!row.printProfileId) {
-      return false;
-    }
-    const profile = vaultStore.printProfiles.find((p) => p.id === row.printProfileId);
-    if (!profile) {
-      return false;
-    }
-    return (
-      row.settings.paperSize !== profile.paperSize ||
-      row.settings.paperSource !== profile.paperSource ||
-      row.settings.copies !== profile.copies ||
-      row.copiesText.trim() !== String(profile.copies) ||
-      row.settings.colorMode !== profile.colorMode ||
-      row.settings.duplexMode !== profile.duplexMode ||
-      row.settings.scalingMode !== profile.scalingMode ||
-      (row.settings.pageRange ?? '').trim().length > 0
-    );
-  }
-
   function isRowOptionsExpanded(row: EditableBatchRow): boolean {
     return (
       Boolean(expandedRowIds[row.assetId]) ||
@@ -440,65 +302,6 @@
       ...expandedRowIds,
       [assetId]: !expandedRowIds[assetId],
     };
-  }
-
-  function defaultScalingForKind(kind: EditableBatchRow['kind']): ScalingMode {
-    return kind === 'image' ? 'fitToPage' : 'actualSize';
-  }
-
-  function computeOverridesPatch(
-    row: EditableBatchRow,
-    profile: PrintProfile | undefined
-  ): PrintSettingsPatch | null {
-    const base: PrintSettings = profile
-      ? {
-          paperSize: profile.paperSize,
-          paperSource: profile.paperSource,
-          copies: profile.copies,
-          colorMode: profile.colorMode,
-          duplexMode: profile.duplexMode,
-          pageRange: null,
-          scalingMode: profile.scalingMode,
-          collate: true,
-        }
-      : {
-          paperSize: 'a4',
-          paperSource: 'auto',
-          copies: 1,
-          colorMode: 'color',
-          duplexMode: 'oneSided',
-          pageRange: null,
-          scalingMode: defaultScalingForKind(row.kind),
-          collate: true,
-        };
-
-    const patch: PrintSettingsPatch = {};
-    if (row.settings.paperSize !== base.paperSize) {
-      patch.paperSize = row.settings.paperSize;
-    }
-    if (row.settings.paperSource !== base.paperSource) {
-      patch.paperSource = row.settings.paperSource;
-    }
-    if (row.settings.copies !== base.copies) {
-      patch.copies = row.settings.copies;
-    }
-    if (row.settings.colorMode !== base.colorMode) {
-      patch.colorMode = row.settings.colorMode;
-    }
-    if (row.settings.duplexMode !== base.duplexMode) {
-      patch.duplexMode = row.settings.duplexMode;
-    }
-    const trimmedRange = (row.settings.pageRange ?? '').trim();
-    if (trimmedRange) {
-      patch.pageRange = trimmedRange;
-    }
-    if (row.settings.scalingMode !== base.scalingMode) {
-      patch.scalingMode = row.settings.scalingMode;
-    }
-    if (row.settings.collate !== base.collate) {
-      patch.collate = row.settings.collate;
-    }
-    return Object.keys(patch).length > 0 ? patch : null;
   }
 
   function setAllRowsSelected(selected: boolean) {
@@ -905,23 +708,17 @@
     }
   }
 
-  function buildBatchItemInputs(targetRows: EditableBatchRow[]): BatchItemInput[] {
-    return targetRows.map((row) => {
-      const parsedCopies = validateCopies(row.copiesText);
-      const copies = parsedCopies.valid
-        ? parsedCopies.copies
-        : Math.max(1, Math.min(999, Math.trunc(Number(row.settings.copies) || 1)));
-      return {
-        id: row.assetId,
-        label: row.title,
-        filePath: row.filePath,
-        settings: {
-          ...row.settings,
-          copies,
-          pageRange: row.settings.pageRange?.trim() ? row.settings.pageRange.trim() : null,
-        },
-      };
-    });
+  function handleRowToggleChecked(row: EditableBatchRow, checked: boolean) {
+    row.checked = checked;
+    if (row.checked && row.inAlreadyPreppedGroup) {
+      alreadyPreppedExpanded = true;
+    }
+    handleRowMutation(row);
+  }
+
+  function handleRowSettingsUpdate(row: EditableBatchRow, patch: Partial<PrintSettings>) {
+    Object.assign(row.settings, patch);
+    handleRowMutation(row);
   }
 
   function applyPhase1SkippedItems(plan: BatchPlan) {
@@ -960,12 +757,6 @@
     }
   }
 
-  function isSafetyCapError(message: string): boolean {
-    return /safety cap|safety limit|max(?:imum)?\s+(?:copies|sheets)|exceeds.*(?:limit|cap|maximum)/i.test(
-      message
-    );
-  }
-
   function triggerPrintFlow() {
     if (!canSubmit || !selectedPrinter) {
       return;
@@ -980,47 +771,6 @@
     }
     pendingLargeBatchConfirm = false;
     void handlePrint(false);
-  }
-
-  const WEEKDAY_SHORT_LABELS: Record<number, string> = {
-    1: 'Mon',
-    2: 'Tue',
-    3: 'Wed',
-    4: 'Thu',
-    5: 'Fri',
-    6: 'Sat',
-    7: 'Sun',
-  };
-
-  function getPrepPrintStateBadge(
-    state: PrepPrintState
-  ): { label: string; classes: string; icon: 'printed' | 'alreadyMade' | null; title: string } | null {
-    switch (state) {
-      case 'alreadyPrinted':
-        return {
-          label: 'Already printed',
-          classes: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80',
-          icon: 'printed',
-          title: 'Printed for this Timetable Week',
-        };
-      case 'alreadyMade':
-        return {
-          label: 'Already Made',
-          classes: 'bg-sky-50 text-sky-800 ring-1 ring-sky-200/80',
-          icon: 'alreadyMade',
-          title: 'Physical copy kept ready in the classroom (Vault-wide)',
-        };
-      case 'noPrintNeeded':
-        return {
-          label: 'No print needed',
-          classes: 'bg-slate-100 text-slate-600 ring-1 ring-slate-200/80',
-          icon: null,
-          title: 'Marked as no print needed',
-        };
-      case 'needsPrint':
-      default:
-        return null;
-    }
   }
 
   async function markSubmittedAssetsPrinted(report: BatchSubmitReport) {
@@ -1420,174 +1170,24 @@
 
         <!-- Target Printer & Live Status Banner (F16: hidden on Day Off or empty) -->
         {#if showPrinterSection}
-          <section
-            aria-label="Target Printer and Status"
-            class="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5"
-          >
-            <div class="flex flex-wrap items-center justify-between gap-3">
-              <div class="flex flex-wrap items-center gap-2">
-                <label for="print-batch-printer-select" class="text-xs font-semibold text-slate-700">
-                  Printer
-                </label>
-                {#if printers.length > 0}
-                  <select
-                    id="print-batch-printer-select"
-                    value={selectedPrinter?.id ?? ''}
-                    disabled={isBusy}
-                    onchange={(e) => handlePrinterChange(e.currentTarget.value)}
-                    class="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-900 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 {FOCUS_RING}"
-                  >
-                    {#each printers as printer (printer.id)}
-                      <option value={printer.id}>
-                        {printer.name}{printer.isDefault ? ' (Default)' : ''}
-                      </option>
-                    {/each}
-                  </select>
-                  {#if selectedPrinter?.ippUri}
-                    <button
-                      type="button"
-                      disabled={isCheckingStatus || isBusy}
-                      onclick={() => void refreshPrinterStatus(selectedPrinter)}
-                      class="lv-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
-                    >
-                      <RefreshCw class="h-3.5 w-3.5 {isCheckingStatus ? 'animate-spin' : ''}" />
-                      <span>{isCheckingStatus ? 'Checking…' : 'Refresh'}</span>
-                    </button>
-                  {/if}
-                  {#if isCheckingStatus && !printerStatus && !statusError}
-                    <span
-                      role="status"
-                      aria-live="polite"
-                      data-testid="printer-checking-pill"
-                      class="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600"
-                    >
-                      <Loader2 class="h-3 w-3 animate-spin text-slate-500" />
-                      <span>Checking printer…</span>
-                    </span>
-                  {/if}
-                {:else}
-                  <span class="text-xs font-medium text-amber-800">No printers configured yet.</span>
-                {/if}
-              </div>
-
-              <button
-                type="button"
-                disabled={isBusy}
-                onclick={() => shellModals.openSettings('printers')}
-                class="lv-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
-              >
-                <Settings class="h-3.5 w-3.5" />
-                <span>Printer Settings</span>
-              </button>
-            </div>
-
-            {#if hasHardAuthBlock || hasMissingPresetBlock || hasCupsQueueBlock}
-              {@const isDangerAlert = hasHardAuthBlock || hasCupsQueueBlock}
-              <div
-                role="alert"
-                data-testid="auth-preflight-alert"
-                data-auth-status={authDiagnostic?.status ?? 'none'}
-                class="space-y-2 rounded-lg border px-3 py-2.5 text-xs {isDangerAlert
-                  ? 'border-rose-200 bg-rose-50 text-rose-900'
-                  : 'border-amber-200 bg-amber-50 text-amber-950'}"
-              >
-                <div class="flex flex-wrap items-start justify-between gap-2">
-                  <div class="flex min-w-0 flex-1 items-start gap-2">
-                    {#if isDangerAlert}
-                      <XCircle class="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-                    {:else}
-                      <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
-                    {/if}
-                    <div class="min-w-0 space-y-1">
-                      {#if hasHardAuthBlock || hasMissingPresetBlock}
-                        <p class="font-semibold">
-                          {#if hasHardAuthBlock}
-                            Printer authentication preset will cause jobs to fail
-                          {:else}
-                            No school copier authentication preset selected
-                          {/if}
-                        </p>
-                        <p class="leading-relaxed">{authDiagnostic?.summary}</p>
-                        {#if (authDiagnostic?.fixHints?.length ?? 0) > 0}
-                          <ul class="list-disc space-y-0.5 pl-5 text-[11px] opacity-90">
-                            {#each authDiagnostic?.fixHints ?? [] as hint}
-                              <li>{hint}</li>
-                            {/each}
-                          </ul>
-                        {/if}
-                      {/if}
-
-                      {#if hasCupsQueueBlock && cupsQueueDiagnostic}
-                        <p class="font-semibold">Local macOS print queue needs attention</p>
-                        <ul class="list-disc space-y-0.5 pl-5">
-                          {#each cupsQueueDiagnostic.blockingErrors ?? [] as err}
-                            <li>{err}</li>
-                          {/each}
-                        </ul>
-                        {#if (cupsQueueDiagnostic.fixHints?.length ?? 0) > 0}
-                          <ul class="list-disc space-y-0.5 pl-5 text-[11px] opacity-90">
-                            {#each cupsQueueDiagnostic.fixHints ?? [] as hint}
-                              <li>{hint}</li>
-                            {/each}
-                          </ul>
-                        {/if}
-                      {/if}
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onclick={() => shellModals.openSettings('printers')}
-                    class="lv-press inline-flex shrink-0 items-center gap-1.5 rounded-md border bg-white px-2.5 py-1 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING} {isDangerAlert
-                      ? 'border-rose-300 text-rose-900 hover:bg-rose-100'
-                      : 'border-amber-300 text-amber-950 hover:bg-amber-100'}"
-                  >
-                    <Settings class="h-3 w-3" />
-                    <span>Open Printer Settings</span>
-                  </button>
-                </div>
-
-                {#if !hasHardAuthBlock && !hasIppBlock && (hasMissingPresetBlock || hasCupsQueueBlock)}
-                  <label
-                    class="inline-flex cursor-pointer items-center gap-2 text-xs font-medium {isDangerAlert
-                      ? 'text-rose-900'
-                      : 'text-amber-950'}"
-                  >
-                    <input
-                      type="checkbox"
-                      disabled={isBusy}
-                      bind:checked={overridePreflight}
-                      class="h-3.5 w-3.5 rounded border-amber-400 text-amber-800 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
-                    />
-                    <span>
-                      {hasCupsQueueBlock
-                        ? 'Print anyway (ignore local queue alert)'
-                        : 'Print anyway without an auth preset'}
-                    </span>
-                  </label>
-                {/if}
-              </div>
-            {/if}
-
-            {#if statusError || printerStatus}
-              <PrinterStatusBanner
-                status={printerStatus}
-                error={statusError}
-                errorTitle={`Couldn't check ${selectedPrinter?.name ?? 'printer'}`}
-                onRetry={() => void refreshPrinterStatus(selectedPrinter)}
-                retryDisabled={isCheckingStatus || isBusy}
-                showPreflightOverride={true}
-                bind:overridePreflight
-                overrideDisabled={isBusy}
-                showSectionLabels={true}
-                testId="ipp-status-banner"
-                errorTestId="ipp-status-banner"
-                traysTestId="ipp-input-trays"
-                markersTestId="ipp-markers"
-              />
-            {/if}
-          </section>
+          <PrintBatchPreflightBanner
+            {printers}
+            {selectedPrinter}
+            {isBusy}
+            {isCheckingStatus}
+            {printerStatus}
+            {statusError}
+            {authDiagnostic}
+            {cupsQueueDiagnostic}
+            {hasHardAuthBlock}
+            {hasMissingPresetBlock}
+            {hasCupsQueueBlock}
+            {hasIppBlock}
+            bind:overridePreflight
+            onPrinterChange={handlePrinterChange}
+            onRefreshStatus={(printer) => void refreshPrinterStatus(printer)}
+            onOpenPrinterSettings={() => shellModals.openSettings('printers')}
+          />
         {/if}
 
         <!-- F17: Safety-cap warning / override confirmation -->
@@ -1659,455 +1259,22 @@
         <!-- Printable Assets List -->
         {#if rows.length > 0}
           {#snippet batchRow(row: EditableBatchRow)}
-            {@const outcome = outcomesById[row.assetId]}
-            {@const rowSubmitted = isRowSubmitted(row.assetId)}
-            {@const rowControlsDisabled = isBusy || rowSubmitted}
-            {@const dirty = isRowDirty(row)}
-            {@const profileEdited = isProfileEdited(row)}
-            {@const validation = getRowValidation(row)}
-            {@const rowExpanded = isRowOptionsExpanded(row)}
-            {@const rowSheets = estimateRowSheets(row)}
-            {@const trimmedRange = (row.settings.pageRange ?? '').trim()}
-            {@const nonDefaultScaling = row.settings.scalingMode !== defaultScalingForKind(row.kind)}
-            {@const hasSecondaryException =
-              row.settings.paperSize !== 'a4' ||
-              row.settings.paperSource !== 'auto' ||
-              row.settings.duplexMode !== 'oneSided' ||
-              trimmedRange.length > 0 ||
-              nonDefaultScaling}
-            <div
-              data-testid="print-batch-row"
-              data-asset-id={row.assetId}
-              class="rounded-xl border p-3 transition {!row.checked
-                ? 'border-slate-200/80 bg-slate-50/80'
-                : rowSubmitted
-                  ? 'border-emerald-200/80 bg-emerald-50/30'
-                  : 'border-slate-200 bg-white'}"
-            >
-              <!-- Row Header -->
-              <div class="flex items-start justify-between gap-2">
-                <div class="flex min-w-0 flex-1 items-start gap-2.5">
-                  <input
-                    type="checkbox"
-                    aria-label="Include {row.title}"
-                    bind:checked={row.checked}
-                    disabled={rowControlsDisabled}
-                    onchange={() => {
-                      if (row.checked && row.inAlreadyPreppedGroup) {
-                        alreadyPreppedExpanded = true;
-                      }
-                      handleRowMutation(row);
-                    }}
-                    class="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
-                  />
-                      <div class="min-w-0 flex-1">
-                        <div class="flex min-w-0 items-center gap-1.5">
-                          <span
-                            title={row.filename ? `${row.title} (${row.filename})` : row.title}
-                            class="min-w-0 truncate text-sm font-semibold {!row.checked
-                              ? 'text-slate-500'
-                              : 'text-slate-900'}"
-                          >
-                            {row.title}
-                          </span>
-                          <span
-                            class="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold uppercase text-slate-600"
-                          >
-                            {row.kind}
-                          </span>
-                          {#if getPrepPrintStateBadge(row.prepPrintState)}
-                            {@const prepBadge = getPrepPrintStateBadge(row.prepPrintState)!}
-                            <span
-                              data-testid="row-prep-status-badge"
-                              data-prep-state={row.prepPrintState}
-                              title={prepBadge.title}
-                              class="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium {prepBadge.classes}"
-                            >
-                              {#if prepBadge.icon === 'printed'}
-                                <Check class="h-3 w-3 shrink-0" aria-hidden="true" />
-                              {:else if prepBadge.icon === 'alreadyMade'}
-                                <PackageCheck class="h-3 w-3 shrink-0" aria-hidden="true" />
-                              {/if}
-                              <span>{prepBadge.label}</span>
-                            </span>
-                          {/if}
-                          {#if hasUnknownPageCount(row) && !trimmedRange}
-                            <span
-                              data-testid="row-page-estimate"
-                              title="Exact page count is determined when converted for printing"
-                              class="shrink-0 text-[11px] text-slate-600 tabular-nums"
-                            >
-                              ? pages · Estimated on print
-                            </span>
-                          {:else}
-                            <span
-                              data-testid="row-page-estimate"
-                              class="shrink-0 text-[11px] text-slate-600 tabular-nums"
-                            >
-                              ~{rowSheets} {rowSheets === 1 ? 'sheet' : 'sheets'}
-                            </span>
-                          {/if}
-                        </div>
-                        {@render slotBadges(row.slotContexts, 'slot-badges')}
-                      </div>
-                    </div>
-
-                    <div class="flex shrink-0 items-center gap-1.5">
-                      {#if outcome}
-                        <span
-                          data-testid="row-outcome"
-                          data-status={outcome.status}
-                          class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold {outcome.status ===
-                          'submitted'
-                            ? 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200'
-                            : outcome.status === 'failed'
-                              ? 'bg-rose-50 text-rose-800 ring-1 ring-rose-200'
-                              : 'bg-slate-100 text-slate-700 ring-1 ring-slate-200'}"
-                        >
-                          {#if outcome.status === 'submitted'}
-                            <CheckCircle2 class="h-3 w-3 shrink-0" />
-                            <span>Sent</span>
-                            {#if outcome.cupsJobId}
-                              <span class="font-normal text-emerald-800 tabular-nums">· {outcome.cupsJobId}</span>
-                            {/if}
-                          {:else if outcome.status === 'failed'}
-                            <XCircle class="h-3 w-3 shrink-0" />
-                            <span>Failed</span>
-                          {:else}
-                            <span>Unsent</span>
-                          {/if}
-                        </span>
-                      {/if}
-
-                      {#if dirty && !rowSubmitted}
-                        <button
-                          type="button"
-                          disabled={rowControlsDisabled}
-                          aria-label="Reset settings for {row.title}"
-                          onclick={() => handleResetRow(row)}
-                          class="lv-press inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
-                        >
-                          <RotateCcw class="h-3 w-3" />
-                          <span>Reset</span>
-                        </button>
-                        <button
-                          type="button"
-                          title="Save these settings as this Asset's default in your Vault"
-                          disabled={row.isSavingDefault || rowControlsDisabled || validation.hasError}
-                          onclick={() => void handleSaveRowAsDefault(row)}
-                          class="lv-press inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
-                        >
-                          <Save class="h-3 w-3" />
-                          <span>{row.isSavingDefault ? 'Saving…' : 'Save as default'}</span>
-                        </button>
-                      {:else if row.savedDefaultFeedback}
-                        <span
-                          role="status"
-                          aria-live="polite"
-                          aria-atomic="true"
-                          class="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700"
-                        >
-                          <Check class="h-3 w-3" />
-                          <span>Saved as default</span>
-                        </span>
-                      {/if}
-                    </div>
-                  </div>
-
-                  <!-- F13: Full-width inline failure callout below row header -->
-                  {#if outcome?.status === 'failed' && outcome.error}
-                    <div
-                      role="alert"
-                      data-testid="row-error-callout"
-                      class="mt-2 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"
-                    >
-                      <XCircle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
-                      <span class="min-w-0 break-words [overflow-wrap:anywhere]">{outcome.error}</span>
-                    </div>
-                  {/if}
-
-                  <!-- F4: Proportional primary row + collapsible Options drawer (hidden when unchecked) -->
-                  {#if row.checked}
-                    <div class="mt-2.5 flex flex-wrap items-end gap-2.5">
-                      <!-- Print Profile -->
-                      <label class="min-w-[150px] max-w-[230px] flex-1 space-y-1">
-                        <span class="flex items-center gap-1.5 text-[11px] font-medium text-slate-600">
-                          <span>Print Profile</span>
-                          {#if profileEdited}
-                            <span
-                              class="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800"
-                            >
-                              Edited
-                            </span>
-                          {/if}
-                        </span>
-                        <select
-                          aria-label="Print Profile for {row.title}"
-                          value={row.printProfileId ?? ''}
-                          disabled={rowControlsDisabled}
-                          onchange={(e) => applyProfileToRow(row, e.currentTarget.value)}
-                          class="h-7 w-full rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-800 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 {FOCUS_RING}"
-                        >
-                          <option value="">Custom</option>
-                          {#each vaultStore.printProfiles as profile (profile.id)}
-                            <option value={profile.id}>{profile.name}</option>
-                          {/each}
-                        </select>
-                      </label>
-
-                      <!-- Copies -->
-                      <div class="w-20 space-y-1">
-                        <label
-                          for="copies-{row.assetId}"
-                          class="block text-[11px] font-medium text-slate-600"
-                        >
-                          Copies
-                        </label>
-                        <input
-                          id="copies-{row.assetId}"
-                          type="number"
-                          aria-label="Copies for {row.title}"
-                          aria-invalid={validation.copies.valid ? undefined : 'true'}
-                          aria-describedby={validation.copies.error
-                            ? `copies-error-${row.assetId}`
-                            : undefined}
-                          min="1"
-                          max="999"
-                          step="1"
-                          disabled={rowControlsDisabled}
-                          value={row.copiesText}
-                          oninput={(e) => handleCopiesInput(row, e.currentTarget.value)}
-                          class="h-7 w-full rounded-md border px-2 text-xs tabular-nums disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 {validation
-                            .copies.valid
-                            ? 'border-slate-200 bg-white text-slate-800'
-                            : 'border-rose-400 bg-rose-50/50 text-rose-900'} {FOCUS_RING}"
-                        />
-                      </div>
-
-                      <!-- Color / Grayscale -->
-                      <div class="space-y-1">
-                        <span class="block text-[11px] font-medium text-slate-600">Color</span>
-                        <label
-                          class="flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-800 {rowControlsDisabled
-                            ? 'cursor-not-allowed bg-slate-100 text-slate-500'
-                            : ''}"
-                        >
-                          <input
-                            type="checkbox"
-                            aria-label="Grayscale for {row.title}"
-                            disabled={rowControlsDisabled}
-                            checked={row.settings.colorMode === 'grayscale'}
-                            onchange={(e) => {
-                              row.settings.colorMode = e.currentTarget.checked
-                                ? 'grayscale'
-                                : 'color';
-                              handleRowMutation(row);
-                            }}
-                            class="h-3.5 w-3.5 rounded border-slate-300 text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
-                          />
-                          <span>Grayscale</span>
-                        </label>
-                      </div>
-
-                      <!-- Scannable secondary settings summary + Options toggle -->
-                      <div class="ml-auto flex min-w-0 flex-wrap items-center gap-1.5 pt-4">
-                        <button
-                          type="button"
-                          data-testid="row-settings-summary"
-                          aria-expanded={rowExpanded}
-                          aria-controls="row-options-{row.assetId}"
-                          disabled={isBusy}
-                          onclick={() => toggleRowOptions(row.assetId)}
-                          class="inline-flex h-7 max-w-full items-center gap-1.5 rounded-md border px-2.5 text-[11px] transition disabled:cursor-not-allowed disabled:opacity-60 {!validation
-                            .page.valid
-                            ? 'border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100'
-                            : hasSecondaryException
-                              ? 'border-amber-200 bg-amber-50/60 text-slate-700 hover:bg-amber-50'
-                              : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'} {FOCUS_RING}"
-                        >
-                          <span class="truncate">
-                            <span
-                              class={row.settings.paperSize !== 'a4'
-                                ? 'font-semibold text-amber-800'
-                                : 'text-slate-600'}
-                            >
-                              {formatPaperSize(row.settings.paperSize ?? 'a4')}
-                            </span>
-                            <span class="mx-1 text-slate-500">·</span>
-                            <span
-                              class={row.settings.paperSource !== 'auto'
-                                ? 'font-semibold text-amber-800'
-                                : 'text-slate-600'}
-                            >
-                              {formatPaperSource(row.settings.paperSource ?? 'auto')}
-                            </span>
-                            <span class="mx-1 text-slate-500">·</span>
-                            <span
-                              class={row.settings.duplexMode !== 'oneSided'
-                                ? 'font-semibold text-indigo-700'
-                                : 'text-slate-600'}
-                            >
-                              {formatDuplexMode(row.settings.duplexMode ?? 'oneSided')}
-                            </span>
-                            <span class="mx-1 text-slate-500">·</span>
-                            {#if !validation.page.valid}
-                              <span class="font-semibold text-rose-700">Invalid pages</span>
-                            {:else if trimmedRange}
-                              <span class="font-semibold text-indigo-700 tabular-nums">
-                                p. {trimmedRange}
-                              </span>
-                            {:else}
-                              <span class="text-slate-600">All</span>
-                            {/if}
-                            {#if nonDefaultScaling}
-                              <span class="mx-1 text-slate-500">·</span>
-                              <span class="font-semibold text-slate-800">
-                                {formatScalingMode(
-                                  row.settings.scalingMode ?? defaultScalingForKind(row.kind)
-                                )}
-                              </span>
-                            {/if}
-                          </span>
-                        </button>
-
-                        <button
-                          type="button"
-                          aria-expanded={rowExpanded}
-                          aria-controls="row-options-{row.assetId}"
-                          aria-label="{rowExpanded ? 'Hide' : 'Show'} options for {row.title}"
-                          disabled={isBusy}
-                          onclick={() => toggleRowOptions(row.assetId)}
-                          class="lv-press inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
-                        >
-                          <SlidersHorizontal class="h-3 w-3 text-slate-500" />
-                          <span>Options</span>
-                          {#if rowExpanded}
-                            <ChevronUp class="h-3 w-3 text-slate-500" />
-                          {:else}
-                            <ChevronDown class="h-3 w-3 text-slate-500" />
-                          {/if}
-                        </button>
-                      </div>
-                    </div>
-
-                    {#if validation.copies.error}
-                      <p
-                        id="copies-error-{row.assetId}"
-                        role="alert"
-                        class="mt-1 text-[11px] font-medium text-rose-700"
-                      >
-                        {validation.copies.error}
-                      </p>
-                    {/if}
-
-                    <!-- Expandable Options Sub-panel -->
-                    {#if rowExpanded}
-                      <div
-                        id="row-options-{row.assetId}"
-                        data-testid="row-options-panel"
-                        class="mt-2.5 grid grid-cols-2 gap-2.5 rounded-lg border border-slate-200/80 bg-slate-50/70 p-2.5 sm:grid-cols-3 lg:grid-cols-5"
-                      >
-                        <label class="block space-y-1">
-                          <span class="text-[11px] font-medium text-slate-600">Paper Size</span>
-                          <select
-                            aria-label="Paper Size for {row.title}"
-                            disabled={rowControlsDisabled}
-                            bind:value={row.settings.paperSize}
-                            onchange={() => handleRowMutation(row)}
-                            class="h-7 w-full rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-800 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 {FOCUS_RING}"
-                          >
-                            {#each PAPER_SIZE_OPTIONS as opt (opt.value)}
-                              <option value={opt.value}>{opt.label}</option>
-                            {/each}
-                          </select>
-                        </label>
-
-                        <label class="block space-y-1">
-                          <span class="text-[11px] font-medium text-slate-600">Tray</span>
-                          <select
-                            aria-label="Tray for {row.title}"
-                            disabled={rowControlsDisabled}
-                            bind:value={row.settings.paperSource}
-                            onchange={() => handleRowMutation(row)}
-                            class="h-7 w-full rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-800 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 {FOCUS_RING}"
-                          >
-                            {#each PAPER_SOURCE_OPTIONS as opt (opt.value)}
-                              <option value={opt.value}>{opt.label}</option>
-                            {/each}
-                          </select>
-                        </label>
-
-                        <label class="block space-y-1">
-                          <span class="text-[11px] font-medium text-slate-600">Sides</span>
-                          <select
-                            aria-label="Duplex Mode for {row.title}"
-                            disabled={rowControlsDisabled}
-                            bind:value={row.settings.duplexMode}
-                            onchange={() => handleRowMutation(row)}
-                            class="h-7 w-full rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-800 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 {FOCUS_RING}"
-                          >
-                            {#each DUPLEX_MODE_OPTIONS as opt (opt.value)}
-                              <option value={opt.value}>{opt.label}</option>
-                            {/each}
-                          </select>
-                        </label>
-
-                        <div class="block space-y-1">
-                          <label
-                            for="pages-{row.assetId}"
-                            class="block text-[11px] font-medium text-slate-600"
-                          >
-                            Pages
-                          </label>
-                          <input
-                            id="pages-{row.assetId}"
-                            type="text"
-                            aria-label="Page Range for {row.title}"
-                            aria-invalid={validation.page.valid ? undefined : 'true'}
-                            aria-describedby={validation.page.error
-                              ? `page-error-${row.assetId}`
-                              : undefined}
-                            disabled={rowControlsDisabled}
-                            placeholder="All (e.g. 1-3, 5)"
-                            value={row.settings.pageRange ?? ''}
-                            oninput={(e) => {
-                              row.settings.pageRange = e.currentTarget.value || null;
-                              handleRowMutation(row);
-                            }}
-                            class="h-7 w-full rounded-md border px-2 text-xs placeholder:text-slate-500 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 {validation
-                              .page.valid
-                              ? 'border-slate-200 bg-white text-slate-800'
-                              : 'border-rose-400 bg-rose-50/50 text-rose-900'} {FOCUS_RING}"
-                          />
-                          {#if validation.page.error}
-                            <p
-                              id="page-error-{row.assetId}"
-                              role="alert"
-                              class="text-[11px] font-medium text-rose-700"
-                            >
-                              {validation.page.error}
-                            </p>
-                          {/if}
-                        </div>
-
-                        <label class="block space-y-1">
-                          <span class="text-[11px] font-medium text-slate-600">Scaling</span>
-                          <select
-                            aria-label="Scaling for {row.title}"
-                            disabled={rowControlsDisabled}
-                            bind:value={row.settings.scalingMode}
-                            onchange={() => handleRowMutation(row)}
-                            class="h-7 w-full rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-800 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 {FOCUS_RING}"
-                          >
-                            {#each SCALING_MODE_OPTIONS as opt (opt.value)}
-                              <option value={opt.value}>{opt.label}</option>
-                            {/each}
-                          </select>
-                        </label>
-                      </div>
-                    {/if}
-                  {/if}
-                </div>
+            <PrintBatchRow
+              {row}
+              outcome={outcomesById[row.assetId]}
+              rowSubmitted={isRowSubmitted(row.assetId)}
+              {isBusy}
+              rowExpanded={isRowOptionsExpanded(row)}
+              printProfiles={vaultStore.printProfiles}
+              showWeekdayInSlotBadges={input.kind === 'timetableWeek'}
+              onToggleChecked={(checked) => handleRowToggleChecked(row, checked)}
+              onToggleOptions={() => toggleRowOptions(row.assetId)}
+              onCopiesInput={(nextText) => handleCopiesInput(row, nextText)}
+              onApplyProfile={(profileId) => applyProfileToRow(row, profileId)}
+              onResetRow={() => handleResetRow(row)}
+              onSaveRowAsDefault={() => void handleSaveRowAsDefault(row)}
+              onUpdateSettings={(patch) => handleRowSettingsUpdate(row, patch)}
+            />
           {/snippet}
 
           <section aria-label="Printable Assets" class="space-y-3">

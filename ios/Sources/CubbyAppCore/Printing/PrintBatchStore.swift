@@ -776,6 +776,9 @@ public final class PrintBatchStore {
         case .localPdf(_, let title):
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? "Print Preview" : trimmed
+        case .inboxFile(_, _, let title, _):
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "Print Inbox File" : trimmed
         }
     }
 

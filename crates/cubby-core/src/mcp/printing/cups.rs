@@ -1,408 +1,35 @@
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, Utc};
 use cubby_print::{
-    default_app_cache_dir, inspect_printer_preflight, prepare_batch, query_printer_status,
-    submit_batch, BatchItemInput, BatchItemOutcome, BatchItemStatus, BatchPlan, ColorMode,
-    CupsQueueState, DuplexMode, LocalPrinterConfigStore, MacOsPrintRuntime, OfficePdfCache,
-    PaperSize, PaperSource, PrepareBatchOptions, PresetAuthInspection, PrintRuntime, PrintSettings,
-    PrintSettingsPatch, PrinterConfig, PrinterStatus, ScalingMode, SkippedBatchItem,
+    inspect_printer_preflight, prepare_batch, query_printer_status, submit_batch, BatchItemInput,
+    BatchItemOutcome, BatchItemStatus, BatchPlan, CupsQueueState, LocalPrinterConfigStore,
+    MacOsPrintRuntime, OfficePdfCache, PrepareBatchOptions, PresetAuthInspection, PrintRuntime,
+    PrintSettings, PrintSettingsPatch, PrinterConfig, PrinterStatus, SkippedBatchItem,
     SkippedItemKind, SubmitBatchOptions, DEFAULT_IPP_TIMEOUT,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use uuid::Uuid;
 
+use super::common::{
+    asset_overrides_json_schema as shared_asset_overrides_json_schema, find_print_profile,
+    parse_excluded_asset_ids, prep_excluded_reason,
+    print_settings_patch_json_schema as shared_print_settings_patch_json_schema,
+    resolve_asset_overrides, resolve_timetable_day_batch, resolve_timetable_week_batch,
+    skipped_vault_reason_kind, sync_week_prep_printed, McpAlreadyPreppedItem,
+    PlanTimetableDayPrintArgs, PlanTimetableWeekPrintArgs, PrintSettingsPatchArgs,
+    PrinterStatusArgs, SubmitPrintBatchArgs, TimetableAssetOverrideArgs,
+};
+pub use super::plan_tokens::{
+    ConsumedPlan, PlanTokenError, PlanTokenStore, DEFAULT_PLAN_TOKEN_TTL, PLAN_TOKEN_STORE_SUBDIR,
+};
 use crate::mcp::protocol::{ToolAnnotations, ToolCallResult, ToolDefinition};
-use crate::mcp::timetable::parsing::{
-    parse_optional_week_date, parse_required_week_date, weekday_json_schema, WeekdayInput,
-};
+use crate::mcp::timetable::parsing::{parse_optional_week_date, weekday_json_schema};
 use crate::vault::{
-    classify_vault_asset_for_print, Asset, MarkWeekAssetsPrintedInput, PrepPrintState,
-    PrintBatchSlotContext, PrintProfile, ResolvedVaultPrintBatch, SkippedPrintBatchItem,
-    SkippedVaultAssetReason, Vault,
+    classify_vault_asset_for_print, Asset, PrepPrintState, PrintBatchSlotContext, PrintProfile,
+    ResolvedVaultPrintBatch, SkippedPrintBatchItem, Vault,
 };
-
-pub const DEFAULT_PLAN_TOKEN_TTL: Duration = Duration::from_secs(600);
-
-/// Subdirectory under the shared out-of-Vault macOS app cache directory
-/// (`~/Library/Caches/com.lessonvault.app/mcp-print-plans`) used to persist short-lived
-/// single-use MCP print batch plans across stateless/restarted stdio server processes.
-pub const PLAN_TOKEN_STORE_SUBDIR: &str = "mcp-print-plans";
-
-/// How long `.consumed` marker files are retained after expiry so duplicate submissions
-/// return `AlreadyConsumed` rather than `Unknown` before being pruned.
-const CONSUMED_MARKER_RETENTION_SECS: i64 = 3600;
-const STALE_TEMP_FILE_AGE: Duration = Duration::from_secs(3600);
-const PLAN_RECORD_VERSION: u32 = 1;
-
-/// Disk-backed store for short-lived, single-use print batch plan tokens.
-///
-/// Persists pending plans outside any Vault under the shared OS app cache directory so
-/// `plan_*` and `submit_print_batch` work reliably even when an MCP client spawns a fresh
-/// `lesson-vault-mcp` process per tool call or restarts the server between turns.
-/// Single-use consumption is enforced atomically across processes via exclusive creation
-/// (`O_CREAT | O_EXCL`) of a `<token>.consumed` marker file.
-#[derive(Debug, Clone)]
-pub struct PlanTokenStore {
-    dir: PathBuf,
-    ttl: Duration,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct StoredPlanRecord {
-    #[serde(default = "default_plan_record_version")]
-    version: u32,
-    plan: BatchPlan,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    vault_root: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    week_start_date: Option<String>,
-    #[serde(default)]
-    item_asset_ids: HashMap<String, String>,
-    expires_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ConsumedPlanMarker {
-    #[serde(default = "default_plan_record_version")]
-    version: u32,
-    consumed_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
-}
-
-fn default_plan_record_version() -> u32 {
-    PLAN_RECORD_VERSION
-}
-
-#[derive(Debug, Clone)]
-pub struct ConsumedPlan {
-    pub plan: BatchPlan,
-    pub week_start_date: Option<String>,
-    pub item_asset_ids: HashMap<String, String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PlanTokenError {
-    Unknown,
-    AlreadyConsumed,
-    Expired,
-    VaultMismatch,
-    Storage(String),
-}
-
-fn is_valid_plan_token(token: &str) -> bool {
-    token
-        .strip_prefix("print-plan-")
-        .and_then(|suffix| Uuid::parse_str(suffix).ok())
-        .is_some()
-}
-
-fn canonical_vault_root_string(vault_root: &Path) -> String {
-    fs::canonicalize(vault_root)
-        .unwrap_or_else(|_| vault_root.to_path_buf())
-        .to_string_lossy()
-        .into_owned()
-}
-
-fn open_private_new_file(path: &Path) -> io::Result<fs::File> {
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    opts.open(path)
-}
-
-impl PlanTokenStore {
-    pub fn default_location(ttl: Duration) -> Self {
-        Self::new_in_dir(default_app_cache_dir().join(PLAN_TOKEN_STORE_SUBDIR), ttl)
-    }
-
-    pub fn new(ttl: Duration) -> Self {
-        Self::default_location(ttl)
-    }
-
-    pub fn new_in_dir(dir: impl Into<PathBuf>, ttl: Duration) -> Self {
-        Self {
-            dir: dir.into(),
-            ttl,
-        }
-    }
-
-    pub fn dir(&self) -> &Path {
-        &self.dir
-    }
-
-    pub fn set_dir(&mut self, dir: impl Into<PathBuf>) {
-        self.dir = dir.into();
-    }
-
-    pub fn set_ttl(&mut self, ttl: Duration) {
-        self.ttl = ttl;
-    }
-
-    fn plan_path(&self, token: &str) -> PathBuf {
-        self.dir.join(format!("{token}.json"))
-    }
-
-    fn consumed_path(&self, token: &str) -> PathBuf {
-        self.dir.join(format!("{token}.consumed"))
-    }
-
-    fn prune_stale_files(&self, now: DateTime<Utc>) {
-        let Ok(entries) = fs::read_dir(&self.dir) else {
-            return;
-        };
-
-        let retention = chrono::Duration::seconds(CONSUMED_MARKER_RETENTION_SECS);
-        let sys_now = SystemTime::now();
-
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-
-            if name.starts_with('.') && name.contains(".tmp.") {
-                let is_stale = entry
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|mtime| sys_now.duration_since(mtime).ok())
-                    .is_some_and(|age| age >= STALE_TEMP_FILE_AGE);
-                if is_stale {
-                    let _ = fs::remove_file(&path);
-                }
-                continue;
-            }
-
-            if name.ends_with(".json") {
-                match fs::read_to_string(&path)
-                    .ok()
-                    .and_then(|raw| serde_json::from_str::<StoredPlanRecord>(&raw).ok())
-                {
-                    Some(record) if now >= record.expires_at => {
-                        let _ = fs::remove_file(&path);
-                    }
-                    None => {
-                        let is_stale = entry
-                            .metadata()
-                            .and_then(|m| m.modified())
-                            .ok()
-                            .and_then(|mtime| sys_now.duration_since(mtime).ok())
-                            .is_some_and(|age| age >= STALE_TEMP_FILE_AGE);
-                        if is_stale {
-                            let _ = fs::remove_file(&path);
-                        }
-                    }
-                    _ => {}
-                }
-                continue;
-            }
-
-            if name.ends_with(".consumed") {
-                let expired_marker = match fs::read_to_string(&path)
-                    .ok()
-                    .and_then(|raw| serde_json::from_str::<ConsumedPlanMarker>(&raw).ok())
-                {
-                    Some(marker) => now >= marker.expires_at + retention,
-                    None => entry
-                        .metadata()
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|mtime| sys_now.duration_since(mtime).ok())
-                        .is_some_and(|age| age >= STALE_TEMP_FILE_AGE),
-                };
-                if expired_marker {
-                    let _ = fs::remove_file(&path);
-                }
-            }
-        }
-    }
-
-    fn load_record(
-        &self,
-        token: &str,
-        expected_vault_root: Option<&Path>,
-    ) -> Result<StoredPlanRecord, PlanTokenError> {
-        if !is_valid_plan_token(token) {
-            return Err(PlanTokenError::Unknown);
-        }
-
-        let consumed_path = self.consumed_path(token);
-        if consumed_path.exists() {
-            return Err(PlanTokenError::AlreadyConsumed);
-        }
-
-        let plan_path = self.plan_path(token);
-        let raw = match fs::read_to_string(&plan_path) {
-            Ok(raw) => raw,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                if consumed_path.exists() {
-                    return Err(PlanTokenError::AlreadyConsumed);
-                }
-                return Err(PlanTokenError::Unknown);
-            }
-            Err(err) => {
-                return Err(PlanTokenError::Storage(format!(
-                    "Failed to read stored print plan '{token}': {err}"
-                )));
-            }
-        };
-
-        let record: StoredPlanRecord = serde_json::from_str(&raw).map_err(|err| {
-            PlanTokenError::Storage(format!(
-                "Stored print plan '{token}' is corrupted: {err}"
-            ))
-        })?;
-
-        if let (Some(stored_root), Some(expected_root)) =
-            (record.vault_root.as_deref(), expected_vault_root)
-        {
-            if stored_root != canonical_vault_root_string(expected_root) {
-                return Err(PlanTokenError::VaultMismatch);
-            }
-        }
-
-        if Utc::now() >= record.expires_at {
-            return Err(PlanTokenError::Expired);
-        }
-
-        Ok(record)
-    }
-
-    pub fn issue(&mut self, plan: BatchPlan) -> Result<(String, String), String> {
-        self.issue_with_prep_context(plan, None, None, HashMap::new())
-    }
-
-    pub fn issue_with_prep_context(
-        &mut self,
-        plan: BatchPlan,
-        vault_root: Option<&Path>,
-        week_start_date: Option<String>,
-        item_asset_ids: HashMap<String, String>,
-    ) -> Result<(String, String), String> {
-        fs::create_dir_all(&self.dir).map_err(|err| {
-            format!(
-                "Failed to create MCP print plan cache directory {}: {err}",
-                self.dir.display()
-            )
-        })?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700));
-        }
-
-        let now = Utc::now();
-        self.prune_stale_files(now);
-
-        let token = format!("print-plan-{}", Uuid::new_v4());
-        let ttl_chrono =
-            chrono::Duration::from_std(self.ttl).unwrap_or_else(|_| chrono::Duration::seconds(600));
-        let expires_at = now + ttl_chrono;
-        let expires_at_rfc3339 = expires_at.to_rfc3339();
-
-        let record = StoredPlanRecord {
-            version: PLAN_RECORD_VERSION,
-            plan,
-            vault_root: vault_root.map(canonical_vault_root_string),
-            week_start_date,
-            item_asset_ids,
-            expires_at,
-        };
-        let bytes = serde_json::to_vec(&record)
-            .map_err(|err| format!("Failed to serialize print plan '{token}': {err}"))?;
-
-        let tmp_path = self.dir.join(format!(".{token}.tmp.{}", Uuid::new_v4()));
-        {
-            let mut file = open_private_new_file(&tmp_path).map_err(|err| {
-                format!(
-                    "Failed to create temporary print plan file {}: {err}",
-                    tmp_path.display()
-                )
-            })?;
-            if let Err(err) = file.write_all(&bytes) {
-                let _ = fs::remove_file(&tmp_path);
-                return Err(format!(
-                    "Failed to write temporary print plan file {}: {err}",
-                    tmp_path.display()
-                ));
-            }
-        }
-
-        let plan_path = self.plan_path(&token);
-        if let Err(err) = fs::rename(&tmp_path, &plan_path) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(format!(
-                "Failed to persist print plan '{}': {err}",
-                plan_path.display()
-            ));
-        }
-
-        Ok((token, expires_at_rfc3339))
-    }
-
-    pub fn inspect(
-        &self,
-        token: &str,
-        expected_vault_root: Option<&Path>,
-    ) -> Result<BatchPlan, PlanTokenError> {
-        self.load_record(token, expected_vault_root)
-            .map(|record| record.plan)
-    }
-
-    pub fn consume(
-        &mut self,
-        token: &str,
-        expected_vault_root: Option<&Path>,
-    ) -> Result<ConsumedPlan, PlanTokenError> {
-        let record = self.load_record(token, expected_vault_root)?;
-
-        // Atomically claim the token across processes via O_CREAT | O_EXCL before removing the
-        // plan file so concurrent `submit_print_batch` calls can never double-print.
-        let consumed_path = self.consumed_path(token);
-        let mut marker_file = match open_private_new_file(&consumed_path) {
-            Ok(file) => file,
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                return Err(PlanTokenError::AlreadyConsumed);
-            }
-            Err(err) => {
-                return Err(PlanTokenError::Storage(format!(
-                    "Failed to lock single-use print plan '{token}': {err}"
-                )));
-            }
-        };
-
-        let marker = ConsumedPlanMarker {
-            version: PLAN_RECORD_VERSION,
-            consumed_at: Utc::now(),
-            expires_at: record.expires_at,
-        };
-        if let Ok(bytes) = serde_json::to_vec(&marker) {
-            let _ = marker_file.write_all(&bytes);
-        }
-        drop(marker_file);
-
-        let _ = fs::remove_file(self.plan_path(token));
-
-        Ok(ConsumedPlan {
-            plan: record.plan,
-            week_start_date: record.week_start_date,
-            item_asset_ids: record.item_asset_ids,
-        })
-    }
-}
 
 /// Runtime dependencies and session state for MCP printing tools.
 pub struct PrintingContext {
@@ -456,51 +83,10 @@ pub fn call_tool(
 // ---------------------------------------------------------------------------
 
 fn print_settings_patch_json_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "paper_size": {
-                "type": "string",
-                "enum": ["a4", "a3"],
-                "description": "Paper size: 'a4' or 'a3'."
-            },
-            "paper_source": {
-                "type": "string",
-                "enum": ["auto", "bypassTray"],
-                "description": "Paper source / input tray: 'auto' or 'bypassTray'."
-            },
-            "copies": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 999,
-                "description": "Number of copies to print (1–999)."
-            },
-            "color_mode": {
-                "type": "string",
-                "enum": ["grayscale", "color"],
-                "description": "Color output mode: 'grayscale' or 'color'."
-            },
-            "duplex_mode": {
-                "type": "string",
-                "enum": ["oneSided", "twoSidedLongEdge", "twoSidedShortEdge"],
-                "description": "Duplex mode: 'oneSided', 'twoSidedLongEdge', or 'twoSidedShortEdge'."
-            },
-            "page_range": {
-                "type": "string",
-                "description": "Optional CUPS page range syntax (e.g. '1-3,5')."
-            },
-            "scaling_mode": {
-                "type": "string",
-                "enum": ["fitToPage", "actualSize"],
-                "description": "Scaling mode: 'fitToPage' or 'actualSize'."
-            },
-            "collate": {
-                "type": "boolean",
-                "description": "Whether to collate multi-copy jobs (also enables C458 jog-offset when copies > 1)."
-            }
-        },
-        "additionalProperties": false
-    })
+    shared_print_settings_patch_json_schema(
+        "Optional CUPS page range syntax (e.g. '1-3,5').",
+        "Whether to collate multi-copy jobs (also enables C458 jog-offset when copies > 1).",
+    )
 }
 
 fn printer_status_tool_definition() -> ToolDefinition {
@@ -522,26 +108,11 @@ fn printer_status_tool_definition() -> ToolDefinition {
 }
 
 fn asset_overrides_json_schema() -> Value {
-    json!({
-        "type": "array",
-        "items": {
-            "type": "object",
-            "properties": {
-                "asset_id": {
-                    "type": "string",
-                    "description": "Asset ID to override for this print run."
-                },
-                "print_profile": {
-                    "type": "string",
-                    "description": "Optional Vault Print Profile ID or name to use as base settings for this Asset."
-                },
-                "settings": print_settings_patch_json_schema()
-            },
-            "required": ["asset_id"],
-            "additionalProperties": false
-        },
-        "description": "Optional per-Asset setting overrides or Print Profile swaps for this run only."
-    })
+    shared_asset_overrides_json_schema(
+        "Asset ID to override for this print run.",
+        "Optional Vault Print Profile ID or name to use as base settings for this Asset.",
+        print_settings_patch_json_schema(),
+    )
 }
 
 fn plan_timetable_day_print_tool_definition() -> ToolDefinition {
@@ -704,107 +275,6 @@ fn submit_print_batch_tool_definition() -> ToolDefinition {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-struct PrinterStatusArgs {
-    #[serde(default)]
-    printer: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-struct PrintSettingsPatchArgs {
-    #[serde(default)]
-    paper_size: Option<PaperSize>,
-    #[serde(default)]
-    paper_source: Option<PaperSource>,
-    #[serde(default)]
-    copies: Option<u16>,
-    #[serde(default)]
-    color_mode: Option<ColorMode>,
-    #[serde(default)]
-    duplex_mode: Option<DuplexMode>,
-    #[serde(default)]
-    page_range: Option<String>,
-    #[serde(default)]
-    scaling_mode: Option<ScalingMode>,
-    #[serde(default)]
-    collate: Option<bool>,
-}
-
-impl PrintSettingsPatchArgs {
-    fn into_patch(self) -> Result<PrintSettingsPatch, String> {
-        if let Some(copies) = self.copies {
-            if copies == 0 || copies > 999 {
-                return Err(format!("Invalid copies value {copies}: must be between 1 and 999."));
-            }
-        }
-        Ok(PrintSettingsPatch {
-            paper_size: self.paper_size,
-            paper_source: self.paper_source,
-            copies: self.copies,
-            color_mode: self.color_mode,
-            duplex_mode: self.duplex_mode,
-            page_range: self
-                .page_range
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
-            scaling_mode: self.scaling_mode,
-            collate: self.collate,
-        })
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-struct TimetableAssetOverrideArgs {
-    asset_id: String,
-    #[serde(default)]
-    print_profile: Option<String>,
-    #[serde(default)]
-    settings: Option<PrintSettingsPatchArgs>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-struct PlanTimetableDayPrintArgs {
-    #[serde(default)]
-    date: Option<String>,
-    #[serde(default)]
-    week_start_date: Option<String>,
-    #[serde(default)]
-    weekday: Option<WeekdayInput>,
-    #[serde(default)]
-    printer: Option<String>,
-    #[serde(default)]
-    include_already_prepped: bool,
-    #[serde(default)]
-    exclude_asset_ids: Vec<String>,
-    #[serde(default)]
-    asset_overrides: Vec<TimetableAssetOverrideArgs>,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-struct PlanTimetableWeekPrintArgs {
-    #[serde(default)]
-    week_date: Option<String>,
-    #[serde(default = "default_true")]
-    include_unscheduled: bool,
-    #[serde(default)]
-    include_already_prepped: bool,
-    #[serde(default)]
-    printer: Option<String>,
-    #[serde(default)]
-    exclude_asset_ids: Vec<String>,
-    #[serde(default)]
-    asset_overrides: Vec<TimetableAssetOverrideArgs>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct FilePrintItemArgs {
     #[serde(default)]
     file_path: Option<String>,
@@ -826,14 +296,6 @@ struct PlanFilePrintBatchArgs {
     printer: Option<String>,
     #[serde(default)]
     week_date: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-struct SubmitPrintBatchArgs {
-    plan_token: String,
-    #[serde(default)]
-    force: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -879,18 +341,6 @@ struct McpPlannedItem {
     prep_print_state: Option<PrepPrintState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     default_checked: Option<bool>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    slot_contexts: Vec<PrintBatchSlotContext>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct McpAlreadyPreppedItem {
-    asset_id: String,
-    label: String,
-    prep_print_state: PrepPrintState,
-    default_checked: bool,
-    reason: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     slot_contexts: Vec<PrintBatchSlotContext>,
 }
@@ -1012,20 +462,6 @@ fn resolve_printer(
         })
 }
 
-fn find_print_profile(vault: &Vault, selector: &str) -> Result<PrintProfile, String> {
-    let trimmed = selector.trim();
-    if trimmed.is_empty() {
-        return Err("print_profile cannot be empty.".to_string());
-    }
-    let profiles = vault
-        .list_print_profiles()
-        .map_err(|err| format!("Failed to list Print Profiles: {err}"))?;
-    profiles
-        .into_iter()
-        .find(|p| p.id == trimmed || p.name.eq_ignore_ascii_case(trimmed))
-        .ok_or_else(|| format!("Print Profile '{trimmed}' not found in Vault."))
-}
-
 fn check_safety_caps(plan: &BatchPlan) -> Vec<String> {
     let mut violations = Vec::new();
     for item in &plan.items {
@@ -1046,16 +482,12 @@ fn check_safety_caps(plan: &BatchPlan) -> Vec<String> {
 }
 
 fn skipped_from_vault_item(item: SkippedPrintBatchItem) -> McpSkippedItem {
-    let kind = match item.reason_kind {
-        SkippedVaultAssetReason::MissingFile => "missingFile",
-        SkippedVaultAssetReason::NonPrintableKind => "nonPrintableKind",
-    };
     McpSkippedItem {
         id: item.asset_id.clone(),
         asset_id: Some(item.asset_id),
         label: item.title,
         source_path: item.absolute_path,
-        kind: kind.to_string(),
+        kind: skipped_vault_reason_kind(item.reason_kind).to_string(),
         reason: item.reason,
         file_exists: item.file_exists,
         slot_contexts: item.slot_contexts,
@@ -1144,15 +576,6 @@ fn handle_printer_status(ctx: &PrintingContext, arguments: Value) -> ToolCallRes
     }
 }
 
-fn prep_excluded_reason(state: PrepPrintState) -> &'static str {
-    match state {
-        PrepPrintState::AlreadyPrinted => "Already marked printed for this Timetable Week.",
-        PrepPrintState::AlreadyMade => "Marked Already Made in the Vault (durable classroom copy).",
-        PrepPrintState::NoPrintNeeded => "Print Prep Step is disabled or marked no prep needed.",
-        PrepPrintState::NeedsPrint => "Needs print.",
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn finalize_vault_timetable_plan(
     vault: &Vault,
@@ -1169,35 +592,11 @@ fn finalize_vault_timetable_plan(
         Err(msg) => return ToolCallResult::error(msg),
     };
 
-    let excluded: HashSet<String> = exclude_asset_ids
-        .into_iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-
-    let mut overrides_by_asset: HashMap<String, (Option<PrintProfile>, Option<PrintSettingsPatch>)> =
-        HashMap::new();
-    for entry in asset_overrides {
-        let asset_id = entry.asset_id.trim().to_string();
-        if asset_id.is_empty() {
-            return ToolCallResult::error("asset_overrides[].asset_id cannot be empty.");
-        }
-        let profile = match entry.print_profile.as_deref() {
-            Some(selector) => match find_print_profile(vault, selector) {
-                Ok(p) => Some(p),
-                Err(msg) => return ToolCallResult::error(msg),
-            },
-            None => None,
-        };
-        let patch = match entry.settings {
-            Some(raw) => match raw.into_patch() {
-                Ok(p) => Some(p),
-                Err(msg) => return ToolCallResult::error(msg),
-            },
-            None => None,
-        };
-        overrides_by_asset.insert(asset_id, (profile, patch));
-    }
+    let excluded = parse_excluded_asset_ids(exclude_asset_ids);
+    let overrides_by_asset = match resolve_asset_overrides(vault, asset_overrides) {
+        Ok(map) => map,
+        Err(msg) => return ToolCallResult::error(msg),
+    };
 
     let mut batch_inputs = Vec::new();
     let mut contexts_by_id: HashMap<String, Vec<PrintBatchSlotContext>> = HashMap::new();
@@ -1358,30 +757,9 @@ fn handle_plan_timetable_day_print(
         Err(err) => return ToolCallResult::error(format!("Invalid arguments: {err}")),
     };
 
-    let resolved = match (args.date.as_deref(), args.week_start_date.as_deref(), args.weekday) {
-        (Some(date), None, None) => vault.resolve_timetable_date_print_batch(date),
-        (None, Some(week_raw), Some(WeekdayInput(weekday))) => {
-            let week_start = match parse_required_week_date(week_raw, "week_start_date") {
-                Ok(w) => w,
-                Err(msg) => return ToolCallResult::error(msg),
-            };
-            vault.resolve_timetable_day_print_batch(&week_start, weekday)
-        }
-        (Some(_), Some(_), _) | (Some(_), _, Some(_)) => {
-            return ToolCallResult::error(
-                "Provide either 'date' OR ('week_start_date' and 'weekday'), not both.",
-            );
-        }
-        _ => {
-            return ToolCallResult::error(
-                "Provide either 'date' (YYYY-MM-DD) OR both 'week_start_date' and 'weekday'.",
-            );
-        }
-    };
-
-    let resolved = match resolved {
+    let resolved = match resolve_timetable_day_batch(vault, &args) {
         Ok(batch) => batch,
-        Err(err) => return ToolCallResult::error(format!("Failed to resolve Timetable day: {err}")),
+        Err(msg) => return ToolCallResult::error(msg),
     };
 
     finalize_vault_timetable_plan(
@@ -1406,19 +784,13 @@ fn handle_plan_timetable_week_print(
         Err(err) => return ToolCallResult::error(format!("Invalid arguments: {err}")),
     };
 
-    let normalized_week_date = match parse_optional_week_date(args.week_date.as_deref(), "week_date")
-    {
-        Ok(date) => date,
-        Err(msg) => return ToolCallResult::error(msg),
-    };
-
-    let resolved = match vault
-        .resolve_timetable_week_print_batch(normalized_week_date.as_deref(), args.include_unscheduled)
-    {
+    let resolved = match resolve_timetable_week_batch(
+        vault,
+        args.week_date.as_deref(),
+        args.include_unscheduled,
+    ) {
         Ok(batch) => batch,
-        Err(err) => {
-            return ToolCallResult::error(format!("Failed to resolve Timetable Week: {err}"))
-        }
+        Err(msg) => return ToolCallResult::error(msg),
     };
 
     finalize_vault_timetable_plan(
@@ -1868,25 +1240,11 @@ fn handle_submit_print_batch(
         }
     }
 
-    let mut prep_marked_printed_asset_ids: Vec<String> = Vec::new();
-    let mut prep_sync_warning: Option<String> = None;
-    if let Some(ref week_start) = consumed.week_start_date {
-        if !submitted_asset_ids.is_empty() {
-            match vault.mark_week_assets_printed_with_report(MarkWeekAssetsPrintedInput {
-                week_start_date: week_start.clone(),
-                asset_ids: submitted_asset_ids.clone(),
-            }) {
-                Ok(result) => {
-                    prep_marked_printed_asset_ids = result.marked_asset_ids;
-                }
-                Err(err) => {
-                    prep_sync_warning = Some(format!(
-                        "Print jobs were submitted, but syncing Prep Checklist completion failed: {err}"
-                    ));
-                }
-            }
-        }
-    }
+    let (prep_marked_printed_asset_ids, mut prep_sync_warning) = sync_week_prep_printed(
+        vault,
+        consumed.week_start_date.as_deref(),
+        &submitted_asset_ids,
+    );
 
     let (retry_plan_token, retry_expires_at) = if report.halted_on_error {
         match report.retry_plan(&plan) {

@@ -18,24 +18,17 @@
     Quote,
     Search,
     Sparkles,
-    Star,
     Tag,
     Terminal,
-    Trophy,
     User,
     X,
   } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
   import {
-    COMMAND_REGISTRY,
     groupMatchedCommands,
     matchCommands,
     splitHighlightSegments,
     type CommandContext,
-    type CommandDefinition,
-    type MatchedCommand,
-    type PaletteMode,
-    type RecentPaletteItem,
     type SessionRecentsStore,
   } from '$lib/commands';
   import {
@@ -44,27 +37,26 @@
     useLessonEditor,
     useVaultStore,
   } from '$lib/context/appContext';
-  import type {
-    AssetKind,
-    CommandPaletteAssetGroupHit,
-    CommandPaletteAssetHit,
-    CommandPaletteCalendarEventHit,
-    CommandPaletteInboxHit,
-    CommandPaletteLessonHit,
-    CommandPaletteObservationHit,
-    CommandPaletteSearchResult,
-    CommandPaletteStudentHit,
-    CommandPaletteTagHit,
-    CommandPaletteThemeHit,
-    CommandPaletteTimetableWeekHit,
-    CommandPaletteTodoHit,
-  } from '$lib/types';
+  import type { CommandPaletteSearchResult } from '$lib/types';
   import { getClassroomColorOption } from '$lib/types/classroomCatalog';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import { formatEventDateSpan, formatShortIsoDate } from '$lib/utils/calendarDate';
   import { focusTrap } from '$lib/utils/focusTrap';
   import { QuickCaptureController } from '$lib/utils/quickCapture.svelte';
-  import QuickCaptureGuardrails from './QuickCaptureGuardrails.svelte';
+  import CommandPaletteQuickCapture from './CommandPaletteQuickCapture.svelte';
+  import {
+    assetKindColor,
+    buildPaletteSections,
+    formatCommandBadges,
+    formatRecentKindBadge,
+    getCommandDisabledReason,
+    getRowMatchHint,
+    getRowMatchIndices,
+    getRowSubtitle,
+    getRowTitle,
+    type PaletteMode,
+    type PaletteRow,
+  } from './commandPaletteRows';
 
   interface Props {
     mode: PaletteMode;
@@ -240,92 +232,6 @@
     };
   });
 
-  type PaletteRow =
-    | {
-        rowType: 'command';
-        key: string;
-        optionId: string;
-        matched: MatchedCommand;
-      }
-    | {
-        rowType: 'recent';
-        key: string;
-        optionId: string;
-        item: RecentPaletteItem;
-      }
-    | {
-        rowType: 'lesson';
-        key: string;
-        optionId: string;
-        hit: CommandPaletteLessonHit;
-      }
-    | {
-        rowType: 'asset';
-        key: string;
-        optionId: string;
-        hit: CommandPaletteAssetHit;
-      }
-    | {
-        rowType: 'assetGroup';
-        key: string;
-        optionId: string;
-        hit: CommandPaletteAssetGroupHit;
-      }
-    | {
-        rowType: 'theme';
-        key: string;
-        optionId: string;
-        hit: CommandPaletteThemeHit;
-      }
-    | {
-        rowType: 'tag';
-        key: string;
-        optionId: string;
-        hit: CommandPaletteTagHit;
-      }
-    | {
-        rowType: 'timetableWeek';
-        key: string;
-        optionId: string;
-        hit: CommandPaletteTimetableWeekHit;
-      }
-    | {
-        rowType: 'calendarEvent';
-        key: string;
-        optionId: string;
-        hit: CommandPaletteCalendarEventHit;
-      }
-    | {
-        rowType: 'calendarTodo';
-        key: string;
-        optionId: string;
-        hit: CommandPaletteTodoHit;
-      }
-    | {
-        rowType: 'inboxItem';
-        key: string;
-        optionId: string;
-        hit: CommandPaletteInboxHit;
-      }
-    | {
-        rowType: 'student';
-        key: string;
-        optionId: string;
-        hit: CommandPaletteStudentHit;
-      }
-    | {
-        rowType: 'observation';
-        key: string;
-        optionId: string;
-        hit: CommandPaletteObservationHit;
-      };
-
-  interface PaletteSection {
-    id: string;
-    label: string;
-    rows: Array<{ row: PaletteRow; flatIndex: number }>;
-  }
-
   const commandGroups = $derived.by(() => {
     if (!isCommandMode) {
       return [];
@@ -334,202 +240,15 @@
     return groupMatchedCommands(matches, commandQuery.length > 0);
   });
 
-  const sectionsAndFlat = $derived.by((): {
-    sections: PaletteSection[];
-    flatRows: PaletteRow[];
-  } => {
-    const sections: PaletteSection[] = [];
-    const flatRows: PaletteRow[] = [];
-
-    const pushSection = (id: string, label: string, rows: PaletteRow[]) => {
-      if (rows.length === 0) {
-        return;
-      }
-      const indexedRows: Array<{ row: PaletteRow; flatIndex: number }> = [];
-      for (const row of rows) {
-        const flatIndex = flatRows.length;
-        row.optionId = `cp-opt-${flatIndex}`;
-        flatRows.push(row);
-        indexedRows.push({ row, flatIndex });
-      }
-      sections.push({ id, label, rows: indexedRows });
-    };
-
-    if (isCommandMode) {
-      for (const group of commandGroups) {
-        pushSection(
-          `cmd-${group.category}-${group.label}`,
-          group.label,
-          group.items.map((matched) => ({
-            rowType: 'command',
-            key: `cmd:${matched.command.id}`,
-            optionId: '',
-            matched,
-          }))
-        );
-      }
-      return { sections, flatRows };
-    }
-
-    // Search Mode — Empty state: session Recently Opened + Rust Recently Updated fallback
-    if (searchQuery.length === 0) {
-      const seenKeys = new Set<string>();
-      const recentRows: PaletteRow[] = [];
-      for (const item of recents.items) {
-        seenKeys.add(item.key);
-        recentRows.push({
-          rowType: 'recent',
-          key: `recent:${item.key}`,
-          optionId: '',
-          item,
-        });
-      }
-      pushSection('recents', 'Recently Opened', recentRows);
-
-      if (searchResult) {
-        const fallbackLessons = searchResult.lessons
-          .filter((hit) => !seenKeys.has(`lesson:${hit.id}`))
-          .map<PaletteRow>((hit) => ({
-            rowType: 'lesson',
-            key: `lesson:${hit.id}`,
-            optionId: '',
-            hit,
-          }));
-        const fallbackAssets = searchResult.assets
-          .filter((hit) => !seenKeys.has(`asset:${hit.id}`))
-          .map<PaletteRow>((hit) => ({
-            rowType: 'asset',
-            key: `asset:${hit.id}`,
-            optionId: '',
-            hit,
-          }));
-        pushSection('recent-lessons', 'Recently Updated Lessons', fallbackLessons);
-        pushSection('recent-assets', 'Recently Updated Assets', fallbackAssets);
-      }
-
-      return { sections, flatRows };
-    }
-
-    // Search Mode — Live Rust results grouped by canonical Vault entity
-    // Only render results matching the current trimmed query so stale results
-    // from prior queries or the empty-state fallback can never flash or be activated.
-    if (!searchResult || searchResult.isEmptyQuery || searchResult.query.trim() !== searchQuery) {
-      return { sections, flatRows };
-    }
-
-    pushSection(
-      'lessons',
-      'Lessons',
-      searchResult.lessons.map((hit) => ({
-        rowType: 'lesson',
-        key: `lesson:${hit.id}`,
-        optionId: '',
-        hit,
-      }))
-    );
-    pushSection(
-      'assets',
-      'Assets',
-      searchResult.assets.map((hit) => ({
-        rowType: 'asset',
-        key: `asset:${hit.id}`,
-        optionId: '',
-        hit,
-      }))
-    );
-    pushSection(
-      'assetGroups',
-      'Asset Groups',
-      searchResult.assetGroups.map((hit) => ({
-        rowType: 'assetGroup',
-        key: `assetGroup:${hit.id}`,
-        optionId: '',
-        hit,
-      }))
-    );
-    pushSection(
-      'themes',
-      'Themes',
-      searchResult.themes.map((hit) => ({
-        rowType: 'theme',
-        key: `theme:${hit.id}`,
-        optionId: '',
-        hit,
-      }))
-    );
-    pushSection(
-      'tags',
-      'Tags',
-      searchResult.tags.map((hit) => ({
-        rowType: 'tag',
-        key: `tag:${hit.id}`,
-        optionId: '',
-        hit,
-      }))
-    );
-    pushSection(
-      'timetableWeeks',
-      'Timetable Weeks',
-      searchResult.timetableWeeks.map((hit) => ({
-        rowType: 'timetableWeek',
-        key: `timetableWeek:${hit.weekStartDate}`,
-        optionId: '',
-        hit,
-      }))
-    );
-    pushSection(
-      'calendarEvents',
-      'Calendar Events',
-      searchResult.calendarEvents.map((hit) => ({
-        rowType: 'calendarEvent',
-        key: `calendarEvent:${hit.id}`,
-        optionId: '',
-        hit,
-      }))
-    );
-    pushSection(
-      'calendarTodos',
-      'Todos',
-      searchResult.calendarTodos.map((hit) => ({
-        rowType: 'calendarTodo',
-        key: `calendarTodo:${hit.id}`,
-        optionId: '',
-        hit,
-      }))
-    );
-    pushSection(
-      'inboxItems',
-      'Inbox',
-      searchResult.inboxItems.map((hit) => ({
-        rowType: 'inboxItem',
-        key: `inboxItem:${hit.relativePath}`,
-        optionId: '',
-        hit,
-      }))
-    );
-    pushSection(
-      'students',
-      'Students',
-      searchResult.students.map((hit) => ({
-        rowType: 'student',
-        key: `student:${hit.id}`,
-        optionId: '',
-        hit,
-      }))
-    );
-    pushSection(
-      'observations',
-      'Observations',
-      searchResult.observations.map((hit) => ({
-        rowType: 'observation',
-        key: `observation:${hit.id}`,
-        optionId: '',
-        hit,
-      }))
-    );
-
-    return { sections, flatRows };
-  });
+  const sectionsAndFlat = $derived(
+    buildPaletteSections({
+      isCommandMode,
+      commandGroups,
+      searchQuery,
+      recentItems: recents.items,
+      searchResult,
+    })
+  );
 
   const sections = $derived(sectionsAndFlat.sections);
   const flatRows = $derived(sectionsAndFlat.flatRows);
@@ -588,20 +307,9 @@
     return false;
   }
 
-  function getCommandDisabledReason(cmd: CommandDefinition): string | null {
-    const reason = cmd.disabledReason?.(commandContext) ?? null;
-    if (reason) {
-      return reason;
-    }
-    if (cmd.isEnabled && !cmd.isEnabled(commandContext)) {
-      return 'Unavailable in current view';
-    }
-    return null;
-  }
-
   async function activateRow(row: PaletteRow): Promise<void> {
     if (row.rowType === 'command') {
-      if (getCommandDisabledReason(row.matched.command) !== null) {
+      if (getCommandDisabledReason(row.matched.command, commandContext) !== null) {
         return;
       }
       onClose();
@@ -1009,212 +717,6 @@
     });
   }
 
-  function isShortcutOwnedByEarlierCommand(cmd: CommandDefinition): boolean {
-    if (!cmd.shortcut) {
-      return false;
-    }
-    const target = cmd.shortcut;
-    for (const candidate of COMMAND_REGISTRY) {
-      if (candidate.id === cmd.id) {
-        return false;
-      }
-      if (!candidate.shortcut) {
-        continue;
-      }
-      const sameBinding =
-        candidate.shortcut.key.toLowerCase() === target.key.toLowerCase() &&
-        Boolean(candidate.shortcut.mod) === Boolean(target.mod) &&
-        Boolean(candidate.shortcut.shift) === Boolean(target.shift) &&
-        Boolean(candidate.shortcut.alt) === Boolean(target.alt);
-      if (!sameBinding) {
-        continue;
-      }
-      const visible = candidate.isVisible ? candidate.isVisible(commandContext) : true;
-      const enabled = candidate.isEnabled ? candidate.isEnabled(commandContext) : true;
-      if (visible && enabled) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  function formatCommandBadges(cmd: CommandDefinition): Array<{ keys: readonly string[]; subtle?: boolean }> {
-    const badges: Array<{ keys: readonly string[]; subtle?: boolean }> = [];
-    if (cmd.shortcut && !isShortcutOwnedByEarlierCommand(cmd)) {
-      badges.push({ keys: cmd.shortcut.display });
-    } else if (cmd.hintShortcutDisplay) {
-      badges.push({ keys: cmd.hintShortcutDisplay, subtle: true });
-    }
-    if (cmd.chord) {
-      badges.push({ keys: cmd.chord.display, subtle: true });
-    } else if (cmd.hintVimDisplay) {
-      badges.push({ keys: cmd.hintVimDisplay, subtle: true });
-    }
-    return badges;
-  }
-
-  function assetKindColor(kind: AssetKind | null | undefined): string {
-    switch (kind) {
-      case 'pdf':
-        return 'text-rose-500';
-      case 'image':
-        return 'text-emerald-600';
-      case 'audio':
-        return 'text-violet-500';
-      case 'office':
-        return 'text-sky-600';
-      case 'text':
-        return 'text-amber-600';
-      default:
-        return 'text-slate-400';
-    }
-  }
-
-  function getRowTitle(row: PaletteRow): string {
-    switch (row.rowType) {
-      case 'command':
-        return row.matched.command.title;
-      case 'recent':
-        return row.item.title;
-      case 'lesson':
-      case 'asset':
-      case 'assetGroup':
-      case 'calendarEvent':
-      case 'calendarTodo':
-        return row.hit.title;
-      case 'theme':
-      case 'tag':
-        return row.hit.name;
-      case 'timetableWeek':
-        return row.hit.label;
-      case 'inboxItem':
-        return row.hit.filename;
-      case 'student':
-        return row.hit.fullName;
-      case 'observation':
-        return row.hit.previewText;
-    }
-  }
-
-  function getRowMatchIndices(row: PaletteRow): readonly number[] {
-    switch (row.rowType) {
-      case 'command':
-        return row.matched.titleMatchIndices;
-      case 'recent':
-        return [];
-      default:
-        return row.hit.titleMatchIndices;
-    }
-  }
-
-  function getRowSubtitle(row: PaletteRow): string | null {
-    switch (row.rowType) {
-      case 'command': {
-        const disabled = getCommandDisabledReason(row.matched.command);
-        if (disabled) return disabled;
-        return row.matched.command.subtitle?.(commandContext) ?? null;
-      }
-      case 'recent':
-        return row.item.subtitle ?? null;
-      case 'lesson':
-        return row.hit.themeNames.length > 0 ? row.hit.themeNames.join(' · ') : null;
-      case 'asset': {
-        const parts: string[] = [];
-        if (row.hit.alreadyMade) parts.push('Already Made');
-        if (row.hit.themeNames.length > 0) parts.push(row.hit.themeNames.join(' · '));
-        else if (row.hit.filename && row.hit.filename !== row.hit.title) parts.push(row.hit.filename);
-        return parts.length > 0 ? parts.join(' · ') : null;
-      }
-      case 'assetGroup': {
-        const countLabel = `${row.hit.assetCount} ${row.hit.assetCount === 1 ? 'Asset' : 'Assets'}`;
-        return row.hit.themeNames.length > 0
-          ? `${countLabel} · ${row.hit.themeNames.join(' · ')}`
-          : countLabel;
-      }
-      case 'theme':
-        return `${row.hit.lessonCount} Lessons · ${row.hit.assetCount} Assets`;
-      case 'tag':
-        return 'Filter Library by Tag';
-      case 'timetableWeek':
-        return row.hit.note ? row.hit.note : row.hit.weekStartDate;
-      case 'calendarEvent':
-        return formatEventDateSpan(row.hit.startDate, row.hit.endDate);
-      case 'calendarTodo': {
-        const parts: string[] = [];
-        if (row.hit.completedAt) parts.push('Completed');
-        if (row.hit.dueDate) parts.push(`Due ${formatShortIsoDate(row.hit.dueDate)}`);
-        if (row.hit.eventTitle) parts.push(row.hit.eventTitle);
-        return parts.length > 0 ? parts.join(' · ') : null;
-      }
-      case 'inboxItem':
-        return row.hit.subfolder ? `Inbox / ${row.hit.subfolder}` : 'Inbox';
-      case 'student': {
-        const parts = [`@${row.hit.shortName}`];
-        if (row.hit.aliases.length > 0) {
-          parts.push(row.hit.aliases.join(', '));
-        }
-        return parts.join(' · ');
-      }
-      case 'observation': {
-        const parts: string[] = [];
-        parts.push(
-          row.hit.studentNames.length > 0 ? row.hit.studentNames.join(', ') : 'Whole Class'
-        );
-        if (row.hit.domainNames.length > 0) {
-          parts.push(row.hit.domainNames.map((d) => `#${d}`).join(' '));
-        }
-        parts.push(row.hit.observedAt.slice(0, 10));
-        return parts.join(' · ');
-      }
-    }
-  }
-
-  function getRowMatchHint(row: PaletteRow): string | null {
-    switch (row.rowType) {
-      case 'command':
-        return row.matched.matchedAlias ? `Alias: ${row.matched.matchedAlias}` : null;
-      case 'lesson':
-      case 'asset':
-      case 'assetGroup':
-      case 'timetableWeek':
-      case 'calendarEvent':
-      case 'calendarTodo':
-      case 'inboxItem':
-      case 'student':
-      case 'observation':
-        return row.hit.matchHint;
-      default:
-        return null;
-    }
-  }
-
-  function formatRecentKindBadge(kind: RecentPaletteItem['kind']): string {
-    switch (kind) {
-      case 'lesson':
-        return 'Lesson';
-      case 'asset':
-        return 'Asset';
-      case 'assetGroup':
-        return 'Asset Group';
-      case 'theme':
-        return 'Theme';
-      case 'tag':
-        return 'Tag';
-      case 'calendarEvent':
-        return 'Calendar Event';
-      case 'calendarTodo':
-        return 'Todo';
-      case 'inboxItem':
-        return 'Inbox';
-      case 'timetableWeek':
-        return 'Timetable Week';
-      case 'student':
-        return 'Student';
-      case 'observation':
-        return 'Observation';
-    }
-  }
-
   const activeCanQuickLook = $derived(canQuickLookRow(activeRow));
 </script>
 
@@ -1343,92 +845,18 @@
 
     <!-- Body: Quick Observation Capture OR Results listbox -->
     {#if isQuickCaptureMode}
-      <div
-        data-testid="command-palette-quick-capture-panel"
-        class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3.5"
-      >
-        {#if !classroom.hasLoaded && classroom.isLoading}
-          <p class="py-6 text-center text-xs text-slate-500">Loading Classroom…</p>
-        {:else if !classroom.activeClass}
-          <div class="py-6 text-center">
-            <p class="text-sm font-medium text-slate-700">No active Class yet</p>
-            <p class="mt-1 text-xs text-slate-500">
-              Create your Class in Classroom first to log Observations with <code class="font-mono">@</code>.
-            </p>
-            <button
-              type="button"
-              onclick={() => {
-                onClose();
-                void vaultStore.selectNav({ kind: 'classroom' });
-              }}
-              class="mt-3 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
-            >
-              Open Classroom
-            </button>
-          </div>
-        {:else}
-          <QuickCaptureGuardrails
-            controller={quickCapture}
-            onApplySuggestion={applyQuickCaptureSuggestion}
-            onApplyResolvedText={applyQuickCaptureResolvedText}
-            compact={true}
-          />
-
-          <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <div class="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                data-testid="palette-capture-toggle-quote"
-                aria-pressed={quickCapture.isQuote}
-                onclick={() => (quickCapture.isQuote = !quickCapture.isQuote)}
-                class="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition {quickCapture.isQuote
-                  ? 'border-violet-300 bg-violet-50 text-violet-800'
-                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}"
-              >
-                <Quote class="h-3 w-3" aria-hidden="true" />
-                <span>Quote</span>
-              </button>
-              <button
-                type="button"
-                data-testid="palette-capture-toggle-milestone"
-                aria-pressed={quickCapture.isMilestone}
-                onclick={() => (quickCapture.isMilestone = !quickCapture.isMilestone)}
-                class="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition {quickCapture.isMilestone
-                  ? 'border-amber-300 bg-amber-50 text-amber-800'
-                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}"
-              >
-                <Trophy class="h-3 w-3" aria-hidden="true" />
-                <span>Milestone</span>
-              </button>
-              <button
-                type="button"
-                data-testid="palette-capture-toggle-starred"
-                aria-pressed={quickCapture.starred}
-                onclick={() => (quickCapture.starred = !quickCapture.starred)}
-                class="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition {quickCapture.starred
-                  ? 'border-amber-300 bg-amber-50 text-amber-800'
-                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}"
-              >
-                <Star
-                  class="h-3 w-3 {quickCapture.starred ? 'fill-amber-400 text-amber-500' : ''}"
-                  aria-hidden="true"
-                />
-                <span>Star</span>
-              </button>
-            </div>
-
-            <button
-              type="button"
-              data-testid="palette-capture-submit"
-              disabled={!quickCapture.canSubmit}
-              onclick={() => void submitQuickCaptureFromPalette()}
-              class="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {quickCapture.isSaving ? 'Logging…' : 'Log Observation ↵'}
-            </button>
-          </div>
-        {/if}
-      </div>
+      <CommandPaletteQuickCapture
+        controller={quickCapture}
+        isLoadingClassroom={!classroom.hasLoaded && classroom.isLoading}
+        hasActiveClass={Boolean(classroom.activeClass)}
+        onOpenClassroom={() => {
+          onClose();
+          void vaultStore.selectNav({ kind: 'classroom' });
+        }}
+        onApplySuggestion={applyQuickCaptureSuggestion}
+        onApplyResolvedText={applyQuickCaptureResolvedText}
+        onSubmit={() => void submitQuickCaptureFromPalette()}
+      />
     {:else}
     <div
       bind:this={listEl}
@@ -1484,11 +912,11 @@
                   {@const isSelected = flatIndex === clampedActiveIndex}
                   {@const title = getRowTitle(row)}
                   {@const segments = splitHighlightSegments(title, getRowMatchIndices(row))}
-                  {@const subtitle = getRowSubtitle(row)}
+                  {@const subtitle = getRowSubtitle(row, commandContext)}
                   {@const matchHint = getRowMatchHint(row)}
                   {@const isCommandDisabled =
                     row.rowType === 'command' &&
-                    getCommandDisabledReason(row.matched.command) !== null}
+                    getCommandDisabledReason(row.matched.command, commandContext) !== null}
                   <button
                     type="button"
                     id={row.optionId}
@@ -1600,7 +1028,7 @@
                     <!-- Right-aligned badges / keycaps -->
                     <div class="flex shrink-0 items-center gap-1.5">
                       {#if row.rowType === 'command'}
-                        {#each formatCommandBadges(row.matched.command) as badge}
+                        {#each formatCommandBadges(row.matched.command, commandContext) as badge}
                           <span class="inline-flex items-center gap-0.5">
                             {#each badge.keys as keycap}
                               <kbd

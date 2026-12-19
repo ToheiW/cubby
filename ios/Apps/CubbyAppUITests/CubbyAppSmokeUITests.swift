@@ -52,7 +52,7 @@ nonisolated final class CubbyAppSmokeUITests: XCTestCase {
 
         // 3. Switch to Gemini tab.
         geminiTab.tap()
-        XCTAssertTrue(app.navigationBars["Gemini"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Cubby"].waitForExistence(timeout: 5))
 
         // 4. Switch to Library tab, verify pinned Inbox row, and focus search bar.
         libraryTab.tap()
@@ -67,8 +67,16 @@ nonisolated final class CubbyAppSmokeUITests: XCTestCase {
             searchField.tap()
             searchField.typeText("Phonics")
             let cancelButton = app.buttons["Cancel"]
+            let closeButton = app.buttons["Close"]
             if cancelButton.exists {
                 cancelButton.tap()
+            } else if closeButton.exists {
+                closeButton.tap()
+            } else {
+                searchField.typeText("\n")
+            }
+            if app.keyboards.firstMatch.exists {
+                app.swipeDown()
             }
         }
 
@@ -77,18 +85,15 @@ nonisolated final class CubbyAppSmokeUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Calendar"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["cubby.calendar.addTodo"].waitForExistence(timeout: 5))
 
-        // 6. Open & dismiss Settings sheet from persistent top-bar gear trigger.
-        planTab.tap()
-        XCTAssertTrue(app.navigationBars["Plan"].waitForExistence(timeout: 5))
-
+        // 6. Open & dismiss Settings sheet from persistent top-bar gear trigger (directly visible on Calendar).
         let settingsButton = app.buttons["cubby.toolbar.settings"]
         XCTAssertTrue(settingsButton.waitForExistence(timeout: 5))
         settingsButton.tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         app.buttons["Done"].firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["Plan"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Calendar"].waitForExistence(timeout: 5))
 
-        // 7. Tap persistent Emerald Sync pill (opens QR pairing on fresh unpaired Simulator Vault).
+        // 7. Tap persistent Emerald Sync pill (opens QR pairing on fresh unpaired Simulator Vault), then return to Plan.
         let syncPill = app.buttons["cubby.toolbar.syncPill"]
         XCTAssertTrue(syncPill.waitForExistence(timeout: 5))
         syncPill.tap()
@@ -100,6 +105,9 @@ nonisolated final class CubbyAppSmokeUITests: XCTestCase {
                 closeButton.tap()
             }
         }
+
+        planTab.tap()
+        XCTAssertTrue(app.navigationBars["Plan"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -141,7 +149,12 @@ nonisolated final class CubbyAppSmokeUITests: XCTestCase {
         let contextToggle = app.buttons["cubby.gemini.contextCard.toggle"]
         XCTAssertTrue(contextToggle.waitForExistence(timeout: 5), "Expected Planning Context pill above composer")
         contextToggle.tap()
-        XCTAssertTrue(app.staticTexts["Props for this Lesson"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["Lesson Context"].waitForExistence(timeout: 3))
+        let propsText = app.staticTexts["Red and blue linking cubes"]
+        if !propsText.waitForExistence(timeout: 1.5) {
+            app.swipeUp()
+        }
+        XCTAssertTrue(propsText.waitForExistence(timeout: 3), "Expected seeded Lesson props in Lesson Context sheet")
         saveScreenshotIfRequested(named: "gemini-sheet-context-expanded.png")
         let contextDone = app.buttons["cubby.gemini.contextCard.done"]
         XCTAssertTrue(contextDone.waitForExistence(timeout: 3))
@@ -277,10 +290,16 @@ nonisolated final class CubbyAppSmokeUITests: XCTestCase {
         XCTAssertTrue(geminiTab.waitForExistence(timeout: 5))
         geminiTab.tap()
 
+        let chatsButton = app.buttons["cubby.gemini.chatsButton"]
+        let modelButton = app.buttons["cubby.gemini.model"]
+        XCTAssertTrue(chatsButton.waitForExistence(timeout: 5), "Expected Planning Chats toolbar button")
+        XCTAssertTrue(modelButton.waitForExistence(timeout: 5), "Expected model picker toolbar button")
+
         let thinkingButton = app.buttons["cubby.gemini.thinking"]
-        let htmlPdfToggle = app.buttons["cubby.gemini.htmlPdfToggle"]
+        let audienceButton = app.buttons["cubby.gemini.audience"]
         XCTAssertTrue(thinkingButton.waitForExistence(timeout: 5), "Expected Thinking level control")
-        XCTAssertTrue(htmlPdfToggle.waitForExistence(timeout: 5), "Expected HTML PDF toggle")
+        XCTAssertTrue(audienceButton.waitForExistence(timeout: 5), "Expected Audience control")
+        XCTAssertFalse(app.buttons["cubby.gemini.htmlPdfToggle"].exists, "HTML PDF toggle should live in the overflow menu")
 
         let composer = app.textFields["cubby.gemini.composer"].exists
             ? app.textFields["cubby.gemini.composer"]
@@ -363,15 +382,19 @@ nonisolated final class CubbyAppSmokeUITests: XCTestCase {
         )
         XCTAssertEqual(dismissResult, .completed, "Expected keyboard to dismiss after tapping dismiss button")
 
-        // Re-focus composer, toggle HTML PDF pill, and verify keyboard dismisses cleanly and toggle updates.
+        // Re-focus composer, open Audience menu, select Nursery, and verify keyboard dismisses cleanly and label updates to short code "N".
         composer.tap()
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "Expected keyboard before tapping HTML PDF toggle")
-        htmlPdfToggle.tap()
-        let toggleDismissResult = XCTWaiter.wait(
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "Expected keyboard before tapping Audience control")
+        audienceButton.tap()
+        let nurseryOption = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Nursery ·'")).firstMatch
+        XCTAssertTrue(nurseryOption.waitForExistence(timeout: 3), "Expected Nursery option in Audience menu")
+        nurseryOption.tap()
+        let audienceDismissResult = XCTWaiter.wait(
             for: [XCTNSPredicateExpectation(predicate: dismissedByDrag, object: keyboard)],
             timeout: 3
         )
-        XCTAssertEqual(toggleDismissResult, .completed, "Tapping HTML PDF toggle should dismiss the keyboard")
+        XCTAssertEqual(audienceDismissResult, .completed, "Selecting an Audience option should dismiss the keyboard")
+        XCTAssertEqual(audienceButton.label, "Audience Nursery · Ages 3–4")
 
         // Verify the rest of the app remains cleanly navigable after dismissing the keyboard.
         let planTab = tabBar.buttons["Plan"]

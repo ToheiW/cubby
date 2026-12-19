@@ -95,6 +95,28 @@ nonisolated enum IncomingFileClassifier {
         "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "tif", "tiff", "bmp", "dng",
     ]
 
+    private static let knownHTMLExtensions: Set<String> = [
+        "html", "htm", "xhtml",
+    ]
+
+    static func isHTMLFileURL(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        if !ext.isEmpty {
+            if knownHTMLExtensions.contains(ext) {
+                return true
+            }
+            if let extType = UTType(filenameExtension: ext), extType.conforms(to: .html) {
+                return true
+            }
+        }
+        if let contentType = try? url.resourceValues(forKeys: [.contentTypeKey]).contentType,
+           contentType.conforms(to: .html)
+        {
+            return true
+        }
+        return false
+    }
+
     static func isImageFileURL(_ url: URL) -> Bool {
         let ext = url.pathExtension.lowercased()
         if !ext.isEmpty {

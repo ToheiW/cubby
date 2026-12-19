@@ -1,5 +1,7 @@
 import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
 import type { VaultClient } from '$lib/adapter/vaultClient';
+import { ClassroomFaceReviewController } from '$lib/store/classroomFaceReview.svelte';
+import { ParentPhotoPickerController } from '$lib/store/parentPhotoPicker.svelte';
 import { formatError, reconcileListByKey, structuralEqual } from '$lib/store/storeUtils';
 import type {
   ActivityCategory,
@@ -26,13 +28,7 @@ import type {
   UpdateSemesterInput,
 } from '$lib/types';
 import { readPreferredSemesterId, writePreferredSemesterId } from '$lib/types/classroomCatalog';
-import { isAvailablePhotoState } from '$lib/utils/classroomStorageDisplay';
-import { planBatchAcceptPhotoFaces } from '$lib/utils/faceTaggingShortcuts';
-import {
-  buildParentAlbumGroupedRows,
-  computeInitialParentRowOrder,
-  type ParentAlbumGroupedRows,
-} from '$lib/utils/parentAlbumRows';
+import type { ParentAlbumGroupedRows } from '$lib/utils/parentAlbumRows';
 
 export interface ClassroomPhotosStoreDeps {
   vault: VaultClient;
@@ -82,22 +78,11 @@ export class ClassroomPhotosStore {
   lightboxPhotoId = $state<string | null>(null);
   lightboxInitialFaceId = $state<string | null>(null);
 
-  // Ephemeral "Pick for Parents" single-album selection (zero vault.db persistence)
-  parentPickMode = $state<boolean>(false);
-  parentSelectedPhotoIds = $state<string[]>([]);
-  parentRowOrder = $state<string[]>([]);
-  parentUncoveredOnly = $state<boolean>(false);
-  lastParentExportResult = $state<CopyPhotosIntoFolderResult | null>(null);
-
-  // On-device CoreML Face Analysis, Suggestions & Review Queue state
-  activityFaceState = $state<ActivityFaceState | null>(null);
-  reviewBarExpanded = $state<boolean>(false);
-  reviewIndex = $state<number>(0);
+  private readonly parentPicker: ParentPhotoPickerController;
+  private readonly faceReview: ClassroomFaceReviewController;
 
   private overviewSeq = 0;
   private detailSeq = 0;
-  private faceStateSeq = 0;
-  private facePollTimer: ReturnType<typeof setTimeout> | null = null;
   private boundVaultPath: string | null = null;
 
   unarchivedSemesters = $derived(this.semesters.filter((s) => !s.archived));
@@ -193,176 +178,166 @@ export class ClassroomPhotosStore {
     );
   });
 
-  parentSelectedPhotoIdSet = $derived(new Set(this.parentSelectedPhotoIds));
+  // Ephemeral "Pick for Parents" delegated state & derived getters
+  get parentPickMode(): boolean {
+    return this.parentPicker.parentPickMode;
+  }
+  set parentPickMode(value: boolean) {
+    this.parentPicker.parentPickMode = value;
+  }
 
-  /**
-   * Rostered students who have at least one tagged photo in the active Activity,
-   * i.e. the photographed children who can be represented in the parent album.
-   */
-  photographedRosterStudentIds = $derived.by(() => {
-    const ids = new Set<string>();
-    for (const entry of this.activeActivityDetail?.roster ?? []) {
-      if (entry.taggedPhotoCount > 0) {
-        ids.add(entry.studentId);
-      }
-    }
-    return ids;
-  });
+  get parentSelectedPhotoIds(): string[] {
+    return this.parentPicker.parentSelectedPhotoIds;
+  }
+  set parentSelectedPhotoIds(value: string[]) {
+    this.parentPicker.parentSelectedPhotoIds = value;
+  }
 
-  /**
-   * Every student tagged on at least one currently selected "Pick for Parents" photo
-   * (including multi-student group photos).
-   */
-  parentCoveredStudentIds = $derived.by(() => {
-    const covered = new Set<string>();
-    const selected = this.parentSelectedPhotoIdSet;
-    for (const tag of this.activeActivityDetail?.tags ?? []) {
-      if (selected.has(tag.photoId)) {
-        covered.add(tag.studentId);
-      }
-    }
-    return covered;
-  });
+  get parentRowOrder(): string[] {
+    return this.parentPicker.parentRowOrder;
+  }
+  set parentRowOrder(value: string[]) {
+    this.parentPicker.parentRowOrder = value;
+  }
 
-  parentCoveredCount = $derived.by(() => {
-    let count = 0;
-    for (const studentId of this.photographedRosterStudentIds) {
-      if (this.parentCoveredStudentIds.has(studentId)) {
-        count += 1;
-      }
-    }
-    return count;
-  });
+  get parentUncoveredOnly(): boolean {
+    return this.parentPicker.parentUncoveredOnly;
+  }
+  set parentUncoveredOnly(value: boolean) {
+    this.parentPicker.parentUncoveredOnly = value;
+  }
 
-  parentTotalPhotographedKids = $derived(this.photographedRosterStudentIds.size);
+  get lastParentExportResult(): CopyPhotosIntoFolderResult | null {
+    return this.parentPicker.lastParentExportResult;
+  }
+  set lastParentExportResult(value: CopyPhotosIntoFolderResult | null) {
+    this.parentPicker.lastParentExportResult = value;
+  }
 
-  uncoveredPhotographedStudentIds = $derived.by(() => {
-    const uncovered = new Set<string>();
-    for (const studentId of this.photographedRosterStudentIds) {
-      if (!this.parentCoveredStudentIds.has(studentId)) {
-        uncovered.add(studentId);
-      }
-    }
-    return uncovered;
-  });
+  get parentSelectedPhotoIdSet(): Set<string> {
+    return this.parentPicker.parentSelectedPhotoIdSet;
+  }
 
-  parentGroupedRows = $derived.by((): ParentAlbumGroupedRows => {
-    const detail = this.activeActivityDetail;
-    const studentById = this.deps.getStudentById?.() ?? new Map<string, Student>();
-    if (!detail) {
-      return { studentRows: [], untaggedPhotos: [], untaggedStudents: [] };
-    }
-    return buildParentAlbumGroupedRows({
-      photos: detail.photos,
-      roster: detail.roster,
-      tagsByPhotoId: this.tagsByPhotoId,
-      studentById,
-      selectedPhotoIds: this.parentSelectedPhotoIdSet,
-      rowOrder: this.parentRowOrder,
-      uncoveredOnly: this.parentUncoveredOnly,
+  get photographedRosterStudentIds(): Set<string> {
+    return this.parentPicker.photographedRosterStudentIds;
+  }
+
+  get parentCoveredStudentIds(): Set<string> {
+    return this.parentPicker.parentCoveredStudentIds;
+  }
+
+  get parentCoveredCount(): number {
+    return this.parentPicker.parentCoveredCount;
+  }
+
+  get parentTotalPhotographedKids(): number {
+    return this.parentPicker.parentTotalPhotographedKids;
+  }
+
+  get uncoveredPhotographedStudentIds(): Set<string> {
+    return this.parentPicker.uncoveredPhotographedStudentIds;
+  }
+
+  get parentGroupedRows(): ParentAlbumGroupedRows {
+    return this.parentPicker.parentGroupedRows;
+  }
+
+  // On-device CoreML Face Analysis, Suggestions & Review Queue delegated state & derived getters
+  get activityFaceState(): ActivityFaceState | null {
+    return this.faceReview.activityFaceState;
+  }
+  set activityFaceState(value: ActivityFaceState | null) {
+    this.faceReview.activityFaceState = value;
+  }
+
+  get reviewBarExpanded(): boolean {
+    return this.faceReview.reviewBarExpanded;
+  }
+  set reviewBarExpanded(value: boolean) {
+    this.faceReview.reviewBarExpanded = value;
+  }
+
+  get reviewIndex(): number {
+    return this.faceReview.reviewIndex;
+  }
+  set reviewIndex(value: number) {
+    this.faceReview.reviewIndex = value;
+  }
+
+  get suggestionsByPhotoId(): Map<string, ActivityFaceSuggestion[]> {
+    return this.faceReview.suggestionsByPhotoId;
+  }
+
+  get reviewQueue(): ActivityReviewQueueItem[] {
+    return this.faceReview.reviewQueue;
+  }
+
+  get reviewByPhotoId(): Map<string, ActivityReviewQueueItem[]> {
+    return this.faceReview.reviewByPhotoId;
+  }
+
+  get pendingFacePhotoIds(): Set<string> {
+    return this.faceReview.pendingFacePhotoIds;
+  }
+
+  get faceBoxesByPhotoId(): Map<string, ActivityPhotoFaceBox[]> {
+    return this.faceReview.faceBoxesByPhotoId;
+  }
+
+  get unreadableByPhotoId(): Map<string, string> {
+    return this.faceReview.unreadableByPhotoId;
+  }
+
+  get activeFaceJobProgress(): ActivityFaceJobProgress | null {
+    return this.faceReview.activeFaceJobProgress;
+  }
+
+  get isFaceAnalysisRunning(): boolean {
+    return this.faceReview.isFaceAnalysisRunning;
+  }
+
+  get isFaceAnalysisPaused(): boolean {
+    return this.faceReview.isFaceAnalysisPaused;
+  }
+
+  get showFaceProgressStrip(): boolean {
+    return this.faceReview.showFaceProgressStrip;
+  }
+
+  constructor(private readonly deps: ClassroomPhotosStoreDeps) {
+    this.parentPicker = new ParentPhotoPickerController({
+      vault: deps.vault,
+      shell: deps.shell,
+      getVaultGeneration: deps.getVaultGeneration,
+      getActiveActivityDetail: () => this.activeActivityDetail,
+      getTagsByPhotoId: () => this.tagsByPhotoId,
+      getHasAvailablePhotos: () => this.hasAvailablePhotos,
+      getStudentById: deps.getStudentById,
+      runMutation: (fn) => this.runMutation(fn),
+      setErrorMessage: (message) => {
+        this.errorMessage = message;
+      },
+      notifyToast: deps.notifyToast,
     });
-  });
 
-  suggestionsByPhotoId = $derived.by(() => {
-    const map = new Map<string, ActivityFaceSuggestion[]>();
-    for (const sug of this.activityFaceState?.evaluation.suggestions ?? []) {
-      const existing = map.get(sug.photoId);
-      if (existing) {
-        existing.push(sug);
-      } else {
-        map.set(sug.photoId, [sug]);
-      }
-    }
-    return map;
-  });
-
-  reviewQueue = $derived<ActivityReviewQueueItem[]>(
-    this.activityFaceState?.evaluation.reviewQueue ?? []
-  );
-
-  reviewByPhotoId = $derived.by(() => {
-    const map = new Map<string, ActivityReviewQueueItem[]>();
-    for (const item of this.reviewQueue) {
-      const existing = map.get(item.photoId);
-      if (existing) {
-        existing.push(item);
-      } else {
-        map.set(item.photoId, [item]);
-      }
-    }
-    return map;
-  });
-
-  pendingFacePhotoIds = $derived.by(() => {
-    const ids = new Set<string>();
-    const availableIds = new Set(
-      (this.activeActivityDetail?.photos ?? [])
-        .filter((photo) => isAvailablePhotoState(photo.fileState))
-        .map((photo) => photo.id)
-    );
-    for (const photoId of this.suggestionsByPhotoId.keys()) {
-      if (availableIds.has(photoId)) {
-        ids.add(photoId);
-      }
-    }
-    for (const photoId of this.reviewByPhotoId.keys()) {
-      if (availableIds.has(photoId)) {
-        ids.add(photoId);
-      }
-    }
-    return ids;
-  });
-
-  faceBoxesByPhotoId = $derived.by(() => {
-    const map = new Map<string, ActivityPhotoFaceBox[]>();
-    for (const box of this.activityFaceState?.photoFaces ?? []) {
-      const existing = map.get(box.photoId);
-      if (existing) {
-        existing.push(box);
-      } else {
-        map.set(box.photoId, [box]);
-      }
-    }
-    return map;
-  });
-
-  unreadableByPhotoId = $derived.by(() => {
-    const map = new Map<string, string>();
-    for (const info of this.activityFaceState?.unreadablePhotos ?? []) {
-      map.set(info.photoId, info.reason);
-    }
-    return map;
-  });
-
-  activeFaceJobProgress = $derived<ActivityFaceJobProgress | null>(
-    this.activityFaceState?.evaluation.jobProgress ?? null
-  );
-
-  isFaceAnalysisRunning = $derived(
-    this.activeFaceJobProgress?.job?.status === 'running'
-  );
-
-  isFaceAnalysisPaused = $derived(
-    this.activeFaceJobProgress?.job?.status === 'paused'
-  );
-
-  showFaceProgressStrip = $derived.by(() => {
-    const state = this.activityFaceState;
-    if (!state || !state.eligibleForAnalysis) {
-      return false;
-    }
-    const progress = state.evaluation.jobProgress;
-    const status = progress.job?.status;
-    return (
-      status === 'running' ||
-      status === 'paused' ||
-      status === 'failed' ||
-      progress.pendingPhotos > 0 ||
-      progress.unreadablePhotos > 0
-    );
-  });
-
-  constructor(private readonly deps: ClassroomPhotosStoreDeps) {}
+    this.faceReview = new ClassroomFaceReviewController({
+      vault: deps.vault,
+      shell: deps.shell,
+      getVaultGeneration: deps.getVaultGeneration,
+      getActiveActivityId: () => this.activeActivityId,
+      getActiveActivityDetail: () => this.activeActivityDetail,
+      getTagsByPhotoId: () => this.tagsByPhotoId,
+      getHasAvailablePhotos: () => this.hasAvailablePhotos,
+      loadActivityDetail: (activityId) => this.loadActivityDetail(activityId),
+      runMutation: (fn) => this.runMutation(fn),
+      setErrorMessage: (message) => {
+        this.errorMessage = message;
+      },
+      notifyToast: deps.notifyToast,
+      onFaceReferencesChanged: deps.onFaceReferencesChanged,
+      onReportsMayHaveChanged: deps.onReportsMayHaveChanged,
+    });
+  }
 
   private ensureVaultBound(): void {
     const vaultPath = this.deps.getVaultPath();
@@ -419,32 +394,17 @@ export class ClassroomPhotosStore {
     return this.deps.shell.resolveClassroomPhotoUrl(vaultRoot, relativePath);
   }
 
-  private clearFacePollTimer(): void {
-    if (this.facePollTimer !== null) {
-      clearTimeout(this.facePollTimer);
-      this.facePollTimer = null;
-    }
-  }
-
   resetAllTransientState(): void {
-    this.faceStateSeq += 1;
-    this.clearFacePollTimer();
+    this.faceReview.reset({ bumpSeq: true });
     this.viewingUnassigned = false;
     this.unassignedSelectedIds = [];
     this.activeActivityId = null;
     this.activeActivityDetail = null;
-    this.activityFaceState = null;
-    this.reviewBarExpanded = false;
-    this.reviewIndex = 0;
     this.missingOnlyFilter = false;
     this.activityPhotoFilter = { kind: 'all' };
     this.lightboxPhotoId = null;
     this.lightboxInitialFaceId = null;
-    this.parentPickMode = false;
-    this.parentSelectedPhotoIds = [];
-    this.parentRowOrder = [];
-    this.parentUncoveredOnly = false;
-    this.lastParentExportResult = null;
+    this.parentPicker.reset();
   }
 
   resetForClassSwitch(): void {
@@ -456,7 +416,6 @@ export class ClassroomPhotosStore {
   reset(): void {
     this.overviewSeq += 1;
     this.detailSeq += 1;
-    this.faceStateSeq += 1;
     this.boundVaultPath = null;
     this.semesters = [];
     this.activeSemester = null;
@@ -569,7 +528,7 @@ export class ClassroomPhotosStore {
   async loadActivityDetail(activityId: string): Promise<void> {
     const generation = this.deps.getVaultGeneration();
     const seq = ++this.detailSeq;
-    const faceSeq = ++this.faceStateSeq;
+    const faceSeq = this.faceReview.beginFaceStateFetch();
     const isSame = this.activeActivityDetail?.activity.id === activityId;
     if (!isSame) {
       this.isLoadingDetail = true;
@@ -594,12 +553,7 @@ export class ClassroomPhotosStore {
       }
       // Prune stale ephemeral selections / lightbox / student filters if items were deleted externally
       const photoIds = new Set(detail.photos.map((p) => p.id));
-      if (this.parentSelectedPhotoIds.some((id) => !photoIds.has(id))) {
-        this.parentSelectedPhotoIds = this.parentSelectedPhotoIds.filter((id) => photoIds.has(id));
-      }
-      if (this.parentPickMode && this.parentRowOrder.length === 0) {
-        this.parentRowOrder = this.computeCurrentParentRowOrder();
-      }
+      this.parentPicker.reconcileWithDetailPhotos(photoIds);
       if (this.lightboxPhotoId && !photoIds.has(this.lightboxPhotoId)) {
         this.lightboxPhotoId = null;
       }
@@ -609,8 +563,8 @@ export class ClassroomPhotosStore {
       ) {
         this.activityPhotoFilter = { kind: 'all' };
       }
-      if (faces && faceSeq === this.faceStateSeq) {
-        this.applyActivityFaceState(activityId, faces);
+      if (faces) {
+        this.faceReview.applyFetchedFaceState(activityId, faceSeq, faces);
       }
     } catch (err) {
       if (generation !== this.deps.getVaultGeneration() || seq !== this.detailSeq) {
@@ -643,22 +597,15 @@ export class ClassroomPhotosStore {
   }
 
   async openActivity(activityId: string): Promise<void> {
-    this.clearFacePollTimer();
+    this.faceReview.reset({ bumpSeq: false });
     this.viewingUnassigned = false;
     this.unassignedSelectedIds = [];
     this.activeActivityId = activityId;
-    this.activityFaceState = null;
-    this.reviewBarExpanded = false;
-    this.reviewIndex = 0;
     this.missingOnlyFilter = false;
     this.activityPhotoFilter = { kind: 'all' };
     this.lightboxPhotoId = null;
     this.lightboxInitialFaceId = null;
-    this.parentPickMode = false;
-    this.parentSelectedPhotoIds = [];
-    this.parentRowOrder = [];
-    this.parentUncoveredOnly = false;
-    this.lastParentExportResult = null;
+    this.parentPicker.reset();
     await this.loadActivityDetail(activityId);
     if (this.activeActivityId === activityId) {
       await this.loadActivityFaceState(activityId, { autoStart: true });
@@ -666,23 +613,15 @@ export class ClassroomPhotosStore {
   }
 
   closeActivity(): void {
-    this.clearFacePollTimer();
+    this.faceReview.reset({ bumpSeq: true });
     this.activeActivityId = null;
     this.activeActivityDetail = null;
-    this.activityFaceState = null;
-    this.reviewBarExpanded = false;
-    this.reviewIndex = 0;
     this.missingOnlyFilter = false;
     this.activityPhotoFilter = { kind: 'all' };
     this.lightboxPhotoId = null;
     this.lightboxInitialFaceId = null;
-    this.parentPickMode = false;
-    this.parentSelectedPhotoIds = [];
-    this.parentRowOrder = [];
-    this.parentUncoveredOnly = false;
-    this.lastParentExportResult = null;
+    this.parentPicker.reset();
     this.detailSeq += 1;
-    this.faceStateSeq += 1;
   }
 
   openUnassigned(): void {
@@ -1001,7 +940,7 @@ export class ClassroomPhotosStore {
       const duplicateCount = results.length - movedIds.length;
       const movedSet = new Set(movedIds);
       this.unassignedSelectedIds = this.unassignedSelectedIds.filter((id) => !movedSet.has(id));
-      this.parentSelectedPhotoIds = this.parentSelectedPhotoIds.filter((id) => !movedSet.has(id));
+      this.parentPicker.removeSelectedPhotos(movedSet);
       if (this.lightboxPhotoId && movedSet.has(this.lightboxPhotoId)) {
         this.lightboxPhotoId = null;
       }
@@ -1042,7 +981,7 @@ export class ClassroomPhotosStore {
       });
       const deletedSet = new Set(photoIds);
       this.unassignedSelectedIds = this.unassignedSelectedIds.filter((id) => !deletedSet.has(id));
-      this.parentSelectedPhotoIds = this.parentSelectedPhotoIds.filter((id) => !deletedSet.has(id));
+      this.parentPicker.removeSelectedPhotos(deletedSet);
       if (this.lightboxPhotoId && deletedSet.has(this.lightboxPhotoId)) {
         this.lightboxPhotoId = null;
       }
@@ -1144,307 +1083,61 @@ export class ClassroomPhotosStore {
 
   // ── Ephemeral "Pick for Parents" Single-Album Mode ──
 
-  private computeCurrentParentRowOrder(): string[] {
-    const detail = this.activeActivityDetail;
-    const studentById = this.deps.getStudentById?.() ?? new Map<string, Student>();
-    if (!detail) {
-      return [];
-    }
-    return computeInitialParentRowOrder(
-      detail.roster,
-      this.tagsByPhotoId,
-      detail.photos,
-      studentById,
-      this.parentSelectedPhotoIdSet
-    );
-  }
-
   toggleParentPickMode(): void {
-    if (!this.parentPickMode && !this.hasAvailablePhotos) {
-      return;
-    }
-    this.parentPickMode = !this.parentPickMode;
-    this.lastParentExportResult = null;
-    if (this.parentPickMode) {
-      this.parentUncoveredOnly = false;
-      this.parentRowOrder = this.computeCurrentParentRowOrder();
-    } else {
-      this.parentSelectedPhotoIds = [];
-      this.parentRowOrder = [];
-      this.parentUncoveredOnly = false;
-    }
+    this.parentPicker.toggleParentPickMode();
   }
 
   toggleParentUncoveredOnly(): void {
-    this.parentUncoveredOnly = !this.parentUncoveredOnly;
+    this.parentPicker.toggleParentUncoveredOnly();
   }
 
   setParentUncoveredOnly(value: boolean): void {
-    this.parentUncoveredOnly = value;
+    this.parentPicker.setParentUncoveredOnly(value);
   }
 
   toggleParentPhotoPick(photoId: string): void {
-    const photo = this.activeActivityDetail?.photos.find((p) => p.id === photoId);
-    if (photo && photo.fileState !== 'available') {
-      return;
-    }
-    if (this.parentSelectedPhotoIds.includes(photoId)) {
-      this.parentSelectedPhotoIds = this.parentSelectedPhotoIds.filter((id) => id !== photoId);
-    } else {
-      this.parentSelectedPhotoIds = [...this.parentSelectedPhotoIds, photoId];
-    }
-    this.lastParentExportResult = null;
+    this.parentPicker.toggleParentPhotoPick(photoId);
   }
 
   clearParentPicks(): void {
-    this.parentSelectedPhotoIds = [];
-    this.lastParentExportResult = null;
+    this.parentPicker.clearParentPicks();
   }
 
   async exportParentPicksToFolder(): Promise<CopyPhotosIntoFolderResult | null> {
-    if (this.parentSelectedPhotoIds.length === 0) {
-      return null;
-    }
-    const generation = this.deps.getVaultGeneration();
-    const photoIds = [...this.parentSelectedPhotoIds];
-    const destDir = await this.deps.shell.pickFolder({
-      title: 'Export Selected Photos to Folder',
-    });
-    if (!destDir || generation !== this.deps.getVaultGeneration()) {
-      return null;
-    }
-    return await this.runMutation(async (mutGen) => {
-      const result = await this.deps.vault.mutate({
-        op: 'copyClassroomPhotosIntoFolder',
-        input: {
-          photoIds,
-          destinationDir: destDir,
-        },
-      });
-      if (mutGen !== this.deps.getVaultGeneration()) {
-        return result;
-      }
-      this.lastParentExportResult = result;
-      const missingNote =
-        result.missingFilenames.length > 0
-          ? ` (${result.missingFilenames.length} missing)`
-          : '';
-      this.deps.notifyToast(
-        `Exported ${result.copiedCount} photo${result.copiedCount === 1 ? '' : 's'} to folder${missingNote}.`
-      );
-      return result;
-    });
+    return await this.parentPicker.exportParentPicksToFolder();
   }
 
   async revealLastParentExportInFinder(): Promise<void> {
-    const result = this.lastParentExportResult;
-    if (!result) {
-      return;
-    }
-    const targetPath = result.copiedPaths[0] ?? result.destinationDir;
-    try {
-      await this.deps.shell.revealPathInFinder(targetPath);
-    } catch (err) {
-      this.errorMessage = formatError(err);
-    }
+    await this.parentPicker.revealLastParentExportInFinder();
   }
 
   async copyParentPicksToClipboard(): Promise<boolean> {
-    if (this.parentSelectedPhotoIds.length === 0) {
-      return false;
-    }
-    const res = await this.runMutation(async () => {
-      const outcome = await this.deps.shell.copyClassroomPhotosToClipboard([
-        ...this.parentSelectedPhotoIds,
-      ]);
-      const missingNote =
-        outcome.skippedMissingCount > 0 ? ` (${outcome.skippedMissingCount} missing)` : '';
-      this.deps.notifyToast(
-        `Copied ${outcome.itemCount} photo${outcome.itemCount === 1 ? '' : 's'} to clipboard${missingNote}.`
-      );
-      return true;
-    });
-    return res === true;
+    return await this.parentPicker.copyParentPicksToClipboard();
   }
 
   // ── On-Device CoreML Face Analysis, Chips & Review Queue ──
 
   subscribeToFaceAnalysisUpdates(): () => void {
-    let disposed = false;
-    let unlisten: (() => void) | null = null;
-
-    void this.deps.shell
-      .onFaceAnalysisUpdated((activityId) => {
-        if (disposed || this.activeActivityId !== activityId) {
-          return;
-        }
-        void this.loadActivityFaceState(activityId, { autoStart: false });
-      })
-      .then((fn) => {
-        if (disposed) {
-          fn();
-        } else {
-          unlisten = fn;
-        }
-      })
-      .catch(() => {});
-
-    return () => {
-      disposed = true;
-      unlisten?.();
-      unlisten = null;
-      this.clearFacePollTimer();
-    };
-  }
-
-  private scheduleFacePollIfRunning(activityId: string, state: ActivityFaceState): void {
-    this.clearFacePollTimer();
-    if (
-      this.activeActivityId !== activityId ||
-      state.evaluation.jobProgress.job?.status !== 'running'
-    ) {
-      return;
-    }
-    const generation = this.deps.getVaultGeneration();
-    this.facePollTimer = setTimeout(() => {
-      this.facePollTimer = null;
-      if (
-        generation !== this.deps.getVaultGeneration() ||
-        this.activeActivityId !== activityId
-      ) {
-        return;
-      }
-      void this.loadActivityFaceState(activityId, { autoStart: false });
-    }, 120);
-  }
-
-  private applyActivityFaceState(activityId: string, state: ActivityFaceState): void {
-    if (!structuralEqual(this.activityFaceState, state)) {
-      this.activityFaceState = state;
-    }
-    const len = state.evaluation.reviewQueue.length;
-    if (len === 0) {
-      this.reviewIndex = 0;
-      this.reviewBarExpanded = false;
-    } else if (this.reviewIndex >= len) {
-      this.reviewIndex = len - 1;
-    }
-    this.scheduleFacePollIfRunning(activityId, state);
+    return this.faceReview.subscribeToFaceAnalysisUpdates();
   }
 
   async loadActivityFaceState(
     activityId: string,
     options: { autoStart?: boolean } = {}
   ): Promise<ActivityFaceState | null> {
-    const generation = this.deps.getVaultGeneration();
-    const seq = ++this.faceStateSeq;
-    try {
-      const state = await this.deps.vault.query({
-        op: 'getActivityFaceState',
-        activityId,
-      });
-      if (
-        generation !== this.deps.getVaultGeneration() ||
-        seq !== this.faceStateSeq ||
-        this.activeActivityId !== activityId
-      ) {
-        return null;
-      }
-      this.applyActivityFaceState(activityId, state);
-
-      const status = state.evaluation.jobProgress.job?.status;
-      if (
-        options.autoStart &&
-        this.hasAvailablePhotos &&
-        state.eligibleForAnalysis &&
-        state.evaluation.jobProgress.pendingPhotos > 0 &&
-        status !== 'paused' &&
-        status !== 'running'
-      ) {
-        return await this.startOrResumeFaceAnalysis(activityId);
-      }
-      return state;
-    } catch {
-      return null;
-    }
+    return await this.faceReview.loadActivityFaceState(activityId, options);
   }
 
   async startOrResumeFaceAnalysis(activityId: string): Promise<ActivityFaceState | null> {
-    const generation = this.deps.getVaultGeneration();
-    const seq = ++this.faceStateSeq;
-    try {
-      const state = await this.deps.vault.mutate({
-        op: 'startActivityFaceAnalysis',
-        activityId,
-      });
-      if (
-        generation !== this.deps.getVaultGeneration() ||
-        seq !== this.faceStateSeq ||
-        this.activeActivityId !== activityId
-      ) {
-        return null;
-      }
-      this.applyActivityFaceState(activityId, state);
-      return state;
-    } catch (err) {
-      if (generation === this.deps.getVaultGeneration() && seq === this.faceStateSeq) {
-        this.errorMessage = formatError(err);
-      }
-      return null;
-    }
+    return await this.faceReview.startOrResumeFaceAnalysis(activityId);
   }
 
   async pauseFaceAnalysis(activityId: string): Promise<ActivityFaceState | null> {
-    const generation = this.deps.getVaultGeneration();
-    const seq = ++this.faceStateSeq;
-    this.clearFacePollTimer();
-    try {
-      const state = await this.deps.vault.mutate({
-        op: 'pauseActivityFaceAnalysis',
-        activityId,
-      });
-      if (
-        generation !== this.deps.getVaultGeneration() ||
-        seq !== this.faceStateSeq ||
-        this.activeActivityId !== activityId
-      ) {
-        return null;
-      }
-      this.applyActivityFaceState(activityId, state);
-      return state;
-    } catch (err) {
-      if (generation === this.deps.getVaultGeneration() && seq === this.faceStateSeq) {
-        this.errorMessage = formatError(err);
-      }
-      return null;
-    }
+    return await this.faceReview.pauseFaceAnalysis(activityId);
   }
 
   async acceptFaceChip(suggestion: ActivityFaceSuggestion): Promise<boolean> {
-    const res = await this.runMutation(async (generation) => {
-      const accepted = await this.deps.vault.mutate({
-        op: 'acceptFaceMatch',
-        input: {
-          photoId: suggestion.photoId,
-          studentId: suggestion.studentId,
-          faceBox: suggestion.faceBox,
-          source: 'face chip',
-          rejectedCandidateStudentIds: [],
-        },
-      });
-      if (generation !== this.deps.getVaultGeneration()) {
-        return false;
-      }
-      await this.deps.onReportsMayHaveChanged?.();
-      if (generation === this.deps.getVaultGeneration() && this.activeActivityId) {
-        await this.loadActivityDetail(this.activeActivityId);
-      }
-      if (generation === this.deps.getVaultGeneration() && accepted.addedReference) {
-        this.deps.onFaceReferencesChanged?.();
-      }
-      return true;
-    });
-    return res === true;
+    return await this.faceReview.acceptFaceChip(suggestion);
   }
 
   async rejectFaceSuggestion(
@@ -1452,200 +1145,36 @@ export class ClassroomPhotosStore {
     studentId: string,
     faceBox: NormalizedFaceBox
   ): Promise<boolean> {
-    const res = await this.runMutation(async (generation) => {
-      await this.deps.vault.mutate({
-        op: 'rejectFaceSuggestion',
-        input: {
-          photoId,
-          studentId,
-          faceBox,
-        },
-      });
-      if (generation === this.deps.getVaultGeneration() && this.activeActivityId) {
-        await this.loadActivityFaceState(this.activeActivityId, { autoStart: false });
-      }
-      return true;
-    });
-    return res === true;
+    return await this.faceReview.rejectFaceSuggestion(photoId, studentId, faceBox);
   }
 
   async acceptReviewCandidate(
     item: ActivityReviewQueueItem,
     studentId: string
   ): Promise<boolean> {
-    const res = await this.runMutation(async (generation) => {
-      const accepted = await this.deps.vault.mutate({
-        op: 'acceptFaceMatch',
-        input: {
-          photoId: item.photoId,
-          studentId,
-          faceBox: item.faceBox,
-          source: 'review queue',
-          rejectedCandidateStudentIds: [],
-        },
-      });
-      if (generation !== this.deps.getVaultGeneration()) {
-        return false;
-      }
-      await this.deps.onReportsMayHaveChanged?.();
-      if (generation === this.deps.getVaultGeneration() && this.activeActivityId) {
-        await this.loadActivityDetail(this.activeActivityId);
-      }
-      if (generation === this.deps.getVaultGeneration() && accepted.addedReference) {
-        this.deps.onFaceReferencesChanged?.();
-      }
-      return true;
-    });
-    return res === true;
+    return await this.faceReview.acceptReviewCandidate(item, studentId);
   }
 
   async acceptNotListedReview(
     item: ActivityReviewQueueItem,
     studentId: string
   ): Promise<boolean> {
-    const rejectedIds = item.candidates
-      .map((c) => c.studentId)
-      .filter((id) => id !== studentId);
-    const res = await this.runMutation(async (generation) => {
-      const accepted = await this.deps.vault.mutate({
-        op: 'acceptFaceMatch',
-        input: {
-          photoId: item.photoId,
-          studentId,
-          faceBox: item.faceBox,
-          source: 'review queue',
-          rejectedCandidateStudentIds: rejectedIds,
-        },
-      });
-      if (generation !== this.deps.getVaultGeneration()) {
-        return false;
-      }
-      await this.deps.onReportsMayHaveChanged?.();
-      if (generation === this.deps.getVaultGeneration() && this.activeActivityId) {
-        await this.loadActivityDetail(this.activeActivityId);
-      }
-      if (generation === this.deps.getVaultGeneration() && accepted.addedReference) {
-        this.deps.onFaceReferencesChanged?.();
-      }
-      return true;
-    });
-    return res === true;
+    return await this.faceReview.acceptNotListedReview(item, studentId);
   }
 
   async dismissReviewFace(item: ActivityReviewQueueItem): Promise<boolean> {
-    const res = await this.runMutation(async () => {
-      await this.deps.vault.mutate({
-        op: 'dismissFaceBox',
-        input: {
-          photoId: item.photoId,
-          faceBox: item.faceBox,
-        },
-      });
-      if (this.activeActivityId) {
-        await this.loadActivityFaceState(this.activeActivityId, { autoStart: false });
-      }
-      return true;
-    });
-    return res === true;
+    return await this.faceReview.dismissReviewFace(item);
   }
 
   async acceptAllPhotoFaceSuggestions(photoId: string): Promise<number> {
-    const photo = this.activeActivityDetail?.photos.find((p) => p.id === photoId) ?? null;
-    if (!photo || !isAvailablePhotoState(photo.fileState)) {
-      return 0;
-    }
-
-    const existingTaggedIds = new Set(
-      (this.tagsByPhotoId.get(photoId) ?? []).map((tag) => tag.studentId)
-    );
-    const suggestions = this.suggestionsByPhotoId.get(photoId) ?? [];
-    const reviews = this.reviewByPhotoId.get(photoId) ?? [];
-    const plan = planBatchAcceptPhotoFaces(suggestions, reviews, existingTaggedIds);
-    const totalPlanned = plan.suggestionsToAccept.length + plan.reviewsToAccept.length;
-    if (totalPlanned === 0) {
-      return 0;
-    }
-
-    const acceptedCount = await this.runMutation(async (generation) => {
-      let count = 0;
-      let anyAddedReference = false;
-
-      for (const suggestion of plan.suggestionsToAccept) {
-        if (generation !== this.deps.getVaultGeneration()) {
-          return count;
-        }
-        const accepted = await this.deps.vault.mutate({
-          op: 'acceptFaceMatch',
-          input: {
-            photoId: suggestion.photoId,
-            studentId: suggestion.studentId,
-            faceBox: suggestion.faceBox,
-            source: 'face chip',
-            rejectedCandidateStudentIds: [],
-          },
-        });
-        count += 1;
-        if (accepted.addedReference) {
-          anyAddedReference = true;
-        }
-      }
-
-      for (const { review, studentId } of plan.reviewsToAccept) {
-        if (generation !== this.deps.getVaultGeneration()) {
-          return count;
-        }
-        const accepted = await this.deps.vault.mutate({
-          op: 'acceptFaceMatch',
-          input: {
-            photoId: review.photoId,
-            studentId,
-            faceBox: review.faceBox,
-            source: 'review queue',
-            rejectedCandidateStudentIds: [],
-          },
-        });
-        count += 1;
-        if (accepted.addedReference) {
-          anyAddedReference = true;
-        }
-      }
-
-      if (generation !== this.deps.getVaultGeneration()) {
-        return count;
-      }
-
-      await this.deps.onReportsMayHaveChanged?.();
-      if (generation === this.deps.getVaultGeneration() && this.activeActivityId) {
-        await this.loadActivityDetail(this.activeActivityId);
-      }
-      if (generation === this.deps.getVaultGeneration() && anyAddedReference) {
-        this.deps.onFaceReferencesChanged?.();
-      }
-      if (generation === this.deps.getVaultGeneration() && count > 0) {
-        const suffix =
-          plan.skippedConflicts > 0
-            ? ` (${plan.skippedConflicts} duplicate skipped)`
-            : '';
-        this.deps.notifyToast(
-          `Accepted ${count} face ${count === 1 ? 'tag' : 'tags'}${suffix}`
-        );
-      }
-      return count;
-    });
-
-    return acceptedCount ?? 0;
+    return await this.faceReview.acceptAllPhotoFaceSuggestions(photoId);
   }
 
   toggleReviewBar(): void {
-    this.reviewBarExpanded = !this.reviewBarExpanded;
+    this.faceReview.toggleReviewBar();
   }
 
   setReviewIndex(index: number): void {
-    const len = this.reviewQueue.length;
-    if (len === 0) {
-      this.reviewIndex = 0;
-      return;
-    }
-    this.reviewIndex = ((index % len) + len) % len;
+    this.faceReview.setReviewIndex(index);
   }
 }

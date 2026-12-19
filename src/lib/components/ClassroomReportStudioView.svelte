@@ -19,6 +19,7 @@
   import { useClassroomStore } from '$lib/context/appContext';
   import type { CollationGroupType, MonthlyReportStatus } from '$lib/types';
   import { getClassroomColorOption } from '$lib/types/classroomCatalog';
+  import { autoResizeTextarea } from '$lib/utils/autoResizeTextarea';
   import { formatShortWindowRange } from '$lib/utils/dailyLogFormat';
   import {
     markdownToPlainText,
@@ -1055,8 +1056,9 @@
                     rows={count ? 7 : 2}
                     placeholder={row.general ? 'Optional introduction or text outside the sections…' : `Write ${activeStudent.shortName}’s ${row.name} narrative…`}
                     value={body}
+                    use:autoResizeTextarea={{ value: body, resetKey: `${activeReport.id}:${row.key}` }}
                     oninput={e => row.general ? handleUnsectionedInput(e.currentTarget.value) : handleSectionBodyInput(row.key, e.currentTarget.value)}
-                    class="writing block w-full resize-y rounded-xl border border-slate-200 bg-slate-50/50 px-3 py-2 text-sm leading-relaxed text-slate-900 placeholder:text-slate-600 focus:border-emerald-700 focus:bg-white"
+                    class="writing block w-full resize-y overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/50 px-3 py-2 text-sm leading-relaxed text-slate-900 placeholder:text-slate-600 focus:border-emerald-700 focus:bg-white"
                   ></textarea>
                 </div>
               </div>
@@ -1085,8 +1087,9 @@
               rows={20}
               placeholder="### Overview&#10;&#10;Write the monthly report narrative in Markdown…"
               value={localFullMarkdown}
+              use:autoResizeTextarea={{ value: localFullMarkdown, resetKey: activeReport.id }}
               oninput={(event) => handleFullMarkdownInput(event.currentTarget.value)}
-              class="min-h-[420px] w-full resize-y rounded-xl border border-slate-200 bg-slate-50/40 px-4 py-3.5 font-mono text-sm leading-relaxed text-slate-900 placeholder:text-slate-600 focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/15"
+              class="min-h-[420px] w-full resize-y overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/40 px-4 py-3.5 font-mono text-sm leading-relaxed text-slate-900 placeholder:text-slate-600 focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/15"
             ></textarea>
           </div>
         </div>
@@ -1146,6 +1149,6 @@
     box-shadow: 0 4px 18px #0f172a24, 0 1px 3px #0f172a14;
   }
   .popup .control { width: 100%; white-space: nowrap; }
-  .writing { field-sizing: content; min-height: 4.25rem; max-height: 48vh; caret-color: var(--color-emerald-800); }
+  .writing { min-height: 4.25rem; caret-color: var(--color-emerald-800); }
   .writing[rows='7'] { min-height: 10rem; }
 </style>

@@ -5,6 +5,7 @@
 - **Issues & specs**: Tracked under `.scratch/<feature-slug>/`. See [issue-tracker.md](docs/agents/issue-tracker.md) and [triage-labels.md](docs/agents/triage-labels.md) (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`).
 - **Domain vocabulary & ADRs**: Read `GLOSSARY.md` and relevant `docs/adr/` files before exploring. See [domain.md](docs/agents/domain.md).
 - **Persisted Vault schema**: When adding or changing a Vault table, column, or relationship, follow [adding-persisted-entities.md](docs/agents/adding-persisted-entities.md) and run its sync checks.
+- **iOS UI changes (`ios/`)**: Any iOS UI update must run the `CubbyAppUITests` XCTest suite on an iOS Simulator. See [ios-ui-verification.md](docs/agents/ios-ui-verification.md).
 - **Rust / FFI changes (`crates/`, `src-tauri/`)**: Give the user a heads-up before editing Rust or FFI code (builds and tests are slow), and proceed without waiting for permission. During `/grill-me`, call out explicitly if the feature will touch Rust or FFI.
 
 ## Verification Commands

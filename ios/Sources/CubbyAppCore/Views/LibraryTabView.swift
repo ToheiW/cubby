@@ -12,7 +12,6 @@ public struct LibraryTabView: View {
     public let environment: CubbyAppEnvironment
 
     @State private var expandedGroupIDs: Set<String> = []
-    @State private var isInboxSheetPresented = false
 
     public init(store: LibraryStore, environment: CubbyAppEnvironment) {
         self.store = store
@@ -44,7 +43,12 @@ public struct LibraryTabView: View {
         .refreshable {
             await store.refresh()
         }
-        .sheet(isPresented: $isInboxSheetPresented) {
+        .sheet(
+            isPresented: Binding(
+                get: { environment.isInboxSheetPresented },
+                set: { environment.isInboxSheetPresented = $0 }
+            )
+        ) {
             InboxTriageSheetView(store: store, environment: environment)
                 .audioMiniPlayer(environment.audioPlayerStore)
         }
@@ -60,7 +64,7 @@ public struct LibraryTabView: View {
     private var pinnedInboxSection: some View {
         Section {
             Button {
-                isInboxSheetPresented = true
+                environment.isInboxSheetPresented = true
             } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "tray.and.arrow.down.fill")
@@ -757,6 +761,7 @@ public struct InboxTriageSheetView: View {
     public let environment: CubbyAppEnvironment
 
     @State private var triagingItem: MobileInboxItem?
+    @State private var nestedPrintTarget: MobilePrintBatchTarget?
     @State private var titleDraft = ""
     @State private var tagsDraft = ""
     @State private var selectedThemeIds: Set<String> = []
@@ -841,7 +846,25 @@ public struct InboxTriageSheetView: View {
                                     }
                                 }
 
-                                HStack(spacing: 10) {
+                                HStack(spacing: 8) {
+                                    if let printKind = printableKind(for: item.kind) {
+                                        Button {
+                                            nestedPrintTarget = .inboxFile(
+                                                relativePath: item.relativePath,
+                                                filePath: item.localFilePath,
+                                                title: item.titleSuggestion,
+                                                kind: printKind
+                                            )
+                                        } label: {
+                                            Label("Print", systemImage: "printer")
+                                                .font(.subheadline.weight(.semibold))
+                                                .frame(maxWidth: .infinity, minHeight: 44)
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .tint(CubbyTheme.emerald)
+                                        .accessibilityLabel("Print \(item.titleSuggestion)")
+                                    }
+
                                     Button {
                                         titleDraft = item.titleSuggestion
                                         tagsDraft = ""
@@ -853,7 +876,7 @@ public struct InboxTriageSheetView: View {
                                             .font(.subheadline.weight(.semibold))
                                             .frame(maxWidth: .infinity, minHeight: 44)
                                     }
-                                    .buttonStyle(.borderedProminent)
+                                    .buttonStyle(.bordered)
                                     .tint(CubbyTheme.emerald)
 
                                     Button(role: .destructive) {
@@ -897,8 +920,28 @@ public struct InboxTriageSheetView: View {
                 triageEditorSheet(for: wrapper.item)
                     .audioMiniPlayer(environment.audioPlayerStore)
             }
+            .sheet(item: $nestedPrintTarget) { target in
+                PrintBatchSheetHost(target: target, environment: environment)
+                    .id(target.id)
+            }
+            .task {
+                if store.inboxView == nil {
+                    await store.load()
+                }
+            }
         }
         .tint(CubbyTheme.emerald)
+    }
+
+    private func printableKind(for kind: MobileAssetKind) -> MobilePrintAssetKind? {
+        switch kind {
+        case .pdf:
+            return .pdf
+        case .image:
+            return .image
+        default:
+            return nil
+        }
     }
 
     private func triageEditorSheet(for item: MobileInboxItem) -> some View {

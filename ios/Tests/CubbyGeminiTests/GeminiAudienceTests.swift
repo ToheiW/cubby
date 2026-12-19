@@ -4,6 +4,15 @@ import Foundation
 import Testing
 
 struct GeminiAudienceTests {
+    @Test func shortCodesMatchExpectedLabels() {
+        #expect(GeminiAudience.auto.shortCode == "A")
+        #expect(GeminiAudience.preNursery.shortCode == "PN")
+        #expect(GeminiAudience.nursery.shortCode == "N")
+        #expect(GeminiAudience.lower.shortCode == "L")
+        #expect(GeminiAudience.upper.shortCode == "U")
+        #expect(GeminiAudience.adults.shortCode == "P")
+    }
+
     @Test func existingPreferencesAndAutoIncludeAllAgeBands() throws {
         let legacy = Data(#"{"lastSelected":"old","byThread":{"thread":"old"},"nicknames":{}}"#.utf8)
         let preferences = try JSONDecoder().decode(GeminiModelPreferences.self, from: legacy)

@@ -1,6 +1,9 @@
+mod common;
 #[cfg(feature = "printing")]
 mod cups;
 pub mod mobile;
+#[cfg(feature = "printing")]
+mod plan_tokens;
 
 use serde::Deserialize;
 use serde_json::{json, Value};

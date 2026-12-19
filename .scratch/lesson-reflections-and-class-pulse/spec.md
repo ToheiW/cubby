@@ -1,6 +1,6 @@
 # Lesson Reflections & Class Pulse Planning Context
 
-**Status:** Design settled (`/grill-with-docs`)
+**Status:** `resolved`
 **ADR:** [ADR-0021](../../docs/adr/0021-lesson-reflections-and-class-pulse-planning-context.md)
 **Glossary Terms Added:** **Lesson Reflection**, **Class Pulse** (in [GLOSSARY.md](../../GLOSSARY.md))
 **Platforms Touched:** Rust (`crates/cubby-core` SQLite migration `0012`, HLC peer sync, `McpServer`, `VaultSession`), FFI (`crates/cubby-ffi` + `CubbyCore.xcframework`), Desktop (`src/` Svelte 5), iPhone (`ios/` SwiftUI + `CubbyGemini`)

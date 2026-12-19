@@ -2,35 +2,37 @@
   import { onMount, tick } from 'svelte';
   import {
     AlertCircle,
-    AlertTriangle,
     Check,
-    CheckCheck,
     CheckCircle2,
     ClipboardCheck,
-    ExternalLink,
-    File,
-    FileText,
-    Image,
-    Loader2,
     Package,
-    PackageCheck,
-    Plus,
     Printer,
-    RotateCcw,
-    SlidersHorizontal,
     X,
   } from 'lucide-svelte';
   import type {
     PrepChecklistAssetItem,
-    PrepChecklistDaySummary,
-    PrepStepState,
     TimetableWeekPrepChecklist,
   } from '$lib/types';
-  import { formatAssetBadgeLabel, getOfficeFormatMeta } from '$lib/utils/assetDisplay';
-  import { formatDayPrepPill, formatRemainingPrepCounts } from '$lib/utils/prepDisplay';
+  import { formatDayPrepPill } from '$lib/utils/prepDisplay';
   import { formatDayHeaderDate, formatWeekDateRange } from '$lib/utils/timetableDate';
-  import { formatStepLabel, isStepDone, type TimetablePrep } from '$lib/utils/timetablePrep.svelte';
-  import OfficeFormatIcon from './OfficeFormatIcon.svelte';
+  import type { TimetablePrep } from '$lib/utils/timetablePrep.svelte';
+  import PrepAssetRow from './PrepAssetRow.svelte';
+  import {
+    buildActiveDaysByAssetId,
+    buildScopedAssets,
+    buildVisibleDaySections,
+    buildVisibleStepGroups,
+    buildVisibleStepLessItems,
+    countVisibleRecentlyDone,
+    filterChecklistItems,
+    formatDayScopeLabel,
+    formatUnscheduledPill,
+    formatUnscheduledScopeLabel,
+    formatWeekSummaryLabel,
+    getAlsoDayLabels as getAlsoDayLabelsFromMap,
+    getEffectiveScope,
+    getVisibleDays,
+  } from './prepDrawerProjection';
 
   interface Props {
     checklist: TimetableWeekPrepChecklist;
@@ -74,12 +76,6 @@
 
   const FOCUS_RING =
     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50';
-
-  const BUILTIN_STEP_ORDER: Record<string, number> = {
-    print: 0,
-    laminate: 1,
-    cut: 2,
-  };
 
   let drawerEl = $state<HTMLElement | null>(null);
   let groupBy = $state<'day' | 'step'>('day');
@@ -131,15 +127,9 @@
 
   const activeDays = $derived(checklist.days.filter((day) => !day.isDayOff));
 
-  const effectiveScope = $derived.by((): 'all' | 'unscheduled' | number => {
-    if (scope === 'unscheduled') {
-      return checklist.unscheduledAssetIds.length > 0 ? 'unscheduled' : 'all';
-    }
-    if (typeof scope === 'number') {
-      return activeDays.some((day) => day.weekday === scope) ? scope : 'all';
-    }
-    return 'all';
-  });
+  const effectiveScope = $derived(
+    getEffectiveScope(scope, activeDays, checklist.unscheduledAssetIds.length)
+  );
 
   const selectedDaySummary = $derived(
     typeof effectiveScope === 'number'
@@ -147,234 +137,81 @@
       : null
   );
 
-  const visibleDays = $derived.by((): PrepChecklistDaySummary[] => {
-    if (effectiveScope === 'unscheduled') {
-      return [];
-    }
-    if (typeof effectiveScope === 'number') {
-      return activeDays.filter((day) => day.weekday === effectiveScope);
-    }
-    return activeDays.filter((day) => day.assetIds.length > 0);
-  });
+  const visibleDays = $derived(getVisibleDays(effectiveScope, activeDays));
 
   const showUnscheduledSection = $derived(
     (effectiveScope === 'all' || effectiveScope === 'unscheduled') &&
       checklist.unscheduledAssetIds.length > 0
   );
 
-  function filterItems(assetIds: string[]): PrepChecklistAssetItem[] {
-    const result: PrepChecklistAssetItem[] = [];
-    for (const id of assetIds) {
-      const item = assetsById.get(id);
-      if (!item) {
-        continue;
-      }
-      if (
-        statusFilter === 'all' ||
-        !item.isReady ||
-        focusedAssetId === item.assetId ||
-        prep.isItemInGraceState(item)
-      ) {
-        result.push(item);
-      }
-    }
-    return result;
-  }
-
-  const activeDaysByAssetId = $derived.by(() => {
-    const map = new Map<string, PrepChecklistDaySummary[]>();
-    for (const day of activeDays) {
-      for (const id of day.assetIds) {
-        let list = map.get(id);
-        if (!list) {
-          list = [];
-          map.set(id, list);
-        }
-        list.push(day);
-      }
-    }
-    return map;
-  });
+  const activeDaysByAssetId = $derived(buildActiveDaysByAssetId(activeDays));
 
   function getAlsoDayLabels(assetId: string, currentWeekday: number): string[] {
-    const days = activeDaysByAssetId.get(assetId);
-    if (!days || days.length <= 1) {
-      return [];
-    }
-    return days
-      .filter((day) => day.weekday !== currentWeekday)
-      .map((day) => day.dayName.slice(0, 3));
+    return getAlsoDayLabelsFromMap(activeDaysByAssetId, assetId, currentWeekday);
   }
 
-  interface VisibleDaySection {
-    day: PrepChecklistDaySummary;
-    items: PrepChecklistAssetItem[];
-    onlyRepeatedFromEarlierDays: boolean;
-    allDayAssetsRepeated: boolean;
-  }
-
-  const visibleDaySections = $derived.by((): VisibleDaySection[] => {
-    if (typeof effectiveScope === 'number') {
-      return visibleDays.map((day) => ({
-        day,
-        items: filterItems(day.assetIds),
-        onlyRepeatedFromEarlierDays: false,
-        allDayAssetsRepeated: false,
-      }));
-    }
-
-    const seenAssetIds = new Set<string>();
-    const sections: VisibleDaySection[] = [];
-    for (const day of visibleDays) {
-      const filteredForDay = filterItems(day.assetIds);
-      const dedupedItems: PrepChecklistAssetItem[] = [];
-      let repeatedCount = 0;
-      for (const item of filteredForDay) {
-        if (seenAssetIds.has(item.assetId)) {
-          repeatedCount += 1;
-        } else {
-          seenAssetIds.add(item.assetId);
-          dedupedItems.push(item);
-        }
-      }
-      const onlyRepeatedFromEarlierDays = dedupedItems.length === 0 && repeatedCount > 0;
-      if (dedupedItems.length > 0 || onlyRepeatedFromEarlierDays) {
-        sections.push({
-          day,
-          items: dedupedItems,
-          onlyRepeatedFromEarlierDays,
-          allDayAssetsRepeated: repeatedCount >= day.assetIds.length,
-        });
-      }
-    }
-    return sections;
-  });
-
-  const visibleUnscheduledItems = $derived(
-    showUnscheduledSection ? filterItems(checklist.unscheduledAssetIds) : []
+  const visibleDaySections = $derived(
+    buildVisibleDaySections({
+      effectiveScope,
+      visibleDays,
+      assetsById,
+      statusFilter,
+      focusedAssetId,
+      isItemInGraceState: (item) => prep.isItemInGraceState(item),
+    })
   );
 
-  const scopedAssets = $derived.by((): PrepChecklistAssetItem[] => {
-    const seen = new Set<string>();
-    const result: PrepChecklistAssetItem[] = [];
-    const collect = (id: string) => {
-      if (seen.has(id)) {
-        return;
-      }
-      seen.add(id);
-      const item = assetsById.get(id);
-      if (item) {
-        result.push(item);
-      }
-    };
-    for (const day of visibleDays) {
-      for (const id of day.assetIds) {
-        collect(id);
-      }
-    }
-    if (showUnscheduledSection) {
-      for (const id of checklist.unscheduledAssetIds) {
-        collect(id);
-      }
-    }
-    return result;
-  });
+  const visibleUnscheduledItems = $derived(
+    showUnscheduledSection
+      ? filterChecklistItems(
+          checklist.unscheduledAssetIds,
+          assetsById,
+          statusFilter,
+          focusedAssetId,
+          (item) => prep.isItemInGraceState(item)
+        )
+      : []
+  );
 
-  interface StepGroupSection {
-    key: string;
-    label: string;
-    totalCount: number;
-    remainingCount: number;
-    items: Array<{ item: PrepChecklistAssetItem; step: PrepStepState }>;
-  }
-
-  const visibleStepGroups = $derived.by((): StepGroupSection[] => {
-    const groupsByKey = new Map<string, StepGroupSection>();
-    for (const item of scopedAssets) {
-      for (const step of item.steps) {
-        const key = step.step.toLocaleLowerCase();
-        let group = groupsByKey.get(key);
-        if (!group) {
-          group = {
-            key,
-            label: formatStepLabel(step.step),
-            totalCount: 0,
-            remainingCount: 0,
-            items: [],
-          };
-          groupsByKey.set(key, group);
-        }
-        group.totalCount += 1;
-        const done = isStepDone(item, step);
-        if (!done) {
-          group.remainingCount += 1;
-        }
-        if (
-          statusFilter === 'all' ||
-          !done ||
-          focusedAssetId === item.assetId ||
-          prep.isStepInGraceState(item, step)
-        ) {
-          group.items.push({ item, step });
-        }
-      }
-    }
-    return Array.from(groupsByKey.values())
-      .filter((group) => group.items.length > 0)
-      .sort((a, b) => {
-        const rankA = BUILTIN_STEP_ORDER[a.key] ?? 3;
-        const rankB = BUILTIN_STEP_ORDER[b.key] ?? 3;
-        if (rankA !== rankB) {
-          return rankA - rankB;
-        }
-        return a.label.localeCompare(b.label, undefined, { sensitivity: 'base' });
-      });
-  });
-
-  const visibleStepLessItems = $derived.by((): PrepChecklistAssetItem[] =>
-    scopedAssets.filter(
-      (item) =>
-        item.steps.length === 0 &&
-        (statusFilter === 'all' ||
-          focusedAssetId === item.assetId ||
-          prep.isItemInGraceState(item))
+  const scopedAssets = $derived(
+    buildScopedAssets(
+      visibleDays,
+      showUnscheduledSection,
+      checklist.unscheduledAssetIds,
+      assetsById
     )
   );
 
-  const visibleRecentlyDoneCount = $derived.by(() => {
-    if (statusFilter !== 'remaining') {
-      return 0;
-    }
-    const seen = new Set<string>();
-    if (groupBy === 'step') {
-      for (const group of visibleStepGroups) {
-        for (const entry of group.items) {
-          if (prep.isStepInGraceState(entry.item, entry.step)) {
-            seen.add(entry.item.assetId);
-          }
-        }
-      }
-      for (const item of visibleStepLessItems) {
-        if (prep.isItemInGraceState(item)) {
-          seen.add(item.assetId);
-        }
-      }
-      return seen.size;
-    }
-    for (const section of visibleDaySections) {
-      for (const item of section.items) {
-        if (prep.isItemInGraceState(item)) {
-          seen.add(item.assetId);
-        }
-      }
-    }
-    for (const item of visibleUnscheduledItems) {
-      if (prep.isItemInGraceState(item)) {
-        seen.add(item.assetId);
-      }
-    }
-    return seen.size;
-  });
+  const visibleStepGroups = $derived(
+    buildVisibleStepGroups({
+      scopedAssets,
+      statusFilter,
+      focusedAssetId,
+      isStepInGraceState: (item, step) => prep.isStepInGraceState(item, step),
+    })
+  );
+
+  const visibleStepLessItems = $derived(
+    buildVisibleStepLessItems({
+      scopedAssets,
+      statusFilter,
+      focusedAssetId,
+      isItemInGraceState: (item) => prep.isItemInGraceState(item),
+    })
+  );
+
+  const visibleRecentlyDoneCount = $derived(
+    countVisibleRecentlyDone({
+      statusFilter,
+      groupBy,
+      visibleStepGroups,
+      visibleStepLessItems,
+      visibleDaySections,
+      visibleUnscheduledItems,
+      isItemInGraceState: (item) => prep.isItemInGraceState(item),
+      isStepInGraceState: (item, step) => prep.isStepInGraceState(item, step),
+    })
+  );
 
   const hasAnyVisibleRows = $derived(
     groupBy === 'step'
@@ -421,93 +258,23 @@
     checklist.totalAssets > 0 && clampedReadyAssets >= checklist.totalAssets
   );
 
-  const weekSummaryLabel = $derived.by(() => {
-    if (checklist.totalAssets === 0) {
-      return 'No printable Assets';
-    }
-    if (checklist.isWeekReady) {
-      return 'Ready';
-    }
-    return (
-      formatRemainingPrepCounts(
-        checklist.remainingPrintCount,
-        checklist.remainingOtherPrepCount
-      ) || `${checklist.remainingTotalCount} to prep`
-    );
-  });
+  const weekSummaryLabel = $derived(formatWeekSummaryLabel(checklist));
 
-  const unscheduledPill = $derived.by(() => {
-    if (checklist.totalUnscheduledAssets === 0) {
-      return null;
-    }
-    if (checklist.remainingUnscheduledTotalCount === 0) {
-      return { label: 'Ready', isReady: true };
-    }
-    const label =
-      formatRemainingPrepCounts(
-        checklist.remainingUnscheduledPrintCount,
-        checklist.remainingUnscheduledOtherPrepCount
-      ) || `${checklist.remainingUnscheduledTotalCount} to prep`;
-    return { label, isReady: false };
-  });
+  const unscheduledPill = $derived(formatUnscheduledPill(checklist));
 
-  function formatDayScopeLabel(day: PrepChecklistDaySummary): string {
-    if (day.totalAssets === 0) {
-      return `${day.dayName} — No printable Assets`;
-    }
-    if (day.remainingTotalCount === 0) {
-      return `${day.dayName} — Ready`;
-    }
-    const unit = day.remainingTotalCount === 1 ? 'Prep Step' : 'Prep Steps';
-    return `${day.dayName} — ${day.remainingTotalCount} ${unit} remaining`;
-  }
+  const unscheduledScopeLabel = $derived(
+    formatUnscheduledScopeLabel(checklist.remainingUnscheduledTotalCount)
+  );
 
-  const unscheduledScopeLabel = $derived.by(() => {
-    if (checklist.remainingUnscheduledTotalCount === 0) {
-      return 'Unscheduled Tray — Ready';
+  function handleToggleCustomize(rowKey: string, isCurrentlyCustomizing: boolean) {
+    if (isCurrentlyCustomizing) {
+      customizingRowKey = null;
+    } else {
+      customizingRowKey = rowKey;
+      addingStepRowKey = null;
+      weekStepDraft = '';
+      weekStepError = null;
     }
-    const unit = checklist.remainingUnscheduledTotalCount === 1 ? 'Prep Step' : 'Prep Steps';
-    return `Unscheduled Tray — ${checklist.remainingUnscheduledTotalCount} ${unit} remaining`;
-  });
-
-  function formatItemContextHint(
-    item: PrepChecklistAssetItem,
-    options?: { includeSingleDay?: boolean; suppressDays?: boolean }
-  ): string | null {
-    const sources = Array.from(
-      new Set(
-        item.placements
-          .filter((ref) => ref.sourceKind !== 'asset')
-          .map((ref) => ref.sourceTitle)
-      )
-    );
-    const dayLabels = Array.from(
-      new Set(
-        item.placements
-          .map((ref) => ref.dayName?.slice(0, 3) ?? null)
-          .filter((label): label is string => Boolean(label))
-      )
-    );
-    const hasUnscheduled = item.placements.some((ref) => ref.weekday == null);
-    const parts: string[] = [];
-    if (!options?.suppressDays) {
-      if (options?.includeSingleDay) {
-        if (dayLabels.length > 0) {
-          const suffix = hasUnscheduled ? ', Unscheduled' : '';
-          parts.push(`Used ${dayLabels.join(', ')}${suffix}`);
-        } else if (hasUnscheduled) {
-          parts.push('Unscheduled Tray');
-        }
-      } else if (dayLabels.length > 1) {
-        parts.push(`Used ${dayLabels.join(', ')}`);
-      }
-    }
-    if (sources.length > 0) {
-      const shown = sources.slice(0, 2).join(', ');
-      const extra = sources.length > 2 ? ` +${sources.length - 2}` : '';
-      parts.push(`via ${shown}${extra}`);
-    }
-    return parts.length > 0 ? parts.join(' · ') : null;
   }
 
   async function handleToggleAlreadyMade(item: PrepChecklistAssetItem, rowKey: string) {
@@ -518,12 +285,6 @@
   }
 
   let restoringAddStepFocus = false;
-
-  function focusOnMount(node: HTMLInputElement) {
-    if (node.isConnected) {
-      node.focus({ preventScroll: true });
-    }
-  }
 
   function openAddWeekStepForm(rowKey: string) {
     addingStepRowKey = rowKey;
@@ -855,462 +616,6 @@
     }
   }
 </script>
-
-{#snippet assetChecklistRow(
-  item: PrepChecklistAssetItem,
-  sectionKey: string,
-  highlightStepKey: string | null = null,
-  alsoDayLabels: string[] = []
-)}
-  {@const contextHint = formatItemContextHint(item, {
-    includeSingleDay: highlightStepKey !== null || sectionKey === 'stepless',
-    suppressDays: alsoDayLabels.length > 0,
-  })}
-  {@const isFocused = focusedAssetId === item.assetId}
-  {@const rowKey = `${sectionKey}:${item.assetId}`}
-  {@const isAddingStep = addingStepRowKey === rowKey}
-  {@const removedDefaultSteps = item.removedDefaultSteps ?? []}
-  {@const isSkippedForWeek =
-    item.steps.length === 0 &&
-    removedDefaultSteps.length > 0 &&
-    !item.alreadyMade &&
-    !item.prepNoPrepNeeded}
-  {@const activeHighlightStep = highlightStepKey
-    ? (item.steps.find((s) => s.step.toLocaleLowerCase() === highlightStepKey) ?? null)
-    : null}
-  {@const isRecentlyDone = activeHighlightStep
-    ? prep.isStepInGraceState(item, activeHighlightStep)
-    : prep.isItemInGraceState(item)}
-  {@const isCustomizing = customizingRowKey === rowKey && !item.alreadyMade && !item.prepNoPrepNeeded}
-  {@const remainingSteps = item.steps.filter((s) => !s.isCompleted && !s.satisfiedByAlreadyMade)}
-  {@const canMarkAllDone =
-    !item.alreadyMade && !item.prepNoPrepNeeded && remainingSteps.length >= 2}
-  {@const alreadyMadeBusy = prep.isSavingAlreadyMade(item.assetId)}
-  {@const isMarkingAllDone = prep.isMarkingAll(item.assetId)}
-  {@const isAddingWeekStepBusy = prep.isAddingStep(item.assetId)}
-  {@const officeMeta = getOfficeFormatMeta(item)}
-  {@const fileBadgeLabel = formatAssetBadgeLabel(item, { imageLabel: 'IMG' })}
-  {@const displayedSteps = activeHighlightStep
-    ? [
-        activeHighlightStep,
-        ...item.steps.filter((s) => s.step.toLocaleLowerCase() !== highlightStepKey),
-      ]
-    : item.steps}
-  <div
-    tabindex="-1"
-    data-testid="prep-asset-row"
-    data-row-key={rowKey}
-    data-asset-id={item.assetId}
-    data-ready={item.isReady ? 'true' : 'false'}
-    data-recently-done={isRecentlyDone ? 'true' : 'false'}
-    data-skipped-for-week={isSkippedForWeek ? 'true' : 'false'}
-    class="rounded-xl border p-3 transition focus:outline-none {isFocused
-      ? 'border-emerald-400 bg-emerald-50/30 ring-2 ring-emerald-200/70'
-      : isSkippedForWeek
-        ? 'border-slate-200 bg-slate-50/80'
-        : isRecentlyDone
-          ? 'border-slate-200/80 bg-slate-50/70 opacity-85'
-          : item.isReady
-            ? 'border-slate-200/70 bg-slate-50/50'
-            : 'border-slate-200 bg-white shadow-2xs'}"
-  >
-    <div class="flex items-start justify-between gap-2">
-      <div class="min-w-0 flex-1">
-        <div class="flex flex-wrap items-center gap-1.5">
-          <div class="flex min-w-0 items-center gap-1">
-            <span
-              data-testid="prep-row-kind-icon"
-              data-file-kind={officeMeta ? officeMeta.format : item.kind}
-              class="inline-flex shrink-0 items-center"
-              aria-hidden="true"
-            >
-              {#if item.kind === 'pdf'}
-                <FileText class="h-3.5 w-3.5 text-sky-600" />
-              {:else if item.kind === 'image'}
-                <Image class="h-3.5 w-3.5 text-sky-600" />
-              {:else if item.kind === 'office' && officeMeta}
-                <OfficeFormatIcon format={officeMeta.format} class="h-3.5 w-3.5 text-sky-600" />
-              {:else}
-                <File class="h-3.5 w-3.5 text-sky-600" />
-              {/if}
-            </span>
-            <button
-              type="button"
-              onclick={() => onInspectAsset(item.assetId)}
-              title="Edit default Prep Steps & Print Settings for {item.title}"
-              class="min-h-6 cursor-pointer truncate rounded text-left text-xs font-semibold underline-offset-2 transition hover:text-emerald-800 hover:underline {FOCUS_RING} {item.isReady
-                ? 'text-slate-600'
-                : 'text-slate-900'}"
-            >
-              {item.title}
-            </button>
-            <button
-              type="button"
-              data-testid="prep-inspect-asset-btn"
-              title="Edit default Prep Steps & Print Settings"
-              aria-label="Edit default Prep Steps for {item.title}"
-              onclick={() => onInspectAsset(item.assetId)}
-              class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-emerald-800 {FOCUS_RING}"
-            >
-              <ExternalLink class="h-3 w-3" aria-hidden="true" />
-            </button>
-          </div>
-          <span
-            data-testid="prep-row-kind-badge"
-            class="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold uppercase {officeMeta
-              ? officeMeta.pillClasses
-              : 'bg-slate-100 text-slate-600'}"
-          >
-            {fileBadgeLabel}
-          </span>
-          {#if alsoDayLabels.length > 0}
-            <span
-              data-testid="prep-row-also-days-badge"
-              title="Also scheduled on {alsoDayLabels.join(', ')}"
-              class="inline-flex shrink-0 items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 ring-1 ring-slate-200/80"
-            >
-              Also {alsoDayLabels.join(', ')}
-            </span>
-          {/if}
-          {#if isSkippedForWeek}
-            <span
-              data-testid="prep-row-skipped-pill"
-              class="inline-flex shrink-0 items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 ring-1 ring-slate-200/80"
-            >
-              Skipped for week
-            </span>
-          {:else if isRecentlyDone}
-            <span
-              data-testid="prep-row-done-just-now-pill"
-              class="inline-flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 ring-1 ring-slate-200/80"
-            >
-              <Check class="h-3 w-3 text-emerald-600" aria-hidden="true" />
-              <span>Done just now</span>
-            </span>
-          {/if}
-          {#if item.isMissing}
-            <span
-              data-testid="prep-row-missing-file-badge"
-              title="Source file is missing from the Vault"
-              class="inline-flex shrink-0 items-center gap-1 rounded-full bg-rose-50 px-1.5 py-0.5 text-[11px] font-semibold text-rose-700 ring-1 ring-rose-200/80"
-            >
-              <AlertTriangle class="h-3 w-3" aria-hidden="true" />
-              <span>Missing file</span>
-            </span>
-          {/if}
-        </div>
-        {#if contextHint}
-          <p class="mt-0.5 truncate text-[11px] text-slate-500" title={contextHint}>
-            {contextHint}
-          </p>
-        {/if}
-      </div>
-
-      <button
-        type="button"
-        data-testid="prep-row-already-made-btn"
-        aria-pressed={item.alreadyMade}
-        aria-busy={alreadyMadeBusy ? 'true' : undefined}
-        disabled={alreadyMadeBusy}
-        title={item.alreadyMade
-          ? 'Vault-wide: Clear Already Made across all Timetable Weeks'
-          : 'Vault-wide: Mark as Already Made across all Timetable Weeks'}
-        onclick={() => void handleToggleAlreadyMade(item, rowKey)}
-        class="inline-flex min-h-6 shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition disabled:opacity-60 {FOCUS_RING} {item.alreadyMade
-          ? 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100'
-          : 'border border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'}"
-      >
-        {#if alreadyMadeBusy}
-          <Loader2
-            data-testid="prep-already-made-busy-spinner"
-            class="h-3 w-3 animate-spin motion-reduce:animate-none"
-            aria-hidden="true"
-          />
-        {:else}
-          <PackageCheck class="h-3 w-3" aria-hidden="true" />
-        {/if}
-        <span>Already Made</span>
-      </button>
-    </div>
-
-    <!-- Prep Step checkboxes & week-only customize/restore controls -->
-    {#if item.steps.length > 0 || (!item.alreadyMade && removedDefaultSteps.length > 0)}
-      <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
-        {#each displayedSteps as step (step.step)}
-          {@const satisfiedByAlreadyMade = step.satisfiedByAlreadyMade || item.alreadyMade}
-          {@const checked = step.isCompleted || satisfiedByAlreadyMade}
-          {@const stepBusy =
-            prep.isSavingStep(item.assetId, step.step) ||
-            alreadyMadeBusy ||
-            (isMarkingAllDone && !checked)}
-          {@const isHighlightedStationStep =
-            highlightStepKey !== null && step.step.toLocaleLowerCase() === highlightStepKey}
-          <div
-            data-testid="prep-step-pill"
-            data-step={step.step}
-            data-busy={stepBusy ? 'true' : 'false'}
-            aria-busy={stepBusy ? 'true' : undefined}
-            class="inline-flex min-h-6 items-center rounded-lg border text-xs transition {stepBusy
-              ? 'opacity-60'
-              : ''} {satisfiedByAlreadyMade
-              ? 'border-emerald-200/80 bg-emerald-50/50 text-emerald-800/85'
-              : checked
-                ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800'
-                : isHighlightedStationStep
-                  ? 'border-slate-300 bg-slate-50/80 text-slate-900'
-                  : 'border-slate-200 bg-white text-slate-700'}"
-          >
-            <label
-              class="inline-flex min-h-6 items-center gap-1.5 px-2 py-1 {satisfiedByAlreadyMade ||
-              stepBusy
-                ? 'cursor-default'
-                : 'cursor-pointer'}"
-            >
-              <input
-                type="checkbox"
-                data-testid="prep-step-checkbox"
-                data-step={step.step}
-                data-satisfied-by-already-made={satisfiedByAlreadyMade ? 'true' : 'false'}
-                {checked}
-                disabled={satisfiedByAlreadyMade || stepBusy}
-                aria-label="{step.label} for {item.title}"
-                onchange={() => void prep.toggleStep(item, step.step)}
-                class={stepBusy
-                  ? 'sr-only'
-                  : 'h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600/40 disabled:cursor-not-allowed'}
-              />
-              {#if stepBusy}
-                <span
-                  data-testid="prep-step-busy-spinner"
-                  class="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center"
-                  aria-hidden="true"
-                >
-                  <Loader2 class="h-3 w-3 animate-spin motion-reduce:animate-none" />
-                </span>
-              {/if}
-              <span
-                class="font-medium {checked && !satisfiedByAlreadyMade
-                  ? 'line-through decoration-emerald-500/60'
-                  : ''}"
-              >
-                {step.label}
-              </span>
-              {#if step.isWeekOnly}
-                <span
-                  data-testid="prep-step-week-only-badge"
-                  title="Added for this Timetable Week only"
-                  class="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium leading-tight text-slate-600"
-                >
-                  This week
-                </span>
-              {/if}
-            </label>
-            {#if isCustomizing && !satisfiedByAlreadyMade}
-              <button
-                type="button"
-                data-testid="prep-skip-step-btn"
-                data-step={step.step}
-                aria-label={step.isWeekOnly
-                  ? `Remove one-off ${step.label} Prep Step for ${item.title}`
-                  : `Skip ${step.label} Prep Step for ${item.title} this week`}
-                title={step.isWeekOnly ? 'Remove for this week' : 'Skip for this week'}
-                disabled={stepBusy}
-                onclick={() => void prep.removeStep(item, step.step)}
-                class="flex h-6 w-6 shrink-0 items-center justify-center rounded-r-lg border-l border-slate-200/80 text-slate-500 transition hover:bg-rose-50 hover:text-rose-700 disabled:opacity-40 {FOCUS_RING}"
-              >
-                <X class="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            {/if}
-          </div>
-        {/each}
-
-        {#if isCustomizing && !item.alreadyMade}
-          {#each removedDefaultSteps as removedStep (removedStep)}
-            {@const restoreLabel = formatStepLabel(removedStep)}
-            {@const restoreBusy = prep.isRestoringStep(item.assetId, removedStep)}
-            <button
-              type="button"
-              data-testid="prep-restore-default-step-btn"
-              data-step={removedStep}
-              aria-busy={restoreBusy ? 'true' : undefined}
-              disabled={restoreBusy}
-              aria-label="Restore {restoreLabel} Prep Step for {item.title} this week"
-              title="Restore skipped default Prep Step for this week"
-              onclick={() => void prep.restoreStep(item, removedStep)}
-              class="inline-flex min-h-6 items-center gap-1 rounded-lg border border-dashed border-slate-300 bg-slate-50/80 px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:border-emerald-300 hover:bg-emerald-50/60 hover:text-emerald-800 disabled:opacity-60 {FOCUS_RING}"
-            >
-              {#if restoreBusy}
-                <Loader2 class="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-              {:else}
-                <RotateCcw class="h-3 w-3" aria-hidden="true" />
-              {/if}
-              <span>Restore {restoreLabel}</span>
-            </button>
-          {/each}
-        {/if}
-
-        {#if canMarkAllDone}
-          <button
-            type="button"
-            data-testid="prep-mark-all-done-btn"
-            aria-busy={isMarkingAllDone ? 'true' : undefined}
-            disabled={isMarkingAllDone || alreadyMadeBusy}
-            aria-label="Mark all remaining Prep Steps done for {item.title}"
-            title="Mark all {remainingSteps.length} remaining Prep Steps done for this week"
-            onclick={() =>
-              void prep.markAllDone(
-                item,
-                remainingSteps.map((step) => step.step)
-              )}
-            class="inline-flex min-h-6 items-center gap-1 rounded-lg border border-emerald-200/90 bg-emerald-50/70 px-2 py-0.5 text-[11px] font-medium text-emerald-800 transition hover:border-emerald-300 hover:bg-emerald-100/80 hover:text-emerald-900 disabled:opacity-60 {FOCUS_RING}"
-          >
-            {#if isMarkingAllDone}
-              <Loader2
-                data-testid="prep-mark-all-busy-spinner"
-                class="h-3 w-3 animate-spin motion-reduce:animate-none"
-                aria-hidden="true"
-              />
-            {:else}
-              <CheckCheck class="h-3 w-3" aria-hidden="true" />
-            {/if}
-            <span>Mark all done</span>
-          </button>
-        {/if}
-
-        {#if !item.alreadyMade && !item.prepNoPrepNeeded && !isAddingStep}
-          <button
-            type="button"
-            data-testid="prep-add-week-step-btn"
-            title="Add a one-off Prep Step for this week only"
-            aria-label="Add This week Prep Step for {item.title}"
-            onclick={() => openAddWeekStepForm(rowKey)}
-            class="inline-flex min-h-6 items-center gap-1 rounded-lg border border-dashed border-slate-300 px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:border-slate-400 hover:bg-slate-50 hover:text-slate-900 {FOCUS_RING}"
-          >
-            <Plus class="h-3 w-3" aria-hidden="true" />
-            <span>This week</span>
-          </button>
-        {/if}
-
-        {#if !item.alreadyMade && !item.prepNoPrepNeeded}
-          <button
-            type="button"
-            data-testid="prep-customize-steps-btn"
-            aria-pressed={isCustomizing}
-            aria-label={isCustomizing
-              ? `Done customizing Prep Steps for ${item.title}`
-              : `Customize Prep Steps for ${item.title} this week`}
-            onclick={() => {
-              if (isCustomizing) {
-                customizingRowKey = null;
-              } else {
-                customizingRowKey = rowKey;
-                addingStepRowKey = null;
-                weekStepDraft = '';
-                weekStepError = null;
-              }
-            }}
-            class="inline-flex min-h-6 items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium transition {FOCUS_RING} {isCustomizing
-              ? 'bg-slate-900 text-white hover:bg-slate-800'
-              : 'border border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'}"
-          >
-            <SlidersHorizontal class="h-3 w-3" aria-hidden="true" />
-            <span>
-              {isCustomizing
-                ? 'Done'
-                : removedDefaultSteps.length > 0
-                  ? `Customize (${removedDefaultSteps.length} skipped)`
-                  : 'Customize'}
-            </span>
-          </button>
-        {/if}
-      </div>
-      {#if isCustomizing}
-        <p class="mt-1.5 text-[11px] text-slate-500">
-          Skip or restore steps for this week only.
-        </p>
-      {/if}
-    {:else if item.prepNoPrepNeeded}
-      <p class="mt-2 text-[11px] text-slate-500">No prep needed</p>
-    {:else if !item.alreadyMade && !isAddingStep}
-      <div class="mt-2">
-        <button
-          type="button"
-          data-testid="prep-add-week-step-btn"
-          title="Add a one-off Prep Step for this week only"
-          aria-label="Add This week Prep Step for {item.title}"
-          onclick={() => openAddWeekStepForm(rowKey)}
-          class="inline-flex min-h-6 items-center gap-1 rounded-lg border border-dashed border-slate-300 px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:border-slate-400 hover:bg-slate-50 hover:text-slate-900 {FOCUS_RING}"
-        >
-          <Plus class="h-3 w-3" aria-hidden="true" />
-          <span>This week</span>
-        </button>
-      </div>
-    {/if}
-
-    {#if isAddingStep}
-      <form
-        data-testid="prep-week-step-form"
-        onsubmit={(e) => void handleSubmitWeekStep(item.assetId, rowKey, e)}
-        class="mt-2 space-y-1"
-      >
-        <div class="flex items-center gap-1.5">
-          <input
-            use:focusOnMount
-            type="text"
-            bind:value={weekStepDraft}
-            maxlength={80}
-            aria-label="Add one-off Prep Step for {item.title}"
-            aria-describedby="prep-week-step-hint-{rowKey}"
-            data-testid="prep-week-step-input"
-            placeholder="One-off Prep Step for this week…"
-            oninput={() => {
-              if (weekStepError) {
-                weekStepError = null;
-              }
-            }}
-            class="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-500 focus-visible:border-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/40"
-          />
-          <button
-            type="submit"
-            data-testid="prep-week-step-submit-btn"
-            aria-busy={isAddingWeekStepBusy ? 'true' : undefined}
-            disabled={weekStepDraft.trim().length === 0 || isAddingWeekStepBusy}
-            class="inline-flex min-h-6 items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60 {FOCUS_RING}"
-          >
-            {#if isAddingWeekStepBusy}
-              <Loader2 class="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-            {/if}
-            <span>Add</span>
-          </button>
-          <button
-            type="button"
-            aria-label="Cancel adding Prep Step"
-            onclick={() => closeAddWeekStepForm(rowKey, item.assetId)}
-            class="flex h-6 w-6 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 {FOCUS_RING}"
-          >
-            <X class="h-3.5 w-3.5" />
-          </button>
-        </div>
-        <p
-          id="prep-week-step-hint-{rowKey}"
-          data-testid="prep-week-step-hint"
-          class="text-[11px] text-slate-500"
-        >
-          Applies to this week only — edit defaults in Asset Inspector.
-        </p>
-      </form>
-      {#if weekStepError}
-        <p
-          role="alert"
-          data-testid="prep-week-step-error"
-          class="mt-1 text-[11px] font-medium text-rose-700"
-        >
-          {weekStepError}
-        </p>
-      {/if}
-    {/if}
-  </div>
-{/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <aside
@@ -1726,7 +1031,30 @@
 
           <div class="space-y-2">
             {#each group.items as entry (entry.item.assetId)}
-              {@render assetChecklistRow(entry.item, `step-${group.key}`, group.key)}
+              {@const rowKey = `step-${group.key}:${entry.item.assetId}`}
+              <PrepAssetRow
+                item={entry.item}
+                sectionKey="step-{group.key}"
+                highlightStepKey={group.key}
+                isFocused={focusedAssetId === entry.item.assetId}
+                isAddingStep={addingStepRowKey === rowKey}
+                isCustomizingRow={customizingRowKey === rowKey}
+                {weekStepDraft}
+                {weekStepError}
+                {prep}
+                {onInspectAsset}
+                onToggleAlreadyMade={handleToggleAlreadyMade}
+                onOpenAddWeekStepForm={openAddWeekStepForm}
+                onCloseAddWeekStepForm={closeAddWeekStepForm}
+                onSubmitWeekStep={handleSubmitWeekStep}
+                onChangeWeekStepDraft={(value) => {
+                  weekStepDraft = value;
+                }}
+                onClearWeekStepError={() => {
+                  weekStepError = null;
+                }}
+                onToggleCustomize={handleToggleCustomize}
+              />
             {/each}
           </div>
         </section>
@@ -1747,7 +1075,29 @@
 
           <div class="space-y-2">
             {#each visibleStepLessItems as item (item.assetId)}
-              {@render assetChecklistRow(item, 'stepless')}
+              {@const rowKey = `stepless:${item.assetId}`}
+              <PrepAssetRow
+                {item}
+                sectionKey="stepless"
+                isFocused={focusedAssetId === item.assetId}
+                isAddingStep={addingStepRowKey === rowKey}
+                isCustomizingRow={customizingRowKey === rowKey}
+                {weekStepDraft}
+                {weekStepError}
+                {prep}
+                {onInspectAsset}
+                onToggleAlreadyMade={handleToggleAlreadyMade}
+                onOpenAddWeekStepForm={openAddWeekStepForm}
+                onCloseAddWeekStepForm={closeAddWeekStepForm}
+                onSubmitWeekStep={handleSubmitWeekStep}
+                onChangeWeekStepDraft={(value) => {
+                  weekStepDraft = value;
+                }}
+                onClearWeekStepError={() => {
+                  weekStepError = null;
+                }}
+                onToggleCustomize={handleToggleCustomize}
+              />
             {/each}
           </div>
         </section>
@@ -1807,12 +1157,32 @@
           {#if section.items.length > 0}
             <div class="space-y-2">
               {#each section.items as item (item.assetId)}
-                {@render assetChecklistRow(
-                  item,
-                  `day-${section.day.weekday}`,
-                  null,
-                  effectiveScope === 'all' ? getAlsoDayLabels(item.assetId, section.day.weekday) : []
-                )}
+                {@const rowKey = `day-${section.day.weekday}:${item.assetId}`}
+                <PrepAssetRow
+                  {item}
+                  sectionKey="day-{section.day.weekday}"
+                  alsoDayLabels={effectiveScope === 'all'
+                    ? getAlsoDayLabels(item.assetId, section.day.weekday)
+                    : []}
+                  isFocused={focusedAssetId === item.assetId}
+                  isAddingStep={addingStepRowKey === rowKey}
+                  isCustomizingRow={customizingRowKey === rowKey}
+                  {weekStepDraft}
+                  {weekStepError}
+                  {prep}
+                  {onInspectAsset}
+                  onToggleAlreadyMade={handleToggleAlreadyMade}
+                  onOpenAddWeekStepForm={openAddWeekStepForm}
+                  onCloseAddWeekStepForm={closeAddWeekStepForm}
+                  onSubmitWeekStep={handleSubmitWeekStep}
+                  onChangeWeekStepDraft={(value) => {
+                    weekStepDraft = value;
+                  }}
+                  onClearWeekStepError={() => {
+                    weekStepError = null;
+                  }}
+                  onToggleCustomize={handleToggleCustomize}
+                />
               {/each}
             </div>
           {:else if section.onlyRepeatedFromEarlierDays}
@@ -1884,7 +1254,29 @@
 
           <div class="space-y-2">
             {#each visibleUnscheduledItems as item (item.assetId)}
-              {@render assetChecklistRow(item, 'unscheduled')}
+              {@const rowKey = `unscheduled:${item.assetId}`}
+              <PrepAssetRow
+                {item}
+                sectionKey="unscheduled"
+                isFocused={focusedAssetId === item.assetId}
+                isAddingStep={addingStepRowKey === rowKey}
+                isCustomizingRow={customizingRowKey === rowKey}
+                {weekStepDraft}
+                {weekStepError}
+                {prep}
+                {onInspectAsset}
+                onToggleAlreadyMade={handleToggleAlreadyMade}
+                onOpenAddWeekStepForm={openAddWeekStepForm}
+                onCloseAddWeekStepForm={closeAddWeekStepForm}
+                onSubmitWeekStep={handleSubmitWeekStep}
+                onChangeWeekStepDraft={(value) => {
+                  weekStepDraft = value;
+                }}
+                onClearWeekStepError={() => {
+                  weekStepError = null;
+                }}
+                onToggleCustomize={handleToggleCustomize}
+              />
             {/each}
           </div>
         </section>

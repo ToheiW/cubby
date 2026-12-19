@@ -27,6 +27,17 @@ nonisolated enum GeminiAudience: String, CaseIterable, Sendable {
 
     var label: String { self == .auto ? title : "\(title) · \(detail)" }
 
+    var shortCode: String {
+        switch self {
+        case .auto: "A"
+        case .preNursery: "PN"
+        case .nursery: "N"
+        case .lower: "L"
+        case .upper: "U"
+        case .adults: "P"
+        }
+    }
+
     static let shared = """
         One clear objective per activity; short positive instructions; match fine-motor level; let non-readers participate without reading. Rounded legible type, generous whitespace, clean vector illustrations on white backgrounds, no emoji substitutes or clutter. Print portrait A4 (≥10 mm margins), ink-efficient greyscale-safe colours, no overlap/clipping/stray page breaks.
         """

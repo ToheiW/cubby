@@ -8,10 +8,46 @@ export interface ParsedReportDraft {
   unsectionedText: string;
 }
 
-const H3_HEADING_RE = /^###\s+(.+?)\s*#*\s*$/;
+const ATX_HEADING_RE = /^\s*(#{1,6})\s+(.+?)\s*#*\s*$/;
+const STANDALONE_BOLD_HEADING_RE = /^\s*(?:\*\*([^*]+?)\*\*|__([^_]+?)__)\s*:?\s*$/;
+
+function stripOuterEmphasis(text: string): string {
+  let result = text.trim();
+  while (result.length >= 2) {
+    if (
+      (result.startsWith('**') && result.endsWith('**') && result.length > 4) ||
+      (result.startsWith('__') && result.endsWith('__') && result.length > 4)
+    ) {
+      result = result.slice(2, -2).trim();
+      continue;
+    }
+    if (
+      (result.startsWith('*') && result.endsWith('*') && result.length > 2) ||
+      (result.startsWith('_') && result.endsWith('_') && result.length > 2)
+    ) {
+      result = result.slice(1, -1).trim();
+      continue;
+    }
+    break;
+  }
+  return result;
+}
 
 function normalizeHeadingKey(name: string): string {
-  return name.trim().replace(/\s+/g, ' ').toLowerCase();
+  return stripOuterEmphasis(name)
+    .replace(/&amp;/gi, '&')
+    .replace(/:+\s*$/, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function normalizeLenientHeadingKey(name: string): string {
+  return normalizeHeadingKey(name)
+    .replace(/\s*&\s*/g, ' and ')
+    .replace(/[–—]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function trimEdgeBlankLines(lines: string[]): string {
@@ -38,10 +74,11 @@ function appendChunk(existing: string, next: string): string {
 }
 
 /**
- * Splits `monthly_reports.draft_text` on `### <Section Name>` headings into per-section
- * editor blocks keyed by `section.id`, preserving any prose outside known headings
- * (preamble text, headingless essays, or deleted/renamed `### ...` sections) in
- * `unsectionedText` so no teacher prose is ever lost.
+ * Splits `monthly_reports.draft_text` on section headings (any Markdown `#`–`######` heading
+ * or standalone bold heading matching a configured Report Section) into per-section editor
+ * blocks keyed by `section.id`, preserving any prose outside known headings (preamble text,
+ * headingless essays, or deleted/renamed top-level sections) in `unsectionedText` so no
+ * teacher prose is ever lost.
  */
 export function parseReportDraftMarkdown(
   draftText: string,
@@ -49,13 +86,22 @@ export function parseReportDraftMarkdown(
 ): ParsedReportDraft {
   const sectionBodies: Record<string, string> = {};
   const sectionIdByKey = new Map<string, string>();
+  const sectionIdByLenientKey = new Map<string, string>();
   for (const section of sections) {
     sectionBodies[section.id] = '';
     const key = normalizeHeadingKey(section.name);
     if (key && !sectionIdByKey.has(key)) {
       sectionIdByKey.set(key, section.id);
     }
+    const lenientKey = normalizeLenientHeadingKey(section.name);
+    if (lenientKey && !sectionIdByLenientKey.has(lenientKey)) {
+      sectionIdByLenientKey.set(lenientKey, section.id);
+    }
   }
+
+  const lookupSectionId = (rawHeading: string): string | undefined =>
+    sectionIdByKey.get(normalizeHeadingKey(rawHeading)) ??
+    sectionIdByLenientKey.get(normalizeLenientHeadingKey(rawHeading));
 
   const normalized = draftText.replace(/\r\n?/g, '\n');
   if (!normalized.trim()) {
@@ -66,6 +112,7 @@ export function parseReportDraftMarkdown(
   let activeSectionId: string | null = null;
   let buffer: string[] = [];
   let unsectionedText = '';
+  let inCodeFence = false;
 
   const flush = () => {
     const chunk = trimEdgeBlankLines(buffer);
@@ -81,24 +128,46 @@ export function parseReportDraftMarkdown(
   };
 
   for (const line of lines) {
-    const match = line.match(H3_HEADING_RE);
-    if (match) {
-      const headingKey = normalizeHeadingKey(match[1]);
-      const matchedSectionId = sectionIdByKey.get(headingKey);
+    if (/^\s*```/.test(line)) {
+      inCodeFence = !inCodeFence;
+      buffer.push(line);
+      continue;
+    }
+    if (inCodeFence) {
+      buffer.push(line);
+      continue;
+    }
+
+    const atxMatch = line.match(ATX_HEADING_RE);
+    if (atxMatch) {
+      const headingLevel = atxMatch[1].length;
+      const matchedSectionId = lookupSectionId(atxMatch[2]);
       if (matchedSectionId) {
         flush();
         activeSectionId = matchedSectionId;
         continue;
       }
-      // Unknown `### ...` heading: flush any known section, keep the heading line itself
-      // inside unsectionedText so nothing is ever lost.
-      if (activeSectionId !== null) {
+      // Unknown top-level (`#`, `##`, `###`) heading: flush any known section, keep the
+      // heading line itself inside unsectionedText so renamed/deleted sections are never lost.
+      // Deeper unknown subheadings (`####`–`######`) remain inside the active section.
+      if (headingLevel <= 3 && activeSectionId !== null) {
         flush();
         activeSectionId = null;
       }
       buffer.push(line);
       continue;
     }
+
+    const boldMatch = line.match(STANDALONE_BOLD_HEADING_RE);
+    if (boldMatch) {
+      const matchedSectionId = lookupSectionId(boldMatch[1] ?? boldMatch[2] ?? '');
+      if (matchedSectionId) {
+        flush();
+        activeSectionId = matchedSectionId;
+        continue;
+      }
+    }
+
     buffer.push(line);
   }
   flush();

@@ -76,7 +76,7 @@ private nonisolated final class UITestScriptedGeminiTransport: GeminiTransport, 
 
     func listModels(apiKey: String) async throws -> [String] {
         _ = apiKey
-        return ["gemini-2.5-flash"]
+        return ["gemini-4-hydrogen", "gemini-2.5-flash"]
     }
 }
 

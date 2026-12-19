@@ -105,6 +105,52 @@ describe('reportMarkdown section-sync utility', () => {
     expect(parsed.unsectionedText).toBe('');
   });
 
+  it('maps AI drafts using #, ##, ####, bold, colon, or "and" heading variants into matching sections', () => {
+    const markdown = [
+      '# Monthly Report — Abby (December 2026)',
+      '',
+      '## Overview:',
+      'Abby brought joyful curiosity every day.',
+      '',
+      '## **Social and Self-Help**',
+      'She helped tidy the art table independently.',
+      '',
+      '#### Motor Skills',
+      'Her scissor grip grew noticeably steadier.',
+      '',
+      '**Language & Inquiry**',
+      'Abby asked thoughtful questions in English and Chinese.',
+    ].join('\n');
+
+    const parsed = parseReportDraftMarkdown(markdown, SECTIONS);
+    expect(parsed.unsectionedText).toBe('# Monthly Report — Abby (December 2026)');
+    expect(parsed.sectionBodies['sec-overview']).toBe('Abby brought joyful curiosity every day.');
+    expect(parsed.sectionBodies['sec-social']).toBe('She helped tidy the art table independently.');
+    expect(parsed.sectionBodies['sec-motor']).toBe('Her scissor grip grew noticeably steadier.');
+    expect(parsed.sectionBodies['sec-language']).toBe(
+      'Abby asked thoughtful questions in English and Chinese.'
+    );
+  });
+
+  it('keeps unknown #### subheadings and bold labels inside their active section while preserving unknown ## headings in unsectionedText', () => {
+    const markdown = [
+      '## Overview',
+      'Strong month overall.',
+      '',
+      '#### Highlights',
+      '**Favorite activity:** Sorting healthy foods.',
+      '',
+      '## Music & Movement',
+      'Loved rhythm sticks.',
+    ].join('\n');
+
+    const parsed = parseReportDraftMarkdown(markdown, SECTIONS);
+    expect(parsed.sectionBodies['sec-overview']).toBe(
+      'Strong month overall.\n\n#### Highlights\n**Favorite activity:** Sorting healthy foods.'
+    );
+    expect(parsed.unsectionedText).toBe('## Music & Movement\nLoved rhythm sticks.');
+  });
+
   it('exports clean Plain Text by stripping Markdown syntax for school portals', () => {
     const markdown = [
       '### Overview',

@@ -9,18 +9,24 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::mcp::protocol::{ToolAnnotations, ToolCallResult, ToolDefinition};
-use crate::mcp::timetable::parsing::{
-    parse_optional_week_date, parse_required_week_date, weekday_json_schema, WeekdayInput,
+use super::common::{
+    asset_overrides_json_schema as shared_asset_overrides_json_schema, find_print_profile,
+    parse_excluded_asset_ids, prep_excluded_reason,
+    print_settings_patch_json_schema as shared_print_settings_patch_json_schema,
+    resolve_asset_overrides, resolve_timetable_day_batch, resolve_timetable_week_batch,
+    skipped_vault_reason_kind, sync_week_prep_printed, McpAlreadyPreppedItem,
+    PlanTimetableDayPrintArgs, PlanTimetableWeekPrintArgs, PrintSettingsPatchArgs,
+    PrinterStatusArgs, SubmitPrintBatchArgs, TimetableAssetOverrideArgs,
 };
+use crate::mcp::protocol::{ToolAnnotations, ToolCallResult, ToolDefinition};
+use crate::mcp::timetable::parsing::{parse_optional_week_date, weekday_json_schema};
 use crate::vault::print_types::{
     estimate_file_page_count, validate_page_range, ColorMode, DuplexMode, PaperSize, PaperSource,
     PrintSettings, PrintSettingsPatch, ScalingMode,
 };
 use crate::vault::{
-    classify_vault_asset_for_print, Asset, MarkWeekAssetsPrintedInput, PrepPrintState,
-    PrintBatchSlotContext, PrintProfile, ResolvedVaultPrintBatch, SkippedPrintBatchItem,
-    SkippedVaultAssetReason, Vault,
+    classify_vault_asset_for_print, Asset, PrepPrintState, PrintBatchSlotContext, PrintProfile,
+    ResolvedVaultPrintBatch, SkippedPrintBatchItem, Vault,
 };
 
 /// Default TTL for in-memory mobile MCP print plan tokens (10 minutes).
@@ -298,74 +304,18 @@ pub fn mobile_tool_definitions() -> Vec<ToolDefinition> {
 }
 
 fn mobile_print_settings_patch_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "paper_size": {
-                "type": "string",
-                "enum": ["a4", "a3"],
-                "description": "Paper size: 'a4' or 'a3'."
-            },
-            "paper_source": {
-                "type": "string",
-                "enum": ["auto", "bypassTray"],
-                "description": "Paper source / input tray: 'auto' or 'bypassTray'."
-            },
-            "copies": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 999,
-                "description": "Number of copies to print (1–999)."
-            },
-            "color_mode": {
-                "type": "string",
-                "enum": ["grayscale", "color"],
-                "description": "Color output mode: 'grayscale' or 'color'."
-            },
-            "duplex_mode": {
-                "type": "string",
-                "enum": ["oneSided", "twoSidedLongEdge", "twoSidedShortEdge"],
-                "description": "Duplex mode: 'oneSided', 'twoSidedLongEdge', or 'twoSidedShortEdge'."
-            },
-            "page_range": {
-                "type": "string",
-                "description": "Optional page range syntax (e.g. '1-3,5')."
-            },
-            "scaling_mode": {
-                "type": "string",
-                "enum": ["fitToPage", "actualSize"],
-                "description": "Scaling mode: 'fitToPage' or 'actualSize'."
-            },
-            "collate": {
-                "type": "boolean",
-                "description": "Whether to collate multi-copy jobs."
-            }
-        },
-        "additionalProperties": false
-    })
+    shared_print_settings_patch_json_schema(
+        "Optional page range syntax (e.g. '1-3,5').",
+        "Whether to collate multi-copy jobs.",
+    )
 }
 
 fn mobile_asset_overrides_schema() -> Value {
-    json!({
-        "type": "array",
-        "items": {
-            "type": "object",
-            "properties": {
-                "asset_id": {
-                    "type": "string",
-                    "description": "Vault Asset ID to override for this print run."
-                },
-                "print_profile": {
-                    "type": "string",
-                    "description": "Optional Vault Print Profile ID or name to use as base settings."
-                },
-                "settings": mobile_print_settings_patch_schema()
-            },
-            "required": ["asset_id"],
-            "additionalProperties": false
-        },
-        "description": "Optional per-Asset setting overrides or Print Profile swaps for this run only."
-    })
+    shared_asset_overrides_json_schema(
+        "Vault Asset ID to override for this print run.",
+        "Optional Vault Print Profile ID or name to use as base settings.",
+        mobile_print_settings_patch_schema(),
+    )
 }
 
 fn mobile_printer_status_tool_definition() -> ToolDefinition {
@@ -601,109 +551,6 @@ pub(crate) fn call_mobile_tool(
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-struct MobilePrinterStatusArgs {
-    #[serde(default)]
-    printer: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-struct MobilePrintSettingsPatchArgs {
-    #[serde(default)]
-    paper_size: Option<PaperSize>,
-    #[serde(default)]
-    paper_source: Option<PaperSource>,
-    #[serde(default)]
-    copies: Option<u16>,
-    #[serde(default)]
-    color_mode: Option<ColorMode>,
-    #[serde(default)]
-    duplex_mode: Option<DuplexMode>,
-    #[serde(default)]
-    page_range: Option<String>,
-    #[serde(default)]
-    scaling_mode: Option<ScalingMode>,
-    #[serde(default)]
-    collate: Option<bool>,
-}
-
-impl MobilePrintSettingsPatchArgs {
-    fn into_patch(self) -> Result<PrintSettingsPatch, String> {
-        if let Some(copies) = self.copies {
-            if copies == 0 || copies > 999 {
-                return Err(format!(
-                    "Invalid copies value {copies}: must be between 1 and 999."
-                ));
-            }
-        }
-        Ok(PrintSettingsPatch {
-            paper_size: self.paper_size,
-            paper_source: self.paper_source,
-            copies: self.copies,
-            color_mode: self.color_mode,
-            duplex_mode: self.duplex_mode,
-            page_range: self
-                .page_range
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
-            scaling_mode: self.scaling_mode,
-            collate: self.collate,
-        })
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-struct MobileTimetableAssetOverrideArgs {
-    asset_id: String,
-    #[serde(default)]
-    print_profile: Option<String>,
-    #[serde(default)]
-    settings: Option<MobilePrintSettingsPatchArgs>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-struct MobilePlanTimetableDayPrintArgs {
-    #[serde(default)]
-    date: Option<String>,
-    #[serde(default)]
-    week_start_date: Option<String>,
-    #[serde(default)]
-    weekday: Option<WeekdayInput>,
-    #[serde(default)]
-    printer: Option<String>,
-    #[serde(default)]
-    include_already_prepped: bool,
-    #[serde(default)]
-    exclude_asset_ids: Vec<String>,
-    #[serde(default)]
-    asset_overrides: Vec<MobileTimetableAssetOverrideArgs>,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-struct MobilePlanTimetableWeekPrintArgs {
-    #[serde(default)]
-    week_date: Option<String>,
-    #[serde(default = "default_true")]
-    include_unscheduled: bool,
-    #[serde(default)]
-    include_already_prepped: bool,
-    #[serde(default)]
-    printer: Option<String>,
-    #[serde(default)]
-    exclude_asset_ids: Vec<String>,
-    #[serde(default)]
-    asset_overrides: Vec<MobileTimetableAssetOverrideArgs>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct MobileAssetPrintItemArgs {
     asset_id: String,
     #[serde(default)]
@@ -727,23 +574,13 @@ struct MobileAssetPrintItemArgs {
     #[serde(default)]
     collate: Option<bool>,
     #[serde(default)]
-    settings: Option<MobilePrintSettingsPatchArgs>,
+    settings: Option<PrintSettingsPatchArgs>,
 }
 
 impl MobileAssetPrintItemArgs {
     fn merged_patch(&self) -> Result<PrintSettingsPatch, String> {
         let mut base = match &self.settings {
-            Some(s) => MobilePrintSettingsPatchArgs {
-                paper_size: s.paper_size,
-                paper_source: s.paper_source,
-                copies: s.copies,
-                color_mode: s.color_mode,
-                duplex_mode: s.duplex_mode,
-                page_range: s.page_range.clone(),
-                scaling_mode: s.scaling_mode,
-                collate: s.collate,
-            }
-            .into_patch()?,
+            Some(s) => s.clone().into_patch()?,
             None => PrintSettingsPatch::default(),
         };
         if let Some(copies) = self.copies {
@@ -792,26 +629,6 @@ struct PlanAssetPrintBatchArgs {
     week_date: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-struct MobileSubmitPrintBatchArgs {
-    plan_token: String,
-    #[serde(default)]
-    force: bool,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct MobileAlreadyPreppedItem {
-    asset_id: String,
-    label: String,
-    prep_print_state: PrepPrintState,
-    default_checked: bool,
-    reason: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    slot_contexts: Vec<PrintBatchSlotContext>,
-}
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MobileSkippedItem {
@@ -850,7 +667,7 @@ struct MobilePlanResponse {
     day_off_reason: Option<String>,
     items: Vec<MobilePlannedPrintItem>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    already_prepped_excluded: Vec<MobileAlreadyPreppedItem>,
+    already_prepped_excluded: Vec<McpAlreadyPreppedItem>,
     skipped_items: Vec<MobileSkippedItem>,
     total_estimated_sheets: u32,
     safety_cap_exceeded: bool,
@@ -926,20 +743,6 @@ fn resolve_mobile_printer(
         })
 }
 
-fn find_print_profile(vault: &Vault, selector: &str) -> Result<PrintProfile, String> {
-    let trimmed = selector.trim();
-    if trimmed.is_empty() {
-        return Err("print_profile cannot be empty.".to_string());
-    }
-    let profiles = vault
-        .list_print_profiles()
-        .map_err(|err| format!("Failed to list Print Profiles: {err}"))?;
-    profiles
-        .into_iter()
-        .find(|p| p.id == trimmed || p.name.eq_ignore_ascii_case(trimmed))
-        .ok_or_else(|| format!("Print Profile '{trimmed}' not found in Vault."))
-}
-
 fn is_office_file(path: &Path) -> bool {
     matches!(
         path.extension()
@@ -950,28 +753,13 @@ fn is_office_file(path: &Path) -> bool {
     )
 }
 
-fn prep_excluded_reason(state: PrepPrintState) -> &'static str {
-    match state {
-        PrepPrintState::AlreadyPrinted => "Already marked printed for this Timetable Week.",
-        PrepPrintState::AlreadyMade => {
-            "Marked Already Made in the Vault (durable classroom copy)."
-        }
-        PrepPrintState::NoPrintNeeded => "Print Prep Step is disabled or marked no prep needed.",
-        PrepPrintState::NeedsPrint => "Needs print.",
-    }
-}
-
 fn skipped_from_vault_item(item: SkippedPrintBatchItem) -> MobileSkippedItem {
-    let kind = match item.reason_kind {
-        SkippedVaultAssetReason::MissingFile => "missingFile",
-        SkippedVaultAssetReason::NonPrintableKind => "nonPrintableKind",
-    };
     MobileSkippedItem {
         id: item.asset_id.clone(),
         asset_id: item.asset_id,
         label: item.title,
         source_path: item.absolute_path,
-        kind: kind.to_string(),
+        kind: skipped_vault_reason_kind(item.reason_kind).to_string(),
         reason: item.reason,
         file_exists: item.file_exists,
         slot_contexts: item.slot_contexts,
@@ -1034,7 +822,7 @@ fn build_and_issue_mobile_plan(
     ctx: &mut MobilePrintingContext,
     printer: MobilePrinterSummary,
     candidates: Vec<PreparedMobileCandidate>,
-    already_prepped_excluded: Vec<MobileAlreadyPreppedItem>,
+    already_prepped_excluded: Vec<McpAlreadyPreppedItem>,
     mut skipped_items: Vec<MobileSkippedItem>,
     date: Option<String>,
     week_start_date: Option<String>,
@@ -1247,7 +1035,7 @@ fn handle_mobile_printer_status(
     ctx: &MobilePrintingContext,
     arguments: Value,
 ) -> ToolCallResult {
-    let args: MobilePrinterStatusArgs = match serde_json::from_value(arguments) {
+    let args: PrinterStatusArgs = match serde_json::from_value(arguments) {
         Ok(args) => args,
         Err(err) => return ToolCallResult::error(format!("Invalid arguments: {err}")),
     };
@@ -1293,7 +1081,7 @@ fn finalize_mobile_timetable_plan(
     resolved: ResolvedVaultPrintBatch,
     printer_selector: Option<&str>,
     exclude_asset_ids: Vec<String>,
-    asset_overrides: Vec<MobileTimetableAssetOverrideArgs>,
+    asset_overrides: Vec<TimetableAssetOverrideArgs>,
     include_already_prepped: bool,
     include_day_off_fields: bool,
 ) -> ToolCallResult {
@@ -1302,35 +1090,11 @@ fn finalize_mobile_timetable_plan(
         Err(msg) => return ToolCallResult::error(msg),
     };
 
-    let excluded: HashSet<String> = exclude_asset_ids
-        .into_iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-
-    let mut overrides_by_asset: HashMap<String, (Option<PrintProfile>, Option<PrintSettingsPatch>)> =
-        HashMap::new();
-    for entry in asset_overrides {
-        let asset_id = entry.asset_id.trim().to_string();
-        if asset_id.is_empty() {
-            return ToolCallResult::error("asset_overrides[].asset_id cannot be empty.");
-        }
-        let profile = match entry.print_profile.as_deref() {
-            Some(sel) => match find_print_profile(vault, sel) {
-                Ok(p) => Some(p),
-                Err(msg) => return ToolCallResult::error(msg),
-            },
-            None => None,
-        };
-        let patch = match entry.settings {
-            Some(raw) => match raw.into_patch() {
-                Ok(p) => Some(p),
-                Err(msg) => return ToolCallResult::error(msg),
-            },
-            None => None,
-        };
-        overrides_by_asset.insert(asset_id, (profile, patch));
-    }
+    let excluded = parse_excluded_asset_ids(exclude_asset_ids);
+    let overrides_by_asset = match resolve_asset_overrides(vault, asset_overrides) {
+        Ok(map) => map,
+        Err(msg) => return ToolCallResult::error(msg),
+    };
 
     let mut candidates = Vec::new();
     let mut already_prepped_excluded = Vec::new();
@@ -1340,7 +1104,7 @@ fn finalize_mobile_timetable_plan(
             continue;
         }
         if !include_already_prepped && !item.default_checked {
-            already_prepped_excluded.push(MobileAlreadyPreppedItem {
+            already_prepped_excluded.push(McpAlreadyPreppedItem {
                 asset_id: item.asset_id,
                 label: item.title,
                 prep_print_state: item.prep_print_state,
@@ -1403,39 +1167,14 @@ fn handle_mobile_plan_timetable_day_print(
     ctx: &mut MobilePrintingContext,
     arguments: Value,
 ) -> ToolCallResult {
-    let args: MobilePlanTimetableDayPrintArgs = match serde_json::from_value(arguments) {
+    let args: PlanTimetableDayPrintArgs = match serde_json::from_value(arguments) {
         Ok(args) => args,
         Err(err) => return ToolCallResult::error(format!("Invalid arguments: {err}")),
     };
 
-    let resolved = match (
-        args.date.as_deref(),
-        args.week_start_date.as_deref(),
-        args.weekday,
-    ) {
-        (Some(date), None, None) => vault.resolve_timetable_date_print_batch(date),
-        (None, Some(week_raw), Some(WeekdayInput(weekday))) => {
-            let week_start = match parse_required_week_date(week_raw, "week_start_date") {
-                Ok(w) => w,
-                Err(msg) => return ToolCallResult::error(msg),
-            };
-            vault.resolve_timetable_day_print_batch(&week_start, weekday)
-        }
-        (Some(_), Some(_), _) | (Some(_), _, Some(_)) => {
-            return ToolCallResult::error(
-                "Provide either 'date' OR ('week_start_date' and 'weekday'), not both.",
-            );
-        }
-        _ => {
-            return ToolCallResult::error(
-                "Provide either 'date' (YYYY-MM-DD) OR both 'week_start_date' and 'weekday'.",
-            );
-        }
-    };
-
-    let resolved = match resolved {
+    let resolved = match resolve_timetable_day_batch(vault, &args) {
         Ok(batch) => batch,
-        Err(err) => return ToolCallResult::error(format!("Failed to resolve Timetable day: {err}")),
+        Err(msg) => return ToolCallResult::error(msg),
     };
 
     finalize_mobile_timetable_plan(
@@ -1455,24 +1194,18 @@ fn handle_mobile_plan_timetable_week_print(
     ctx: &mut MobilePrintingContext,
     arguments: Value,
 ) -> ToolCallResult {
-    let args: MobilePlanTimetableWeekPrintArgs = match serde_json::from_value(arguments) {
+    let args: PlanTimetableWeekPrintArgs = match serde_json::from_value(arguments) {
         Ok(args) => args,
         Err(err) => return ToolCallResult::error(format!("Invalid arguments: {err}")),
     };
 
-    let normalized_week_date = match parse_optional_week_date(args.week_date.as_deref(), "week_date")
-    {
-        Ok(date) => date,
-        Err(msg) => return ToolCallResult::error(msg),
-    };
-
-    let resolved = match vault
-        .resolve_timetable_week_print_batch(normalized_week_date.as_deref(), args.include_unscheduled)
-    {
+    let resolved = match resolve_timetable_week_batch(
+        vault,
+        args.week_date.as_deref(),
+        args.include_unscheduled,
+    ) {
         Ok(batch) => batch,
-        Err(err) => {
-            return ToolCallResult::error(format!("Failed to resolve Timetable Week: {err}"))
-        }
+        Err(msg) => return ToolCallResult::error(msg),
     };
 
     finalize_mobile_timetable_plan(
@@ -1625,7 +1358,7 @@ fn handle_mobile_submit_print_batch(
     ctx: &mut MobilePrintingContext,
     arguments: Value,
 ) -> ToolCallResult {
-    let args: MobileSubmitPrintBatchArgs = match serde_json::from_value(arguments) {
+    let args: SubmitPrintBatchArgs = match serde_json::from_value(arguments) {
         Ok(args) => args,
         Err(err) => return ToolCallResult::error(format!("Invalid arguments: {err}")),
     };
@@ -1751,25 +1484,11 @@ fn handle_mobile_submit_print_batch(
         }
     }
 
-    let mut prep_marked_printed_asset_ids = Vec::new();
-    let mut prep_sync_warning = None;
-    if let Some(ref week_start) = consumed.week_start_date {
-        if !submitted_asset_ids.is_empty() {
-            match vault.mark_week_assets_printed_with_report(MarkWeekAssetsPrintedInput {
-                week_start_date: week_start.clone(),
-                asset_ids: submitted_asset_ids.clone(),
-            }) {
-                Ok(res) => {
-                    prep_marked_printed_asset_ids = res.marked_asset_ids;
-                }
-                Err(err) => {
-                    prep_sync_warning = Some(format!(
-                        "Print jobs were submitted, but syncing Prep Checklist completion failed: {err}"
-                    ));
-                }
-            }
-        }
-    }
+    let (prep_marked_printed_asset_ids, prep_sync_warning) = sync_week_prep_printed(
+        vault,
+        consumed.week_start_date.as_deref(),
+        &submitted_asset_ids,
+    );
 
     // Issue a fresh retry_plan_token containing ONLY Failed + Unsent items on mid-batch halt.
     let (retry_plan_token, retry_expires_at) = if report.halted_on_error {

@@ -61,6 +61,7 @@
 				<string>com.microsoft.waveform-audio</string>
 				<string>public.rtf</string>
 				<string>public.plain-text</string>
+				<string>public.html</string>
 			</array>
 		</dict>
 	</array>
